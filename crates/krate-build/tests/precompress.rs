@@ -226,6 +226,9 @@ fn damaged_linked_encodings_are_replaced() {
     let initial = root.join("first");
     site(&initial);
     precompress::precompress_dir(&initial, &opts).unwrap();
+    // Every output links the cache's files, so the damage below is in
+    // this one too: compare with what it was.
+    let expected = snapshot(&initial);
     let linked = root.join("second");
     site(&linked);
     precompress::precompress_dir(&linked, &opts).unwrap();
@@ -238,7 +241,7 @@ fn damaged_linked_encodings_are_replaced() {
     let fresh = root.join("third");
     site(&fresh);
     precompress::precompress_dir(&fresh, &opts).unwrap();
-    assert_eq!(snapshot(&initial), snapshot(&fresh));
+    assert_eq!(expected, snapshot(&fresh));
     for enc in [Encoding::Brotli, Encoding::Gzip] {
         let src = fresh.join("index.html");
         let path = precompress::sibling_path(&src, enc);

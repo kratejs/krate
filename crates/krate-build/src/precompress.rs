@@ -206,16 +206,28 @@ pub fn is_compressible(path: &Path) -> bool {
 /// Directories named `.krate` (internal artifacts, never served) are
 /// skipped.
 pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
-    encode_dir(out_dir, opts, false)
+    encode_dir(out_dir, opts, None)
 }
 
 /// A new staging tree has no readers until the generation is published.
-/// Avoid a temporary file and rename for each newly created sibling.
-pub(crate) fn precompress_staged(out_dir: &Path, opts: &Options) -> io::Result<Report> {
-    encode_dir(out_dir, opts, true)
+/// Avoid a temporary file and rename for each newly created sibling. Also
+/// returns the digests of the sources and siblings, by relative path, so
+/// publication does not read them again.
+pub(crate) fn precompress_staged(out_dir: &Path, opts: &Options) -> io::Result<(Report, Digests)> {
+    let digests = Mutex::default();
+    let report = encode_dir(out_dir, opts, Some(&digests))?;
+    Ok((report, digests.into_inner().expect("digests")))
 }
 
-fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report> {
+/// Digests of output files, by path relative to the output, with `/`.
+pub(crate) type Digests = BTreeMap<String, blake3::Hash>;
+
+fn encode_dir(
+    out_dir: &Path,
+    opts: &Options,
+    digests: Option<&Mutex<Digests>>,
+) -> io::Result<Report> {
+    let staged = digests.is_some();
     let mut encodings = Vec::new();
     if opts.brotli {
         encodings.push(Encoding::Brotli);
@@ -240,16 +252,29 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
     let encoded = AtomicUsize::new(0);
     let process = |(path, _): &(PathBuf, u64)| -> io::Result<()> {
         let data = std::fs::read(path)?;
-        let hash = cache.as_ref().map(|_| blake3::hash(&data).to_hex());
+        let digest = blake3::hash(&data);
+        let hash = cache.as_ref().map(|_| digest.to_hex());
+        let record = |path: &Path, digest: blake3::Hash| {
+            if let Some(all) = digests {
+                let rel = path.strip_prefix(out_dir).unwrap_or(path);
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                all.lock().expect("digests").insert(rel, digest);
+            }
+        };
+        record(path, digest);
         for &enc in &encodings {
             let tag = enc.tag(path, data.len());
             let sibling = sibling_path(path, enc);
+            let mut fresh = false;
             let out = match (&cache, &hash) {
                 (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling, staged) {
                     Some(hit) => {
                         hits.fetch_add(1, Ordering::Relaxed);
                         match hit {
-                            Hit::Linked => continue,
+                            Hit::Linked(digest) => {
+                                record(&sibling, digest);
+                                continue;
+                            }
                             Hit::Bytes(bytes) => Some(bytes),
                             Hit::NoShrink => None,
                         }
@@ -258,7 +283,7 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
                         encoded.fetch_add(1, Ordering::Relaxed);
                         let out = enc.encode(path, &data)?;
                         let out = (out.len() < data.len()).then_some(out);
-                        c.put_by_hash(h.as_str(), &tag, out.as_deref());
+                        fresh = true;
                         out
                     }
                 },
@@ -268,23 +293,9 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
                     (out.len() < data.len()).then_some(out)
                 }
             };
-            match out {
+            match &out {
                 Some(bytes) => {
-                    if staged {
-                        match std::fs::File::create_new(&sibling) {
-                            Ok(mut f) => {
-                                f.write_all(&bytes)?;
-                                written.fetch_add(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    let same = sibling.exists()
-                        && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
-                    if !same {
-                        write_atomic(&sibling, &bytes)?;
+                    if write_sibling(&sibling, bytes, staged)? {
                         written.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -293,6 +304,14 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
                 },
+            }
+            let digest = out.as_deref().map(blake3::hash);
+            if let Some(digest) = digest {
+                record(&sibling, digest);
+            }
+            if fresh && let (Some(c), Some(h)) = (&cache, &hash) {
+                let encoded = out.as_deref().zip(digest);
+                c.put_by_hash(h.as_str(), &tag, encoded, &sibling);
             }
         }
         Ok(())
@@ -338,6 +357,25 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
     })
 }
 
+/// Writes an encoded file unless it is there already.
+fn write_sibling(sibling: &Path, bytes: &[u8], staged: bool) -> io::Result<bool> {
+    if staged {
+        match std::fs::File::create_new(sibling) {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                return Ok(true);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+    }
+    if std::fs::read(sibling).ok().as_deref() == Some(bytes) {
+        return Ok(false);
+    }
+    write_atomic(sibling, bytes)?;
+    Ok(true)
+}
+
 /// `page.html` gives `page.html.br`.
 pub fn sibling_path(path: &Path, enc: Encoding) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
@@ -373,6 +411,26 @@ fn collect(dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
 /// Writes through a temporary file and a rename, so a reader never sees a
 /// partial sibling.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_temp(path, |f| f.write_all(bytes))
+}
+
+/// [`write_atomic`] for content produced as it is written, so a large
+/// index is never in memory as text.
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    write_temp(path, |f| {
+        let mut w = io::BufWriter::with_capacity(256 * 1024, f);
+        write(&mut w)?;
+        w.flush()
+    })
+}
+
+fn write_temp(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut temp = tempfile::Builder::new();
@@ -382,7 +440,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         temp.permissions(std::fs::Permissions::from_mode(0o666));
     }
     let mut tmp = temp.tempfile_in(dir)?;
-    tmp.write_all(bytes)?;
+    write(tmp.as_file_mut())?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -395,7 +453,8 @@ struct Cache {
 }
 
 enum Hit {
-    Linked,
+    /// The entry is the sibling now; its digest.
+    Linked(blake3::Hash),
     Bytes(Vec<u8>),
     NoShrink,
 }
@@ -424,7 +483,8 @@ impl Cache {
         let (name, path) = self.entry_by_hash(hex_hash, tag);
         let expected = self.checksums.get(&name)?;
         let bytes = std::fs::read(&path).ok()?;
-        if blake3::hash(&bytes).to_hex().as_str() != expected {
+        let digest = blake3::hash(&bytes);
+        if digest.to_hex().as_str() != expected {
             return None;
         }
         self.used
@@ -438,7 +498,7 @@ impl Cache {
             // deletion. We already have the verified bytes in memory.
             Hit::Bytes(bytes)
         } else if Self::link(&path, dest) {
-            Hit::Linked
+            Hit::Linked(digest)
         } else {
             Hit::Bytes(bytes)
         })
@@ -465,15 +525,35 @@ impl Cache {
         true
     }
 
-    fn put_by_hash(&self, hex_hash: &str, tag: &str, out: Option<&[u8]>) {
+    /// Keeps an encoding (None: the input does not shrink). The file just
+    /// written beside its source becomes the entry too, as a hard link: a
+    /// second copy would cost an inode and a disk block per file.
+    fn put_by_hash(
+        &self,
+        hex_hash: &str,
+        tag: &str,
+        encoded: Option<(&[u8], blake3::Hash)>,
+        sibling: &Path,
+    ) {
         let (name, path) = self.entry_by_hash(hex_hash, tag);
         // A cache that cannot be written only costs the next build time.
-        let bytes = out.unwrap_or(NO_SHRINK);
-        if write_atomic(&path, bytes).is_ok() {
+        let (bytes, digest) = encoded.unwrap_or_else(|| (NO_SHRINK, blake3::hash(NO_SHRINK)));
+        // APFS hard links add expensive metadata work.
+        let link = || {
+            encoded.is_some()
+                && !cfg!(target_os = "macos")
+                && (std::fs::hard_link(sibling, &path).is_ok()
+                    || path
+                        .parent()
+                        .is_some_and(|shard| std::fs::create_dir_all(shard).is_ok())
+                        && std::fs::hard_link(sibling, &path).is_ok())
+        };
+        // An entry already there failed its checksum: replace it.
+        if link() || write_atomic(&path, bytes).is_ok() {
             self.used
                 .lock()
                 .expect("cache set")
-                .insert(name, blake3::hash(bytes).to_hex().to_string());
+                .insert(name, digest.to_hex().to_string());
         }
     }
 
@@ -482,9 +562,9 @@ impl Cache {
     /// is writing entries meanwhile.
     fn prune(&self) {
         let used = self.used.lock().expect("cache set");
-        if let Ok(bytes) = serde_json::to_vec(&*used) {
-            let _ = write_atomic(&self.dir.join("checksums.json"), &bytes);
-        }
+        let _ = write_atomic_with(&self.dir.join("checksums.json"), |w| {
+            serde_json::to_writer(w, &*used).map_err(io::Error::other)
+        });
         let Ok(dirs) = std::fs::read_dir(&self.dir) else {
             return;
         };

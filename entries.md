@@ -7,6 +7,40 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust page-count scaling · 21 December 2026
+
+Cold `krate-rs build` of N Markdown pages under one `_layout.tsx`, 12 cores,
+ext4, cgroup limit 8 GB without swap. Before and after ran back to back on
+a shared host; peak is `memory.peak`, which includes page cache.
+
+| Pages | Before | After | Peak before | Peak after |
+| --- | --- | --- | --- | --- |
+| 1,000 | 1.60 s | 0.75 s | 122.9 MB | 100.1 MB |
+| 10,000 | 15.50 s | 6.02 s | 764.2 MB | 448.1 MB |
+| 100,000 | 229.70 s | 67.75 s | 6,917.5 MB | 3,551.5 MB |
+
+- Pages compile in windows of 1,024. A page that ships no client or server
+  code then keeps only its document, and the compiler drops its module. A
+  module another page imports is compiled again for the bundle. Dev
+  sessions keep everything.
+- Generated Markdown modules were rendered four to five times per page and
+  are now read once. The scan for two files with one URL was quadratic.
+- Build cache records go into one append-only pack per build, rewritten
+  when mostly dead. Compressed siblings are hard links to their cache
+  entry on cold builds too (not on macOS). Publication reuses their
+  digests instead of reading the output again.
+- Output was byte-identical for 1,000 pages and for `packages/web` (1,191
+  files). `released_static_modules_still_reach_the_pages_that_import_them`
+  compares cold and cached builds across windows.
+- Remaining: most of the 100,000-page peak is page cache and inodes of the
+  300,000 output files; process memory was about 0.9 GB. Pages that ship
+  client code keep their modules until bundling, so sites of many
+  interactive pages do not gain this. macOS and Windows are unmeasured.
+- Four tests fail with and without this change: `scan_matches_go`,
+  `examples_matches_go`, `a_docs_edit_drops_only_the_pages_it_changes`, and
+  `small_forwarders_can_cross_the_ordinary_module_budget` in debug builds
+  (stack overflow, passes with `RUST_MIN_STACK=8388608`).
+
 ## Authentication in the Rust server · 21 December 2026
 
 - The Rust build ignored the `auth` block of krate.config.ts, so its

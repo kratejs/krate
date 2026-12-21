@@ -19,6 +19,7 @@
 //! These are the URLs and files a deployed Krate site has, so they follow
 //! the established layout exactly.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use krate_diag::Diagnostic;
@@ -26,7 +27,7 @@ use krate_diag::Diagnostic;
 use crate::site::{SegmentKind as ParamKind, segment_param};
 
 /// The role of a page file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageKind {
     Page,
     /// A not-found, error, forbidden or unauthorized page: written as
@@ -102,6 +103,7 @@ pub fn scan(pages_dir: &Path) -> Scan {
     walk(pages_dir, &mut files);
     files.sort();
     let mut out = Scan::default();
+    let mut layouts = HashMap::new();
     for f in files {
         let rel_path = f.strip_prefix(pages_dir).unwrap_or(&f);
         let rel_full = rel_path.to_string_lossy().replace('\\', "/");
@@ -170,7 +172,10 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 url_of(r)
             }
         };
-        let layouts = layouts_of(&f, pages_dir);
+        let layouts = f
+            .parent()
+            .map(|dir| layouts_of(dir, pages_dir, &mut layouts))
+            .unwrap_or_default();
         out.routes.push(RouteFile {
             source: f,
             rel,
@@ -182,12 +187,10 @@ pub fn scan(pages_dir: &Path) -> Scan {
     // Two files for one URL (index.tsx and home.tsx, about.tsx and
     // about/index.tsx): the first in path order wins, the other is an
     // error.
-    let mut seen: Vec<(String, PageKind, PathBuf)> = Vec::new();
+    let mut seen: HashMap<(String, PageKind), PathBuf> = HashMap::with_capacity(out.routes.len());
     out.routes.retain(|r| {
-        if let Some((_, _, first)) = seen
-            .iter()
-            .find(|(p, k, _)| *p == r.pattern && *k == r.kind)
-        {
+        let key = (r.pattern.clone(), r.kind);
+        if let Some(first) = seen.get(&key) {
             out.diagnostics.push(
                 Diagnostic::error(format!(
                     "{} and {} are both the page for {}",
@@ -199,7 +202,7 @@ pub fn scan(pages_dir: &Path) -> Scan {
             );
             return false;
         }
-        seen.push((r.pattern.clone(), r.kind, r.source.clone()));
+        seen.insert(key, r.source.clone());
         true
     });
     out
@@ -222,7 +225,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = e.file_name();
         let name = name.to_string_lossy();
         let path = e.path();
-        if path.is_dir() {
+        if entry_is_dir(&e) {
             // Parallel route slots (@name) render inside their layout.
             // Keep `.well-known` for RFC 8615 routes (e.g. security.txt).
             if name.starts_with('@')
@@ -238,20 +241,38 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `_layout` files from the pages directory down to the file's directory.
-fn layouts_of(file: &Path, pages_dir: &Path) -> Vec<PathBuf> {
-    let mut layouts = Vec::new();
-    let mut dir = file.parent();
-    while let Some(d) = dir {
-        if let Some(l) = LAYOUT_NAMES.iter().map(|n| d.join(n)).find(|p| p.is_file()) {
-            layouts.push(l);
-        }
-        if d == pages_dir || !d.starts_with(pages_dir) {
-            break;
-        }
-        dir = d.parent();
+/// Whether a directory entry is a directory, links followed. The entry's
+/// own type answers without a stat for all but links.
+pub(crate) fn entry_is_dir(e: &std::fs::DirEntry) -> bool {
+    match e.file_type() {
+        Ok(t) if !t.is_symlink() => t.is_dir(),
+        _ => e.path().is_dir(),
     }
-    layouts.reverse();
+}
+
+/// `_layout` files from the pages directory down to `dir`. The files of
+/// one directory share them, so each directory is looked up once.
+fn layouts_of(
+    dir: &Path,
+    pages_dir: &Path,
+    known: &mut HashMap<PathBuf, Vec<PathBuf>>,
+) -> Vec<PathBuf> {
+    if let Some(l) = known.get(dir) {
+        return l.clone();
+    }
+    let mut layouts = match dir.parent() {
+        Some(parent) if dir != pages_dir && dir.starts_with(pages_dir) => {
+            layouts_of(parent, pages_dir, known)
+        }
+        _ => Vec::new(),
+    };
+    layouts.extend(
+        LAYOUT_NAMES
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.is_file()),
+    );
+    known.insert(dir.to_path_buf(), layouts.clone());
     layouts
 }
 
@@ -509,5 +530,24 @@ mod tests {
         assert_eq!(blog_error.html_file("/blog"), "blog/500.html");
         assert_eq!(s.routes[1].html_file("/"), "404.html");
         assert_eq!(s.routes[2].html_file("/about"), "about/index.html");
+    }
+
+    #[test]
+    fn first_of_two_files_for_one_url_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("about")).unwrap();
+        for f in ["about.tsx", "about/index.tsx", "about/404.tsx", "home.tsx"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        let s = scan(dir.path());
+        let rels: Vec<&str> = s.routes.iter().map(|r| r.rel.as_str()).collect();
+        // The status page of /about has its URL but is another kind.
+        assert_eq!(rels, ["about/404", "about/index", "home"]);
+        assert_eq!(s.diagnostics.len(), 1);
+        assert!(
+            s.diagnostics[0]
+                .message
+                .contains("are both the page for /about")
+        );
     }
 }

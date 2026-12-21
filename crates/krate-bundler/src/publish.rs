@@ -392,7 +392,8 @@ fn remove_tree(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn remove_siblings(dirs: &[PathBuf]) {
+/// Threads for file system work over a whole output.
+fn file_workers() -> usize {
     let mut workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(6);
@@ -405,6 +406,11 @@ fn remove_siblings(dirs: &[PathBuf]) {
             workers = workers.min(n);
         }
     }
+    workers
+}
+
+fn remove_siblings(dirs: &[PathBuf]) {
+    let workers = file_workers();
     let clear = |paths: &[PathBuf]| {
         for path in paths {
             let _ = std::fs::remove_dir_all(path);
@@ -848,14 +854,27 @@ fn missing_references_in_set(
         }
         missing
     };
-    if html_files.len() < 16 || rayon::current_thread_index().is_none() {
-        html_files.into_iter().flat_map(check_one).collect()
-    } else {
-        use rayon::prelude::*;
-        let per_page: Vec<Vec<(String, String)>> =
-            html_files.par_iter().map(|rel| check_one(rel)).collect();
-        per_page.into_iter().flatten().collect()
+    if html_files.len() < 256 {
+        return html_files.into_iter().flat_map(check_one).collect();
     }
+    // Scoped threads: publication must not start the global Rayon pool,
+    // which would outlive it.
+    let chunk = html_files.len().div_ceil(file_workers());
+    std::thread::scope(|scope| {
+        let check_one = &check_one;
+        let running: Vec<_> = html_files
+            .chunks(chunk)
+            .map(|files| {
+                scope.spawn(move || -> Vec<(String, String)> {
+                    files.iter().flat_map(|rel| check_one(rel)).collect()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|t| t.join().expect("checking references"))
+            .collect()
+    })
 }
 
 /// [`missing_references`] for pages served under a base path ("/docs"):

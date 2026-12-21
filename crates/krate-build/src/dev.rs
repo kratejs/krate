@@ -863,7 +863,7 @@ impl DevSession {
             shell: shared.shell.clone(),
             pages: targets
                 .iter()
-                .map(|t| (t.page.page.html_file.clone(), t.page.clone()))
+                .map(|t| (t.page.page.html_file.clone(), Arc::new(t.page.clone())))
                 .collect(),
             images: shared.images.clone(),
             icons: shared.icons.clone(),
@@ -1551,7 +1551,11 @@ fn status_dir_matches(dir: &str, path: &str) -> bool {
         return true;
     }
     let d_segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    let p_segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let p_segs: Vec<&str> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     if p_segs.len() < d_segs.len() {
         return false;
     }

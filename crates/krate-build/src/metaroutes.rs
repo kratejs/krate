@@ -125,7 +125,7 @@ fn walk(pages_dir: &Path, dir: &Path, out: &mut Vec<RouteFile>) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
+        if crate::routes::entry_is_dir(&e) {
             if !name.starts_with('@') && name != "node_modules" && !name.starts_with('.') {
                 walk(pages_dir, &p, out);
             }

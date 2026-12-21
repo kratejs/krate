@@ -65,7 +65,9 @@ pub(crate) fn optimize_client_modules(
     // Pages whose server HTML already renders their static markdown prose.
     let mut static_html_pages: FxHashMap<String, String> = FxHashMap::default();
     for c in compiled {
+        // A page that ships no code has no module to prune.
         if !c.body.is_empty()
+            && compiled_modules.contains_key(c.page.source.to_string_lossy().as_ref())
             && !c.request_time
             && !c.server_only
             && (c.page.slug.starts_with("krate-docs-")

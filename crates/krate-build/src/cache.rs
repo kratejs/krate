@@ -3,8 +3,8 @@
 //! made from is unchanged.
 //!
 //! ```text
-//! objects/ab/<hash>.json   content-addressed records, written once
-//!                          (temporary file, then rename)
+//! packs/<name>.pack        content-addressed records, one append-only
+//!                          file per build (see [`crate::packs`])
 //! index.json               what each page, module and bundle key maps to,
 //!                          with the inputs it read
 //! writer.lock              taken without waiting at the end of a build
@@ -23,9 +23,9 @@
 //! Concurrency: lookups and stores run on the page workers; the index of
 //! this build is behind a mutex and file digests are memoized for the
 //! build. The project build lock covers stores through publication.
-//! Under the additional writer lock, finish retires unreferenced objects
+//! Under the additional writer lock, finish retires unreferenced packs
 //! and removes them after another successful generation. Failed builds
-//! leave objects for the next sweep without advancing the generation.
+//! leave packs for the next sweep without advancing the generation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -38,14 +38,15 @@ use serde::{Deserialize, Serialize};
 use crate::content::{ContentProvider, Reads};
 use crate::images::{Images, Job};
 use crate::markdown::MarkdownEnv;
+use crate::packs::{Object, Packs, Segments};
 
 /// Bump when the record format or what records mean changes.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MISSING: &str = "missing";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct PageRecord {
-    object: String,
+    object: Object,
     /// (path, digest) of every file read.
     inputs: Vec<(String, String)>,
     reads: Reads,
@@ -55,7 +56,7 @@ struct PageRecord {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BundleRecord {
-    object: String,
+    object: Object,
     inputs: Vec<(String, String)>,
 }
 
@@ -64,9 +65,10 @@ struct Index {
     version: u32,
     compiler: String,
     pages: BTreeMap<String, PageRecord>,
-    modules: BTreeMap<String, String>,
+    modules: BTreeMap<String, Object>,
     bundles: BTreeMap<String, BundleRecord>,
-    /// Objects no longer referenced, and the build that dropped them.
+    segments: Segments,
+    /// Packs no longer referenced, and the build that dropped them.
     retired: BTreeMap<String, u64>,
     generation: u64,
 }
@@ -84,6 +86,7 @@ pub struct Stats {
 #[derive(Debug)]
 pub struct DiskCache {
     dir: PathBuf,
+    packs: Packs,
     compiler: String,
     previous: Index,
     current: Mutex<Index>,
@@ -149,7 +152,18 @@ impl DiskCache {
             previous.pages.clear();
             previous.modules.clear();
             previous.bundles.clear();
+            previous.segments.clear();
         }
+        let packs = Packs::open(
+            dir.join("packs"),
+            previous.segments.clone(),
+            previous
+                .pages
+                .values()
+                .map(|r| &r.object)
+                .chain(previous.modules.values())
+                .chain(previous.bundles.values().map(|r| &r.object)),
+        );
         let current = Index {
             version: VERSION,
             compiler: identity.clone(),
@@ -158,6 +172,7 @@ impl DiskCache {
         };
         DiskCache {
             dir,
+            packs,
             compiler: identity,
             previous,
             current: Mutex::new(current),
@@ -202,30 +217,8 @@ impl DiskCache {
             .all(|(p, d)| self.digest(Path::new(p)).as_deref().unwrap_or(MISSING) == d)
     }
 
-    fn object_path(&self, hash: &str) -> PathBuf {
-        self.dir
-            .join("objects")
-            .join(&hash[..2])
-            .join(format!("{hash}.json"))
-    }
-
-    /// Writes a record (once: its name is its content's digest).
-    fn put_object(&self, bytes: &[u8]) -> Option<String> {
-        let hash = blake3::hash(bytes).to_hex().to_string();
-        let path = self.object_path(&hash);
-        if !path.is_file() {
-            std::fs::create_dir_all(path.parent()?).ok()?;
-            crate::precompress::write_atomic(&path, bytes).ok()?;
-        }
-        Some(hash)
-    }
-
-    fn get_object<T: for<'de> Deserialize<'de>>(&self, hash: &str) -> Option<T> {
-        let bytes = std::fs::read(self.object_path(hash)).ok()?;
-        if blake3::hash(&bytes).to_hex().as_str() != hash {
-            return None;
-        }
-        serde_json::from_slice(&bytes).ok()
+    fn read_object<T: for<'de> Deserialize<'de>>(&self, object: &Object) -> Option<T> {
+        serde_json::from_slice(&self.packs.get(object)?).ok()
     }
 
     fn page_key(&self, page: &Page) -> String {
@@ -266,55 +259,42 @@ impl DiskCache {
         if lock.try_lock().is_err() {
             return;
         }
-        let mut index = self.current.lock().expect("index").clone();
-        let live: BTreeSet<String> = index
+        let mut current = self.current.lock().expect("index");
+        let index = &mut *current;
+        let mut live: Vec<&mut Object> = index
             .pages
-            .values()
-            .map(|r| r.object.clone())
-            .chain(index.modules.values().cloned())
-            .chain(index.bundles.values().map(|r| r.object.clone()))
+            .values_mut()
+            .map(|r| &mut r.object)
+            .chain(index.modules.values_mut())
+            .chain(index.bundles.values_mut().map(|r| &mut r.object))
             .collect();
-        // A failed build can leave objects that never appeared in an index.
-        let mut expired = Vec::new();
-        if let Ok(shards) = std::fs::read_dir(self.dir.join("objects")) {
-            for shard in shards.flatten() {
-                if !shard.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let Ok(files) = std::fs::read_dir(shard.path()) else {
-                    continue;
-                };
-                for file in files.flatten() {
-                    let path = file.path();
-                    let Some(hash) = path.file_stem().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    if live.contains(hash)
-                        || blake3::Hash::from_hex(hash).is_err()
-                        || path != self.object_path(hash)
-                    {
-                        continue;
-                    }
-                    if self
-                        .previous
-                        .retired
-                        .get(hash)
-                        .is_some_and(|g| *g < index.generation)
-                    {
-                        expired.push(path);
-                    } else {
-                        index.retired.insert(hash.to_owned(), index.generation);
-                    }
-                }
-            }
-        }
-        let Ok(bytes) = serde_json::to_vec(&index) else {
+        let Some(segments) = self.packs.finish(&mut live) else {
             return;
         };
-        if crate::precompress::write_atomic(&self.dir.join("index.json"), &bytes).is_ok() {
+        index.segments = segments;
+        // A failed build can leave packs that never appeared in an index.
+        let referenced: BTreeSet<&str> = index.segments.values().map(String::as_str).collect();
+        let mut expired = Vec::new();
+        for (name, path) in self.packs.files() {
+            if referenced.contains(name.as_str()) {
+                continue;
+            }
+            let retired = self.previous.retired.get(&name);
+            if retired.is_some_and(|g| *g < index.generation) {
+                expired.push(path);
+            } else {
+                index.retired.insert(name, index.generation);
+            }
+        }
+        let written = crate::precompress::write_atomic_with(&self.dir.join("index.json"), |w| {
+            serde_json::to_writer(w, &*index).map_err(std::io::Error::other)
+        });
+        if written.is_ok() {
             for path in expired {
                 let _ = std::fs::remove_file(path);
             }
+            // Records of versions before the packs, one file each.
+            let _ = std::fs::remove_dir_all(self.dir.join("objects"));
         }
     }
 
@@ -367,7 +347,7 @@ impl BuildCache for DiskCache {
         let hit = self.inputs_valid(&record.inputs)
             && self.content_digest(&record.reads) == record.reads_digest;
         let compiled: Option<CompiledPage> = if hit {
-            self.get_object(&record.object)
+            self.read_object(&record.object)
         } else {
             None
         };
@@ -386,7 +366,7 @@ impl BuildCache for DiskCache {
         let Ok(bytes) = serde_json::to_vec(compiled) else {
             return;
         };
-        let Some(object) = self.put_object(&bytes) else {
+        let Some(object) = self.packs.put(&bytes) else {
             return;
         };
         let (inputs, images) = self.page_inputs(page, inputs);
@@ -412,12 +392,12 @@ impl BuildCache for DiskCache {
     fn module(&self, path: &str, source: &str) -> Option<CachedModule> {
         let key = digest_str(&format!("{}\n{path}\n{source}", self.compiler));
         let object = self.previous.modules.get(&key)?;
-        let m: CachedModule = self.get_object(object)?;
+        let m: CachedModule = self.read_object(object)?;
         self.current
             .lock()
             .expect("index")
             .modules
-            .insert(key, object.clone());
+            .insert(key, *object);
         self.stats.lock().expect("stats").module_hits += 1;
         Some(m)
     }
@@ -427,7 +407,7 @@ impl BuildCache for DiskCache {
         let Ok(bytes) = serde_json::to_vec(module) else {
             return;
         };
-        if let Some(object) = self.put_object(&bytes) {
+        if let Some(object) = self.packs.put(&bytes) {
             self.current
                 .lock()
                 .expect("index")
@@ -442,7 +422,7 @@ impl BuildCache for DiskCache {
         if !self.inputs_valid(&record.inputs) {
             return None;
         }
-        let out = self.get_object(&record.object)?;
+        let out = self.read_object(&record.object)?;
         self.current
             .lock()
             .expect("index")
@@ -457,7 +437,7 @@ impl BuildCache for DiskCache {
         let Ok(bytes) = serde_json::to_vec(output) else {
             return;
         };
-        let Some(object) = self.put_object(&bytes) else {
+        let Some(object) = self.packs.put(&bytes) else {
             return;
         };
         let inputs = output
@@ -521,7 +501,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sweeps_abandoned_objects_across_identity_changes() {
+    fn sweeps_abandoned_packs_across_identity_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let cfg = krate_config::Config::default_for(root);
@@ -538,26 +518,33 @@ mod tests {
         let open =
             |id: &str| DiskCache::open(root, id.into(), None, images.clone(), markdown.clone());
         let keep = |cache: &DiskCache, text: &str| {
-            let hash = cache.put_object(text.as_bytes()).unwrap();
-            cache
-                .current
-                .lock()
-                .unwrap()
-                .modules
-                .insert(text.into(), hash.clone());
-            cache.object_path(&hash)
+            let object = cache.packs.put(text.as_bytes()).unwrap();
+            let index = &mut cache.current.lock().unwrap().modules;
+            index.insert(text.into(), object);
         };
+        let files = |cache: &DiskCache| -> BTreeSet<String> {
+            cache.packs.files().into_iter().map(|(n, _)| n).collect()
+        };
+        let legacy = root.join(".krate/cache/build/objects/ab");
+        std::fs::create_dir_all(&legacy).unwrap();
         let first = open("one");
-        let old = keep(&first, "old");
-        let reused = keep(&first, "reused");
+        keep(&first, "old");
         first.finish();
+        assert!(!legacy.exists());
+        let old = files(&first);
+        assert_eq!(old.len(), 1);
 
-        let abandoned = keep(&open("one"), "abandoned");
+        // Never indexed: a build that failed after storing it.
+        let failed = open("one");
+        keep(&failed, "abandoned");
+        drop(failed);
         let second = open("two");
         assert!(second.previous.modules.is_empty());
         second.finish();
-        assert!(old.exists() && abandoned.exists());
+        let abandoned = files(&second);
+        assert!(abandoned.is_superset(&old) && abandoned.len() == 2);
 
+        // Without the writer lock nothing is swept or indexed.
         let interrupted = open("three");
         let writer = std::fs::File::options()
             .write(true)
@@ -566,12 +553,15 @@ mod tests {
         writer.lock().unwrap();
         interrupted.finish();
         drop(writer);
-        assert!(old.exists() && abandoned.exists());
+        assert_eq!(files(&interrupted), abandoned);
 
         let third = open("three");
-        keep(&third, "reused");
+        keep(&third, "kept");
         third.finish();
-        assert!(reused.exists());
-        assert!(!old.exists() && !abandoned.exists());
+        let left = files(&third);
+        assert_eq!(left.len(), 1);
+        assert!(left.is_disjoint(&abandoned));
+        let object = open("three").previous.modules["kept"];
+        assert_eq!(third.packs.get(&object).unwrap(), b"kept");
     }
 }

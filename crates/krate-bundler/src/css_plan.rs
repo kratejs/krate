@@ -216,6 +216,7 @@ pub(crate) fn plan_and_write_all(
         has_signals: bool,
         ua_variants: bool,
     }
+    let mut code_part: Option<Option<usize>> = None;
     let mut page_inputs: Vec<PageInput> = Vec::with_capacity(compiled.len());
 
     for c in compiled {
@@ -257,12 +258,7 @@ pub(crate) fn plan_and_write_all(
         let mut signal_parts: Vec<String> = Vec::new();
         let mut nojs = String::new();
         let mut has_signals = false;
-        let kept = if c.reached.is_empty() {
-            &c.modules
-        } else {
-            &c.reached
-        };
-        for path in kept {
+        for path in c.kept_modules() {
             if let Some(sheet) = generated_map.get(path) {
                 signal_parts.push(names.apply(sheet).into_owned());
                 has_signals = true;
@@ -279,9 +275,9 @@ pub(crate) fn plan_and_write_all(
         // Cascade order matches write_page: code_css, generated (signals + scope), imported sheets.
         if let Some(code_css) = &cfg.code_css
             && c.body.contains("class=\"chroma")
-            && let Some(id) = intern_part(code_css.clone())
         {
-            part_ids.push(id);
+            // One stylesheet for the whole site: hash it once.
+            part_ids.extend(*code_part.get_or_insert_with(|| intern_part(code_css.clone())));
         }
         for sp in signal_parts {
             if let Some(id) = intern_part(sp) {

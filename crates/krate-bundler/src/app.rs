@@ -507,6 +507,64 @@ pub struct CompiledPage {
     /// which then uses `modules`.
     #[serde(default)]
     pub reached: Vec<String>,
+    /// A module the page keeps has CSS signal styles.
+    #[serde(default)]
+    pub signal_styles: bool,
+}
+
+impl CompiledPage {
+    /// The modules whose CSS signal styles ship with the page.
+    pub(crate) fn kept_modules(&self) -> &[String] {
+        if self.reached.is_empty() {
+            &self.modules
+        } else {
+            &self.reached
+        }
+    }
+}
+
+/// How many pages are compiled before what they no longer need is
+/// released. Sites smaller than this are one window.
+const PAGE_WINDOW: usize = 1024;
+
+fn has_errors(c: &CompiledPage) -> bool {
+    c.diagnostics.iter().any(|d| d.severity == Severity::Error)
+}
+
+/// Whether nothing of the page's module is needed once its HTML is
+/// rendered: it ships no hydration entry or island, and the server renders
+/// nothing of it per request.
+fn settles(c: &CompiledPage) -> bool {
+    !ships_entry(c)
+        && !c.server_only
+        && !c.request_time
+        && c.server_islands.is_none()
+        && c.holes.is_empty()
+        && !has_errors(c)
+}
+
+/// Drops what only bundling reads from a page that is in no bundle, adds
+/// the modules it shares with other pages to `shared`, and returns its own
+/// module's path.
+fn settle(c: &mut CompiledPage, shared: &mut BTreeSet<String>) -> String {
+    let own = c.page.source.to_string_lossy().into_owned();
+    for m in &c.modules {
+        if *m != own && !shared.contains(m) {
+            shared.insert(m.clone());
+        }
+    }
+    // The stylesheets of CSS signals are looked up by module.
+    if !c.signal_styles {
+        c.reached = Vec::new();
+    } else if c.reached.is_empty() {
+        c.reached = std::mem::take(&mut c.modules);
+    }
+    c.modules = Vec::new();
+    c.ids = None;
+    c.rendered_icons = BTreeSet::new();
+    c.layout_children = Vec::new();
+    c.body.shrink_to_fit();
+    own
 }
 
 /// The built app.
@@ -687,9 +745,13 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
 fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<Diagnostic>> {
     let mut timings = Vec::new();
     let t0 = Instant::now();
-    let pages = match &cfg.pages {
-        Some(p) => p.clone(),
-        None => discover_pages(&cfg.pages_dir).0,
+    let discovered;
+    let pages: &[Page] = match &cfg.pages {
+        Some(p) => p,
+        None => {
+            discovered = discover_pages(&cfg.pages_dir).0;
+            &discovered
+        }
     };
     if pages.is_empty() {
         return Err(vec![Diagnostic::error(format!(
@@ -729,7 +791,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         None => Arc::new(
             TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
                 .with_sources(cfg.module_source.clone())
-                .with_actions(cfg.actions.clone(), action_runtime(cfg)),
+                .with_actions(cfg.actions.clone(), action_runtime(cfg))
+                .with_source_memo(),
         ),
     };
     // Pages and layouts run on the Krate runtime whatever they import.
@@ -768,123 +831,153 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // shared layouts and imported modules are parsed and analyzed once per
     // worker instead of once per page, and every worker drops its arena
     // immediately when page compilation finishes (before Rolldown bundling).
+    //
+    // The pages go in windows. After each one, a page that ships no client
+    // or server code keeps only what its document needs, and the compiler
+    // forgets its module (see `settle`): what stays in memory for a page
+    // is its HTML, not the analysis that produced it.
     const MAX_WORKER_ARENA_BYTES: usize = 24 * 1024 * 1024;
-    let meta_flags = std::sync::Mutex::new(BTreeMap::new());
-    let hits = std::sync::atomic::AtomicUsize::new(0);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<(CompiledPage, bool)>>> = (0..pages.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    rayon::broadcast(|_| {
-        let mut alloc = Allocator::default();
-        loop {
-            let mut done = false;
-            {
-                let mut cache = krate_ir::modules::ModuleCache::new();
-                loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= pages.len() {
-                        done = true;
-                        break;
-                    }
-                    let p = &pages[idx];
-                    let item = if let Some(cache_hit) = cfg.cache.as_ref().and_then(|c| c.page(p))
-                    {
-                        hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        (cache_hit, true)
-                    } else {
-                        let c = compile_page_in(
-                            &alloc,
-                            Some(&mut cache),
-                            p,
-                            &ctx,
-                            &tiers,
-                            &compiler,
-                            cfg,
-                            loading_module(&p.source, &cfg.pages_dir).as_deref(),
-                            &meta_flags,
-                        );
-                        (c, false)
-                    };
-                    *slots[idx].lock().expect("page result slot") = Some(item);
-                    if alloc.capacity() > MAX_WORKER_ARENA_BYTES {
-                        break;
-                    }
-                }
-            }
-            if done {
-                break;
-            }
-            // Drop the overgrown arena so slabs return to the allocator
-            // instead of staying pinned at the high-water mark.
-            alloc = Allocator::default();
-        }
-    });
-    let mut hit_flags: Vec<bool> = Vec::with_capacity(pages.len());
+    // A dev session shares its analyzer and builds the same pages again.
+    let release = cfg.tiers.is_none();
+    let loading = LoadingModules::new(&cfg.pages_dir);
     let mut compiled: Vec<CompiledPage> = Vec::with_capacity(pages.len());
-    for slot in slots {
-        let (c, is_hit) = slot
-            .into_inner()
-            .expect("page result slot")
-            .expect("every page compiled");
-        compiled.push(c);
-        hit_flags.push(is_hit);
-    }
-    let t_meta = Instant::now();
-    let meta_flags = meta_flags.into_inner().expect("metadata flags");
-    crate::metadata::apply_all(&mut compiled, &hit_flags, &meta_flags, cfg, &tiers, &compiler);
-    let t_meta_elapsed = t_meta.elapsed();
-    if let Some(bc) = &cfg.cache {
-        for (c, &is_hit) in compiled.iter().zip(&hit_flags) {
-            if !is_hit && !c.diagnostics.iter().any(|d| d.severity == Severity::Error) {
-                bc.store_page(&c.page, c, &c.inputs.iter().cloned().collect());
+    let mut cache_hits = 0;
+    // Modules the bundles may load, beyond those of the pages in `compiled`.
+    let mut shared_modules: BTreeSet<String> = BTreeSet::new();
+    let mut settled: BTreeSet<String> = BTreeSet::new();
+    let mut t_meta_elapsed = Duration::ZERO;
+    for window in pages.chunks(PAGE_WINDOW) {
+        let meta_flags = std::sync::Mutex::new(BTreeMap::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<(CompiledPage, bool)>>> = (0..window.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        rayon::broadcast(|_| {
+            let mut alloc = Allocator::default();
+            loop {
+                let mut done = false;
+                {
+                    let mut cache = krate_ir::modules::ModuleCache::new();
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(p) = window.get(idx) else {
+                            done = true;
+                            break;
+                        };
+                        let item = if let Some(hit) = cfg.cache.as_ref().and_then(|c| c.page(p)) {
+                            (hit, true)
+                        } else {
+                            let c = compile_page_in(
+                                &alloc,
+                                Some(&mut cache),
+                                p,
+                                &ctx,
+                                &tiers,
+                                &compiler,
+                                cfg,
+                                loading.of(&p.source).as_deref(),
+                                &meta_flags,
+                            );
+                            (c, false)
+                        };
+                        *slots[idx].lock().expect("page result slot") = Some(item);
+                        if alloc.capacity() > MAX_WORKER_ARENA_BYTES {
+                            break;
+                        }
+                    }
+                }
+                if done {
+                    break;
+                }
+                // Drop the overgrown arena so slabs return to the allocator
+                // instead of staying pinned at the high-water mark.
+                alloc = Allocator::default();
             }
+        });
+        let (mut part, hit_flags): (Vec<CompiledPage>, Vec<bool>) = slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .expect("page result slot")
+                    .expect("every page compiled")
+            })
+            .unzip();
+        let t_meta = Instant::now();
+        let meta_flags = meta_flags.into_inner().expect("metadata flags");
+        crate::metadata::apply_all(&mut part, &hit_flags, &meta_flags, cfg, &tiers, &compiler);
+        t_meta_elapsed += t_meta.elapsed();
+        for (c, _) in part.iter_mut().zip(&hit_flags).filter(|(_, hit)| !**hit) {
+            c.signal_styles = compiler.has_signal_styles(c.kept_modules());
         }
-    }
-    let mut hit_modules: BTreeSet<String> = BTreeSet::new();
-    let mut hit_krate_islands: BTreeMap<String, String> = BTreeMap::new();
-    for (c, is_hit) in compiled.iter().zip(&hit_flags) {
-        if !*is_hit {
-            continue;
+        if let Some(bc) = &cfg.cache {
+            part.par_iter()
+                .zip(&hit_flags)
+                .filter(|(c, hit)| !**hit && !has_errors(c))
+                .for_each(|(c, _)| {
+                    bc.store_page(&c.page, c, &c.inputs.iter().cloned().collect());
+                });
         }
-        hit_modules.extend(c.modules.iter().cloned());
-        if let Some(server) = &c.server_islands {
-            for island in &server.islands {
-                if island.tier == Tier::Krate {
-                    hit_krate_islands
-                        .entry(crate::server_islands::island_module_path(island))
-                        .or_insert_with(|| island.source.clone());
+        cache_hits += hit_flags.iter().filter(|hit| **hit).count();
+        // Modules a cached page did not compile. A page that will settle
+        // needs its own only for its CSS signal styles.
+        let mut hit_modules: BTreeSet<&str> = BTreeSet::new();
+        let mut hit_krate_islands: BTreeMap<String, &str> = BTreeMap::new();
+        for (c, _) in part.iter().zip(&hit_flags).filter(|(_, hit)| **hit) {
+            let own = (release && settles(c) && !c.signal_styles)
+                .then(|| c.page.source.to_string_lossy());
+            hit_modules.extend(
+                c.modules
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|m| own.as_deref() != Some(m)),
+            );
+            if let Some(server) = &c.server_islands {
+                for island in &server.islands {
+                    if island.tier == Tier::Krate {
+                        hit_krate_islands
+                            .entry(crate::server_islands::island_module_path(island))
+                            .or_insert(&island.source);
+                    }
                 }
             }
         }
-    }
-    if !hit_modules.is_empty() || !hit_krate_islands.is_empty() {
-        let mods: Vec<String> = hit_modules.into_iter().collect();
+        let mods: Vec<&str> = hit_modules.into_iter().collect();
         mods.par_iter().for_each(|m| {
             if let Ok(src) = compiler.read(m) {
                 compiler.compile(m, &src);
             }
         });
-        let islands: Vec<(String, String)> = hit_krate_islands.into_iter().collect();
+        let islands: Vec<(String, &str)> = hit_krate_islands.into_iter().collect();
         islands.par_iter().for_each(|(path, src)| {
             compiler.compile(path, src);
         });
+        if release {
+            let mut done: BTreeSet<String> = BTreeSet::new();
+            for c in part.iter_mut().filter(|c| settles(c)) {
+                done.insert(settle(c, &mut shared_modules));
+            }
+            compiler.release(done.iter().map(String::as_str));
+            settled.extend(done);
+        }
+        compiled.extend(part);
     }
+    // A settled page's module that another page imports is part of that
+    // page's code: compile it again if it was released before or after.
+    shared_modules.extend(compiled.iter().flat_map(|c| &c.modules).cloned());
+    settled.retain(|m| shared_modules.contains(m));
+    settled.par_iter().for_each(|m| {
+        compiler.compile_path(m);
+    });
+    drop(settled);
     let t_pages_done = t0.elapsed();
     // Precompile transitive imports once across all unique page modules
     // rather than repeating the walk per page.
     let t_pre = Instant::now();
-    let all_modules: Vec<String> = compiled
-        .iter()
-        .flat_map(|c| c.modules.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !all_modules.is_empty() {
+    if !shared_modules.is_empty() {
+        let all_modules: Vec<String> = shared_modules.into_iter().collect();
         precompile_imports(&all_modules, &tiers, &compiler);
     }
     let t_pre_elapsed = t_pre.elapsed();
-    let cache_hits = hits.into_inner();
     let cache_misses = compiled.len() - cache_hits;
     // Async pages rendered at build time, with their islands' props.
     let t_prerender = Instant::now();
@@ -905,17 +998,15 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
 
     // A page with errors is reported and left out; the others build.
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    for c in &compiled {
-        for d in &c.diagnostics {
-            if !diagnostics.contains(d) {
-                diagnostics.push(d.clone());
-            }
+    let mut reported: std::collections::HashSet<&Diagnostic> = Default::default();
+    for d in compiled.iter().flat_map(|c| &c.diagnostics) {
+        if reported.insert(d) {
+            diagnostics.push(d.clone());
         }
     }
-    let compiled: Vec<CompiledPage> = compiled
-        .into_iter()
-        .filter(|c| !c.diagnostics.iter().any(|d| d.severity == Severity::Error))
-        .collect();
+    drop(reported);
+    compiled.retain(|c| !has_errors(c));
+    let compiled = compiled;
     if compiled.is_empty() {
         return Err(diagnostics);
     }
@@ -1656,12 +1747,8 @@ fn scope_names(
 ) -> crate::scope_names::ScopeNames {
     let signal_css = compiler.signal_css.lock().expect("signal styles");
     let sheets = compiled.iter().flat_map(|c| {
-        let kept = if c.reached.is_empty() {
-            &c.modules
-        } else {
-            &c.reached
-        };
-        kept.iter()
+        c.kept_modules()
+            .iter()
             .filter_map(|p| signal_css.get(p).map(String::as_str))
             .chain(std::iter::once(c.scope_css.as_str()))
     });
@@ -2370,6 +2457,7 @@ fn compile_page_in<'a>(
     let has_server_islands = server_islands.is_some();
     CompiledPage {
         inputs,
+        signal_styles: false,
         reached: reached
             .modules
             .iter()
@@ -2502,9 +2590,36 @@ fn has_directive_comment(source: &str, directive: &str) -> bool {
 }
 
 /// The nearest loading.tsx (or .ts, .jsx, .js) from a page's directory up
-/// to the pages directory.
-fn loading_module(page: &Path, pages_dir: &Path) -> Option<PathBuf> {
-    let mut dir = page.parent();
+/// to the pages directory, looked up once per directory.
+struct LoadingModules<'p> {
+    pages_dir: &'p Path,
+    known: std::sync::RwLock<rustc_hash::FxHashMap<PathBuf, Option<PathBuf>>>,
+}
+
+impl<'p> LoadingModules<'p> {
+    fn new(pages_dir: &'p Path) -> Self {
+        LoadingModules {
+            pages_dir,
+            known: Default::default(),
+        }
+    }
+
+    fn of(&self, page: &Path) -> Option<PathBuf> {
+        let dir = page.parent()?;
+        if let Some(found) = self.known.read().expect("loading modules").get(dir) {
+            return found.clone();
+        }
+        let found = loading_module(dir, self.pages_dir);
+        self.known
+            .write()
+            .expect("loading modules")
+            .insert(dir.to_path_buf(), found.clone());
+        found
+    }
+}
+
+fn loading_module(dir: &Path, pages_dir: &Path) -> Option<PathBuf> {
+    let mut dir = Some(dir);
     while let Some(d) = dir {
         for ext in ["tsx", "ts", "jsx", "js"] {
             let f = d.join(format!("loading.{ext}"));

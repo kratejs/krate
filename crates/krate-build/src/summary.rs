@@ -1,7 +1,7 @@
 //! The route size table printed after a build: gzip sizes of each page's
 //! HTML and of the scripts and stylesheets it loads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
@@ -29,8 +29,46 @@ fn kb(n: usize) -> String {
     format!("{:.1} kB", n as f64 / 1000.0)
 }
 
+/// The gzip sizes of the pages the build did not measure itself.
+fn measure_pages(out: &Path, report: &BuildReport) -> HashMap<String, usize> {
+    let files: Vec<&String> = report
+        .routes
+        .iter()
+        .map(|r| &r.html_file)
+        .filter(|f| !report.html_gzip.contains_key(*f))
+        .collect();
+    // A few files are measured as the table reaches them.
+    if files.len() < 64 {
+        return HashMap::new();
+    }
+    let workers = crate::static_threads("KRATE_BUILD_THREADS", files.len());
+    let chunk = files.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let running: Vec<_> = files
+            .chunks(chunk)
+            .map(|files| {
+                scope.spawn(move || -> Vec<(String, usize)> {
+                    files
+                        .iter()
+                        .filter_map(|f| {
+                            let bytes = std::fs::read(out.join(f)).ok()?;
+                            Some(((*f).clone(), gzip_bytes(&bytes)))
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|t| t.join().expect("measuring pages"))
+            .collect()
+    })
+}
+
 /// The table, heaviest routes first (at most 25 rows).
 pub fn table(out: &Path, report: &BuildReport) -> String {
+    let measured = measure_pages(out, report);
+    let page_gzip = |file: &String| report.html_gzip.get(file).or_else(|| measured.get(file));
     let mut cache = BTreeMap::new();
     let mut rows = Vec::with_capacity(report.routes.len());
     let mut shipped = std::collections::HashSet::with_capacity(report.routes.len());
@@ -44,9 +82,7 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
         let Some(p) = pages.get(&r.html_file) else {
             continue;
         };
-        let html = report
-            .html_gzip
-            .get(&r.html_file)
+        let html = page_gzip(&r.html_file)
             .copied()
             .unwrap_or_else(|| gzip_len(&out.join(&r.html_file), &mut cache));
         let js: usize = p
@@ -93,9 +129,7 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
     let total: usize = shipped
         .iter()
         .map(|f| {
-            report
-                .html_gzip
-                .get(*f)
+            page_gzip(f)
                 .copied()
                 .unwrap_or_else(|| gzip_len(&out.join(f), &mut cache))
         })

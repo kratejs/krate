@@ -500,3 +500,95 @@ export default function Page(){return <main>{getCollection('items').map(r=><i>{r
         assert!(html.contains(&format!("<i>{expected}</i>")));
     }
 }
+
+/// Every file of the output but the change report, which describes the
+/// build and not the site.
+fn output(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = Default::default();
+    let dist = root.join("dist");
+    walk(&dist, &dist, &mut out);
+    out.remove(".krate/changes.json");
+    out
+}
+
+/// More pages than one compile window. The static page `early` is compiled
+/// and released in the first window; `late` ships code that imports it and
+/// is compiled in the last one.
+#[test]
+fn released_static_modules_still_reach_the_pages_that_import_them() {
+    let cold = std::cell::RefCell::default();
+    warm_build(
+        |root| {
+            write(
+                root,
+                "src/pages/early.tsx",
+                "export function label(n) { return 'early-label-' + n; }\nexport default function Early() { return <p>early</p>; }\n",
+            );
+            write(
+                root,
+                "src/pages/styled.tsx",
+                "import { createCSSToggle } from '@krate/runtime';\nexport default function Styled() { const [open, setOpen] = createCSSToggle(false); return <div><button onClick={() => setOpen(!open())}>toggle</button><p showIf={open()}>shown</p></div>; }\n",
+            );
+            write(root, "src/pages/notes/one.md", "# One\n\nBody one.\n");
+            write(
+                root,
+                "src/pages/row/[id].tsx",
+                "export function generateStaticParams() { return Array.from({ length: 1100 }, (_, i) => ({ id: 'r' + i })); }\nexport default function Row({ params }) { return <p>row {params.id}</p>; }\n",
+            );
+            write(
+                root,
+                "src/pages/zlate.tsx",
+                "import { createSignal } from '@krate/runtime';\nimport { label } from './early';\nexport default function Late() { const [n, setN] = createSignal(1); return <button onClick={() => setN(n() + 1)}>{label(n())}</button>; }\n",
+            );
+        },
+        |root, first| {
+            let page = |route: &str| first.app.pages.iter().find(|p| p.route == route).unwrap();
+            for route in [
+                "/early/",
+                "/styled/",
+                "/row/r7/",
+                "/row/r1099/",
+                "/notes/one/",
+            ] {
+                assert!(page(route).scripts.is_empty(), "{route} is static");
+            }
+            let styles = &page("/styled/").stylesheets;
+            assert!(
+                styles
+                    .iter()
+                    .any(|s| read(root, &format!("dist/{s}")).contains(":has(")),
+                "the signal styles of a released module still ship: {styles:?}"
+            );
+            assert!(read(root, "dist/row/r1099/index.html").contains("row r1099"));
+            assert!(read(root, "dist/zlate/index.html").contains("early-label-1"));
+            let scripts = &page("/zlate/").scripts;
+            assert!(
+                scripts
+                    .iter()
+                    .any(|s| read(root, &format!("dist/{s}")).contains("early-label-")),
+                "the bundle has the imported function: {scripts:?}"
+            );
+            *cold.borrow_mut() = output(root);
+        },
+        1105,
+        |root, _| {
+            let warm = output(root);
+            let cold = cold.borrow();
+            assert!(warm.keys().eq(cold.keys()));
+            for (file, bytes) in &warm {
+                assert!(cold[file] == *bytes, "{file} differs in a cached build");
+            }
+        },
+    );
+}

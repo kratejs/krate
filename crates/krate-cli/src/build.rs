@@ -54,6 +54,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         replace_out_dir,
         clear_invalid_content: true,
         measure_html: !no_summary,
+        trim_heap: Some(crate::trim_heap),
         ..Default::default()
     });
     let mut stderr = std::io::stderr().lock();

@@ -100,6 +100,8 @@ pub enum InlineReader {
     Server,
 }
 
+type GeneratedSource = Arc<Result<String, Vec<krate_diag::Diagnostic>>>;
+
 /// Tier analysis with caches shared by all pages (`Send + Sync`).
 pub struct TierAnalyzer {
     resolver: Resolver,
@@ -115,6 +117,11 @@ pub struct TierAnalyzer {
     file_cache: RwLock<FxHashMap<String, Arc<String>>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
+    /// What `sources` returned, kept until the module is released: one
+    /// compilation reads a module several times, and rendering Markdown
+    /// costs more than the rest of a small page. Only a build's own
+    /// analyzer keeps it (see [`Self::with_source_memo`]).
+    generated: Option<RwLock<FxHashMap<String, GeneratedSource>>>,
     /// Server action modules and the runtime module their proxies import.
     actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
 }
@@ -129,6 +136,7 @@ impl TierAnalyzer {
     pub fn new(resolver: Resolver, react_islands: Vec<String>) -> Self {
         TierAnalyzer {
             sources: None,
+            generated: None,
             actions: None,
             resolver,
             react_islands,
@@ -168,6 +176,36 @@ impl TierAnalyzer {
             .clear();
     }
 
+    /// Reads each generated module once until it is released. For analyzers
+    /// that live for one build: a dev session's would miss changes to the
+    /// files a Markdown module embeds.
+    pub fn with_source_memo(mut self) -> Self {
+        self.generated = Some(RwLock::default());
+        self
+    }
+
+    /// Forgets what is cached for modules nothing will read again. A later
+    /// read computes the same values.
+    pub(crate) fn release<'p>(&self, paths: impl Iterator<Item = &'p str>) {
+        let mut modules = self.modules.write().expect("modules");
+        let mut files = self.file_cache.write().expect("file_cache");
+        let mut tiers = self.tiers.write().expect("tiers");
+        let mut server_only = self.server_only_module.write().expect("server_only_module");
+        let mut generated = self
+            .generated
+            .as_ref()
+            .map(|g| g.write().expect("generated"));
+        for p in paths {
+            modules.remove(p);
+            files.remove(p);
+            tiers.remove(p);
+            server_only.remove(p);
+            if let Some(g) = &mut generated {
+                g.remove(p);
+            }
+        }
+    }
+
     /// Clears every cached entry (e.g. after lockfile or action registry changes).
     pub fn invalidate_all(&self) {
         self.packages.write().expect("packages").clear();
@@ -201,7 +239,11 @@ impl TierAnalyzer {
                 continue;
             }
             let imports = self.imports_of(&file);
-            if imports.specifiers.iter().any(|s| is_server_only_specifier(s)) {
+            if imports
+                .specifiers
+                .iter()
+                .any(|s| is_server_only_specifier(s))
+            {
                 found = true;
                 break;
             }
@@ -299,8 +341,20 @@ impl TierAnalyzer {
         {
             return Ok(reg.proxy_module(m, runtime));
         }
-        if let Some(r) = self.sources.as_ref().and_then(|s| s.load(path)) {
-            return r;
+        if let Some(sources) = &self.sources {
+            if let Some(memo) = &self.generated
+                && let Some(r) = memo.read().expect("generated").get(path)
+            {
+                return (**r).clone();
+            }
+            if let Some(r) = sources.load(path) {
+                if let Some(memo) = &self.generated {
+                    memo.write()
+                        .expect("generated")
+                        .insert(path.to_owned(), Arc::new(r.clone()));
+                }
+                return r;
+            }
         }
         self.read_raw_file(path)
     }

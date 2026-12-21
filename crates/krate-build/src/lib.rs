@@ -41,6 +41,7 @@ pub mod markdown;
 pub mod metaroutes;
 pub mod net;
 pub mod ogimage;
+mod packs;
 pub mod pagefind;
 pub mod plugins;
 pub mod precompress;
@@ -84,6 +85,9 @@ pub struct BuildOptions {
     pub clear_invalid_content: bool,
     /// Measure compressed HTML for the CLI summary while writing it.
     pub measure_html: bool,
+    /// Returns freed heap memory to the OS. Called between stages, where
+    /// a large build has just dropped much of what it held.
+    pub trim_heap: Option<fn()>,
 }
 
 /// The quality gates a build ran (`checks` in the config).
@@ -828,7 +832,7 @@ impl Builder {
         };
         let mut remaining = planned.into_iter();
         while remaining.len() > 0 {
-            let batch: Vec<_> = remaining.by_ref().take(size).collect();
+            let batch: Vec<_> = remaining.by_ref().take(size).map(Arc::new).collect();
             let hooks = Arc::new(Hooks {
                 shell: Shell::from_config(&self.config).with_public_dir(self.public_dir()),
                 pages: batch
@@ -865,13 +869,10 @@ impl Builder {
             {
                 return Err(vec![Diagnostic::error("static batching requires script-free pages without islands or server routes. Unset KRATE_STATIC_BATCH_SIZE to build the whole application together")].into());
             }
-            // Only robots exclusions affect the sitemap. Release the other
-            // document heads and each page's render inputs with its batch.
-            heads.extend(
-                std::mem::take(&mut *hooks.heads.lock().expect("heads"))
-                    .into_iter()
-                    .filter(|(_, head)| site::noindex(head)),
-            );
+            // Only robots exclusions affect the sitemap. Release each
+            // page's render inputs with its batch.
+            heads.append(&mut hooks.heads.lock().expect("heads"));
+            drop(hooks);
             let built: BTreeMap<&str, &krate_bundler::BuiltPage> = part
                 .pages
                 .iter()
@@ -881,6 +882,7 @@ impl Builder {
                 batch
                     .into_iter()
                     .filter(|p| built.contains_key(p.page.html_file.as_str()))
+                    .map(Arc::unwrap_or_clone)
                     .map(|p| BuiltRoute {
                         path: p.path,
                         source: self.rel(&p.page.source),
@@ -941,6 +943,9 @@ impl Builder {
             d
         }));
         drop(app);
+        if let Some(trim) = opts.trim_heap {
+            trim();
+        }
         if let (Some(h), Some(run)) = (&plugin_host, &plugin_run) {
             diagnostics.extend(run.take_diagnostics());
             let mut files = h.take_files();
@@ -1092,8 +1097,9 @@ impl Builder {
 
         let t = Instant::now();
         let compress = &self.config.compress;
+        let mut digests = precompress::Digests::new();
         let mut precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
-            let r = precompress::precompress_staged(
+            let (r, known) = precompress::precompress_staged(
                 &staging,
                 &precompress::Options {
                     brotli: compress.brotli.unwrap_or(true),
@@ -1104,6 +1110,7 @@ impl Builder {
                 },
             )
             .map_err(|e| vec![Diagnostic::error(format!("precompressing: {e}"))])?;
+            digests = known;
             Some(r)
         } else {
             None
@@ -1121,8 +1128,9 @@ impl Builder {
         let mut html_gzip = std::collections::HashMap::new();
         generation.publish_with_generated(
             |dir, files| {
+                let mut digests = digests;
                 let Some(queue) = deferred else {
-                    return Ok(BTreeMap::new());
+                    return Ok(digests);
                 };
                 let mut queue = Arc::into_inner(queue).expect("page hooks released");
                 let mut known = queue.flush(
@@ -1142,7 +1150,8 @@ impl Builder {
                         &mut known,
                     )?;
                 }
-                Ok(known)
+                digests.append(&mut known);
+                Ok(digests)
             },
             |dir, files, known| {
                 let current = changes::hash_inventory(dir, &out_rel, files, known)?;
@@ -2162,11 +2171,11 @@ fn page_module_info(path: &Path) -> ModuleInfo {
 struct Hooks {
     deferred: Option<Arc<deferred::Queue>>,
     shell: Shell,
-    pages: BTreeMap<String, PlannedPage>,
+    pages: std::collections::HashMap<String, Arc<PlannedPage>>,
     images: Arc<images::Images>,
     icons: Arc<icons::Icons>,
     cache: Option<Arc<cache::DiskCache>>,
-    /// Final heads by HTML file (for the sitemap's noindex check).
+    /// The heads that keep their page out of the sitemap, by HTML file.
     heads: Mutex<BTreeMap<String, String>>,
     highlighter: Arc<krate_highlight::Registry>,
     /// Markup added before `</body>` by HTML file (the dev client).
@@ -2191,7 +2200,7 @@ impl PageHooks for Hooks {
         let Some(run) = &self.plugins else {
             return krate_bundler::RenderedEdit::default();
         };
-        let planned = self.pages.get(&page.html_file);
+        let planned = self.pages.get(&page.html_file).map(Arc::as_ref);
         let (head, stylesheets) =
             run.rendered(&page.source, &out_name(planned, page), html, has_js);
         krate_bundler::RenderedEdit { head, stylesheets }
@@ -2226,7 +2235,7 @@ impl PageHooks for Hooks {
     }
 
     fn document(&self, page: &Page, doc: &Document<'_>) -> String {
-        let planned = self.pages.get(&page.html_file);
+        let planned = self.pages.get(&page.html_file).map(Arc::as_ref);
         let info = PageInfo {
             path: planned.map_or(page.route.as_str(), |p| p.path.as_str()),
             error_page: planned.is_some_and(|p| matches!(p.kind, PageKind::Status(_))),
@@ -2259,10 +2268,12 @@ impl PageHooks for Hooks {
                 None => html.push_str(tags),
             }
         }
-        self.heads
-            .lock()
-            .expect("heads")
-            .insert(page.html_file.clone(), head);
+        if site::noindex(&head) {
+            self.heads
+                .lock()
+                .expect("heads")
+                .insert(page.html_file.clone(), head);
+        }
         html
     }
 }
@@ -2488,10 +2499,11 @@ fn write_manifest(
         templates,
         extra: manifest,
     };
-    let mut text = serde_json::to_string_pretty(&manifest).expect("serializable manifest");
-    text.push('\n');
-    precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())
-        .map_err(|e| vec![Diagnostic::error(format!("writing the manifest: {e}"))].into())
+    precompress::write_atomic_with(&out.join(".krate/manifest.json"), |mut w| {
+        serde_json::to_writer_pretty(&mut w, &manifest).map_err(std::io::Error::other)?;
+        w.write_all(b"\n")
+    })
+    .map_err(|e| vec![Diagnostic::error(format!("writing the manifest: {e}"))].into())
 }
 
 /// The absolute base a feed's URLs start with: the origin and the base

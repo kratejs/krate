@@ -420,6 +420,9 @@ pub struct Stylesheet {
     pub classes: BTreeMap<String, String>,
 }
 
+/// The hash and length of a source, and the source prepared from it.
+type PreparedSource = (u64, usize, String);
+
 /// Compiles project modules once per build, for every page and bundle
 /// that needs them (`Send + Sync`).
 pub struct ClientCompiler {
@@ -501,8 +504,9 @@ pub struct ClientCompiler {
     /// Cached `krate_frontend::graph::module_info` by module path.
     module_infos:
         std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
-    /// Cached `prepare(path, source)` results keyed by `(path, source_hash, source_len)`.
-    prepared: std::sync::RwLock<rustc_hash::FxHashMap<(String, u64, usize), String>>,
+    /// Cached `prepare(path, source)` results by path, each with the hash
+    /// and length of the source it was made from.
+    prepared: std::sync::RwLock<rustc_hash::FxHashMap<String, Vec<PreparedSource>>>,
     /// Cached `server_islands::analyze` extractions keyed by `(path, client_key_hash)`.
     pub(crate) server_island_extract:
         std::sync::RwLock<rustc_hash::FxHashMap<(String, u64), Arc<crate::islands::Extracted>>>,
@@ -740,21 +744,65 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
-        let key = {
+        let len = source.len();
+        let hash = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             source.hash(&mut h);
-            (path.to_owned(), h.finish(), source.len())
+            h.finish()
         };
-        if let Some(cached) = self.prepared.read().expect("prepared").get(&key) {
+        if let Some((_, _, cached)) = self
+            .prepared
+            .read()
+            .expect("prepared")
+            .get(path)
+            .and_then(|all| all.iter().find(|(h, n, _)| (*h, *n) == (hash, len)))
+        {
             return cached.clone();
         }
         let result = self.prepare_uncached(path, source);
         self.prepared
             .write()
             .expect("prepared")
-            .insert(key, result.clone());
+            .entry(path.to_owned())
+            .or_default()
+            .push((hash, len, result.clone()));
         result
+    }
+
+    /// Drops the compiled form of modules no bundle will load, with every
+    /// analysis cached for them. Their CSS signal styles stay: pages link
+    /// those whether or not they ship code. Compiling one again gives the
+    /// same result.
+    pub(crate) fn release<'p>(&self, paths: impl Iterator<Item = &'p str> + Clone) {
+        self.tiers.release(paths.clone());
+        let mut modules = self.modules.lock().expect("modules");
+        let mut prepared = self.prepared.write().expect("prepared");
+        let mut infos = self.module_infos.write().expect("module_infos");
+        let mut metadata = self.metadata.lock().expect("metadata");
+        let mut reactive = self.reactive_exports.lock().expect("reactive exports");
+        let mut renderers = self.renderer_exports.lock().expect("renderer exports");
+        for p in paths {
+            modules.remove(p);
+            prepared.remove(p);
+            infos.remove(p);
+            reactive.remove(p);
+            renderers.remove(p);
+            for name in ["metadata", "viewport"] {
+                metadata.remove(&format!("{p}\0{name}"));
+            }
+        }
+    }
+
+    /// Whether any of `paths` has CSS signal styles.
+    pub(crate) fn has_signal_styles(&self, paths: &[String]) -> bool {
+        let css = self.signal_css.lock().expect("signal styles");
+        if !css.is_empty() && paths.iter().any(|p| css.contains_key(p)) {
+            return true;
+        }
+        drop(css);
+        let nojs = self.signal_nojs.lock().expect("signal styles");
+        !nojs.is_empty() && paths.iter().any(|p| nojs.contains_key(p))
     }
 
     fn prepare_uncached(&self, path: &str, source: String) -> String {

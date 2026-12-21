@@ -193,9 +193,7 @@ pub fn save(root: &Path, out_rel: &str, current: BTreeMap<String, String>) -> io
     let mut state = read_state(&path).unwrap_or_default();
     state.version = 1;
     state.outputs.insert(out_rel.to_owned(), current);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let bytes = serde_json::to_vec(&state).map_err(io::Error::other)?;
-    crate::precompress::write_atomic(&path, &bytes)
+    crate::precompress::write_atomic_with(&path, |w| {
+        serde_json::to_writer(w, &state).map_err(io::Error::other)
+    })
 }

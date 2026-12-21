@@ -19,7 +19,7 @@ pub fn escape_html(input: &str) -> String {
 }
 
 /// Seriousness of a [`Diagnostic`]. The default is an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     /// Fails the build (the Go zero value, serialized as absent).
@@ -36,7 +36,7 @@ impl Severity {
 }
 
 /// A stable diagnostic identifier such as `KR2001`. Empty means uncatalogued.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Code(pub String);
 
@@ -96,7 +96,7 @@ fn is_zero(n: &i64) -> bool {
 }
 
 /// A single source-located diagnostic. The JSON form matches the Go type.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Diagnostic {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,

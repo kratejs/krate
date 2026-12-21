@@ -96,10 +96,13 @@ impl MarkdownEnv {
         src: &str,
     ) -> Result<String, Vec<krate_diag::Diagnostic>> {
         let (doc, inputs) = self.compile(file, src);
-        self.module_inputs
-            .lock()
-            .expect("module inputs")
-            .insert(file.to_path_buf(), inputs);
+        let mut read = self.module_inputs.lock().expect("module inputs");
+        if inputs.is_empty() {
+            read.remove(file);
+        } else {
+            read.insert(file.to_path_buf(), inputs);
+        }
+        drop(read);
         let errors = doc_diagnostics(&self.root, file, &doc);
         if errors
             .iter()
