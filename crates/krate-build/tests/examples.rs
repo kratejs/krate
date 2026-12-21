@@ -63,7 +63,9 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
             "/react-class/",
             serde_json::json!([
                 { "caught": "no data at build time", "boundary": "ErrorBoundary" },
-                { "contains": "[data-testid=fallback-build]", "has": "no data at build time" },
+                // Server HTML redacts the exception. The browser's retry
+                // still reports the actual local exception to componentDidCatch.
+                { "contains": "[data-testid=fallback-build]", "has": "Server render failed" },
                 { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" }
             ]),
         ),

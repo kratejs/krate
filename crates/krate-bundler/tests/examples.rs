@@ -149,7 +149,9 @@ fn examples_hydrate_in_chromium() {
             "/react-class/",
             serde_json::json!([
                 { "caught": "no data at build time", "boundary": "ErrorBoundary" },
-                { "contains": "[data-testid=fallback-build]", "has": "no data at build time" },
+                // Server HTML redacts the exception. The browser's retry
+                // still reports the actual local exception to componentDidCatch.
+                { "contains": "[data-testid=fallback-build]", "has": "Server render failed" },
                 { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" },
                 { "text": "[data-testid=count]", "is": "n=1 doubled=2" },
                 { "click": "[data-testid=inc]" },
