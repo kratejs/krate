@@ -159,6 +159,9 @@ pub struct Failed {
 /// the docs plugin's site.
 struct Shared {
     md_env: Arc<markdown::MarkdownEnv>,
+    /// The analyzer holds this Markdown environment and caches generated
+    /// modules whose rewrites under .krate are invisible to the watcher.
+    tiers: Mutex<Option<Arc<krate_bundler::tiers::TierAnalyzer>>>,
     images: Arc<crate::images::Images>,
     /// Imported files by URL, for `<Image src={imported}>`.
     imported: krate_bundler::client::AssetIndex,
@@ -199,8 +202,6 @@ pub struct DevSession {
     bundler: krate_bundler::RolldownThreads,
     /// Preloaded runtime manifest reused across dev page builds.
     manifest: Option<Arc<krate_renderer::runtime::RuntimeManifest>>,
-    /// Shared tier analyzer reused across dev page builds (invalidated on edits).
-    tiers: Mutex<Option<Arc<krate_bundler::tiers::TierAnalyzer>>>,
     bootstrap: serde_json::Value,
     /// Where the runtime's modules are served (below the base path).
     runtime_path: String,
@@ -255,7 +256,6 @@ impl DevSession {
             seq: AtomicU64::new(0),
             bundler,
             manifest,
-            tiers: Mutex::default(),
             bootstrap,
             runtime_path,
             builder,
@@ -409,13 +409,13 @@ impl DevSession {
         {
             tw.refresh();
         }
-        if let Some(t) = self.tiers.lock().expect("tiers").as_ref() {
-            t.invalidate(paths);
-        }
-        if let Some(s) = self.shared.lock().expect("shared").as_ref()
-            && let Some(c) = &s.cache
-        {
-            c.forget(paths);
+        if let Some(s) = self.shared.lock().expect("shared").as_ref() {
+            if let Some(t) = s.tiers.lock().expect("tiers").as_ref() {
+                t.invalidate(paths);
+            }
+            if let Some(c) = &s.cache {
+                c.forget(paths);
+            }
         }
     }
 
@@ -425,11 +425,11 @@ impl DevSession {
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
-        *self.tiers.lock().expect("tiers") = None;
-        if let Some(s) = self.shared.lock().expect("shared").as_ref()
-            && let Some(c) = &s.cache
-        {
-            c.forget_all();
+        if let Some(s) = self.shared.lock().expect("shared").as_ref() {
+            *s.tiers.lock().expect("tiers") = None;
+            if let Some(c) = &s.cache {
+                c.forget_all();
+            }
         }
     }
 
@@ -544,6 +544,7 @@ impl DevSession {
         let shared = Arc::new(Shared {
             shell: Shell::from_config(&b.config).with_public_dir(b.public_dir()),
             icons: Arc::new(crate::icons::Icons::new(&b.root)),
+            tiers: Mutex::default(),
             md_env,
             images,
             imported,
@@ -878,7 +879,6 @@ impl DevSession {
             plugins: plugin_run.clone(),
         });
         let mut app = self.base.clone();
-        app.actions = self.actions();
         app.out_dir = staging.clone();
         app.pages = Some(targets.iter().map(|t| t.page.page.clone()).collect());
         app.hooks = Some(hooks.clone());
@@ -897,7 +897,10 @@ impl DevSession {
             .then(|| shared.md_env.theme_css());
         app.manifest = self.manifest.clone();
         let tiers = {
-            let mut slot = self.tiers.lock().expect("tiers");
+            // Keep the registry and its cached proxies together across refresh_actions.
+            let actions = self.actions.read().expect("actions");
+            app.actions = actions.clone();
+            let mut slot = shared.tiers.lock().expect("tiers");
             slot.get_or_insert_with(|| {
                 let action_rt = app
                     .runtime_dist
@@ -1250,11 +1253,12 @@ impl DevSession {
             r.as_ref().map(|r| r.ids()).unwrap_or_default()
         };
         let reg = reg.map(Arc::new);
+        let shared = self.shared.lock().expect("shared");
         let mut cur = self.actions.write().expect("actions");
         let changed = ids(&cur) != ids(&reg);
         *cur = reg;
-        if changed {
-            *self.tiers.lock().expect("tiers") = None;
+        if changed && let Some(s) = shared.as_ref() {
+            *s.tiers.lock().expect("tiers") = None;
         }
         Ok(changed)
     }
