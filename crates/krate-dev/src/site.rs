@@ -611,11 +611,10 @@ impl Inner {
         if paths.iter().any(|p| self.session.touches_actions(p)) {
             match self.session.refresh_actions() {
                 Ok(set_changed) => {
-                    if set_changed && self.session.has_actions() {
-                        self.start_sidecar("server actions were added");
-                    }
-                    self.rebuild_server_routes().await;
                     actions_changed = set_changed;
+                    if !set_changed {
+                        self.rebuild_server_routes().await;
+                    }
                 }
                 Err(d) => {
                     for x in &d {
@@ -698,6 +697,14 @@ impl Inner {
             }
             self.session.rescan();
             self.resolved.lock().expect("resolved").clear();
+            // A client may fetch a new page as soon as its action answers.
+            // Install the route table before exposing the new action bundle.
+            if actions_changed {
+                if self.session.has_actions() {
+                    self.start_sidecar("server actions were added");
+                }
+                self.rebuild_server_routes().await;
+            }
             // Site files written while the routes were scanned again list
             // the old ones.
             self.site_files_stale();
