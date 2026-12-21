@@ -50,8 +50,9 @@ fn ready() -> bool {
 /// The project: a package of Preact-tier components (built against
 /// React), a package that runs on real React (`react.islands`), Krate
 /// components and an async page with a layout.
-fn site(name: &str) -> (PathBuf, AppConfig) {
-    let root = project(name);
+fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
+    let dir = browser_project(name);
+    let root = dir.path().to_path_buf();
     link_package(
         &root,
         "preact",
@@ -185,7 +186,7 @@ export default async function Page() {
     );
     let mut cfg = config(&root);
     cfg.react_islands = vec!["react-widget".into()];
-    (root, cfg)
+    (dir, cfg)
 }
 
 const TITLE: &str = "Hi </script><!-- & \u{2028} end";
@@ -372,9 +373,10 @@ fn a_function_prop_from_a_server_component_fails_the_page() {
     if !ready() {
         return;
     }
-    let (root, cfg) = site("async-islands-function");
+    let (_dir, cfg) = site("async-islands-function");
+    let root = &cfg.root;
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { Badge } from 'ui-lib';
 export default async function Page() {
@@ -527,10 +529,11 @@ fn server_children_of_a_krate_island_render_on_the_server() {
     if !ready() {
         return;
     }
-    let (root, cfg) = site("async-islands-slot");
+    let (_dir, cfg) = site("async-islands-slot");
+    let root = &cfg.root;
     std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
     write(
-        &root,
+        root,
         "src/components/Frame.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export function Frame({ children }: { children?: unknown }) {
@@ -540,7 +543,7 @@ export function Frame({ children }: { children?: unknown }) {
 "#,
     );
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { Frame } from '../components/Frame';
 import { Badge } from 'ui-lib';
@@ -589,10 +592,11 @@ fn an_async_page_that_reads_cookies_renders_per_request() {
     if !ready() {
         return;
     }
-    let (root, cfg) = site("async-islands-dynamic");
+    let (_dir, cfg) = site("async-islands-dynamic");
+    let root = &cfg.root;
     std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
     write(
-        &root,
+        root,
         "src/components/ws.tsx",
         r#""use client";
 import { createContext, useContext } from "react";
@@ -602,7 +606,7 @@ export function WsName() { const ws = useContext(Ws); return <b id="ws">{ws}</b>
 "#,
     );
     write(
-        &root,
+        root,
         "src/components/frame.tsx",
         r#"import { WsProvider } from "./ws";
 export async function Frame({ v, children }: { v: string; children: any }) {
@@ -612,7 +616,7 @@ export async function Frame({ v, children }: { v: string; children: any }) {
 "#,
     );
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { cookies } from "@krate/runtime/server";
 import { Frame } from "../components/frame";
@@ -624,7 +628,7 @@ export default async function Page() {
 "#,
     );
     write(
-        &root,
+        root,
         "src/pages/search.tsx",
         r#"export default async function Search({ searchParams }: any) {
   const { q } = await searchParams;

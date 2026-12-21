@@ -1,4 +1,4 @@
-//! In Chromium (`KRATE_BROWSER=chromium`): hydration keeps the `<picture>`
+//! In Chromium, Firefox and WebKit, hydration keeps the `<picture>`
 //! of an optimized `<Image>` and the inline `<svg>` of an `<Icon>`, and the
 //! page stays interactive.
 
@@ -13,6 +13,23 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
+fn project() -> Option<tempfile::TempDir> {
+    match std::env::var("KRATE_BROWSER").as_deref() {
+        Ok("chromium" | "firefox" | "webkit") => {}
+        Ok("") | Err(std::env::VarError::NotPresent) => {
+            eprintln!("skipped: set KRATE_BROWSER to chromium, firefox or webkit");
+            return None;
+        }
+        other => panic!("invalid KRATE_BROWSER {other:?}"),
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let runtime = dir.path().join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    Some(dir)
+}
+
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -21,16 +38,8 @@ fn write(root: &Path, rel: &str, text: &str) {
 
 #[test]
 fn hydration_keeps_built_images_and_icons() {
-    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
-        eprintln!("skipped: set KRATE_BROWSER=chromium");
-        return;
-    }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-hydration");
-    let _ = std::fs::remove_dir_all(&root);
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let Some(project) = project() else { return };
+    let root = project.path();
     std::fs::create_dir_all(root.join("public")).unwrap();
     std::fs::copy(
         repo().join("examples/public/hero.png"),
@@ -38,22 +47,22 @@ fn hydration_keeps_built_images_and_icons() {
     )
     .unwrap();
     write(
-        &root,
+        root,
         ".krate/cache/icons/lucide/home.svg",
         "<svg viewBox=\"0 0 24 24\"><path d=\"M3 9l9-7 9 7\"/></svg>",
     );
     write(
-        &root,
+        root,
         "icons/first.svg",
         r#"<svg><circle cx="10" cy="10" r="5"/></svg>"#,
     );
     write(
-        &root,
+        root,
         "icons/second.svg",
         r#"<svg><rect width="8" height="8"/></svg>"#,
     );
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export default function Page() {
@@ -75,9 +84,9 @@ export default function Page() {
 }
 "#,
     );
-    let mut cfg = krate_config::Config::default_for(&root);
+    let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
-    Builder::for_project(&root, cfg)
+    Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let out = std::process::Command::new("node")
@@ -120,16 +129,8 @@ export default function Page() {
 /// every request the pages make resolves under the prefix.
 #[test]
 fn hydrates_and_navigates_under_a_base_path() {
-    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
-        eprintln!("skipped: set KRATE_BROWSER=chromium");
-        return;
-    }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-base-path");
-    let _ = std::fs::remove_dir_all(&root);
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let Some(project) = project() else { return };
+    let root = project.path();
     std::fs::create_dir_all(root.join("public")).unwrap();
     std::fs::copy(
         repo().join("examples/public/hero.png"),
@@ -137,12 +138,12 @@ fn hydrates_and_navigates_under_a_base_path() {
     )
     .unwrap();
     write(
-        &root,
+        root,
         "src/pages/_layout.tsx",
         "export default function Layout({ children }) { return <main>{children}</main>; }\n",
     );
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export default function Page() {
@@ -160,7 +161,7 @@ export default function Page() {
 "#,
     );
     write(
-        &root,
+        root,
         "src/pages/about.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export default function About() {
@@ -170,7 +171,7 @@ export default function About() {
 "#,
     );
     write(
-        &root,
+        root,
         "src/pages/items/[id].tsx",
         r#"import { createSignal } from '@krate/runtime';
 export function generateStaticParams() { return [{ id: 'a' }, { id: 'b' }]; }
@@ -181,10 +182,10 @@ export default function Item(props: { params: { id: string } }) {
 }
 "#,
     );
-    let mut cfg = krate_config::Config::default_for(&root);
+    let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
     cfg.base_path = "/base".into();
-    Builder::for_project(&root, cfg)
+    Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let out = std::process::Command::new("node")
@@ -207,24 +208,16 @@ export default function Item(props: { params: { id: string } }) {
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");
 }
 
-/// In Chromium: the boot module mounts the page and loads the router only
+/// The boot module mounts the page and loads the router only
 /// after the load event (on interaction or when idle); the router then
 /// navigates on the client, prefetches a hovered link, syncs the head and
 /// restores the scroll position on history traversal.
 #[test]
 fn router_loads_after_the_page_and_navigates() {
-    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
-        eprintln!("skipped: set KRATE_BROWSER=chromium");
-        return;
-    }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-lazy-router");
-    let _ = std::fs::remove_dir_all(&root);
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let Some(project) = project() else { return };
+    let root = project.path();
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
 import './home.css';
@@ -244,12 +237,12 @@ export default function Page() {
     // Only the home page's stylesheet: navigating back must not lay the
     // page out (and restore its scroll) before the sheet applies.
     write(
-        &root,
+        root,
         "src/pages/home.css",
         "#b { display: block; height: 300px; }\n",
     );
     write(
-        &root,
+        root,
         "src/pages/about.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export default function About() {
@@ -258,9 +251,9 @@ export default function About() {
 }
 "#,
     );
-    let mut cfg = krate_config::Config::default_for(&root);
+    let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
-    Builder::for_project(&root, cfg)
+    Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     // The router is not on the page's critical path: no script, preload or
@@ -296,23 +289,15 @@ export default function About() {
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");
 }
 
-/// In Chromium: a `createCSSRange` in spread form works with JavaScript
+/// A `createCSSRange` in spread form works with JavaScript
 /// disabled, as in Go: its triggers are labels of radios, `current()` is
 /// live text and the fill follows the checked radio.
 #[test]
 fn css_range_works_without_javascript() {
-    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
-        eprintln!("skipped: set KRATE_BROWSER=chromium");
-        return;
-    }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-css-range");
-    let _ = std::fs::remove_dir_all(&root);
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let Some(project) = project() else { return };
+    let root = project.path();
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { createCSSRange } from '@krate/runtime';
 export default function Page() {
@@ -332,9 +317,9 @@ export default function Page() {
 }
 "#,
     );
-    let mut cfg = krate_config::Config::default_for(&root);
+    let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
-    Builder::for_project(&root, cfg)
+    Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let out = std::process::Command::new("node")
@@ -360,24 +345,16 @@ export default function Page() {
     }
 }
 
-/// In Chromium: a `createCSSStack` in spread form works with JavaScript
+/// A `createCSSStack` in spread form works with JavaScript
 /// disabled, as its push form does in Go: `trigger(node)` pushes from the
 /// enclosing panel, `pop()` returns to that panel's parent, `close()` to the
 /// root, and `current()` is live text.
 #[test]
 fn css_stack_spread_form_works_without_javascript() {
-    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
-        eprintln!("skipped: set KRATE_BROWSER=chromium");
-        return;
-    }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-css-stack");
-    let _ = std::fs::remove_dir_all(&root);
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let Some(project) = project() else { return };
+    let root = project.path();
     write(
-        &root,
+        root,
         "src/pages/index.tsx",
         r#"import { createCSSStack } from '@krate/runtime';
 export default function Page() {
@@ -399,9 +376,9 @@ export default function Page() {
 }
 "#,
     );
-    let mut cfg = krate_config::Config::default_for(&root);
+    let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
-    Builder::for_project(&root, cfg)
+    Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
