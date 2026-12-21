@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::static_routes::StaticRoute;
 use krate_config::{Config, HeaderRule};
 
 pub use immutable::{IMMUTABLE_CACHE_CONTROL, hashed_assets, is_hashed_asset};
@@ -126,7 +127,10 @@ pub fn emit(
         "docker" => return emit_docker(cfg, root, out_dir),
         "node" => {
             let mut files = emit_node(cfg, root, out_dir)?;
-            let plan = server::build_server_bundle(root, cfg, out_dir, "node")?;
+            let mut cfg = cfg.clone();
+            let headers = static_route_header_rules(out_dir, &load_static_routes(out_dir));
+            cfg.headers.splice(..0, headers);
+            let plan = server::build_server_bundle(root, &cfg, out_dir, "node")?;
             for w in &plan.warnings {
                 eprintln!("! warning: {w}");
             }
@@ -771,17 +775,6 @@ fn trace_include_dirs(cfg: &Config) -> (Vec<String>, Vec<String>) {
     (dirs, skipped)
 }
 
-/// An entry of `.krate/static-routes.json` (build-time route handlers).
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StaticRoute {
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    file: String,
-    #[serde(default, rename = "contentType")]
-    content_type: String,
-}
-
 fn load_static_routes(out_dir: &Path) -> Vec<StaticRoute> {
     std::fs::read_to_string(out_dir.join(".krate/static-routes.json"))
         .ok()
@@ -802,13 +795,30 @@ fn static_route_rewrites(entries: &[StaticRoute]) -> Vec<krate_config::Rewrite> 
 }
 
 fn static_route_header_rules(out_dir: &Path, entries: &[StaticRoute]) -> Vec<HeaderRule> {
+    // Preserve response headers such as CORS on their exact path. Only
+    // plain content-type rules can be collapsed into a directory wildcard.
+    let mut rules = Vec::new();
+    for e in entries
+        .iter()
+        .filter(|e| !e.headers.is_empty() && e.url.starts_with('/'))
+    {
+        let mut headers = e.headers.clone();
+        if !e.content_type.is_empty() {
+            headers.insert("Content-Type".into(), e.content_type.clone());
+        }
+        rules.push(HeaderRule {
+            source: e.url.clone(),
+            headers: krate_config::gotype::GoMap(Some(headers)),
+            ..Default::default()
+        });
+    }
     let by_url: BTreeMap<&str, &str> = entries
         .iter()
-        .filter(|e| !e.content_type.is_empty() && e.url.starts_with('/'))
+        .filter(|e| e.headers.is_empty() && !e.content_type.is_empty() && e.url.starts_with('/'))
         .map(|e| (e.url.as_str(), e.content_type.as_str()))
         .collect();
     if by_url.is_empty() {
-        return Vec::new();
+        return rules;
     }
     // Per directory: its one Content-Type, whether all files share it, count.
     let mut dirs: BTreeMap<String, (String, bool, usize)> = BTreeMap::new();
@@ -849,10 +859,7 @@ fn static_route_header_rules(out_dir: &Path, entries: &[StaticRoute]) -> Vec<Hea
         )),
         ..Default::default()
     };
-    let mut rules: Vec<HeaderRule> = roots
-        .iter()
-        .map(|r| rule(format!("{r}/*"), &dirs[*r].0))
-        .collect();
+    rules.extend(roots.iter().map(|r| rule(format!("{r}/*"), &dirs[*r].0)));
     for (u, ct) in &by_url {
         if !under(u) {
             rules.push(rule((*u).to_owned(), ct));

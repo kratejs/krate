@@ -5,6 +5,7 @@
 //! Files are streamed in fixed-size chunks, so serving a large file never
 //! holds it in memory.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,6 +17,40 @@ use crate::body::{Body, Response};
 
 /// `Cache-Control` of content-hashed build assets.
 pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// Build-time GET responses travel as ordinary files. Preserve their
+/// response headers when serving that file, including on a HEAD request.
+pub(crate) fn static_route_headers(out: &Path) -> Result<HashMap<String, HeaderMap>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        url: String,
+        #[serde(default)]
+        content_type: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+    }
+    let path = out.join(".krate/static-routes.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let entries: Vec<Entry> = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{}: invalid static routes: {e}", path.display()))?;
+    let mut routes = HashMap::new();
+    for mut entry in entries {
+        if !entry.content_type.is_empty() {
+            entry
+                .headers
+                .insert("content-type".into(), entry.content_type);
+        }
+        let headers = HeaderMap::try_from(&entry.headers)
+            .map_err(|e| format!("invalid headers for {}: {e}", entry.url))?;
+        routes.insert(entry.url, headers);
+    }
+    Ok(routes)
+}
 
 /// Maps a decoded URL path to a file below `root`, refusing anything that
 /// is not a plain relative path (`..`, drive prefixes, NUL, backslashes)

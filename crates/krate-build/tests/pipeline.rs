@@ -1501,9 +1501,24 @@ export const sitemap = 'https://example.org/' + names.of('en') + '/sitemap.xml';
         r#"import { sitemap } from '../lib/site';
 export default function robots() { return { rules: { userAgent: '*', allow: '/' }, sitemap }; }"#,
     );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        r#"import { sitemap } from '../lib/site';
+export const metadata = { title: { default: 'Docs', template: '%s · Docs' }, description: sitemap };
+export default function Layout({ children }) { return <div>{children}</div>; }"#,
+    );
+    write(
+        &root,
+        "src/pages/about.tsx",
+        "export const metadata = { title: 'About' }; export default function About() { return <p>About</p>; }",
+    );
     builder(&root)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = read(&root, "dist/about/index.html");
+    assert!(html.contains("<title>About · Docs</title>"), "{html}");
+    assert!(html.contains("https://example.org/English/sitemap.xml"), "{html}");
     let robots = read(&root, "dist/robots.txt");
     assert!(
         robots.contains("Sitemap: https://example.org/English/sitemap.xml"),

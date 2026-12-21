@@ -1302,6 +1302,50 @@ impl Inner {
                 .await,
             );
         }
+        if self.session.matches_handler(path) {
+            let session = self.session.clone();
+            let url = path.to_owned();
+            let generated = tokio::task::spawn_blocking(move || session.static_get(&url))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            match generated {
+                Ok(Some(get)) => {
+                    let mut response = hyper::Response::builder()
+                        .header(header::CONTENT_LENGTH, get.body.len())
+                        .body(if req.method == Method::HEAD {
+                            Body::empty()
+                        } else {
+                            Body::full(get.body)
+                        })
+                        .expect("static response");
+                    response.headers_mut().insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static(krate_serve::files::content_type(path)),
+                    );
+                    response
+                        .headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    for (k, v) in get.headers {
+                        if let (Ok(name), Ok(value)) = (
+                            HeaderName::from_bytes(k.as_bytes()),
+                            HeaderValue::from_str(&v),
+                        ) {
+                            response.headers_mut().insert(name, value);
+                        }
+                    }
+                    return Some(response);
+                }
+                Err(e) => {
+                    eprintln!("static GET {path}: {e}");
+                    return Some(body::text(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "static GET build failed",
+                    ));
+                }
+                Ok(None) => {}
+            }
+        }
         if is_site_file(path) || (path.starts_with("/pagefind/") && self.session.wants_pagefind()) {
             self.site_files(path.starts_with("/pagefind/")).await;
             return None;

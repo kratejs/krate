@@ -77,6 +77,7 @@ pub enum Slash {
 pub struct App {
     pub site: Arc<dyn Site>,
     pub rules: Rules,
+    static_route_headers: std::collections::HashMap<String, hyper::HeaderMap>,
     security: Vec<(HeaderName, HeaderValue)>,
     pub slash: Slash,
     base_path: String,
@@ -360,6 +361,7 @@ impl Server {
         });
         let app = Arc::new(App {
             rules: Rules::new(&cfg.redirects, &cfg.rewrites, &cfg.headers, &base),
+            static_route_headers: crate::files::static_route_headers(site.out_dir())?,
             security: security_headers(cfg),
             slash,
             base_path: base,
@@ -1267,7 +1269,13 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                 return app.status_page(StatusCode::NOT_FOUND, &path).await;
             }
             let cc = app.cache_control(&path);
-            crate::files::serve_file(&ctx.method, &ctx.headers, &f, cc).await
+            let mut response = crate::files::serve_file(&ctx.method, &ctx.headers, &f, cc).await;
+            if (response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED)
+                && let Some(headers) = app.static_route_headers.get(&path)
+            {
+                response.headers_mut().extend(headers.clone());
+            }
+            response
         }
         Some(Resolved::DirIndex(f)) => {
             if let Err(r) = page_method_ok(&ctx.method) {

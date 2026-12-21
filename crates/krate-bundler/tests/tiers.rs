@@ -812,6 +812,46 @@ fn check_orders(name: &str, files: &[(&str, &str)], cases: [(&str, Tier); 2]) {
 }
 
 #[test]
+fn motion_hooks_require_both_a_client_boundary_and_an_island_adapter() {
+    let root = project("motion-tiers");
+    write(
+        &root,
+        "node_modules/@krate/motion/package.json",
+        r#"{"name":"@krate/motion","exports":{".":"./index.ts","./island":"./island.ts"}}"#,
+    );
+    write(&root, "node_modules/@krate/motion/index.ts", "export {}");
+    for (file, source) in [
+        (
+            "client.ts",
+            "'use client'; import {useTransform as map} from '@krate/motion'",
+        ),
+        (
+            "element.ts",
+            "'use client'; import {motion} from '@krate/motion'",
+        ),
+        ("native.ts", "import {useTransform} from '@krate/motion'"),
+        (
+            "engine.ts",
+            "'use client'; import {animate, type useTransform} from '@krate/motion'",
+        ),
+    ] {
+        write(&root, file, source);
+    }
+    for expected in [Tier::Krate, Tier::Preact] {
+        if expected == Tier::Preact {
+            write(&root, "node_modules/@krate/motion/island.ts", "export {}");
+        }
+        let analyzer =
+            krate_bundler::tiers::TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+        let tier = |file: &str| analyzer.tier_of_target(root.join(file).to_str().unwrap());
+        assert_eq!(tier("client.ts"), expected);
+        assert_eq!(tier("element.ts"), expected);
+        assert_eq!(tier("native.ts"), Tier::Krate);
+        assert_eq!(tier("engine.ts"), Tier::Krate);
+    }
+}
+
+#[test]
 fn package_subpaths_are_independent() {
     check_orders(
         "subpaths",

@@ -152,152 +152,124 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
         .map(|target| tiers.tier_of_target(target))
         .max()
         .unwrap_or(Tier::Krate);
-    if dependency == Tier::Krate {
-        return tier;
-    }
     let Ok(source) = tiers.read_module(path) else {
         return tier;
     };
     if !source.contains("use client") {
         return tier;
     }
-    let has_use_client = krate_frontend::with_allocator(|alloc| {
+    krate_frontend::with_allocator(|alloc| {
         let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
         let program = Parser::new(alloc, &source, st).parse().program;
-        program
+        if !program
             .directives
             .iter()
             .any(|d| d.directive == "use client")
-    });
-    if !has_use_client {
-        return tier;
-    }
-    dependency
-}
-
-/// Follows local barrel re-exports (`export { Foo } from './bar'`,
-/// `export { Foo as Bar } from './bar'`, `export * from './bar'`) to find
-/// the module that actually defines `imported`.
-fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
-    let mut path = start.to_owned();
-    let mut name = imported.to_owned();
-    if name == "*" {
-        return (path, name);
-    }
-    let mut visited = std::collections::BTreeSet::new();
-    for _ in 0..8 {
-        if !visited.insert(path.clone())
-            || krate_frontend::resolve::in_node_modules(&path)
-            || !crate::tiers::is_script(&path)
         {
-            break;
+            return tier;
         }
-        let Ok(source) = tiers.read_module(&path) else {
-            break;
-        };
-        if !source.contains("export") {
-            break;
+        if dependency != Tier::Krate {
+            return dependency;
         }
-        let alloc = Allocator::default();
-        let st = SourceType::from_path(&path).unwrap_or_else(|_| SourceType::tsx());
-        let ret = Parser::new(&alloc, &source, st).parse();
-        if ret.diagnostics.has_errors() {
-            break;
-        }
-        // Check explicit `export { Local as Exported } from './mod'` first.
-        let mut next: Option<(String, String)> = None;
-        let mut star_sources: Vec<String> = Vec::new();
-        let mut defined_locally = false;
-        for stmt in &ret.program.body {
-            match stmt {
-                Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
-                    if let Some(spec) = e.source.value.as_str() {
-                        for s in &e.specifiers {
-                            if !s.export_kind.is_type() && s.exported.name().as_str() == name {
-                                if let Some(t) = tiers.resolve(&path, spec) {
-                                    next = Some((t, s.local.name().as_str().to_owned()));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                Statement::ExportDeclaration(e) => match &e.declaration {
-                    Declaration::FunctionDeclaration(f)
-                        if f.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
-                    {
-                        defined_locally = true;
-                    }
-                    Declaration::ClassDeclaration(c)
-                        if c.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
-                    {
-                        defined_locally = true;
-                    }
-                    Declaration::VariableDeclaration(v)
-                        if v.declarations.iter().any(|d| {
-                            d.id.get_binding_identifier()
-                                .is_some_and(|id| id.name.as_str() == name)
-                        }) =>
-                    {
-                        defined_locally = true;
-                    }
-                    _ => {}
-                },
-                Statement::ExportNamedDeclaration(e)
-                    if !e.export_kind.is_type()
-                        && e.specifiers.iter().any(|s| {
-                            !s.export_kind.is_type() && s.exported.name().as_str() == name
-                        }) =>
-                {
-                    defined_locally = true;
-                }
-                Statement::ExportDefaultDeclaration(_) if name == "default" => {
-                    defined_locally = true;
-                }
-                Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
-                    if let Some(spec) = e.source.value.as_str()
-                        && let Some(t) = tiers.resolve(&path, spec)
-                    {
-                        star_sources.push(t);
-                    }
-                }
-                _ => {}
-            }
-            if next.is_some() || defined_locally {
-                break;
-            }
-        }
-        if let Some((np, nn)) = next {
-            path = np;
-            name = nn;
-            continue;
-        }
-        if defined_locally || star_sources.is_empty() {
-            break;
-        }
-        // Search `export * from '...'` targets for one that exports `name`.
-        let mut found_star = None;
-        for star in star_sources {
-            if visited.contains(&star) {
+        // A client component can import a package component through a
+        // local re-export. Follow the selected binding, not its siblings.
+        let mut required = tier;
+        for stmt in &program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            if d.import_kind.is_type() {
                 continue;
             }
-            let (rp, rn) = resolve_reexport(tiers, &star, &name);
-            if let Ok(src) = tiers.read_module(&rp)
-                && (src.contains(&format!("function {rn}"))
-                    || src.contains(&format!("const {rn}"))
-                    || src.contains(&format!("class {rn}"))
-                    || src.contains(&format!("export {{ {rn}")))
+            let Some(target) = d.source.value.as_str().and_then(|s| tiers.resolve(path, s)) else {
+                continue;
+            };
+            if krate_frontend::resolve::in_node_modules(&target)
+                || !crate::tiers::is_script(&target)
             {
-                found_star = Some((rp, rn));
-                break;
+                continue;
+            }
+            for spec in d.specifiers.iter().flatten() {
+                let ImportDeclarationSpecifier::ImportSpecifier(s) = spec else {
+                    continue;
+                };
+                if s.import_kind.is_type() {
+                    continue;
+                }
+                let (resolved, _) = resolve_reexport(tiers, &target, s.imported.name().as_str());
+                if resolved != target {
+                    required = required.max(tiers.tier_of_target(&resolved));
+                }
             }
         }
-        if let Some((np, nn)) = found_star {
-            return (np, nn);
+        required
+    })
+}
+
+/// Follow named re-exports and star barrels, including a named alias of
+/// a default export. A cycle or an unrelated star contributes no binding.
+fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
+    fn find(
+        tiers: &TierAnalyzer,
+        path: &str,
+        name: &str,
+        seen: &mut std::collections::BTreeSet<(String, String)>,
+        depth: usize,
+    ) -> Option<(String, String)> {
+        use krate_frontend::graph::{ImportKind, module_info};
+        if depth >= 16
+            || !seen.insert((path.into(), name.into()))
+            || krate_frontend::resolve::in_node_modules(path)
+            || !crate::tiers::is_script(path)
+        {
+            return None;
         }
-        break;
+        let source = tiers.read_module(path).ok()?;
+        if !source.contains("export") {
+            return None;
+        }
+        let alloc = Allocator::default();
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let ret = Parser::new(&alloc, &source, st).parse();
+        if ret.diagnostics.has_errors() {
+            return None;
+        }
+        let info = module_info(&ret.program, &source, path);
+        for edge in &info.imports {
+            if edge.kind == ImportKind::ReexportNamed
+                && !edge.type_only
+                && let Some(binding) = edge.value_bindings().find(|b| b.local == name)
+                && let Some(target) = tiers.resolve(path, &edge.specifier)
+            {
+                return find(tiers, &target, &binding.imported, seen, depth + 1)
+                    .or_else(|| Some((target, binding.imported.clone())));
+            }
+        }
+        if info.exports.names.iter().any(|n| n == name)
+            || (name == "default" && info.exports.has_default)
+        {
+            return Some((path.into(), name.into()));
+        }
+        if name != "default" {
+            for edge in &info.imports {
+                if edge.kind == ImportKind::ReexportAll
+                    && edge.bindings.is_empty()
+                    && !edge.type_only
+                    && let Some(target) = tiers.resolve(path, &edge.specifier)
+                    && let Some(found) = find(tiers, &target, name, seen, depth + 1)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
     }
-    (path, name)
+    if imported != "*"
+        && let Some(found) = find(tiers, start, imported, &mut Default::default(), 0)
+    {
+        return found;
+    }
+    (start.to_owned(), imported.to_owned())
 }
 
 /// Reports whether a local module without `'use client'` should stay on the
@@ -1657,4 +1629,46 @@ fn server_island_hoists_guarded_helper_call_expressions() {
         "local helper function should not be captured: {:?}",
         out.islands[0].captures
     );
+}
+
+#[test]
+fn client_boundary_through_star_and_default_reexports() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/ui");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("index.js"), "export function Box() {return null}").unwrap();
+    for (file, source) in [
+        (
+            "index.ts",
+            "export * from './loop'; export * from './view';",
+        ),
+        ("loop.ts", "export * from './index';"),
+        ("view.ts", "export {default as Screen} from './screen';"),
+        (
+            "screen.tsx",
+            "'use client'; import { Button } from './ui'; export default function Screen() { return <Button/>; }",
+        ),
+        ("ui.ts", "export {Button} from './button';"),
+        (
+            "button.tsx",
+            "'use client'; import {Box} from 'ui'; export function Button(){return <Box/>}",
+        ),
+    ] {
+        std::fs::write(dir.path().join(file), source).unwrap();
+    }
+    let path = dir.path().join("page.tsx");
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let out = extract_with(
+        &path.to_string_lossy(),
+        "import {Screen} from './index'; export default function Page(){return <Screen/>}",
+        &tiers,
+        &|_, _| false,
+    );
+    assert_eq!(out.islands.len(), 1, "{out:?}");
+    assert_eq!(out.islands[0].tier, Tier::Preact);
 }
