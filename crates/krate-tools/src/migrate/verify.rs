@@ -130,6 +130,20 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
             order.push(want);
         }
     }
+    // Static GET routes produce files, not HTML pages. Only accept a route
+    // that the builder actually emitted and published at its public path.
+    for url in &report.static_routes {
+        if builder
+            .out_dir()
+            .join(url.trim_start_matches('/'))
+            .is_file()
+        {
+            let want = normalize(url);
+            if actual.insert(want.clone()) {
+                order.push(want);
+            }
+        }
+    }
     // Source routes, as Go's RouteList adds them for pages the manifest
     // does not list.
     let scan = krate_build::routes::scan(&builder.pages_dir());

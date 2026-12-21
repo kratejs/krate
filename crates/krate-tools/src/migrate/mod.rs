@@ -9,6 +9,7 @@
 mod buildtools;
 mod compat;
 mod configmerge;
+mod document;
 mod env;
 mod fontmetrics;
 mod fonts;
@@ -16,6 +17,7 @@ mod fonts_google;
 mod fonts_local;
 mod gojson;
 mod jsscan;
+mod json_imports;
 mod libmigrate;
 mod localmodules;
 mod metadata;
@@ -28,9 +30,11 @@ mod nextglobals;
 mod nextroutes;
 mod nextscript;
 mod packagedeps;
+mod page_alias;
 mod pages;
 mod preflight;
 mod relocated;
+mod server_jsx;
 mod shell;
 mod staticroute;
 mod stranded;
@@ -219,7 +223,12 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     middleware::plan_middleware(&abs, &mut rep);
     middleware::inject_middleware_redirects(&abs, &mut rep, &next_cfg.middleware_redirects);
     plan_instrumentation(&abs, &mut rep);
+    page_alias::adjust(&mut rep);
     link_relative_imports(&mut rep);
+    json_imports::adjust(&mut rep);
+    if has_app {
+        server_jsx::adjust(&mut rep);
+    }
     relocated::adjust(&mut rep);
     if has_pages && !has_app {
         pages::mark_pages_router_client_modules(&mut rep);
@@ -720,6 +729,7 @@ fn scan_next_app(root: &str, app_dir: &str, prefix: &str, static_export: bool, r
 }
 
 fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) {
+    let mut documents = Vec::new();
     let mut rels = Vec::new();
     packagedeps::walk(pages_dir, &mut |rel, name, is_dir| {
         if is_dir {
@@ -777,11 +787,7 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                     }
                 }
             }
-            "_document" => rep.manual(
-                &source,
-                "Pages Router _document is not migrated",
-                "set document metadata in site config or a layout",
-            ),
+            "_document" => documents.push(source),
             "_error" | "_middleware" => rep.manual(
                 &source,
                 "special Pages Router file is not migrated",
@@ -798,6 +804,18 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                 rep.files.push(f);
             }
         }
+    }
+    if let [source] = documents.as_slice()
+        && document::plan(root, prefix, source, rep).is_some()
+    {
+        return;
+    }
+    for source in documents {
+        rep.manual(
+            &source,
+            "Pages Router _document is not migrated",
+            "set document metadata in site config or a layout",
+        );
     }
 }
 
@@ -1332,7 +1350,11 @@ fn link_relative_imports(rep: &mut Report) {
     let assets: HashMap<String, String> = rep
         .files
         .iter()
-        .filter(|f| f.kind == FileKind::Asset)
+        .filter(|f| {
+            f.kind
+                .is(&[FileKind::Asset, FileKind::Page, FileKind::MetadataRoute])
+                && !f.source.is_empty()
+        })
         .map(|f| (f.source.clone(), f.target.clone()))
         .collect();
     let mut g = LocalGraph::new(rep, assets.clone());
