@@ -36,6 +36,34 @@ const C_YELLOW: &str = "\x1b[33m";
 const C_DIM: &str = "\x1b[2m";
 const C_RESET: &str = "\x1b[0m";
 
+fn stylesheet(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+}
+
+// A delayed file notification can accompany a real stylesheet edit (in
+// particular, FSEvents can deliver initial writes after the first build).
+// Rebuild every affected page as usual. Only narrow the reload event when
+// a small regular module still has the bytes recorded by every reader.
+fn mixed_batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
+    if files.len() > 64 || !files.iter().any(|f| stylesheet(f)) {
+        return HashMap::new();
+    }
+    files
+        .iter()
+        .filter_map(|p| {
+            if !matches!(p.extension()?.to_str()?, "ts" | "tsx" | "js" | "jsx") {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(p).ok()?;
+            if !meta.is_file() || meta.len() > 256 * 1024 {
+                return None;
+            }
+            Some((p, blake3::hash(&std::fs::read(p).ok()?)))
+        })
+        .collect()
+}
+
 /// A page that built.
 pub struct Ready {
     pub built: Built,
@@ -937,6 +965,7 @@ impl Inner {
         // The changed files the dropped pages read (an editor's temporary
         // file is not one).
         let mut read: BTreeSet<&PathBuf> = BTreeSet::new();
+        let mut unchanged = mixed_batch_scripts(&files);
         // The documents of the open static pages before the edit, for text
         // patches (Go: at most 8 pages, one per route).
         let mut before: Vec<(String, String)> = Vec::new();
@@ -950,7 +979,17 @@ impl Inner {
                 patterns.insert(reload_pattern(&entry.target));
                 let target = entry.target.clone();
                 if let State::Ready(r) = &entry.state {
-                    read.extend(files.iter().filter(|f| r.built.inputs.contains(*f)));
+                    for file in files.iter().filter(|f| r.built.inputs.contains(*f)) {
+                        read.insert(file);
+                        if let Some(now) = unchanged.get(file)
+                            && !r
+                                .digests
+                                .iter()
+                                .any(|(path, digest)| path == file && digest.as_ref() == Some(now))
+                        {
+                            unchanged.remove(file);
+                        }
+                    }
                 }
                 if open.contains(k)
                     && let State::Ready(r) = &entry.state
@@ -979,10 +1018,13 @@ impl Inner {
         };
         // Stylesheets alone changed: open tabs swap their sheets (Go's
         // `cssOnly`).
-        let css_only = !read.is_empty()
+        let css_only = read.iter().any(|f| stylesheet(f))
             && read
                 .iter()
-                .all(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")));
+                .all(|f| stylesheet(f) || unchanged.contains_key(*f));
+        if css_only {
+            read.retain(|f| stylesheet(f));
+        }
         let shown: Vec<&PathBuf> = if read.is_empty() {
             files.iter().collect()
         } else {
