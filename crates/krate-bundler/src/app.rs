@@ -20,6 +20,7 @@
 //! Output depends only on the inputs: pages are compiled in parallel but
 //! collected in route order, and bundling is deterministic.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,6 +122,9 @@ pub struct AppConfig {
     /// The `process.env` of build-time JavaScript (generateStaticParams):
     /// the shell overlaid with the project's .env values, the shell winning.
     pub script_env: BTreeMap<String, String>,
+    /// The `auth` config as JSON, which every server bundle hands to
+    /// `@krate/auth` (Go's authBanner); None without one.
+    pub auth_config: Option<String>,
     /// What metadata route files (opengraph-image, twitter-image)
     /// contribute to the metadata of the pages below them.
     pub meta_files: Option<Arc<crate::metadata::MetaFiles>>,
@@ -171,6 +175,7 @@ impl AppConfig {
             pages: None,
             env_defines: Default::default(),
             script_env: Default::default(),
+            auth_config: None,
             meta_files: None,
             scenes: Some(Arc::new(crate::scene3d::matc::Matc::from_env())),
             dev_inspect: false,
@@ -1553,6 +1558,19 @@ pub(crate) fn bundle_cached(
         cache.store_bundle(name, &key, &out);
     }
     Ok(out)
+}
+
+/// A server bundle file as written: scripts start by publishing the `auth`
+/// config, on the first line so that the others keep their numbers.
+pub(crate) fn server_file<'a>(cfg: &AppConfig, path: &str, contents: &'a [u8]) -> Cow<'a, [u8]> {
+    match &cfg.auth_config {
+        Some(json) if path.ends_with(".mjs") => {
+            let mut out = format!("globalThis.__KRATE_AUTH_CONFIG__={json};").into_bytes();
+            out.extend_from_slice(contents);
+            Cow::Owned(out)
+        }
+        _ => Cow::Borrowed(contents),
+    }
 }
 
 /// The client bundle with the runtime features no client code uses left

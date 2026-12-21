@@ -1,6 +1,7 @@
 import { AuthError, createContext, readDeclarative, resolveConfig, type ResolvedConfig } from "./config.js";
 import { handleAuth } from "./handler.js";
 import { createMiddleware, wrapHandler, type AuthMiddleware, type AuthWrappedHandler } from "./middleware.js";
+import { describable } from "./native.js";
 import { scopedSession, serverSignIn, serverSignOut, type SignInOptions, type SignOutOptions } from "./server.js";
 import { readSession } from "./session.js";
 import type { IssueTokenParams, JwkSet, JwksOptions, TokenClaims, VerifyTokenOptions } from "./tokens/types.js";
@@ -73,7 +74,7 @@ async function sessionSubject(config: ResolvedConfig): Promise<string | undefine
 export function defineAuth(options: AuthOptions | (() => AuthOptions) = {}): AuthInstance {
   let resolved: ResolvedConfig | null = null;
   const config = () => (resolved ??= resolveConfig(typeof options === "function" ? options() : options, readDeclarative()));
-  const handle = (request: Request) => handleAuth(request, config());
+  const handle = describable((request: Request) => handleAuth(request, config()), () => instance.config());
   const middleware = createMiddleware(() => instance.config());
   const authFn = (request?: Request | AuthWrappedHandler): any => {
     if (typeof request === "function") return wrapHandler(() => instance.config(), request);
@@ -115,6 +116,7 @@ export { passkey } from "./providers/passkey.js";
 export { genericOAuth, defineOAuthProvider } from "./providers/oauth.js";
 export { appleClientSecret } from "./providers/apple-secret.js";
 export type { ResolvedConfig } from "./config.js";
+export type { RateLimitResult, RateLimitStore } from "./ratelimit.js";
 export { createCryptoSuite } from "./crypto/suite.js";
 export type { AccountOptions, AccountTokenField, AccountTokenSource } from "./accounts.js";
 export type { KemPrivateKey, KemPublicKey } from "./seal-core.js";

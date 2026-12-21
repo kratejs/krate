@@ -114,7 +114,7 @@ code wins. Lists such as `protect` are merged.
 | `twoFactor` | off | See [Two-factor authentication](#two-factor-authentication) |
 | `passkeys` | off | See [Passkeys](#passkeys) |
 | `protect` | `[]` | See [Protecting routes](#protecting-routes) |
-| `rateLimit` | 20 per 60 seconds | `enabled`, `max`, `window` (seconds) |
+| `rateLimit` | 20 per 60 seconds | `enabled`, `max`, `window` (seconds), see [Rate limits](#rate-limits) |
 | `redirects` | none | `signedIn`, `signedOut`, `allowed` (extra origins callback URLs may use) |
 | `linking.automatic` | `false` | Link a provider account to an existing user with the same email |
 
@@ -512,6 +512,68 @@ With database sessions the adapter is called from middleware, so run
 middleware on a runtime where your database driver works. See
 [Middleware](/docs/features/middleware/).
 
+### Protection without JavaScript
+
+`krate serve` checks the rules itself when the middleware module does nothing
+but call `auth.middleware`, as in the example at the top of this page or with
+`export default auth.middleware`. Anonymous requests are refused before
+JavaScript runs, and a signed-in visitor gets a static or cached page straight
+from the server. For pages and API routes that do run JavaScript, the server
+passes the session it verified along, so it is not decrypted twice.
+
+The answers are the same ones the middleware gives. The middleware still runs
+for what only your code can decide:
+
+- a `callbacks.authorized` callback (every request the middleware matches)
+- a `callbacks.session` callback or `events.session` (signed-in requests)
+- database sessions, a custom `jwt.decode` or your own cryptography provider
+  (requests that carry a session cookie)
+- a session older than `updateAge`, which gets a new cookie
+
+A middleware function with any logic of its own runs for every request, and so
+does all middleware in `krate dev`. Responses for protected pages are sent with
+`Cache-Control: private, no-cache`, so a CDN does not store them.
+
+Rules without middleware protect nothing. `krate serve` prints a warning when
+`auth.protect` is set and the project has no middleware.
+
+## Rate limits
+
+Sign-in, verification and ceremony endpoints accept `rateLimit.max` attempts
+per `rateLimit.window` seconds, counted by client address and, where there is
+one, by account. Two-factor endpoints accept at most 5.
+
+Under `krate serve` the server does the counting, so all of the app's workers
+share one limit, and a flood from one address is refused before it reaches
+JavaScript. With [`cache.adapter: "redis"`](/docs/guides/caching-and-revalidation/)
+the counters are kept in that Redis and every instance shares them. Behind a
+reverse proxy set `server.trustProxy` (and `server.trustedProxies` when there is
+more than one), or every visitor has the proxy's address.
+
+On other servers the counters live in each process. Give `defineAuth` a shared
+store instead:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import { redisRateLimitStore } from "@krate/auth/redis";
+
+export const auth = defineAuth({
+  rateLimit: { store: redisRateLimitStore({ url: process.env.REDIS_URL }) },
+});
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `client` | none | Your ioredis, node-redis, Bun or `@upstash/redis` client |
+| `url` | none | `redis://` or `rediss://`, when there is no `client`. Needs `node:net` (Node.js, Bun, Deno) |
+| `prefix` | `"krate-auth:rl:"` | Prepended to every key |
+| `timeoutMs` | `1000` | How long an attempt waits for Redis |
+
+Keys are hashed, so Redis holds no emails or addresses. When Redis does not
+answer, attempts are counted in the process until it does. Any object with a
+`consume(key, max, windowSeconds)` method that resolves to
+`{ allowed, retryAfter }` works as a store (the `RateLimitStore` type).
+
 ## Two-factor authentication
 
 Enable it in config and create the adapter with two-factor storage (the
@@ -703,7 +765,11 @@ comes from `pqc()`.
 
 Things to know:
 
-- `@noble/post-quantum` has not been independently audited.
+- Under `krate serve`, `@krate/auth/pqc` signs, verifies, seals and opens in
+  the server's native code and uses JavaScript only when that fails. Nothing
+  changes in your code or in the formats.
+- `@noble/post-quantum` has not been independently audited. Neither have the
+  RustCrypto crates the server uses.
 - Pure JavaScript signing is not constant time, and it is roughly an order of
   magnitude slower than a native implementation. Prefer a native provider for
   anything that signs, such as token issuing.
@@ -1021,9 +1087,8 @@ All paths are relative to `basePath`. Requests that send a JSON body, an
   same-origin value.
 - Callback URLs must be relative or on the app's own origin (or listed in
   `redirects.allowed`). Anything else falls back to the home page.
-- Sign-in, verification and ceremony endpoints are rate limited. The counters
-  live in each worker's memory, so run behind a proxy rate limit as well for a
-  multi-instance deployment.
+- Sign-in, verification and ceremony endpoints are rate limited. Several
+  instances share a limit only through Redis, see [Rate limits](#rate-limits).
 - In production, set `AUTH_URL` or `trustHost`. Without one the handler
   refuses to guess its own origin.
 - Cookies are `HttpOnly`, `SameSite=Lax`, and use the `__Secure-` and

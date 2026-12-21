@@ -1,5 +1,6 @@
 import type { CookieOptions } from "./cookies.js";
 import type { Secret, TokenClaims } from "./crypto.js";
+import type { RateLimitStore } from "./ratelimit.js";
 import type { AccountOptions } from "./accounts.js";
 import type { TokenOptions } from "./tokens/types.js";
 import type { CryptoOptions, SignatureAlg } from "./crypto/types.js";
@@ -351,6 +352,12 @@ export interface RateLimitOptions {
   enabled?: boolean;
   max?: number;
   window?: number;
+  /**
+   * Where attempts are counted, for limits shared by every worker and instance (see
+   * "@krate/auth/redis"). Defaults to the Krate server's limiter, or this process's memory
+   * elsewhere. Programmatic only.
+   */
+  store?: RateLimitStore;
 }
 
 export interface AuthOptions {
@@ -390,7 +397,8 @@ export interface DeclarativeProvider {
   options?: Record<string, any>;
 }
 
-export interface DeclarativeConfig extends Omit<AuthOptions, "providers" | "adapter" | "callbacks" | "events" | "logger" | "secret" | "jwt" | "crypto" | "tokens" | "accounts"> {
+export interface DeclarativeConfig extends Omit<AuthOptions, "providers" | "adapter" | "callbacks" | "events" | "logger" | "secret" | "jwt" | "crypto" | "tokens" | "accounts" | "rateLimit"> {
+  rateLimit?: Omit<RateLimitOptions, "store">;
   providers?: DeclarativeProvider[];
   adapter?: { dialect?: "sqlite" | "postgres" | "mysql"; tables?: Record<string, string> };
 }

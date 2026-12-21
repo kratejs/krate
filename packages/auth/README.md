@@ -53,6 +53,8 @@ Entry points:
   `registerPasskey`, `signInWithPasskey`.
 - `@krate/auth/drizzle` (plus `/sqlite`, `/pg`, `/mysql`, `/ddl`): Drizzle adapter and schemas.
 - `@krate/auth/memory`: in-memory adapter for tests.
+- `@krate/auth/redis`: `redisRateLimitStore({ client })` or `({ url })` for `rateLimit.store`, so
+  sign-in limits are shared by every process. Not needed under `krate serve`, which has its own.
 - `@krate/auth/tokens`: `generateSigningKey`, `createTokenVerifier` and `jwkThumbprint` for signed
   tokens (`auth.issueToken()`, the `GET /api/auth/jwks` route).
 - `@krate/auth/seal`: `generateKemKey`, `sealTo` and `openSealed` to encrypt to a public key

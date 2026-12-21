@@ -122,7 +122,7 @@ async function registerOptions(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
   await assertCsrf(ctx, body.csrfToken);
-  limit(ctx, "passkey-register-options");
+  await limit(ctx, "passkey-register-options");
   const rp = relyingParty(ctx);
   const { passkeys } = ctx.config;
   const current = await readSession(ctx);
@@ -175,7 +175,7 @@ async function registerVerify(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
   await assertCsrf(ctx, body.csrfToken);
-  limit(ctx, "passkey-register-verify");
+  await limit(ctx, "passkey-register-verify");
   const jar = new ResponseCookies();
   const state = await takeChallenge(ctx, jar, "register");
   const rp = relyingParty(ctx);
@@ -242,7 +242,7 @@ async function authenticateOptions(ctx: RequestContext): Promise<Response> {
   adapterFor(ctx);
   const body = await readJson(ctx);
   await assertCsrf(ctx, body.csrfToken);
-  limit(ctx, "passkey-auth-options");
+  await limit(ctx, "passkey-auth-options");
   const rp = relyingParty(ctx);
   const state: ChallengeState = { challenge: randomToken(32, ctx.config.crypto.randomBytes), kind: "authenticate" };
   const jar = new ResponseCookies();
@@ -257,7 +257,7 @@ async function authenticateVerify(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
   await assertCsrf(ctx, body.csrfToken);
-  limit(ctx, "passkey-auth-verify");
+  await limit(ctx, "passkey-auth-verify");
   const jar = new ResponseCookies();
   const state = await takeChallenge(ctx, jar, "authenticate");
   const credential = body.credential as AuthenticationResponseJSON | undefined;

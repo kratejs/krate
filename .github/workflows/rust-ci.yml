@@ -105,6 +105,7 @@ jobs:
           cargo test -p krate-bundler --test island_ssr
           cargo test -p krate-cli
           cargo test -p krate-serve --test serve
+          cargo test -p krate-serve --test auth
         env:
           KRATE_REQUIRE_E2E: "1"
 

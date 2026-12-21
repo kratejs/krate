@@ -11,6 +11,7 @@ use hyper::{Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::auth::host;
 use crate::body::{self, Response};
 use crate::render::normalize;
 use crate::server::App;
@@ -42,7 +43,8 @@ fn secret_ok(got: Option<&str>, want: &str) -> bool {
 
 pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
     let path = req.uri().path().to_owned();
-    if path != "/__krate/internal/revalidate" && path != "/__krate/internal/image" {
+    let auth_call = path == host::LIMIT_PATH || path == host::CRYPTO_PATH;
+    if path != "/__krate/internal/revalidate" && path != "/__krate/internal/image" && !auth_call {
         return body::status(StatusCode::NOT_FOUND);
     }
     let auth = req
@@ -57,6 +59,20 @@ pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
             StatusCode::METHOD_NOT_ALLOWED,
             &json!({ "error": "method not allowed" }),
         );
+    }
+    if auth_call {
+        let Ok(b) = http_body_util::Limited::new(req.into_body(), 4 << 20)
+            .collect()
+            .await
+        else {
+            return body::status(StatusCode::PAYLOAD_TOO_LARGE);
+        };
+        let b = b.to_bytes();
+        return if path == host::LIMIT_PATH {
+            host::limit(app, &b).await
+        } else {
+            host::crypto(b).await
+        };
     }
     if path == "/__krate/internal/image" {
         let Some(renderer) = app.image_renderer.clone() else {

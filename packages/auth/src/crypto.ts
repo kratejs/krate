@@ -102,6 +102,13 @@ export async function encodeToken(params: EncodeParams): Promise<string> {
   return [header, "", b64urlEncode(iv), b64urlEncode(ciphertext), b64urlEncode(tag)].join(".");
 }
 
+/** Whether `exp` and `nbf`, where present, allow the token now. */
+export function inValidityPeriod(claims: TokenClaims, nowMs = Date.now()): boolean {
+  const now = Math.floor(nowMs / 1000);
+  if (typeof claims.exp === "number" && claims.exp <= now) return false;
+  return !(typeof claims.nbf === "number" && claims.nbf > now);
+}
+
 export async function decodeToken(params: DecodeParams): Promise<TokenClaims | null> {
   const { token } = params;
   const suite = params.crypto ?? getDefaultSuite();
@@ -126,9 +133,7 @@ export async function decodeToken(params: DecodeParams): Promise<TokenClaims | n
         continue;
       }
       const claims = JSON.parse(fromUtf8(plain)) as TokenClaims;
-      const now = Math.floor((params.now ?? Date.now()) / 1000);
-      if (typeof claims.exp === "number" && claims.exp <= now) return null;
-      return claims;
+      return inValidityPeriod(claims, params.now) ? claims : null;
     }
     return null;
   } catch {

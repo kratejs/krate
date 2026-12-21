@@ -9,7 +9,7 @@ import process from 'node:process';
 import { Readable } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
-import { timingSafeEqual, createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { timingSafeEqual, createHash, createHmac, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import cluster from 'node:cluster';
@@ -108,6 +108,82 @@ function authorized(req) {
   if (typeof got !== 'string' || SECRET.length === 0) return false;
   const b = Buffer.from(got, 'utf8');
   return b.length === SECRET.length && timingSafeEqual(b, SECRET);
+}
+
+// What the server offers @krate/auth (packages/auth/src/host.ts). The
+// package trusts the internal x-krate-auth-* headers only when this is here:
+// every request then came through the server, which removes a client's own.
+const HOST_AGENT = new http.Agent({ keepAlive: true, maxSockets: 32 });
+function askHost(route, body, timeout) {
+  const host = process.env.KRATE_HOST_URL;
+  const secret = process.env.KRATE_INTERNAL_SECRET;
+  if (!host || !secret) return Promise.reject(new Error('KRATE_HOST_URL is not set'));
+  return new Promise((ok, fail) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request(new URL(route, host), {
+      method: 'POST',
+      agent: HOST_AGENT,
+      timeout,
+      headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-krate-internal': secret },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', fail);
+      res.on('end', () => {
+        if (res.statusCode !== 200) return fail(new Error('the Krate server answered ' + res.statusCode));
+        try { ok(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { fail(e); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('the Krate server did not answer')));
+    req.on('error', fail);
+    req.end(data);
+  });
+}
+
+const SESSION_KEY = createHmac('sha256', SECRET).update('krate-auth-session').digest();
+function openSession(header, name, raw) {
+  const dot = header.indexOf('.');
+  if (SECRET.length === 0 || dot === -1) return null;
+  const payload = header.slice(0, dot);
+  const mac = Buffer.from(header.slice(dot + 1), 'base64url');
+  const want = createHmac('sha256', SESSION_KEY).update(payload).digest();
+  if (mac.length !== want.length || !timingSafeEqual(mac, want)) return null;
+  const s = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  if (s.name !== name || s.cookie !== createHash('sha256').update(raw).digest('base64url')) return null;
+  return { kid: s.kid, claims: s.claims };
+}
+
+Object.defineProperty(globalThis, Symbol.for('krate.auth.host'), {
+  value: Object.freeze({
+    openSession,
+    limit: (key, max, window) => askHost('/__krate/internal/auth-limit', { key, max, window }, 2000),
+    crypto: (request) => askHost('/__krate/internal/auth-crypto', request, 5000),
+  }),
+});
+
+// A function that does nothing but hand its request to auth.middleware or an
+// auth handler: `(req) => auth.middleware(req)`, as a function or an arrow.
+const CALL = String.raw`(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.(?:middleware|GET|POST)\(\s*`;
+const FORWARDER = new RegExp(
+  String.raw`^(?:async\s+)?(?:function\s*[\w$]*\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s+${CALL}\1\s*\);?\s*\}`
+  + String.raw`|\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:\{\s*return\s+${CALL}\2\s*\);?\s*\}|${CALL}\2\s*\)))$`,
+);
+
+// What an @krate/auth middleware or handler enforces, for the server to do
+// itself. Null for any other function, which then runs for every request.
+async function describeAuth(fn) {
+  if (typeof fn !== 'function' || !globalThis[Symbol.for('krate.auth.loaded')]) return null;
+  try {
+    const describe = fn[Symbol.for('krate.auth.describe')];
+    if (typeof describe === 'function') return describe();
+    if (!FORWARDER.test(Function.prototype.toString.call(fn))) return null;
+    let found = null;
+    await fn({ [Symbol.for('krate.auth.probe')]: (d) => { found = d; } });
+    return found;
+  } catch {
+    // It fails the same way for a request, where the error is reported.
+    return null;
+  }
 }
 
 const modules = new Map();
@@ -524,19 +600,23 @@ async function handleAPI(req, res) {
   }
 }
 
+function middlewareFunction(mod) {
+  return typeof mod.middleware === 'function' ? mod.middleware : typeof mod.default === 'function' ? mod.default : null;
+}
+
 async function middlewareInfo(file) {
   const mod = await load(file);
   let matcher = mod.config && mod.config.matcher;
   if (typeof matcher === 'string') matcher = [matcher];
   if (!Array.isArray(matcher)) matcher = null;
   else matcher = matcher.map((m) => (typeof m === 'string' ? m : m && m.source)).filter(Boolean);
-  return { matcher };
+  return { matcher, auth: HOT ? null : await describeAuth(middlewareFunction(mod)) };
 }
 
 async function handleMiddleware(req, res) {
   const body = await readJSON(req);
   const mod = await load(body.bundle);
-  const fn = typeof mod.middleware === 'function' ? mod.middleware : typeof mod.default === 'function' ? mod.default : null;
+  const fn = middlewareFunction(mod);
   if (!fn) return sendJSON(res, 200, { action: 'error', error: 'the middleware module exports no middleware function' });
   const request = new Request(body.url, { method: body.method || 'GET', headers: new Headers(body.headers || []) });
   request.nextUrl = makeNextUrl(body.url);
@@ -999,6 +1079,10 @@ const server = http.createServer(async (req, res) => {
     if (route === '/middleware-info' && req.method === 'POST') {
       const body = await readJSON(req);
       return sendJSON(res, 200, await middlewareInfo(body.bundle));
+    }
+    if (route === '/auth-info' && req.method === 'POST') {
+      const mod = await load((await readJSON(req)).bundle);
+      return sendJSON(res, 200, { auth: await describeAuth(mod.POST || mod.GET) });
     }
     if (route === '/invalidate' && req.method === 'POST') return await handleInvalidate(req, res);
     sendJSON(res, 404, { error: 'not found' });

@@ -107,7 +107,8 @@ pub fn build_server_bundles(
     let _ = std::fs::remove_dir_all(&dir);
     for (out, _) in &outs {
         for f in &out.files {
-            write_file(&dir.join(&f.path), &f.contents)?;
+            let contents = crate::app::server_file(cfg, &f.path, &f.contents);
+            write_file(&dir.join(&f.path), &contents)?;
         }
     }
     let mut bundles = Vec::new();
@@ -245,7 +246,8 @@ pub fn build_server_routes(
     }
     let out = crate::app::bundle_cached(cfg, "server-routes", &req, bundler, compiler)?;
     for f in &out.files {
-        write_file(&dir.join(&f.path), &f.contents)?;
+        let contents = crate::app::server_file(cfg, &f.path, &f.contents);
+        write_file(&dir.join(&f.path), &contents)?;
     }
     let file_of = |name: &str| -> Result<String, Vec<Diagnostic>> {
         out.entry(name)

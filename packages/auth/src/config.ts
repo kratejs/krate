@@ -1,11 +1,12 @@
 import { defaultCookies, type CookieSet } from "./cookies.js";
-import { createCryptoSuite } from "./crypto/suite.js";
+import { createCryptoSuite, standardCrypto } from "./crypto/suite.js";
 import { AEAD_ALGS, HASH_ALGS, SIGNATURE_ALGS, type CryptoSuite, type SignatureAlg } from "./crypto/types.js";
 import { decodeToken, encodeToken, secretList, type Secret } from "./crypto.js";
 import { AuthError } from "./errors.js";
 import { randomId } from "./bytes.js";
 import { isProduction, readEnv } from "./env.js";
 import { createAccountSealer, type AccountSealer } from "./accounts.js";
+import type { RateLimitStore } from "./ratelimit.js";
 import { createTokenService, type TokenService } from "./tokens/service.js";
 import { resolveDeclarativeProvider } from "./providers/registry.js";
 import type {
@@ -68,6 +69,8 @@ export interface ResolvedConfig {
   generateSessionToken: () => string;
   encode: (params: { token: Record<string, unknown>; secret: Secret; salt: string; maxAge?: number }) => Promise<string>;
   decode: (params: { token?: string; secret: Secret; salt: string }) => Promise<Record<string, unknown> | null>;
+  /** Session tokens are read by the built-in decoder with standard cryptography, so the Krate server can read them too. */
+  nativeTokens: boolean;
   pages: PagesOptions;
   callbacks: Callbacks;
   events: Events;
@@ -75,7 +78,7 @@ export interface ResolvedConfig {
   twoFactor: Required<Pick<TwoFactorOptions, "enabled" | "required" | "digits" | "period" | "algorithm" | "window" | "backupCodes">> & { issuer: string };
   passkeys: PasskeyOptions & { enabled: boolean; userVerification: "required" | "preferred" | "discouraged"; residentKey: "required" | "preferred" | "discouraged"; attestation: "none" | "indirect" | "direct" | "enterprise"; timeout: number; algorithms: SignatureAlg[] };
   protect: ProtectRule[];
-  rateLimit: { enabled: boolean; max: number; window: number };
+  rateLimit: { enabled: boolean; max: number; window: number; store?: RateLimitStore };
   redirects: { signedIn?: string; signedOut?: string; allowed: string[] };
   linking: { automatic: boolean };
   enabled: boolean;
@@ -183,6 +186,7 @@ export function resolveConfig(options: AuthOptions = {}, declarative: Declarativ
     generateSessionToken: options.session?.generateSessionToken ?? (() => randomId(suite.randomBytes)),
     encode: async (p) => (options.jwt?.encode ? options.jwt.encode({ ...p, token: p.token }) : encodeToken({ crypto: suite, token: p.token, secret: p.secret, salt: p.salt, maxAge: p.maxAge })),
     decode: async (p) => (options.jwt?.decode ? options.jwt.decode(p) : decodeToken({ crypto: suite, token: p.token, secret: p.secret, salt: p.salt })),
+    nativeTokens: !options.jwt?.decode && standardCrypto(suite),
     pages: mergeObject(declarative.pages, options.pages),
     callbacks: options.callbacks ?? {},
     events: options.events ?? {},
@@ -207,7 +211,7 @@ export function resolveConfig(options: AuthOptions = {}, declarative: Declarativ
       algorithms: passkeyAlgorithms,
     },
     protect: [...(declarative.protect ?? []), ...(options.protect ?? [])],
-    rateLimit: { enabled: rl.enabled ?? true, max: rl.max ?? 20, window: rl.window ?? 60 },
+    rateLimit: { enabled: rl.enabled ?? true, max: rl.max ?? 20, window: rl.window ?? 60, store: options.rateLimit?.store },
     redirects: { signedIn: redirects.signedIn, signedOut: redirects.signedOut, allowed: redirects.allowed ?? [] },
     linking: { automatic: options.linking?.automatic ?? declarative.linking?.automatic ?? false },
     enabled: options.enabled ?? declarative.enabled ?? true,

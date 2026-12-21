@@ -302,6 +302,7 @@ impl Builder {
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
         cfg.scenes = Some(Arc::new(filament::matc()));
+        cfg.auth_config = self.config.auth.runtime_json();
         (cfg.env_defines, cfg.script_env) = self.env_defines(&cfg.base_path);
         let actions = krate_bundler::actions::discover(&self.root, &cfg.out_dir)
             .map_err(|e| vec![Diagnostic::error(e)])?;

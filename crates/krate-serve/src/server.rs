@@ -108,6 +108,8 @@ pub struct App {
     trust_proxy: bool,
     /// `compat.userAgent` in hybrid mode: documents vary on the user agent.
     ua_docs: bool,
+    /// `@krate/auth`: route protection, rate limits, native cryptography.
+    pub auth: crate::auth::Auth,
     /// The shared cache's invalidation channel (`cache.adapter: "redis"`).
     pub bus: Option<Arc<crate::rediscache::Bus>>,
 }
@@ -222,12 +224,18 @@ impl Server {
         let internal_addr = internal.local_addr().map_err(|e| e.to_string())?;
         let internal_secret = crate::sidecar::random_secret();
 
+        let mut limit_redis = None;
         let bus = if cfg.cache.adapter == "redis" {
             let mut o = crate::rediscache::parse_url(&crate::rediscache::cache_url(&cfg.cache))
                 .map_err(|e| format!("cache.url: {e}"))?;
             if cfg.cache.timeout_ms > 0 {
                 o.timeout = Duration::from_millis(cfg.cache.timeout_ms as u64);
             }
+            let prefix = match cfg.cache.prefix.as_str() {
+                "" => "krate:",
+                p => p,
+            };
+            limit_redis = Some((o.clone(), prefix.to_owned()));
             Some(Arc::new(crate::rediscache::Bus::new(o, &cfg.cache.prefix)))
         } else {
             None
@@ -304,14 +312,31 @@ impl Server {
             let _ = sidecar.set(sc);
         }
 
+        let mut gate = None;
         let middleware = match (&site.server().middleware, sidecar.get()) {
             (Some(m), Some(sc)) => {
-                let matcher = middleware_matcher(sc, m).await;
+                let (matcher, auth) = middleware_info(sc, m).await;
+                gate = auth.map(|d| crate::auth::gate::Gate::new(Arc::new(d), sc.secret()));
                 Some((m.clone(), matcher))
             }
             (Some(m), None) => Some((m.clone(), None)),
             (None, _) => None,
         };
+        if middleware.is_none() && !cfg.auth.protect.is_empty() && !opts.dev {
+            eprintln!(
+                "  [krate] auth.protect has rules, but no middleware applies them: export auth.middleware from src/middleware.ts"
+            );
+        }
+        let auth = crate::auth::Auth::new(
+            gate,
+            cfg.auth.base_path_or_default().trim_end_matches('/'),
+            crate::auth::limit::Limiter::new(limit_redis),
+            match cfg.server.trusted_proxies {
+                _ if !cfg.server.trust_proxy => 0,
+                n => usize::try_from(n).unwrap_or(1).max(1),
+            },
+            opts.dev,
+        );
         let max_entries = if cfg.ssr.max_cache_size > 0 {
             cfg.ssr.max_cache_size as usize
         } else {
@@ -370,6 +395,7 @@ impl Server {
             cors: crate::cors::Cors::new(&cfg.cors),
             trust_proxy: cfg.server.trust_proxy,
             ua_docs: cfg.compat.user_agent && cfg.compat.mode_or_default() == "hybrid",
+            auth,
             bus,
             internal_secret,
             site,
@@ -474,21 +500,48 @@ pub async fn shutdown_signal() {
     }
 }
 
-async fn middleware_matcher(sc: &Sidecar, bundle: &std::path::Path) -> Option<Vec<Pattern>> {
+/// The middleware's matcher (None runs it for every path) and, when it is
+/// only `auth.middleware`, what that enforces.
+async fn middleware_info(
+    sc: &Sidecar,
+    bundle: &std::path::Path,
+) -> (
+    Option<Vec<Pattern>>,
+    Option<crate::auth::describe::Descriptor>,
+) {
+    let Some(v) = ask_middleware(sc, bundle).await else {
+        return (None, None);
+    };
+    let matcher = compile_matcher(&v["matcher"]);
+    let auth = crate::auth::describe::Descriptor::parse(&v["auth"]);
+    (matcher, auth)
+}
+
+/// None (every path) without a matcher, and with one that has a pattern
+/// this server cannot read: leaving that pattern out would leave its paths
+/// unguarded.
+fn compile_matcher(v: &serde_json::Value) -> Option<Vec<Pattern>> {
+    v.as_array()?
+        .iter()
+        .map(|m| {
+            let p = m.as_str().and_then(Pattern::compile);
+            if p.is_none() {
+                eprintln!("  [krate] unsupported middleware matcher {m}: the middleware runs for every path");
+            }
+            p
+        })
+        .collect()
+}
+
+async fn ask_middleware(sc: &Sidecar, bundle: &std::path::Path) -> Option<serde_json::Value> {
     let res = sc
         .post_json("/middleware-info", &serde_json::json!({ "bundle": bundle }))
         .await
         .ok()?;
-    let v = read_json(res.into_body()).await?;
-    let list = v["matcher"].as_array()?;
-    Some(
-        list.iter()
-            .filter_map(|m| Pattern::compile(m.as_str()?))
-            .collect(),
-    )
+    read_json(res.into_body()).await
 }
 
-async fn read_json(b: Incoming) -> Option<serde_json::Value> {
+pub(crate) async fn read_json(b: Incoming) -> Option<serde_json::Value> {
     use http_body_util::BodyExt;
     let bytes = http_body_util::Limited::new(b, 16 << 20)
         .collect()
@@ -576,6 +629,7 @@ impl App {
 
 async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAddr>) -> Response {
     let start = Instant::now();
+    crate::auth::strip_internal_headers(req.headers_mut());
     crate::cors::forwarded_headers(req.headers_mut(), peer, app.trust_proxy);
     let (cors, preflight) = match &app.cors {
         Some(c) => c.apply(req.method(), req.headers()),
@@ -999,14 +1053,28 @@ async fn route_pipeline(
         extra: Vec::new(),
     };
 
+    if let Some(r) = app
+        .auth
+        .limit_request(app, &ctx.method, &ctx.path, &mut ctx.headers)
+        .await
+    {
+        return (r, original, Vec::new());
+    }
+
+    let mut protected = false;
     if let Some((bundle, matcher)) = &app.middleware
         && matcher
             .as_ref()
             .is_none_or(|m| m.iter().any(|p| p.matches(&ctx.path).is_some()))
-        && let Some(r) = run_middleware(app, bundle, &mut ctx).await
     {
-        let extra = std::mem::take(&mut ctx.extra);
-        return (r, original, extra);
+        let answer = match &app.auth.gate() {
+            Some(gate) => auth_gate(app, gate, bundle, &mut ctx, &mut protected).await,
+            None => run_middleware(app, bundle, &mut ctx).await,
+        };
+        if let Some(r) = answer {
+            let extra = std::mem::take(&mut ctx.extra);
+            return (r, original, extra);
+        }
     }
 
     if app.rules.has_rewrites() {
@@ -1032,7 +1100,10 @@ async fn route_pipeline(
         }
     }
 
-    let res = dispatch(app, &mut ctx, incoming).await;
+    let mut res = dispatch(app, &mut ctx, incoming).await;
+    if protected && !ctx.path.starts_with("/api/") {
+        keep_private(&mut res);
+    }
     let extra = std::mem::take(&mut ctx.extra);
     (res, original, extra)
 }
@@ -1266,6 +1337,10 @@ pub fn fill_template(html: &str, params: &crate::site::Params) -> String {
 /// Request headers never passed to the sidecar from the client.
 pub(crate) fn forwardable(name: &HeaderName) -> bool {
     let n = name.as_str();
+    if crate::auth::is_internal_header(n) {
+        // The server's own: a client's copy was removed on arrival.
+        return true;
+    }
     !(n.starts_with("x-krate-")
         || n == "x-middleware-subrequest"
         || n == "connection"
@@ -1381,6 +1456,75 @@ async fn proxy_api(
     }
 }
 
+/// The URL middleware sees. None when the Host header is not a host: what
+/// it adds would stand in the way of the path that is served.
+fn middleware_url(app: &App, ctx: &Ctx) -> Option<String> {
+    let host = ctx
+        .headers
+        .get(header::HOST)
+        .map_or(Some("localhost"), |h| h.to_str().ok())
+        .filter(|h| crate::url::is_host(h))?;
+    let scheme = crate::cors::scheme(&ctx.headers);
+    let path = crate::url::path_in_url(&ctx.path);
+    let mut url = format!("{scheme}://{host}{}{path}", app.base_path);
+    if !ctx.query.is_empty() {
+        url.push('?');
+        url.push_str(&ctx.query);
+    }
+    Some(url)
+}
+
+/// Applies `protect` rules without the sidecar where that gives the answer
+/// the middleware would; else runs the middleware.
+async fn auth_gate(
+    app: &Arc<App>,
+    gate: &crate::auth::gate::Gate,
+    bundle: &std::path::Path,
+    ctx: &mut Ctx,
+    protected: &mut bool,
+) -> Option<Response> {
+    use crate::auth::gate::{GateRequest, Verdict};
+    let Some(url) = middleware_url(app, ctx).and_then(|u| url::Url::parse(&u).ok()) else {
+        return Some(body::status(StatusCode::BAD_REQUEST));
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let checked = gate.check(
+        &GateRequest {
+            url: &url,
+            path: &ctx.path,
+            headers: &ctx.headers,
+        },
+        now,
+    );
+    *protected = checked.protected;
+    if let Some(v) = checked.session {
+        ctx.headers.insert(crate::auth::SESSION_HEADER, v);
+    }
+    match checked.verdict {
+        Verdict::Pass => None,
+        Verdict::Answer(r) => Some(r),
+        Verdict::Script => run_middleware(app, bundle, ctx).await,
+    }
+}
+
+/// Keeps a protected page out of shared caches, which would hand it to the
+/// next visitor without asking.
+fn keep_private(res: &mut Response) {
+    let h = res.headers_mut();
+    let private = h
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("no-store") || v.contains("private"));
+    if !private {
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+    }
+}
+
 /// Runs the middleware; a response when it answers the request itself.
 /// Fails closed (5xx) whenever middleware is configured and cannot execute,
 /// so auth/gate middleware is never silently bypassed.
@@ -1393,16 +1537,8 @@ async fn run_middleware(
         eprintln!("  [krate] middleware unavailable: sidecar not running");
         return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
     };
-    let host = ctx
-        .headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("localhost")
-        .to_owned();
-    let url = if ctx.query.is_empty() {
-        format!("http://{host}{}{}", app.base_path, ctx.path)
-    } else {
-        format!("http://{host}{}{}?{}", app.base_path, ctx.path, ctx.query)
+    let Some(url) = middleware_url(app, ctx) else {
+        return Some(body::status(StatusCode::BAD_REQUEST));
     };
     let headers: Vec<(String, String)> = ctx
         .headers
@@ -1575,6 +1711,15 @@ fn internal_output_path(raw: &str) -> bool {
 
 #[cfg(test)]
 mod internal_tests {
+    #[test]
+    fn an_unreadable_matcher_guards_every_path() {
+        let c = |v| super::compile_matcher(&v).map(|m| m.len());
+        assert_eq!(c(serde_json::json!(["/a/:path*", "/b"])), Some(2));
+        assert_eq!(c(serde_json::json!(["/a", "/b/{x}"])), None);
+        assert_eq!(c(serde_json::json!(["/a", 1])), None);
+        assert_eq!(c(serde_json::Value::Null), None);
+    }
+
     #[test]
     fn internal_output_paths() {
         for p in [

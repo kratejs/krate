@@ -125,7 +125,7 @@ async function enable(ctx: RequestContext): Promise<Response> {
   const body = await parseBody(ctx.request);
   await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
-  limit(ctx, "2fa-enable", session.user.id, 5);
+  await limit(ctx, "2fa-enable", session.user.id, 5);
   const record = await adapter.getTwoFactor(session.user.id);
   if (!record) throw new AuthError("NotStarted", "start the setup first", 409);
   if (record.confirmed) throw new AuthError("AlreadyEnabled", "two-factor authentication is already enabled", 409);
@@ -145,7 +145,7 @@ async function disable(ctx: RequestContext): Promise<Response> {
   const body = await parseBody(ctx.request);
   await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
-  limit(ctx, "2fa-disable", session.user.id, 5);
+  await limit(ctx, "2fa-disable", session.user.id, 5);
   const result = await checkCode(ctx, adapter, session.user.id, body.code ?? "", true);
   if (!result?.ok) throw new AuthError("InvalidCode", "that code is not valid", 401);
   await adapter.deleteTwoFactor(session.user.id);
@@ -161,7 +161,7 @@ async function regenerate(ctx: RequestContext): Promise<Response> {
   const body = await parseBody(ctx.request);
   await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
-  limit(ctx, "2fa-backup", session.user.id, 5);
+  await limit(ctx, "2fa-backup", session.user.id, 5);
   const result = await checkCode(ctx, adapter, session.user.id, body.code ?? "", false);
   if (!result?.ok) throw new AuthError("InvalidCode", "that code is not valid", 401);
   const codes = await generateBackupCodes(ctx.config.crypto, ctx.config.twoFactor.backupCodes);
@@ -177,7 +177,7 @@ async function verifyPending(ctx: RequestContext): Promise<Response> {
   const raw = requestCookies(ctx.request)[cookies.pendingTwoFactor.name];
   const pending = raw ? ((await config.decode({ token: raw, secret: ctx.secrets, salt: cookies.pendingTwoFactor.name })) as (PendingTwoFactor & Record<string, unknown>) | null) : null;
   if (!pending?.uid) throw new AuthError("SessionExpired", "the sign in expired, start again", 401);
-  limit(ctx, "2fa-verify", pending.uid, 5);
+  await limit(ctx, "2fa-verify", pending.uid, 5);
 
   const fail = (): Response => {
     if (isJsonClient(ctx.request)) return jsonResponse({ error: "InvalidCode" }, { status: 401 });

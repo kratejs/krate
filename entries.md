@@ -7,6 +7,24 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Authentication in the Rust server · 21 December 2026
+
+- The Rust build ignored the `auth` block of krate.config.ts, so its
+  `protect` rules reached no server bundle. Every server bundle now starts
+  with it, as in the Go build.
+- `krate serve` applies `protect` rules, counts sign-in attempts and runs
+  the post-quantum operations of `@krate/auth`. Vectors written by the
+  package (`pnpm --filter @krate/auth vectors`) hold the Rust side to its
+  tokens, patterns, middleware answers and sealed values.
+- Middleware saw a URL built from the decoded path and the raw Host header.
+  A double-encoded path or a Host with a path in it could name an exempt
+  route while a protected one was served. Both are closed, also for
+  middleware that runs in JavaScript.
+- Remaining: `krate dev` leaves protection to the JavaScript middleware.
+  The Redis limiter speaks plain RESP2 without TLS, as the shared cache
+  does, and was tested against a stub, not a live Redis. Native and
+  JavaScript post-quantum speed has not been measured.
+
 ## Rust PR verification · 21 December 2026
 
 - Release CLI checks covered eight operations each at 10, 1,000 and 10,000

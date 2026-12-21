@@ -1,6 +1,7 @@
 import { AuthError, createContext, type ResolvedConfig } from "./config.js";
 import { ResponseCookies } from "./cookies.js";
 import { matchesPath } from "./match.js";
+import { describable } from "./native.js";
 import { readSession } from "./session.js";
 import type { ProtectRule, Session } from "./types.js";
 
@@ -108,7 +109,7 @@ function withCookies(response: Response, jar: ResponseCookies): Response {
 }
 
 export function createMiddleware(getConfig: () => ResolvedConfig): AuthMiddleware {
-  return async (request: Request): Promise<Response | undefined> => {
+  return describable(async (request: Request): Promise<Response | undefined> => {
     withNextUrl(request);
     const config = getConfig();
     if (!config.enabled) return undefined;
@@ -163,5 +164,5 @@ export function createMiddleware(getConfig: () => ResolvedConfig): AuthMiddlewar
       }
     }
     return passThrough(jar);
-  };
+  }, getConfig);
 }

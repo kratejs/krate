@@ -22,7 +22,7 @@ export async function startEmail(ctx: RequestContext, provider: EmailConfig, dir
   } catch {
     return errorRedirect(ctx, "EmailSignin");
   }
-  limit(ctx, "email-start", identifier);
+  await limit(ctx, "email-start", identifier);
   const callbackUrl = await resolveCallbackUrl(ctx, body.callbackUrl);
 
   if (ctx.config.callbacks.signIn) {
@@ -64,7 +64,7 @@ export async function finishEmail(ctx: RequestContext, provider: EmailConfig): P
   } catch {
     return errorRedirect(ctx, "Verification");
   }
-  limit(ctx, "email-verify", identifier);
+  await limit(ctx, "email-verify", identifier);
   const record = await adapter.useVerificationToken({ identifier, token: await hashToken(ctx, token) });
   if (!record || record.expires.valueOf() < Date.now() || record.identifier !== identifier) return errorRedirect(ctx, "Verification");
   const result = await resolveEmailUser(ctx, identifier, provider.id);

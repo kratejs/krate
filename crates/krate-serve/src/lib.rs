@@ -8,6 +8,7 @@
 //! sidecar ([`sidecar`]) and revalidation ([`revalidate`]).
 
 pub mod actions;
+pub mod auth;
 pub mod body;
 pub mod compress;
 pub mod cors;

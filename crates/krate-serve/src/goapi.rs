@@ -422,7 +422,7 @@ impl GoHost {
             .method(method.clone())
             .uri(path_and_query);
         for (k, v) in headers {
-            if !hop_by_hop(k.as_str()) {
+            if !hop_by_hop(k.as_str()) && !crate::auth::is_internal_header(k.as_str()) {
                 b = b.header(k, v);
             }
         }

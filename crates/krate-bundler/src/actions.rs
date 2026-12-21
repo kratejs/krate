@@ -764,7 +764,8 @@ pub fn build_action_bundles(
     }
     let out = crate::app::bundle_cached(cfg, "server-actions", &req, bundler, compiler)?;
     for f in &out.files {
-        crate::app::write_file(&dir.join(&f.path), &f.contents)?;
+        let contents = crate::app::server_file(cfg, &f.path, &f.contents);
+        crate::app::write_file(&dir.join(&f.path), &contents)?;
     }
     let mut entries = Vec::new();
     for (m, name) in mods.iter().zip(&names) {

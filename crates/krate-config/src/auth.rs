@@ -136,6 +136,13 @@ impl AuthConfig {
         !self.providers.is_empty() || self.two_factor.enabled || self.passkeys.enabled
     }
 
+    /// The block as the JSON `@krate/auth` reads; None when it sets nothing
+    /// (Go's Declared and RuntimeJSON).
+    pub fn runtime_json(&self) -> Option<String> {
+        (*self != AuthConfig::default())
+            .then(|| crate::json::marshal(&crate::gotype::GoType::encode(self)))
+    }
+
     pub fn base_path_or_default(&self) -> &str {
         if self.base_path.is_empty() {
             "/api/auth"

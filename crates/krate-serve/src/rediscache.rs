@@ -75,7 +75,7 @@ pub fn parse_url(raw: &str) -> Result<Options, String> {
 
 /// A reply.
 #[derive(Debug, PartialEq, Eq)]
-enum Reply {
+pub(crate) enum Reply {
     Text(String),
     Int(i64),
     Nil,
@@ -125,13 +125,13 @@ async fn read_reply<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Reply, Stri
     }
 }
 
-struct Conn {
+pub(crate) struct Conn {
     r: BufReader<tokio::net::tcp::OwnedReadHalf>,
     w: tokio::net::tcp::OwnedWriteHalf,
 }
 
 impl Conn {
-    async fn dial(o: &Options) -> Result<Conn, String> {
+    pub(crate) async fn dial(o: &Options) -> Result<Conn, String> {
         let s = tokio::time::timeout(o.timeout, TcpStream::connect(&o.addr))
             .await
             .map_err(|_| format!("connecting to {}: timed out", o.addr))?
@@ -161,7 +161,7 @@ impl Conn {
             .map_err(|e| e.to_string())
     }
 
-    async fn call(&mut self, args: &[&str]) -> Result<Reply, String> {
+    pub(crate) async fn call(&mut self, args: &[&str]) -> Result<Reply, String> {
         self.send(args).await?;
         read_reply(&mut self.r).await
     }

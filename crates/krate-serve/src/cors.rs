@@ -139,10 +139,16 @@ pub fn forwarded_headers(h: &mut HeaderMap, peer: Option<SocketAddr>, trust: boo
         }
         h.insert("x-forwarded-proto", HeaderValue::from_static("http"));
     } else if !peer.is_empty() {
-        let v = match h.get(&xff).and_then(|v| v.to_str().ok()) {
-            Some(prior) if !prior.is_empty() => format!("{prior}, {peer}"),
-            _ => peer,
-        };
+        // A proxy may add its entry as a header of its own: every line
+        // counts, or the client's own line would be the only one left.
+        let mut chain: Vec<&str> = h
+            .get_all(&xff)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .collect();
+        chain.push(&peer);
+        let v = chain.join(", ");
         if let Ok(v) = HeaderValue::from_str(&v) {
             h.insert(xff, v);
         }
@@ -235,5 +241,16 @@ mod tests {
         forwarded_headers(&mut b, Some(peer), true);
         assert_eq!(b["x-forwarded-for"], "1.2.3.4, 10.0.0.7");
         assert_eq!(scheme(&b), "https");
+    }
+
+    #[test]
+    fn every_forwarded_for_line_is_kept() {
+        let mut h = HeaderMap::new();
+        for v in ["6.6.6.6", "1.2.3.4"] {
+            h.append("x-forwarded-for", HeaderValue::from_static(v));
+        }
+        forwarded_headers(&mut h, Some("10.0.0.9:1".parse().unwrap()), true);
+        let all: Vec<_> = h.get_all("x-forwarded-for").iter().collect();
+        assert_eq!(all, ["6.6.6.6, 1.2.3.4, 10.0.0.9"]);
     }
 }

@@ -61,6 +61,34 @@ pub fn clean_path(raw: &str) -> Option<String> {
     Some(out)
 }
 
+/// A decoded path (see [`clean_path`]) as part of a URL that parses back to
+/// that same path. Characters a URL parser would act on are encoded; it
+/// encodes the others itself.
+pub fn path_in_url(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '?' => out.push_str("%3F"),
+            '#' => out.push_str("%23"),
+            '\\' => out.push_str("%5C"),
+            // Dropped or trimmed by URL parsers.
+            c if c <= ' ' => out.push_str(&format!("%{:02X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether a Host header is only a host and port, so that a URL built with
+/// it has the path the request has.
+pub fn is_host(h: &str) -> bool {
+    !h.is_empty()
+        && !h
+            .bytes()
+            .any(|b| b <= b' ' || b == 0x7f || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@'))
+}
+
 /// Percent-encodes a path segment (unreserved characters stay).
 pub fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
