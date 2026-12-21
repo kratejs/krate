@@ -32,11 +32,11 @@ fn kb(n: usize) -> String {
 /// The table, heaviest routes first (at most 25 rows).
 pub fn table(out: &Path, report: &BuildReport) -> String {
     let mut cache = BTreeMap::new();
-    let mut rows = Vec::new();
-    let mut shipped = std::collections::BTreeSet::new();
+    let mut rows = Vec::with_capacity(report.routes.len());
+    let mut shipped = std::collections::HashSet::with_capacity(report.routes.len());
     // A scan per route turns the summary into billions of comparisons
     // on large static sites. Preserve first-match behavior for aliases.
-    let mut pages = BTreeMap::new();
+    let mut pages = std::collections::HashMap::with_capacity(report.app.pages.len());
     for page in &report.app.pages {
         pages.entry(&page.html_file).or_insert(page);
     }
@@ -53,7 +53,7 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
             .scripts
             .iter()
             .map(|s| {
-                shipped.insert(s.clone());
+                shipped.insert(s);
                 gzip_len(&out.join(s), &mut cache)
             })
             .sum();
@@ -61,27 +61,41 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
             .stylesheets
             .iter()
             .map(|s| {
-                shipped.insert(s.clone());
+                shipped.insert(s);
                 gzip_len(&out.join(s), &mut cache)
             })
             .sum();
-        shipped.insert(r.html_file.clone());
+        shipped.insert(&r.html_file);
         rows.push((
             html + js + css,
-            r.path.clone(),
-            r.mode.clone(),
+            r.path.as_str(),
+            r.mode.as_str(),
             html,
             js,
             css,
+            rows.len(),
         ));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    // Only 25 rows are printed. The ordinal preserves the original
+    // order for ties even when partitioning the table in place.
+    let count = rows.len();
+    type Row<'a> = (usize, &'a str, &'a str, usize, usize, usize, usize);
+    let order = |a: &Row, b: &Row| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.6.cmp(&b.6))
+    };
+    if count > 25 {
+        rows.select_nth_unstable_by(25, order);
+        rows.truncate(25);
+    }
+    rows.sort_unstable_by(order);
     let total: usize = shipped
         .iter()
         .map(|f| {
             report
                 .html_gzip
-                .get(f)
+                .get(*f)
                 .copied()
                 .unwrap_or_else(|| gzip_len(&out.join(f), &mut cache))
         })
@@ -92,7 +106,7 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
         "\n\x1b[1m  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}\x1b[0m",
         "Route", "Mode", "HTML", "JS", "CSS", "Total gzip"
     );
-    for (total, path, mode, html, js, css) in rows.iter().take(25) {
+    for (total, path, mode, html, js, css, _) in &rows {
         let _ = writeln!(
             s,
             "  {path:<28} {mode:<10} {:>10} {:>10} {:>10} {:>11}",
@@ -102,11 +116,11 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
             kb(*total)
         );
     }
-    if rows.len() > 25 {
+    if count > 25 {
         let _ = writeln!(
             s,
             "  \x1b[90m... and {} more route(s); the 25 heaviest are shown\x1b[0m",
-            rows.len() - 25
+            count - 25
         );
     }
     let _ = writeln!(
