@@ -104,6 +104,12 @@ fn global_reads(program: &Program<'_>, semantic: &oxc_semantic::Semantic<'_>) ->
     v.out
 }
 
+// Match the frontend's JSX support for JavaScript source modules.
+fn client_source_type(path: &str) -> SourceType {
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    st.with_jsx(st.is_jsx() || st.is_javascript())
+}
+
 /// Scans `source` for unshadowed `globalThis.<name>` reads without running the
 /// client transform. Used for `krate.vendor` modules that read runtime globals.
 pub fn scan_global_reads(path: &str, source: &str) -> BTreeSet<String> {
@@ -111,7 +117,7 @@ pub fn scan_global_reads(path: &str, source: &str) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let alloc = Allocator::default();
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let st = client_source_type(path);
     let ret = Parser::new(&alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         return BTreeSet::new();
@@ -216,7 +222,7 @@ pub fn compile_module_full(
     renderers: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     let alloc = Allocator::default();
-    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let source_type = client_source_type(path);
     let ret = Parser::new(&alloc, source, source_type).parse();
     if ret.diagnostics.has_errors() {
         return Err(ret
