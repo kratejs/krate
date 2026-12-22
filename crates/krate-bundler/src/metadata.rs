@@ -231,6 +231,7 @@ pub(crate) fn apply_all(
         let _ = cell.set(val);
     };
 
+    let modules = krate_jseval::ModuleCache::default();
     let prof_meta = std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty());
     let t_step1 = std::time::Instant::now();
     let total_to_eval = to_eval.len();
@@ -274,6 +275,7 @@ pub(crate) fn apply_all(
                 resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
                 env: cfg.script_env.clone().into_iter().collect(),
                 node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+                modules: modules.clone(),
             };
             let batch_refs: Vec<crate::params::BatchEvalItem<'_>> = pending_js
                 .iter()
@@ -449,6 +451,7 @@ pub(crate) fn apply_all(
                 resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
                 env: cfg.script_env.clone().into_iter().collect(),
                 node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+                modules: modules.clone(),
             };
             let batch_refs: Vec<crate::params::BatchEvalItem<'_>> = gen_tasks
                 .iter()
@@ -577,6 +580,7 @@ fn head_part_with_flags(
                         resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
                         env: env.clone().into_iter().collect(),
                         node: node.clone(),
+                        modules: Default::default(),
                     });
                     evaluate(
                         path,
@@ -602,6 +606,7 @@ fn head_part_with_flags(
                     resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
                     env: env.clone().into_iter().collect(),
                     node: node.clone(),
+                    modules: Default::default(),
                 });
                 evaluate(path, flags, params, &acc.md, tiers, compiler, hosts, script)
             };

@@ -13,10 +13,11 @@ use rquickjs::module::Declared;
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Error, Exception, Function, Module, Object, Promise, Runtime, Value};
 
+use crate::cache::ModuleCache;
 use crate::compile::{self, ClassOptions, Format, JsxSettings};
 use crate::error::{EvalError, ModuleMessage, ThrownError};
 use crate::host;
-use crate::resolve::{self, ImportKind, ModuleResolver, ResolveHook, Resolved, SHIMMED_BUILTINS};
+use crate::resolve::{self, ImportKind, ResolveHook, Resolved, SHIMMED_BUILTINS};
 use crate::tsconfig::TsconfigCache;
 use crate::{ConsoleHook, ConsoleLevel, ERROR_GLOBAL, Options, RESULT_GLOBAL};
 
@@ -61,7 +62,7 @@ struct State {
     hook: Option<ResolveHook>,
     node_shims: bool,
     jsx: JsxSettings,
-    resolver: ModuleResolver,
+    modules: ModuleCache,
     errors: RefCell<Vec<ModuleMessage>>,
     /// Compiled CommonJS code the loader handed to require(), by module name.
     cjs_code: RefCell<HashMap<String, String>>,
@@ -144,7 +145,7 @@ impl State {
     fn resolve_name(&self, base: &str, spec: &str, kind: ImportKind) -> Result<String, String> {
         let importer = self.importer(base);
         let (resolved, native) = timed_io(self.deadline.get(), || {
-            Ok(self.resolver.resolve(
+            Ok(self.modules.resolve(
                 importer,
                 spec,
                 kind,
@@ -335,17 +336,19 @@ fn load_module<'js>(
                 Error::new_loading_message(name, text)
             };
             let class = state.class_options(&path).map_err(fail)?;
-            let compiled =
-                compile::compile(&path, &source, &state.jsx, None, class).map_err(fail)?;
+            let compiled = state
+                .modules
+                .compile(&path, &source, &state.jsx, class)
+                .map_err(fail)?;
             if compiled.format == Format::CommonJs {
                 state
                     .cjs_code
                     .borrow_mut()
-                    .insert(name.to_string(), compiled.code);
+                    .insert(name.to_string(), compiled.code.clone());
                 let facade = cjs_facade(ctx, state, name, &compiled.cjs_exports)?;
                 return declare(ctx, state, &path, name, facade);
             }
-            esm_code(state, &path, compiled)
+            esm_code(state, &path, &compiled)
         }
     };
     declare(ctx, state, &path, name, code)
@@ -388,7 +391,7 @@ fn declare<'js>(
 
 /// The final source of a compiled ES module: CommonJS-style free names the
 /// module reads get module-local definitions on its first line.
-fn esm_code(state: &State, path: &Path, c: compile::Compiled) -> String {
+fn esm_code(state: &State, path: &Path, c: &compile::Compiled) -> String {
     let name_json = json_str(&path.to_string_lossy());
     let mut prefix = String::new();
     if c.free.require {
@@ -716,8 +719,10 @@ fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> rquickjs::Result
                 FileKind::Script => {}
             }
             let class = state.class_options(&path).map_err(fail)?;
-            let compiled =
-                compile::compile(&path, &source, &state.jsx, None, class).map_err(fail)?;
+            let compiled = state
+                .modules
+                .compile(&path, &source, &state.jsx, class)
+                .map_err(fail)?;
             if compiled.format == Format::Esm && compiled.module_syntax {
                 out.set("kind", "esm")?;
                 return Ok(out);
@@ -727,7 +732,7 @@ fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> rquickjs::Result
                     .map_err(fail)?
                     .code
             } else {
-                compiled.code
+                compiled.code.clone()
             }
         }
     };
@@ -889,7 +894,7 @@ impl Engine {
             jsx: JsxSettings {
                 import_source: opts.jsx_import_source.clone(),
             },
-            resolver: ModuleResolver::new(),
+            modules: opts.modules.clone().unwrap_or_default(),
             errors: RefCell::default(),
             cjs_code: RefCell::default(),
             loading: Cell::new(0),

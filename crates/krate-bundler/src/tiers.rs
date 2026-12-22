@@ -119,6 +119,8 @@ pub struct TierAnalyzer {
     server_marker: RwLock<FxHashMap<String, bool>>,
     server_only_module: RwLock<FxHashMap<String, bool>>,
     file_cache: RwLock<FxHashMap<String, Arc<String>>>,
+    /// The exports of project modules, as re-exports are followed.
+    exports: RwLock<FxHashMap<String, Arc<crate::islands::ModuleExports>>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
     /// What `sources` returned, kept until the module is released: one
@@ -153,6 +155,7 @@ impl TierAnalyzer {
             server_marker: RwLock::default(),
             server_only_module: RwLock::default(),
             file_cache: RwLock::default(),
+            exports: RwLock::default(),
         }
     }
 
@@ -165,11 +168,14 @@ impl TierAnalyzer {
     pub fn invalidate(&self, paths: &[PathBuf]) {
         let mut mods = self.modules.write().expect("modules");
         let mut files = self.file_cache.write().expect("file_cache");
+        let mut exports = self.exports.write().expect("exports");
         for p in paths {
             let s = p.to_string_lossy();
             mods.remove(s.as_ref());
             files.remove(s.as_ref());
+            exports.remove(s.as_ref());
         }
+        drop(exports);
         drop(files);
         drop(mods);
         self.tiers.write().expect("tiers").clear();
@@ -195,6 +201,7 @@ impl TierAnalyzer {
     pub(crate) fn release<'p>(&self, paths: impl Iterator<Item = &'p str>) {
         let mut modules = self.modules.write().expect("modules");
         let mut files = self.file_cache.write().expect("file_cache");
+        let mut exports = self.exports.write().expect("exports");
         let mut tiers = self.tiers.write().expect("tiers");
         let mut server_only = self.server_only_module.write().expect("server_only_module");
         let mut markers = self.server_marker.write().expect("server_marker");
@@ -205,6 +212,7 @@ impl TierAnalyzer {
         for p in paths {
             modules.remove(p);
             files.remove(p);
+            exports.remove(p);
             tiers.remove(p);
             server_only.remove(p);
             markers.remove(p);
@@ -231,6 +239,7 @@ impl TierAnalyzer {
             .expect("server_only_module")
             .clear();
         self.file_cache.write().expect("file_cache").clear();
+        self.exports.write().expect("exports").clear();
     }
 
     /// Explicit server-only markers in the static graph of a page/layout
@@ -397,6 +406,24 @@ impl TierAnalyzer {
             }
         }
         self.read_raw_file(path)
+    }
+
+    /// What the module at `path` exports. Each import of a name from a
+    /// barrel asks this of the barrel and of the modules behind it.
+    pub(crate) fn exports_of(&self, path: &str) -> Arc<crate::islands::ModuleExports> {
+        if let Some(e) = self.exports.read().expect("exports").get(path) {
+            return e.clone();
+        }
+        let e = Arc::new(
+            self.read_module(path)
+                .map(|source| crate::islands::ModuleExports::parse(path, &source))
+                .unwrap_or_default(),
+        );
+        self.exports
+            .write()
+            .expect("exports")
+            .insert(path.to_owned(), e.clone());
+        e
     }
 
     /// Resolves an import to a file path.

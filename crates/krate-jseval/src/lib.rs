@@ -19,6 +19,8 @@
 //! `Bundle` output API, the React default-namespace forwarding of
 //! resolve.go, and the SourceTransform/External/Plugins options.
 
+mod cache;
+pub use cache::ModuleCache;
 mod compile;
 pub use compile::implicit_jsx_tags;
 mod error;
@@ -97,6 +99,8 @@ pub struct Options {
     pub timeout: Option<Duration>,
     /// Receives console output.
     pub console: Option<ConsoleHook>,
+    /// Resolved and compiled modules shared with other evaluations.
+    pub modules: Option<ModuleCache>,
 }
 
 impl std::fmt::Debug for Options {

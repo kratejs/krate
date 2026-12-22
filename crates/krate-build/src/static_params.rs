@@ -1,38 +1,71 @@
 //! Resolve project aliases when a params export needs Node built-ins.
 use krate_bundler::{
     AppConfig, BundleOutput, BundleRequest, Bundler, RolldownBundler, TierAnalyzer,
+    client::{AssetRoots, ClientCompiler},
     node_eval::NodeEval,
+    params::{ScriptEnv, static_params},
     slice::{ModuleSlice, slice_module},
 };
 use krate_diag::Diagnostic;
 use serde_json::{Map, Value};
 use std::{path::Path, sync::Arc};
 
-pub(crate) fn evaluate(
-    app: &AppConfig,
-    page: &Path,
-) -> Result<Vec<Map<String, Value>>, Box<Diagnostic>> {
-    use krate_bundler::{
-        client::{AssetRoots, ClientCompiler},
-        params::{ScriptEnv, static_params},
-    };
-    let tiers = Arc::new(
-        TierAnalyzer::new(app.resolver.clone(), app.react_islands.clone())
-            .with_sources(app.module_source.clone()),
-    );
+/// The params of a page's `generateStaticParams`, or why there are none.
+pub(crate) type Params = Result<Vec<Map<String, Value>>, Box<Diagnostic>>;
+
+/// What the pages of one planning pass share. Their exports often read the
+/// same project modules.
+pub(crate) struct Planner<'a> {
+    app: &'a AppConfig,
+    tiers: Arc<TierAnalyzer>,
+    roots: AssetRoots,
+    script: ScriptEnv,
+}
+
+impl<'a> Planner<'a> {
+    pub(crate) fn new(app: &'a AppConfig) -> Self {
+        Planner {
+            app,
+            tiers: Arc::new(
+                TierAnalyzer::new(app.resolver.clone(), app.react_islands.clone())
+                    .with_sources(app.module_source.clone()),
+            ),
+            roots: AssetRoots::for_project(&app.root),
+            // Keep the tier resolver for the Node pass as well as the
+            // embedded pass.
+            script: ScriptEnv {
+                env: app.script_env.clone().into_iter().collect(),
+                resolver: Some(Arc::new(app.resolver.clone())),
+                node: None,
+                modules: Default::default(),
+            },
+        }
+    }
+
+    pub(crate) fn evaluate(&self, page: &Path) -> Params {
+        params_of(self, page)
+    }
+}
+
+/// The params of one page.
+pub(crate) fn evaluate(app: &AppConfig, page: &Path) -> Params {
+    Planner::new(app).evaluate(page)
+}
+
+fn params_of(planner: &Planner<'_>, page: &Path) -> Params {
+    let Planner {
+        app,
+        tiers,
+        roots,
+        script,
+    } = planner;
     let entries = std::iter::once(page.to_string_lossy().into_owned()).collect();
     let compiler = ClientCompiler::new(tiers.clone(), entries, None)
         .with_root(&app.root)
-        .with_asset_roots(AssetRoots::for_project(&app.root))
+        .with_asset_roots(roots.clone())
         .with_host_globals(app.hosts.as_ref().map_or(&[][..], |h| h.globals()))
         .with_defines(app.env_defines.clone());
-    // Keep the tier resolver for the Node pass as well as the embedded pass.
-    let script = ScriptEnv {
-        env: app.script_env.clone().into_iter().collect(),
-        resolver: Some(Arc::new(app.resolver.clone())),
-        node: None,
-    };
-    let embedded = match static_params(page, &tiers, &compiler, app.hosts.as_deref(), &script) {
+    let embedded = match static_params(page, tiers, &compiler, app.hosts.as_deref(), script) {
         Ok(params) => return Ok(params),
         Err(d) if krate_bundler::node_eval::needs_node(&d.message) => d,
         Err(d) => return Err(d),
@@ -57,7 +90,7 @@ pub(crate) fn evaluate(
     let result = NodeEval {
         root: &app.root,
         runtime_dist: &app.runtime_dist,
-        tiers: Some(tiers),
+        tiers: Some(tiers.clone()),
         env: &app.script_env,
         bundler: &ParamsBundle(slice),
     }

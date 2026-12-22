@@ -156,10 +156,56 @@ pub enum FileKind {
     Asset,
 }
 
+/// File contents in a cache record: a string when they are UTF-8, as
+/// scripts and stylesheets are, else a sequence of numbers. As numbers, a
+/// bundle took four times its size and most of a cached build's time.
+mod text_or_bytes {
+    use serde::de::{Deserializer, SeqAccess, Visitor};
+    use serde::ser::Serializer;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => s.serialize_str(text),
+            Err(_) => s.collect_seq(bytes),
+        }
+    }
+
+    struct Contents;
+
+    impl<'de> Visitor<'de> for Contents {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string or a sequence of bytes")
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Vec<u8>, E> {
+            Ok(v.as_bytes().to_vec())
+        }
+
+        fn visit_string<E>(self, v: String) -> Result<Vec<u8>, E> {
+            Ok(v.into_bytes())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(b) = seq.next_element()? {
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        d.deserialize_any(Contents)
+    }
+}
+
 /// One output file. `path` is relative to the output directory, with `/`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutputFile {
     pub path: String,
+    #[serde(with = "text_or_bytes")]
     pub contents: Vec<u8>,
     pub kind: FileKind,
     /// For JavaScript: the output files it imports statically.
@@ -216,4 +262,28 @@ impl BundleOutput {
 /// A bundler.
 pub trait Bundler: Send + Sync {
     fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_contents_are_text_when_they_can_be() {
+        let file = |contents: &[u8]| OutputFile {
+            path: "a".into(),
+            contents: contents.to_vec(),
+            kind: FileKind::Asset,
+            imports: Vec::new(),
+            dynamic_imports: Vec::new(),
+            modules: Vec::new(),
+        };
+        let text = file("const a = \"\u{e9}\\n\u{2028}\";\0".as_bytes());
+        let json = serde_json::to_string(&text).unwrap();
+        assert!(json.contains("const a"), "{json}");
+        for f in [text, file(b""), file(&[0, 159, 146, 150])] {
+            let json = serde_json::to_vec(&f).unwrap();
+            assert_eq!(serde_json::from_slice::<OutputFile>(&json).unwrap(), f);
+        }
+    }
 }

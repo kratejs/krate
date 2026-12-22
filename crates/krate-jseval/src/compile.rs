@@ -58,7 +58,7 @@ pub(crate) struct JsxSettings {
 
 /// Class options from the file's tsconfig, as esbuild applies them. Only
 /// TypeScript files take them; the default is plain JS semantics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ClassOptions {
     /// experimentalDecorators: lower TypeScript legacy decorators.
     pub legacy_decorators: bool,

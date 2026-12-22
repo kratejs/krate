@@ -198,6 +198,104 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     })
 }
 
+/// One export statement of a module, as far as following names needs it.
+#[derive(Debug)]
+enum Export {
+    /// `export { local as exported } from 'source'`, without type exports.
+    From {
+        source: String,
+        names: Vec<(String, String)>,
+    },
+    /// A name defined or exported in the module itself.
+    Local(String),
+    /// `export * from 'source'`.
+    Star(String),
+}
+
+/// The value exports of a module, in source order. Empty when it does not
+/// parse.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleExports(Vec<Export>);
+
+impl ModuleExports {
+    pub(crate) fn parse(path: &str, source: &str) -> Self {
+        if !source.contains("export") {
+            return Self::default();
+        }
+        krate_frontend::with_allocator(|alloc| {
+            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let ret = Parser::new(alloc, source, st).parse();
+            if ret.diagnostics.has_errors() {
+                return Self::default();
+            }
+            let mut out = Vec::new();
+            for stmt in &ret.program.body {
+                Self::statement(stmt, &mut out);
+            }
+            Self(out)
+        })
+    }
+
+    fn statement(stmt: &Statement<'_>, out: &mut Vec<Export>) {
+        match stmt {
+            Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
+                if let Some(spec) = e.source.value.as_str() {
+                    out.push(Export::From {
+                        source: spec.to_owned(),
+                        names: e
+                            .specifiers
+                            .iter()
+                            .filter(|s| !s.export_kind.is_type())
+                            .map(|s| {
+                                (
+                                    s.exported.name().as_str().to_owned(),
+                                    s.local.name().as_str().to_owned(),
+                                )
+                            })
+                            .collect(),
+                    });
+                }
+            }
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => {
+                    out.extend(f.id.iter().map(|id| Export::Local(id.name.to_string())));
+                }
+                Declaration::ClassDeclaration(c) => {
+                    out.extend(c.id.iter().map(|id| Export::Local(id.name.to_string())));
+                }
+                Declaration::VariableDeclaration(v) => {
+                    out.extend(
+                        v.declarations
+                            .iter()
+                            .filter_map(|d| d.id.get_binding_identifier())
+                            .map(|id| Export::Local(id.name.to_string())),
+                    );
+                }
+                _ => {}
+            },
+            Statement::ExportNamedDeclaration(e) if !e.export_kind.is_type() => {
+                out.extend(
+                    e.specifiers
+                        .iter()
+                        .filter(|s| !s.export_kind.is_type())
+                        .map(|s| Export::Local(s.exported.name().as_str().to_owned())),
+                );
+            }
+            Statement::ExportDefaultDeclaration(_) => {
+                out.push(Export::Local("default".to_owned()));
+            }
+            Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
+                if let Some(name) = &e.exported {
+                    out.push(Export::Local(name.name().as_str().to_owned()));
+                } else if let Some(spec) = e.source.value.as_str() {
+                    out.push(Export::Star(spec.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Follow named re-exports and star barrels, including a named alias of
 /// a default export. A cycle or an unrelated star contributes no binding.
 fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
@@ -208,7 +306,6 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
         seen: &mut std::collections::BTreeSet<(String, String)>,
         depth: usize,
     ) -> Option<(String, String)> {
-        use krate_frontend::graph::{ImportKind, module_info};
         if depth >= 16
             || !seen.insert((path.into(), name.into()))
             || krate_frontend::resolve::in_node_modules(path)
@@ -216,38 +313,24 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
         {
             return None;
         }
-        let source = tiers.read_module(path).ok()?;
-        if !source.contains("export") {
-            return None;
-        }
-        let alloc = Allocator::default();
-        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-        let ret = Parser::new(&alloc, &source, st).parse();
-        if ret.diagnostics.has_errors() {
-            return None;
-        }
-        let info = module_info(&ret.program, &source, path);
-        for edge in &info.imports {
-            if edge.kind == ImportKind::ReexportNamed
-                && !edge.type_only
-                && let Some(binding) = edge.value_bindings().find(|b| b.local == name)
-                && let Some(target) = tiers.resolve(path, &edge.specifier)
-            {
-                return find(tiers, &target, &binding.imported, seen, depth + 1)
-                    .or_else(|| Some((target, binding.imported.clone())));
+        let exports = tiers.exports_of(path);
+        for export in &exports.0 {
+            match export {
+                Export::Local(local) if local == name => return Some((path.into(), name.into())),
+                Export::From { source, names } => {
+                    if let Some((_, imported)) = names.iter().find(|(n, _)| n == name) {
+                        let target = tiers.resolve(path, source)?;
+                        return find(tiers, &target, imported, seen, depth + 1)
+                            .or_else(|| Some((target, imported.clone())));
+                    }
+                }
+                _ => {}
             }
         }
-        if info.exports.names.iter().any(|n| n == name)
-            || (name == "default" && info.exports.has_default)
-        {
-            return Some((path.into(), name.into()));
-        }
         if name != "default" {
-            for edge in &info.imports {
-                if edge.kind == ImportKind::ReexportAll
-                    && edge.bindings.is_empty()
-                    && !edge.type_only
-                    && let Some(target) = tiers.resolve(path, &edge.specifier)
+            for export in &exports.0 {
+                if let Export::Star(source) = export
+                    && let Some(target) = tiers.resolve(path, source)
                     && let Some(found) = find(tiers, &target, name, seen, depth + 1)
                 {
                     return Some(found);
@@ -1682,5 +1765,46 @@ fn client_boundary_through_star_and_default_reexports() {
         )
         .unwrap();
         assert_eq!(boundary_tier(&tiers, path.to_str().unwrap()), expected);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_followed_through_barrels() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = |name: &str, text: &str| {
+            let p = root.join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let card = file(
+            "card.tsx",
+            "export function Card() { return null }\nexport const a = 1, b = 2;\nexport default class X {}",
+        );
+        let types = file(
+            "types.ts",
+            "export type Card = string;\nexport const T = 1;",
+        );
+        let barrel = file(
+            "index.ts",
+            "export type { Card } from './types';\nexport { Card as Box, default as X } from './card';\nexport { Gone } from './missing';\nexport * from './types';\nexport * from './card';\nconst own = 1;\nexport { own };",
+        );
+        let tiers = TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+        let at = |name: &str| resolve_reexport(&tiers, &barrel, name);
+        assert_eq!(at("Box"), (card.clone(), "Card".into()));
+        assert_eq!(at("X"), (card.clone(), "default".into()));
+        assert_eq!(at("Card"), (card.clone(), "Card".into()));
+        assert_eq!(at("T"), (types, "T".into()));
+        for name in ["own", "Gone", "nothing", "*"] {
+            assert_eq!(at(name), (barrel.clone(), name.into()));
+        }
+        // An edit is seen once the module is invalidated.
+        std::fs::write(&barrel, "export const Box = 1;").unwrap();
+        tiers.invalidate(&[barrel.clone().into()]);
+        assert_eq!(at("Box"), (barrel.clone(), "Box".into()));
     }
 }

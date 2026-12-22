@@ -218,20 +218,21 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
 /// does not parse.
 fn scan(text: &str) -> Option<Scan> {
     use oxc_ast_visit::Visit;
-    let alloc = oxc_allocator::Allocator::default();
-    for st in [oxc_span::SourceType::mjs(), oxc_span::SourceType::tsx()] {
-        let ret = oxc_parser::Parser::new(&alloc, text, st).parse();
-        if ret.diagnostics.has_errors() {
-            continue;
+    krate_frontend::with_allocator(|alloc| {
+        for st in [oxc_span::SourceType::mjs(), oxc_span::SourceType::tsx()] {
+            let ret = oxc_parser::Parser::new(alloc, text, st).parse();
+            if ret.diagnostics.has_errors() {
+                continue;
+            }
+            let mut s = Scan {
+                names: Names::default(),
+                dynamic: BTreeSet::new(),
+            };
+            s.visit_program(&ret.program);
+            return Some(s);
         }
-        let mut s = Scan {
-            names: Names::default(),
-            dynamic: BTreeSet::new(),
-        };
-        s.visit_program(&ret.program);
-        return Some(s);
-    }
-    None
+        None
+    })
 }
 
 /// The features code uses: the names of its parsed code that name them,

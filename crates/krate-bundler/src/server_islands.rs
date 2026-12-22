@@ -853,8 +853,12 @@ pub(crate) fn prerender(
     };
     // Island modules the server cannot bundle render in the browser only:
     // their slots wait in their hosts.
-    let bundled = match bundler.bundle(&request(slotted)) {
-        Err(_) if slotted => bundler.bundle(&request(false)),
+    // The pages render on every build; only their code comes from the cache.
+    let bundle = |renderers: bool| {
+        crate::app::bundle_cached(cfg, "prerender", &request(renderers), bundler, compiler)
+    };
+    let bundled = match bundle(slotted) {
+        Err(_) if slotted => bundle(false),
         r => r,
     };
     let out = match bundled {

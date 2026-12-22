@@ -16,7 +16,7 @@
 //! pattern that exceeds fancy-regex's backtracking limit does not match,
 //! as chroma's 250 ms match timeout does.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use regex_automata::util::captures::Captures;
 use regex_automata::{Anchored, Input, meta};
@@ -111,21 +111,29 @@ pub(crate) enum Emit {
 }
 
 pub(crate) struct Rule {
-    matcher: Matcher,
+    pattern: String,
+    /// Compiled when the rule is first tried: building the patterns of a
+    /// whole language takes longer than lexing with the few states a page
+    /// reaches.
+    matcher: OnceLock<Matcher>,
     emit: Emit,
     /// Stack steps: a state index pushes it, -1 pops, -2 pushes the current
     /// state again.
     steps: Vec<i32>,
 }
 
-/// A compiled lexer.
+impl Rule {
+    fn matcher(&self) -> &Matcher {
+        self.matcher.get_or_init(|| Matcher::new(&self.pattern))
+    }
+}
+
+/// A lexer with its rules.
 pub struct Lexer {
     pub(crate) name: String,
     pub(crate) ensure_nl: bool,
     pub(crate) frontmatter: bool,
     pub(crate) states: Vec<Vec<Rule>>,
-    /// Patterns no engine accepts (their rules never match).
-    pub(crate) broken: usize,
 }
 
 const MUT_POP: i32 = -1;
@@ -136,24 +144,18 @@ impl Lexer {
         name: &str,
         ensure_nl: bool,
         frontmatter: bool,
-        rules: &[Vec<RuleData>],
+        rules: Vec<Vec<RuleData>>,
         class_index: &dyn Fn(&str) -> Option<u16>,
     ) -> Self {
-        let mut broken = 0;
         let states = rules
-            .iter()
+            .into_iter()
             .map(|rs| {
-                rs.iter()
-                    .map(|r| {
-                        let matcher = Matcher::new(&r.0);
-                        if !matcher.compiles() {
-                            broken += 1;
-                        }
-                        Rule {
-                            matcher,
-                            emit: Emit::from_data(&r.1, class_index),
-                            steps: r.2.clone().unwrap_or_default(),
-                        }
+                rs.into_iter()
+                    .map(|r| Rule {
+                        pattern: r.0,
+                        matcher: OnceLock::new(),
+                        emit: Emit::from_data(&r.1, class_index),
+                        steps: r.2.unwrap_or_default(),
                     })
                     .collect()
             })
@@ -163,7 +165,6 @@ impl Lexer {
             ensure_nl,
             frontmatter,
             states,
-            broken,
         }
     }
 
@@ -174,7 +175,11 @@ impl Lexer {
     /// Rule patterns neither regex engine accepts (those rules never
     /// match).
     pub fn broken_patterns(&self) -> usize {
-        self.broken
+        self.states
+            .iter()
+            .flatten()
+            .filter(|r| !r.matcher().compiles())
+            .count()
     }
 }
 
@@ -272,7 +277,7 @@ impl Run<'_> {
             let rules = lexer.states.get(cur).map_or(&[][..], Vec::as_slice);
             let found = rules
                 .iter()
-                .find_map(|r| r.matcher.match_at(text, pos).map(|g| (r, g)));
+                .find_map(|r| r.matcher().match_at(text, pos).map(|g| (r, g)));
             let Some((rule, groups)) = found.filter(|(_, g)| !g[0].is_empty() || empty_runs < 64)
             else {
                 // Nothing matched: an error character, or a newline that

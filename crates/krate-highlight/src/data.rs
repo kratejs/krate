@@ -38,7 +38,9 @@ pub(crate) struct LexerData {
     pub frontmatter: bool,
     #[allow(dead_code)]
     pub states: Vec<String>,
-    pub rules: Vec<Vec<RuleData>>,
+    /// The rules of each state (`Vec<Vec<RuleData>>`), read when the lexer
+    /// is first used: a site shows a few of the languages.
+    pub rules: Box<serde_json::value::RawValue>,
 }
 
 /// `[pattern, emitter, steps]`.
