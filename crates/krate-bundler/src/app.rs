@@ -1058,7 +1058,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 if cfg.server_bundles {
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
                 } else {
-                    Ok(Vec::new())
+                    Ok(Default::default())
                 }
             });
             let srv_routes_handle = scope.spawn(|| {
@@ -1565,6 +1565,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .join()
         .expect("server routes thread panicked")?;
     timings.push(("server", t_srv.elapsed()));
+    let (server_bundles, warnings) = server_bundles;
+    diagnostics.extend(warnings);
     Ok::<_, Vec<Diagnostic>>((
         built,
         client,

@@ -1633,6 +1633,11 @@ Method:
     icons its modules can name, filled in after bundling, with the static
     render's markup and KR8840 for a name on a tag that does not exist.
     Test: `icons_in_pages_rendered_by_a_server_bundle`.
+  - An island that cannot be bundled for the server is left to the
+    browser on its own (KR8008 with the module and the reason; Go drops
+    them all without a message): `bundle_with_islands` in
+    `server_islands.rs` halves the set until it has the ones that fail.
+    Test: `an_island_the_server_cannot_bundle_leaves_the_others_their_html`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,

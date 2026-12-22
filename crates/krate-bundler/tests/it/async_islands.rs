@@ -10,9 +10,7 @@ use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
@@ -54,9 +52,7 @@ fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
     link_package(
         &root,
         "preact",
-        &krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
     );
     for n in ["react", "react-dom"] {
         link_package(&root, n, &oracle(n));
@@ -1371,6 +1367,93 @@ fn lazy_code_of_islands_loads_in_the_browser_when_it_is_used() {
         ]),
     );
     assert_clean(&r);
+}
+
+/// An island that cannot be bundled for the server is left to the browser,
+/// with a warning; the others keep their HTML, on its page and elsewhere.
+#[test]
+fn an_island_the_server_cannot_bundle_leaves_the_others_their_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-left-out");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    for (name, import) in [
+        ("Good", "useState"),
+        ("Fine", "useState"),
+        ("Bad", "useState, createRef"),
+    ] {
+        let extra = if name == "Bad" {
+            "const r = createRef();"
+        } else {
+            ""
+        };
+        write(
+            root,
+            &format!("src/ui/{name}.tsx"),
+            &format!(
+                "import {{ {import} }} from 'react';\n{extra}\nexport function {name}() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{name} {{n}}</button>; }}\n"
+            ),
+        );
+    }
+    let page = |names: &[&str]| {
+        let mut out = String::new();
+        for n in names {
+            out.push_str(&format!("import {{ {n} }} from '../ui/{n}';\n"));
+        }
+        let tags: String = names.iter().map(|n| format!("<{n} />")).collect();
+        format!(
+            "{out}export const dynamic = 'force-dynamic';\nexport default async function P() {{ return <main>{tags}</main>; }}\n"
+        )
+    };
+    write(root, "src/pages/index.tsx", &page(&["Good", "Bad", "Fine"]));
+    write(root, "src/pages/other.tsx", &page(&["Fine"]));
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let found: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8008")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", out.diagnostics);
+    let d = found[0];
+    assert!(
+        d.is_warning() && d.file.ends_with("index.tsx") && d.line == 5,
+        "{d:#?}"
+    );
+    assert!(
+        d.message.contains("Bad.tsx") && d.message.contains("createRef"),
+        "{d:#?}"
+    );
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/");
+    assert!(
+        html.contains(">Good 0</button>") && html.contains(">Fine 0</button>"),
+        "{html}"
+    );
+    assert!(!html.contains("Bad 0"), "{html}");
+    assert!(render("/other/").contains(">Fine 0</button>"));
 }
 
 /// What the compiler cannot make an island is reported, with the place.

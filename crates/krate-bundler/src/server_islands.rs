@@ -45,7 +45,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::app::{AppConfig, CompiledPage, IslandUse, KrateLoader, Page, PageHooks};
-use crate::bundler::{BundleRequest, Bundler, EntryPoint, FileKind};
+use crate::bundler::{BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind};
 use crate::client::ClientCompiler;
 use crate::islands::Island;
 use crate::prop_events::Needs;
@@ -581,9 +581,112 @@ impl crate::bundler::ResolveHook for ServerResolver {
 pub(crate) fn server_request(
     req: &mut BundleRequest,
     pages: &[&CompiledPage],
-    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
+    render: Option<&Renderers<'_>>,
 ) {
     server_request_in(req, pages, render, false);
+}
+
+/// The islands a server bundle renders.
+pub(crate) struct Renderers<'a> {
+    pub cfg: &'a AppConfig,
+    pub tiers: &'a std::sync::Arc<TierAnalyzer>,
+    /// Krate islands too, not only the Preact and React ones.
+    pub krate: bool,
+    /// Islands left to the browser, by id.
+    pub without: &'a BTreeSet<String>,
+}
+
+/// An island whose module cannot be bundled for the server, with why.
+pub(crate) type LeftOut = (String, Vec<Diagnostic>);
+
+/// Bundles pages with the renderers of their islands `ids`. When that
+/// fails, finds the islands it fails for and bundles without those: `bundle`
+/// makes the bundle without a set of them. An error of the pages' own code
+/// is the result's.
+pub(crate) fn bundle_with_islands(
+    ids: BTreeSet<String>,
+    bundle: impl Fn(&BTreeSet<String>) -> Result<BundleOutput, Vec<Diagnostic>>,
+) -> Result<(BundleOutput, Vec<LeftOut>), Vec<Diagnostic>> {
+    let first = match bundle(&BTreeSet::new()) {
+        Ok(out) => return Ok((out, Vec::new())),
+        Err(e) if ids.is_empty() => return Err(e),
+        Err(e) => e,
+    };
+    let bare = bundle(&ids)?;
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    let mut parts = vec![ids.iter().cloned().collect::<Vec<_>>()];
+    while let Some(part) = parts.pop() {
+        let without = ids.iter().filter(|i| !part.contains(i)).cloned().collect();
+        match bundle(&without) {
+            Ok(_) => {}
+            Err(e) if part.len() == 1 => left_out.push((part[0].clone(), e)),
+            Err(_) => {
+                let (a, b) = part.split_at(part.len() / 2);
+                parts.push(b.to_vec());
+                parts.push(a.to_vec());
+            }
+        }
+    }
+    let without = left_out.iter().map(|(id, _)| id.clone()).collect();
+    match bundle(&without) {
+        Ok(out) => Ok((out, left_out)),
+        // Islands that only fail together.
+        Err(_) => Ok((
+            bare,
+            ids.into_iter().map(|id| (id, first.clone())).collect(),
+        )),
+    }
+}
+
+/// The ids of the islands of async pages a server bundle can render.
+pub(crate) fn island_ids(pages: &[&CompiledPage], krate: bool) -> BTreeSet<String> {
+    pages
+        .iter()
+        .filter_map(|p| p.server_islands.as_ref())
+        .flat_map(|a| &a.islands)
+        .filter(|i| krate || i.tier != Tier::Krate)
+        .map(|i| i.id.clone())
+        .collect()
+}
+
+/// The warnings for the islands of these pages that were left out.
+pub(crate) fn left_out_warnings(
+    pages: &[&CompiledPage],
+    left_out: &[LeftOut],
+    compiler: &ClientCompiler,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (id, errors) in left_out {
+        let Some(island) = pages
+            .iter()
+            .filter_map(|p| p.server_islands.as_ref())
+            .flat_map(|a| &a.islands)
+            .find(|i| i.id == *id)
+        else {
+            continue;
+        };
+        let source = compiler.read(&island.module).unwrap_or_default();
+        let (line, col) = crate::islands::line_col(&source, island.start);
+        let why = errors.first().map_or_else(String::new, |e| {
+            // The id of an island module is no file of the project.
+            let of = if e.file.is_empty() || e.file.contains("krate:") {
+                String::new()
+            } else {
+                format!("{}: ", e.file)
+            };
+            format!(" ({of}{})", e.message)
+        });
+        out.push(
+            Diagnostic::error(format!(
+                "this component cannot be bundled for the server, so it is rendered in the browser only{why}"
+            ))
+            .with_code("KR8008")
+            .with_severity(Severity::Warning)
+            .with_span(island.module.as_str(), line, col)
+            .with_hint("the page is sent with an empty place for it. Use what the server has too, or load the browser's part in an effect with import()"),
+        );
+    }
+    out
 }
 
 /// [`server_request`]; with `slots_only` (a build-time prerender) only the
@@ -592,7 +695,7 @@ pub(crate) fn server_request(
 fn server_request_in(
     req: &mut BundleRequest,
     pages: &[&CompiledPage],
-    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
+    render: Option<&Renderers<'_>>,
     slots_only: bool,
 ) {
     // Client modules can initialize context at module scope even when
@@ -604,10 +707,12 @@ fn server_request_in(
     if let Some(tags) = req.virtual_modules.get_mut("krate:runtime-server-tags") {
         tags.push_str("\nexport { onMount } from \"@krate/runtime/server\";\n");
     }
-    if let Some((_, tiers, _)) = render {
-        req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(tiers.clone())));
+    if let Some(r) = render {
+        req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(r.tiers.clone())));
     }
-    let with_krate = render.is_some_and(|(_, _, k)| k);
+    let rendered = |i: &Island| {
+        render.is_some_and(|r| (r.krate || i.tier != Tier::Krate) && !r.without.contains(&i.id))
+    };
     let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
         if let Some(a) = &p.server_islands {
@@ -644,7 +749,7 @@ fn server_request_in(
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
             for i in &a.islands {
-                if with_krate || i.tier != Tier::Krate {
+                if rendered(i) {
                     islands.entry(i.id.clone()).or_insert(i);
                 }
             }
@@ -655,7 +760,7 @@ fn server_request_in(
         ISLANDS_SERVER_JS.replace("let renderers = null;", "let renderers = __krateRenderers;")
     );
     req.virtual_modules.insert("krate:islands".into(), stub);
-    let Some((cfg, tiers, _)) = render.filter(|_| !islands.is_empty()) else {
+    let Some(&Renderers { cfg, tiers, .. }) = render.filter(|_| !islands.is_empty()) else {
         req.virtual_modules.insert(
             "krate:island-renderers".into(),
             "export const renderers = null;\n".into(),
@@ -1163,10 +1268,16 @@ pub(crate) fn prerender(
         })
     });
     let base = req.clone();
-    let request = |renderers: bool| {
+    let request = |without: &BTreeSet<String>| {
         let mut req = base.clone();
-        if renderers {
-            server_request_in(&mut req, &group, Some((cfg, tiers, false)), true);
+        if slotted {
+            let renderers = Renderers {
+                cfg,
+                tiers,
+                krate: false,
+                without,
+            };
+            server_request_in(&mut req, &group, Some(&renderers), true);
         } else {
             server_request(&mut req, &group, None);
         }
@@ -1184,18 +1295,23 @@ pub(crate) fn prerender(
     // Island modules the server cannot bundle render in the browser only:
     // their slots wait in their hosts.
     // The pages render on every build; only their code comes from the cache.
-    let bundle = |renderers: bool| {
-        crate::app::bundle_cached(cfg, "prerender", &request(renderers), bundler, compiler)
+    let ids = if slotted {
+        island_ids(&group, false)
+    } else {
+        BTreeSet::new()
     };
-    let bundled = match bundle(slotted) {
-        Err(_) if slotted => bundle(false),
-        r => r,
-    };
-    let bundled = bundled.and_then(|mut o| {
+    let bundled = bundle_with_islands(ids, |without| {
+        crate::app::bundle_cached(cfg, "prerender", &request(without), bundler, compiler)
+    })
+    .and_then(|(mut o, left_out)| {
         crate::server_icons::fill(cfg, &group, &mut o, compiler)?;
-        Ok(o)
+        let warnings: Vec<(usize, Vec<Diagnostic>)> = pages
+            .iter()
+            .map(|&i| (i, left_out_warnings(&[&compiled[i]], &left_out, compiler)))
+            .collect();
+        Ok((o, warnings))
     });
-    let out = match bundled {
+    let (out, warnings) = match bundled {
         Ok(o) => o,
         Err(errs) => {
             for &i in &pages {
@@ -1263,6 +1379,9 @@ pub(crate) fn prerender(
             serde_json::from_slice::<BTreeMap<String, Rendered>>(&bytes).map_err(|e| e.to_string())
         });
     drop(work);
+    for (i, w) in warnings {
+        compiled[i].diagnostics.extend(w);
+    }
     let results = match ran {
         Ok(r) => r,
         Err(msg) => {
