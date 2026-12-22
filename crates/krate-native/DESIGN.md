@@ -63,15 +63,15 @@ js-host thread     the QuickJS runtime. Owns the VM; nothing else touches it.
 blocking pool      file system, SQLite, HTTP downloads, hashing.
 ```
 
-- **UI thread.** Widgets are `!Send` and live in a table owned by the main
-  thread. Other threads hold a `UiThread` handle, which is `Send + Sync` and
-  offers `post(FnOnce)` and `call(FnOnce -> T)`. `call` returns a future and
-  runs in place when it is already on the main thread. Nothing on the main
-  thread waits for a worker.
+- **UI thread.** Widgets live in a table owned by the main thread. The per-OS
+  code implements one trait, `Desktop`, with plain synchronous methods that run
+  there. Other threads hold an `AppHandle`, which is `Send + Sync` and carries
+  closures to it: `post(FnOnce(&dyn Desktop))`, and `call`, which returns a
+  future with the result. Nothing on the main thread waits for a worker.
 - **Requests.** The platform layer turns a webview request into a
-  `Request { method, path, headers, body, view }` and hands it to a
-  `Handler` with a `Responder`. The handler runs as a tokio task. A response
-  body is either complete bytes or a channel of chunks.
+  `Request { method, path, query, headers, body, view }` and hands it to a
+  `Handler`, whose future runs as a tokio task and returns a `Response`. The
+  body of a response is either complete bytes or a channel of chunks.
 - **Cancellation is dropping.** When a webview aborts a request, its body
   receiver is dropped. The producer's next send fails, the task ends, and
   everything it owned is dropped with it: calls, streams and subscriptions. The
@@ -173,15 +173,15 @@ the code of its stage.
 
 | Rule | Where in Rust | Go test | Status |
 | --- | --- | --- | --- |
-| A request is identified by its webview, never by its header | `krate-shell::scheme` | `scheme/identity_test.go`, `shell/identify_test.go` | open |
-| A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | open |
-| Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | open |
+| A request is identified by its webview, never by its header | `krate-shell::scheme` | `scheme/identity_test.go`, `shell/identify_test.go` | partial (the handler and its tests; the shell's mapping from views to windows is open) |
+| A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | done |
+| Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | done |
 | Window and view ids are claimed in one step | `sdk::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | open |
 | A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | partial (the rule and its test; `window.open` is open) |
 | Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | partial (the rule and its test; the supervisor is open) |
 | A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | open |
 | Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
-| Static paths cannot leave the assets | `scheme::files` | `TestStaticRejectsTraversal` | open |
+| Static paths cannot leave the assets | `scheme::assets` | `TestStaticRejectsTraversal` | done |
 | `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | open |
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | open |
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
@@ -200,12 +200,12 @@ the code of its stage.
 
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| Wire codec, frames, golden vectors | `wire` | `wire/*_test.go` | done (`krate-native-proto/tests/golden.rs`) |
-| `app.json` parsing and validation | `shell/manifest.go` | `shell_test`, `permissions_test`, `icon_test` | done (`krate-native-proto/tests/manifest.rs`) |
-| Static files, SPA fallbacks, 404, CSP | `scheme/static.go`, `shell/match.go` | `scheme/static_test.go` | open |
-| Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | open |
-| Streams | `scheme/stream.go` | `scheme/stream_test.go` | open |
-| Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | open |
+| Wire codec, frames, golden vectors | `wire` | `wire/*_test.go` | done (`krate-native-proto/tests/it/golden.rs`) |
+| `app.json` parsing and validation | `shell/manifest.go` | `shell_test`, `permissions_test`, `icon_test` | done (`krate-native-proto/tests/it/manifest.rs`) |
+| Static files, SPA fallbacks, 404, CSP | `scheme/static.go`, `shell/match.go` | `scheme/static_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
+| Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
+| Streams | `scheme/stream.go` | `scheme/stream_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
+| Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | open |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
 | Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | open |

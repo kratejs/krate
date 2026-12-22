@@ -19,6 +19,8 @@ members = [
   "crates/krate-tools",
   "crates/krate-native",
   "crates/krate-native-proto",
+  "crates/krate-native-platform",
+  "crates/krate-shell",
   "crates/krate-cli",
 ]
 
@@ -54,6 +56,8 @@ krate-dev = { path = "crates/krate-dev" }
 krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
 krate-native-proto = { path = "crates/krate-native-proto" }
+krate-native-platform = { path = "crates/krate-native-platform" }
+krate-shell = { path = "crates/krate-shell" }
 
 # oxc crates move together; keep every oxc_* on the same version.
 oxc_allocator = "0.163"
