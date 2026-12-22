@@ -618,7 +618,7 @@ fn version_fix(root: &Path) -> Fix<'_> {
             let mut plan = Vec::new();
             let upgrade = upgrade::Upgrade {
                 root,
-                target: VERSION,
+                target: Some(VERSION),
                 global: false,
                 dry_run: false,
             };

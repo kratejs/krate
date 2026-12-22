@@ -137,8 +137,8 @@ fn has_node() -> bool {
     ok
 }
 
-/// A registry whose every answer is `version`.
-fn registry(version: &'static str) -> String {
+/// A registry with these dist-tags of @krate/core.
+fn registry(tags: &'static [(&'static str, &'static str)]) -> String {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", server.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -151,10 +151,18 @@ fn registry(version: &'static str) -> String {
                     _ => break,
                 }
             }
-            let body = format!("{{\"version\":\"{version}\"}}");
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let path = head.split(' ').nth(1).unwrap_or("");
+            let found = tags
+                .iter()
+                .find(|(tag, _)| path == format!("/@krate%2Fcore/{tag}"));
+            let (status, body) = match found {
+                Some((_, v)) => ("200 OK", format!("{{\"version\":\"{v}\"}}")),
+                None => ("404 Not Found", "{}".to_owned()),
+            };
             let _ = write!(
                 s,
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -323,7 +331,7 @@ fn upgrade_moves_every_krate_package_together() {
         r#"{"name":"@krate/core","version":"0.5.0"}"#,
     );
     p.fake_pm("pnpm");
-    let url = registry("0.7.0-alpha.3");
+    let url = registry(&[("alpha", "0.7.0-alpha.3"), ("latest", "0.7.0-alpha.3")]);
     let env = [("npm_config_registry", url.as_str())];
 
     let (code, out) = p.krate_with(&["upgrade", "alpha", "--dry-run"], &env);
@@ -372,6 +380,101 @@ fn upgrade_moves_every_krate_package_together() {
     );
 }
 
+/// `krate upgrade` without a version stays on the channel of the installed
+/// prerelease and never goes back.
+#[test]
+fn upgrade_without_a_version_follows_the_channel() {
+    let plan = |core: &str, tags| {
+        let p = Project::new(&[(
+            "package.json",
+            r#"{"packageManager":"npm@11.0.0","dependencies":{"@krate/core":"^0.5.0","@krate/runtime":"^0.5.0"}}"#,
+        )]);
+        for (name, version) in [("core", core), ("runtime", "0.7.0-alpha.2")] {
+            p.put(
+                &format!("node_modules/@krate/{name}/package.json"),
+                &format!(r#"{{"name":"@krate/{name}","version":"{version}"}}"#),
+            );
+        }
+        let (code, out) = p.krate_with(
+            &["upgrade", "--dry-run"],
+            &[("npm_config_registry", &registry(tags))],
+        );
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let has = |out: &str, wants: &[&str]| {
+        for w in wants {
+            assert!(out.contains(w), "{w}\n{out}");
+        }
+        assert!(!out.contains("downgrade"), "{out}");
+    };
+    // A newer alpha, while latest is an older release.
+    let out = plan(
+        "0.7.0-alpha.3",
+        &[("latest", "0.6.0"), ("alpha", "0.7.0-alpha.10")],
+    );
+    has(
+        &out,
+        &[
+            "alpha resolves to v0.7.0-alpha.10",
+            "@krate/core@0.7.0-alpha.10 @krate/runtime@0.7.0-alpha.10",
+        ],
+    );
+    // The release is out.
+    let out = plan(
+        "0.7.0-alpha.3",
+        &[("latest", "0.7.0"), ("alpha", "0.7.0-alpha.10")],
+    );
+    has(&out, &["latest resolves to v0.7.0\n", "@krate/core@0.7.0 "]);
+    // The tag is gone and latest is older: core stays, the rest joins it.
+    let out = plan("0.7.0-alpha.3", &[("latest", "0.6.0")]);
+    has(
+        &out,
+        &[
+            "v0.7.0-alpha.3 is newer and stays",
+            "@krate/runtime@0.7.0-alpha.3",
+        ],
+    );
+    // Already the newest.
+    let out = plan(
+        "0.7.0-alpha.2",
+        &[("latest", "0.6.0"), ("alpha", "0.7.0-alpha.2")],
+    );
+    has(&out, &["Everything is already at v0.7.0-alpha.2."]);
+    // A release is offered releases; a package ahead of it is left there.
+    let out = plan("0.6.0", &[("latest", "0.6.1"), ("alpha", "0.7.0-alpha.3")]);
+    has(
+        &out,
+        &[
+            "0.6.0 -> 0.6.1",
+            "0.7.0-alpha.2 (newer, left as it is)",
+            "$ npm install --save-prod @krate/core@0.6.1\n",
+        ],
+    );
+}
+
+#[test]
+fn a_global_upgrade_goes_by_the_running_version() {
+    let p = Project::new(&[("package-lock.json", "{}")]);
+    let run = |tags| {
+        let env = [("npm_config_registry", registry(tags))];
+        let env = [(env[0].0, env[0].1.as_str())];
+        p.krate_with(&["upgrade", "--global", "--dry-run"], &env)
+    };
+    let (code, out) = run(&[("latest", "0.0.1")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!("v{VERSION} is newer and stays")),
+        "{out}"
+    );
+    assert!(!out.contains("npm install"), "{out}");
+    let (_, out) = run(&[("latest", "99.0.0")]);
+    assert!(
+        out.contains("$ npm install -g @krate/core@99.0.0\n"),
+        "{out}"
+    );
+}
+
 #[test]
 fn upgrade_says_what_is_missing() {
     let p = Project::new(&[("x", "")]);
@@ -384,7 +487,7 @@ fn upgrade_says_what_is_missing() {
         ),
         (Some("{"), &["upgrade", "0.6.0"], "package.json: "),
         (
-            Some("{}"),
+            Some(r#"{"dependencies":{"@krate/core":"0.5.0"}}"#),
             &["upgrade", "next"],
             "cannot look up @krate/core@next",
         ),

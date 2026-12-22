@@ -535,7 +535,7 @@ Moves every `@krate/*` package your `package.json` declares to one version, so
 the packages never drift apart:
 
 ```sh
-krate upgrade                 # latest
+krate upgrade                 # the newest version of your channel (see below)
 krate upgrade 0.5.1           # a specific version
 krate upgrade next            # a dist-tag
 krate upgrade --dry-run       # show the plan and the commands, change nothing
@@ -549,6 +549,12 @@ version next to the target, and runs your package manager (found from the
 `bun add`, once for dependencies and once for dev dependencies. In a pnpm
 workspace root it adds `-w`. Packages already at the target are left alone, and so
 are packages of the same repository (`workspace:`, `link:`, `file:`). A project
+Without a version it never moves anything back. A project on a release goes to
+`latest`. A project on a prerelease, such as `0.7.0-alpha.3`, follows the dist-tag
+of its channel (`alpha`, `beta`, `rc`) and goes to `latest` once that is newer.
+`--global` goes by the version of the krate you run. Name a version or a tag to
+switch channels or go back: `krate upgrade latest`.
+
 that declares no `@krate/*` package is pointed to `--global`.
 
 Passing a directory (`krate upgrade ./site`) targets another project. See

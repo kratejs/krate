@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::cli::{Cli, fail, project_dir};
-use crate::versions::{self, CORE, Version};
+use crate::cli::{Cli, VERSION, fail, project_dir};
+use crate::versions::{self, CORE, Published, Version};
 use crate::{pkgmgr, proc};
 
 const SCOPE: &str = "@krate/";
@@ -60,6 +60,30 @@ fn krate_deps(root: &Path) -> Result<Vec<Dep>, String> {
     Ok(deps)
 }
 
+/// The version a project is on: its @krate/core's, installed or declared,
+/// else the newest of its other packages.
+fn project_version(root: &Path, deps: &[Dep]) -> Option<String> {
+    let installed = pkgmgr::installed(root);
+    let core = installed.into_iter().find(|(n, _)| n == CORE).map(|p| p.1);
+    let declared = || {
+        let range = &deps.iter().find(|d| d.name == CORE)?.declared;
+        let version = range.trim_start_matches(['^', '~', '>', '=', ' ']);
+        Version::parse(version).map(|_| version.to_owned())
+    };
+    let others = || {
+        deps.iter()
+            .filter_map(|d| d.installed.clone())
+            .filter_map(|v| Some((Version::parse(&v)?, v)))
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, v)| v)
+    };
+    core.or_else(declared).or_else(others)
+}
+
+fn is_newer(a: &str, b: &str) -> bool {
+    versions::compare(a, b).is_some_and(Ordering::is_gt)
+}
+
 fn global_args(pm: &str, target: &str) -> Vec<String> {
     let spec = format!("{CORE}@{target}");
     match pm {
@@ -71,8 +95,9 @@ fn global_args(pm: &str, target: &str) -> Vec<String> {
 
 pub struct Upgrade<'a> {
     pub root: &'a Path,
-    /// A version or a dist-tag.
-    pub target: &'a str,
+    /// A version or a dist-tag. None for the newest version of the channel
+    /// in use, which never moves anything back.
+    pub target: Option<&'a str>,
     pub global: bool,
     pub dry_run: bool,
 }
@@ -82,18 +107,67 @@ pub struct Upgrade<'a> {
 pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
     let pm = pkgmgr::detect(o.root);
     let mut say = |line: String| writeln!(w, "{line}").map_err(|e| e.to_string());
-    let target = if Version::parse(o.target).is_some() {
-        o.target.to_owned()
+    let deps = if o.global {
+        Vec::new()
     } else {
-        let v = versions::lookup(&versions::registry(), o.target, Duration::from_secs(15))
-            .map_err(|e| {
-                format!(
-                    "cannot look up {CORE}@{}: {e} (pass an exact version to skip the lookup)",
-                    o.target
-                )
-            })?;
-        say(format!("  {} resolves to v{v}", o.target))?;
-        v
+        krate_deps(o.root)?
+    };
+    if !o.global {
+        let manifest = o.root.join("package.json");
+        if deps.is_empty() {
+            return Err(format!(
+                "{} declares no {SCOPE}* packages; use `krate upgrade --global` to upgrade the installed CLI",
+                manifest.display()
+            ));
+        }
+        if deps.iter().all(Dep::is_local) {
+            return say(format!(
+                "  Nothing to upgrade: the @krate packages of {} are in this repository.",
+                manifest.display()
+            ));
+        }
+    }
+    let registry = versions::registry();
+    let timeout = Duration::from_secs(15);
+    let hint = "(pass an exact version to skip the lookup)";
+    let target = match o.target {
+        Some(v) if Version::parse(v).is_some() => v.to_owned(),
+        Some(tag) => {
+            let v = versions::lookup(&registry, tag, timeout)
+                .map_err(|e| format!("cannot look up {CORE}@{tag}: {e} {hint}"))?;
+            say(format!("  {tag} resolves to v{v}"))?;
+            v
+        }
+        None => {
+            let current = if o.global {
+                Some(VERSION.to_owned())
+            } else {
+                project_version(o.root, &deps)
+            };
+            let current = current.unwrap_or_default();
+            let published = Published::fetch(&registry, &current, timeout)
+                .map_err(|e| format!("cannot look up the newest {CORE}: {e} {hint}"))?;
+            let (tag, found) = published
+                .newest()
+                .ok_or_else(|| format!("the registry has no {CORE}@latest {hint}"))?;
+            say(format!("  {tag} resolves to v{found}"))?;
+            if is_newer(&current, found) {
+                say(format!(
+                    "  v{current} is newer and stays; name a version or a tag to go back."
+                ))?;
+                if o.global {
+                    return Ok(());
+                }
+                current
+            } else {
+                found.to_owned()
+            }
+        }
+    };
+    // Without a version named, a package ahead of the target stays there.
+    let moves = |d: &Dep| {
+        let ahead = d.installed.as_ref().is_some_and(|v| is_newer(v, &target));
+        !d.is_local() && !(ahead && o.target.is_none())
     };
     let mut commands: Vec<Vec<String>> = Vec::new();
     if o.global {
@@ -102,22 +176,9 @@ pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
             "  Upgrading the global krate CLI ({pm} {CORE}) to v{target}"
         ))?;
     } else {
-        let deps = krate_deps(o.root)?;
-        if deps.is_empty() {
-            return Err(format!(
-                "{} declares no {SCOPE}* packages; use `krate upgrade --global` to upgrade the installed CLI",
-                o.root.join("package.json").display()
-            ));
-        }
-        let count = deps.iter().filter(|d| !d.is_local()).count();
-        if count == 0 {
-            return say(format!(
-                "  Nothing to upgrade: the @krate packages of {} are in this repository.",
-                o.root.join("package.json").display()
-            ));
-        }
         say(format!(
-            "  Upgrading {count} @krate package(s) in {} with {pm}",
+            "  Upgrading {} @krate package(s) in {} with {pm}",
+            deps.iter().filter(|d| moves(d)).count(),
             o.root.display()
         ))?;
         let mut changed = false;
@@ -131,13 +192,16 @@ pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
             }
             let note = match &d.installed {
                 Some(v) if *v == target => " (already there)",
+                Some(v) if !moves(d) => {
+                    say(format!("    {:<34} {v} (newer, left as it is)", d.name))?;
+                    continue;
+                }
                 now => {
                     changed = true;
-                    let older = now
-                        .as_ref()
-                        .and_then(|v| versions::compare(&target, v))
-                        .is_some_and(Ordering::is_lt);
-                    if older { " (downgrade)" } else { "" }
+                    match now {
+                        Some(v) if is_newer(v, &target) => " (downgrade)",
+                        _ => "",
+                    }
                 }
             };
             let from = d
@@ -153,7 +217,7 @@ pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
         for dev in [false, true] {
             let specs: Vec<String> = deps
                 .iter()
-                .filter(|d| d.dev == dev && !d.is_local())
+                .filter(|d| d.dev == dev && moves(d))
                 .map(|d| format!("{}@{target}", d.name))
                 .collect();
             if !specs.is_empty() {
@@ -202,7 +266,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     };
     let upgrade = Upgrade {
         root: &root,
-        target: &target,
+        target: target.as_deref(),
         global: cli.flags.global,
         dry_run: cli.flags.dry_run,
     };

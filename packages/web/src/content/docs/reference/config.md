@@ -423,6 +423,9 @@ line on stderr when a newer krate version exists:
 Update available: krate v0.5.0 -> v0.5.1. Run `krate upgrade` to update ...
 ```
 
+A prerelease such as `0.7.0-alpha.3` hears about its own channel (`alpha`) and
+about newer releases; a release only about `latest`.
+
 The line comes from a cached lookup, so it never slows a command down. The cache
 (`update-check.json` in your user cache directory) is refreshed from the npm
 registry in the background at most once a day; a command that finishes first waits

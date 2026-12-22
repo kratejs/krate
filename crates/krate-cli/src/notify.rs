@@ -2,6 +2,7 @@
 //! refreshed in the background at most once a day, so it never delays a
 //! command.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, Once};
@@ -10,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use krate_config::Config;
 
 use crate::cli::{C_RESET, C_YELLOW, VERSION, terminals};
-use crate::versions;
+use crate::versions::{self, Published};
 
 const HOUR: u64 = 3600;
 /// How long a lookup is good for.
@@ -19,13 +20,28 @@ const CHECK_EVERY: u64 = 24 * HOUR;
 /// refresh the cache too.
 const EXIT_WAIT: Duration = Duration::from_millis(500);
 
-/// The cached result of the last lookup (`{"checkedAt","latest"}`, the file
-/// earlier releases wrote).
+/// The cached result of the last lookup: `{"checkedAt","latest"}`, the file
+/// earlier releases wrote and still read, and `"channels": {"alpha": ...}`.
+/// Every krate of the user shares it, so `latest` is only ever that tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
     /// Seconds since 1970, 0 for never.
     checked_at: u64,
     latest: String,
+    /// Tag to version, "" for a tag the registry does not have.
+    channels: BTreeMap<String, String>,
+}
+
+impl State {
+    /// What it knows for someone on `current`.
+    fn published(&self, current: &str) -> Published {
+        let some = |v: &String| Some(v.clone()).filter(|v| !v.is_empty());
+        Published {
+            latest: some(&self.latest),
+            channel: versions::channel(current)
+                .and_then(|tag| Some((tag.clone(), some(self.channels.get(&tag)?)?))),
+        }
+    }
 }
 
 fn read_state(path: &Path) -> State {
@@ -38,6 +54,12 @@ fn read_state(path: &Path) -> State {
     State {
         checked_at: v["checkedAt"].as_str().and_then(parse_time).unwrap_or(0),
         latest: v["latest"].as_str().unwrap_or("").to_owned(),
+        channels: v["channels"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(tag, v)| Some((tag.clone(), v.as_str()?.to_owned())))
+            .collect(),
     }
 }
 
@@ -47,6 +69,9 @@ fn write_state(path: &Path, state: &State) {
     });
     if !state.latest.is_empty() {
         doc["latest"] = state.latest.as_str().into();
+    }
+    if !state.channels.is_empty() {
+        doc["channels"] = serde_json::json!(state.channels);
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -83,10 +108,17 @@ fn parse_time(s: &str) -> Option<u64> {
 
 /// The version to announce, if any, and whether to ask the registry again.
 fn plan(now: u64, state: &State, current: &str) -> (Option<String>, bool) {
-    let newer = versions::compare(&state.latest, current).is_some_and(|o| o.is_gt());
-    // A time ahead of the clock was written with a wrong one.
-    let due = now.saturating_sub(state.checked_at) >= CHECK_EVERY || state.checked_at > now + HOUR;
-    (newer.then(|| state.latest.clone()), due)
+    let published = state.published(current);
+    let newer = published
+        .newest()
+        .filter(|(_, v)| versions::compare(v, current).is_some_and(|o| o.is_gt()))
+        .map(|(_, v)| v.to_owned());
+    // A time ahead of the clock was written with a wrong one. A krate of
+    // another channel does not ask for this one's.
+    let due = now.saturating_sub(state.checked_at) >= CHECK_EVERY
+        || state.checked_at > now + HOUR
+        || versions::channel(current).is_some_and(|tag| !state.channels.contains_key(&tag));
+    (newer, due)
 }
 
 /// Commands that may print the line. Those whose output tools read (mcp,
@@ -142,17 +174,26 @@ fn now() -> u64 {
 
 /// Asks the registry and stores the answer. After a failure (offline) the
 /// known version stays and the next try is an hour away.
-fn refresh(path: &Path, registry: &str) {
+fn refresh(path: &Path, registry: &str, current: &str) {
     let now = now();
-    let state = match versions::lookup(registry, "latest", Duration::from_secs(3)) {
-        Ok(latest) => State {
+    let tag = versions::channel(current);
+    let state = match Published::fetch(registry, current, Duration::from_secs(3)) {
+        Ok(p) => State {
             checked_at: now,
-            latest,
+            latest: p.latest.unwrap_or_default(),
+            channels: tag
+                .map(|t| (t, p.channel.map(|(_, v)| v).unwrap_or_default()))
+                .into_iter()
+                .collect(),
         },
-        Err(_) => State {
-            checked_at: (now + HOUR).saturating_sub(CHECK_EVERY),
-            ..read_state(path)
-        },
+        Err(_) => {
+            let mut known = read_state(path);
+            known.checked_at = (now + HOUR).saturating_sub(CHECK_EVERY);
+            if let Some(t) = tag {
+                known.channels.entry(t).or_default();
+            }
+            known
+        }
     };
     write_state(path, &state);
 }
@@ -181,7 +222,7 @@ pub fn start(cfg: &Config, command: &str, json: bool) {
             let (tx, rx) = std::sync::mpsc::channel();
             *RUNNING.lock().expect("update check") = Some(rx);
             std::thread::spawn(move || {
-                refresh(&path, &versions::registry());
+                refresh(&path, &versions::registry(), VERSION);
                 let _ = tx.send(());
             });
         }
@@ -198,7 +239,7 @@ pub fn finish() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::versions::tests::stub;
+    use crate::versions::tests::{stub, tags};
 
     #[test]
     fn times_of_both_compilers_are_read() {
@@ -220,6 +261,7 @@ mod tests {
         let at = |checked_at, latest: &str| State {
             checked_at,
             latest: latest.into(),
+            ..Default::default()
         };
         let now = 100 * day;
         assert_eq!(plan(now, &State::default(), "0.5.0"), (None, true));
@@ -229,7 +271,6 @@ mod tests {
         );
         assert_eq!(plan(now, &at(now - day, "0.5.0"), "0.5.0"), (None, true));
         assert_eq!(plan(now, &at(now + day, "0.4.0"), "0.5.0"), (None, true));
-        assert_eq!(plan(now, &at(now, "0.5.0"), "0.6.0-rc.1"), (None, false));
     }
 
     #[test]
@@ -247,12 +288,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("krate/update-check.json");
         let (url, _asked) = stub(200, r#"{"version":"9.9.9"}"#);
-        refresh(&path, &url);
+        refresh(&path, &url, "0.5.0");
         let first = read_state(&path);
         assert_eq!(first.latest, "9.9.9");
         assert!(now() - first.checked_at < 60);
         let (url, _asked) = stub(500, "");
-        refresh(&path, &url);
+        refresh(&path, &url, "0.5.0");
         let failed = read_state(&path);
         assert_eq!(failed.latest, "9.9.9");
         assert!(!plan(now(), &failed, "0.1.0").1);
@@ -261,5 +302,45 @@ mod tests {
             std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[test]
+    fn prereleases_hear_about_their_channel_and_releases_do_not() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("update-check.json");
+        let alpha = "0.7.0-alpha.3";
+        // The file as earlier releases write it: fresh, but without the
+        // channel, and 0.6.0 is not news.
+        write_state(
+            &path,
+            &State {
+                checked_at: now(),
+                latest: "0.6.0".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(plan(now(), &read_state(&path), alpha), (None, true));
+        let (url, _asked) = tags(&[("latest", "0.6.0"), ("alpha", "0.7.0-alpha.4")]);
+        refresh(&path, &url, alpha);
+        let state = read_state(&path);
+        assert_eq!(
+            plan(now(), &state, alpha),
+            (Some("0.7.0-alpha.4".into()), false)
+        );
+        assert_eq!(plan(now(), &state, "0.7.0-alpha.4"), (None, false));
+        // Older releases read `latest` for everyone.
+        assert_eq!(state.latest, "0.6.0");
+        assert_eq!(plan(now(), &state, "0.5.0"), (Some("0.6.0".into()), false));
+        assert_eq!(plan(now(), &state, "0.6.0"), (None, false));
+        // A newer release ends the channel; a missing tag is not asked for
+        // on every run.
+        let (url, _asked) = tags(&[("latest", "0.7.0")]);
+        refresh(&path, &url, alpha);
+        let state = read_state(&path);
+        assert_eq!(plan(now(), &state, alpha), (Some("0.7.0".into()), false));
+        // Nor is it when offline.
+        std::fs::remove_file(&path).unwrap();
+        refresh(&path, "http://127.0.0.1:9", alpha);
+        assert_eq!(plan(now(), &read_state(&path), alpha), (None, false));
     }
 }

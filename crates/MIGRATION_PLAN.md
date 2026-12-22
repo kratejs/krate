@@ -2388,6 +2388,16 @@ command was compared with Go's for flags, exit codes and output.
   (upgrade, `doctor --fix`), `krate-dev`'s console capture (dev.log and the
   logs of the `logs` config, on Windows through the standard handles).
 - Package managers are found on PATH by their file (`npm.cmd` on Windows).
+- `upgrade` and the update notice follow the channel of the installed
+  prerelease (`versions::Published`); Go asks for `latest` only. The update
+  cache keeps `latest` for that tag, since older releases read it, and has the
+  other tags under `channels`.
+- `krate build` prints the page count and time; the route table is behind
+  `--table` (decided 2026-12-22; Go prints it by default). Sizes are kept
+  either way. Budget warnings are listed, not only counted. `--no-summary` is
+  accepted and does nothing.
+- On Windows `selfexe.rs` frees the running krate.exe before the package
+  manager runs; Go does not, and its upgrade cannot replace itself there.
 - On purpose not as Go: prereleases compare as semver (alpha.10 is newer than
   alpha.9), `upgrade` leaves `workspace:`, `link:` and `file:` packages alone,
   `typecheck` also finds tsgo, `types` fails for errors but not warnings, `os`
