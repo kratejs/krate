@@ -30,6 +30,7 @@ pub mod client;
 mod context_keys;
 mod decorators;
 pub mod defines;
+mod entry_exports;
 pub mod events;
 mod hook_calls;
 mod html_min;

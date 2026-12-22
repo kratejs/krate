@@ -792,7 +792,17 @@ impl ClientCompiler {
 
     /// The source of a module (see [`TierAnalyzer::read_module`]).
     pub fn read(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        self.tiers.read_module(path)
+        let source = self.tiers.read_module(path)?;
+        let source = match self.is_entry(path) {
+            true => crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source),
+            false => source,
+        };
+        Ok(source)
+    }
+
+    /// Whether a module is a page or a layout.
+    fn is_entry(&self, path: &str) -> bool {
+        self.entries.contains(path)
     }
 
     /// The tier a project module runs on: entries always on Krate.
@@ -2429,14 +2439,15 @@ impl SourceTransform for KrateTransform {
         if !self.compiler.compiles(path) {
             return None;
         }
-        // A Markdown module is compiled from its page module.
-        let markdown;
-        let source = if crate::sources::is_markdown(path) {
-            markdown = match self.compiler.read(path) {
+        // What the build reads for the module: a Markdown file's page
+        // module, the component a page names.
+        let read;
+        let source = if crate::sources::is_markdown(path) || self.compiler.is_entry(path) {
+            read = match self.compiler.read(path) {
                 Ok(s) => s,
                 Err(d) => return Some(Err(d)),
             };
-            markdown.as_str()
+            read.as_str()
         } else {
             source
         };

@@ -30,6 +30,8 @@ pub fn run_under(base: &str, files: &[(&str, &str)], steps: Value) -> Option<Val
     for name in ["runtime", "components"] {
         krate_diag::paths::link_dir(repo.join("packages").join(name), packages.join(name)).unwrap();
     }
+    let preact = krate_diag::paths::canonicalize(repo.join("examples/node_modules/preact"));
+    krate_diag::paths::link_dir(preact.unwrap(), root.join("node_modules/preact")).unwrap();
     for (rel, text) in files {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

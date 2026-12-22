@@ -495,6 +495,10 @@ intact and serve as the live compatibility oracle throughout the migration.
     the query, `resolve::data_query`), constants in pages, islands, Node
     bundles and dev; JSON has its keys as named exports
     (`krate-bundler/tests/it/assets.rs`).
+  - A page or layout that exports the component of another module is read as
+    one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
+    an async component or a class keeps its tier
+    (`krate-build/tests/it/entries.rs`).
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,

@@ -4,6 +4,7 @@
 
 mod client_links;
 mod client_state;
+mod entries;
 mod examples;
 mod hydration;
 mod icon_sanitizer;
