@@ -49,6 +49,22 @@ export function Counter() {
   return <button id="count" class={styles.count} onClick={() => setN(n() + 1)}>{greeting} {n()}</button>;
 }
 `;
+// A page that fails until the visitor has the cookie `ok`, and the error page
+// of the docs, once below an async layout and once not.
+const BROKEN = `import { cookies } from '@krate/runtime/server';
+export const dynamic = 'force-dynamic';
+export default async function Broken() {
+  if (!(await cookies()).get('ok')) throw new Error('private cause');
+  return <h1 id="recovered">works again</h1>;
+}
+`;
+const ERROR_PAGE = `'use client';
+import { useEffect } from 'react';
+export default function Failed({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
+  useEffect(() => { document.documentElement.dataset.failed = String(error.digest); }, [error]);
+  return <section><h1>part failed</h1><p id="message">{error.message}</p><p>Reference: <i id="digest">{error.digest}</i></p><button id="again" onClick={reset}>Try again</button></section>;
+}
+`;
 const files = {
   '../../package.json': '{"name":"smoke-workspace","private":true,"workspaces":["apps/*","packages/*"]}',
   '../../pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
@@ -98,14 +114,17 @@ export default function Home() {
   return <main><h1>static page</h1><p>{shared}</p><p>{import.meta.env.KRATE_PUBLIC_LABEL}</p><Badge text="workspace badge" /><img id="dot" src={typeof dot === 'string' ? dot : dot.src} alt="" /><Counter /></main>;
 }
 `,
-  'src/pages/area/_layout.tsx': `import { headers } from '@krate/runtime/server';
+  'src/pages/area/_layout.tsx': `import { cookies, headers } from '@krate/runtime/server';
 export default async function Area({ children }: { children: any }) {
+  if ((await cookies()).get('nolayout')) throw new Error('private cause');
   return <section><p>visitor {(await headers()).get('x-visitor')}</p>{children}</section>;
 }
 `,
-  'src/pages/area/broken.tsx': "export const dynamic = 'force-dynamic';\nexport default async function Broken() { throw new Error('private cause'); }\n",
+  'src/pages/area/broken.tsx': BROKEN,
   'src/pages/area/404.tsx': "export default function None() { return <h1>nothing in this area</h1>; }\n",
-  'src/pages/area/error.tsx': "export default function Failed({ error, reset }: any) { return <div><h1>area failed</h1><i>{error.message}</i><button onClick={reset}>Try again</button></div>; }\n",
+  'src/pages/area/error.tsx': ERROR_PAGE,
+  'src/pages/plain/broken.tsx': BROKEN,
+  'src/pages/plain/error.tsx': ERROR_PAGE,
   'src/pages/about.tsx': "export default function About() { return <main><h1>about page</h1></main>; }\n",
   'src/pages/guide/intro.md': '---\ntitle: Intro guide\n---\n\n# Intro guide\n\nSome **bold** text.\n\n```ts\nconst answer = 42;\n```\n',
   'src/pages/posts/[slug].tsx': `import fs from 'node:fs';
@@ -280,13 +299,47 @@ async function has(base, path, texts, p, status = 200, init) {
   return r;
 }
 
-/** Not-found and error pages under an async layout know the visitor. */
+/** Not-found and error pages: under an async layout they know the visitor; the error page names the failure as the log does. */
 async function statusPages(base, p, dev = false) {
-  const ann = { headers: { 'x-visitor': 'ann' } };
-  await has(base, '/area/none/', ['visitor ann', 'nothing in this area'], p, 404, ann);
-  // Only `krate dev` shows the cause.
-  const failed = await has(base, '/area/broken/', ['visitor ann', 'area failed', dev ? 'private cause' : 'Internal Server Error'], p, 500, ann);
-  if (!dev) check(!failed.text.includes('private cause'), 'the error page does not show the cause', failed.text);
+  const ann = { 'x-visitor': 'ann' };
+  await has(base, '/area/none/', ['visitor ann', 'nothing in this area'], p, 404, { headers: ann });
+  for (const [path, headers, inLayout] of [['/area/broken/', ann, true], ['/area/broken/', { ...ann, cookie: 'nolayout=1' }, false], ['/plain/broken/', ann, false]]) {
+    const r = await has(base, path, ['part failed', 'Try again'], p, 500, { headers });
+    const digest = digestIn(r.text);
+    check(digest && p.log.includes(digest), `the digest of ${path} is in the log (${digest})`, `${r.text.slice(-1500)}\n${p.log.slice(-1500)}`);
+    check(r.text.includes('visitor ann') === inLayout, `${path} is ${inLayout ? 'in' : 'without'} its layout`, r.text.slice(-1500));
+    // Only `krate dev` may show the cause.
+    if (!dev) check(r.text.includes('Internal Server Error') && !r.text.includes('private cause'), `${path} does not show the cause`, r.text.slice(-1500));
+  }
+}
+
+const digestIn = (html) => /id="digest"[^>]*>(?:<!--[^>]*-->)?([0-9a-f]{10})</.exec(html)?.[1];
+
+/** The error pages after hydration, and their "Try again". */
+async function errorPagesInBrowser(name, base) {
+  await Promise.all([['/area/broken/', false], ['/area/broken/', true], ['/plain/broken/', false]].map(async ([path, nolayout]) => {
+    const what = `${name}: the error page of ${path}${nolayout ? ' without its layout' : ''}`;
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    try {
+      if (nolayout) await context.addCookies([{ name: 'nolayout', value: '1', url: base }]);
+      const res = await page.goto(base + path);
+      await page.waitForFunction(() => document.documentElement.dataset.failed);
+      const sent = digestIn(await res.text());
+      const seen = await page.evaluate(() => [document.body.innerText, document.querySelector('#digest').textContent, document.documentElement.dataset.failed, document.querySelector('#message').textContent]);
+      check(seen[0].includes('part failed') && seen[0].includes('Try again') && seen[3] && sent && seen[1] === sent && seen[2] === sent, `${what} shows its text and digest`, JSON.stringify([sent, seen]));
+      await context.clearCookies();
+      await context.addCookies([{ name: 'ok', value: '1', url: base }]);
+      await page.evaluate(() => document.querySelector('#again').click());
+      await page.waitForSelector('#recovered');
+      check(!errors.length, `${what} loads the page again`, errors.join('\n'));
+    } catch (e) {
+      check(false, `${what}: ${e.message.split('\n')[0]}`, `${errors.join('\n')}\n${await page.content().catch(() => '')}`.slice(0, 2500));
+    }
+    await context.close();
+  }));
 }
 
 async function pages(base, p, dev = false) {
@@ -388,6 +441,7 @@ async function inBrowser(base, live) {
   }
   check(!errors.length, `${name}: no page errors`, [...new Set(errors)].join('\n'));
   await page.close();
+  await errorPagesInBrowser(name, base);
 }
 
 async function until(base, path, test, what, p) {
@@ -639,6 +693,7 @@ await section('krate deploy --target node', async () => {
     await has(base, '/with%20space.txt', 'spaced file', p);
     await has(base, '/missing/page/', '', p, 404);
     await statusPages(base, p);
+    if (browser) await errorPagesInBrowser((process.env.KRATE_BROWSER || '').split(',')[0].trim(), base);
   });
 });
 

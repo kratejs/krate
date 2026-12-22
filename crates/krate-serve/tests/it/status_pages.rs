@@ -94,7 +94,7 @@ fn plain() -> &'static Path {
                     "RUNTIMEconst P = async () => redirect('/flaky/');\nexport default P;\n",
                 ),
                 ("src/pages/flaky.tsx", FLAKY),
-                ("src/pages/error.tsx", "export default function E({ error, reset }: any) { return <main id=\"err\"><i id=\"m\">{error.message}</i><i id=\"d\">{error.digest}</i><button onClick={reset}>Try again</button></main>; }\n"),
+                ("src/pages/error.tsx", "'use client';\nimport { useEffect } from 'react';\nexport default function E({ error, reset }: any) { useEffect(() => { document.title = error.digest; }, [error]); return <main id=\"err\"><i id=\"m\">{error.message}</i><i id=\"d\">{error.digest}</i><button onClick={reset}>Try again</button></main>; }\n"),
             ],
         )
     })

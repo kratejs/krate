@@ -242,15 +242,17 @@ export default function DashboardError({ error, reset }) {
 }
 ```
 
-`error.tsx` also catches client-side errors below it: a component that throws
-while rendering, in an effect, or in a reactive update replaces the segment's
-content with this page while the layouts stay mounted, and `reset()` mounts the
-content again. Event-handler errors are not caught; handle them where they
-happen. Nested `error.tsx` files catch from the inside out, and an error page
-that fails hands the error to the next one up.
+`error` is always an object with `message` and `digest`, on the server and in the
+browser, in `krate dev`, `krate start` and a deployed server. The digest is empty
+when no render failed, for example when the file is opened directly.
+
+`error.tsx` answers for renders that fail on the server. An error thrown in the
+browser (while a component renders again, in an effect or in an event handler)
+does not show it: put an error boundary around the part that can fail. `reset()`
+therefore always loads the page again.
 
 Under an [async layout](/docs/features/server-components/#async-layouts) the
-page renders per request, so `error.tsx` catches on the server instead: a page
+page renders per request, the error page too: a page
 that throws renders the error page inside the layout (status `500` with
 `Cache-Control: no-store`, a generic message and a `digest`), and `reset()` reloads the page.
 `retry` is the same function under another name. When a layout itself fails, the
