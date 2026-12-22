@@ -473,6 +473,8 @@ createResource(source, fetcher, {
   key: 'user',        // share data, requests and updates with the same key
   staleTime: 5000,    // age in ms after which shared data is requested again
   keepFor: 300000,    // ms an entry stays after its last reader is gone
+  initialData: user,  // start with this data: no loading state, no first request
+  refreshInitialData: false, // true: request it once in the background
 })
 
 invalidateResources('user')  // request again (or forget) every matching entry

@@ -250,6 +250,67 @@ describe('createResource with a key', () => {
   });
 });
 
+describe('initialData', () => {
+  it('is ready from the first read and requests nothing', async () => {
+    const { calls, fetcher } = manual();
+    const [id, setId] = createSignal(1);
+    const [[user, { refetch }]] = mount(() => createResource(id, fetcher, { initialData: 'server' }));
+    expect([user(), user.loading, user.state, user.error]).toEqual(['server', false, 'ready', undefined]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.length).toBe(0);
+    refetch();
+    await flush();
+    expect([calls.length, user(), user.loading]).toEqual([1, 'server', true]);
+    // It is the data of the first source value only.
+    setId(2);
+    await flush();
+    expect([calls[1].source, user.loading, user.state]).toEqual([2, true, 'loading']);
+  });
+
+  it('accepts null and other empty values', () => {
+    const { calls, fetcher } = manual<unknown>();
+    for (const initialData of [null, 0, '', false]) {
+      const [[r]] = mount(() => createResource(undefined, fetcher, { initialData }));
+      expect([r(), r.loading]).toEqual([initialData, false]);
+    }
+    expect(calls.length).toBe(0);
+  });
+
+  it('refreshes in the background when asked to', async () => {
+    const { calls, fetcher } = manual();
+    const [[user]] = mount(() =>
+      createResource(undefined, fetcher, { initialData: 'server', refreshInitialData: true }),
+    );
+    expect([calls.length, user(), user.loading, user.state]).toEqual([1, 'server', false, 'refreshing']);
+    calls[0].fail(new Error('down'));
+    await flush();
+    expect([user(), user.state]).toEqual(['server', 'error']);
+  });
+
+  it('fills a shared entry for the other readers and does not replace one', async () => {
+    const { calls, fetcher } = manual();
+    const use = (initialData?: string) => createResource(undefined, fetcher, { key: 'k', initialData });
+    const [[a, { mutate }]] = mount(() => use('server'));
+    const [[b]] = mount(() => use());
+    expect([b(), b.loading, calls.length]).toEqual(['server', false, 0]);
+    mutate(() => 'edited');
+    const [[c]] = mount(() => use('server'));
+    expect([a(), c()]).toEqual(['edited', 'edited']);
+  });
+});
+
+describe('initialData for an entry that is loading', () => {
+  it('ends the loading state; the request goes on', async () => {
+    const { calls, fetcher } = manual();
+    const [[a]] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    const [[b]] = mount(() => createResource(undefined, fetcher, { key: 'k', initialData: 'server' }));
+    expect([a(), a.loading, b.state, calls.length]).toEqual(['server', false, 'refreshing', 1]);
+    calls[0].ok('new');
+    await flush();
+    expect([a(), b.state]).toEqual(['new', 'ready']);
+  });
+});
+
 describe('Suspense', () => {
   it('suspends the boundary only while there is nothing to show', async () => {
     const suspended: unknown[] = [];

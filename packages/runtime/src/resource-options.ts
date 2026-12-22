@@ -1,4 +1,4 @@
-// createResource with options: shared cache entries.
+// createResource with options: shared cache entries and initial data.
 //
 // resource.ts calls optionResource only when a call passes options. A build
 // whose code never does leaves this module and that call out, so a plain
@@ -10,7 +10,7 @@ import type { ResourceActions, ResourceFetcher, ResourceReturn } from './resourc
 /** One part, or a list of parts from general to specific: `['user', id]`. */
 export type ResourceKey = string | number | readonly unknown[];
 
-export interface ResourceOptions {
+export interface ResourceOptions<T = any> {
   /**
    * Shares the data with every resource of the same key and source value.
    * The source value is added to the key: `key: 'user'` with the source `7`
@@ -21,6 +21,14 @@ export interface ResourceOptions {
   keepFor?: number;
   /** Data younger than this is not requested again on its own, in ms (default 5000). */
   staleTime?: number;
+  /**
+   * The data to start with, such as a value from the server: there is no
+   * loading state and no first request. It belongs to the first source value.
+   * Shared data that is already there wins over it.
+   */
+  initialData?: T;
+  /** Requests the data once in the background although there is `initialData`. */
+  refreshInitialData?: boolean;
 }
 
 /** Boxed, so that undefined is a value a fetcher may return. */
@@ -30,7 +38,7 @@ interface Box<T> {
 
 interface Reader<T> {
   fetch(signal: AbortSignal): Promise<T>;
-  options: ResourceOptions;
+  options: ResourceOptions<T>;
 }
 
 type State = ResourceReturn<unknown>['state'];
@@ -63,16 +71,23 @@ class Entry<T> {
   private done: (() => void) | undefined;
   /** When the last request settled; 0 when the data is out of date. */
   at = 0;
-  readonly data = createSignal<Box<T> | undefined>(undefined);
-  readonly loading = createSignal(true);
+  readonly data;
+  readonly loading;
   readonly error = createSignal<unknown>(undefined);
-  readonly state = createSignal<State>('unresolved');
-  private box: Box<T> | undefined;
-  private busy = true;
+  readonly state;
+  private busy: boolean;
   private controller: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private text?: string) {}
+  constructor(
+    private text?: string,
+    private box?: Box<T>,
+  ) {
+    this.busy = !box;
+    this.data = createSignal(box);
+    this.loading = createSignal(!box);
+    this.state = createSignal<State>(box ? 'ready' : 'unresolved');
+  }
 
   /** The current data, without subscribing to it. */
   peek(): Box<T> | undefined {
@@ -83,6 +98,15 @@ class Entry<T> {
     if (this.box && Object.is(this.box.v, value)) return;
     this.box = { v: value };
     this.data[1](this.box);
+  }
+
+  /** Initial data for an entry whose first request is still running. */
+  seed(box: Box<T>): void {
+    if (this.box) return;
+    this.busy = false;
+    this.write(box.v);
+    this.loading[1](false);
+    this.state[1](this.request ? 'refreshing' : 'ready');
   }
 
   join(reader: Reader<T>, force: boolean): void {
@@ -187,10 +211,11 @@ class Entry<T> {
 export function optionResource<T, S>(
   source: (() => S) | S,
   fetcher: ResourceFetcher<T, S>,
-  options: ResourceOptions,
+  options: ResourceOptions<T>,
 ): [ResourceReturn<T>, ResourceActions<T>] {
   const [version, setVersion] = createSignal(0);
-  const [entry, setEntry] = createSignal(new Entry<T>());
+  let initial: Box<T> | undefined = options.initialData === undefined ? undefined : { v: options.initialData };
+  const [entry, setEntry] = createSignal(new Entry<T>(undefined, initial));
   const owner = suspenseHook()?.current() ?? null;
   const base = options.key === undefined ? undefined : keyText(options.key);
   let current: Entry<T> | undefined;
@@ -205,14 +230,21 @@ export function optionResource<T, S>(
     const src = typeof source === 'function' ? (source as () => S)() : source;
     const forced = force;
     force = false;
+    const make = (text?: string): Entry<T> => {
+      const made = new Entry<T>(text, initial);
+      if (initial && !options.refreshInitialData) made.at = Date.now();
+      return made;
+    };
     let next: Entry<T>;
     if (base !== undefined) {
       const text = src === undefined ? base : base + keyText([src]);
-      next = store.get(text) ?? new Entry<T>(text);
+      next = store.get(text) ?? make(text);
       store.set(text, next);
     } else {
-      next = forced && current ? current : new Entry<T>();
+      next = forced && current ? current : make();
     }
+    if (initial) next.seed(initial);
+    initial = undefined;
     if (current && current !== next) last = current.peek() ?? last;
     current = next;
     setEntry(next);

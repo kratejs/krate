@@ -31,7 +31,7 @@ export function suspenseHook(): SuspenseHook | undefined {
 export function createResource<T, S = void>(
   source: (() => S) | S,
   fetcher: ResourceFetcher<T, S>,
-  options?: ResourceOptions,
+  options?: ResourceOptions<T>,
 ): [ResourceReturn<T>, ResourceActions<T>] {
   // The compiler takes this line and its import out of a build that passes
   // no options (crates/krate-bundler/src/lean_runtime.rs).

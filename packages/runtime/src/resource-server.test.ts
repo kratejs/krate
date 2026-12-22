@@ -13,3 +13,8 @@ it('shares nothing between server renders and requests nothing', async () => {
   await new Promise((r) => setTimeout(r, 5));
   expect(calls).toBe(0);
 });
+
+it('renders initial data on the server', () => {
+  const [user] = createResource(undefined, async () => 'x', { key: 'me', initialData: 'server' });
+  expect([user(), user.loading, user.state]).toEqual(['server', false, 'ready']);
+});

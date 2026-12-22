@@ -288,6 +288,22 @@ resolves when the new data is there.
 Entries live in the browser tab. Nothing is shared between requests on the
 server.
 
+### Start with data you already have
+
+Pass data from the server, or any value, as `initialData`. The resource is ready
+from the first render: no loading state and no first request.
+
+```tsx
+const [user] = createResource(id, fetchUser, {
+  initialData: props.user,
+  refreshInitialData: true, // optional: also request it once in the background
+});
+```
+
+`initialData` belongs to the first source value; when the source changes, the
+new data is requested as usual. With a `key`, shared data that is already there
+wins over it. `undefined` means there is no initial data; `null` is a value.
+
 ## Other request-time concerns
 
 Per-request redirects and headers are handled by `middleware.ts`, which runs
