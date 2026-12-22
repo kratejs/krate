@@ -254,6 +254,14 @@ impl Server {
                     "KRATE_ROOT".to_owned(),
                     opts.root.to_string_lossy().into_owned(),
                 ),
+                // The manifest with the key that seals what actions capture
+                // is in this server's output, wherever that is.
+                (
+                    "KRATE_ACTION_DIR".to_owned(),
+                    crate::sidecar::strip_verbatim(site.out_dir().join(".krate/actions"))
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
                 (
                     "KRATE_PARENT_PID".to_owned(),
                     std::process::id().to_string(),

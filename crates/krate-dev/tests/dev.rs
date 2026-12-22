@@ -1215,6 +1215,68 @@ async fn new_action_files_are_served_without_a_restart() {
     assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
 }
 
+/// A project that was never built: the key that seals the values an inline
+/// action captures, and the bound arguments of an imported one, is in the
+/// dev server's own output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_that_capture_values_work_before_the_first_build() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/actions/notes.ts",
+            "\"use server\";\nexport async function removeNote(id: string) { return { removed: id }; }\n",
+        ),
+        (
+            "src/components/Remove.tsx",
+            "'use client';\nimport { useState } from 'react';\nexport function Remove({ run }: { run: () => Promise<unknown> }) {\n  const [n, setN] = useState(0);\n  return <button id=\"remove\" onClick={() => { setN(n + 1); run(); }}>remove {n}</button>;\n}\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            r#"import { removeNote } from '../actions/notes';
+import { Remove } from '../components/Remove';
+export const dynamic = 'force-dynamic';
+export default async function Home() {
+  const id = await Promise.resolve('note-7');
+  async function archive() {
+    'use server';
+    return { archived: id };
+  }
+  return <main><form action={archive}><button>Archive</button></form><Remove run={removeNote.bind(null, id)} /></main>;
+}
+"#,
+        ),
+    ]);
+    assert!(!dir.path().join("dist").exists());
+    let dev = Dev::start(dir.path(), false).await;
+    let page = dev.get("/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("archived"), "{}", page.body);
+    let at = page.body.find("action=\"").expect("the form's action") + 8;
+    let url = page.body[at..].split('"').next().unwrap();
+    let host = dev.addr.to_string();
+    let r = post(
+        dev.addr,
+        &url.replace("&amp;", "&"),
+        &[
+            ("content-type", "application/json"),
+            ("x-krate-action", "fetch"),
+            ("accept", "application/json"),
+            ("host", host.as_str()),
+        ],
+        r#"{"args":[]}"#,
+    )
+    .await;
+    assert!(
+        r.body.contains("\"archived\":\"note-7\""),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    dev.stop().await;
+}
+
 /// Without a renderer running, the first server action starts the sidecar
 /// in place without restarting the dev server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
