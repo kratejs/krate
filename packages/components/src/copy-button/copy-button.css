@@ -1,0 +1,19 @@
+.krate-copy-button {
+  position: relative;
+}
+.krate-copy-button-done,
+.krate-copy-button[data-copied] .krate-copy-button-copy {
+  display: none;
+}
+.krate-copy-button[data-copied] .krate-copy-button-done {
+  display: inline;
+  color: var(--krate-success-text, #15803d);
+}
+.krate-copy-button-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

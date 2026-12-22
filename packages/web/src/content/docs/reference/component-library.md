@@ -57,6 +57,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
+| `CopyButton` | Copies text and says "Copied" for two seconds | `value`, `label`, `copiedLabel`, `iconOnly`, `variant`, `size`, `disabled`, `onCopy`, `id`, `class`, `className` |
 
 ## Overlays & navigation
 
@@ -633,6 +634,12 @@ of these limits:
   action={<LinkButton href="/new">Write one</LinkButton>}
 />
 ```
+
+## Copy button
+
+`<CopyButton value="npm install" />` copies `value` and shows "Copied", which
+screen readers announce too. With `iconOnly` the `label` becomes the accessible
+name. It also works on plain `http` pages, where browsers have no clipboard API.
 
 ## Not yet included
 
