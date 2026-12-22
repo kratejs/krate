@@ -1,4 +1,6 @@
 import { createSignal, createEffect, onCleanup } from './signal.js';
+import { optionResource } from './resource-options.js';
+import type { ResourceOptions } from './resource-options.js';
 
 export interface ResourceReturn<T> {
   (): T | undefined;
@@ -6,6 +8,8 @@ export interface ResourceReturn<T> {
   error: unknown;
   state: 'unresolved' | 'loading' | 'ready' | 'error' | 'refreshing';
 }
+
+export type ResourceFetcher<T, S> = (source: S, opts?: { signal?: AbortSignal }) => Promise<T>;
 
 export interface ResourceActions<T> {
   mutate: (fn: (prev: T | undefined) => T) => void;
@@ -20,14 +24,18 @@ interface SuspenseHook {
   suspend(boundary: unknown, promise: PromiseLike<unknown>): void;
 }
 
-function suspenseHook(): SuspenseHook | undefined {
+export function suspenseHook(): SuspenseHook | undefined {
   return (globalThis as { __krateSuspenseHook?: SuspenseHook }).__krateSuspenseHook;
 }
 
 export function createResource<T, S = void>(
   source: (() => S) | S,
-  fetcher: (source: S, opts?: { signal?: AbortSignal }) => Promise<T>
+  fetcher: ResourceFetcher<T, S>,
+  options?: ResourceOptions,
 ): [ResourceReturn<T>, ResourceActions<T>] {
+  // The compiler takes this line and its import out of a build that passes
+  // no options (crates/krate-bundler/src/lean_runtime.rs).
+  if (options) return optionResource(source, fetcher, options);
   const [data, setData] = createSignal<T | undefined>(undefined);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<unknown>(undefined);

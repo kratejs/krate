@@ -1,0 +1,15 @@
+// @vitest-environment node
+import { expect, it } from 'vitest';
+import { createResource } from './resource';
+
+it('shares nothing between server renders and requests nothing', async () => {
+  let calls = 0;
+  const render = () => createResource(undefined, async () => ++calls, { key: 'me' });
+  const [first, actions] = render();
+  actions.mutate(() => 42);
+  expect(first()).toBe(42);
+  const [second] = render();
+  expect([second(), second.loading, second.state]).toEqual([undefined, true, 'unresolved']);
+  await new Promise((r) => setTimeout(r, 5));
+  expect(calls).toBe(0);
+});

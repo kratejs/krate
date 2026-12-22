@@ -245,6 +245,49 @@ export default function User({ id }) {
 }
 ```
 
+A third argument turns on the features below. Each one is off until you ask for
+it, and a page that uses none of them ships none of their code.
+
+### Share data between components
+
+Give a resource a `key`. Resources with the same key and the same source value
+share the data, one request, and every update:
+
+```tsx
+function useUser(id: () => number) {
+  return createResource(id, fetchUser, { key: 'user' });
+}
+```
+
+The source value is part of the key: `useUser` with id 7 is the entry
+`['user', 7]`. Use a list for more parts: `key: ['team', teamId]`.
+
+A component that starts reading an entry shows its data at once. If the data is
+older than `staleTime`, it is also requested again in the background.
+
+| Option | Default | |
+|--------|---------|---|
+| `key` | none | Name of the shared entry: a string, a number or a list |
+| `staleTime` | `5000` | Age in ms after which data is requested again |
+| `keepFor` | `300000` | How long an entry stays after its last reader is gone, in ms |
+
+After a change, mark the data out of date with `invalidateResources`:
+
+```ts
+import { invalidateResources } from '@krate/runtime';
+
+await invalidateResources('user');                      // every user
+await invalidateResources(['user', 7]);                 // user 7, and keys below it
+await invalidateResources(['user', 7], { exact: true }); // only ['user', 7]
+await invalidateResources();                            // everything with a key
+```
+
+Entries on the page are requested again, the others are forgotten. The promise
+resolves when the new data is there.
+
+Entries live in the browser tab. Nothing is shared between requests on the
+server.
+
 ## Other request-time concerns
 
 Per-request redirects and headers are handled by `middleware.ts`, which runs

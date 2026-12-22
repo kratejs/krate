@@ -462,6 +462,22 @@ mutate(prev => ({ ...prev, name: 'new' }))  // optimistic update
 refetch()       // trigger re-fetch
 ```
 
+A third argument takes options. See
+[Data Fetching](/docs/features/data-fetching/#client-side-data-createresource)
+for how they work together.
+
+```typescript
+import { createResource, invalidateResources } from '@krate/runtime'
+
+createResource(source, fetcher, {
+  key: 'user',        // share data, requests and updates with the same key
+  staleTime: 5000,    // age in ms after which shared data is requested again
+  keepFor: 300000,    // ms an entry stays after its last reader is gone
+})
+
+invalidateResources('user')  // request again (or forget) every matching entry
+```
+
 ### Class helpers & `Slot`
 
 Dependency-free implementations of the helpers shadcn/ui-style components use.

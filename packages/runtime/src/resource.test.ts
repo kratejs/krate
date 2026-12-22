@@ -1,0 +1,275 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEffect, createRoot, createSignal, disposeAll } from './signal';
+import { createResource } from './resource';
+import { invalidateResources } from './resource-options';
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+
+/** A fetcher whose requests the test settles by hand. */
+function manual<T = string>() {
+  const calls: Array<{ source: any; signal: AbortSignal; ok(v: T): void; fail(e: unknown): void }> = [];
+  const fetcher = (source: any, opts?: { signal?: AbortSignal }) =>
+    new Promise<T>((ok, fail) => {
+      calls.push({ source, signal: opts!.signal!, ok, fail });
+    });
+  return { calls, fetcher };
+}
+
+/** Runs fn as a component; the returned function unmounts it. */
+function mount<T>(fn: () => T): [T, () => void] {
+  return createRoot((dispose) => [fn(), dispose]);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(async () => {
+  disposeAll();
+  await invalidateResources();
+  vi.useRealTimers();
+});
+
+describe('createResource without options', () => {
+  it('loads, reloads on a source change and keeps the old data meanwhile', async () => {
+    const { calls, fetcher } = manual();
+    const [id, setId] = createSignal(1);
+    const [[user]] = mount(() => createResource(id, fetcher));
+    expect([user(), user.loading, user.state]).toEqual([undefined, true, 'loading']);
+    calls[0].ok('one');
+    await flush();
+    expect([user(), user.loading, user.state]).toEqual(['one', false, 'ready']);
+    setId(2);
+    await flush();
+    expect(calls[0].signal.aborted).toBe(true);
+    expect([calls[1].source, user(), user.loading]).toEqual([2, 'one', true]);
+    calls[1].fail(new Error('no'));
+    await flush();
+    expect([user(), user.loading, user.state, (user.error as Error).message]).toEqual(['one', false, 'error', 'no']);
+  });
+
+  it('mutates and refetches', async () => {
+    const { calls, fetcher } = manual();
+    const [[user, { mutate, refetch }]] = mount(() => createResource(undefined, fetcher));
+    calls[0].ok('a');
+    await flush();
+    mutate((v) => v + '!');
+    expect(user()).toBe('a!');
+    refetch();
+    await flush();
+    expect([user(), user.loading, user.state]).toEqual(['a!', true, 'refreshing']);
+    calls[1].ok('b');
+    await flush();
+    expect(user()).toBe('b');
+  });
+});
+
+describe('createResource with a key', () => {
+  it('shares one request, the data and updates', async () => {
+    const { calls, fetcher } = manual();
+    const [[a, actions]] = mount(() => createResource(undefined, fetcher, { key: 'todos' }));
+    const [[b]] = mount(() => createResource(undefined, fetcher, { key: ['todos'] }));
+    expect(calls.length).toBe(1);
+    expect([a.loading, b.loading, b.state]).toEqual([true, true, 'loading']);
+    calls[0].ok('list');
+    await flush();
+    expect([a(), b(), b.loading, b.state]).toEqual(['list', 'list', false, 'ready']);
+    actions.mutate((v) => v + '+');
+    expect(b()).toBe('list+');
+    actions.refetch();
+    await flush();
+    expect([calls.length, b.loading, b.state]).toEqual([2, true, 'refreshing']);
+    calls[1].ok('new');
+    await flush();
+    expect([a(), b()]).toEqual(['new', 'new']);
+  });
+
+  it('keeps an entry per source value and aborts what nobody reads', async () => {
+    const { calls, fetcher } = manual();
+    const [id, setId] = createSignal<unknown>({ id: 1, tab: 'x' });
+    const [[user]] = mount(() => createResource(id, fetcher, { key: 'user' }));
+    calls[0].ok('one');
+    await flush();
+    setId(2);
+    await flush();
+    // The old data stays while the new is loading, as without a key.
+    expect([user(), user.loading, user.state]).toEqual(['one', true, 'loading']);
+    setId(3);
+    await flush();
+    expect([calls[1].signal.aborted, calls[2].signal.aborted]).toEqual([true, false]);
+    calls[2].ok('three');
+    await flush();
+    expect(user()).toBe('three');
+    // An equal source value finds the first entry: no request, no loading.
+    setId({ tab: 'x', id: 1 });
+    await flush();
+    expect([calls.length, user(), user.loading]).toEqual([3, 'one', false]);
+  });
+
+  it('shows cached data at once and refreshes it quietly when stale', async () => {
+    const { calls, fetcher } = manual();
+    const use = () => createResource(undefined, fetcher, { key: 'k', staleTime: 1000 });
+    const [, unmount] = mount(use);
+    calls[0].ok('old');
+    await flush();
+    unmount();
+    await vi.advanceTimersByTimeAsync(500);
+    const [[fresh], unmountFresh] = mount(use);
+    expect([fresh(), fresh.loading, calls.length]).toEqual(['old', false, 1]);
+    unmountFresh();
+    await vi.advanceTimersByTimeAsync(600);
+    const [[stale]] = mount(use);
+    expect([stale(), stale.loading, stale.state, calls.length]).toEqual(['old', false, 'refreshing', 2]);
+    calls[1].ok('new');
+    await flush();
+    expect([stale(), stale.state]).toEqual(['new', 'ready']);
+  });
+
+  it('drops an entry some time after the last reader is gone', async () => {
+    const { calls, fetcher } = manual();
+    const use = () => createResource(undefined, fetcher, { key: 'k', keepFor: 1000, staleTime: 1e9 });
+    const [, unmountA] = mount(use);
+    const [, unmountB] = mount(use);
+    calls[0].ok('x');
+    await flush();
+    unmountA();
+    await vi.advanceTimersByTimeAsync(5000);
+    const [, unmountC] = mount(use);
+    expect(calls.length).toBe(1);
+    unmountB();
+    unmountC();
+    await vi.advanceTimersByTimeAsync(999);
+    const [, unmountD] = mount(use);
+    expect(calls.length).toBe(1);
+    unmountD();
+    await vi.advanceTimersByTimeAsync(1001);
+    const [[e]] = mount(use);
+    expect([calls.length, e()]).toEqual([2, undefined]);
+  });
+
+  it('keeps the request when another reader takes over in the same task', async () => {
+    const { calls, fetcher } = manual();
+    const use = () => createResource(undefined, fetcher, { key: 'k' });
+    const [, unmount] = mount(use);
+    unmount();
+    const [[b], unmountB] = mount(use);
+    await flush();
+    expect([calls.length, calls[0].signal.aborted]).toEqual([1, false]);
+    calls[0].ok('x');
+    await flush();
+    expect(b()).toBe('x');
+    unmountB();
+  });
+
+  it('aborts the request when the last reader unmounts', async () => {
+    const { calls, fetcher } = manual();
+    const [, unmount] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    unmount();
+    await flush();
+    expect(calls[0].signal.aborted).toBe(true);
+    mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    expect(calls.length).toBe(2);
+  });
+
+  it('invalidates by key, by prefix and exactly', async () => {
+    const seen: string[] = [];
+    const use = (key: unknown[]) =>
+      createResource(undefined, async () => String(seen.push(key.join('/'))), { key, staleTime: 1e9 });
+    const [[user]] = mount(() => use(['user', 7]));
+    mount(() => use(['user', 7, 'posts']));
+    mount(() => use(['users']));
+    const [, unmountIdle] = mount(() => use(['user', 8]));
+    await flush();
+    unmountIdle();
+    await flush();
+    seen.length = 0;
+    const done = invalidateResources('user');
+    expect([user.loading, user.state]).toEqual([false, 'refreshing']);
+    await done;
+    expect(seen).toEqual(['user/7', 'user/7/posts']);
+    expect(user.state).toBe('ready');
+    // The one nobody read is forgotten.
+    const [[idle]] = mount(() => use(['user', 8]));
+    expect(idle()).toBe(undefined);
+    await flush();
+    seen.length = 0;
+    await invalidateResources(['user', 7], { exact: true });
+    expect(seen).toEqual(['user/7']);
+    seen.length = 0;
+    await invalidateResources();
+    expect(seen.sort()).toEqual(['user/7', 'user/7/posts', 'user/8', 'users']);
+  });
+
+  it('replaces a request that started before an invalidation', async () => {
+    const { calls, fetcher } = manual();
+    const [[a]] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    let settled = false;
+    void invalidateResources('k').then(() => (settled = true));
+    expect([calls.length, calls[0].signal.aborted, a.loading]).toEqual([2, true, true]);
+    calls[0].ok('before');
+    await flush();
+    expect([a(), a.loading, settled]).toEqual([undefined, true, false]);
+    calls[1].ok('after');
+    await flush();
+    expect([a(), a.loading, settled]).toEqual(['after', false, true]);
+  });
+
+  it('ends the wait for a request that is abandoned, whatever the fetcher does', async () => {
+    const { calls, fetcher } = manual();
+    const [, unmount] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    const done = invalidateResources('k');
+    unmount();
+    await done;
+    expect(calls[1].signal.aborted).toBe(true);
+  });
+
+  it('reports a failure to every reader and tries again for a new one', async () => {
+    const { calls, fetcher } = manual();
+    const use = () => createResource(undefined, fetcher, { key: 'k' });
+    const [[a]] = mount(use);
+    const [[b]] = mount(use);
+    calls[0].fail(new Error('down'));
+    await flush();
+    for (const r of [a, b]) expect([r.state, r.loading, (r.error as Error).message]).toEqual(['error', false, 'down']);
+    mount(use);
+    expect([calls.length, a.loading, a.error]).toEqual([2, true, undefined]);
+  });
+
+  it('does not run an effect that reads the data for a quiet refresh with the same result', async () => {
+    let runs = 0;
+    const [[a]] = mount(() => createResource(undefined, async () => 'same', { key: 'k' }));
+    createEffect(() => {
+      a();
+      runs++;
+    });
+    await flush();
+    const before = runs;
+    await invalidateResources('k');
+    await flush();
+    expect(runs).toBe(before);
+  });
+});
+
+describe('Suspense', () => {
+  it('suspends the boundary only while there is nothing to show', async () => {
+    const suspended: unknown[] = [];
+    const g = globalThis as { __krateSuspenseHook?: unknown };
+    g.__krateSuspenseHook = { current: () => 'boundary', suspend: (b: unknown, p: unknown) => suspended.push([b, p]) };
+    try {
+      const { calls, fetcher } = manual();
+      const [[a]] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
+      a();
+      a();
+      expect(suspended.length).toBe(1);
+      expect((suspended[0] as unknown[])[0]).toBe('boundary');
+      calls[0].ok('x');
+      await (suspended[0] as unknown[])[1];
+      expect(a()).toBe('x');
+      void invalidateResources('k');
+      a();
+      expect(suspended.length).toBe(1);
+    } finally {
+      delete g.__krateSuspenseHook;
+    }
+  });
+});
