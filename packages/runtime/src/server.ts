@@ -8,6 +8,8 @@ import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, getRequestContext, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
 import { usePathname } from './navigation-server.js';
 import { sha256Hex } from './sha256.js';
+import { Slot } from './class-helpers.js';
+import { KRATE_CONTEXT, krateWithContexts, type Context } from './context.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
 import { encodeProp, settleThenables } from './flight-props.js';
 
@@ -327,6 +329,20 @@ function consumerChild(props: Record<string, any>): (value: unknown) => unknown 
 // walk instead of living on the context object.
 type ContextValues = ReadonlyMap<ForeignContext, unknown>;
 
+// The Krate context a component provides (`<Ctx.Provider>` or `<Ctx>`). Its own
+// render makes DOM nodes, so the server renders the children under the value.
+function krateContextOf(fn: any): Context<unknown> | undefined {
+  return fn.__kctxOf ?? (fn.$$typeof === KRATE_CONTEXT ? fn : undefined);
+}
+
+// withKrateValues runs a component with the Krate context values in scope, which
+// its use() calls read from the context.
+function withKrateValues<T>(vals: ContextValues | undefined, run: () => T): T {
+  const entries: [Context<unknown>, () => unknown][] = [];
+  if (vals) for (const [ctx, value] of vals) if ((ctx as any).$$typeof === KRATE_CONTEXT) entries.push([ctx as unknown as Context<unknown>, () => value]);
+  return entries.length > 0 ? krateWithContexts(entries, run) : run();
+}
+
 // exoticType resolves a non-string, non-function element type to something
 // the renderer can run. A pending React.lazy throws its promise.
 function exoticType(type: any): string | Function {
@@ -622,6 +638,9 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
     if (vals?.has(STREAM_KEY)) return { out: await streamBoundary(props, children, vals), vals };
     return { out: children, vals };
   }
+  const provided = krateContextOf(fn);
+  if (provided) return { out: children, vals: new Map(vals).set(provided as unknown as ForeignContext, props.value) };
+  if (fn === Slot) fn = ServerSlot;
   let callProps: Record<string, any> = { ...props, children };
   if (fn.__krateEagerChildren) {
     const entries = await Promise.all(
@@ -647,7 +666,7 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
   let out: unknown;
   for (;;) {
     try {
-      out = fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps);
+      out = withKrateValues(vals, () => (fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps)));
       break;
     } catch (e) {
       if (!isThenable(e)) throw e;
@@ -690,6 +709,9 @@ function renderElement(el: JSXElement): string {
     return renderElement({ ...el, type: fn });
   }
   if (typeof type === "function") {
+    const provided = krateContextOf(type);
+    if (provided) return krateWithContexts([[provided, () => props.value]], () => renderNode(children));
+    if ((type as unknown) === Slot) return renderElement({ ...el, type: ServerSlot as any });
     if (isClassComponent(type)) {
       const instance = new (type as any)({ ...props, children });
       try {

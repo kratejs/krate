@@ -51,8 +51,19 @@ export function useOptimistic<T>(passthrough: T, _reducer?: unknown): [T, (actio
   return [passthrough, () => {}];
 }
 
-export function useActionState<S>(_action: unknown, initialState: S, _permalink?: string): [S, () => void, boolean] {
-  return [initialState, () => {}, false];
+/**
+ * Until the page hydrates, the form posts to a server action itself. The
+ * initial state goes with it in the open, as prerendered pages write it: the
+ * action treats it as client input.
+ */
+export function useActionState<S>(action: unknown, initialState: S, _permalink?: string): [S, () => void, boolean] {
+  const dispatch = () => {};
+  const url = typeof action === 'function' ? (action as { actionUrl?: unknown }).actionUrl : undefined;
+  if (typeof url === 'string') {
+    const args = encodeURIComponent(JSON.stringify([initialState ?? null]));
+    Object.defineProperty(dispatch, 'actionUrl', { value: `${url}?__krate_args=${args}` });
+  }
+  return [initialState, dispatch, false];
 }
 
 /**

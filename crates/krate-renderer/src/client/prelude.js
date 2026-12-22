@@ -676,12 +676,26 @@ export function bindRef(get) {
   };
 }
 
+// A form action in a spread, bound as `formAction` binds a written one. The
+// submit listener comes with the action itself, so this adds no import to
+// pages that only spread attributes.
+function bindSpreadAction(el, view, key) {
+  el.__krateFormAction = () => view[key];
+  const names = el.tagName === 'FORM' ? ['action', 'method'] : ['formaction', 'formmethod'];
+  for (const name of [...names, 'data-krate-action']) el.removeAttribute(name);
+}
+
 function applySpread(el, view) {
   const restore = fieldEdit(el);
   krateSpread(el, () => {
     const out = Object.create(null);
     for (const key of Object.keys(view)) {
       const value = view[key];
+      // Here a function is the action to run on submit, not a value to read.
+      if (typeof value === 'function' && (key === 'action' || key === 'formAction')) {
+        bindSpreadAction(el, view, key);
+        continue;
+      }
       out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
     }
     return out;

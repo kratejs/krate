@@ -3,6 +3,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { installRenderStore, withCacheScope, type CacheScope } from './cache-scope';
 import { clientBoundary, jsx, lazy, renderToString, renderToStringAsync, Script, Style } from './server';
 import { takeHead } from './head-tags';
+import { createContext } from './context';
+import { Slot } from './class-helpers';
+import { useActionState } from './react-server';
+import { __krateAction } from './actions';
 
 describe('renderToString', () => {
   it('renders nested elements and escapes text', () => {
@@ -52,6 +56,19 @@ describe('Script and Style built-ins', () => {
 });
 
 describe('server actions', () => {
+  it('of useActionState are the target of the form before it hydrates', () => {
+    const save = __krateAction('a1');
+    const Page = () => {
+      const [state, action] = useActionState(save, 'none');
+      return jsx('form', { action, children: state });
+    };
+    const html = renderToString(jsx(Page, {}));
+    expect(html).toMatch(/^<form action="\/__krate\/action\/a1\?__krate_args=%5B%22none%22%5D" [^>]*method="post"/);
+    expect(html).toContain('>none</form>');
+    const Client = () => jsx('form', { action: useActionState(() => 1, 0)[1] });
+    expect(renderToString(jsx(Client, {}))).not.toContain('action=');
+  });
+
 
   it('renders a formAction function as a POST submit endpoint', () => {
     const action = Object.assign(() => {}, {
@@ -382,6 +399,40 @@ describe('lazy', () => {
   it('accepts a loader that resolves to the component itself', async () => {
     const Hi = lazy(() => Promise.resolve(() => jsx('i', { children: 'hi' })));
     expect(await renderToStringAsync(jsx(Hi, {}))).toBe('<i>hi</i>');
+  });
+});
+
+describe('Krate contexts on the server', () => {
+  const Theme = createContext('light');
+  const Name = () => jsx('b', { children: Theme.use() });
+
+  it('reach the components below, one provider in another', async () => {
+    const tree = () =>
+      jsx('div', {
+        children: [
+          jsx(Name, {}),
+          jsx(Theme.Provider as any, { value: 'dark', children: [jsx(Name, {}), jsx(Theme as any, { value: 'blue', children: jsx(Name, {}) }), jsx(Name, {})] }),
+          jsx(Name, {}),
+        ],
+      });
+    const html = '<div><b>light</b><b>dark</b><b>blue</b><b>dark</b><b>light</b></div>';
+    expect(await renderToStringAsync(tree())).toBe(html);
+    expect(renderToString(tree())).toBe(html);
+  });
+
+  it('do not leak between parallel async parts', async () => {
+    const Late = async (props: { ms: number }) => {
+      await new Promise((r) => setTimeout(r, props.ms));
+      return jsx(Name, {});
+    };
+    const part = (value: string, ms: number) => jsx(Theme.Provider as any, { value, children: jsx(Late as any, { ms }) });
+    expect(await renderToStringAsync(jsx('div', { children: [part('a', 20), part('b', 1), jsx(Name, {})] }))).toBe('<div><b>a</b><b>b</b><b>light</b></div>');
+  });
+
+  it('render the single child of a Slot with its props', async () => {
+    const slot = () => jsx(Slot as any, { class: 'x', children: jsx('a', { href: '/', class: 'y', children: 'go' }) });
+    expect(await renderToStringAsync(slot())).toBe('<a class="x y" href="/">go</a>');
+    expect(renderToString(slot())).toBe('<a class="x y" href="/">go</a>');
   });
 });
 
