@@ -51,6 +51,15 @@ a shared host; peak is `memory.peak`, which includes page cache.
   empty destination failed locally before the change. All 75 tools and
   CLI tests passed locally afterward, including recovery after a failed
   publication and preservation of dangling links.
+- The Windows migration tests passed on `9cfe02ac`. An additional macOS
+  CLI test used a temporary APFS disk image for the backup. All 27 files
+  matched after rollback. A dangling link stopped copying safely. The
+  eleven-site trial also passed on the release CLI from this commit.
+- In the Go accessibility check, Chromium timed out loading the component
+  demo. Holding its external avatar request open reproduced the timeout.
+  Playwright now fulfills that request from the built fixture and checks
+  that the avatar decoded. The stalled-request control and all three
+  browser engines passed locally with the original layout checks.
 
 - Rebased onto `ba8c297c`. Builds without static GET handlers release the
   compiler before trimming the heap. The server-marker cache now drops
