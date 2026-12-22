@@ -504,7 +504,7 @@ await section('types, typecheck, upgrade and plugin', async () => {
     check((await cli(['typecheck'])).includes('No type errors'), 'the declarations type-check');
     put('src/typed.ts', "import type { Route } from '../.krate/types/routes.js';\nexport const about: Route = '/abuot';\n");
     const wrong = await cli(['typecheck'], 1);
-    check(/src\/typed\.ts\(2,14\): error TS2322/.test(wrong), 'typecheck reports a link to no page', wrong);
+    check(/src\/typed\.ts\(2,14\): error TS(2322|2820): Type .*abuot/.test(wrong), 'typecheck reports a link to no page', wrong);
     writeFileSync(join(dir, 'tsconfig.json'), config);
     rmSync(join(dir, 'src/typed.ts'));
   }
