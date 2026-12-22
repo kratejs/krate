@@ -260,6 +260,7 @@ export default function Scene() {
         "page.tsx",
         src,
         &Default::default(),
+        &Default::default(),
         &renderers,
     )
     .expect("compile");

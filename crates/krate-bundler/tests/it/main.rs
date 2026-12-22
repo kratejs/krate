@@ -15,6 +15,7 @@ mod examples;
 mod hydration_drift;
 mod island_browser;
 mod island_ssr;
+mod live_values_browser;
 mod parity;
 mod publication;
 mod rayon_pool;

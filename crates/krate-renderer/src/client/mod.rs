@@ -19,6 +19,7 @@ mod build;
 mod class;
 mod hooks;
 mod jsx;
+mod live;
 mod lower;
 mod scan;
 
@@ -37,6 +38,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::FxHashSet;
 
 pub use api::{Api, is_api_source};
+pub use live::{Live, live_exports, mentions_live};
 pub use scan::{ReactiveExports, reactive_exports};
 
 /// The specifier compiled modules import the runtime from.
@@ -208,10 +210,18 @@ pub fn compile_module_with(
     source: &str,
     reactive_imports: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
-    compile_module_full(root, path, source, reactive_imports, &BTreeSet::new())
+    compile_module_full(
+        root,
+        path,
+        source,
+        reactive_imports,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    )
 }
 
-/// [`compile_module_with`] also knowing which local names are renderer
+/// [`compile_module_with`] also knowing which local names it imports are
+/// or hold live values (see [`live_exports`]), and which are renderer
 /// boundary components (`@renderer`, `"use renderer"`, declared here or
 /// imported): their call-site children are a scene description the
 /// renderer evaluates, passed as `children: sceneChildren(() => [...])`.
@@ -220,6 +230,7 @@ pub fn compile_module_full(
     path: &str,
     source: &str,
     reactive_imports: &BTreeSet<String>,
+    live_imports: &BTreeMap<String, Live>,
     renderers: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     krate_frontend::with_allocator(|alloc| {
@@ -371,6 +382,7 @@ pub fn compile_module_full(
         row_functions.insert(sym, callback);
     }
     let scoping = semantic.into_scoping();
+    let live = live::LiveValues::scan(&program, &scoping, live_imports);
 
     let mut lw = lower::Lower::new(
         build::Gen::new(alloc),
@@ -390,7 +402,10 @@ pub fn compile_module_full(
         if let Statement::ImportDeclaration(d) = stmt {
             for spec in d.specifiers.iter().flatten() {
                 if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && reactive_imports.contains(s.local.name.as_str())
+                    && (reactive_imports.contains(s.local.name.as_str())
+                        // Reads the route's signal.
+                        || (s.imported.name() == "krateCurrentRoute"
+                            && d.source.value == "@krate/runtime"))
                     && let Some(sym) = s.local.symbol_id.get()
                 {
                     lw.reactive.insert(sym);
@@ -398,6 +413,10 @@ pub fn compile_module_full(
             }
         }
     }
+    for sym in live.objects() {
+        lw.binds.insert(sym, lower::Bind::Source);
+    }
+    lw.live = live;
     lw.package_imports = package_imports;
     lw.renderers = renderers.clone();
     if !root.as_os_str().is_empty() {
