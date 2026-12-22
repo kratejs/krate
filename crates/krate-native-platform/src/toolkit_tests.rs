@@ -60,6 +60,10 @@ impl Native for Fake {
 
     fn give_shortcut(&self, _: &str) {}
 
+    fn cancel_running(&self, _: u64) -> bool {
+        false
+    }
+
     fn set_tray(&self, _: Option<&crate::tray::TrayIcon>) -> Result<()> {
         Ok(())
     }
@@ -264,6 +268,7 @@ fn app(keep_alive: bool) -> App {
             };
             EVENTS.with(|all| all.borrow_mut().push(text));
         }),
+        choose_download: Arc::new(|_| Box::pin(async { None })),
         debug: false,
         memory: Default::default(),
         features: Default::default(),

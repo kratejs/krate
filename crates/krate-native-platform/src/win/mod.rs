@@ -9,6 +9,7 @@ mod chrome;
 mod clipboard;
 mod context;
 mod dialogs;
+mod downloads;
 mod menus;
 pub mod notify;
 mod probe;
@@ -80,6 +81,7 @@ pub(crate) struct Win {
     tray: tray::Tray,
     failed: RefCell<Option<Error>>,
     shortcuts: shortcut::Keys,
+    downloads: downloads::Table,
     running: Cell<bool>,
 }
 
@@ -197,6 +199,7 @@ impl App {
             tray: tray::Tray::default(),
             failed: RefCell::default(),
             shortcuts: shortcut::Keys::default(),
+            downloads: downloads::Table::default(),
             running: Cell::new(false),
         };
         let core = Core::new(native, options, AppHandle::new(queue));
@@ -405,6 +408,10 @@ impl Native for Win {
 
     fn give_shortcut(&self, name: &str) {
         self.drop_shortcut(name);
+    }
+
+    fn cancel_running(&self, id: u64) -> bool {
+        self.cancel_running(id)
     }
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {

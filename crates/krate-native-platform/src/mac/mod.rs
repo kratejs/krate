@@ -12,6 +12,7 @@
 mod chrome;
 mod clipboard;
 mod dialogs;
+mod downloads;
 mod menus;
 pub mod notify;
 mod scheme;
@@ -79,6 +80,7 @@ pub(crate) struct Mac {
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     tray: RefCell<Option<tray::Tray>>,
     shortcuts: shortcut::Keys,
+    downloads: downloads::Table,
     running: Cell<bool>,
     /// AppKit is ready for windows.
     launched: Cell<bool>,
@@ -226,6 +228,7 @@ impl App {
             tasks: Tasks::default(),
             tray: RefCell::default(),
             shortcuts: shortcut::Keys::default(),
+            downloads: downloads::Table::default(),
             running: Cell::new(false),
             launched: Cell::new(false),
             ended: Cell::new(false),
@@ -509,6 +512,10 @@ impl Native for Mac {
 
     fn give_shortcut(&self, name: &str) {
         self.drop_shortcut(name);
+    }
+
+    fn cancel_running(&self, id: u64) -> bool {
+        self.cancel_running(id)
     }
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {

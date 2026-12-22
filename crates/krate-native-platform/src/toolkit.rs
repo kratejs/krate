@@ -12,6 +12,7 @@ mod chrome;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -22,6 +23,7 @@ use crate::chrome::{
 };
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::download::Downloads;
 use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
@@ -160,6 +162,8 @@ pub(crate) trait Native: Sized + 'static {
     fn share(&self, _: &Self::Window, _: &ShareItems) {}
     fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()>;
     fn give_shortcut(&self, name: &str);
+    /// Cancels a download of the engine, if there is such a one.
+    fn cancel_running(&self, id: u64) -> bool;
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
@@ -220,6 +224,7 @@ pub(crate) struct Core<N: Native> {
     pub native: N,
     pub options: Options,
     pub handle: AppHandle,
+    pub downloads: Arc<Downloads>,
     windows: RefCell<BTreeMap<WindowRef, Rc<Window<N>>>>,
     next_window: Cell<u64>,
     next_view: Cell<u64>,
@@ -293,7 +298,17 @@ impl<N: Native> Window<N> {
 
 impl<N: Native> Core<N> {
     pub fn new(native: N, options: Options, handle: AppHandle) -> Rc<Self> {
+        let downloads = Downloads::new(
+            options.handler.clone(),
+            options.runtime.clone(),
+            options.choose_download.clone(),
+            Arc::new({
+                let handle = handle.clone();
+                move |download| handle.post(move |_| N::current().emit(Event::Download(download)))
+            }),
+        );
         Rc::new(Self {
+            downloads,
             native,
             options,
             handle,
@@ -1083,6 +1098,10 @@ impl<N: Native> Desktop for Core<N> {
     fn unregister_shortcut(&self, name: &str) -> Result<()> {
         self.native.give_shortcut(name);
         Ok(())
+    }
+
+    fn cancel_download(&self, id: u64) -> bool {
+        self.downloads.cancel(id) || self.native.cancel_running(id)
     }
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {

@@ -284,7 +284,7 @@ system yet.
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | done (against a desktop of the test, on the bus and XEmbed) | partial (CI; clicks need a hand) | partial (CI; clicks need a hand) |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | done (X11 with real keys; Wayland against a portal of the test) | partial (CI) | partial (CI) |
 | app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | partial (CI) | partial (CI) |
-| downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI` | open | open | open |
+| downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI`, `schemedl_test` | done (`krate-native-platform/tests/it/downloads.rs`) | partial (CI) | partial (CI) |
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | open | open | open |
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | open | open | open |
 | media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | open | open | open |

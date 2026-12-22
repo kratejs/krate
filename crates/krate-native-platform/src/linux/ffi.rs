@@ -320,6 +320,18 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_navigation_action_get_request(Ptr) -> Ptr;
     fn webkit_uri_request_get_uri(Ptr) -> Str;
     fn webkit_policy_decision_ignore(Ptr);
+    fn webkit_response_policy_decision_get_request(Ptr) -> Ptr;
+    fn webkit_response_policy_decision_get_response(Ptr) -> Ptr;
+    fn webkit_response_policy_decision_is_mime_type_supported(Ptr) -> c_int;
+    fn webkit_uri_response_get_content_length(Ptr) -> u64;
+    fn webkit_uri_response_get_suggested_filename(Ptr) -> Str;
+    fn webkit_download_get_request(Ptr) -> Ptr;
+    fn webkit_download_get_response(Ptr) -> Ptr;
+    fn webkit_download_get_web_view(Ptr) -> Ptr;
+    fn webkit_download_get_received_data_length(Ptr) -> u64;
+    fn webkit_download_set_allow_overwrite(Ptr, c_int);
+    fn webkit_download_set_destination(Ptr, Str);
+    fn webkit_download_cancel(Ptr);
     fn webkit_context_menu_new() -> Ptr;
     fn webkit_context_menu_append(Ptr, Ptr);
     fn webkit_context_menu_get_items(Ptr) -> Ptr;

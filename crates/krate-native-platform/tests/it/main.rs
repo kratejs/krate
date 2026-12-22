@@ -6,6 +6,7 @@
 //! request and event; one that fails always tells what it saw last.
 
 mod chrome;
+mod downloads;
 mod everywhere;
 mod input;
 mod system_ui;
@@ -172,6 +173,7 @@ impl Handler for Site {
                     let data: Vec<u8> = (0..5usize << 20).map(|i| ((i * 7) >> 3) as u8).collect();
                     Response::full(StatusCode::OK, "application/octet-stream", data)
                 }
+                "/file" => downloads::file(),
                 "/ctype" => Response::full(StatusCode::OK, "application/json", "{}"),
                 "/nocontent" => Response::new(StatusCode::NO_CONTENT),
                 "/report" if r.method == Method::POST => {
@@ -403,7 +405,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 15] = [
+const SCENARIOS: [&str; 16] = [
     "page",
     "navigation_lock",
     "abort",
@@ -419,6 +421,7 @@ const SCENARIOS: [&str; 15] = [
     "chrome",
     "tray",
     "shortcuts",
+    "downloads",
 ];
 
 /// Runs every scenario in a process of its own.
@@ -491,6 +494,7 @@ fn main() {
             note(format!("{e:?}"));
             drop(event_tx.send(e));
         }),
+        choose_download: downloads::chooser(),
         debug: true,
         memory: Default::default(),
         features: Default::default(),
@@ -539,6 +543,7 @@ fn main() {
                 chrome,
                 tray,
                 shortcuts,
+                downloads,
             );
             assert!(ran > 0, "no scenario is called {only:?}");
         });

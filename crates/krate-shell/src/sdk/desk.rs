@@ -12,6 +12,7 @@ use krate_native_proto::error::HostResult;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use super::downloads::Downloads;
 use super::fs::Scope;
 use super::shortcut::Handles;
 use super::topic::Topic;
@@ -29,6 +30,8 @@ pub struct Desk {
     pub context_events: Arc<Topic>,
     pub chrome_events: Arc<Topic>,
     pub tray_events: Arc<Topic>,
+    pub download_events: Arc<Topic>,
+    pub downloads: Downloads,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
 }
@@ -85,6 +88,8 @@ impl Desk {
             context_events: Topic::new(),
             chrome_events: Topic::new(),
             tray_events: Topic::new(),
+            download_events: Topic::new(),
+            downloads: Downloads::default(),
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
         })
@@ -211,6 +216,7 @@ impl Desk {
                 }
             }
             Event::Shortcut { id } => self.shortcut_pressed(id),
+            Event::Download(download) => self.downloaded(download),
             Event::Tray(event) => self.tray_clicked(event),
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app are for its own area.

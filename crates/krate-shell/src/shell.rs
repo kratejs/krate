@@ -184,6 +184,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     areas.extend(sdk::window::area(&desk));
     areas.extend(sdk::chrome::area(&desk));
     areas.extend(sdk::dialog::area(&desk));
+    areas.extend(sdk::downloads::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();
@@ -374,6 +375,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         app_id: m.app_id.clone(),
         handler: shell.clone(),
         runtime: runtime.handle().clone(),
+        choose_download: shell.desk.chooser(),
         on_event: Box::new(move |_, event| {
             if let Event::NavigationBlocked { url, .. } = &event {
                 log(format_args!("blocked navigation to {url:?}"));

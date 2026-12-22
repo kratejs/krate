@@ -20,6 +20,7 @@ use crate::{
 const LOAD_FINISHED: c_int = 3;
 const NAVIGATION: c_int = 0;
 const NEW_WINDOW: c_int = 1;
+const RESPONSE: c_int = 2;
 
 /// Bits of `GdkWindowState`.
 const ICONIFIED: c_int = 1 << 1;
@@ -554,6 +555,11 @@ unsafe extern "C" fn on_load(_: Ptr, event: c_int, id: Ptr) {
 
 /// The navigation lock: a page of the app stays on the app origin.
 unsafe extern "C" fn on_policy(_: Ptr, decision: Ptr, kind: c_int, id: Ptr) -> c_int {
+    if kind == RESPONSE {
+        return callback(0, |gtk| {
+            c_int::from(gtk.download_response(ViewRef(id as usize as u64), decision))
+        });
+    }
     if kind != NAVIGATION && kind != NEW_WINDOW {
         return 0;
     }

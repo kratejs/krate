@@ -13,6 +13,7 @@ use crate::chrome::{
 };
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::download::{ChooseDownload, Download};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::shortcut::Shortcut;
@@ -123,6 +124,7 @@ pub enum Event {
         checked: bool,
     },
     Tray(TrayEvent),
+    Download(Download),
     /// The keys of a shortcut were pressed, in whatever program.
     Shortcut {
         id: String,
@@ -152,6 +154,8 @@ pub struct Options {
     /// Runs the handler.
     pub runtime: tokio::runtime::Handle,
     pub on_event: Box<dyn Fn(&dyn Desktop, Event)>,
+    /// Finds the place for a file a page downloads.
+    pub choose_download: ChooseDownload,
     /// Turns the webview's developer tools on.
     pub debug: bool,
     pub memory: MemoryProfile,
@@ -321,6 +325,8 @@ pub trait Desktop {
         let _ = name;
         Ok(())
     }
+    /// Whether there was such a download.
+    fn cancel_download(&self, id: u64) -> bool;
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;
         Err(Feature::Dock.missing())

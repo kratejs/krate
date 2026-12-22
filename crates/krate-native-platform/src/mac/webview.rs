@@ -1,5 +1,7 @@
 //! Webviews: their settings, the navigation lock and what pages ask for.
 
+use std::rc::Rc;
+
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
@@ -9,18 +11,20 @@ use objc2_app_kit::{
     NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSSpellChecker, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol,
-    NSPoint, NSRect, NSString, NSURL, NSURLRequest,
+    NSArray, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSObject,
+    NSObjectNSKeyValueCoding, NSObjectProtocol, NSPoint, NSRect, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKFrameInfo, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKOpenPanelParameters, WKProcessPool,
-    WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKAudiovisualMediaTypes, WKDownload, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKOpenPanelParameters, WKProcessPool, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration,
 };
 
 use super::scheme::SchemeHandler;
 use super::window::native_rect;
-use super::{Mac, callback};
+use super::{Mac, callback, downloads};
+use crate::download::is_attachment;
 use crate::layout::Rect;
 use crate::menu::{ContextClick, ContextMode, PageCommand};
 use crate::toolkit::{Core, Evaluated, Native};
@@ -116,12 +120,33 @@ define_class!(
             decision: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
             // A panic must not let the navigation through.
-            let allowed = callback(false, |core| on_navigation(core, *self.ivars(), action));
-            decision.call((if allowed {
-                WKNavigationActionPolicy::Allow
-            } else {
-                WKNavigationActionPolicy::Cancel
-            },));
+            let policy = callback(WKNavigationActionPolicy::Cancel, |core| {
+                on_action(core, *self.ivars(), action)
+            });
+            decision.call((policy,));
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _: &WKWebView,
+            response: &WKNavigationResponse,
+            decision: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            let policy = callback(WKNavigationResponsePolicy::Cancel, |core| {
+                on_response(core, *self.ivars(), response)
+            });
+            decision.call((policy,));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_downloads(&self, _: &WKWebView, _: &WKNavigationAction, d: &WKDownload) {
+            callback((), |core| downloads::started(core, *self.ivars(), d));
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_downloads(&self, _: &WKWebView, _: &WKNavigationResponse, d: &WKDownload) {
+            callback((), |core| downloads::started(core, *self.ivars(), d));
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -193,6 +218,55 @@ impl PageDelegate {
         );
         callback((), |core| core.page_loaded(*self.ivars()));
     }
+}
+
+/// A link to a file is a download, and every other navigation has to pass the
+/// lock.
+fn on_action(
+    core: &Rc<Core<Mac>>,
+    view: ViewRef,
+    action: &WKNavigationAction,
+) -> WKNavigationActionPolicy {
+    // SAFETY: called on the main thread with a live action.
+    if unsafe { action.shouldPerformDownload() } {
+        // SAFETY: as above.
+        let url = unsafe { action.request().URL().and_then(|u| u.absoluteString()) };
+        let url = url.map(|u| u.to_string()).unwrap_or_default();
+        if origin::route(&url).is_none() {
+            return WKNavigationActionPolicy::Download;
+        }
+        downloads::fetch(core, view, url, true);
+        return WKNavigationActionPolicy::Cancel;
+    }
+    if on_navigation(core, view, action) {
+        WKNavigationActionPolicy::Allow
+    } else {
+        WKNavigationActionPolicy::Cancel
+    }
+}
+
+/// A page that wants to be a file, or that WebKit cannot show, is a download.
+fn on_response(
+    core: &Rc<Core<Mac>>,
+    view: ViewRef,
+    response: &WKNavigationResponse,
+) -> WKNavigationResponsePolicy {
+    // SAFETY: called on the main thread with a live response.
+    let (shown, response) = unsafe { (response.canShowMIMEType(), response.response()) };
+    let attached = response
+        .downcast_ref::<NSHTTPURLResponse>()
+        .and_then(|r| r.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
+        .is_some_and(|d| is_attachment(&d.to_string()));
+    if shown && !attached {
+        return WKNavigationResponsePolicy::Allow;
+    }
+    let url = response.URL().and_then(|u| u.absoluteString());
+    let url = url.map(|u| u.to_string()).unwrap_or_default();
+    if origin::route(&url).is_none() {
+        return WKNavigationResponsePolicy::Download;
+    }
+    downloads::fetch(core, view, url, false);
+    WKNavigationResponsePolicy::Cancel
 }
 
 /// The navigation lock: a page of the app stays on the app origin.

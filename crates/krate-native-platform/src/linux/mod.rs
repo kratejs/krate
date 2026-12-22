@@ -10,6 +10,7 @@ mod chrome;
 mod clipboard;
 mod context;
 mod dialogs;
+mod downloads;
 mod drops;
 mod ffi;
 mod memory;
@@ -41,6 +42,7 @@ use self::window::{View, Window};
 use crate::chrome::{ChromeChange, ChromeState};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::download::Downloads;
 use crate::layout::Layout;
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
@@ -89,6 +91,9 @@ pub(crate) struct Gtk {
     context_policy: RefCell<ContextPolicy>,
     /// The engine's item that learns the misspelled word clicked last.
     learn: RefCell<Option<Owned>>,
+    downloads: Arc<Downloads>,
+    /// Those of WebKit, by their number.
+    engine_downloads: RefCell<BTreeMap<u64, Rc<downloads::Running>>>,
     status_icon: RefCell<Option<status_icon::StatusIcon>>,
     running: Cell<bool>,
     handle: AppHandle,
@@ -140,9 +145,20 @@ impl App {
         }
         let context = memory::new_context(&options)?;
         scheme::register(context);
+        downloads::watch(context);
         let queue = QUEUE
             .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
             .clone();
+        let handle = AppHandle::new(queue);
+        let downloads = Downloads::new(
+            options.handler.clone(),
+            options.runtime.clone(),
+            options.choose_download.clone(),
+            Arc::new({
+                let handle = handle.clone();
+                move |download| handle.post(move |_| current().emit(Event::Download(download)))
+            }),
+        );
         let gtk = Rc::new(Gtk {
             options,
             context,
@@ -154,9 +170,11 @@ impl App {
             app_menu: RefCell::default(),
             context_policy: RefCell::default(),
             learn: RefCell::default(),
+            downloads,
+            engine_downloads: RefCell::default(),
             status_icon: RefCell::default(),
             running: Cell::new(false),
-            handle: AppHandle::new(queue),
+            handle,
         });
         CURRENT.with(|c| c.set(gtk.clone()).ok());
         Ok(Self(gtk))
@@ -414,6 +432,10 @@ impl Desktop for Gtk {
 
     fn change_chrome(&self, window: WindowRef, change: ChromeChange) -> Result<()> {
         self.change_window_chrome(&*self.window(window)?, change)
+    }
+
+    fn cancel_download(&self, id: u64) -> bool {
+        self.stop_download(id)
     }
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {

@@ -11,6 +11,7 @@ pub mod db;
 pub mod desk;
 pub mod dialog;
 pub mod dirs;
+pub mod downloads;
 pub mod fs;
 pub mod instance;
 pub mod kv;

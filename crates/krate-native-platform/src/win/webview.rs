@@ -273,6 +273,8 @@ fn set_up(
             page.add_LaunchingExternalUriScheme(&launching, token)?;
         }
 
+        super::downloads::watch(&page, view)?;
+
         let loaded = move |_, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
             com(|core| {
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
