@@ -316,6 +316,23 @@ function setStatus(next) {
   }
 }
 
+// The link to the page gets aria-current="page" and data-krate-active="exact",
+// one to a page above it data-krate-active="segment", as the server writes
+// them (links.rs). An aria-current of the site's own stays.
+const route = (path) => (base && (path === base || path.startsWith(base + '/')) ? path.slice(base.length) : path).replace(/\/+$/, '') || '/';
+function mark(link) {
+  const at = route(location.pathname);
+  const to = link.origin === location.origin ? route(link.pathname) : '';
+  const was = link.getAttribute('data-krate-active');
+  const now = !link.hasAttribute('href') ? '' : to === at ? 'exact' : to && to !== '/' && at.startsWith(to + '/') ? 'segment' : '';
+  if (now === 'exact') {
+    if (!link.hasAttribute('aria-current')) link.setAttribute('aria-current', 'page');
+  } else if (was === 'exact' && link.getAttribute('aria-current') === 'page') link.removeAttribute('aria-current');
+  if (now) link.setAttribute('data-krate-active', now);
+  else if (was) link.removeAttribute('data-krate-active');
+}
+const markAll = () => document.querySelectorAll('a[data-krate-link]').forEach(mark);
+
 function runMutation(mutate, animate) {
   if (!animate || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     mutate();
@@ -412,6 +429,7 @@ async function navigate(url, push, key, opts = {}) {
       shown = page;
       varies = data ? data.krateVaries ?? '' : 'page';
       dispose = entry ? entry.mount() : () => {};
+      markAll();
     }, animate);
     if (!focused || !refocus(focused)) restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
@@ -470,6 +488,7 @@ const api = {
     return () => listeners.delete(fn);
   },
   getState: state,
+  mark,
   invalidate(u) {
     if (u) prefetched.delete(new URL(withBase(String(u)), location.href).href.split('#')[0]);
     else prefetched.clear();
@@ -481,6 +500,8 @@ const api = {
 export function start(initial, trigger) {
   dispose = initial;
   globalThis[Symbol.for('krate.router')] = api;
+  // Links the page made before the router was there.
+  markAll();
   dispatchEvent(new Event('krate:router-ready'));
   history.scrollRestoration = 'manual';
   history.replaceState({ ...history.state, krateEntry: mounted }, '');
