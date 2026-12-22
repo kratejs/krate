@@ -80,9 +80,29 @@ if (!/krate\\.js$/.test(args[0] ?? '')) {
     expect(starts).toEqual([['build']]);
   });
 
+  it('leaves help to the compiler, with its output and exit code', () => {
+    const { res, starts } = run([], '1.2.3');
+    expect(res.stdout).toBe('help of the compiler\n');
+    expect(res.status).toBe(3);
+    expect(starts).toEqual([[]]);
+    for (const args of [['help', 'build'], ['no-such-command']]) {
+      expect(run(args, '1.2.3').starts).toEqual([args]);
+    }
+  });
+
   it('asks a KRATE_BINARY for its version', () => {
     const { res, starts } = run(['build'], '1.2.3', { KRATE_BINARY: process.execPath });
     expect(res.stderr).toContain('the krate binary is v9.9.9');
     expect(starts).toEqual([['version'], ['build']]);
+  });
+});
+
+describe('commands of the wrapper', () => {
+  it('are init and create, and the help of the compiler lists both', () => {
+    const own = [...readFileSync(join(core, 'src', 'cli.ts'), 'utf-8').matchAll(/case '([^']+)'/g)].map((m) => m[1]);
+    expect(own).toEqual(['init', 'create', 'version']);
+    const cli = join(core, '..', '..', 'crates', 'krate-cli', 'src');
+    const help = ['help.rs', 'main.rs'].map((f) => join(cli, f)).filter(existsSync).map((f) => readFileSync(f, 'utf-8')).join('\n');
+    for (const name of ['init', 'create']) expect(help).toMatch(new RegExp(`\\b${name}\\b`));
   });
 });
