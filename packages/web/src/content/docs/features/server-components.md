@@ -396,8 +396,10 @@ export default async function AdminLayout({ children }) {
   (it reloads the page). The error prop is `{ name, message, digest }` with a
   generic message; the real error and its stack go to the server log with the
   same digest. `redirect()`, `notFound()`, `forbidden()` and `unauthorized()`
-  are not caught. The async layout itself sits outside the boundary: if it
-  throws, the error goes to the next `error.tsx` above it (or the `500` page).
+  are not caught. If the async layout itself throws, the error page renders
+  without it.
+- A `not-found.tsx` under an async layout renders per request as well, with the
+  layout's data for the visitor.
 - A `template.tsx` between the page and an async layout is `[KR7101]`: it
   hydrates in the browser. Put it above the async layout.
 - Layouts below an async layout are not kept mounted across client-side

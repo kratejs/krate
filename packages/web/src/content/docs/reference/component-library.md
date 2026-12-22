@@ -21,7 +21,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `Card` | Card container with title and children | `title`, `titleAs`, `class`, `className`, `id` |
 | `CardGrid` | Responsive grid of cards | `class`, `className`, `id` |
 | `LinkCard` | Card that renders as a link | `title`, `href`, `icon`, `class`, `className`, `id` |
-| `LinkButton` | Button that renders as a link | `href`, `variant`, `size`, `icon`, `iconPosition`, `class`, `className`, `id` |
+| `LinkButton` | Button that renders as a link | `href`, `variant` (`primary`, `secondary`, `outline`, `ghost`, `destructive`), `size`, `icon`, `iconPosition`, `target`, `rel`, `class`, `className`, `id` |
 | `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `loading`, `asChild`, and every `<button>` attribute |
 | `Badge` | Small status/label pill (variants + sizes) | `variant`, `size`, `class`, `className`, `id` |
 | `Code` | Code block with highlighting that follows light and dark, also for text that changes at run time ([guide](/docs/guides/code-highlighting/)) | `lang`, `title`, `showCopy`, `highlight` |
@@ -30,7 +30,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `FileTree` | File tree display (`FileTree.Item`/`FileTree.Folder`) | `class`, `className` |
 | `Steps` | Ordered steps (`Steps.Step`) with numbered indicators | `class`, `className` |
 | `Tabs` | Tabbed panels (`Tabs.List`/`Tabs.Trigger`/`Tabs.Content`) | `defaultValue`, `class`, `className` |
-| `Table` | Accessible table (`Table.Header`/`Table.Body`/`Table.Row`/`Table.Head`/`Table.Cell`/`Table.Caption`/`Table.Footer`) | `class` |
+| `Table` | Accessible table (`Table.Header`/`Table.Body`/`Table.Row`/`Table.Head`/`Table.Cell`/`Table.Caption`/`Table.Footer`) | `class`, `className`; the table and each part take every attribute of their element (`aria-sort`, `style`, `data-*`) |
 | `Breadcrumb` | Breadcrumb trail (`Breadcrumb.List`/`Breadcrumb.Item`/`Breadcrumb.Link`/`Breadcrumb.Page`/`Breadcrumb.Separator`) | `class` |
 | `Pagination` | Prev/next + page links (pair with `paginationRange`) | `page`, `total`, `window`, `hrefPrefix`, `param`, `class`, `id`, `className` |
 | `Skeleton` | CSS shimmer placeholder | `class` |

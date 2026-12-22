@@ -2521,7 +2521,14 @@ impl StyleTransform {
         }
         if !path.ends_with(".css") {
             if !Self::is_source(path) {
-                return strip_tier_decorators(path, source).map(Ok);
+                let stripped = strip_tier_decorators(path, source);
+                // An installed package of Krate components uses the built-in
+                // tags as globals too.
+                let code = stripped.as_deref().unwrap_or(source);
+                let tags = (path.ends_with(".tsx") || path.ends_with(".jsx"))
+                    .then(|| with_builtin_imports(path, code))
+                    .flatten();
+                return tags.or(stripped).map(Ok);
             }
             let stripped = strip_tier_decorators(path, source);
             let source = stripped.as_deref().unwrap_or(source);

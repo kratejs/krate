@@ -63,10 +63,10 @@ Request-time pages are rendered by the Node SSR sidecar. If a page throws:
   error and stack go to the server log with the same digest:
 
   ```
-  [krate] Error rendering /blog/post (digest 3f9a1c20b4): Error: database is down
+  [krate] render error in /blog/post/ (page, digest 3f9a1c20b4): Error: database is down
   ```
 
-  `krate dev` passes the real message and stack instead.
+  Under an async layout `krate dev` passes the real message and stack instead.
 - Without any error page the server answers `500` with a plain
   `Internal Server Error` document, or, for a page whose body can still be
   shown, the baked shell.
@@ -242,20 +242,27 @@ export default function DashboardError({ error, reset }) {
 }
 ```
 
-`error.tsx` also catches client-side errors below it: a component that throws
-while rendering, in an effect, or in a reactive update replaces the segment's
-content with this page while the layouts stay mounted, and `reset()` mounts the
-content again. Event-handler errors are not caught; handle them where they
-happen. Nested `error.tsx` files catch from the inside out, and an error page
-that fails hands the error to the next one up.
+`error` is always an object with `message` and `digest`, on the server and in the
+browser, in `krate dev`, `krate start` and a deployed server. The digest is empty
+when no render failed, for example when the file is opened directly.
+
+`error.tsx` answers for renders that fail on the server. An error thrown in the
+browser (while a component renders again, in an effect or in an event handler)
+does not show it: put an error boundary around the part that can fail. `reset()`
+therefore always loads the page again.
 
 Under an [async layout](/docs/features/server-components/#async-layouts) the
-page renders per request, so `error.tsx` catches on the server instead: a page
+page renders per request, the error page too: a page
 that throws renders the error page inside the layout (status `500` with
 `Cache-Control: no-store`, a generic message and a `digest`), and `reset()` reloads the page.
-`retry` is the same function under another name. When the async layout itself
-fails, the error page is the prerendered one, built without that layout, so it
-never depends on the renderer.
+`retry` is the same function under another name. When a layout itself fails, the
+error page renders without that layout and the ones inside it. The status is
+`500` then for every URL, also for one that would be a `404`.
+
+A `404.tsx` or `not-found.tsx` under an async layout renders per request too:
+the layout sees the cookies and headers of the visitor, and a `redirect()` in it
+(to a sign-in page) counts. A missing file such as an image or a script gets the
+prerendered page.
 
 `forbidden.tsx` (403) and `unauthorized.tsx` (401) work the same way for the
 `forbidden()` and `unauthorized()` calls; see

@@ -42,3 +42,9 @@ export interface NativeFormProps extends Omit<JSX.FormHTMLAttributes, Own | 'met
   autocomplete?: string;
 }
 export interface NativeDivProps extends Omit<JSX.HTMLAttributes, Own>, Extra {}
+/** The parts of a table: `children` and every attribute of their element. */
+type Part<A> = Omit<A, Own> & Extra & { children?: any };
+export type NativeTableProps = Part<JSX.TableHTMLAttributes>;
+export type NativeTablePartProps = Part<JSX.HTMLAttributes>;
+export type NativeThProps = Part<JSX.ThHTMLAttributes>;
+export type NativeTdProps = Part<JSX.TdHTMLAttributes> & { colspan?: number; rowspan?: number };

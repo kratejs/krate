@@ -1,3 +1,4 @@
+import { LinkButton } from "@krate/components";
 import RevenueChart from "../../components/RevenueChart";
 import StatusBadge from "../../components/StatusBadge";
 import { revenue } from "../../lib/customer";
@@ -30,7 +31,7 @@ export default async function Overview() {
     <>
       <div className="page-head">
         <h1>Overview</h1>
-        <Link className="button-link" href="/dashboard/customers/new">Add customer</Link>
+        <LinkButton href="/dashboard/customers/new">Add customer</LinkButton>
       </div>
 
       <dl className="stats">

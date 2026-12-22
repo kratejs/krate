@@ -239,12 +239,21 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page of an `error.tsx`. The server renders it without `reset`,
-    /// and answers with its prerendered file when a render fails.
+    /// The page of an `error.tsx`. The server renders it without `reset`
+    /// and `retry`: in the browser they reload the page.
     pub(crate) fn is_error_page(&self) -> bool {
         Path::new(&self.html_file)
             .file_name()
             .is_some_and(|f| f == "500.html")
+    }
+
+    /// The attributes a page gets besides its props.
+    pub(crate) fn handlers(&self) -> &'static str {
+        if self.is_error_page() {
+            " reset={() => location.reload()} retry={() => location.reload()}"
+        } else {
+            ""
+        }
     }
 
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
@@ -1087,7 +1096,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     let _doing = krate_diag::progress::phase("server code", None);
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
                 } else {
-                    Ok(Vec::new())
+                    Ok(Default::default())
                 }
             });
             let srv_routes_handle = scope.spawn(|| {
@@ -1630,6 +1639,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 .join()
                 .expect("server routes thread panicked")?;
             timings.push(("server", t_srv.elapsed()));
+            let (server_bundles, warnings) = server_bundles;
+            diagnostics.extend(warnings);
             Ok::<_, Vec<Diagnostic>>((
                 built,
                 client,
@@ -2057,7 +2068,7 @@ fn compile_page_in<'a>(
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
-        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
+        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props, page.handlers()) {
             Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
             Err(d) => {
                 diagnostics.push(*d);
@@ -2076,12 +2087,11 @@ fn compile_page_in<'a>(
     // layout (`await` in a layout), whose layout runs on the server only.
     let is_async = |i: usize| {
         let m = set.get(i);
-        m.components
-            .entry()
-            .is_some_and(|id| match m.components.get(id).function {
-                krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
-                krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
-            })
+        match m.components.entry() {
+            Some(id) => m.components.get(id).function.is_async(),
+            // It has no JSX: a page that only redirects.
+            None => default_is_async(m.program),
+        }
     };
     // A page rendered per request that does nothing in the browser itself
     // and reaches server code (a database, a private variable) is a server
@@ -2665,6 +2675,33 @@ fn compile_page_in<'a>(
     }
 }
 
+/// Whether the default export of a module is an async function.
+fn default_is_async(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind as Kind, Expression, Statement};
+    let of = |e: &Expression<'_>| match e.get_inner_expression() {
+        Expression::FunctionExpression(f) => f.r#async,
+        Expression::ArrowFunctionExpression(a) => a.r#async,
+        _ => false,
+    };
+    program.body.iter().any(|s| match s {
+        Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+            Kind::FunctionDeclaration(f) => f.r#async,
+            // `const Page = async () => ...; export default Page`.
+            Kind::Identifier(id) => program.body.iter().any(|s| match s {
+                Statement::FunctionDeclaration(f) => {
+                    f.r#async && f.id.as_ref().is_some_and(|n| n.name == id.name)
+                }
+                Statement::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                    d.id.get_identifier_name() == Some(id.name) && d.init.as_ref().is_some_and(of)
+                }),
+                _ => false,
+            }),
+            other => other.as_expression().is_some_and(of),
+        },
+        _ => false,
+    })
+}
+
 /// `html` without the region and list markers of hydration
 /// (`<!--k:s0;1-->`, `<!--/k:3:key-->`).
 fn strip_hydration_markers(html: &str) -> String {
@@ -3103,6 +3140,13 @@ fn hydration_entry(
                 "const props = {{ params: krateRouteParams({}, location.pathname, {}) }};\n",
                 serde_json::to_string(pattern).unwrap_or_default(),
                 serde_json::to_string(base_path).unwrap_or_default()
+            ));
+            "props".to_owned()
+        }
+        // The server puts the digest of the failure in the document.
+        (None, Some(p)) if c.page.is_error_page() => {
+            out.push_str(&format!(
+                "const data = document.getElementById('__krate_error');\nconst props = {p};\nprops.error.digest = data ? JSON.parse(data.textContent).digest : '';\nprops.reset = props.retry = () => location.reload();\n"
             ));
             "props".to_owned()
         }

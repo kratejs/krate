@@ -311,8 +311,8 @@ The first pass:
   directory (route groups kept), where they are native
   [segment pages](/docs/core-concepts/routing/#not-found-and-error-pages): the
   nearest not-found page answers `notFound()` and unmatched URLs inside the
-  layouts, and `error.tsx` is the segment's error page and client error boundary
-  with `reset`. `global-error.tsx` becomes the root `error.tsx` (remove the
+  layouts, and `error.tsx` is the segment's error page for renders that fail on
+  the server, with `reset`. `global-error.tsx` becomes the root `error.tsx` (remove the
   `<html>` and `<body>` it renders; Krate's root layout provides them), or a
   manual item when a root `error.tsx` exists too. A directory that has a layout,
   template, loading, error or not-found file keeps its page in that directory

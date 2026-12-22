@@ -1,8 +1,16 @@
-import { Button, Sidebar } from "@krate/components";
+import { Avatar, Button, CommandDialog, Sidebar } from "@krate/components";
 import { signOut } from "../../actions/session";
-import Topbar from "../../components/Topbar";
-import { CustomersIcon, OverviewIcon, SettingsIcon, SignOutIcon } from "../../components/icons";
 import { requireUser } from "../../lib/session";
+
+// What Ctrl+K and Cmd+K find.
+const COMMANDS = [
+  { value: "overview", label: "Overview", group: "Pages", href: "/dashboard", keywords: "home revenue" },
+  { value: "customers", label: "Customers", group: "Pages", href: "/dashboard/customers" },
+  { value: "settings", label: "Settings", group: "Pages", href: "/dashboard/settings", keywords: "theme dark light" },
+  { value: "add", label: "Add customer", group: "Actions", href: "/dashboard/customers/new", keywords: "new create" },
+];
+
+const icon = (name: string) => <Icon name={name} width="18" height="18" />;
 
 export default async function DashboardLayout({ children }: { children: any }) {
   const user = await requireUser();
@@ -18,26 +26,29 @@ export default async function DashboardLayout({ children }: { children: any }) {
         </Sidebar.Header>
         <Sidebar.Content>
           <Sidebar.Group>
-            <Sidebar.Item href="/dashboard" exact icon={<OverviewIcon />}>Overview</Sidebar.Item>
-            <Sidebar.Item href="/dashboard/customers" icon={<CustomersIcon />}>Customers</Sidebar.Item>
-            <Sidebar.Item href="/dashboard/settings" icon={<SettingsIcon />}>Settings</Sidebar.Item>
+            <Sidebar.Item href="/dashboard" exact icon={icon("lucide:layout-dashboard")}>Overview</Sidebar.Item>
+            <Sidebar.Item href="/dashboard/customers" icon={icon("lucide:users")}>Customers</Sidebar.Item>
+            <Sidebar.Item href="/dashboard/settings" icon={icon("lucide:settings-2")}>Settings</Sidebar.Item>
           </Sidebar.Group>
         </Sidebar.Content>
         <Sidebar.Footer className="profile">
-          <span className="initial" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
+          <span aria-hidden="true"><Avatar size="sm" fallback={name.charAt(0).toUpperCase()} /></span>
           <span className="krate-sidebar-text">
             <span className="profile-name">{name}</span>
             <span className="muted">{user.email}</span>
           </span>
           <form action={signOut}>
             <Button type="submit" variant="ghost" size="icon" aria-label="Sign out" title="Sign out">
-              <SignOutIcon />
+              {icon("lucide:log-out")}
             </Button>
           </form>
         </Sidebar.Footer>
       </Sidebar>
       <Sidebar.Inset>
-        <Topbar />
+        <header className="topbar">
+          <Sidebar.Trigger />
+          <CommandDialog items={COMMANDS}>Search</CommandDialog>
+        </header>
         <main id="content" className="content" tabIndex={-1}>{children}</main>
       </Sidebar.Inset>
     </Sidebar.Layout>
