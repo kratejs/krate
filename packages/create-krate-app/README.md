@@ -29,8 +29,8 @@ create-krate-app [project-directory] [options]
 | `--use-yarn`    | Install dependencies with yarn           |
 | `--use-bun`     | Install dependencies with bun            |
 | `--skip-install`| Skip dependency installation (alias: `--no-install`) |
-| `--git`         | Initialize a git repository and commit (the default) |
-| `--no-git`      | Do not initialize a git repository       |
+| `--git`         | Create a git repository and commit (the default; never inside an existing one) |
+| `--no-git`      | Do not create a git repository           |
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
 
@@ -39,6 +39,11 @@ Run without a project directory to be prompted for a name. Without `--template`,
 CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
 empty or not exist yet. The package name and display name are derived from the
 directory name.
+
+A new project gets a git repository with a first commit, unless the folder
+already is inside a repository or a worktree: then nothing is created or
+committed. When the first commit fails (git has no name and email, or a hook
+refuses it), the project is still complete and the CLI prints what to run.
 
 Then:
 

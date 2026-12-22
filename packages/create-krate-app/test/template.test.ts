@@ -169,7 +169,7 @@ describe('ignored files', () => {
 });
 
 describe('copies in create-krate-docs', () => {
-  it.each(['escape', 'files', 'names', 'pm', 'prompt', 'spawn', 'version'])('%s.ts is the same file', (name) => {
+  it.each(['escape', 'files', 'git', 'names', 'pm', 'prompt', 'spawn', 'version'])('%s.ts is the same file', (name) => {
     const other = join(__dirname, '..', '..', 'create-krate-docs', 'src', `${name}.ts`);
     expect(readFileSync(other, 'utf-8')).toBe(readFileSync(join(__dirname, '..', 'src', `${name}.ts`), 'utf-8'));
   });

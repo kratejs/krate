@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
+import { setUpGit } from './git.js';
 import { detectPackageManager, type PackageManager } from './pm.js';
 import { ask } from './prompt.js';
 import { commandSpec } from './spawn.js';
@@ -65,7 +66,7 @@ ${c.bold}Options${c.reset}
   --use-yarn              Install dependencies with yarn
   --use-bun               Install dependencies with bun
   --skip-install          Skip dependency installation
-  --no-git                Do not initialize a git repository
+  --no-git                Do not create a git repository (never done inside an existing one)
   -h, --help              Show this help message
   -v, --version           Show the CLI version
 `;
@@ -182,14 +183,6 @@ function installDependencies(pm: PackageManager, dir: string): void {
   }
 }
 
-function initGit(dir: string): void {
-  const git = spawnSync('git', ['init', '--quiet'], { cwd: dir });
-  if (git.status === 0) {
-    spawnSync('git', ['add', '-A'], { cwd: dir });
-    spawnSync('git', ['commit', '--quiet', '-m', 'Initial commit'], { cwd: dir });
-  }
-}
-
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
 
@@ -241,12 +234,13 @@ async function main(): Promise<void> {
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);
-  if (git) initGit(targetDir);
+  const gitNote = git ? setUpGit(targetDir).note : '';
 
   const cdDir = projectName === '.' ? basename(targetDir) : projectName;
   const run = packageManager === 'npm' ? 'npm run' : `${packageManager} run`;
 
   process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
+  if (gitNote) process.stdout.write(`${c.yellow}Git:${c.reset} ${gitNote}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
   process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);

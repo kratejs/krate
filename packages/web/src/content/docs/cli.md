@@ -60,7 +60,12 @@ npx create-krate-app@latest my-app
 | `-t`, `--template <react\|krate>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class` |
 | `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
 | `--skip-install` (`--no-install`) | Skip dependency installation |
-| `--no-git` | Do not initialize a git repository |
+| `--no-git` | Do not create a git repository |
+
+A new project gets a git repository with a first commit, unless the folder
+already is inside a repository or a worktree: then nothing is created or
+committed. When the first commit fails (git has no name and email, or a hook
+refuses it), the project is still complete and the CLI prints what to run.
 
 For a documentation site, use `create-krate-docs` instead.
 
