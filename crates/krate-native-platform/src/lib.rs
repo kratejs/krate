@@ -58,6 +58,7 @@ pub mod site;
 #[cfg_attr(test, allow(dead_code))]
 mod stream;
 mod system;
+pub mod theme;
 #[cfg(any(windows, target_os = "macos", test))]
 // Each system uses its part of it, and the tests all.
 #[allow(dead_code)]

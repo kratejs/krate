@@ -664,16 +664,6 @@ fn handle(
             let (x, y) = point(lp);
             return chrome::hit(w, &*core.native.extra(w)?, x, y);
         }
-        WM_SETTINGCHANGE if lp.0 != 0 => {
-            // SAFETY: the message carries the name of what changed.
-            let what = unsafe { PCWSTR(lp.0 as *const u16).to_string() };
-            if what.is_ok_and(|w| w == "ImmersiveColorSet") {
-                core.native.follow_theme(w);
-                for webview in core.webviews(id) {
-                    webview.repaint_under();
-                }
-            }
-        }
         // From a button of the taskbar thumbnail.
         WM_COMMAND if (wp.0 >> 16) as u32 == THBN_CLICKED => {
             if let Some(slot) = thumb_slot(low) {

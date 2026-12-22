@@ -24,6 +24,7 @@ use crate::power::{Awake, PowerEvent, Sample};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
+use crate::theme::{Appearance, Source};
 use crate::tray::{TrayEvent, TrayIcon};
 use crate::{Handler, Picture, ViewRef};
 
@@ -152,6 +153,9 @@ pub enum Event {
     DisplaysChanged,
     /// Sleep or the screen lock, on systems that tell the main thread.
     Power(PowerEvent),
+    /// The system may be light or dark now, on systems that tell the main
+    /// thread.
+    ThemeChanged,
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked {
         view: ViewRef,
@@ -382,6 +386,13 @@ pub trait Desktop {
     /// Removes the cookies of this name that are sent to an address.
     fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
+    /// See [`crate::theme::Theme`].
+    fn appearance(&self) -> Result<Appearance> {
+        Err(Error::Unsupported("the theme of the system".into()))
+    }
+    /// Dresses title bars, menus and dialogs. `dark` is what the choice comes
+    /// to with the system as it is.
+    fn set_theme(&self, source: Source, dark: bool) -> Result<()>;
     /// See [`crate::power::Power`].
     fn power(&self) -> Result<Sample> {
         Err(Error::Unsupported("power information".into()))

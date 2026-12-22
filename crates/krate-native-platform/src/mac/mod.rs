@@ -65,6 +65,7 @@ use crate::queue::Queue;
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
+use crate::theme::{Appearance, Source};
 use crate::toolkit::{Client, Core, Evaluated, Found, Native};
 use crate::tray::TrayIcon;
 use crate::{
@@ -205,6 +206,11 @@ define_class!(
     }
 
     impl AppDelegate {
+        #[unsafe(method(krateTheme:))]
+        fn theme(&self, _: &NSNotification) {
+            system::theme_changed();
+        }
+
         #[unsafe(method(krateSleep:))]
         fn sleep(&self, _: &NSNotification) {
             system::power_event(PowerEvent::Suspend);
@@ -662,6 +668,14 @@ impl Native for Mac {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn appearance(&self) -> Result<Appearance> {
+        Ok(system::appearance())
+    }
+
+    fn set_theme(&self, source: Source) {
+        system::set_theme(&self.app, source);
     }
 
     fn power(&self) -> Result<Sample> {

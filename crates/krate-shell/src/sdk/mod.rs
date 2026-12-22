@@ -31,6 +31,7 @@ pub mod port;
 pub mod power;
 pub mod screen;
 pub mod shortcut;
+pub mod theme;
 pub mod topic;
 pub mod tray;
 pub mod window;

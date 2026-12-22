@@ -36,6 +36,7 @@ use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
+use crate::theme::{Appearance, Source};
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, ORIGIN, Options, Picture, Result, ViewEventKind, ViewOptions,
@@ -217,6 +218,11 @@ pub(crate) trait Native: Sized + 'static {
     fn stay_awake(&self, _reason: &str, _display: bool) -> Result<Awake> {
         Err(Error::Unsupported("keeping the machine awake".into()))
     }
+    fn appearance(&self) -> Result<Appearance> {
+        Err(Error::Unsupported("the theme of the system".into()))
+    }
+    /// Dresses every window, also those that come later.
+    fn set_theme(&self, _: Source) {}
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn change_badge(&self, _: &BadgeChange) -> Result<()> {
@@ -1298,6 +1304,15 @@ impl<N: Native> Desktop for Core<N> {
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
         self.native.set_tray(icon.as_ref())
+    }
+
+    fn appearance(&self) -> Result<Appearance> {
+        self.native.appearance()
+    }
+
+    fn set_theme(&self, source: Source, _: bool) -> Result<()> {
+        self.native.set_theme(source);
+        Ok(())
     }
 
     fn power(&self) -> Result<Sample> {

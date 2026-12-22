@@ -34,6 +34,7 @@ use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
 use crate::sdk::power::PowerArea;
 use crate::sdk::shortcut::ShortcutArea;
+use crate::sdk::theme::ThemeArea;
 use crate::sdk::tray::TrayArea;
 use crate::sdk::worker::Workers;
 use crate::sdk::{self};
@@ -70,6 +71,7 @@ pub(crate) struct Shell {
     #[cfg_attr(not(windows), allow(dead_code))]
     notify: Arc<NotifyArea>,
     power: Arc<PowerArea>,
+    theme: Arc<ThemeArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
     pub queries: Queries,
@@ -136,6 +138,7 @@ impl Shell {
             app,
             notify,
             power,
+            theme,
             workers,
             extensions,
         } = sdk;
@@ -150,6 +153,7 @@ impl Shell {
             app,
             notify,
             power,
+            theme,
             workers,
             extensions,
             queries: Queries::default(),
@@ -187,6 +191,7 @@ struct Sdk {
     app: Arc<AppArea>,
     notify: Arc<NotifyArea>,
     power: Arc<PowerArea>,
+    theme: Arc<ThemeArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
 }
@@ -236,6 +241,8 @@ fn sdk_areas(
     areas.extend(sdk::badge::area(&badge));
     let power = PowerArea::new(&info.id, &desk);
     areas.extend(sdk::power::area(&power));
+    let theme = ThemeArea::new(&desk);
+    areas.extend(sdk::theme::area(&theme));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
@@ -250,6 +257,7 @@ fn sdk_areas(
     });
     has.add("tray", &tray, |a| async move { a.available().await });
     has.add("power", &power, |a| async move { a.available() });
+    has.add("theme", &theme, |a| async move { a.available() });
     has.add("badge", &badge, |a| async move { a.available().await });
     has.add(
         "shortcut",
@@ -268,6 +276,7 @@ fn sdk_areas(
         app: launched,
         notify,
         power,
+        theme,
         workers,
         extensions,
     };
@@ -391,6 +400,9 @@ fn run_browser(
     runtime.block_on(async {
         let browser = Browser::bind(addr).await?;
         (o.out)(&format!("url {}", browser.url));
+        if shell.theme.available() {
+            tokio::spawn(shell.theme.clone().follow());
+        }
         shell.workers.autostart();
         let quit = Arc::new(Notify::new());
         let control = Control::new(shell.clone(), None, o.out.clone(), {
@@ -464,7 +476,7 @@ fn remote_port(m: &Manifest, on: bool) -> Option<u16> {
 fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
-    let power = shell.power.clone();
+    let (power, theme) = (shell.power.clone(), shell.theme.clone());
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -478,6 +490,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
                 }
                 Event::DisplaysChanged => desk.displays_changed(desktop),
                 Event::Power(kind) => power.told(*kind),
+                Event::ThemeChanged => theme.changed(),
                 _ => {}
             }
             desk.event(&event);
@@ -494,6 +507,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     .map_err(|e| e.to_string())?;
     let handle = app.handle();
     shell.desk.attach(handle.clone());
+    runtime.spawn(shell.theme.clone().follow());
     {
         let _in_runtime = runtime.enter();
         shell.workers.autostart();

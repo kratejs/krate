@@ -38,6 +38,7 @@ use super::{Win, wide};
 use crate::chrome::{
     ChromeState, Edge, Feature, JumpTask, Look, MAX_THUMB_BUTTONS, ThumbButton, TitleBar, frame,
 };
+use crate::theme::Appearance;
 use crate::{Error, Result, winlook};
 
 /// The build number of Windows.
@@ -370,10 +371,25 @@ impl Win {
         Ok(())
     }
 
-    /// Follows the light or dark apps of the system.
+    /// Gives every window, and what is behind its pages, the theme again.
+    pub fn dress_all(&self) {
+        for (w, _) in self.windows() {
+            self.follow_theme(w);
+            if let (Some(core), Some(id)) = (super::try_core(), w.id()) {
+                for webview in core.webviews(id) {
+                    webview.repaint_under();
+                }
+            }
+        }
+    }
+
+    /// Follows the theme of the app, or the light or dark apps of the system.
     pub fn follow_theme(&self, w: Hwnd) {
         let Some(extra) = self.extra(w) else { return };
-        let dark = system_is_dark();
+        let dark = self.theme.get().is_dark(Appearance {
+            dark: system_is_dark(),
+            high_contrast: false,
+        });
         extra.dark.set(dark);
         // Older than Windows 10 20H1 it has another number, and no effect.
         let _ = w.attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, &i32::from(dark));

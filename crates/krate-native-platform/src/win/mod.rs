@@ -63,6 +63,7 @@ use crate::queue::Queue;
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
+use crate::theme::{Appearance, Source};
 use crate::toolkit::{Client, Core, Evaluated, Found, Native};
 use crate::tray::TrayIcon;
 use crate::{
@@ -93,6 +94,7 @@ pub(crate) struct Win {
     data: PathBuf,
     tray: tray::Tray,
     badge: badge::Shown,
+    theme: Cell<Source>,
     /// The machine is about to sleep, or did.
     asleep: Cell<bool>,
     locked: Cell<bool>,
@@ -216,6 +218,7 @@ impl App {
             regions: Cell::new(false),
             tray: tray::Tray::default(),
             badge: badge::Shown::default(),
+            theme: Cell::new(Source::System),
             asleep: Cell::new(false),
             locked: Cell::new(false),
             failed: RefCell::default(),
@@ -505,6 +508,15 @@ impl Native for Win {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn appearance(&self) -> Result<Appearance> {
+        Ok(system::appearance())
+    }
+
+    fn set_theme(&self, source: Source) {
+        self.theme.set(source);
+        self.dress_all();
     }
 
     fn power(&self) -> Result<Sample> {

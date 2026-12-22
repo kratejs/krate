@@ -5,14 +5,19 @@ use std::ffi::c_void;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSScreen, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSScreen,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSDistributedNotificationCenter, NSNumber, NSRect, NSString, ns_string};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNumber, NSRect, NSString, NSUserDefaults, ns_string,
+};
 
 use super::{AppDelegate, callback};
 use crate::layout::Rect;
 use crate::power::{Awake, PowerEvent, Sample};
 use crate::screen::{Display, primary_first};
+use crate::theme::{Appearance, Source};
 use crate::{Error, Event, Result};
 
 /// `kCGAnyInputEventType`.
@@ -71,6 +76,40 @@ pub fn power(locked: bool) -> Sample {
     }
 }
 
+/// What the user chose for the system, whatever the app has.
+pub fn appearance() -> Appearance {
+    let style =
+        NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+    Appearance {
+        dark: style.is_some_and(|s| s.to_string() == "Dark"),
+        high_contrast: NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast(),
+    }
+}
+
+pub fn set_theme(app: &NSApplication, source: Source) {
+    // SAFETY: constants of AppKit.
+    let name = unsafe {
+        match source {
+            // The app then follows the system.
+            Source::System => None,
+            Source::Light => Some(NSAppearanceNameAqua),
+            Source::Dark => Some(NSAppearanceNameDarkAqua),
+        }
+    };
+    app.setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
+}
+
+pub fn theme_changed() {
+    callback((), |core| {
+        let handle = core.handle.clone();
+        // The setting itself follows the notification a moment later.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            handle.post(|_| callback((), |core| core.emit(Event::ThemeChanged)));
+        });
+    });
+}
+
 struct Assertion(u32);
 
 impl Drop for Assertion {
@@ -122,10 +161,18 @@ pub fn watch(delegate: &AppDelegate) {
         for (name, method) in [
             (NSWorkspaceWillSleepNotification, sel!(krateSleep:)),
             (NSWorkspaceDidWakeNotification, sel!(krateWake:)),
+            (
+                NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                sel!(krateTheme:),
+            ),
         ] {
             workspace.addObserver_selector_name_object(delegate, method, Some(name), None);
         }
         for (name, method) in [
+            (
+                ns_string!("AppleInterfaceThemeChangedNotification"),
+                sel!(krateTheme:),
+            ),
             (ns_string!("com.apple.screenIsLocked"), sel!(krateLock:)),
             (ns_string!("com.apple.screenIsUnlocked"), sel!(krateUnlock:)),
         ] {

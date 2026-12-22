@@ -18,10 +18,13 @@ use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MONITORINFOF_PRIMARY, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+    MONITORINFOF_PRIMARY, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_DISPLAYCHANGE,
+    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -29,6 +32,7 @@ use super::{Win, callback, wide};
 use crate::layout::Rect;
 use crate::power::{Awake, PowerEvent, Sample, messages};
 use crate::screen::{Display, primary_first};
+use crate::theme::Appearance;
 use crate::{Error, Event, Result};
 
 fn rect(r: RECT) -> Rect {
@@ -127,6 +131,36 @@ pub fn stay_awake(reason: &str, display: bool) -> Result<Awake> {
     Ok(Awake(Box::new(request)))
 }
 
+pub fn appearance() -> Appearance {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..HIGHCONTRASTW::default()
+    };
+    // SAFETY: the structure has the size it says and is written.
+    let known = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            Some((&raw mut contrast).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    Appearance {
+        dark: super::chrome::system_is_dark(),
+        high_contrast: known.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON),
+    }
+}
+
+/// Whether a `WM_SETTINGCHANGE` is about colors.
+fn is_about_colors(w: WPARAM, l: LPARAM) -> bool {
+    if w.0 == SPI_SETHIGHCONTRAST.0 as usize {
+        return true;
+    }
+    // SAFETY: the message carries the name of what changed, or nothing.
+    let what = (l.0 != 0).then(|| unsafe { PCWSTR(l.0 as *const u16).to_string() });
+    matches!(what, Some(Ok(name)) if name == "ImmersiveColorSet")
+}
+
 /// Asks to hear of the screen lock.
 pub fn watch(window: HWND) {
     // SAFETY: the window is this process' own.
@@ -160,9 +194,15 @@ impl Win {
 
 /// A message to all windows, which the message window gets too. `None` leaves
 /// it to Windows.
-pub fn message(message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
+pub fn message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
         WM_DISPLAYCHANGE => callback((), |core| core.emit(Event::DisplaysChanged)),
+        WM_SETTINGCHANGE => callback((), |core| {
+            if is_about_colors(w, l) {
+                core.native.dress_all();
+                core.emit(Event::ThemeChanged);
+            }
+        }),
         WM_POWERBROADCAST => {
             callback((), |core| {
                 let asleep = &core.native.asleep;

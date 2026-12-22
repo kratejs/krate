@@ -32,6 +32,7 @@ pub mod shortcut;
 mod site;
 mod snapshot;
 mod status_icon;
+pub mod theme;
 pub mod tray;
 mod window;
 
@@ -59,6 +60,7 @@ use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
 use crate::screen::Display;
 use crate::site::{Cookie, SiteData};
+use crate::theme::Source;
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, Options, Picture, Result, ViewEventKind, ViewOptions,
@@ -549,6 +551,18 @@ impl Desktop for Gtk {
 
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
         self.clear_data(what, answer)
+    }
+
+    fn set_theme(&self, _: Source, dark: bool) -> Result<()> {
+        // GTK draws its title bars and menus in it, and WebKit tells pages.
+        let name = c"gtk-application-prefer-dark-theme".as_ptr();
+        // SAFETY: GTK is initialized; the property is a gboolean, and NULL
+        // ends the list.
+        unsafe {
+            let settings = (api().gtk.gtk_settings_get_default)();
+            (api().gobject.g_object_set)(settings, name, c_int::from(dark), NULL);
+        }
+        Ok(())
     }
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {

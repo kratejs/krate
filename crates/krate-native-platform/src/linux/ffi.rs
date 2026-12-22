@@ -137,6 +137,7 @@ library!(GObject, "libgobject-2.0.so.0", "libglib2.0-0" {
     fn g_object_ref(Ptr) -> Ptr;
     fn g_object_unref(Ptr);
     fn g_type_check_instance_is_a(Ptr, usize) -> c_int;
+    variadic fn g_object_set(Ptr, Str) -> ();
 } optional {});
 
 library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
@@ -174,6 +175,7 @@ library!(Soup, "libsoup-3.0.so.0", "libsoup-3.0-0" {
 } optional {});
 
 library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
+    fn gtk_settings_get_default() -> Ptr;
     fn gtk_init_check(*mut c_int, Ptr) -> c_int;
     fn gtk_main();
     fn gtk_main_quit();
