@@ -490,3 +490,25 @@ describe('bare <meta> and <link> in a request-time render', () => {
     expect(split.head).toBe('<link rel="stylesheet" href="/a.css">');
   });
 });
+
+describe('class components from the server react module', () => {
+  it('render once from their first state, by name and from the default export', async () => {
+    const { Component, PureComponent, default: React } = await import('./react-server.js');
+    class Named extends Component {
+      state = { n: 1 };
+      render() { return jsx('b', { children: `${this.props.label} ${this.state.n}` }); }
+    }
+    class Pure extends React.PureComponent {
+      constructor(props: Record<string, unknown>) {
+        super(props);
+        this.state = { from: props.label };
+      }
+      render() { return jsx('i', { children: this.state.from }); }
+    }
+    expect(React.Component).toBe(Component);
+    expect(new Pure({}) instanceof PureComponent).toBe(true);
+    const tree = jsx('p', { children: [jsx(Named, { label: 'a' }), jsx(Pure, { label: 'c' })] });
+    expect(renderToString(tree)).toBe('<p><b>a 1</b><i>c</i></p>');
+    expect(await renderToStringAsync(tree)).toBe('<p><b>a 1</b><i>c</i></p>');
+  });
+});

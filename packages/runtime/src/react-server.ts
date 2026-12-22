@@ -194,8 +194,26 @@ export function cache<F extends AnyFn>(fn: F): F {
   return wrapped as unknown as F;
 }
 
+/** The base of class components: the server renders them once, from their first state. */
+export class Component {
+  props: Record<string, unknown>;
+  state: Record<string, unknown> = {};
+  context: unknown = undefined;
+  refs: Record<string, unknown> = {};
+  constructor(props?: Record<string, unknown>) {
+    this.props = props ?? {};
+  }
+  setState(_update: unknown, _callback?: () => void): void {}
+  forceUpdate(_callback?: () => void): void {}
+  render(): unknown {
+    return null;
+  }
+}
+
+export class PureComponent extends Component {}
+
 export default {
-  Suspense, Fragment, lazy, createElement, forwardRef, memo, cache, use, useId, startTransition, useTransition,
+  Component, PureComponent, Suspense, Fragment, lazy, createElement, forwardRef, memo, cache, use, useId, startTransition, useTransition,
   useOptimistic, useActionState, useEffect, useLayoutEffect, useInsertionEffect, useState, useReducer, useRef,
   useMemo, useCallback, useDeferredValue, useSyncExternalStore, useImperativeHandle, useDebugValue,
 };

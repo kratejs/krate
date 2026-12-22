@@ -1615,6 +1615,15 @@ Method:
     `async_islands` (request-time render), `crates/krate-serve/tests/
     islands.rs` (force-dynamic page through the server; Chromium keeps
     the server elements through hydration).
+  - Client components without a "use client" wrapper in async pages and
+    layouts: a tag whose component hydrates is a Krate island, followed
+    through barrels, renamed exports, compound parts, namespace imports,
+    `lazy()` and functions that make components. What the build cannot
+    follow is a KR7110 warning. A page with state under an async layout is
+    one island: its server entry renders the host (no alias of the page
+    module, which the island itself imports) and passes the props its
+    signature names, so a static page stays prerendered. Tests: bundler
+    `async_islands` (`client_components_*`, `a_client_page_*`).
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,
