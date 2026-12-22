@@ -38,8 +38,14 @@ create-krate-docs [project-directory] [options]
 
 Run without a project directory to be prompted for a name. Without a
 `--use-*` flag the package manager is taken from the command that launched the
-CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
-empty or not exist yet.
+CLI (pnpm, yarn or bun), and falls back to npm.
+
+The folder may already hold what a new repository has: `.git`, `README*`,
+`LICENSE*`, `.gitignore`, `.gitattributes`, `.github`, `.vscode`, `.idea` and
+`.DS_Store`. Your README is kept and the missing lines are added to your
+`.gitignore`. When any other file would be overwritten, or the folder holds
+anything else, the CLI names it and changes nothing. Use `.` for the current
+folder.
 
 A new project gets a git repository with a first commit, unless the folder
 already is inside a repository or a worktree: then nothing is created or

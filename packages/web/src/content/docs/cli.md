@@ -62,6 +62,13 @@ npx create-krate-app@latest my-app
 | `--skip-install` (`--no-install`) | Skip dependency installation |
 | `--no-git` | Do not create a git repository |
 
+The folder may already hold what a new repository has: `.git`, `README*`,
+`LICENSE*`, `.gitignore`, `.gitattributes`, `.github`, `.vscode`, `.idea` and
+`.DS_Store`. Your README is kept and the missing lines are added to your
+`.gitignore`. When any other file would be overwritten, or the folder holds
+anything else, the CLI names it and changes nothing. Use `.` for the current
+folder.
+
 A new project gets a git repository with a first commit, unless the folder
 already is inside a repository or a worktree: then nothing is created or
 committed. When the first commit fails (git has no name and email, or a hook

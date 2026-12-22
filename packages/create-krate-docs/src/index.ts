@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import {
   existsSync,
-  readdirSync,
   readFileSync,
   statSync,
 } from 'node:fs';
@@ -13,6 +12,7 @@ import { addYarnFiles, renderTemplates, writeFiles } from './files.js';
 import { setUpGit } from './git.js';
 import { detectPackageManager, type PackageManager } from './pm.js';
 import { ask } from './prompt.js';
+import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
 import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
@@ -122,11 +122,6 @@ function promptProjectName(): Promise<string> {
   return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
 
-function isEmptyDir(dir: string): boolean {
-  if (!existsSync(dir)) return true;
-  return readdirSync(dir).length === 0;
-}
-
 function installDependencies(pm: PackageManager, dir: string): void {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
@@ -164,11 +159,9 @@ async function main(): Promise<void> {
   if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {
     fail(`${targetDir} already exists and is a file. Choose a different name.`);
   }
-  if (existsSync(targetDir) && !isEmptyDir(targetDir)) {
-    fail(
-      `Directory ${targetDir} is not empty. Choose a different name or empty the directory first.`,
-    );
-  }
+  // Before any question, so nobody answers them for a folder that cannot be used.
+  const early = planTarget(targetDir, new Map());
+  if (early.problem) fail(early.problem);
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate docs site in ${c.reset}${targetDir}\n\n`,
@@ -180,19 +173,24 @@ async function main(): Promise<void> {
     __KRATE_VERSION__: krateRange(pkg.version),
   }, packageManager);
   if (packageManager === 'yarn') addYarnFiles(files);
-  writeFiles(targetDir, files);
+  const plan = planTarget(targetDir, files);
+  if (plan.problem) fail(plan.problem);
+  writeFiles(targetDir, plan.files);
+  if (plan.kept.length > 0) process.stdout.write(`Kept your ${plan.kept.join(', ')}.\n`);
+  if (plan.merged.length > 0) process.stdout.write(`Added the missing lines to your ${plan.merged.join(', ')}.\n`);
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);
   const gitNote = git ? setUpGit(targetDir).note : '';
 
-  const cdDir = projectName === '.' ? basename(targetDir) : projectName;
+  const here = targetDir === process.cwd();
+  const cdDir = here ? basename(targetDir) : projectName;
   const run = packageManager === 'npm' ? 'npm run' : `${packageManager} run`;
 
   process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
   if (gitNote) process.stdout.write(`${c.yellow}Git:${c.reset} ${gitNote}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
-  process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
+  if (!here) process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
   process.stdout.write(`  ${run} dev\n\n`);
 }
