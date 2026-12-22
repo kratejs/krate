@@ -2215,6 +2215,7 @@ fn compile_page_in<'a>(
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
     let mut per_request = false;
+    let mut examines_params = false;
     let mut holes = Vec::new();
     let mut streaming = false;
     let mut scope_css = String::new();
@@ -2247,6 +2248,21 @@ fn compile_page_in<'a>(
             page_route(page),
         ) {
             Ok(ir) => {
+                // A fallback template that depends on what a param says is
+                // rendered per request. Not one the build could not wholly
+                // evaluate: it may need the browser (localStorage), and
+                // gets its params there.
+                let evaluated = ir.unresolved == 0 && ir.declined.is_empty();
+                if ir.examines_params
+                    && evaluated
+                    && !per_request
+                    && !has_async
+                    && cfg.server_bundles
+                {
+                    per_request = true;
+                    request_time = true;
+                    examines_params = true;
+                }
                 let uses_cell = std::cell::RefCell::new(Vec::new());
                 let failed = std::cell::RefCell::new(Vec::new());
                 let external = |x: &krate_ir::ir::External<'_>| {
@@ -2524,7 +2540,7 @@ fn compile_page_in<'a>(
         holes,
         streaming,
         server_only,
-        dynamic: false,
+        dynamic: examines_params,
         server_islands,
         layout_children,
         layout_params,
@@ -3245,11 +3261,9 @@ fn route_param(seg: &str) -> Option<(&str, bool)> {
     })
 }
 
-/// The start of a param's placeholder in the props of a fallback template
-/// (`__KRATE_PARAM_id__`), which the server fills per request. In a URL's
-/// path and inside a JSON string it is marked as such, so the value gets
-/// the escaping of that place too.
-const PLACEHOLDER: &str = "__KRATE_PARAM_";
+/// [`krate_ir::PARAM_PLACEHOLDER`] in a URL's path and inside a JSON string
+/// is marked as such, so the value gets the escaping of that place too.
+const PLACEHOLDER: &str = krate_ir::PARAM_PLACEHOLDER;
 const PLACEHOLDER_URL: &str = "__KRATE_PARAMURL_";
 const PLACEHOLDER_JSON: &str = "__KRATE_PARAMJSON_";
 

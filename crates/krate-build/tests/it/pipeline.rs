@@ -216,7 +216,8 @@ fn output_is_the_same_on_every_thread_count() {
     let mut snaps = Vec::new();
     // The page pool and the bundler's pool, varied independently.
     for (threads, bundler) in [(1, 1), (2, 8), (8, 1), (8, 8), (1, 4)] {
-        let root = project(&format!("threads-{threads}-{bundler}"));
+        // At one path: server bundles name their sources by it.
+        let root = project("threads");
         link_runtime(&root);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)

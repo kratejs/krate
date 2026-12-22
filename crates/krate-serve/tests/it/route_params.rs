@@ -116,6 +116,19 @@ fn project(name: &str, base: &str) -> PathBuf {
             ),
         );
     }
+    // Templates: one that only writes its param, and one that looks it up.
+    w(
+        "src/pages/plain/[id].tsx",
+        "import { useState } from 'react';\nexport default function Page({ params }) { const [n, setN] = useState(0); return <main><button onClick={() => setN(n + 1)}>{n}</button><b id=\"p\">{params.id}</b></main>; }\n",
+    );
+    w(
+        "src/pages/look/[id].tsx",
+        "import { useState } from 'react';\nconst items = [{ id: 'x', name: 'Ex' }];\nexport default function Page({ params }) { const [n, setN] = useState(0); const one = items.find((i) => i.id === params.id); return <main><button onClick={() => setN(n + 1)}>{n}</button><b id=\"p\">{one ? one.name : 'no ' + params.id}</b></main>; }\n",
+    );
+    w(
+        "src/pages/local/[id].tsx",
+        "import { useState } from 'react';\nconst items = [{ id: 'x', name: 'Ex' }];\nexport default function Page({ params }) { const [n, setN] = useState(0); const seen = localStorage.getItem('none') ?? 'new'; const one = items.find((i) => i.id === params.id); return <main><button onClick={() => setN(n + 1)}>{n}</button><b id=\"p\">{one.name} {seen}</b></main>; }\n",
+    );
     // A server page's fallback template: the island's props are JSON.
     w(
         "src/pages/fixed/[id].tsx",
@@ -161,6 +174,10 @@ fn cases() -> Value {
     nested["#outer"] = "de de".into();
     nested["#inner"] = "x".into();
     json!([
+        [["/local/x/", json!({"#p": "Ex new"})]],
+        [["/plain/a%22%3C/", json!({"#p": "a\"<"})]],
+        [["/look/x/", json!({"#p": "Ex"})]],
+        [["/look/z/", json!({"#p": "no z"})]],
         [
             ["/one/x/", x()],
             ["#y", y()],
@@ -332,6 +349,22 @@ async fn params_are_in_the_html_and_escaped() {
         let h = html(path).await;
         assert!(h.contains("{&quot;id&quot;:&quot;x&quot;}"), "{path}: {h}");
     }
+    // A page that looks its param up has the right text before any script.
+    let h = html("/look/x/").await;
+    assert!(h.contains(">Ex<"), "{h}");
+    let h = html("/look/a%3Cb/").await;
+    assert!(h.contains(">no a&lt;b<"), "{h}");
+    let h = html("/one/other/").await;
+    assert!(h.contains(">OTHER<"), "{h}");
+    // One that writes it is a file, filled in.
+    let h = html("/plain/a%22%3C/").await;
+    assert!(
+        h.contains(">a&quot;&lt;<") && !h.contains("krate-varies"),
+        "{h}"
+    );
+    // One that needs the browser to render stays a file too.
+    let h = html("/local/x/").await;
+    assert!(!h.contains("krate-varies"), "{h}");
     let h = html("/docs/a/b/").await;
     assert!(
         h.contains("{&quot;slug&quot;:[&quot;a&quot;,&quot;b&quot;]}"),
@@ -339,6 +372,7 @@ async fn params_are_in_the_html_and_escaped() {
     );
     for path in [
         "/any/%22'%3E%3Cscript%3Eevil()%E2%80%A8/%3C/script%3E/",
+        "/plain/%22'%3E%3Cscript%3Eevil()%E2%80%A8/",
         "/req/%22'%3E%3Cscript%3Eevil()%E2%80%A8/",
         "/live/%22'%3E%3Cscript%3Eevil()%E2%80%A8/",
     ] {
@@ -346,6 +380,7 @@ async fn params_are_in_the_html_and_escaped() {
         assert!(h.contains("evil()"), "{path}: {h}");
         assert!(
             path.starts_with("/live")
+                || path.starts_with("/plain")
                 || h.contains(
                     "/%22'%3E%3Cscript%3Eevil()%E2%80%A8"
                         .replace('\'', "&#39;")

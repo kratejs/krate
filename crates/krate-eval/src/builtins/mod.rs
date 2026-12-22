@@ -1057,6 +1057,19 @@ pub(crate) fn call<'a>(
     args: &[Value<'a>],
 ) -> R<'a> {
     ev.tick(1)?;
+    let examines = match n.category() {
+        Category::Global => n != Native::StringCtor,
+        Category::Array => matches!(
+            n,
+            Native::ArrayIncludes | Native::ArrayIndexOf | Native::ArrayLastIndexOf
+        ),
+        Category::String => n != Native::StrConcat,
+        Category::Number | Category::Date | Category::Collection | Category::RegExp => true,
+        _ => false,
+    };
+    if examines {
+        args.iter().for_each(|a| ev.examine(a));
+    }
     match n.category() {
         Category::Global => global::call(ev, n, this, args),
         Category::Object => object::call(ev, n, this, args),

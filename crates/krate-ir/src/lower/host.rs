@@ -665,7 +665,7 @@ mod route;
 mod css_scope;
 pub use css_scope::CssScopeUse;
 pub(crate) use route::params_prop;
-pub use route::{PageRoute, RouteParam, layout_takes_params};
+pub use route::{PARAM_PLACEHOLDER, PageRoute, RouteParam, layout_takes_params};
 mod elements;
 
 struct ScopeMethod<'a> {

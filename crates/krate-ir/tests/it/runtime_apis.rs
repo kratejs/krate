@@ -60,6 +60,57 @@ fn router_hooks_without_a_route_stay_with_the_browser() {
     assert!(client);
 }
 
+/// What a fallback template may do with a placeholder: write it, not read it.
+#[test]
+fn a_template_tells_when_it_depends_on_a_param() {
+    let examines = |slug: RouteParam, body: &str| {
+        let ctx = context();
+        let alloc = Allocator::default();
+        let src = format!(
+            "import {{ useParams }} from '@krate/runtime';\nconst posts = [{{ slug: 'a', title: 'A' }}];\nexport default function P() {{ const {{ slug }} = useParams(); {body} }}"
+        );
+        let mut set = ModuleSet::new();
+        let entry = set.add_entry(&alloc, "page.tsx", &src, &ctx.tiers).unwrap();
+        let route = PageRoute {
+            pathname: "/p/__KRATE_PARAMURL_slug__/".into(),
+            params: vec![("slug".into(), slug)],
+        };
+        krate_ir::compile_page_routed(&ctx, &alloc, &set, entry, &[], None, Some(route))
+            .unwrap()
+            .examines_params
+    };
+    let mark = || RouteParam::One("__KRATE_PARAM_slug__".into());
+    for body in [
+        "return <p id={slug} title={'x ' + slug}>{slug} {`a ${slug}`} {String(slug)} {JSON.stringify({ slug })} {['a', slug].join('/')}</p>;",
+        "if (!slug) return <p>none</p>; return <p>{slug}</p>;",
+        "return slug === undefined || slug == null ? <p>none</p> : <a href={`/p/${slug}`}>{slug}</a>;",
+        "const other = 'x'; return <p>{posts.find((p) => p.slug === 'a').title}{other.toUpperCase()}{slug}</p>;",
+    ] {
+        assert!(!examines(mark(), body), "{body}");
+    }
+    for body in [
+        "return <p>{posts.find((p) => p.slug === slug)?.title ?? 'none'}</p>;",
+        "return <p>{slug.toUpperCase()}</p>;",
+        "return <p>{slug.length}</p>;",
+        "return <p>{({ a: 1 })[slug]}</p>;",
+        "return <p>{['a'].includes(slug) ? 1 : 2}</p>;",
+        "return <p>{new Map([['a', 1]]).get(slug)}</p>;",
+        "return <p>{Number(slug) + 1}</p>;",
+        "return <p>{slug * 2}</p>;",
+        "return <p>{/^a/.test(slug) ? 1 : 2}</p>;",
+        "switch (slug) { case 'a': return <p>1</p>; default: return <p>2</p>; }",
+        "return <p>{encodeURIComponent(slug)}</p>;",
+        "return <p>{slug > 'm' ? 1 : 2}</p>;",
+    ] {
+        assert!(examines(mark(), body), "{body}");
+    }
+    // An optional catch-all may match nothing.
+    let many = RouteParam::Many(vec!["__KRATE_PARAM_slug__".into()]);
+    assert!(examines(many, "return slug.join('/') ? <p>1</p> : <p>2</p>;"));
+    // A page with its own params is not a template.
+    assert!(!examines(RouteParam::One("a".into()), "return <p>{slug.toUpperCase()}</p>;"));
+}
+
 #[test]
 fn use_reads_a_plain_value_as_itself() {
     let out = html(

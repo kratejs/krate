@@ -35,7 +35,7 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
-pub use host::{CssScopeUse, PageRoute, RouteParam, layout_takes_params};
+pub use host::{CssScopeUse, PARAM_PLACEHOLDER, PageRoute, RouteParam, layout_takes_params};
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
@@ -243,6 +243,12 @@ pub fn compile_page_routed<'a, 'm>(
         }
     }
     let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
+    if let Some(r) = &route
+        && r.is_template()
+    {
+        let catch_all = r.params.iter().any(|(_, v)| matches!(v, RouteParam::Many(_)));
+        lw.evaluator.set_stand_in(PARAM_PLACEHOLDER, catch_all);
+    }
     lw.host.borrow_mut().route = route;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
@@ -670,6 +676,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             slot_count: self.next_slot,
             unsupported: self.unsupported,
             unresolved: self.unresolved,
+            examines_params: self.evaluator.examined_stand_in(),
             declined: self.declined,
             server_ids,
             lazy_imports: self.lazy_imports,

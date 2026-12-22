@@ -2420,6 +2420,11 @@ entry's dispose removes it when the router replaces the page. The server's
 render context has the pattern as `route`, next to the request's own `url`.
 Layouts get `params` as well (Go gives them none).
 
+A fallback template is built with placeholders. The evaluator notes when a
+page does more with one than write it (`examined_stand_in`: comparisons,
+lookups, string and number operations), and such a page renders per request;
+Go shows what the page made of the placeholder until it hydrates.
+
 ### State in the URL
 
 The client router changes only the address for a new hash, and for a new

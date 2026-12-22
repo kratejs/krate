@@ -587,6 +587,10 @@ pub struct PageIr<'a> {
     pub unsupported: Vec<Unsupported>,
     /// Regions whose value the build could not compute.
     pub unresolved: u32,
+    /// The page is a dynamic route's fallback template and depends on what
+    /// a param says (it looks it up, compares or transforms it): only a
+    /// render with the request's params is right.
+    pub examines_params: bool,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
     /// Each useId call site and its server id, in render order.
