@@ -17,7 +17,7 @@ for usage.
 ## Status key
 
 - **Stable** - covered by the corpus and the cross-browser gate.
-- **Supported** - implemented and backed by the tests listed under Evidence, which run in CI; edge cases may still change before v1.
+- **Supported** - implemented and backed by the tests listed under Evidence, some of which ran in CI only up to 0.7.0-alpha.3, before the compiler moved to Rust; edge cases may still change before v1.
 - **Partial** - a documented subset works; unsupported patterns must produce a diagnostic.
 - **Planned** - not part of the supported surface yet.
 - **Untested** - Krate Native only: the code exists and builds for that OS, but no test has run there. The row's known limits say what has and has not been checked.
@@ -82,10 +82,10 @@ for usage.
 
 Krate Native is in [Labs](/docs/guides/labs/): its API, `app.json` fields and SDK can change between
 releases. It targets Linux (GTK 3 and WebKitGTK 4.1 through purego), macOS (WKWebView)
-and Windows (WebView2), on x64 and arm64. The CI `native` job runs the GUI tests on
-all of them and blocks the pull request. A cell says Supported when tests that drive
-a real window on that OS pass there, and Untested when none do or the relevant ones
-skip. Real hardware (cameras, suspend), screen readers, notarization and store
+and Windows (WebView2), on x64 and arm64. A cell says Supported when tests that drive
+a real window on that OS passed there, and Untested when none did or the relevant ones
+skipped. Those tests, and the CI native job the details mention, last ran in CI for
+0.7.0-alpha.3; Krate Native is being ported to Rust. Real hardware (cameras, suspend), screen readers, notarization and store
 submission are listed as limits in the details.
 
 | Surface | Linux | macOS | Windows | v1 target |
@@ -601,9 +601,9 @@ Evidence: `TestIslandSignalPropBridge`, `TestIslandSSREscapesTextProps`, `browse
 
 **Source:** n/a - **Islands:** Supported - **SSR:** n/a
 
-The island build warns below 10.20. The conformance jobs exercise the minimum, an intermediate version, and the workspace version.
+The island build warns below 10.20. CI runs compiled-package and client islands in Chromium on the minimum, an intermediate version, and the workspace version.
 
-Evidence: `ci:preact-conformance`
+Evidence: `ci:rust-preact`
 
 ### Browser differential corpus
 
@@ -615,7 +615,7 @@ Known limits:
 
 - Four P2 render-count/useId formatting differences remain documented in testdata/reactbrowser/divergences.json.
 
-Evidence: `TestReactBrowserDifferential`, `ci:browser-conformance`
+Evidence: `TestReactBrowserDifferential`, `ci:rust-browser`
 
 ### React 19 reference app
 
@@ -1244,7 +1244,7 @@ Known limits:
 - Unit tests replace the signing tools with stand-ins (command lines, ordering and secret redaction). The CI native job also signs for real with throwaway certificates (scripts/native-smoke.mjs): macOS ad hoc and with a self-signed identity in a temporary keychain (codesign --verify --deep --strict), Windows with a self-signed Authenticode certificate (signtool verify /pa), Linux packages with a generated gpg key (gpg --verify, and a tampered copy must fail). Ad hoc signing and the Windows test certificate ran green on macos-latest and windows-latest; the temporary-keychain identity, signtool verify /pa and the gpg step are new and their first CI run is pending.
 - Notarization needs an Apple Developer account and stays manual, as do Developer ID identities, certificates from a CA (EV or OV Authenticode), timestamps from a paid authority and hardware or cloud signing services.
 
-Evidence: `TestSignMacAppDeepSignsInnerFirst`, `ci:native-smoke-sign`
+Evidence: `TestSignMacAppDeepSignsInnerFirst`, `fixture:scripts/native-smoke.mjs`
 
 ### Native: macOS universal apps
 
@@ -1639,9 +1639,10 @@ Evidence: `TestScriptcPartitionAndFallback`, `TestScriptcEntryUsesNamedImportsOn
 
 The compiler and runtime suites pin lowering, diagnostics, and runtime
 primitives. The browser corpus runs Chromium, Firefox, and WebKit against the
-same built output, including the React demo, shadcn-style dashboard, forms,
-islands, styles, and event interactions. The Preact jobs cover the minimum,
-intermediate, and workspace versions.
+same built output: islands, compiled packages, hydration, styles and routing.
+The Preact jobs cover the minimum, intermediate, and workspace versions.
+Evidence names starting with `Test` are tests of the Go compiler, which
+CI no longer runs.
 
 Corpus:
 

@@ -176,8 +176,7 @@ For a release, rollback is:
 ## Release verification
 
 The release workflow does not re-run the test suites. Its `ci-gate` job
-requires a passed full CI run (a push to `dev` or `main`, the nightly run or a
-manual dispatch) of the exact tagged commit. It waits while that run is in
+requires a passed `Rust CI` run (a push to `rust` or a manual dispatch) of the exact tagged commit. It waits while that run is in
 progress, dispatches CI on the tag when the commit has none, and fails the
 release when the run failed: fix it on `dev`, or re-run the failed jobs, then
 re-run the release. Tag a commit whose `dev` or `main` CI is green and the gate
@@ -185,7 +184,7 @@ passes at once. The release itself only runs what depends on the version: the
 seven platform packages (in parallel), `check:version`, `check:release`, the
 docs site build and the install smoke test of the tarballs it publishes.
 
-Run from a clean checkout with Node, pnpm, Go, and Playwright browsers installed:
+Run from a clean checkout with Node, pnpm, Rust, Go, and Playwright browsers installed:
 
 ```sh
 pnpm install --no-frozen-lockfile
@@ -196,19 +195,15 @@ pnpm check:roadmap
 pnpm check:version
 pnpm typecheck
 pnpm test:js
-go build ./...
-go vet ./...
-gofmt -l .
-go test ./...
-go test -race ./internal/build ./internal/bundler
-go test ./internal/conformance
-KRATE_BROWSER=chromium go test ./internal/build -run TestBrowserConformance -v
-KRATE_BROWSER=chromium KRATE_REACT_EXIT=1 go test ./internal/build -run TestReactBrowser -v
+cargo test --workspace
+KRATE_BROWSER=chromium cargo test -p krate-build --test it -- hydration::
+cargo build --release -p krate-cli
+node scripts/rust-site-smoke.mjs target/release/krate-rs
 pnpm --filter @krate/web build
 ```
 
-Repeat browser conformance for Firefox and WebKit, and run the Preact matrix
-(10.20.0, 10.24.0, 10.29.8) plus the Node 20/22/24/26 and Bun/Deno jobs. Check the
+Repeat the browser tests for Firefox and WebKit, and run the Preact matrix
+(10.20.0, 10.24.0, 10.29.8) plus the Node 20/22/24/26 jobs. Check the
 generated `dist` for a scaffolded app and the docs site before promotion.
 
 ## Release notes
