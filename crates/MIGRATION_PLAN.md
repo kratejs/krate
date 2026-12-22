@@ -2396,9 +2396,9 @@ Method:
   4. Done (2026-12-18, Stage 9 portable server): serverless deploy
      output and Go's portable Node `server.mjs`.
   5. Done (2026-12-19): scene3d (Stage 11).
-  6. Plugins in dev builds; the CLI's types, typecheck and upgrade
-     commands (the MCP tools exist). Done (2026-12-19): inspect's
+  6. Plugins in dev builds. Done (2026-12-19): inspect's
      dependency lists and the info/doctor/inspect/init differences.
+     Done (2026-12-22): the remaining commands (next section).
   7. Done (2026-12-18): krate-rs serves server actions, inline ones
      included (was: a Stage 9 gap; the MCP
      action tools list them).
@@ -2422,6 +2422,58 @@ Method:
 - `create-krate-app` and `create-krate-docs` share nine source files, kept
   identical by a test. `scripts/smoke-install.mjs` builds what they scaffold,
   add-ons and Tailwind included, on every system.
+
+### CLI parity (2026-12-22)
+
+`types`, `typecheck`, `upgrade`, `plugin add` and `go:init` exist, and every
+command was compared with Go's for flags, exit codes and output.
+
+- One parser: `krate_config::cli::parse_flags` returns every flag, and
+  `krate-cli/src/cli.rs` hands commands the flags, the project and its run
+  log. Unknown flags and bad values fail for every command, as in Go
+  (`krate fix --aply` used to be a dry run).
+- Shared code: `Builder::generate_types` (types, typecheck),
+  `krate_tools::typecheck` (typecheck, the MCP tool), `upgrade::execute`
+  (upgrade, `doctor --fix`), `krate-dev`'s console capture (dev.log and the
+  logs of the `logs` config, on Windows through the standard handles).
+- Package managers are found on PATH by their file (`npm.cmd` on Windows).
+- `upgrade` and the update notice follow the channel of the installed
+  prerelease (`versions::Published`); Go asks for `latest` only. The update
+  cache keeps `latest` for that tag, since older releases read it, and has the
+  other tags under `channels`.
+- `krate build` prints the page count and time; the route table is behind
+  `--table` (decided 2026-12-22; Go prints it by default). Sizes are kept
+  either way. Budget warnings are listed, not only counted. `--no-summary` is
+  accepted and does nothing.
+- Builds show a progress tree on a terminal (`--simple` turns it off).
+  `krate_diag::progress` is a fixed table of atomics the build and the bundler
+  report to, `krate-cli/src/tree.rs` renders a snapshot, `display.rs` draws it.
+  `krate_diag::term` decides once what the terminal can do, and everything
+  prints through `krate_diag::console`; a test in krate-diag rejects a direct
+  `println!` or a second terminal check in the crates of a build.
+- Every command, the dev server and the overlay show diagnostics through
+  `krate_diag::report`. KR1001 to KR1009 are new (syntax, imports, project
+  setup); the registry is kept in Rust from now on, and a test holds the codes
+  of the last Go release to what they were.
+- `krate dev` prints a header and one line per event (`krate_dev::feed`: pure
+  functions of their data, tested on their text). Edits have one line with what
+  the browser did; pages built again behind it have none. The same event in a
+  row changes its line on a terminal. Keys (o, r, c, q, ?) need stdin and stdout
+  on a terminal and the foreground; `krate_diag::term` holds the terminal's
+  modes and gives them back on every exit, Ctrl+Z and panics included. dev.log
+  and the overlay's log panel keep their old lines. Unlike Go, a config that
+  does not load leaves the server running with the previous settings.
+- On Windows `selfexe.rs` frees the running krate.exe before the package
+  manager runs; Go does not, and its upgrade cannot replace itself there.
+- On purpose not as Go: prereleases compare as semver (alpha.10 is newer than
+  alpha.9), `upgrade` leaves `workspace:`, `link:` and `file:` packages alone,
+  `typecheck` also finds tsgo, `types` fails for errors but not warnings, `os`
+  in `info` stays Go's name, run logs are named in UTC. `--cpuprofile` and
+  `--memprofile` say that they wrote Go profiles and do nothing.
+- Go binary plugins are not run (owner's decision): `plugin add` and builds
+  say so. Go component declarations are not generated for the same reason.
+- Not checked: the examples project does not type-check with either compiler
+  (127 errors in its own sources); `packages/web` does.
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 

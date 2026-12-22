@@ -11,6 +11,10 @@ export interface DevDiagnostic {
   source?: string;
   severity?: string;
   code?: string;
+  /** The lines around the error, as the terminal shows them. */
+  frame?: { start: number; lines: string[]; line: number; col: number; len: number } | null;
+  /** The entry of the code in the docs. */
+  docs?: string | null;
 }
 
 export interface DevClientError {
@@ -49,6 +53,8 @@ export interface Issue {
   /** The offending source line a diagnostic carries. */
   source?: string;
   code?: string;
+  frame?: CodeFrame;
+  docs?: string;
   stack?: string;
   hostStack?: string;
   /** The location is a bundle the page loaded, not a project file. */
@@ -85,6 +91,10 @@ export function issueFromDiagnostic(d: DevDiagnostic, i: number, time: number): 
     hint: d.hint,
     source: d.source,
     code: d.code,
+    frame: d.frame
+      ? { file: d.file || '', lang: /\.(tsx|ts|jsx|js|css|go|mdx)$/.exec(d.file || '')?.[1] || 'text', start: d.frame.start, lines: d.frame.lines }
+      : undefined,
+    docs: d.docs || undefined,
     count: 1,
     time,
   };

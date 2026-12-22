@@ -9,6 +9,28 @@ description: Handle build-time, render-time, and client-side errors in a Krate a
 Krate fails loudly at build time and degrades gracefully at runtime. This guide
 covers where errors surface and how to handle each kind.
 
+## How errors are shown
+
+`krate build`, `dev`, `check` and `deploy` print problems in one format, and the
+browser overlay of `krate dev` shows the same code, hint and link:
+
+```text
+  ✗ KR1002  Import could not be resolved
+    could not resolve "./gone"
+    src/pages/about.tsx:1:1
+
+    › 1 │  import x from './gone';
+        │  ^^^^^^
+      2 │  import { Badge } from '../lib/badge';
+
+    hint  no file matches that path; check the spelling and the file extension
+    docs  https://krate.js.org/docs/reference/diagnostics/#kr1002
+```
+
+A code such as `KR1002` never changes its meaning. `krate explain KR1002` prints
+its explanation, and the [diagnostics reference](/docs/reference/diagnostics/)
+lists them all. Warnings start with `!` and come before errors.
+
 ## Build-time errors
 
 Compile errors (lexer/parser/bundler/renderer) are reported with

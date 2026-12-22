@@ -412,6 +412,8 @@ impl Iconify {
 
     /// One GET with pinned redirects: (status, Retry-After, body).
     fn get(&self, url: &str) -> Result<(u16, Option<Duration>, Vec<u8>), String> {
+        let name = url.rsplit_once("://").map_or(url, |(_, u)| u);
+        let _doing = krate_diag::progress::phase(name, None);
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             let mut resp = self

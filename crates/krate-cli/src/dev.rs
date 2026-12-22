@@ -1,71 +1,21 @@
-//! `krate-rs dev [dir] [--config <path>] [--port <n>] [--host <addr>]
-//! [--open] [--qr] [--repl] [--verbose] [--eager] [--warm] [--out-dir <path>]`:
-//! the dev server. Pages build on their first request; `--eager` builds
-//! every page before serving (as `krate dev` in Go), `--warm` builds the
-//! others in the background while idle. A config or env change restarts
-//! the server with the new settings.
+//! `krate dev [dir]`: the dev server. Pages build on their first request;
+//! `--eager` builds every page before serving, `--warm` builds the others in
+//! the background while idle. A config or env change restarts the server
+//! with the new settings.
 
 use std::io::BufRead as _;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
-use krate_config::cli::{Invocation, load_command};
+use krate_dev::feed::{self, Header};
 use krate_dev::{ConfigSnapshot, DevOptions, Exit};
+use krate_diag::console::{self, Stream};
+use krate_diag::term;
 
-const C_RED: &str = "\x1b[31m";
-const C_BOLD: &str = "\x1b[1m";
-const C_CYAN: &str = "\x1b[36m";
-const C_YELLOW: &str = "\x1b[33m";
-const C_RESET: &str = "\x1b[0m";
-
-const USAGE: &str = "Usage: krate dev [dir] [--config <path>] [--port <n>] [--host <addr>] [--open] [--qr] [--repl] [--verbose] [--eager] [--warm]
-
-Start the dev server with file watching and live reload. Pages build on
-their first request.
-  --open        Open the browser once the server is up
-  --host 0.0.0.0  Listen on the network; the LAN URL is printed for phone testing
-  --qr          Print a QR code for the network URL (with --host)
-  --repl        Terminal shortcuts: r + enter restarts, o opens the browser, c clears, h helps
-  --port <n>    Listen port. Without it a busy port moves to the next free one; with it a busy port is an error
-  --eager       Build every page before serving (as Go's krate dev does)
-  --warm        Build the pages nobody asked for yet in the background while idle
-";
-
-const DEV_FLAGS: &[&str] = &["--eager", "--warm", "--qr", "--repl", "--open", "--verbose"];
-
-fn flag_value(argv: &[String], name: &str) -> Option<String> {
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        if a == name {
-            return it.next().cloned();
-        }
-        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
-            return Some(v.to_owned());
-        }
-    }
-    None
-}
-
-/// The project directory argument (before the config is read).
-fn project_arg(argv: &[String]) -> PathBuf {
-    let mut skip = false;
-    for a in argv.iter().skip(1) {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if ["--config", "--port", "--host", "--out-dir", "--mode"].contains(&a.as_str()) {
-            skip = true;
-            continue;
-        }
-        if !a.starts_with('-') {
-            return PathBuf::from(a);
-        }
-    }
-    PathBuf::from(".")
-}
+use crate::cli::{C_BOLD, C_CYAN, C_RED, C_RESET, Cli};
 
 fn open_browser(url: &str) {
     let prog = if cfg!(target_os = "macos") {
@@ -88,156 +38,236 @@ fn open_browser(url: &str) {
     }
 }
 
-pub fn run(argv: &[String]) -> ExitCode {
-    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    let has = |f: &str| argv.iter().any(|a| a == f);
-    let (eager, warm, qr, repl, open, verbose) = (
-        has("--eager"),
-        has("--warm"),
-        has("--qr"),
-        has("--repl"),
-        has("--open"),
-        has("--verbose"),
-    );
-    let port_flag = flag_value(argv, "--port");
-    let host_flag = flag_value(argv, "--host");
-    let out_flag = flag_value(argv, "--out-dir");
-    let args: Vec<String> = argv
-        .iter()
-        .filter(|a| !DEV_FLAGS.contains(&a.as_str()))
-        .cloned()
-        .collect();
+pub fn run(cli: &Cli) -> ExitCode {
+    let flags = &cli.flags;
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("{C_RED}Error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
-    // Terminal shortcuts: r restarts, o opens the browser.
-    let repl_restart = Arc::new(tokio::sync::Notify::new());
-    let url_slot: Arc<std::sync::Mutex<String>> = Arc::default();
-    if repl {
-        let restart = repl_restart.clone();
-        let url = url_slot.clone();
+    // What the shortcuts do: r restarts, q quits, o opens the browser.
+    let pressed = Arc::new(Pressed::default());
+    if flags.repl && !term::caps().keys {
+        let pressed = pressed.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                match line.trim() {
-                    "r" => restart.notify_one(),
-                    "o" => open_browser(&url.lock().expect("url")),
-                    "c" => print!("\x1b[2J\x1b[H"),
-                    "h" => println!("  r restart, o open the browser, c clear, h help"),
-                    _ => {}
+                if let Some(k) = line.trim().chars().next() {
+                    pressed.key(k);
                 }
             }
         });
     }
     let stopping = Arc::new(AtomicBool::new(false));
     let mut first = true;
-    let mut log_tee: Option<krate_dev::devlog::Tee> = None;
+    let mut logs = None;
+    let mut restarted = None;
     loop {
-        let snapshot = ConfigSnapshot::capture(&project_arg(argv));
-        let loaded = match load_command(&Invocation::from_process(args.clone())) {
-            Ok(l) => l,
-            Err(msg) => {
-                eprint!("{msg}");
-                return ExitCode::FAILURE;
+        let snapshot = ConfigSnapshot::capture(Path::new(cli.dir()));
+        let project = match cli.load() {
+            Ok(p) => p,
+            Err(code) if first => return code,
+            // A broken edit of the config: the next one may repair it.
+            Err(_) => {
+                krate_diag::errln!("  waiting for a change of the config...");
+                if rt.block_on(changed(&snapshot, Path::new(cli.dir()))) {
+                    continue;
+                }
+                return ExitCode::SUCCESS;
             }
         };
         // Mirror the console into .krate/dev.log for agents (MCP get_logs),
         // across restarts.
-        if log_tee.is_none() {
-            log_tee = krate_dev::devlog::tee(std::path::Path::new(&loaded.root));
+        if logs.is_none() {
+            let files = (krate_dev::devlog::tee(&project.root), project.log("dev"));
+            // Everything prints through krate_diag::console: the logs get it
+            // from there, and the terminal is written to directly.
+            let direct = krate_dev::devlog::direct();
+            let lines = console::redirect(|stream, text| {
+                krate_dev::devlog::mirror(text);
+                console::raw(stream, text);
+            });
+            logs = Some((lines, direct, files));
         }
-        eprint!("{}", loaded.stderr);
-        let port = match &port_flag {
-            Some(v) => match v.trim().parse::<u16>() {
-                Ok(p) if p > 0 => p,
-                _ => {
-                    eprintln!(
-                        "{C_RED}Error:{C_RESET} invalid --port {v:?}: expected an integer between 1 and 65535"
-                    );
-                    return ExitCode::FAILURE;
-                }
-            },
-            None => u16::try_from(loaded.config.dev_port()).unwrap_or(3000),
-        };
+        let port = flags
+            .port
+            .unwrap_or_else(|| u16::try_from(project.config.dev_port()).unwrap_or(3000));
         // Go's devBindHost: devServer.host, then server.host, then loopback.
-        let host = host_flag.clone().unwrap_or_else(|| {
-            [&loaded.config.dev_server.host, &loaded.config.server.host]
-                .into_iter()
-                .map(|h| h.trim())
-                .find(|h| !h.is_empty())
-                .unwrap_or("127.0.0.1")
-                .to_owned()
-        });
-        if first {
-            println!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
-        } else {
-            println!("{C_BOLD}{C_CYAN}  Restarting dev server with the new settings...{C_RESET}");
+        let config = &project.config;
+        let host = [&flags.host, &config.dev_server.host, &config.server.host]
+            .into_iter()
+            .map(|h| h.trim())
+            .find(|h| !h.is_empty())
+            .unwrap_or("127.0.0.1")
+            .to_owned();
+        let live = term::caps().out.live;
+        if first && !live {
+            krate_diag::outln!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
         }
-        let mut opts = DevOptions::new(PathBuf::from(&loaded.root), loaded.config.clone());
+        let mut opts = DevOptions::new(project.root.clone(), project.config.clone());
         opts.snapshot = snapshot;
+        opts.restarted = restarted.take();
+        let invocation = cli.invocation();
+        opts.check_config = Some(Arc::new(move || {
+            krate_config::cli::load_command(&invocation).map(|_| ())
+        }));
         opts.port = port;
-        opts.port_fixed = port_flag.is_some();
+        opts.port_fixed = flags.port.is_some();
         opts.host = host.clone();
-        opts.eager = eager;
-        opts.warm = warm;
-        opts.verbose = verbose;
-        opts.env_mode = Some(loaded.flags.mode.clone());
-        if out_flag.is_some() {
-            opts.out_dir = Some(
-                krate_build::Builder::for_project(&loaded.root, loaded.config.clone()).out_dir(),
-            );
+        opts.eager = flags.eager;
+        opts.warm = flags.warm;
+        opts.verbose = flags.verbose;
+        opts.env_mode = Some(flags.mode.clone());
+        if !flags.out_dir.is_empty() {
+            opts.out_dir = Some(project.builder().out_dir());
         }
-        let open_now = open && first;
+        let open_now = flags.open && first;
         let first_ready = first;
-        let url = url_slot.clone();
         let bind_host = host.clone();
-        let show_qr = qr || loaded.config.dev_server.qr;
-        opts.on_ready = Some(Box::new(move |addr, _site| {
-            let u = format!("http://localhost:{}/", addr.port());
-            *url.lock().expect("url") = u.clone();
+        let show_qr = flags.qr || project.config.dev_server.qr;
+        let env = env_files(&project, &flags.mode);
+        let on_ready = pressed.clone();
+        opts.on_ready = Some(Box::new(move |s, _site| {
+            let port = s.addr.port();
+            let u = format!("http://localhost:{port}{}/", s.base);
+            *on_ready.url.lock().expect("url") = u.clone();
             if first_ready {
-                print_network(&bind_host, addr.port(), show_qr);
+                let network = network_urls(&bind_host, port, &lan_addresses());
+                let keys = Pressed::listen(&on_ready);
+                let header = Header {
+                    version: crate::cli::VERSION.into(),
+                    ready: s.took,
+                    local: u.clone(),
+                    network: network.iter().map(|n| format!("{n}{}/", s.base)).collect(),
+                    pages: s.pages,
+                    api_routes: s.api_routes,
+                    env,
+                    busy: s.busy,
+                    keys,
+                };
+                let text = if live {
+                    feed::header(&header)
+                } else {
+                    feed::plain_header(&header)
+                };
+                console::direct(Stream::Out, &text);
+                if show_qr && let Some(url) = network.first() {
+                    print_qr(url);
+                }
             }
             if open_now {
                 open_browser(&u);
             }
         }));
-        let restart = repl_restart.clone();
+        let on_key = pressed.clone();
         let stopping2 = stopping.clone();
         let shutdown = async move {
             tokio::select! {
                 _ = krate_serve::shutdown_signal() => {
                     stopping2.store(true, Ordering::SeqCst);
-                    println!("\n  Shutting down (press Ctrl+C again to force)...");
+                    krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
                     tokio::spawn(async {
                         krate_serve::shutdown_signal().await;
-                        eprintln!("  Forced exit.");
-                        std::process::exit(130);
+                        krate_diag::errln!("  Forced exit.");
+                        crate::display::exit(130);
                     });
                 }
-                _ = restart.notified() => {}
+                _ = on_key.quit.notified() => stopping2.store(true, Ordering::SeqCst),
+                _ = on_key.restart.notified() => {}
             }
         };
         match rt.block_on(krate_dev::run(opts, shutdown)) {
             Ok(Exit::Stopped) if stopping.load(Ordering::SeqCst) => return ExitCode::SUCCESS,
-            Ok(Exit::Stopped) => println!("  {C_YELLOW}restarting (r){C_RESET}"),
-            Ok(Exit::Restart(_)) => {}
+            Ok(Exit::Stopped) => restarted = Some(("server".into(), Instant::now())),
+            Ok(Exit::Restart(name)) => restarted = Some((name, Instant::now())),
             Err(e) => {
-                eprintln!("{C_RED}Error:{C_RESET} {e}");
+                krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
                 return ExitCode::FAILURE;
             }
         }
         first = false;
     }
+}
+
+/// The shortcuts of a running server.
+#[derive(Default)]
+struct Pressed {
+    restart: tokio::sync::Notify,
+    quit: tokio::sync::Notify,
+    url: std::sync::Mutex<String>,
+}
+
+impl Pressed {
+    /// Reads keys from now on; false where the terminal has none.
+    fn listen(this: &Arc<Self>) -> bool {
+        let Some(mut keys) = term::keys() else {
+            return false;
+        };
+        crate::display::guard_terminal();
+        let this = this.clone();
+        std::thread::Builder::new()
+            .name("krate-keys".into())
+            .spawn(move || {
+                while let Some(k) = keys.press() {
+                    this.key(k);
+                }
+            })
+            .is_ok()
+    }
+
+    fn key(&self, k: char) {
+        match k.to_ascii_lowercase() {
+            'r' => self.restart.notify_one(),
+            'q' => self.quit.notify_one(),
+            'o' => open_browser(&self.url.lock().expect("url")),
+            // For the terminal only: the logs keep what was there.
+            'c' if term::caps().out.live => console::direct(Stream::Out, "\x1b[2J\x1b[3J\x1b[H"),
+            '?' | 'h' => console::direct(
+                Stream::Out,
+                "\n  o  open the site in the browser\n  r  restart the server\n  c  clear the screen\n  q  quit\n  --host 0.0.0.0 makes the site reachable from a phone, --qr shows its address as a code\n\n",
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Waits until a file that restarts the server differs from the snapshot;
+/// false when the server is asked to stop.
+async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
+    let differs = async {
+        while before.changes(&ConfigSnapshot::capture(root)).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    };
+    tokio::select! {
+        () = differs => true,
+        _ = krate_serve::shutdown_signal() => false,
+    }
+}
+
+/// The .env files the server reads.
+fn env_files(project: &crate::cli::Project, mode: &str) -> Vec<String> {
+    let dir = match project.config.env_dir.as_str() {
+        "" => project.root.clone(),
+        d => project.root.join(d),
+    };
+    let mode = match mode {
+        "" => krate_config::Environ::from_process().mode("development"),
+        m => m.to_owned(),
+    };
+    [
+        ".env".to_owned(),
+        format!(".env.{mode}"),
+        ".env.local".to_owned(),
+        format!(".env.{mode}.local"),
+    ]
+    .into_iter()
+    .filter(|f| dir.join(f).is_file())
+    .collect()
 }
 
 /// Whether an IPv4 address is private (Go's `net.IP.IsPrivate`).
@@ -320,43 +350,21 @@ fn network_urls(bind_host: &str, port: u16, lan: &[String]) -> Vec<String> {
     }
 }
 
-/// The network URL, with a QR code for a phone (`--qr`) on a terminal, or
-/// a hint when the server is not reachable from the network (Go's
-/// `printDevNetwork`).
-fn print_network(bind_host: &str, port: u16, show_qr: bool) {
-    use std::io::IsTerminal as _;
-    const C_GREEN: &str = "\x1b[32m";
-    const C_GRAY: &str = "\x1b[90m";
-    let urls = network_urls(bind_host, port, &lan_addresses());
-    let Some(first) = urls.first() else {
-        if !matches!(
-            bind_host.trim().trim_matches(['[', ']']),
-            "" | "0.0.0.0" | "::"
-        ) {
-            println!(
-                "  {C_GRAY}network{C_RESET}    {C_GRAY}not exposed; set devServer.host to \"0.0.0.0\" (or run with --host 0.0.0.0) to test on a phone{C_RESET}"
-            );
-        }
+/// The URL as a QR code for a phone (`--qr`), where the terminal can show
+/// one; the URL itself is in the header.
+fn print_qr(url: &str) {
+    let caps = term::caps().out;
+    if !(caps.terminal && caps.color && caps.unicode) {
+        return;
+    }
+    let Some(m) = krate_dev::qr::encode(url) else {
         return;
     };
-    for u in &urls {
-        println!("  {C_GREEN}network{C_RESET}    -> {C_CYAN}{u}{C_RESET}");
-    }
-    if !show_qr {
-        println!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
-        return;
-    }
-    if !std::io::stdout().is_terminal() {
-        return;
-    }
-    let Some(m) = krate_dev::qr::encode(first) else {
-        return;
-    };
-    println!();
+    krate_diag::outln!();
     for line in krate_dev::qr::ansi_lines(&m) {
-        println!("    {line}");
+        krate_diag::outln!("    {line}");
     }
-    println!();
+    krate_diag::outln!();
 }
 
 #[cfg(test)]

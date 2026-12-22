@@ -123,6 +123,7 @@ pub fn static_params(
             at(format!(
                 "generateStaticParams could not be evaluated at build time: {e}"
             ))
+            .with_code("KR1006")
             .with_hint(
                 "return an array of params objects computed from literals, imports of the project and other build-time values",
             ),

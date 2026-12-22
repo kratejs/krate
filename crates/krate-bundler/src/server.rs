@@ -285,7 +285,7 @@ pub fn build_server_routes(
         let (secs, warnings) =
             krate_frontend::graph::route::api_max_duration(&ret.program, &src, &path);
         for w in warnings {
-            eprintln!("  {path}: {w}");
+            krate_diag::errln!("  {path}: {w}");
         }
         if secs > 0 {
             built.max_duration.insert(route.clone(), secs);

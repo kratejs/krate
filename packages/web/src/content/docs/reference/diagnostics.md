@@ -18,7 +18,7 @@ Codes are grouped by area:
 
 | Range | Area |
 |-------|------|
-| `KR1xxx` | syntax and parsing |
+| `KR1xxx` | syntax, imports and project setup |
 | `KR2xxx` | React effects, dependency arrays and hooks |
 | `KR3xxx` | class components and error boundaries |
 | `KR4xxx` | Suspense, lazy, use() and transitions |
@@ -28,9 +28,61 @@ Codes are grouped by area:
 | `KR8xxx` | islands, compiled packages and general React compatibility |
 | `KR9xxx` | routing, segment pages and rendering errors |
 
-## KR1xxx: syntax and parsing
+## KR1xxx: syntax, imports and project setup
 
-No codes are registered in this range yet.
+### KR1001
+
+**Syntax error**
+
+The file could not be parsed as JavaScript, TypeScript or JSX, so nothing after this point was read. The usual causes are a bracket, brace, quote or JSX tag that is opened and not closed, sometimes many lines before the reported position. When the hint names where something was opened, start there. Fix the first error of a file first: later ones often come from it.
+
+### KR1002
+
+**Import could not be resolved**
+
+No file or installed package has the name that is imported. For a path (`./x`, `../x` or an alias such as `@/x`), check the spelling, upper and lower case (they matter on Linux) and the `paths` of tsconfig.json. For a package, install it with your package manager; in a monorepo it has to be a dependency of this app, not only of the workspace. When the import is optional, load it with `import()` and handle the failure.
+
+### KR1003
+
+**Page has no component**
+
+A file under the pages directory is a route, and its default export is the component Krate renders for it. This file exports no component, or several without a default one. Add `export default function Page() { ... }`. A file that is not a page belongs outside the pages directory, or gets a name that starts with an underscore.
+
+### KR1004
+
+**@krate/runtime is not installed**
+
+Pages run on `@krate/runtime`, and it was not found in node_modules of the project or its parents. Run your package manager's install, and add `@krate/runtime` to package.json when it is missing there. In a checkout of Krate itself the package also has to be built. `KRATE_RUNTIME_DIST` points a build at another copy.
+
+### KR1005
+
+**Config file could not be read**
+
+krate.config.ts (or a file it imports) has a syntax error or fails while it is evaluated, so no command that needs the project's settings can run. Fix the reported position. `krate config` prints the settings once the file loads.
+
+### KR1006
+
+**generateStaticParams failed**
+
+The function that lists the pages of a dynamic route runs while the site is built, and it threw or returned something else than an array of params objects. It cannot read a request (`headers()`, `cookies()`), and what it reads (files, a database, an API) has to be reachable from the machine that builds. To render the route on request instead, remove the function and export `dynamic = "force-dynamic"`.
+
+### KR1007
+
+**No pages found**
+
+The pages directory has no file that is a page. It is `src/pages`, unless `pagesDir` in krate.config.ts names another. Pages are `.tsx`, `.jsx`, `.md` and `.mdx` files, and `.ts` or `.js` files with a default export; names that start with an underscore are not pages. Create `src/pages/index.tsx` for the home page.
+
+### KR1008
+
+**Component is not defined**
+
+A JSX tag that starts with a capital letter names a component, and no import or declaration in the file has that name, so the tag renders nothing. Import the component, or check the spelling. A tag that is meant as an HTML element is written in lower case.
+
+### KR1009
+
+**Node.js module in browser code**
+
+A component that runs in the browser imports a Node.js module (`node:fs`, `path`, `crypto` and others), which browsers do not have. Move that code to where it runs on the server: a server action, an API route under `src/api`, `generateStaticParams`, or an async server component that passes the result down as props.
 
 ## KR2xxx: React effects, dependency arrays and hooks
 

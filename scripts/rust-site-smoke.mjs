@@ -19,13 +19,14 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -209,7 +210,9 @@ const freePort = () =>
   });
 
 function run(command, args, env) {
-  const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Nothing here turns colours off: krate has to see that this is a pipe.
+  const { NO_COLOR, FORCE_COLOR, ...inherited } = process.env;
+  const child = spawn(command, args, { cwd, env: { ...inherited, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const p = { child, log: '', code: undefined };
   child.stdout.on('data', (d) => (p.log += d));
   child.stderr.on('data', (d) => (p.log += d));
@@ -223,12 +226,13 @@ function run(command, args, env) {
   return p;
 }
 
-async function cli(args, ok = 0) {
-  const p = run(krate, args);
+async function cli(args, ok = 0, env = {}) {
+  const p = run(krate, args, env);
   const late = setTimeout(() => p.child.kill(), 240_000);
   await p.done;
   clearTimeout(late);
   check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
+  if (p.log.includes('\x1b')) check(false, `krate ${args.join(' ')} writes no control sequences to a pipe`, JSON.stringify(p.log));
   return p.log;
 }
 
@@ -260,6 +264,7 @@ async function serve(name, command, args, env, visit) {
     const bad = p.log.split('\n').filter((l) => PATH_ERRORS.test(l) && !p.expected?.test(l));
     check(!bad.length, `${name} logs no path or file errors`, bad.join('\n'));
     check(p.code === undefined, `${name} is still running`, p.log);
+    check(!p.log.includes('\x1b'), `${name} writes no control sequences to a pipe`, JSON.stringify(p.log));
   } finally {
     p.child.kill();
     await Promise.race([p.done, sleep(8000)]);
@@ -450,17 +455,24 @@ await section('krate dev, edits', () =>
     await until(base, '/', (r) => r.text.includes('save-14'), 'the last of many quick saves is served', p);
     put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
     await until(base, '/', (r) => r.text.includes('hello'), 'and the file as it was again', p);
+    // What dev prints without a terminal: a line with the time per event.
+    const events = p.log.split(/\r?\n/).filter((l) => /^ {2}\d\d:\d\d:\d\d {2}\S /.test(l));
+    const lines = events.join('\n');
+    check(/ \/ +ssg +\d/.test(lines) && lines.includes('/about fixed') && lines.includes('greeting.ts'), 'dev prints a line for each page and edit', p.log);
+    check(!/\S {2}(?:x|\u00d7)\d+$/m.test(lines) && !p.log.includes('press o'), 'without a terminal there are no counts and no keys', p.log);
   }));
 
 let first;
 await section('krate build', async () => {
-  await cli(['build']);
+  const plain = await cli(['build']);
+  check(/  Done! \d+ pages \(built in /.test(plain) && !plain.includes('Total gzip'), 'build prints the page count and no size table', plain);
   first = tree(dist);
   const odd = Object.keys(first).filter((f) => /[\\:]|%5c/i.test(f));
   check(Object.keys(first).length > 20 && !odd.length, `the output has ${Object.keys(first).length} files with portable names`, odd.join('\n'));
   const leaks = Object.keys(first).filter((f) => /\.(html|js|css|json|xml)$/.test(f) && !f.startsWith('.krate/') && readFileSync(join(dist, f), 'utf8').includes(windows ? top.split('\\').at(-1) : top));
   check(!leaks.length, 'no published file has a path of this machine', leaks.join('\n'));
-  await cli(['build']);
+  const table = await cli(['build', '--table']);
+  check(table.includes('Total gzip  vs last') && table.includes('total shipped = '), 'build --table compares the sizes with the last build', table);
   const again = tree(dist);
   const differ = [...new Set([...Object.keys(first), ...Object.keys(again)])].filter((f) => !f.startsWith('.krate/') && first[f] !== again[f]);
   check(!differ.length, 'a second build gives the same files', differ.join('\n'));
@@ -488,6 +500,130 @@ await section('other commands', async () => {
   await cli(['check']);
   await cli(['doctor']);
   await cli(['config']);
+});
+
+await section('krate build --watch', async () => {
+  const p = run(krate, ['build', '--watch']);
+  const page = (rel) => (existsSync(join(dist, rel)) ? readFileSync(join(dist, rel), 'utf8') : '');
+  const waitFor = async (test, what) => {
+    const end = Date.now() + 60_000;
+    while (!test() && p.code === undefined && Date.now() < end) await sleep(100);
+    check(test(), what, p.log);
+  };
+  try {
+    await waitFor(() => p.log.includes('watching for changes'), 'the first build finishes');
+    put('src/lib/greeting.ts', "export const greeting = 'watched';\n");
+    await waitFor(() => page('index.html').includes('watched'), 'an edit is built');
+    put('../shared/name.ts', "export const shared = 'shared watched';\n");
+    await waitFor(() => page('index.html').includes('shared watched'), 'an edit outside the app folder is built');
+    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
+    put('../shared/name.ts', files['../shared/name.ts']);
+    await waitFor(() => page('index.html').includes('hello') && page('index.html').includes('shared code'), 'and the files as they were');
+    await sleep(1500);
+    const builds = p.log.split('  Building ').length;
+    await sleep(1500);
+    check(p.log.split('  Building ').length === builds, 'a build does not start another one', p.log);
+  } finally {
+    p.child.kill();
+    await Promise.race([p.done, sleep(8000)]);
+  }
+});
+
+await section('types, typecheck, upgrade and plugin', async () => {
+  for (const f of ['src/krate-env.d.ts', '.krate/types']) rmSync(join(dir, f), { recursive: true, force: true });
+  await cli(['types']);
+  const routes = readFileSync(join(dir, '.krate/types/routes.d.ts'), 'utf8');
+  check(routes.includes('`/posts/${string}`') && routes.includes('"src/pages/(group)/grouped.tsx"') && !routes.includes('\\'), 'types lists the routes, with "/" in its paths', routes);
+  check(readFileSync(join(dir, 'src/krate-env.d.ts'), 'utf8').includes('"../.krate/types/routes.js"'), 'types writes src/krate-env.d.ts');
+
+  // The TypeScript of this repository, on the declarations and a page that
+  // uses them: the smoke project itself is not written to be type-checked.
+  const typescript = ['typescript', 'typescript7'].map((n) => join(repo, 'node_modules', n)).find(existsSync);
+  if (check(typescript, 'the repository has TypeScript')) {
+    symlinkSync(realpathSync(typescript), join(modules, 'typescript'), 'junction');
+    const config = readFileSync(join(dir, 'tsconfig.json'));
+    put('src/typed.ts', "import type { Route, RouteParams } from '../.krate/types/routes.js';\nexport const about: Route = '/about';\nexport const post: RouteParams['/posts/[slug]'] = { slug: 'first' };\n");
+    put('tsconfig.json', '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","types":[]},"files":["src/krate-env.d.ts","src/typed.ts"]}');
+    check((await cli(['typecheck'])).includes('No type errors'), 'the declarations type-check');
+    put('src/typed.ts', "import type { Route } from '../.krate/types/routes.js';\nexport const about: Route = '/abuot';\n");
+    const wrong = await cli(['typecheck'], 1);
+    check(/src\/typed\.ts\(2,14\): error TS(2322|2820): Type .*abuot/.test(wrong), 'typecheck reports a link to no page', wrong);
+    writeFileSync(join(dir, 'tsconfig.json'), config);
+    rmSync(join(dir, 'src/typed.ts'));
+  }
+
+  // A package manager as npm installs them (a .cmd file on Windows) and a
+  // registry on this machine.
+  const bin = join(top, 'bin dir');
+  mkdirSync(bin);
+  // For @krate/core it does what npm does: the package folder is moved aside,
+  // written again and the old one deleted.
+  writeFileSync(join(bin, 'fake.cjs'), `const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_PM_LOG, args.join(' ') + '\\n');
+const pkg = process.env.FAKE_PM_REPLACES;
+if (pkg) {
+  const old = pkg + '-old';
+  fs.renameSync(pkg, old);
+  if (process.env.FAKE_PM_FAILS) {
+    fs.renameSync(old, pkg);
+    process.exit(3);
+  }
+  fs.mkdirSync(pkg + '/bin', { recursive: true });
+  for (const f of fs.readdirSync(old + '/bin')) fs.writeFileSync(pkg + '/bin/' + f, 'new');
+  fs.rmSync(old, { recursive: true });
+}
+`);
+  writeFileSync(join(bin, 'yarn'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
+  if (windows) writeFileSync(join(bin, 'yarn.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
+  const log = join(top, 'pm.log');
+  const registry = createHttpServer((req, res) => res.end(JSON.stringify({ version: '9.9.9', url: req.url })));
+  await new Promise((r) => registry.listen(0, '127.0.0.1', r));
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+  const env = {
+    [pathKey]: `${bin}${delimiter}${process.env[pathKey]}`,
+    FAKE_PM_LOG: log,
+    npm_config_registry: `http://127.0.0.1:${registry.address().port}`,
+  };
+  const manifest = files['package.json'].replace('"type"', '"packageManager":"yarn@1.22.22","type"').replace('"dependencies":{', '"dependencies":{"@krate/runtime":"0.1.0",');
+  put('package.json', manifest);
+  const plan = await cli(['upgrade', '--dry-run'], 0, env);
+  check(plan.includes('latest resolves to v9.9.9') && !existsSync(log), 'upgrade --dry-run plans the latest version', plan);
+  await cli(['upgrade'], 0, env);
+  await cli(['plugin', 'add', '@smoke/krate-plugin@^1.0.0'], 0, env);
+  const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+  check(calls === 'add @krate/runtime@9.9.9\nadd @smoke/krate-plugin@^1.0.0\n', 'upgrade and plugin add run the package manager', calls);
+
+  // krate from node_modules replaces its own package. Windows does not let
+  // the file of a running program be replaced.
+  const pkg = join(modules, `@krate/core-${process.platform}-${process.arch}`);
+  const own = join(pkg, 'bin', windows ? 'krate.exe' : 'krate');
+  mkdirSync(dirname(own), { recursive: true });
+  copyFileSync(krate, own);
+  const upgrade = async (ok, extra) => {
+    const p = run(own, ['upgrade', '9.9.9'], { ...env, FAKE_PM_REPLACES: pkg, ...extra });
+    await p.done;
+    check(p.code === ok, `an installed krate upgrades itself with ${ok} (${p.code})`, p.log);
+  };
+  await upgrade(1, { FAKE_PM_FAILS: '1' });
+  const still = run(own, ['version']);
+  await still.done;
+  check(still.code === 0 && still.log.includes('krate v'), 'krate still runs after a failed upgrade', still.log);
+  await upgrade(0);
+  check(statSync(own).size === 3 && !existsSync(`${pkg}-old`), 'the package manager replaced the running krate');
+  if (windows) {
+    // What the upgrades moved away is deleted by the next krate, from any
+    // place under node_modules.
+    const moved = () => (existsSync(join(tmpdir(), 'krate-old')) ? readdirSync(join(tmpdir(), 'krate-old')) : []);
+    check(moved().length > 0, 'the running file was moved away');
+    rmSync(own);
+    copyFileSync(krate, own);
+    await run(own, ['version']).done;
+    check(!moved().length, 'the next krate deletes it', moved().join('\n'));
+  }
+  rmSync(pkg, { recursive: true });
+  put('package.json', files['package.json']);
+  registry.close();
 });
 
 await section('krate deploy --target node', async () => {

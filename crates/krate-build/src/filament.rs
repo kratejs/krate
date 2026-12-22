@@ -20,6 +20,7 @@ pub fn matc() -> Matc {
 
 #[allow(deprecated)]
 fn download(url: &str, bin: &Path) -> Result<(), String> {
+    let _doing = krate_diag::progress::phase("downloading the shader compiler", None);
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))

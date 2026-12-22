@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use crate::CodeInfo;
 
 const RANGE_TITLES: [&str; 9] = [
-    "KR1xxx: syntax and parsing",
+    "KR1xxx: syntax, imports and project setup",
     "KR2xxx: React effects, dependency arrays and hooks",
     "KR3xxx: class components and error boundaries",
     "KR4xxx: Suspense, lazy, use() and transitions",

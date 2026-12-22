@@ -229,7 +229,7 @@ impl Pending {
                 None
             }
             Err(e) => {
-                eprintln!("  [krate] {e}");
+                krate_diag::errln!("  [krate] {e}");
                 self.frames = None;
                 None
             }
@@ -603,7 +603,7 @@ fn html_response(status: StatusCode, cache: &str, body: Body) -> Response {
 }
 
 fn unavailable(e: &SidecarError, route: &str) -> Response {
-    eprintln!("  [krate] SSR renderer unavailable ({route}): {e}");
+    krate_diag::errln!("  [krate] SSR renderer unavailable ({route}): {e}");
     let mut r = html_response(
         StatusCode::SERVICE_UNAVAILABLE,
         "no-store",
@@ -629,7 +629,7 @@ async fn status_response(app: &App, r: &Rendered, req: &PageRequest, route: &str
         }
         _ => {
             for e in &r.meta.errors {
-                eprintln!("  [krate] render error ({route}): {e}");
+                krate_diag::errln!("  [krate] render error ({route}): {e}");
             }
             let mut res = app
                 .status_page(
@@ -729,7 +729,7 @@ pub async fn serve_page(
     let shell = match app.site.shell(&page) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("  [krate] reading the shell of {}: {e}", page.route);
+            krate_diag::errln!("  [krate] reading the shell of {}: {e}", page.route);
             return app
                 .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req, None)
                 .await;
@@ -754,7 +754,7 @@ pub async fn serve_page(
                 Ok(r) if r.status != 200 => status_response(app, &r, &req, &page.route).await,
                 Ok(r) => {
                     for e in &r.meta.errors {
-                        eprintln!("  [krate] render error ({}): {e}", page.route);
+                        krate_diag::errln!("  [krate] render error ({}): {e}", page.route);
                     }
                     let body = if head_only {
                         Body::empty()
@@ -813,7 +813,7 @@ pub async fn serve_page(
             tokio::spawn(async move {
                 let meta = assemble(&shell, &mut pending, None, &mut Stream(tx)).await;
                 for e in &meta.errors {
-                    eprintln!("  [krate] render error ({route}): {e}");
+                    krate_diag::errln!("  [krate] render error ({route}): {e}");
                 }
             });
             html_response(StatusCode::OK, "no-store", body)
@@ -856,7 +856,7 @@ async fn serve_page_hole(
         let mut buf = Buffer(Vec::with_capacity(shell.text().len() + 4096));
         let meta = assemble(&shell, &mut pending, Some(&f), &mut buf).await;
         for e in &meta.errors {
-            eprintln!("  [krate] render error ({}): {e}", page.route);
+            krate_diag::errln!("  [krate] render error ({}): {e}", page.route);
         }
         return html_response(StatusCode::OK, "no-store", Body::full(buf.0));
     }
@@ -865,7 +865,7 @@ async fn serve_page_hole(
     tokio::spawn(async move {
         let meta = assemble(&shell, &mut pending, Some(&f), &mut Stream(tx)).await;
         for e in &meta.errors {
-            eprintln!("  [krate] render error ({route}): {e}");
+            krate_diag::errln!("  [krate] render error ({route}): {e}");
         }
     });
     html_response(StatusCode::OK, "no-store", body)
@@ -906,7 +906,7 @@ fn refresh_holes(
                 p.cache = Some(cache);
                 while p.pull().await.is_some() {}
             }
-            Err(e) => eprintln!("  [krate] PPR refresh of {} failed: {e}", page.route),
+            Err(e) => krate_diag::errln!("  [krate] PPR refresh of {} failed: {e}", page.route),
         }
         drop(guards);
     });
@@ -929,7 +929,7 @@ async fn serve_isr(
                 tokio::spawn(async move {
                     let _guard = guard;
                     if let Err(e) = isr_render(&app, &page, &params, &req, &shell, &key).await {
-                        eprintln!("  [krate] ISR refresh of {} failed: {e}", page.route);
+                        krate_diag::errln!("  [krate] ISR refresh of {} failed: {e}", page.route);
                     }
                 });
             }
@@ -949,7 +949,7 @@ async fn serve_isr(
         // fallback falls through to the 500 status response below.
         Ok((r, _)) if r.status >= 500 && shell.has_baked_page() => {
             for e in &r.meta.errors {
-                eprintln!("  [krate] render error ({}): {e}", page.route);
+                krate_diag::errln!("  [krate] render error ({}): {e}", page.route);
             }
             let html = shell.baked_page();
             let body = if req.method == Method::HEAD {

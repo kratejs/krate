@@ -152,7 +152,7 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
         .find('\n')
         .map_or(source.len(), |i| offset + i);
     let line = source[..offset].matches('\n').count() as i64 + 1;
-    let col = source[line_start..offset].chars().count() as i64 + 1;
+    let col = source[line_start..offset].encode_utf16().count() as i64 + 1;
     let mut d = Diagnostic::new(
         path,
         line,
@@ -160,19 +160,42 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
         e.message.to_string(),
         e.help.as_deref().unwrap_or(""),
         &source[line_start..line_end],
-    );
+    )
+    .with_code("KR1001");
     if d.hint.is_empty()
         && let Some(second) = labels.get(1)
     {
         let at = (second.offset() as usize).min(source.len());
         let l = source[..at].matches('\n').count() + 1;
         let c = source[source[..at].rfind('\n').map_or(0, |i| i + 1)..at]
-            .chars()
+            .encode_utf16()
             .count()
             + 1;
-        d.hint = format!("{} ({l}:{c})", second.label().unwrap_or("related"));
+        d.hint = match second.label() {
+            Some("Opened here") => {
+                let end = (at + second.len() as usize).min(source.len());
+                opened_here(source.get(at..end).unwrap_or(""), l, c)
+            }
+            label => format!("{} ({l}:{c})", label.unwrap_or("related")),
+        };
     }
     d
+}
+
+/// The hint for a tag or bracket without its end, from the text the parser
+/// points at: a tag's name, or the bracket.
+fn opened_here(text: &str, line: usize, col: usize) -> String {
+    let (open, close) = match text.chars().next() {
+        Some('<') => ("<>".to_owned(), "</>".to_owned()),
+        Some('(') => ("(".to_owned(), ")".to_owned()),
+        Some('[') => ("[".to_owned(), "]".to_owned()),
+        Some('{') => ("{".to_owned(), "}".to_owned()),
+        Some(c) if c.is_alphabetic() || matches!(c, '_' | '$') => {
+            (format!("<{text}>"), format!("</{text}>"))
+        }
+        _ => return format!("opened here ({line}:{col})"),
+    };
+    format!("{open} was opened here ({line}:{col}); close it with {close}")
 }
 
 /// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
@@ -335,7 +358,8 @@ pub fn compile_module_full(
                     continue;
                 };
                 if class.body.body.iter().any(|own| {
-                    own.r#static() == member.r#static() && own.static_name().as_ref() == Some(&name)
+                        own.r#static() == member.r#static()
+                            && own.static_name().as_ref() == Some(&name)
                 }) {
                     continue;
                 }
@@ -636,6 +660,36 @@ fn invalid_output(path: &str) -> impl Fn(&oxc_diagnostics::OxcDiagnostic) -> Dia
 
 #[cfg(test)]
 mod invalid_output_tests {
+    #[test]
+    fn a_tag_or_bracket_left_open_is_named() {
+        let hint = |src: &str| {
+            let alloc = oxc_allocator::Allocator::default();
+            let ret = oxc_parser::Parser::new(&alloc, src, oxc_span::SourceType::tsx()).parse();
+            let e = ret.diagnostics.errors().next().expect("a syntax error");
+            super::syntax_error("a.tsx", src, e).hint
+        };
+        for (src, expected) in [
+            (
+                "const a = (\n  <h1 id=\"x\">Prices</h2>\n);",
+                "<h1> was opened here (2:4); close it with </h1>",
+            ),
+            (
+                "const a = <Tabs.Item>x</Tabs>;",
+                "<Tabs.Item> was opened here (1:12); close it with </Tabs.Item>",
+            ),
+            (
+                "const a = <>x</p>;",
+                "<> was opened here (1:11); close it with </>",
+            ),
+            (
+                "const a = [1, 2;",
+                "[ was opened here (1:11); close it with ]",
+            ),
+        ] {
+            assert_eq!(hint(src), expected, "{src}");
+        }
+    }
+
     // KR5004 is "controlled form field without onChange"; generated code
     // that does not parse is an internal error with Go's hint instead.
     #[test]
