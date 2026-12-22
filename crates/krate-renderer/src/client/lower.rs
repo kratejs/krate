@@ -116,17 +116,15 @@ pub(crate) struct Lower<'a, 's> {
     pub render_returns: u32,
     /// Functions entered since the render region started.
     pub fn_depth_in_render: u32,
-    /// Bindings imported from local modules (compiled the same way).
     pub inherited: FxHashMap<u32, Vec<ClassElement<'a>>>,
     pub row_functions: FxHashMap<SymbolId, Expression<'a>>,
-    pub local_imports: FxHashSet<SymbolId>,
     /// Module-level signal and memo getters, declared here or imported:
     /// a call to one is a reactive read.
     pub reactive: FxHashSet<SymbolId>,
     /// Resources and what holds them.
     pub live: super::live::LiveValues,
-    /// Bindings imported from packages (not compiled here).
-    pub package_imports: FxHashSet<SymbolId>,
+    /// The imported custom hooks compiled as this module is.
+    pub hook_imports: super::HookImports,
     /// Local functions listed in a hook's dependency array.
     pub dep_functions: FxHashSet<SymbolId>,
     /// Bindings of `useRef` results.
@@ -206,10 +204,9 @@ impl<'a, 's> Lower<'a, 's> {
             fn_depth_in_render: 0,
             inherited: FxHashMap::default(),
             row_functions: FxHashMap::default(),
-            local_imports: FxHashSet::default(),
             reactive: FxHashSet::default(),
             live: Default::default(),
-            package_imports: FxHashSet::default(),
+            hook_imports: Default::default(),
             dep_functions: FxHashSet::default(),
             ref_symbols: FxHashSet::default(),
             list_row_root: false,
@@ -999,6 +996,7 @@ impl<'a, 's> Lower<'a, 's> {
                 if let Expression::CallExpression(c) = es.expression.without_parentheses()
                     && (self.imports.is_lifecycle_call(self.scoping, &c.callee)
                         || self.creates(&c.callee).is_some()
+                        || self.is_custom_hook_callee(&c.callee)
                         || matches!(
                             c.callee.without_parentheses(),
                             Expression::Identifier(id) if is_hook_name(id.name.as_str())
@@ -1900,19 +1898,38 @@ impl<'a> Lower<'a, '_> {
     /// Whether a callee is a custom hook compiled with the thunk-argument
     /// convention (declared here or imported from a local module).
     pub fn is_custom_hook_callee(&self, callee: &Expression<'a>) -> bool {
-        let Expression::Identifier(id) = callee.without_parentheses() else {
-            return false;
+        self.hook_arguments(callee).is_some()
+    }
+
+    /// The arguments a call of a custom hook must pass; None for another
+    /// callee.
+    fn hook_arguments(&self, callee: &Expression<'a>) -> Option<usize> {
+        let id = match callee.without_parentheses() {
+            Expression::Identifier(id) => id,
+            // `cart.useCart()` of a namespace import.
+            Expression::StaticMemberExpression(m) => {
+                let Expression::Identifier(ns) = m.object.without_parentheses() else {
+                    return None;
+                };
+                let members = self.hook_imports.members.get(&self.symbol_of(ns)?)?;
+                return members.get(m.property.name.as_str()).copied();
+            }
+            _ => return None,
         };
+        let sym = self.symbol_of(id)?;
+        if let Some(n) = self.hook_imports.named.get(&sym) {
+            return Some(*n);
+        }
         if !is_hook_name(id.name.as_str()) {
-            return false;
+            return None;
         }
-        match self.symbol_of(id) {
-            // A runtime router hook returns a getter (Go's routerHooks).
-            Some(sym) if self.imports.is_router_hook(sym) => true,
-            // A binding of this module, or imported from a local module.
-            Some(sym) => !self.package_imports.contains(&sym) && self.imports.kind(sym).is_none(),
-            None => false,
-        }
+        // A runtime router hook returns a getter (Go's routerHooks).
+        let router = self.imports.is_router_hook(sym);
+        let imported = self
+            .scoping
+            .symbol_flags(sym)
+            .contains(oxc_syntax::symbol::SymbolFlags::Import);
+        (router || !imported).then(|| self.fns.hook_arguments.get(&sym).copied().unwrap_or(0))
     }
 
     /// Wraps a custom hook call's arguments in getters.
@@ -1931,11 +1948,19 @@ impl<'a> Lower<'a, '_> {
             }
             return;
         }
+        let needed = self.hook_arguments(&c.callee).unwrap_or(0);
         for a in c.arguments.iter_mut() {
             if let Some(x) = a.as_expression_mut() {
                 let v = x.take_in(&self.g);
                 let v = self.lowered(v);
                 *x = self.thunk(v);
+            }
+        }
+        // The hook calls every parameter without a default.
+        if !c.arguments.iter().any(Argument::is_spread) {
+            while c.arguments.len() < needed {
+                let none = self.thunk(self.g.undefined());
+                c.arguments.push(Argument::from(none));
             }
         }
     }

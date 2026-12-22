@@ -330,7 +330,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     resource stay reads wherever it went (`client/live.rs` follows it through
     aliases, functions and imports), destructured props stay
     live reads of the props object, custom hooks take getter arguments and
-    return derived values. Class components run on the runtime's class
+    return derived values. What an import is depends on the file it
+    resolves to and where the hook is defined (`ClientCompiler::compiles`,
+    `client/hook_exports.rs`), never on the text of the specifier. Class components run on the runtime's class
     controller (`__krateClass`).
   - JSX becomes `h()` calls whose changing attributes are bindings. Component
     elements are descriptions (`el`) instantiated where they are placed, so

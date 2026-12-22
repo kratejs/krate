@@ -403,6 +403,48 @@ impl AssetRoots {
     }
 }
 
+/// What an exported hook is, the surest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hook {
+    /// From a module that is not compiled here: called as written.
+    Foreign,
+    /// A value made in a compiled module (`create(...)`).
+    Unknown,
+    /// Compiled here, with the arguments its callers must pass.
+    Compiled(usize),
+}
+
+/// The members of namespace imports that a module calls (`ns.useCart()`).
+fn member_calls<T>(
+    program: &oxc_ast::ast::Program<'_>,
+    namespaces: &BTreeMap<String, T>,
+) -> BTreeSet<(String, String)> {
+    use oxc_ast::ast::{CallExpression, Expression};
+    use oxc_ast_visit::{Visit, walk};
+    struct Calls<'n, T> {
+        namespaces: &'n BTreeMap<String, T>,
+        found: BTreeSet<(String, String)>,
+    }
+    impl<'a, T> Visit<'a> for Calls<'_, T> {
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(m) = c.callee.without_parentheses()
+                && let Expression::Identifier(ns) = m.object.without_parentheses()
+                && self.namespaces.contains_key(ns.name.as_str())
+            {
+                self.found
+                    .insert((ns.name.to_string(), m.property.name.to_string()));
+            }
+            walk::walk_call_expression(self, c);
+        }
+    }
+    let mut calls = Calls {
+        namespaces,
+        found: BTreeSet::new(),
+    };
+    calls.visit_program(program);
+    calls.found
+}
+
 /// An imported asset: the bytes that were hashed are the bytes published.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
@@ -476,6 +518,8 @@ pub struct ClientCompiler {
     /// exports, by path, and whether its imports can lead to one.
     live_exports: Mutex<BTreeMap<String, Arc<BTreeMap<String, client::Live>>>>,
     leads_to_live: Mutex<BTreeMap<String, bool>>,
+    /// The custom hooks each module compiled here exports, by path.
+    hook_exports: Mutex<BTreeMap<String, Arc<client::HookExports>>>,
     /// Exported renderer components of a module (see `renderer_exports_of`).
     renderer_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// Runtime globals (`globalThis.<name>`) read transitively by each `krate.vendor` file.
@@ -553,6 +597,7 @@ impl ClientCompiler {
             reactive_exports: Default::default(),
             live_exports: Default::default(),
             leads_to_live: Default::default(),
+            hook_exports: Default::default(),
             renderer_exports: Default::default(),
             vendor_globals: Default::default(),
             metadata: Default::default(),
@@ -798,7 +843,9 @@ impl ClientCompiler {
         let mut renderers = self.renderer_exports.lock().expect("renderer exports");
         let mut live = self.live_exports.lock().expect("live exports");
         let mut leads = self.leads_to_live.lock().expect("live imports");
+        let mut hooks = self.hook_exports.lock().expect("hook exports");
         for p in paths {
+            hooks.remove(p);
             live.remove(p);
             leads.remove(p);
             modules.remove(p);
@@ -868,7 +915,8 @@ impl ClientCompiler {
             source
         };
         let source = crate::show_if::lower(path, &source).unwrap_or(source);
-        let source = crate::hook_calls::lower(path, &source).unwrap_or(source);
+        let imported = |s: &str| self.resolved_imports(path, s).hooks;
+        let source = crate::hook_calls::lower(path, &source, &imported).unwrap_or(source);
         crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 
@@ -965,6 +1013,150 @@ impl ClientCompiler {
         names
     }
 
+    /// Whether the client compiler compiles the module at `path`: the
+    /// project's sources, those of workspace packages and of Krate's own
+    /// packages. Everything else is bundled as it is: installed packages,
+    /// `krate.vendor` code and compiled JavaScript.
+    ///
+    /// This decides what an import is, never the text of its specifier: an
+    /// alias (`@/cart`, `#cart`, `lib/cart`) can name a project file, and a
+    /// package name can be a link to a workspace package.
+    pub(crate) fn compiles(&self, path: &str) -> bool {
+        let linked = in_node_modules(path)
+            .then(|| krate_diag::paths::canonicalize(path).ok())
+            .flatten();
+        let path = linked.as_ref().and_then(|p| p.to_str()).unwrap_or(path);
+        let built = path.ends_with(".js")
+            && Path::new(path)
+                .components()
+                .any(|c| c.as_os_str() == "dist");
+        is_script(path)
+            && !path.ends_with(".d.ts")
+            && !built
+            && !is_vendor_file(path)
+            && (!in_node_modules(path) || is_krate_package_source(&self.tiers, path))
+    }
+
+    /// The imports of `source` that are compiled here, and which of them
+    /// are custom hooks, by following each to where it is defined.
+    pub(crate) fn resolved_imports(&self, path: &str, source: &str) -> client::ResolvedImports {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let mut out = client::ResolvedImports::default();
+        if !source.contains("import") {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        let mut namespaces = BTreeMap::new();
+        for stmt in &ret.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(spec) = d.source.value.as_str() else {
+                continue;
+            };
+            if d.import_kind.is_type() || client::is_runtime_api_source(spec) {
+                continue;
+            }
+            let Some(target) = self.tiers.resolve(path, spec) else {
+                // Reported where the module is bundled.
+                if krate_diag::paths::is_path_specifier(spec) {
+                    out.source.insert(spec.to_owned());
+                }
+                continue;
+            };
+            if !self.compiles(&target) {
+                continue;
+            }
+            out.source.insert(spec.to_owned());
+            // A hook that cannot be followed to its definition is one of the
+            // project by its name; Krate's packages say what theirs are.
+            let krate = is_krate_source_package(package_name(spec));
+            let mut add = |imported: &str, local: String| {
+                if let Some(n) = self.hook_arguments(&target, imported, &local, krate) {
+                    out.hooks.insert(local, n);
+                }
+            };
+            for s in d.specifiers.iter().flatten() {
+                let local = s.local().name.to_string();
+                match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        add(s.imported.name().as_str(), local);
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => add("default", local),
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                        namespaces.insert(local, (target.clone(), krate));
+                    }
+                }
+            }
+        }
+        if !namespaces.is_empty() {
+            for (ns, member) in member_calls(&ret.program, &namespaces) {
+                let (target, krate) = &namespaces[&ns];
+                if let Some(n) = self.hook_arguments(target, &member, &member, *krate) {
+                    out.hooks.insert(format!("{ns}.{member}"), n);
+                }
+            }
+        }
+        out
+    }
+
+    /// The arguments callers of a compiled hook must pass; None when the
+    /// import `local` is no hook that is compiled here.
+    fn hook_arguments(&self, target: &str, name: &str, local: &str, krate: bool) -> Option<usize> {
+        match self.hook_of(target, name, 0) {
+            Some(Hook::Compiled(n)) => Some(n),
+            Some(Hook::Foreign) => None,
+            Some(Hook::Unknown) | None => (!krate && client::is_hook_name(local)).then_some(0),
+        }
+    }
+
+    /// What the export `name` of the module at `path` is; None when the
+    /// module exports no hook under that name.
+    fn hook_of(&self, path: &str, name: &str, depth: usize) -> Option<Hook> {
+        if depth > 16 {
+            return None;
+        }
+        if !self.compiles(path) {
+            return Some(Hook::Foreign);
+        }
+        let exports = self.hook_exports_of(path);
+        let follow = |spec: &str, name: &str| match self.tiers.resolve(path, spec) {
+            Some(target) => self.hook_of(&target, name, depth + 1),
+            None => Some(Hook::Foreign),
+        };
+        match exports.names.get(name) {
+            Some(client::HookExport::Hook(n)) => Some(Hook::Compiled(*n)),
+            Some(client::HookExport::Unknown) => Some(Hook::Unknown),
+            Some(client::HookExport::From { specifier, name }) => follow(specifier, name),
+            // What a package exports is not known: a module that is
+            // compiled here wins.
+            None => exports
+                .stars
+                .iter()
+                .filter_map(|spec| follow(spec, name))
+                .max(),
+        }
+    }
+
+    fn hook_exports_of(&self, path: &str) -> Arc<client::HookExports> {
+        if let Some(e) = self.hook_exports.lock().expect("hook exports").get(path) {
+            return e.clone();
+        }
+        let exports = self
+            .read(path)
+            .map(|source| client::hook_exports(path, &source))
+            .unwrap_or_default();
+        let exports = Arc::new(exports);
+        self.hook_exports
+            .lock()
+            .expect("hook exports")
+            .insert(path.to_owned(), exports.clone());
+        exports
+    }
+
     /// The local names `source` imports that are module-level signal or
     /// memo getters of the project modules they come from, and as `name()`
     /// the functions that create state (see `client::created_by`).
@@ -988,7 +1180,7 @@ impl ClientCompiler {
             let Some(target) = self.tiers.resolve(path, spec) else {
                 continue;
             };
-            if in_node_modules(&target) {
+            if !self.compiles(&target) {
                 continue;
             }
             let exports = self.reactive_exports_of(&target, 0);
@@ -1024,7 +1216,7 @@ impl ClientCompiler {
             names = found.names;
             for (exported, spec, imported) in found.calls {
                 if let Some(target) = self.tiers.resolve(path, &spec)
-                    && !in_node_modules(&target)
+                    && self.compiles(&target)
                     && self
                         .reactive_exports_of(&target, depth + 1)
                         .contains(&client::created_by(&imported))
@@ -1036,7 +1228,7 @@ impl ClientCompiler {
                 let Some(target) = self.tiers.resolve(path, &spec) else {
                     continue;
                 };
-                if in_node_modules(&target) {
+                if !self.compiles(&target) {
                     continue;
                 }
                 let inner = self.reactive_exports_of(&target, depth + 1);
@@ -1151,7 +1343,11 @@ impl ClientCompiler {
                     }
                 }
             }
-            let imported = self.live_imports(path, &source, depth);
+            let imported = client::ImportFacts {
+                live: self.live_imports(path, &source, depth),
+                resolved: Some(self.resolved_imports(path, &source)),
+                ..Default::default()
+            };
             names.extend(client::live_exports(path, &source, &imported));
         }
         let names = Arc::new(names);
@@ -1173,7 +1369,7 @@ impl ClientCompiler {
         let mut queue = vec![path.to_owned()];
         let mut found = false;
         while let Some(p) = queue.pop() {
-            if in_node_modules(&p) || !krate_ir::modules::is_source_path(&p) {
+            if !self.compiles(&p) {
                 continue;
             }
             let known = self
@@ -1332,6 +1528,7 @@ impl ClientCompiler {
         // Reads of signals other modules export render reactively.
         let reactive = self.reactive_imports(path, source);
         let live = self.live_imports(path, source, 0);
+        let resolved = self.resolved_imports(path, source);
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);
@@ -1341,6 +1538,9 @@ impl ClientCompiler {
             }
             for (name, live) in &live {
                 key.push_str(&format!("\0live:{name}:{live:?}"));
+            }
+            if !resolved.hooks.is_empty() {
+                key.push_str(&format!("\0hooks:{:?}", resolved.hooks));
             }
             if source.contains(".env") {
                 key.push('\0');
@@ -1405,10 +1605,13 @@ impl ClientCompiler {
         } = extract(path, &blanked, &self.tiers);
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
-        let renderers = self.renderer_imports(path, source);
-        let mut client = match client::compile_module_full(
-            &self.root, path, &code, &reactive, &live, &renderers,
-        ) {
+        let imports = client::ImportFacts {
+            renderers: self.renderer_imports(path, source),
+            reactive: reactive.clone(),
+            live: live.clone(),
+            resolved: Some(resolved.clone()),
+        };
+        let mut client = match client::compile_module_full(&self.root, path, &code, &imports) {
             Ok(mut m) => {
                 if let Some(manifest) = &self.manifest {
                     let sealed = self.facade.get();
@@ -1444,7 +1647,7 @@ impl ClientCompiler {
                 path,
                 source,
                 &self.base_path,
-                &renderers,
+                &imports.renderers,
             ));
         }
         let m = Arc::new(CompiledModule {
@@ -2206,19 +2409,7 @@ impl SourceTransform for KrateTransform {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(Ok(stylesheet_module(&sheet)));
         }
-        if (in_node_modules(path) && !is_krate_package_source(&self.compiler.tiers, path))
-            || is_vendor_file(path)
-            || !is_script(path)
-            || path.ends_with(".d.ts")
-        {
-            return None;
-        }
-        // Workspace packages that ship compiled JavaScript stay as they are.
-        if Path::new(path)
-            .components()
-            .any(|c| c.as_os_str() == "dist")
-            && path.ends_with(".js")
-        {
+        if !self.compiler.compiles(path) {
             return None;
         }
         // A Markdown module is compiled from its page module.

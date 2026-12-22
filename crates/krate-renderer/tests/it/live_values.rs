@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use krate_renderer::client::{Live, compile_module, compile_module_full, live_exports};
+use krate_renderer::client::{
+    ImportFacts, Live, compile_module, compile_module_full, live_exports,
+};
 
 /// The compiled module on one line.
 fn flat(code: &str) -> String {
@@ -20,9 +22,10 @@ fn page_with(imports: &str, setup: &str, markup: &str, live: &BTreeMap<String, L
         Path::new(""),
         "page.tsx",
         &source,
-        &Default::default(),
-        live,
-        &Default::default(),
+        &ImportFacts {
+            live: live.clone(),
+            ..Default::default()
+        },
     )
     .unwrap_or_else(|e| panic!("{e:#?}\n{source}"));
     flat(&m.code)
@@ -162,7 +165,7 @@ fn a_read_does_not_make_the_resource_again() {
 #[test]
 fn reads_are_live_through_imports() {
     let user = "import { createResource as make } from '@krate/runtime';\nexport const [shared, actions] = make(1, load);\nexport function createUser(id) { const [r, a] = make(id, load); return [r, a]; }\nconst all = make(1, load);\nexport { all as everything };\nexport default (id) => make(id, load)[0];\nexport const plain = () => ({ state: 'NY' });";
-    let exports = live_exports("user.ts", user, &BTreeMap::new());
+    let exports = live_exports("user.ts", user, &ImportFacts::default());
     assert_eq!(
         exports.keys().map(String::as_str).collect::<Vec<_>>(),
         ["createUser", "default", "everything", "shared"]
