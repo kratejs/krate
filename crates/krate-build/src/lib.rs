@@ -197,6 +197,8 @@ pub struct Builder {
     pub env_mode: Option<String>,
     /// Also print what plugins log for debugging (`KRATE_VERBOSE` does too).
     pub verbose: bool,
+    /// The build is for a host that runs no code of the site.
+    pub static_host: bool,
 }
 
 impl Builder {
@@ -215,6 +217,7 @@ impl Builder {
             dev_mode: false,
             env_mode: None,
             verbose: false,
+            static_host: false,
         }
     }
 
@@ -314,6 +317,9 @@ impl Builder {
         cfg.out_dir = self.out_dir();
         cfg.minify = self.config.minify;
         cfg.spa = self.config.spa.unwrap_or(true);
+        cfg.static_host = self.static_host
+            || self.config.output == "static"
+            || self.config.deploy.target == "gh-pages";
         cfg.react_islands = self.config.react.islands.clone();
         cfg.compat = krate_css::signals::StyleMode::parse(&self.config.compat.mode_or_default());
         cfg.ua_documents =
@@ -861,9 +867,15 @@ impl Builder {
         drop(doing);
         diagnostics.extend(meta.diagnostics);
         write_plugin_files(&staging, meta.files)?;
+        if app.static_host
+            && let Some(c) = &build_cache
+        {
+            c.set_page_salt("static host".into());
+        }
         if !meta.meta.by_dir.is_empty() {
             if let Some(c) = &build_cache {
-                c.set_page_salt(serde_json::to_string(&meta.meta.by_dir).unwrap_or_default());
+                let files = serde_json::to_string(&meta.meta.by_dir).unwrap_or_default();
+                c.set_page_salt(format!("{} {files}", app.static_host));
             }
             app.meta_files = Some(Arc::new(meta.meta));
         }

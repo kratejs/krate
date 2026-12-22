@@ -262,3 +262,19 @@ fn cloudflare_caps_header_rules() {
     assert_eq!(capped.omitted, 60);
     assert_eq!(capped.rules[0].source, "/x149/a-AbCdEf12.js");
 }
+
+#[test]
+fn static_hosts() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default_for(d.path());
+    assert!(is_static_host("gh-pages", &cfg, false));
+    for t in ["vercel", "netlify", "cloudflare"] {
+        assert!(!is_static_host(t, &cfg, false));
+        assert!(is_static_host(t, &cfg, true));
+    }
+    assert!(!is_static_host("node", &cfg, true));
+    // The platform's function cannot take this project.
+    cfg.compat.user_agent = true;
+    assert!(is_static_host("netlify", &cfg, false));
+    assert!(!is_static_host("docker", &cfg, false));
+}
