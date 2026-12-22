@@ -27,7 +27,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 rustix = { version = "1", features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
 libloading = "0.8"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 rustix = { version = "1", features = ["pipe", "fs", "thread", "process"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
 
@@ -96,6 +98,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSUserDefaults",
     "NSValue",
 ] }
+security-framework = { version = "3", default-features = false }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -124,6 +127,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Security_Credentials",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",

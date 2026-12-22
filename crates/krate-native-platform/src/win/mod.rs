@@ -11,6 +11,7 @@ mod context;
 mod dialogs;
 mod menus;
 mod probe;
+pub mod secrets;
 mod webview;
 mod window;
 

@@ -250,7 +250,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox xdotool
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox xdotool gnome-keyring
 
       - name: Describe the machine (Windows)
         if: runner.os == 'Windows'
@@ -271,6 +271,20 @@ jobs:
       # windows, so those steps run all the same.
       - name: Run the tests without windows
         run: cargo test $CRATES --no-fail-fast
+
+      - name: The credential store
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          KRATE_TEST_SECRETS: "1"
+        run: |
+          run() { cargo test -p krate-shell --test it sdk::secrets; }
+          if [ "$RUNNER_OS" = Linux ]; then
+            export -f run
+            dbus-run-session -- bash -c 'echo test | gnome-keyring-daemon --unlock --components=secrets >/dev/null; run'
+          else
+            run
+          fi
 
       # One process for each scenario, each with its own time limit. What
       # fails prints its last requests and events and the state of its windows.

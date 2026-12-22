@@ -512,3 +512,51 @@ async fn facts_about_the_app_and_the_machine() {
         "bad_args"
     );
 }
+
+/// Uses the credential store of this machine, so somebody has to ask for it.
+/// On Linux it wants a session bus with a keyring that is unlocked.
+#[tokio::test]
+async fn secrets_are_kept_by_the_system() {
+    if std::env::var("KRATE_TEST_SECRETS").as_deref() != Ok("1") {
+        eprintln!("skipped: set KRATE_TEST_SECRETS=1 to use the credential store");
+        return;
+    }
+    let a = app(&["os:secrets", "os:secrets.read"]);
+    let call = |id: &'static str, args: String| {
+        let a = &a;
+        async move { a.page("w", id, &args).await }
+    };
+    // Two runs at once must not meet.
+    let key = format!("caf\u{e9} {}", std::process::id());
+    let get = || call("krate/os.secretGet", format!("[{key:?}]"));
+    assert_eq!(get().await.as_deref(), Ok("null"));
+    for value in ["first", "s\u{e9}cret \u{1f511}\\n", ""] {
+        let set = call("krate/os.secretSet", format!("[{key:?},{value:?}]")).await;
+        assert_eq!(set.as_deref(), Ok("null"));
+        let want = serde_json::to_string(value).expect("json");
+        assert_eq!(get().await, Ok(want));
+    }
+    for _ in 0..2 {
+        let gone = call("krate/os.secretDelete", format!("[{key:?}]")).await;
+        assert_eq!(gone.as_deref(), Ok("null"), "also when it is gone already");
+        assert_eq!(get().await.as_deref(), Ok("null"));
+    }
+}
+
+#[tokio::test]
+async fn keys_of_secrets_are_checked() {
+    let a = app(&["os:secrets", "os:secrets.read"]);
+    let long = format!("[{:?}]", "x".repeat(257));
+    for (id, args) in [
+        ("krate/os.secretGet", r#"[""]"#),
+        ("krate/os.secretGet", &long),
+        ("krate/os.secretDelete", r#"["a\u0000b"]"#),
+        ("krate/os.secretSet", r#"["","x"]"#),
+    ] {
+        let e = a.page("w", id, args).await.expect_err("refused");
+        assert_eq!(e.0, "bad_args", "{id} {args}");
+    }
+    let denied = app(&["os:secrets"]);
+    let e = denied.page("w", "krate/os.secretGet", r#"["k"]"#).await;
+    assert_eq!(e.expect_err("another permission").0, "permission_denied");
+}

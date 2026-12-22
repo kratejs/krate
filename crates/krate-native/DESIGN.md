@@ -138,7 +138,7 @@ for every type. In Rust:
 | OS | How | Loaded at run time | Linked |
 | --- | --- | --- | --- |
 | Linux | Own FFI tables over `libloading` (`dlopen`) for glib, gobject, gio, libsoup 3, GTK 3, WebKitGTK 4.1, X11. D-Bus through `zbus` (pure Rust). | All of the above. A missing library gives an error that names the package to install, and `--doctor` still runs. | libc only |
-| macOS | `objc2`, `objc2-foundation`, `objc2-app-kit`, `objc2-web-kit`, `block2` | Optional classes and selectors are looked up at run time | AppKit, WebKit and other frameworks that every Mac has |
+| macOS | `objc2`, `objc2-foundation`, `objc2-app-kit`, `objc2-web-kit`, `block2`, `security-framework` (keychain) | Optional classes and selectors are looked up at run time | AppKit, WebKit and other frameworks that every Mac has |
 | Windows | `windows`, `webview2-com` | The WebView2 runtime itself (installed on the machine) | Import libraries that ship inside the crates; the WebView2 loader is static |
 
 Why WebKitGTK 4.1 with GTK 3 and not GTK 4 with WebKitGTK 6: it is what the Go
@@ -279,7 +279,7 @@ system yet.
 | fs | 10 | `sdk/fs` | `fs_test` | done | partial (CI) | partial (CI) |
 | kv | 4 | `sdk/kv` | `kv_test` | done | partial (CI) | partial (CI) |
 | db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
-| os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | partial (secrets are open) | partial (CI; secrets are open) | partial (CI; secrets are open) |
+| os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | done | partial (CI) | partial (CI) |
 | notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |

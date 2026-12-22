@@ -5,6 +5,7 @@
 //! `destroy` before it returns), so no `RefCell` is borrowed across a call
 //! into C.
 
+mod bus;
 mod chrome;
 mod clipboard;
 mod context;
@@ -17,6 +18,7 @@ mod panes;
 mod park;
 mod probe;
 mod scheme;
+pub mod secrets;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};

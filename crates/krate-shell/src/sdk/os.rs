@@ -4,17 +4,21 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use krate_native_platform::secrets;
 use krate_native_proto::HostError;
 use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
 use serde::Serialize;
 use url::Url;
 
+use super::desk::platform_error;
 use super::dirs::{AppDirs, AppInfo, ensure_private};
-use super::{blocking, encode};
+use super::{blocking, encode, func};
 use crate::registry::Registration;
 
 const MAX_URL: usize = 8192;
+const MAX_SECRET_KEY: usize = 256;
+const MAX_SECRET: usize = 1 << 20;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +117,62 @@ fn open_external(url: &str) -> HostResult<()> {
     Ok(())
 }
 
+fn check_key(key: &str) -> HostResult<()> {
+    if key.is_empty() || key.len() > MAX_SECRET_KEY {
+        return Err(HostError::bad_args(format!(
+            "secret key must be 1 to {MAX_SECRET_KEY} bytes"
+        )));
+    }
+    if key.contains('\0') {
+        return Err(HostError::bad_args("secret key contains a NUL byte"));
+    }
+    Ok(())
+}
+
+/// Secrets of the app. Its id is the service they belong to.
+fn secrets(app: &AppInfo) -> Vec<Registration> {
+    let service: Arc<str> = app.id.as_str().into();
+    let (set, get, remove) = (service.clone(), service.clone(), service);
+    vec![
+        func("krate/os.secretSet", move |_, mut args| {
+            let service = set.clone();
+            async move {
+                let key: String = args.required("key")?;
+                let value: String = args.required("value")?;
+                args.done()?;
+                check_key(&key)?;
+                if value.len() > MAX_SECRET {
+                    return Err(HostError::bad_args(format!(
+                        "secret value is larger than {MAX_SECRET} bytes"
+                    )));
+                }
+                let done = secrets::set(&service, &key, &value).await;
+                done.map(|()| Payload::null()).map_err(platform_error)
+            }
+        }),
+        func("krate/os.secretGet", move |_, mut args| {
+            let service = get.clone();
+            async move {
+                let key: String = args.required("key")?;
+                args.done()?;
+                check_key(&key)?;
+                let found = secrets::get(&service, &key).await;
+                encode(&found.map_err(platform_error)?)
+            }
+        }),
+        func("krate/os.secretDelete", move |_, mut args| {
+            let service = remove.clone();
+            async move {
+                let key: String = args.required("key")?;
+                args.done()?;
+                check_key(&key)?;
+                let done = secrets::remove(&service, &key).await;
+                done.map(|()| Payload::null()).map_err(platform_error)
+            }
+        }),
+    ]
+}
+
 pub fn area(app: &AppInfo, dirs: &Arc<AppDirs>) -> Vec<Registration> {
     let dir = |id: &'static str, pick: fn(&AppDirs) -> &PathBuf| {
         let dirs = dirs.clone();
@@ -124,8 +184,9 @@ pub fn area(app: &AppInfo, dirs: &Arc<AppDirs>) -> Vec<Registration> {
             encode(&*dir.to_string_lossy())
         })
     };
+    let mut all = secrets(app);
     let app = app.clone();
-    vec![
+    all.extend([
         dir("krate/os.appDataDir", |d| &d.data),
         dir("krate/os.cacheDir", |d| &d.cache),
         dir("krate/os.configDir", |d| &d.config),
@@ -140,7 +201,8 @@ pub fn area(app: &AppInfo, dirs: &Arc<AppDirs>) -> Vec<Registration> {
             args.done()?;
             open_external(&url).map(|()| Payload::null())
         }),
-    ]
+    ]);
+    all
 }
 
 #[cfg(test)]

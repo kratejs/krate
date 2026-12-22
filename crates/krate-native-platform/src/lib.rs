@@ -33,6 +33,7 @@ mod request;
     allow(dead_code)
 )]
 mod restore;
+pub mod secrets;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod stream;

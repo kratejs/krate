@@ -280,6 +280,9 @@ pub fn area(app: &Arc<AppArea>) -> Vec<Registration> {
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
+                if capability == "os.secrets" {
+                    return encode(&krate_native_platform::secrets::available().await);
+                }
                 if capability.starts_with("chrome") {
                     return encode(&super::chrome::supports(&desk, &capability).await);
                 }

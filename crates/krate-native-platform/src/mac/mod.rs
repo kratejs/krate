@@ -14,6 +14,7 @@ mod clipboard;
 mod dialogs;
 mod menus;
 mod scheme;
+pub mod secrets;
 mod webview;
 mod window;
 
