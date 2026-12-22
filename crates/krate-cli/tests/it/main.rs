@@ -2,5 +2,6 @@
 //! dependencies are linked once. The tests share a process: none may set
 //! environment variables, the working directory or other global state.
 
+mod commands_cli;
 mod migrate_cli;
 mod project_cli;
