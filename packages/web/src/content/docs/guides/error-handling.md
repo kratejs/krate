@@ -41,10 +41,10 @@ Request-time pages are rendered by the Node SSR sidecar. If a page throws:
   error and stack go to the server log with the same digest:
 
   ```
-  [krate] Error rendering /blog/post (digest 3f9a1c20b4): Error: database is down
+  [krate] render error in /blog/post/ (page, digest 3f9a1c20b4): Error: database is down
   ```
 
-  `krate dev` passes the real message and stack instead.
+  Under an async layout `krate dev` passes the real message and stack instead.
 - Without any error page the server answers `500` with a plain
   `Internal Server Error` document, or, for a page whose body can still be
   shown, the baked shell.
@@ -231,9 +231,14 @@ Under an [async layout](/docs/features/server-components/#async-layouts) the
 page renders per request, so `error.tsx` catches on the server instead: a page
 that throws renders the error page inside the layout (status `500` with
 `Cache-Control: no-store`, a generic message and a `digest`), and `reset()` reloads the page.
-`retry` is the same function under another name. When the async layout itself
-fails, the error page is the prerendered one, built without that layout, so it
-never depends on the renderer.
+`retry` is the same function under another name. When a layout itself fails, the
+error page renders without that layout and the ones inside it. The status is
+`500` then for every URL, also for one that would be a `404`.
+
+A `404.tsx` or `not-found.tsx` under an async layout renders per request too:
+the layout sees the cookies and headers of the visitor, and a `redirect()` in it
+(to a sign-in page) counts. A missing file such as an image or a script gets the
+prerendered page.
 
 `forbidden.tsx` (403) and `unauthorized.tsx` (401) work the same way for the
 `forbidden()` and `unauthorized()` calls; see

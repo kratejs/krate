@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 pub use codes_table::CODES;
 
+/// Where a prerendered error page shows the digest of a failure: the server
+/// puts the digest there. Invisible in a file another server sends as it is.
+pub const ERROR_DIGEST: &str = "\u{2063}\u{2064}\u{2063}";
+
 /// Escapes text for HTML bodies and attributes. Alias of [`escape::html`].
 pub fn escape_html(input: &str) -> String {
     escape::html(input)

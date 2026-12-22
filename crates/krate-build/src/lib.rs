@@ -1802,7 +1802,7 @@ impl Builder {
             if !r.is_dynamic() || matches!(r.kind, PageKind::Status(_)) {
                 out.push(PlannedPage {
                     rank: 0,
-                    page: page(&r.pattern, slug_of(&r.rel), None, None),
+                    page: page(&r.pattern, slug_of(&r.rel), error_props(r.kind), None),
                     path: route_path(&r.pattern, r.kind),
                     mode: info.mode.clone(),
                     kind: r.kind,
@@ -2159,6 +2159,19 @@ fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// The props the build renders an error page with: what the server says of
+/// any failure, and a place for the digest of this one.
+fn error_props(kind: PageKind) -> Option<String> {
+    (kind == PageKind::Status(500)).then(|| {
+        serde_json::json!({ "error": {
+            "name": "Error",
+            "message": "Internal Server Error",
+            "digest": krate_diag::ERROR_DIGEST,
+        } })
+        .to_string()
+    })
 }
 
 /// The bundler's route for a URL path ("/" or "/about/"). Status pages get
@@ -2558,6 +2571,8 @@ fn write_manifest(
                 "status": code,
                 "dir": r.status_dir(),
                 "file": r.html_file,
+                "route": r.path,
+                "mode": r.mode,
             })),
             (_, true) => templates.push(entry),
             _ => pages.push(entry),

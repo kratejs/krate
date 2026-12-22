@@ -97,6 +97,14 @@ export default function Home() {
   return <main><h1>static page</h1><p>{shared}</p><p>{import.meta.env.KRATE_PUBLIC_LABEL}</p><Badge text="workspace badge" /><img id="dot" src={typeof dot === 'string' ? dot : dot.src} alt="" /><Counter /></main>;
 }
 `,
+  'src/pages/area/_layout.tsx': `import { headers } from '@krate/runtime/server';
+export default async function Area({ children }: { children: any }) {
+  return <section><p>visitor {(await headers()).get('x-visitor')}</p>{children}</section>;
+}
+`,
+  'src/pages/area/broken.tsx': "export const dynamic = 'force-dynamic';\nexport default async function Broken() { throw new Error('private cause'); }\n",
+  'src/pages/area/404.tsx': "export default function None() { return <h1>nothing in this area</h1>; }\n",
+  'src/pages/area/error.tsx': "export default function Failed({ error, reset }: any) { return <div><h1>area failed</h1><i>{error.message}</i><button onClick={reset}>Try again</button></div>; }\n",
   'src/pages/about.tsx': "export default function About() { return <main><h1>about page</h1></main>; }\n",
   'src/pages/guide/intro.md': '---\ntitle: Intro guide\n---\n\n# Intro guide\n\nSome **bold** text.\n\n```ts\nconst answer = 42;\n```\n',
   'src/pages/posts/[slug].tsx': `import fs from 'node:fs';
@@ -260,14 +268,23 @@ async function serve(name, command, args, env, visit) {
 
 const krateServe = (command, visit) => serve(`krate ${command}`, krate, (port) => [command, '--port', String(port)], () => ({}), visit);
 
-async function has(base, path, texts, p, status = 200) {
-  const r = await get(base + path);
+async function has(base, path, texts, p, status = 200, init) {
+  const r = await get(base + path, init);
   const missing = [].concat(texts).filter((t) => !r.text.includes(t));
   check(r.status === status && !missing.length, `${path} answers ${status} (${r.status})${missing.length ? `, without ${JSON.stringify(missing)}` : ''}`, `${r.text.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 800)}\n${p.log}`);
   return r;
 }
 
-async function pages(base, p) {
+/** Not-found and error pages under an async layout know the visitor. */
+async function statusPages(base, p, dev = false) {
+  const ann = { headers: { 'x-visitor': 'ann' } };
+  await has(base, '/area/none/', ['visitor ann', 'nothing in this area'], p, 404, ann);
+  // Only `krate dev` shows the cause.
+  const failed = await has(base, '/area/broken/', ['visitor ann', 'area failed', dev ? 'private cause' : 'Internal Server Error'], p, 500, ann);
+  if (!dev) check(!failed.text.includes('private cause'), 'the error page does not show the cause', failed.text);
+}
+
+async function pages(base, p, dev = false) {
   const home = await has(base, '/', ['static page', 'hello', 'shared code', 'workspace badge', 'from env', '<title>Home page'], p);
   const urls = new Set([...home.text.matchAll(/(?:src|href|data-krate-page)="(\/[^"]+\.(?:js|css|png))"/g)].map((m) => m[1]));
   check([...urls].some((u) => u.endsWith('.js')) && [...urls].some((u) => u.endsWith('.png')), 'the page links scripts and its image', [...urls].join('\n'));
@@ -296,6 +313,7 @@ async function pages(base, p) {
   await has(base, '/hello.txt', 'public file', p);
   await has(base, '/with%20space.txt', 'spaced file', p);
   await has(base, '/missing/page/', '', p, 404);
+  await statusPages(base, p, dev);
   for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA', '/hello.txt.', '/KRATE~1/manifest.json']) {
     let r = await get(base + evil);
     // The slash a page URL ends with is added first.
@@ -394,7 +412,7 @@ function tree(root) {
 const dist = join(dir, 'dist');
 await section('krate dev, before any build', () =>
   krateServe('dev', async (base, p) => {
-    await pages(base, p);
+    await pages(base, p, true);
     await inBrowser(base, true);
   }));
 
@@ -484,6 +502,7 @@ await section('krate deploy --target node', async () => {
     await has(base, '/api/items/42', ['"id":"42"', 'shared code'], p);
     await has(base, '/with%20space.txt', 'spaced file', p);
     await has(base, '/missing/page/', '', p, 404);
+    await statusPages(base, p);
   });
 });
 

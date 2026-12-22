@@ -44,9 +44,13 @@ fn import_of(page: &Path) -> Result<String, Box<Diagnostic>> {
         .map_err(|e| Box::new(Diagnostic::error(format!("{}: {e}", page.display()))))
 }
 
-/// The wrapper that renders `page` with `props` (a JSON object): its path
-/// and source.
-pub(crate) fn props_wrapper(page: &Path, props: &str) -> Result<(String, String), Box<Diagnostic>> {
+/// The wrapper that renders `page` with `props` (a JSON object) and the
+/// attributes `handlers`: its path and source.
+pub(crate) fn props_wrapper(
+    page: &Path,
+    props: &str,
+    handlers: &str,
+) -> Result<(String, String), Box<Diagnostic>> {
     let value: serde_json::Value = serde_json::from_str(props).map_err(|e| {
         Box::new(Diagnostic::error(format!(
             "page props of {}: {e}",
@@ -74,7 +78,7 @@ pub(crate) fn props_wrapper(page: &Path, props: &str) -> Result<(String, String)
         attrs.push_str(&format!(" {k}={{{v}}}"));
     }
     let src = format!(
-        "import KratePage from {};\nexport default function KratePageProps() {{ return <KratePage{attrs} />; }}\n",
+        "import KratePage from {};\nexport default function KratePageProps() {{ return <KratePage{attrs}{handlers} />; }}\n",
         import_of(page)?
     );
     Ok((wrapper_path(page, "props"), src))

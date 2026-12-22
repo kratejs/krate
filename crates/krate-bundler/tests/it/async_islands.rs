@@ -1243,16 +1243,11 @@ fn handlers_from_props_make_an_island_only_where_they_are_on() {
             .unwrap();
         assert_eq!(built.scripts.is_empty(), islands == 0, "{page}: {built:?}");
     }
-    // The server has no `reset` for an error page: no script for it.
+    // An error page that takes `reset` needs the browser for it, another not.
     write(
         root,
         "src/pages/_layout.tsx",
         "export default async function L({ children }: any) { return <div>{children}</div>; }\n",
-    );
-    write(
-        root,
-        "src/pages/error.tsx",
-        "import { Btn } from '../ui/btn';\nexport default function E({ reset }: any) { return <main><button onClick={reset}>a</button><Btn onClick={reset}>b</Btn></main>; }\n",
     );
     let (pages, _) = krate_bundler::app::discover_pages(&cfg.pages_dir);
     let mut error = pages.iter().find(|p| p.route == "/plain/").unwrap().clone();
@@ -1262,13 +1257,25 @@ fn handlers_from_props_make_an_island_only_where_they_are_on() {
     error.html_file = "500.html".into();
     let mut cfg = cfg.clone();
     cfg.pages = Some(vec![error]);
-    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
-    let error = out
-        .pages
-        .iter()
-        .find(|p| p.html_file == "500.html")
-        .unwrap();
-    assert!(error.scripts.is_empty(), "{error:?}");
+    for (props, on, scripts) in [
+        ("{ reset }", "onClick={reset}", true),
+        ("{ error }", "title={error?.name}", false),
+    ] {
+        write(
+            root,
+            "src/pages/error.tsx",
+            &format!(
+                "import {{ Btn }} from '../ui/btn';\nexport default function E({props}: any) {{ return <main><button {on}>a</button><Btn {on}>b</Btn></main>; }}\n"
+            ),
+        );
+        let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let error = out
+            .pages
+            .iter()
+            .find(|p| p.html_file == "500.html")
+            .unwrap();
+        assert_eq!(!error.scripts.is_empty(), scripts, "{error:?}");
+    }
 }
 
 /// What a client component renders is part of its island, and what is loaded

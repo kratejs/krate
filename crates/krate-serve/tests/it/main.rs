@@ -14,5 +14,6 @@ mod route_params;
 mod serve;
 mod serve_hooks;
 mod static_routes;
+mod status_pages;
 mod streaming;
 mod ua_documents;

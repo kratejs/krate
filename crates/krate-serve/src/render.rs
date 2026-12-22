@@ -38,6 +38,11 @@ pub struct Frame {
     pub location: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Names the error in the log and on the error page.
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub stack: String,
     #[serde(default, rename = "noStore")]
     pub no_store: bool,
     #[serde(default)]
@@ -67,9 +72,63 @@ pub struct PageRequest {
     /// The absolute URL the page sees.
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// The `error` prop, for an error page.
+    pub error: Option<serde_json::Value>,
+}
+
+/// What an error page may show of a failed render.
+#[derive(Clone, Debug, Default)]
+pub struct PageError {
+    pub message: String,
+    pub digest: String,
+    pub stack: String,
+}
+
+impl PageError {
+    /// The `error` prop: the message and stack stay on the server, but in
+    /// development.
+    fn prop(&self, dev: bool) -> serde_json::Value {
+        if dev && !self.message.is_empty() {
+            serde_json::json!({ "name": "Error", "message": self.message, "digest": self.digest, "stack": self.stack })
+        } else {
+            serde_json::json!({ "name": "Error", "message": "Internal Server Error", "digest": self.digest })
+        }
+    }
+}
+
+/// The prerendered error page with the digest of this failure, which its
+/// script reads from a data block.
+pub(crate) fn with_digest(html: Bytes, digest: &str) -> Bytes {
+    let Ok(text) = std::str::from_utf8(&html) else {
+        return html;
+    };
+    // Digests come from application errors too.
+    let mut out = text.replace(
+        krate_diag::ERROR_DIGEST,
+        &krate_diag::escape::html(digest),
+    );
+    if !digest.is_empty()
+        && let Some(at) = out.find("<script type=\"module\"")
+    {
+        let json = serde_json::json!({ "digest": digest })
+            .to_string()
+            .replace('<', "\\u003c");
+        out.insert_str(
+            at,
+            &format!("<script type=\"application/json\" id=\"__krate_error\">{json}</script>"),
+        );
+    }
+    out.into()
 }
 
 impl PageRequest {
+    /// Whether a browser asked for a document.
+    pub(crate) fn wants_html(&self) -> bool {
+        self.headers
+            .iter()
+            .any(|(k, v)| k == "accept" && v.contains("text/html"))
+    }
+
     pub fn new(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> PageRequest {
         let host = headers
             .get(header::HOST)
@@ -96,6 +155,7 @@ impl PageRequest {
                 .iter()
                 .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
                 .collect(),
+            error: None,
         }
     }
 }
@@ -232,7 +292,7 @@ async fn start(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone().into()))
         .collect();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "bundle": page.bundle,
         "route": page.route,
         "holes": holes,
@@ -242,6 +302,9 @@ async fn start(
         "params": params,
         "searchParams": search,
     });
+    if let Some(e) = &req.error {
+        body["error"] = e.clone();
+    }
     let res = sidecar.post_json("/render", &body).await?;
     if res.status() != StatusCode::OK {
         return Err(SidecarError::Unavailable(format!(
@@ -285,6 +348,8 @@ struct Meta {
     tags: Vec<String>,
     revalidate: u64,
     errors: Vec<String>,
+    /// The first of the errors, for the error page.
+    failure: Option<PageError>,
 }
 
 impl Meta {
@@ -296,6 +361,11 @@ impl Meta {
         }
         if let Some(e) = &f.error {
             self.errors.push(format!("{}: {e}", f.id));
+            self.failure.get_or_insert_with(|| PageError {
+                message: e.clone(),
+                digest: f.digest.clone(),
+                stack: f.stack.clone(),
+            });
         }
     }
 }
@@ -478,32 +548,49 @@ async fn render_buffered(
     })
 }
 
-/// Renders an SSR status page (e.g. a 404/500 boundary inside an async
-/// layout) and stamps it with `code`. Returns `None` if rendering fails so
-/// the caller can fall back to the static file or plain text.
+/// Renders a status page under an async layout for the request and stamps it
+/// with `code`. None when the renderer has no answer: the caller sends the
+/// prerendered file. An error when a layout of a page other than the error
+/// page fails.
 pub async fn render_status(
     app: &App,
     page: &Page,
     code: StatusCode,
-    req: Option<&PageRequest>,
-    path: &str,
-) -> Option<Response> {
-    let shell = app.site.shell(page).ok()?;
-    let owned;
-    let req = match req {
-        Some(r) => r,
-        None => {
-            owned = PageRequest::new(&Method::GET, path, "", &HeaderMap::new());
-            &owned
+    req: &PageRequest,
+    error: Option<&PageError>,
+) -> Result<Option<Response>, PageError> {
+    let Ok(shell) = app.site.shell(page) else {
+        return Ok(None);
+    };
+    let mut req = req.clone();
+    let of_error = code == StatusCode::INTERNAL_SERVER_ERROR;
+    if of_error {
+        let none = PageError::default();
+        req.error = Some(error.unwrap_or(&none).prop(app.dev()));
+    }
+    let r = match render_buffered(app, page, &Params::new(), &req, &shell).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("  [krate] rendering {}: {e}", page.route);
+            return Ok(None);
         }
     };
-    let rendered = render_buffered(app, page, &Params::new(), req, &shell)
-        .await
-        .ok()?;
-    if rendered.status != 200 {
-        return None;
+    match r.status {
+        200 => Ok(Some(html_response(code, "no-store", Body::full(r.body)))),
+        // The layout sends the visitor elsewhere (to sign in).
+        307 | 308 => Ok(Some(redirect_response(&r))),
+        _ if of_error => Ok(None),
+        500.. => Err(r.meta.failure.unwrap_or_default()),
+        _ => Ok(None),
     }
-    Some(html_response(code, "no-store", Body::full(rendered.body)))
+}
+
+fn redirect_response(r: &Rendered) -> Response {
+    let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::TEMPORARY_REDIRECT);
+    let mut res = crate::body::redirect(code, r.location.as_deref().unwrap_or("/"));
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 fn html_response(status: StatusCode, cache: &str, body: Body) -> Response {
@@ -535,23 +622,21 @@ fn unavailable(e: &SidecarError, route: &str) -> Response {
 /// error).
 async fn status_response(app: &App, r: &Rendered, req: &PageRequest, route: &str) -> Response {
     match r.status {
-        307 | 308 => {
-            let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::TEMPORARY_REDIRECT);
-            let mut res = crate::body::redirect(code, r.location.as_deref().unwrap_or("/"));
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            res
-        }
+        307 | 308 => redirect_response(r),
         401 | 403 | 404 => {
             let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::NOT_FOUND);
-            app.status_page_for(code, Some(req), &req.path).await
+            app.status_page(code, req, None).await
         }
         _ => {
             for e in &r.meta.errors {
                 eprintln!("  [krate] render error ({route}): {e}");
             }
             let mut res = app
-                .status_page_for(StatusCode::INTERNAL_SERVER_ERROR, Some(req), &req.path)
+                .status_page(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    req,
+                    r.meta.failure.as_ref(),
+                )
                 .await;
             res.headers_mut()
                 .insert("x-krate-error", HeaderValue::from_static("render"));
@@ -646,7 +731,7 @@ pub async fn serve_page(
         Err(e) => {
             eprintln!("  [krate] reading the shell of {}: {e}", page.route);
             return app
-                .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req.path)
+                .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req, None)
                 .await;
         }
     };

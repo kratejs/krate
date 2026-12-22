@@ -230,7 +230,8 @@ pub(crate) async fn handle(
             .strip_prefix(app.base_path())
             .filter(|p| p.starts_with('/'))
             .unwrap_or(from);
-        let mut r = app.status_page(parts.status, from).await;
+        let page = crate::render::PageRequest::new(&Method::GET, from, "", h);
+        let mut r = app.status_page(parts.status, &page, None).await;
         for c in parts.headers.get_all(header::SET_COOKIE) {
             r.headers_mut().append(header::SET_COOKIE, c.clone());
         }

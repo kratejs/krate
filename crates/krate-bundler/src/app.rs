@@ -235,12 +235,21 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page of an `error.tsx`. The server renders it without `reset`,
-    /// and answers with its prerendered file when a render fails.
+    /// The page of an `error.tsx`. The server renders it without `reset`
+    /// and `retry`: in the browser they reload the page.
     pub(crate) fn is_error_page(&self) -> bool {
         Path::new(&self.html_file)
             .file_name()
             .is_some_and(|f| f == "500.html")
+    }
+
+    /// The attributes a page gets besides its props.
+    pub(crate) fn handlers(&self) -> &'static str {
+        if self.is_error_page() {
+            " reset={() => location.reload()} retry={() => location.reload()}"
+        } else {
+            ""
+        }
     }
 
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
@@ -1994,7 +2003,7 @@ fn compile_page_in<'a>(
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
-        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
+        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props, page.handlers()) {
             Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
             Err(d) => {
                 diagnostics.push(*d);
@@ -2015,10 +2024,7 @@ fn compile_page_in<'a>(
         let m = set.get(i);
         m.components
             .entry()
-            .is_some_and(|id| match m.components.get(id).function {
-                krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
-                krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
-            })
+            .is_some_and(|id| m.components.get(id).function.is_async())
     };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
@@ -2992,6 +2998,13 @@ fn hydration_entry(
                 "const props = {{ params: krateRouteParams({}, location.pathname, {}) }};\n",
                 serde_json::to_string(pattern).unwrap_or_default(),
                 serde_json::to_string(base_path).unwrap_or_default()
+            ));
+            "props".to_owned()
+        }
+        // The server puts the digest of the failure in the document.
+        (None, Some(p)) if c.page.is_error_page() => {
+            out.push_str(&format!(
+                "const data = document.getElementById('__krate_error');\nconst props = {p};\nprops.error.digest = data ? JSON.parse(data.textContent).digest : '';\nprops.reset = props.retry = () => location.reload();\n"
             ));
             "props".to_owned()
         }

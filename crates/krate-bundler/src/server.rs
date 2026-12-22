@@ -385,6 +385,27 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     out.push_str(&format!(
         "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n/** render() that hands slow <Suspense> boundaries to `sink` (streaming). */\nexport function renderStream(props = {{}}, sink) {{\n  return renderToStreamAsync({tree}, sink);\n}}\n"
     ));
+    if p.page.is_error_page() {
+        // A layout may be what failed: the page renders again in the ones
+        // around it.
+        let mut around = String::new();
+        for i in 0..p.page.layouts.len() {
+            around.push_str(&format!(
+                "  if (n > {at}) tree = jsx({}, {{ children: tree{} }});\n",
+                crate::app::layout_ref(p, p.page.layouts.len() - 1 - i),
+                if p.layout_params.get(p.page.layouts.len() - 1 - i).copied().unwrap_or(false) {
+                    ", params: props.params ?? {}"
+                } else {
+                    ""
+                },
+                at = p.page.layouts.len() - 1 - i,
+            ));
+        }
+        out.push_str(&format!(
+            "function __krateIn(props, n) {{\n  let tree = jsx(Page, props);\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return await renderToStringAsync(__krateIn(props, n));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
+            p.page.layouts.len()
+        ));
+    }
     if !p.holes.is_empty() {
         // The runtime components of the shell, by hole id, with the props
         // the build evaluated.

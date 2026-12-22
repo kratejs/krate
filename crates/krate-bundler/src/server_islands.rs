@@ -122,6 +122,11 @@ fn named_props(m: &krate_ir::Module<'_>) -> Option<Vec<String>> {
     }
 }
 
+/// The props of an error page that render the content again.
+fn is_reset(prop: &str) -> bool {
+    matches!(prop, "reset" | "retry")
+}
+
 fn client_page_host(id: &str) -> String {
     format!("krate:client-page/{id}.js")
 }
@@ -350,10 +355,13 @@ pub(crate) fn analyze(
         let tier = tiers.module_tier(m.path);
         // A page with state or handlers under an async layout: the page is
         // client code, only the layout around it is the server's.
+        // An error page that takes `reset` needs the browser for it.
+        let resets = page.is_error_page()
+            && i == entry
+            && named_props(m).is_none_or(|p| p.iter().any(|n| is_reset(n)));
         let client_page = i == entry
-            && if tier == Tier::Krate {
-                !page.is_error_page()
-                    && client.contains_key(&(m.path.to_owned(), "default".to_owned()))
+            && if tier == Tier::Krate || resets {
+                (resets || client.contains_key(&(m.path.to_owned(), "default".to_owned())))
                     && !tiers.reaches_server_only(m.path)
             } else {
                 m.program
@@ -378,7 +386,8 @@ pub(crate) fn analyze(
                 start: 0,
                 // The form of every island module (render_krate looks for it).
                 source: format!(
-                    "import Page from {module};\nexport default function KrateIsland(__cap: any) {{\n  const {{ __props }} = __cap;\n  return (\n<Page {{...__props}}/>\n  );\n}}\n"
+                    "import Page from {module};\nexport default function KrateIsland(__cap: any) {{\n  const {{ __props }} = __cap;\n  return (\n<Page {{...__props}}{reset}/>\n  );\n}}\n",
+                    reset = page.handlers()
                 ),
                 props: vec!["...".into()],
                 captures: vec![],
@@ -389,12 +398,13 @@ pub(crate) fn analyze(
                 slot: false,
                 parts: 0,
             };
+            out.client_page_props = named_props(m)
+                .map(|p| p.into_iter().filter(|n| !page.is_error_page() || !is_reset(n)).collect());
             if tier == Tier::Krate {
                 let compiled = compiler.compile(&island_module_path(&island), &island.source);
                 diagnostics.extend(compiled.diagnostics.iter().cloned());
                 out.krate_modules
                     .insert(island.id.clone(), compiled.client.code.clone());
-                out.client_page_props = named_props(m);
             }
             out.islands.push(island);
             continue;
