@@ -827,6 +827,7 @@ docs({
   rootLayout: false,       // wrap docs pages in the app's root _layout (default false)
   defaultTheme: "system",  // "light" | "dark" | "system" when no choice is stored
   themeScript: true,       // the pre-paint colour-mode script (default true)
+  pageMarkdown: true,      // write each page's Markdown as <page>/index.md (default true)
 })
 ```
 

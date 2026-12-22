@@ -222,6 +222,11 @@ Several updates compose in order; without an update function the update
 replaces the value. An update made outside any action is dropped on the next
 microtask.
 
+For a list loaded with `createResource`, use its
+[`optimistic`](/docs/features/data-fetching/#show-a-change-before-the-server-has-it)
+action instead: it takes back only a change that failed and requests the list
+again afterwards.
+
 ### requestFormReset
 
 `requestFormReset(form)` from `react-dom` resets the form's uncontrolled fields

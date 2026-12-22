@@ -15,7 +15,10 @@ fn routed(src: &str, route: Option<PageRoute>) -> (String, bool) {
         .add_entry(&alloc, "page.tsx", src, &ctx.tiers)
         .expect("parse");
     let ir = compile_page_routed(&ctx, &alloc, &set, i, &[], None, route).expect("compile");
-    (render_page(&ir, RenderOptions::default()), ir.needs_client())
+    (
+        render_page(&ir, RenderOptions::default()),
+        ir.needs_client(),
+    )
 }
 
 fn html(src: &str) -> String {
@@ -120,14 +123,6 @@ fn use_reads_a_plain_value_as_itself() {
 }
 
 #[test]
-fn use_reads_a_plain_value_as_itself() {
-    let out = html(
-        "import { use } from 'react';\nfunction Item({ params }) { const { id } = use(params); return <b>{id}</b>; }\nexport default function P() { return <Item params={{ id: 'x' }} />; }",
-    );
-    assert_eq!(out, "<b>x</b>");
-}
-
-#[test]
 fn catch_all_params_are_lists() {
     let route = PageRoute {
         pathname: "/shop/a/b".into(),
@@ -158,6 +153,109 @@ export default function P() {
         out,
         "<div><p>Loading...</p><p>State: unresolved</p><button>R</button></div>"
     );
+}
+
+/// A page with a child that reads a resource with `options`.
+fn resource_with(options: &str, props: &str) -> String {
+    html(&format!(
+        r#"import {{ createResource }} from '@krate/runtime';
+function User(props) {{
+  const [user, {{ optimistic }}] = createResource(1, async (n) => n, {options});
+  return <p>{{user.loading ? 'Loading...' : JSON.stringify(user())}}|{{user.state}}</p>;
+}}
+export default function P() {{ return <User {props} />; }}"#
+    ))
+}
+
+#[test]
+fn resources_render_their_initial_data() {
+    let ready = |v: &str| format!("<p>{v}|ready</p>");
+    assert_eq!(
+        resource_with("{ initialData: 'server' }", ""),
+        ready("&quot;server&quot;"),
+    );
+    // Empty values are data.
+    for v in ["null", "0", "\"\"", "false"] {
+        assert_eq!(
+            resource_with(&format!("{{ initialData: {v} }}"), ""),
+            ready(&v.replace('"', "&quot;")),
+            "{v}"
+        );
+    }
+    // From props, also through an options variable.
+    assert_eq!(
+        resource_with(
+            "{ key: 'u', initialData: props.user.id }",
+            "user={{ id: 7 }}"
+        ),
+        ready("7")
+    );
+    assert_eq!(
+        resource_with("props.options", "options={{ initialData: 7 }}"),
+        ready("7")
+    );
+}
+
+#[test]
+fn resources_without_known_initial_data_render_the_loading_state() {
+    let loading = "<p>Loading...|unresolved</p>";
+    for options in [
+        "{}",
+        "{ key: 'u' }",
+        "{ initialData: undefined }",
+        "{ initialData: props.missing }",
+        "undefined",
+        "null",
+        // Data only the browser has.
+        "{ initialData: createResource(2, async (n) => n)[0]() }",
+    ] {
+        assert_eq!(resource_with(options, ""), loading, "{options}");
+    }
+    // Options that need the browser leave the component to it.
+    let out = resource_with("{ initialData: window.__user }", "");
+    assert!(!out.contains("ready"), "{out}");
+}
+
+/// Reading the data of a loading resource suspends the boundary around the
+/// read, and only that one; asking whether it loads does not.
+#[test]
+fn a_loading_resource_shows_the_fallback() {
+    let page = |markup: &str| {
+        html(&format!(
+            r#"import {{ createResource, Suspense }} from '@krate/runtime';
+function Slow({{ data }}) {{ const [r] = createResource(1, async (n) => n, data); return <b>{{r()}}</b>; }}
+function Careful() {{ const [r] = createResource(1, async (n) => n); return <b>{{r.loading ? 'busy' : r()}}</b>; }}
+export default function P() {{ const [own] = createResource(1, async (n) => n); return <main>{markup}</main>; }}"#
+        ))
+    };
+    for (markup, want) in [
+        (
+            "<Suspense fallback={<i>wait</i>}><Slow /></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback={<i>wait</i>}><p>{own()}</p></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback='outer'><p>text</p><Suspense fallback='inner'><Slow /></Suspense></Suspense>",
+            "<p>text</p>inner",
+        ),
+        (
+            "{own()}<Suspense fallback='wait'><p>text</p></Suspense>",
+            "<p>text</p>",
+        ),
+        (
+            "<Suspense fallback='wait'><Careful /></Suspense>",
+            "<b>busy</b>",
+        ),
+        (
+            "<Suspense fallback='wait'><Slow data={{ initialData: 7 }} /></Suspense>",
+            "<b>7</b>",
+        ),
+    ] {
+        assert_eq!(page(markup), format!("<main>{want}</main>"), "{markup}");
+    }
 }
 
 #[test]

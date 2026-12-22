@@ -37,6 +37,7 @@ export * from './src/dom';
 export * from './src/list';
 export * from './src/slots';
 export * from './src/resource';
+export * from './src/resource-options';
 export * from './src/jsx-runtime';
 export * from './src/router';
 export * from './src/navigation';
@@ -59,6 +60,7 @@ export * from './src/dom';
 export * from './src/list';
 export * from './src/slots';
 export * from './src/resource';
+export * from './src/resource-options';
 export * from './src/router';
 export * from './src/navigation';
 export * from './src/class-helpers';
@@ -82,6 +84,7 @@ export * from './src/dom';
 export * from './src/list';
 export * from './src/slots';
 export * from './src/resource';
+export * from './src/resource-options';
 export * from './src/router-lite';
 export * from './src/navigation';
 export * from './src/class-helpers';
@@ -126,7 +129,7 @@ const sharedGlobalsPlugin = {
 // from the shared window globals.
 // hook-args holds krateParam, which the compiler emits into every custom hook
 // that takes an argument.
-const CORE_MODULES = ['signal', 'effects', 'dom', 'slots', 'resource', 'context', 'storage', 'hook-args', 'use-id', 'hints', 'refs', 'events', 'portal'];
+const CORE_MODULES = ['signal', 'effects', 'dom', 'slots', 'resource', 'resource-options', 'context', 'storage', 'hook-args', 'use-id', 'hints', 'refs', 'events', 'portal'];
 const CORE_ENTRY = CORE_MODULES.map((m) => `export * from './src/${m}';`).join('\n');
 
 // Optional features. A feature bundle imports core modules through window

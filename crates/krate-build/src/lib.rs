@@ -42,6 +42,7 @@ pub mod metaroutes;
 pub mod net;
 pub mod ogimage;
 mod packs;
+pub mod page_markdown;
 pub mod pagefind;
 pub mod plugins;
 pub mod precompress;
@@ -1043,6 +1044,7 @@ impl Builder {
                 write(&format!("docs/search/{name}"), js)?;
                 write("docs/search/search.css", docs::DocsSite::search_css())?;
             }
+            self.write_page_markdown(&staging, site, &public_files)?;
         }
         self.write_feeds(
             &staging,
@@ -1384,8 +1386,10 @@ impl Builder {
         let base = site::base_url_path(&self.config);
         let search = site.opts.search.enabled.then(|| site.search_script(&base));
         let style = site::UrlStyle::from_config(&self.config);
+        let protected = self.protected_paths();
         let cx = docs::GenContext {
             root: &self.root,
+            protected: &protected,
             heading_anchors: self.config.markdown.heading_anchors,
             search_url: search.as_ref().map(|(_, u)| u.clone()),
             origin: style.origin.clone(),
@@ -1604,8 +1608,35 @@ impl Builder {
         docs::DocsSite::new(opts, &entries, &self.root, &dates).pages
     }
 
+    /// The paths `auth.protect` covers.
+    fn protected_paths(&self) -> Vec<String> {
+        let rules = &self.config.auth.protect;
+        rules.iter().map(|r| r.source.clone()).collect()
+    }
+
+    /// The Markdown of the docs pages (see [`page_markdown`]), except where
+    /// the public directory has the file; the paths written.
+    fn write_page_markdown(
+        &self,
+        out: &Path,
+        site: &docs::DocsSite,
+        public_files: &[String],
+    ) -> Result<Vec<String>, BuildFailure> {
+        let base = site::base_url_path(&self.config);
+        let mut written = Vec::new();
+        for (rel, text) in page_markdown::files(site, &self.protected_paths(), &base) {
+            if !public_files.contains(&rel) {
+                precompress::write_atomic(&out.join(&rel), text.as_bytes())
+                    .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))])?;
+                written.push(rel);
+            }
+        }
+        Ok(written)
+    }
+
     /// The llms plugin's `llms.txt` (an index of the docs pages) and
-    /// `llms-full.txt` (their HTML).
+    /// `llms-full.txt` (their Markdown). Pages behind `auth.protect` are in
+    /// neither.
     fn write_llms(
         &self,
         out: &Path,
@@ -1651,7 +1682,8 @@ impl Builder {
         }
         let prefix = format!("/{}", prefix.trim_matches('/'));
         let mut pages = self.doc_pages(&content_dir, docs_site, content, env, false);
-        pages.retain(|p| !p.draft);
+        let protected = self.protected_paths();
+        pages.retain(|p| !p.draft && !page_markdown::is_protected(&protected, &p.url));
         pages.sort_by(|a, b| {
             a.dir_name()
                 .cmp(b.dir_name())
@@ -1699,7 +1731,7 @@ impl Builder {
                 "# {}\n\nURL: {}\n\n{}\n\n---\n\n",
                 p.title,
                 url(p),
-                plain_images(p.entry.html.trim(), &p.entry.body)
+                page_markdown::body(p, &pages, &style.base_path).trim()
             ));
         }
         let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
@@ -2934,60 +2966,6 @@ fn unsupported_config(config: &Config, root: &Path) -> Vec<Diagnostic> {
     out
 }
 
-/// Each `<picture>` of rendered Markdown as a plain `<img src alt>` with
-/// the src the Markdown source wrote (else the fallback image's URL):
-/// text for readers, not variants.
-fn plain_images(html: &str, markdown: &str) -> String {
-    // `![alt](src)` of the source, in order.
-    let mut written = Vec::new();
-    let mut m = markdown;
-    while let Some(i) = m.find("![") {
-        m = &m[i + 2..];
-        let Some(close) = m.find("](") else { break };
-        let after = &m[close + 2..];
-        let src: String = after
-            .chars()
-            .take_while(|c| *c != ')' && !c.is_whitespace())
-            .collect();
-        written.push(src);
-        m = after;
-    }
-    let mut written = written.into_iter();
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(i) = rest.find("<picture") {
-        out.push_str(&rest[..i]);
-        let Some(end) = rest[i..]
-            .find("</picture>")
-            .map(|e| i + e + "</picture>".len())
-        else {
-            out.push_str(&rest[i..]);
-            return out;
-        };
-        let picture = &rest[i..end];
-        let attr = |tag: &str, name: &str| -> Option<String> {
-            let key = format!(" {name}=\"");
-            let at = tag.find(&key)? + key.len();
-            Some(tag[at..at + tag[at..].find('"')?].to_owned())
-        };
-        match picture.find("<img").map(|j| &picture[j..]) {
-            Some(img) => {
-                let src = written
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| attr(img, "src"))
-                    .unwrap_or_default();
-                let alt = attr(img, "alt").unwrap_or_default();
-                out.push_str(&format!("<img src=\"{src}\" alt=\"{alt}\">"));
-            }
-            None => out.push_str(picture),
-        }
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Default upper bound on parallel page-compilation threads.
 /// Each page worker holds its own oxc allocator, semantic model and IR;
 /// benchmarks across 7..145-page sites show contention and RSS rising past 6
@@ -3072,15 +3050,6 @@ mod llms_tests {
         assert_eq!(super::static_worker_count(18, 3, None), 3);
         assert_eq!(super::static_worker_count(18, 40, Some(2)), 2);
         assert_eq!(super::static_worker_count(18, 3, Some(8)), 3);
-    }
-
-    #[test]
-    fn pictures_become_plain_images() {
-        let html = r#"<p>a <picture><source type="image/webp" srcset="/_krate/images/x_64.webp 64w"/><img src="/assets/local-1.png" alt="Local" style="background-image:url(data:image/png;base64,AAAA)" width="64"/></picture> b</p>"#;
-        assert_eq!(
-            super::plain_images(html, "a ![Local](./local.png) b"),
-            r#"<p>a <img src="./local.png" alt="Local"> b</p>"#
-        );
     }
 
     #[test]

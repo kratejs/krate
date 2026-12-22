@@ -2174,3 +2174,65 @@ fn static_get_protects_compressed_siblings_in_both_directions() {
         }
     }
 }
+
+/// The docs pages as Markdown beside their HTML and in llms-full.txt: only
+/// what visitors may read, without MDX statements, with links that work
+/// anywhere.
+#[test]
+fn docs_pages_have_their_markdown() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let (root, _) = content_project("page-markdown");
+    let config = |docs: &str| {
+        write(
+            &root,
+            "krate.config.ts",
+            &format!(
+                r#"export default {{ basePath: "/site", auth: {{ protect: [{{ source: "/docs/team" }}] }}, plugins: [{{ name: "docs", options: {{ lastUpdated: false, search: {{ enabled: false }}{docs} }} }}, {{ name: "llms", options: {{ baseUrl: "https://e.com" }} }}] }}"#
+            ),
+        );
+        let opts = krate_config::LoadOptions {
+            command: "build".into(),
+            mode: "production".into(),
+            ..Default::default()
+        };
+        let cfg = krate_config::load_with(&root.to_string_lossy(), &opts);
+        Builder::for_project(&root, cfg.0.expect("config"))
+    };
+    write(&root, "src/pages/index.tsx", "export default function Home() { return <p>home</p>; }\n");
+    write(
+        &root,
+        "src/content/docs/guide/start.mdx",
+        "---\r\ntitle: Start: here\r\ndescription: The first steps\r\norder: 3\r\ntags: [a]\r\n---\r\n\r\nimport { Note } from './note';\r\n\r\n# Start\r\n\r\n<Note>Hi</Note>\r\n\r\n[one](../../one/) [file](../one.md#x) [abs](/docs/one/) [out](https://e.com/) [here](#start)\r\n\r\n```js\r\nimport x from './x';\r\n```\r\n",
+    );
+    write(&root, "src/content/docs/guide/note.tsx", "export function Note({ children }) { return <b>{children}</b>; }\n");
+    write(&root, "src/content/docs/wip.md", "---\ntitle: WIP\ndraft: true\n---\nsecret draft\n");
+    write(&root, "src/content/docs/team/pay.md", "---\ntitle: Pay\n---\nsecret pay\n");
+    write(&root, "public/docs/own/index.md", "from public");
+    write(&root, "src/content/docs/own.md", "---\ntitle: Own\n---\nfrom content\n");
+    let builder = config("");
+    builder.build(&BuildOptions::default()).unwrap();
+    assert_eq!(
+        read(&root, "dist/docs/guide/start/index.md"),
+        "---\ntitle: \"Start: here\"\ndescription: \"The first steps\"\n---\n\n# Start\n\n<Note>Hi</Note>\n\n[one](/site/docs/one/) [file](/site/docs/one/#x) [abs](/site/docs/one/) [out](https://e.com/) [here](#start)\n\n```js\nimport x from './x';\n```\n"
+    );
+    assert_eq!(read(&root, "dist/docs/own/index.md"), "from public");
+    for gone in ["dist/docs/wip/index.md", "dist/docs/team/pay/index.md", "dist/docs/tags/a/index.md"] {
+        assert!(!root.join(gone).exists(), "{gone}");
+    }
+    let full = read(&root, "dist/llms-full.txt");
+    assert!(full.contains("# Start: here\n\nURL: https://e.com/site/docs/guide/start/\n\n# Start\n\n<Note>Hi</Note>"), "{full}");
+    assert!(!full.contains("secret") && !full.contains("<p>"), "{full}");
+    assert!(!read(&root, "dist/llms.txt").contains("Pay"));
+    // Turned off: the files go, and the report of the build names them.
+    config(", pageMarkdown: false").build(&BuildOptions::default()).unwrap();
+    assert!(!root.join("dist/docs/guide/start/index.md").exists());
+    let changes = read(&root, "dist/.krate/changes.json");
+    let changes: serde_json::Value = serde_json::from_str(&changes).unwrap();
+    assert!(
+        changes["removed"].as_array().unwrap().iter().any(|f| f == "dist/docs/guide/start/index.md"),
+        "{changes:#}"
+    );
+}

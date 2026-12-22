@@ -1531,6 +1531,51 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
     dev.stop().await;
 }
 
+/// `krate dev` serves the Markdown of a docs page, follows edits, and
+/// forgets it when the page becomes a draft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docs_pages_have_their_markdown() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <p>home</p>; }\n",
+        ),
+        (
+            "src/content/docs/a.md",
+            "---\ntitle: Alpha\norder: 1\n---\n\nalpha v1\n",
+        ),
+    ]);
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.config.plugins = vec![krate_config::PluginConfig {
+            name: "docs".into(),
+            ..Default::default()
+        }];
+    })
+    .await;
+    let r = dev.get("/docs/a/index.md").await;
+    assert_eq!(
+        (r.status, r.body.as_str()),
+        (200, "---\ntitle: \"Alpha\"\n---\n\nalpha v1\n")
+    );
+    assert_eq!(r.header("content-type"), Some("text/markdown; charset=utf-8"));
+    let edit = |text: &str| write(&dev.root, "src/content/docs/a.md", text);
+    edit("---\ntitle: Alpha\n---\n\nalpha v2\n");
+    let shows = |status: u16, text: &'static str| {
+        let dev = &dev;
+        eventually(WAIT, move || async move {
+            let r = dev.get("/docs/a/index.md").await;
+            r.status == status && r.body.contains(text)
+        })
+    };
+    assert!(shows(200, "alpha v2").await, "an edit");
+    edit("---\ntitle: Alpha\ndraft: true\n---\n\nalpha v2\n");
+    assert!(shows(404, "").await, "a draft");
+    dev.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn go_api_routes_run_in_a_go_host() {
     if !prerequisites() {

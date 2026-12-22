@@ -2,6 +2,7 @@ import { createCSSChoice, createCSSToggle } from "@krate/runtime";
 import type { DocsLayoutProps } from "@krate/plugin";
 import {
   Breadcrumbs,
+  CopyPage,
   PrevNext,
   SidebarNav,
   SocialLinks,
@@ -149,7 +150,10 @@ export default function SimpleDocsLayout(props: DocsLayoutProps) {
         </aside>
 
         <main class="simple-main" id="main">
-          <Breadcrumbs items={props.breadcrumbs} />
+          <div class="simple-page-head">
+            <Breadcrumbs items={props.breadcrumbs} />
+            {props.markdownUrl && options.copyPage !== false && !isHero && <CopyPage url={props.markdownUrl} />}
+          </div>
 
           {props.titleHTML && !isHero && (
             <div class="simple-content simple-title" dangerouslySetInnerHTML={{ __html: props.titleHTML }} />

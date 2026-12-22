@@ -23,6 +23,7 @@ Practical, end-to-end walkthroughs.
 | [Troubleshooting](/docs/guides/troubleshooting/) | Fix common errors |
 | [Playground](/docs/guides/playground/) | Build Krate projects in the browser with the compiler running as WebAssembly |
 | [Migrating from Next.js](/docs/guides/migrating-from-nextjs/) | Move an existing site to Krate |
+| [Moving a Vite React app](/docs/guides/migrating-from-vite/) | Move a Vite app with React Router to Krate |
 | [React Compatibility](/docs/guides/react-compatibility/) | Transpile React hooks and JSX to Krate |
 | [Compatibility Matrix](/docs/guides/compatibility/) | Which framework features are supported |
 | [Version Matrix](/docs/guides/version-matrix/) | Package/runtime version compatibility |

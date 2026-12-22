@@ -125,6 +125,9 @@ pub(crate) struct HostState<'a> {
     pub sources: Vec<(&'a str, &'a str)>,
     /// Diagnostics the render reports.
     pub diagnostics: Vec<krate_diag::Diagnostic>,
+    /// Where the data of loading resources was read (module and call), until
+    /// the `<Suspense>` around the read takes it and shows its fallback.
+    pub loading_reads: Vec<(usize, Span)>,
     /// The page's route, for the router hooks (None: unknown, a dynamic
     /// route's template or a status page).
     pub route: Option<crate::lower::PageRoute>,
@@ -344,21 +347,35 @@ impl<'a> ApiFn<'a> {
                 Ok(v)
             }
             Api::CreateResource => {
-                // Nothing is fetched at build time: the resource is loading
-                // with no data, as the runtime's signals start.
-                self.cell(cx, CellKind::Store, &Value::Undefined);
-                // Its data is unknown (the browser loads it), not empty.
-                let read = cx.host_function(Rc::new(Getter {
-                    value: Value::Unknown,
-                }));
-                cx.set(&read, "loading", Value::Bool(true))?;
+                // Nothing is fetched at build time: the resource shows its
+                // initialData, or is loading with no data, as the runtime's
+                // signals start. Initial data the build does not know leaves
+                // the loading state.
+                let initial = match arg(args, 2) {
+                    o @ Value::Object(_) => cx.get(&o, "initialData")?,
+                    _ => Value::Undefined,
+                };
+                let ready = !matches!(initial, Value::Undefined | Value::Unknown);
+                let value = if ready { initial } else { Value::Undefined };
+                self.cell(cx, CellKind::Store, &value);
+                let read = if ready {
+                    cx.host_function(Rc::new(Getter { value }))
+                } else {
+                    cx.host_function(Rc::new(LoadingGetter {
+                        state: self.state.clone(),
+                    }))
+                };
+                cx.set(&read, "loading", Value::Bool(!ready))?;
                 cx.set(&read, "error", Value::Undefined)?;
-                cx.set(&read, "state", Value::str("unresolved"))?;
+                let state = if ready { "ready" } else { "unresolved" };
+                cx.set(&read, "state", Value::str(state))?;
                 let mutate = cx.host_function(Rc::new(Inert { name: "mutate" }));
                 let refetch = cx.host_function(Rc::new(Inert { name: "refetch" }));
+                let optimistic = cx.host_function(Rc::new(Inert { name: "optimistic" }));
                 let actions = cx.object(vec![
                     ("mutate".into(), mutate),
                     ("refetch".into(), refetch),
+                    ("optimistic".into(), optimistic),
                 ]);
                 cx.array(vec![read, actions])
             }
@@ -704,6 +721,23 @@ impl<'a> HostFunction<'a> for ScopeMethod<'a> {
 
 struct Getter<'a> {
     value: Value<'a>,
+}
+
+/// The getter of a resource that is loading: its data is unknown.
+struct LoadingGetter<'a> {
+    state: Shared<'a>,
+}
+
+impl<'a> HostFunction<'a> for LoadingGetter<'a> {
+    fn name(&self) -> &str {
+        "get"
+    }
+
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        let read = (cx.evaluator().module().index(), cx.span());
+        self.state.borrow_mut().loading_reads.push(read);
+        Ok(Value::Unknown)
+    }
 }
 
 impl<'a> HostFunction<'a> for Getter<'a> {
