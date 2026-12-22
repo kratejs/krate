@@ -11,8 +11,9 @@ const C_RESET: &str = "\x1b[0m";
 const C_RED: &str = "\x1b[31m";
 const C_YELLOW: &str = "\x1b[33m";
 
-/// The flags `krate config` reads.
-#[derive(Debug, Default)]
+/// The flags of every command. Go accepts each flag for all commands and
+/// rejects the ones it does not know, and so does [`parse_flags`].
+#[derive(Debug, Default, Clone)]
 pub struct Flags {
     pub config_path: String,
     pub mode: String,
@@ -22,6 +23,45 @@ pub struct Flags {
     pub no_dce: bool,
     pub precompress: bool,
     pub open: bool,
+    pub watch: bool,
+    pub verbose: bool,
+    pub profile: bool,
+    pub cpu_profile: String,
+    pub mem_profile: String,
+    pub no_summary: bool,
+    /// `--keep-going` and `--replace-out-dir` (`krate build`).
+    pub keep_going: bool,
+    pub replace_out_dir: bool,
+    pub static_only: bool,
+    pub target: String,
+    pub json: bool,
+    pub http: bool,
+    pub apply: bool,
+    pub verify: bool,
+    pub force: bool,
+    pub no_update_package: bool,
+    pub report: String,
+    /// `--port`, checked to be 1 to 65535.
+    pub port: Option<u16>,
+    pub host: String,
+    pub token: String,
+    pub roots: Vec<String>,
+    pub allow_tasks: Vec<String>,
+    pub tools: String,
+    pub client: String,
+    pub no_build: bool,
+    /// `krate clean --dist`, `--cache` and `--all`.
+    pub dist: bool,
+    pub cache: bool,
+    pub all: bool,
+    pub global: bool,
+    pub dry_run: bool,
+    pub fix: bool,
+    pub qr: bool,
+    pub repl: bool,
+    /// `krate dev --eager` and `--warm`.
+    pub eager: bool,
+    pub warm: bool,
 }
 
 /// Flags that take a value (`--flag value` or `--flag=value`), as in Go.
@@ -51,35 +91,10 @@ const VALUED_FLAGS: &[&str] = &[
     "--debug-config",
 ];
 
-/// Boolean flags Go accepts for every command.
-const BOOL_FLAGS: &[&str] = &[
-    "--watch",
-    "--verbose",
-    "--profile",
-    "--sourcemap",
-    "--no-dce",
-    "--precompress",
-    "--schema",
-    "--json",
-    "--http",
-    "--apply",
-    "--verify",
-    "--force",
-    "--no-update-package",
+/// Flags of `krate native` (which parses them itself) and flags that do
+/// nothing: accepted everywhere, as in Go.
+const OTHER_FLAGS: &[&str] = &[
     "--update-package",
-    "--no-build",
-    "--dist",
-    "--cache",
-    "--all",
-    "--global",
-    "-g",
-    "--dry-run",
-    "--fix",
-    "--open",
-    "--no-summary",
-    "--qr",
-    "--repl",
-    "--static-only",
     "--release",
     "--list",
     "--browser",
@@ -89,6 +104,24 @@ const BOOL_FLAGS: &[&str] = &[
     "--memory",
     "--scriptc",
 ];
+
+/// A `--port` or `PORT` value (Go's parsePortValue).
+pub fn parse_port(source: &str, v: &str) -> Result<u16, String> {
+    match v.trim().parse::<u32>() {
+        Ok(n) if (1..=65535).contains(&n) => Ok(n as u16),
+        _ => Err(format!(
+            "invalid {source} {v:?}: expected an integer between 1 and 65535"
+        )),
+    }
+}
+
+/// The non-empty items of a comma list.
+fn comma_list(v: &str) -> impl Iterator<Item = String> + '_ {
+    v.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
 
 /// Parses the CLI arguments like Go's parseFlagsChecked. Err carries the
 /// stderr text.
@@ -113,10 +146,25 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                     args[i].clone()
                 }
             };
+            let fail = |m: String| format!("{C_RED}Error:{C_RESET} {m}\n");
             match name {
                 "--config" => flags.config_path = val,
                 "--mode" => flags.mode = val,
                 "--out-dir" => flags.out_dir = val,
+                "--target" => flags.target = val,
+                "--report" => flags.report = val,
+                "--token" => flags.token = val,
+                "--root" => flags.roots.push(val),
+                "--allow-tasks" => flags.allow_tasks.extend(comma_list(&val)),
+                "--tools" if val == "core" || val == "all" => flags.tools = val,
+                "--tools" => {
+                    return Err(fail(format!("--tools must be core or all, got {val:?}")));
+                }
+                "--client" => flags.client = val,
+                "--cpuprofile" => flags.cpu_profile = val,
+                "--memprofile" => flags.mem_profile = val,
+                "--host" => flags.host = val,
+                "--port" => flags.port = Some(parse_port("--port", &val).map_err(fail)?),
                 _ => {}
             }
             i += 1;
@@ -128,8 +176,32 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--no-dce" => flags.no_dce = true,
             "--precompress" => flags.precompress = true,
             "--open" => flags.open = true,
-            "--help" | "-h" | "--version" => rest.push(a.clone()),
-            s if BOOL_FLAGS.contains(&s) => {}
+            "--watch" => flags.watch = true,
+            "--verbose" => flags.verbose = true,
+            "--profile" => flags.profile = true,
+            "--no-summary" => flags.no_summary = true,
+            "--keep-going" => flags.keep_going = true,
+            "--replace-out-dir" => flags.replace_out_dir = true,
+            "--static-only" => flags.static_only = true,
+            "--json" => flags.json = true,
+            "--http" => flags.http = true,
+            "--apply" => flags.apply = true,
+            "--verify" => flags.verify = true,
+            "--force" => flags.force = true,
+            "--no-update-package" => flags.no_update_package = true,
+            "--no-build" => flags.no_build = true,
+            "--dist" => flags.dist = true,
+            "--cache" => flags.cache = true,
+            "--all" => flags.all = true,
+            "--dry-run" => flags.dry_run = true,
+            "--fix" => flags.fix = true,
+            "--qr" => flags.qr = true,
+            "--repl" => flags.repl = true,
+            "--eager" => flags.eager = true,
+            "--warm" => flags.warm = true,
+            "--global" | "-g" => flags.global = true,
+            "--help" | "-h" | "--version" | "-v" => rest.push(a.clone()),
+            s if OTHER_FLAGS.contains(&s) => {}
             s if s.starts_with('-') => {
                 return Err(format!("{C_RED}Unknown flag:{C_RESET} {s}\n"));
             }

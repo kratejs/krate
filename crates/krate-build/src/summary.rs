@@ -1,10 +1,14 @@
 //! The route size table printed after a build: gzip sizes of each page's
-//! HTML and of the scripts and stylesheets it loads.
+//! HTML and of the scripts and stylesheets it loads, and how they changed
+//! since the last build (kept in `.krate/build-summary.json`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::BuildReport;
 
@@ -65,16 +69,53 @@ fn measure_pages(out: &Path, report: &BuildReport) -> HashMap<String, usize> {
     })
 }
 
-/// The table, heaviest routes first (at most 25 rows).
-pub fn table(out: &Path, report: &BuildReport) -> String {
+/// The gzip sizes of one page and what it loads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteSize<'a> {
+    pub route: Cow<'a, str>,
+    pub mode: Cow<'a, str>,
+    pub gzip_html: usize,
+    pub gzip_js: usize,
+    pub gzip_css: usize,
+}
+
+impl RouteSize<'_> {
+    fn total(&self) -> usize {
+        self.gzip_html + self.gzip_js + self.gzip_css
+    }
+
+    /// The route as it is compared: "/about/" and "/about" are one.
+    fn key(&self) -> &str {
+        self.route.trim_end_matches('/')
+    }
+}
+
+/// The sizes of one build.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary<'a> {
+    pub routes: Vec<RouteSize<'a>>,
+    /// Every file the pages load, shared ones counted once.
+    pub unique_gzip: usize,
+}
+
+/// Rows the table shows.
+const ROWS: usize = 25;
+/// Larger sites are not compared with their last build: their summary would
+/// take longer to read and write than the table is worth.
+const COMPARED_ROUTES: usize = 20_000;
+
+/// Measures the pages of a build.
+pub fn measure<'a>(out: &Path, report: &'a BuildReport) -> Summary<'a> {
     let measured = measure_pages(out, report);
     let page_gzip = |file: &String| report.html_gzip.get(file).or_else(|| measured.get(file));
     let mut cache = BTreeMap::new();
-    let mut rows = Vec::with_capacity(report.routes.len());
-    let mut shipped = std::collections::HashSet::with_capacity(report.routes.len());
+    let mut routes = Vec::with_capacity(report.routes.len());
+    let mut shipped = HashSet::with_capacity(report.routes.len());
     // A scan per route turns the summary into billions of comparisons
     // on large static sites. Preserve first-match behavior for aliases.
-    let mut pages = std::collections::HashMap::with_capacity(report.app.pages.len());
+    let mut pages = HashMap::with_capacity(report.app.pages.len());
     for page in &report.app.pages {
         pages.entry(&page.html_file).or_insert(page);
     }
@@ -82,51 +123,29 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
         let Some(p) = pages.get(&r.html_file) else {
             continue;
         };
-        let html = page_gzip(&r.html_file)
+        let gzip_html = page_gzip(&r.html_file)
             .copied()
             .unwrap_or_else(|| gzip_len(&out.join(&r.html_file), &mut cache));
-        let js: usize = p
-            .scripts
-            .iter()
-            .map(|s| {
-                shipped.insert(s);
-                gzip_len(&out.join(s), &mut cache)
-            })
-            .sum();
-        let css: usize = p
-            .stylesheets
-            .iter()
-            .map(|s| {
-                shipped.insert(s);
-                gzip_len(&out.join(s), &mut cache)
-            })
-            .sum();
+        let mut sum = |files: &'a [String]| -> usize {
+            files
+                .iter()
+                .map(|f| {
+                    shipped.insert(f);
+                    gzip_len(&out.join(f), &mut cache)
+                })
+                .sum()
+        };
+        let (gzip_js, gzip_css) = (sum(&p.scripts), sum(&p.stylesheets));
         shipped.insert(&r.html_file);
-        rows.push((
-            html + js + css,
-            r.path.as_str(),
-            r.mode.as_str(),
-            html,
-            js,
-            css,
-            rows.len(),
-        ));
+        routes.push(RouteSize {
+            route: Cow::Borrowed(&r.path),
+            mode: Cow::Borrowed(&r.mode),
+            gzip_html,
+            gzip_js,
+            gzip_css,
+        });
     }
-    // Only 25 rows are printed. The ordinal preserves the original
-    // order for ties even when partitioning the table in place.
-    let count = rows.len();
-    type Row<'a> = (usize, &'a str, &'a str, usize, usize, usize, usize);
-    let order = |a: &Row, b: &Row| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.cmp(b.1))
-            .then_with(|| a.6.cmp(&b.6))
-    };
-    if count > 25 {
-        rows.select_nth_unstable_by(25, order);
-        rows.truncate(25);
-    }
-    rows.sort_unstable_by(order);
-    let total: usize = shipped
+    let unique_gzip = shipped
         .iter()
         .map(|f| {
             page_gzip(f)
@@ -134,33 +153,211 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
                 .unwrap_or_else(|| gzip_len(&out.join(f), &mut cache))
         })
         .sum();
+    Summary {
+        routes,
+        unique_gzip,
+    }
+}
+
+/// Where a project keeps the summary of its last build.
+pub fn path(root: &Path) -> PathBuf {
+    root.join(".krate/build-summary.json")
+}
+
+/// The summary of the last build, if there is one to compare with.
+pub fn load(root: &Path) -> Option<Summary<'static>> {
+    serde_json::from_slice(&std::fs::read(path(root)).ok()?).ok()
+}
+
+/// Keeps the summary for the next build.
+pub fn save(root: &Path, summary: &Summary<'_>) -> std::io::Result<()> {
+    if summary.routes.len() > COMPARED_ROUTES {
+        return match std::fs::remove_file(path(root)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    crate::precompress::write_atomic(&path(root), &serde_json::to_vec(summary)?)
+}
+
+/// A size change ("+1.2 kB", "-0.3 kB"), or "=" for one too small to show.
+fn delta(now: usize, before: usize) -> String {
+    let diff = kb(now.abs_diff(before));
+    if diff == kb(0) {
+        "=".into()
+    } else if now > before {
+        format!("+{diff}")
+    } else {
+        format!("-{diff}")
+    }
+}
+
+/// The table, heaviest routes first (at most 25 rows). With the last build's
+/// summary it shows what each route gained or lost and the routes that went.
+pub fn table(summary: &Summary<'_>, last: Option<&Summary<'_>>) -> String {
+    const DIM: &str = "\x1b[90m";
+    const RESET: &str = "\x1b[0m";
+    // Only 25 rows are printed. The ordinal preserves the original
+    // order for ties even when partitioning the table in place.
+    let mut rows: Vec<(usize, &RouteSize)> = summary.routes.iter().enumerate().collect();
+    let order = |a: &(usize, &RouteSize), b: &(usize, &RouteSize)| {
+        b.1.total()
+            .cmp(&a.1.total())
+            .then_with(|| a.1.route.cmp(&b.1.route))
+            .then_with(|| a.0.cmp(&b.0))
+    };
+    let count = rows.len();
+    if count > ROWS {
+        rows.select_nth_unstable_by(ROWS, order);
+        rows.truncate(ROWS);
+    }
+    rows.sort_unstable_by(order);
+    let before: Option<HashMap<&str, usize>> =
+        last.map(|l| l.routes.iter().map(|r| (r.key(), r.total())).collect());
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "\n\x1b[1m  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}\x1b[0m",
-        "Route", "Mode", "HTML", "JS", "CSS", "Total gzip"
+        "\n\x1b[1m  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}{}{RESET}",
+        "Route",
+        "Mode",
+        "HTML",
+        "JS",
+        "CSS",
+        "Total gzip",
+        if before.is_some() { "  vs last" } else { "" }
     );
-    for (total, path, mode, html, js, css, _) in &rows {
-        let _ = writeln!(
+    for (_, r) in &rows {
+        let _ = write!(
             s,
-            "  {path:<28} {mode:<10} {:>10} {:>10} {:>10} {:>11}",
-            kb(*html),
-            kb(*js),
-            kb(*css),
-            kb(*total)
+            "  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}",
+            r.route,
+            r.mode,
+            kb(r.gzip_html),
+            kb(r.gzip_js),
+            kb(r.gzip_css),
+            kb(r.total())
         );
+        if let Some(before) = &before {
+            let (color, text) = match before.get(r.key()) {
+                None => ("\x1b[36m", "new".to_owned()),
+                Some(was) => match delta(r.total(), *was) {
+                    d if d.starts_with('+') => ("\x1b[33m", d),
+                    d if d.starts_with('-') => ("\x1b[32m", d),
+                    d => (DIM, d),
+                },
+            };
+            let _ = write!(s, "  {color}{text}{RESET}");
+        }
+        s.push('\n');
     }
-    if count > 25 {
+    if count > ROWS {
         let _ = writeln!(
             s,
-            "  \x1b[90m... and {} more route(s); the 25 heaviest are shown\x1b[0m",
-            count - 25
+            "  {DIM}... and {} more route(s); the {ROWS} heaviest are shown{RESET}",
+            count - ROWS
         );
     }
     let _ = writeln!(
         s,
-        "  \x1b[90mgzip sizes of each page and the scripts and styles it loads; {} shipped in total (shared files counted once)\x1b[0m",
-        kb(total)
+        "  {DIM}gzip sizes of each page and the scripts and styles it loads; {} shipped in total (shared files counted once){RESET}",
+        kb(summary.unique_gzip)
+    );
+    let Some(last) = last else { return s };
+    let now: HashSet<&str> = summary.routes.iter().map(RouteSize::key).collect();
+    let mut gone: Vec<&str> = last
+        .routes
+        .iter()
+        .filter(|r| !now.contains(r.key()))
+        .map(|r| r.route.as_ref())
+        .collect();
+    if !gone.is_empty() {
+        gone.sort_unstable();
+        let more = match gone.len() {
+            0..=5 => String::new(),
+            n => format!(", and {} more", n - 5),
+        };
+        gone.truncate(5);
+        let _ = writeln!(
+            s,
+            "  {DIM}removed since last build: {}{more}{RESET}",
+            gone.join(", ")
+        );
+    }
+    let _ = writeln!(
+        s,
+        "  {DIM}total shipped {} (last build {}){RESET}",
+        delta(summary.unique_gzip, last.unique_gzip),
+        kb(last.unique_gzip)
     );
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(route: &str, html: usize) -> RouteSize<'static> {
+        RouteSize {
+            route: Cow::Owned(route.into()),
+            mode: "ssg".into(),
+            gzip_html: html,
+            gzip_js: 0,
+            gzip_css: 0,
+        }
+    }
+
+    #[test]
+    fn a_build_is_compared_with_the_last_one() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(load(t.path()).is_none());
+        let first = Summary {
+            routes: vec![size("/", 3000), size("/about/", 2000), size("/old/", 10)],
+            unique_gzip: 5010,
+        };
+        assert!(!table(&first, None).contains("vs last"));
+        save(t.path(), &first).unwrap();
+        let last = load(t.path()).unwrap();
+        assert_eq!(last, first);
+        // Same rounded size, smaller, and new; "/about" is "/about/".
+        let now = Summary {
+            routes: vec![size("/", 3010), size("/about", 1500), size("/new/", 4000)],
+            unique_gzip: 8510,
+        };
+        let text = table(&now, Some(&last));
+        let row = |r: &str| {
+            text.lines()
+                .find(|l| l.starts_with(&format!("  {r} ")))
+                .unwrap()
+        };
+        assert!(row("/").contains("m=\x1b"), "{text}");
+        assert!(row("/about").contains("-0.5 kB"), "{text}");
+        assert!(row("/new/").contains("new"), "{text}");
+        assert!(text.contains("removed since last build: /old/"), "{text}");
+        assert!(
+            text.contains("total shipped +3.5 kB (last build 5.0 kB)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn go_summaries_are_read() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join(".krate")).unwrap();
+        let go = r#"{"routes":[{"route":"/a","mode":"ssg","html":9,"js":0,"css":0,"gzipHtml":5,"gzipJs":1,"gzipCss":2}],"uniqueGzip":8,"time":"2026-12-22T10:00:00Z"}"#;
+        std::fs::write(path(t.path()), go).unwrap();
+        assert_eq!(load(t.path()).unwrap().routes[0].total(), 8);
+    }
+
+    #[test]
+    fn very_large_sites_are_not_kept() {
+        let t = tempfile::tempdir().unwrap();
+        save(t.path(), &Summary::default()).unwrap();
+        let big = Summary {
+            routes: vec![size("/a", 1); COMPARED_ROUTES + 1],
+            unique_gzip: 1,
+        };
+        save(t.path(), &big).unwrap();
+        assert!(!path(t.path()).exists());
+        save(t.path(), &big).unwrap();
+    }
 }

@@ -2,47 +2,29 @@
 
 mod build;
 mod check;
+mod cli;
 mod configcmd;
 mod deploy;
 mod dev;
 mod fix;
+mod goinit;
+mod help;
 mod mcp;
 mod migrate;
 mod misc;
+mod notify;
+mod pkgmgr;
+mod plugin;
+mod proc;
 mod serve;
+mod types;
+mod upgrade;
+mod versions;
 
 use std::env;
 use std::process::ExitCode;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-const COMMANDS: &[&str] = &[
-    "build",
-    "dev",
-    "serve",
-    "preview",
-    "start",
-    "types",
-    "typecheck",
-    "check",
-    "fix",
-    "migrate",
-    "inspect",
-    "deploy",
-    "clean",
-    "doctor",
-    "explain",
-    "info",
-    "upgrade",
-    "config",
-    "plugin",
-    "native",
-    "init",
-    "create",
-    "mcp",
-    "version",
-    "help",
-];
+use cli::{C_CYAN, C_RED, C_RESET, Cli, VERSION};
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
@@ -80,55 +62,74 @@ fn trim_heap() {}
 
 fn main() -> ExitCode {
     tune_allocator();
-    let args: Vec<String> = env::args().skip(1).collect();
-    let Some(cmd) = args.first().map(String::as_str) else {
-        print_help();
-        return ExitCode::SUCCESS;
+    cli::terminals();
+    let argv: Vec<String> = env::args().skip(1).collect();
+    // `krate native` has flags of its own.
+    if argv.first().is_some_and(|c| c == "native") {
+        eprintln!("krate-rs: subcommand `native` is scheduled in a later feat/rust stage");
+        return ExitCode::FAILURE;
+    }
+    let cli = match Cli::parse(argv) {
+        Ok(c) => c,
+        Err(msg) => {
+            eprint!("{msg}");
+            return ExitCode::FAILURE;
+        }
     };
+    let code = run(&cli);
+    notify::finish();
+    code
+}
 
-    if args.iter().skip(1).any(|a| a == "--help" || a == "-h")
-        && let Some(text) = misc::help(cmd)
+fn run(cli: &Cli) -> ExitCode {
+    let cmd = cli.command();
+    let wants_help = cli.args.iter().skip(1).any(|a| a == "--help" || a == "-h");
+    // `krate mcp install` has its own.
+    if wants_help
+        && !(cmd == "mcp" && cli.dir() == "install")
+        && let Some(text) = help::command(cmd)
     {
         print!("{text}");
         return ExitCode::SUCCESS;
     }
     match cmd {
+        "" => {
+            eprint!("{}", help::USAGE);
+            ExitCode::FAILURE
+        }
         "version" | "--version" | "-v" => {
-            println!("krate {VERSION} (rust)");
+            println!("krate v{VERSION} (rust)");
             ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {
-            print_help();
+            let topic = cli.args.get(1).and_then(|c| help::command(c));
+            print!("{}", topic.unwrap_or(help::USAGE));
             ExitCode::SUCCESS
         }
-        "build" => build::run(&args),
-        "check" => check::run(&args),
-        "fix" => fix::run(&args),
-        "deploy" => deploy::run(&args),
-        "mcp" => mcp::run(&args),
-        "migrate" => migrate::run(&args),
-        "explain" => misc::explain(&args),
-        "clean" => misc::clean(&args),
-        "info" => misc::info(&args),
-        "doctor" => misc::doctor(&args),
-        "inspect" => misc::inspect(&args),
+        "build" => build::run(cli),
+        "check" => check::run(cli),
+        "fix" => fix::run(cli),
+        "deploy" => deploy::run(cli),
+        "mcp" => mcp::run(cli),
+        "migrate" => migrate::run(cli),
+        "types" => types::types(cli),
+        "typecheck" => types::typecheck(cli),
+        "go:init" => goinit::run(cli),
+        "upgrade" => upgrade::run(cli),
+        "plugin" => plugin::run(cli),
+        "explain" => misc::explain(cli),
+        "clean" => misc::clean(cli),
+        "info" => misc::info(cli),
+        "doctor" => misc::doctor(cli),
+        "inspect" => misc::inspect(cli),
         "init" | "create" => misc::init(cmd),
-        "dev" => dev::run(&args),
-        "config" => configcmd::run(&args),
-        "serve" | "preview" | "start" => serve::run(&args),
-        other if COMMANDS.contains(&other) => {
-            eprintln!("krate-rs: subcommand `{other}` is scheduled in a later feat/rust stage");
-            ExitCode::FAILURE
-        }
+        "dev" => dev::run(cli),
+        "config" => configcmd::run(cli),
+        "serve" | "preview" | "start" => serve::run(cli),
         other => {
-            eprintln!("krate-rs: unknown command `{other}` (run `krate-rs help`)");
+            eprintln!("{C_RED}Unknown command:{C_RESET} {other}");
+            eprintln!("Run {C_CYAN}krate help{C_RESET} for usage.");
             ExitCode::FAILURE
         }
     }
-}
-
-fn print_help() {
-    println!("krate {VERSION} (rust workspace scaffold)");
-    println!("Usage: krate-rs <command> [options]");
-    println!("Commands: {}", COMMANDS.join(", "));
 }

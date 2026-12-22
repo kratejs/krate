@@ -7,46 +7,25 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use krate_build::BuildOptions;
 use krate_build::check;
-use krate_build::{BuildOptions, Builder};
-use krate_config::cli::{Invocation, load_command};
 
-const C_RED: &str = "\x1b[31m";
-const C_GREEN: &str = "\x1b[32m";
-const C_YELLOW: &str = "\x1b[33m";
-const C_CYAN: &str = "\x1b[36m";
-const C_GRAY: &str = "\x1b[90m";
-const C_BOLD: &str = "\x1b[1m";
-const C_RESET: &str = "\x1b[0m";
+use crate::cli::{C_BOLD, C_CYAN, C_GRAY, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli};
 
-pub fn run(argv: &[String]) -> ExitCode {
-    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!(
-            "Usage: krate check [dir] [--no-build]\n\nRun compiler-enforced quality gates (a11y/SEO/perf) on the built output.\n--no-build checks the current output without building it first.\n"
-        );
-        return ExitCode::SUCCESS;
-    }
-    let no_build = argv.iter().any(|a| a == "--no-build");
-    let args: Vec<String> = argv
-        .iter()
-        .filter(|a| *a != "--no-build")
-        .cloned()
-        .collect();
-    let loaded = match load_command(&Invocation::from_process(args)) {
-        Ok(l) => l,
-        Err(msg) => {
-            eprint!("{msg}");
-            return ExitCode::FAILURE;
-        }
+pub fn run(cli: &Cli) -> ExitCode {
+    let no_build = cli.flags.no_build;
+    let project = match cli.load() {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    eprint!("{}", loaded.stderr);
-    let root = std::path::PathBuf::from(&loaded.root);
-    let builder = Builder::for_project(&loaded.root, loaded.config.clone());
+    let _log = project.log("check");
+    let root = project.root.clone();
+    let builder = project.builder();
     let out = builder.out_dir();
     if !no_build {
         println!(
             "{C_BOLD}{C_CYAN}  Building for checks {} -> {}{C_RESET}",
-            loaded.root,
+            root.display(),
             out.display()
         );
     }
@@ -80,7 +59,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     {
         eprint!("{}", krate_diag::format_diagnostics(&r.diagnostics));
     }
-    let mut cfg = match check::site::config(&loaded.config, &root, true) {
+    let mut cfg = match check::site::config(&project.config, &root, true) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{C_RED}Check error:{C_RESET} {e}");

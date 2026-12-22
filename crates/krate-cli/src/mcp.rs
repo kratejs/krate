@@ -1,99 +1,52 @@
-//! `krate-rs mcp [dir]`: the MCP server over stdio.
+//! `krate mcp [dir]`: the MCP server over stdio.
 
 use std::process::ExitCode;
 
-pub fn run(argv: &[String]) -> ExitCode {
-    if argv.get(1).map(String::as_str) == Some("install") {
-        return install(&argv[1..]);
+use crate::cli::{C_GRAY, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail};
+
+pub fn run(cli: &Cli) -> ExitCode {
+    if cli.dir() == "install" {
+        return install(cli);
     }
-    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!(
-            "Usage: krate mcp [dir]\n\nRun the MCP server (Model Context Protocol) over stdio.\n"
-        );
-        return ExitCode::SUCCESS;
-    }
-    let mut roots = Vec::new();
-    let mut allow_tasks = Vec::new();
-    let mut tools = String::new();
-    let (mut http, mut port, mut host, mut token) = (false, 0u16, String::new(), String::new());
-    let mut verbose = false;
-    let mut rest = vec![argv[0].clone()];
-    let mut it = argv.iter().skip(1);
-    while let Some(a) = it.next() {
-        let (flag, inline) = match a.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-            _ => (a.as_str(), None),
-        };
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| it.next().cloned())
-                .unwrap_or_default()
-        };
-        match flag {
-            "--root" => roots.push(value()),
-            "--allow-tasks" => allow_tasks.extend(
-                value()
-                    .split(',')
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty()),
-            ),
-            "--tools" => tools = value(),
-            "--http" => http = true,
-            "--port" => port = value().parse().unwrap_or(0),
-            "--host" => host = value(),
-            "--token" => token = value(),
-            "--verbose" | "-v" => verbose = true,
-            _ => {
-                rest.push(a.clone());
-                if inline.is_none() && a == "--config" {
-                    rest.extend(it.next().cloned());
-                }
-            }
-        }
-    }
-    let inv = krate_config::cli::Invocation::from_process(rest.clone());
-    let loaded = match krate_config::cli::load_command(&inv) {
-        Ok(l) => l,
-        Err(e) => {
-            eprint!("{e}");
-            return ExitCode::FAILURE;
-        }
+    let flags = &cli.flags;
+    let project = match cli.load() {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    let root = std::path::PathBuf::from(&loaded.root);
     let mut environ = krate_config::environ::Environ::from_process();
-    let files = environ.load(&loaded.root, "production").unwrap_or_default();
+    let files = environ
+        .load(&project.root.to_string_lossy(), "production")
+        .unwrap_or_default();
     let env = environ.merge(&files);
-    let extra_roots = roots
+    let extra_roots = flags
+        .roots
         .iter()
         .map(|spec| match spec.split_once('=') {
             Some((n, p)) => (n.to_string(), std::path::PathBuf::from(p)),
             None => (String::new(), std::path::PathBuf::from(spec)),
         })
         .collect();
-    let reload_inv = inv.clone();
+    let reload_inv = cli.invocation();
     let opts = krate_tools::mcp::Options {
-        root,
+        root: project.root,
         extra_roots,
-        config: Some(loaded.config),
+        config: Some(project.config),
         env,
-        verbose,
-        allow_tasks,
-        tools,
+        verbose: flags.verbose,
+        allow_tasks: flags.allow_tasks.clone(),
+        tools: flags.tools.clone(),
         reload: Some(std::sync::Arc::new(move || {
             krate_config::cli::load_command(&reload_inv).map(|l| l.config)
         })),
     };
-    if http {
-        if port == 0 {
-            port = 7331;
-        }
-        if token.is_empty() {
-            token = std::env::var("KRATE_MCP_TOKEN").unwrap_or_default();
-        }
-        if host.is_empty() {
-            host = "127.0.0.1".into();
-        }
+    if flags.http {
+        let port = flags.port.unwrap_or(7331);
+        let or = |v: &String, other: String| if v.is_empty() { other } else { v.clone() };
+        let token = or(
+            &flags.token,
+            std::env::var("KRATE_MCP_TOKEN").unwrap_or_default(),
+        );
+        let host = or(&flags.host, "127.0.0.1".into());
         let addr = if host.contains(':') {
             format!("[{host}]:{port}")
         } else {
@@ -116,44 +69,15 @@ pub fn run(argv: &[String]) -> ExitCode {
     }
 }
 
-const C_RED: &str = "\x1b[31m";
-const C_GREEN: &str = "\x1b[32m";
-const C_YELLOW: &str = "\x1b[33m";
-const C_GRAY: &str = "\x1b[90m";
-const C_RESET: &str = "\x1b[0m";
-
 const INSTALL_USAGE: &str = "Usage: krate mcp install [dir] [--client C[,C...]|all] [--allow-tasks L] [--dry-run] [--force]\n\nWrite MCP client config files for `krate mcp`.\nMerges into existing files, preserving other servers and keys. A TOML or JSON file that\ncannot be merged safely is left alone and the snippet to add is printed.\n\nClients (project files, written by default unless noted):\n  claude    .mcp.json (Claude Code)\n  cursor    .cursor/mcp.json (Cursor)\n  vscode    .vscode/mcp.json (VS Code)\n  gemini    .gemini/settings.json (Gemini CLI), only with --client\n  opencode  opencode.json (opencode), only with --client\n  codex     .codex/config.toml (OpenAI Codex CLI, trusted projects only), only with --client\n  windsurf  ~/.codeium/windsurf/mcp_config.json (Windsurf, user-level), only by naming it\n  all       Every project client above (not windsurf)\n\nFlags:\n  --client C  Clients to configure: a name or comma list, or all (default: claude,cursor,vscode)\n  --allow-tasks L  Start the server with gated tools enabled: dev, browser, typecheck, format, test (comma list)\n  --dry-run   Print planned changes without writing files\n  --force     Replace an existing differing \"krate\" entry (JSON and Codex TOML files)\n";
 
 /// `krate mcp install`: writes the MCP client configs.
-fn install(argv: &[String]) -> ExitCode {
+fn install(cli: &Cli) -> ExitCode {
     use krate_tools::mcp::install::{self, Options, Status};
-    let mut opts = Options::default();
-    let mut rest = Vec::new();
-    let mut it = argv.iter().skip(1);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--help" | "-h" => {
-                print!("{INSTALL_USAGE}");
-                return ExitCode::SUCCESS;
-            }
-            "--dry-run" => opts.dry_run = true,
-            "--force" => opts.force = true,
-            "--client" => opts.client = it.next().cloned().unwrap_or_default(),
-            "--allow-tasks" => {
-                opts.allow_tasks = it
-                    .next()
-                    .map(|v| v.split(',').map(str::to_owned).collect())
-                    .unwrap_or_default();
-            }
-            s if s.starts_with("--client=") => opts.client = s["--client=".len()..].to_owned(),
-            s if s.starts_with("--allow-tasks=") => {
-                opts.allow_tasks = s["--allow-tasks=".len()..]
-                    .split(',')
-                    .map(str::to_owned)
-                    .collect();
-            }
-            _ => rest.push(a.clone()),
-        }
+    let rest = &cli.args[2..];
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{INSTALL_USAGE}");
+        return ExitCode::SUCCESS;
     }
     if rest.len() > 1 {
         eprintln!(
@@ -163,19 +87,16 @@ fn install(argv: &[String]) -> ExitCode {
         eprint!("{INSTALL_USAGE}");
         return ExitCode::FAILURE;
     }
-    let root = match std::path::absolute(rest.first().map_or(".", String::as_str)) {
-        Ok(p) if p.is_dir() => p,
-        Ok(p) => {
-            eprintln!(
-                "{C_RED}Error:{C_RESET} project directory {} does not exist (check the path; `krate init` creates a new project)",
-                p.display()
-            );
-            return ExitCode::FAILURE;
-        }
-        Err(e) => {
-            eprintln!("{C_RED}Error:{C_RESET} {e}");
-            return ExitCode::FAILURE;
-        }
+    let root = match crate::cli::project_dir(rest.first().map_or(".", String::as_str)) {
+        Ok(p) => p,
+        Err(e) => return fail("Error", e),
+    };
+    let mut opts = Options {
+        dry_run: cli.flags.dry_run,
+        force: cli.flags.force,
+        client: cli.flags.client.clone(),
+        allow_tasks: cli.flags.allow_tasks.clone(),
+        ..Default::default()
     };
     let (command, args) = install::launcher(&root);
     opts.command = command;

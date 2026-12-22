@@ -1,6 +1,5 @@
-//! `krate-rs serve|preview [dir] [--config <path>] [--port <n>] [--host <addr>] [--no-build]`
-//! builds, then serves the output; `krate-rs start` serves an existing
-//! build. Port precedence: --port, KRATE_SERVE_PORT, PORT, then
+//! `krate serve|preview [dir]` builds, then serves the output; `krate start`
+//! serves an existing build. Port precedence: --port, KRATE_SERVE_PORT, PORT, then
 //! `server.port`; host: --host, KRATE_SERVE_HOST, then `server.host`.
 
 use std::path::Path;
@@ -8,48 +7,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use krate_config::cli::{Invocation, load_command};
+use krate_config::cli::parse_port;
 use krate_serve::{BuiltSite, ServeOptions, Server};
 
-const C_RED: &str = "\x1b[31m";
-const C_GREEN: &str = "\x1b[32m";
-const C_CYAN: &str = "\x1b[36m";
-const C_BOLD: &str = "\x1b[1m";
-const C_RESET: &str = "\x1b[0m";
-
-fn usage(cmd: &str) -> String {
-    let no_build = if cmd == "start" { "" } else { " [--no-build]" };
-    let what = if cmd == "start" {
-        "Serve the existing build output without rebuilding (production start).\nRun `krate build` first. `krate serve` builds and then serves.\n"
-    } else {
-        "Build, then serve the output (preview production locally).\n`preview` is an alias for `serve`; use `krate start` to serve an existing build.\n"
-    };
-    format!(
-        "Usage: krate {cmd} [dir] [--config <path>] [--port <n>] [--host <addr>]{no_build}\n\n{what}Port precedence: --port, KRATE_SERVE_PORT, PORT, then server.port / devServer.port.\n"
-    )
-}
-
-fn parse_port(source: &str, v: &str) -> Result<u16, String> {
-    match v.trim().parse::<u32>() {
-        Ok(n) if (1..=65535).contains(&n) => Ok(n as u16),
-        _ => Err(format!(
-            "invalid {source} {v:?}: expected an integer between 1 and 65535"
-        )),
-    }
-}
-
-fn flag_value(argv: &[String], name: &str) -> Option<String> {
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        if a == name {
-            return it.next().cloned();
-        }
-        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
-            return Some(v.to_owned());
-        }
-    }
-    None
-}
+use crate::cli::{C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, Cli};
 
 /// Whether the output directory holds a finished build.
 fn has_build_output(out: &Path) -> bool {
@@ -72,36 +33,22 @@ fn has_build_output(out: &Path) -> bool {
     any_html(out, 0)
 }
 
-pub fn run(argv: &[String]) -> ExitCode {
-    let cmd = argv[0].as_str();
-    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!("{}", usage(cmd));
-        return ExitCode::SUCCESS;
-    }
-    let no_build = cmd == "start" || argv.iter().any(|a| a == "--no-build");
-    let verbose = argv.iter().any(|a| a == "--verbose");
-    let port_flag = flag_value(argv, "--port");
-    let host_flag = flag_value(argv, "--host");
-    let args: Vec<String> = argv
-        .iter()
-        .filter(|a| *a != "--no-build" && *a != "--verbose")
-        .cloned()
-        .collect();
-    let loaded = match load_command(&Invocation::from_process(args)) {
-        Ok(l) => l,
-        Err(msg) => {
-            eprint!("{msg}");
-            return ExitCode::FAILURE;
-        }
+pub fn run(cli: &Cli) -> ExitCode {
+    let cmd = cli.command();
+    let no_build = cmd == "start" || cli.flags.no_build;
+    let verbose = cli.flags.verbose;
+    let project = match cli.load() {
+        Ok(p) => p,
+        Err(code) => return code,
     };
-    eprint!("{}", loaded.stderr);
+    let _log = project.log(cmd);
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let port = match (&port_flag, env("KRATE_SERVE_PORT"), env("PORT")) {
-        (Some(v), _, _) => parse_port("--port", v),
+    let port = match (cli.flags.port, env("KRATE_SERVE_PORT"), env("PORT")) {
+        (Some(p), _, _) => Ok(p),
         (None, Some(v), _) => parse_port("KRATE_SERVE_PORT", &v),
         (None, None, Some(v)) => parse_port("PORT", &v),
         (None, None, None) => {
-            let p = loaded.config.server_port();
+            let p = project.config.server_port();
             u16::try_from(p).map_err(|_| format!("invalid server.port {p}"))
         }
     };
@@ -112,14 +59,14 @@ pub fn run(argv: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let host = host_flag
+    let host = Some(cli.flags.host.clone())
+        .filter(|h| !h.is_empty())
         .or_else(|| env("KRATE_SERVE_HOST"))
-        .unwrap_or_else(|| loaded.config.server.host.trim().to_owned());
+        .unwrap_or_else(|| project.config.server.host.trim().to_owned());
 
     let start = Instant::now();
-    let env_mode = Some(loaded.flags.mode.clone());
-    let mut builder = krate_build::Builder::for_project(&loaded.root, loaded.config.clone());
-    builder.env_mode = env_mode.clone();
+    let env_mode = Some(project.env_mode.clone());
+    let builder = project.builder();
     let out = builder.out_dir();
     if no_build {
         if !has_build_output(&out) {
@@ -170,8 +117,7 @@ pub fn run(argv: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let root = std::path::PathBuf::from(&loaded.root);
-    let config = loaded.config;
+    let (root, config) = (project.root, project.config);
     let result: Result<(), String> = rt.block_on(async move {
         let site = Arc::new(BuiltSite::open(&out)?);
         let hooks = krate_dev::plugin_serve_hooks(&root, &config)?;

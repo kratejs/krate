@@ -1,71 +1,17 @@
-//! `krate-rs dev [dir] [--config <path>] [--port <n>] [--host <addr>]
-//! [--open] [--qr] [--repl] [--verbose] [--eager] [--warm] [--out-dir <path>]`:
-//! the dev server. Pages build on their first request; `--eager` builds
-//! every page before serving (as `krate dev` in Go), `--warm` builds the
-//! others in the background while idle. A config or env change restarts
-//! the server with the new settings.
+//! `krate dev [dir]`: the dev server. Pages build on their first request;
+//! `--eager` builds every page before serving, `--warm` builds the others in
+//! the background while idle. A config or env change restarts the server
+//! with the new settings.
 
 use std::io::BufRead as _;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use krate_config::cli::{Invocation, load_command};
 use krate_dev::{ConfigSnapshot, DevOptions, Exit};
 
-const C_RED: &str = "\x1b[31m";
-const C_BOLD: &str = "\x1b[1m";
-const C_CYAN: &str = "\x1b[36m";
-const C_YELLOW: &str = "\x1b[33m";
-const C_RESET: &str = "\x1b[0m";
-
-const USAGE: &str = "Usage: krate dev [dir] [--config <path>] [--port <n>] [--host <addr>] [--open] [--qr] [--repl] [--verbose] [--eager] [--warm]
-
-Start the dev server with file watching and live reload. Pages build on
-their first request.
-  --open        Open the browser once the server is up
-  --host 0.0.0.0  Listen on the network; the LAN URL is printed for phone testing
-  --qr          Print a QR code for the network URL (with --host)
-  --repl        Terminal shortcuts: r + enter restarts, o opens the browser, c clears, h helps
-  --port <n>    Listen port. Without it a busy port moves to the next free one; with it a busy port is an error
-  --eager       Build every page before serving (as Go's krate dev does)
-  --warm        Build the pages nobody asked for yet in the background while idle
-";
-
-const DEV_FLAGS: &[&str] = &["--eager", "--warm", "--qr", "--repl", "--open", "--verbose"];
-
-fn flag_value(argv: &[String], name: &str) -> Option<String> {
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        if a == name {
-            return it.next().cloned();
-        }
-        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
-            return Some(v.to_owned());
-        }
-    }
-    None
-}
-
-/// The project directory argument (before the config is read).
-fn project_arg(argv: &[String]) -> PathBuf {
-    let mut skip = false;
-    for a in argv.iter().skip(1) {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if ["--config", "--port", "--host", "--out-dir", "--mode"].contains(&a.as_str()) {
-            skip = true;
-            continue;
-        }
-        if !a.starts_with('-') {
-            return PathBuf::from(a);
-        }
-    }
-    PathBuf::from(".")
-}
+use crate::cli::{C_BOLD, C_CYAN, C_RED, C_RESET, C_YELLOW, Cli};
 
 fn open_browser(url: &str) {
     let prog = if cfg!(target_os = "macos") {
@@ -88,28 +34,8 @@ fn open_browser(url: &str) {
     }
 }
 
-pub fn run(argv: &[String]) -> ExitCode {
-    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    let has = |f: &str| argv.iter().any(|a| a == f);
-    let (eager, warm, qr, repl, open, verbose) = (
-        has("--eager"),
-        has("--warm"),
-        has("--qr"),
-        has("--repl"),
-        has("--open"),
-        has("--verbose"),
-    );
-    let port_flag = flag_value(argv, "--port");
-    let host_flag = flag_value(argv, "--host");
-    let out_flag = flag_value(argv, "--out-dir");
-    let args: Vec<String> = argv
-        .iter()
-        .filter(|a| !DEV_FLAGS.contains(&a.as_str()))
-        .cloned()
-        .collect();
+pub fn run(cli: &Cli) -> ExitCode {
+    let flags = &cli.flags;
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -123,7 +49,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     // Terminal shortcuts: r restarts, o opens the browser.
     let repl_restart = Arc::new(tokio::sync::Notify::new());
     let url_slot: Arc<std::sync::Mutex<String>> = Arc::default();
-    if repl {
+    if flags.repl {
         let restart = repl_restart.clone();
         let url = url_slot.clone();
         std::thread::spawn(move || {
@@ -140,67 +66,51 @@ pub fn run(argv: &[String]) -> ExitCode {
     }
     let stopping = Arc::new(AtomicBool::new(false));
     let mut first = true;
-    let mut log_tee: Option<krate_dev::devlog::Tee> = None;
+    let mut logs = None;
     loop {
-        let snapshot = ConfigSnapshot::capture(&project_arg(argv));
-        let loaded = match load_command(&Invocation::from_process(args.clone())) {
-            Ok(l) => l,
-            Err(msg) => {
-                eprint!("{msg}");
-                return ExitCode::FAILURE;
-            }
+        let snapshot = ConfigSnapshot::capture(Path::new(cli.dir()));
+        let project = match cli.load() {
+            Ok(p) => p,
+            Err(code) => return code,
         };
         // Mirror the console into .krate/dev.log for agents (MCP get_logs),
         // across restarts.
-        if log_tee.is_none() {
-            log_tee = krate_dev::devlog::tee(std::path::Path::new(&loaded.root));
+        if logs.is_none() {
+            logs = Some((krate_dev::devlog::tee(&project.root), project.log("dev")));
         }
-        eprint!("{}", loaded.stderr);
-        let port = match &port_flag {
-            Some(v) => match v.trim().parse::<u16>() {
-                Ok(p) if p > 0 => p,
-                _ => {
-                    eprintln!(
-                        "{C_RED}Error:{C_RESET} invalid --port {v:?}: expected an integer between 1 and 65535"
-                    );
-                    return ExitCode::FAILURE;
-                }
-            },
-            None => u16::try_from(loaded.config.dev_port()).unwrap_or(3000),
-        };
+        let port = flags
+            .port
+            .unwrap_or_else(|| u16::try_from(project.config.dev_port()).unwrap_or(3000));
         // Go's devBindHost: devServer.host, then server.host, then loopback.
-        let host = host_flag.clone().unwrap_or_else(|| {
-            [&loaded.config.dev_server.host, &loaded.config.server.host]
-                .into_iter()
-                .map(|h| h.trim())
-                .find(|h| !h.is_empty())
-                .unwrap_or("127.0.0.1")
-                .to_owned()
-        });
+        let config = &project.config;
+        let host = [&flags.host, &config.dev_server.host, &config.server.host]
+            .into_iter()
+            .map(|h| h.trim())
+            .find(|h| !h.is_empty())
+            .unwrap_or("127.0.0.1")
+            .to_owned();
         if first {
             println!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
         } else {
             println!("{C_BOLD}{C_CYAN}  Restarting dev server with the new settings...{C_RESET}");
         }
-        let mut opts = DevOptions::new(PathBuf::from(&loaded.root), loaded.config.clone());
+        let mut opts = DevOptions::new(project.root.clone(), project.config.clone());
         opts.snapshot = snapshot;
         opts.port = port;
-        opts.port_fixed = port_flag.is_some();
+        opts.port_fixed = flags.port.is_some();
         opts.host = host.clone();
-        opts.eager = eager;
-        opts.warm = warm;
-        opts.verbose = verbose;
-        opts.env_mode = Some(loaded.flags.mode.clone());
-        if out_flag.is_some() {
-            opts.out_dir = Some(
-                krate_build::Builder::for_project(&loaded.root, loaded.config.clone()).out_dir(),
-            );
+        opts.eager = flags.eager;
+        opts.warm = flags.warm;
+        opts.verbose = flags.verbose;
+        opts.env_mode = Some(flags.mode.clone());
+        if !flags.out_dir.is_empty() {
+            opts.out_dir = Some(project.builder().out_dir());
         }
-        let open_now = open && first;
+        let open_now = flags.open && first;
         let first_ready = first;
         let url = url_slot.clone();
         let bind_host = host.clone();
-        let show_qr = qr || loaded.config.dev_server.qr;
+        let show_qr = flags.qr || project.config.dev_server.qr;
         opts.on_ready = Some(Box::new(move |addr, _site| {
             let u = format!("http://localhost:{}/", addr.port());
             *url.lock().expect("url") = u.clone();
@@ -324,7 +234,6 @@ fn network_urls(bind_host: &str, port: u16, lan: &[String]) -> Vec<String> {
 /// a hint when the server is not reachable from the network (Go's
 /// `printDevNetwork`).
 fn print_network(bind_host: &str, port: u16, show_qr: bool) {
-    use std::io::IsTerminal as _;
     const C_GREEN: &str = "\x1b[32m";
     const C_GRAY: &str = "\x1b[90m";
     let urls = network_urls(bind_host, port, &lan_addresses());
@@ -346,7 +255,7 @@ fn print_network(bind_host: &str, port: u16, show_qr: bool) {
         println!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
         return;
     }
-    if !std::io::stdout().is_terminal() {
+    if !crate::cli::terminals().0 {
         return;
     }
     let Some(m) = krate_dev::qr::encode(first) else {
