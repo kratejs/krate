@@ -184,7 +184,15 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_window_fullscreen(Ptr);
     fn gtk_window_unfullscreen(Ptr);
     fn gtk_window_set_decorated(Ptr, c_int);
-    fn gtk_window_get_decorated(Ptr) -> c_int;
+    fn gtk_window_begin_move_drag(Ptr, c_int, c_int, c_int, u32);
+    fn gtk_window_begin_resize_drag(Ptr, c_int, c_int, c_int, c_int, u32);
+    fn gtk_widget_get_screen(Ptr) -> Ptr;
+    fn gtk_widget_set_visual(Ptr, Ptr);
+    fn gtk_widget_set_app_paintable(Ptr, c_int);
+    fn gtk_widget_get_style_context(Ptr) -> Ptr;
+    fn gtk_style_context_add_provider(Ptr, Ptr, c_uint);
+    fn gtk_css_provider_new() -> Ptr;
+    fn gtk_css_provider_load_from_data(Ptr, Str, isize, *mut Ptr) -> c_int;
     fn gtk_window_iconify(Ptr);
     fn gtk_window_deiconify(Ptr);
     fn gtk_window_maximize(Ptr);
@@ -263,6 +271,7 @@ library!(Gdk, "libgdk-3.so.0", "libgtk-3-0" {
     fn gdk_display_get_default() -> Ptr;
     fn gdk_display_get_default_seat(Ptr) -> Ptr;
     fn gdk_seat_get_pointer(Ptr) -> Ptr;
+    fn gdk_screen_get_rgba_visual(Ptr) -> Ptr;
     fn gdk_window_get_device_position(Ptr, Ptr, *mut c_int, *mut c_int, *mut c_int) -> Ptr;
 } optional {});
 
@@ -300,6 +309,7 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_view_load_uri(Ptr, Str);
     fn webkit_web_view_get_uri(Ptr) -> Str;
     fn webkit_web_view_get_settings(Ptr) -> Ptr;
+    fn webkit_web_view_set_background_color(Ptr, *const c_void);
     fn webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, Option<ReadyFn>, Ptr);
     fn webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
     fn webkit_settings_set_enable_developer_extras(Ptr, c_int);

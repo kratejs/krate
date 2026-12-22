@@ -95,7 +95,8 @@ and views, layouts and dividers, releasing and restoring, menus' and views' stat
 the order of events. It is generic over the trait `Native` and tested on every
 system with a toolkit that writes down what it is told. So are the queue of
 the main thread (`queue`), the navigation lock (`origin`), accelerators (`keys`),
-clipboard formats (`winclip`, `macclip`) and the streams of WebView2 (`stream`).
+clipboard formats (`winclip`, `macclip`), the frame and the look of windows (`chrome`,
+`winlook`) and the streams of WebView2 (`stream`).
 
 - **A dialog or an open menu runs an event loop inside a job of the queue.** The
   jobs behind it must run in that loop, so the queue takes one job at a time and
@@ -237,7 +238,7 @@ the code of its stage.
 | Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Streams | `scheme/stream.go` | `scheme/stream_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
-| Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | partial (window id and dev script; the drag region script is open) |
+| Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | done (`krate-shell/src/inject.rs`, `krate-shell/src/chrome.rs`) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
 | Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | partial (`krate-shell/tests/it/binary.rs`; Go's end-to-end test has not run on it) |
 | Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit` knows menus only; `memory` is open) |
@@ -271,7 +272,7 @@ system yet.
 | --- | --- | --- | --- | --- | --- | --- |
 | permission | 1 | `sdk/permission` | `permission_test` | done | partial (CI) | partial (CI) |
 | window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | partial (dropping files with the pointer has not been tried) | partial (CI) | partial (CI) |
-| chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | open | open | open |
+| chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | done | partial (CI; the share menu needs a hand) | partial (CI) |
 | dialog | 4 | `sdk/dialog` | GUI | done | partial (CI) | partial (CI) |
 | menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | done | partial (CI) | partial (CI) |
 | clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | done | partial (CI) | partial (CI) |
@@ -366,6 +367,16 @@ system yet.
 - macOS: clicking the icon of an app that shows no window brings its main
   window back.
 - Policies for context menus belong to their window or view and go with it.
+- `setFrameless` and the title bar style are one setting: a window without a
+  frame has the style `none`, and a window with a style of its own is not
+  decorated, on every system.
+- Closing a window that is a sheet, or has one, ends the sheet first. The
+  window that was the sheet is hidden, and one that is a sheet already is refused.
+- On macOS the traffic lights keep their place when the window is resized or
+  leaves full screen.
+- WebView2 finds the drag regions of the style in every window, so that a title
+  bar that changes later needs no reload.
+- `share` answers before the menu is shown, because the menu runs a loop.
 
 ## 10. Order of work
 

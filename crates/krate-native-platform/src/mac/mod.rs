@@ -9,6 +9,7 @@
 // older ones that are supported do not.
 #![allow(deprecated)]
 
+mod chrome;
 mod clipboard;
 mod dialogs;
 mod menus;
@@ -16,7 +17,7 @@ mod scheme;
 mod webview;
 mod window;
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -28,6 +29,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType,
+    NSSharingServicePicker,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
@@ -36,6 +38,7 @@ use objc2_web_kit::WKProcessPool;
 use self::scheme::Tasks;
 use self::webview::Webview;
 use self::window::MacWindow;
+use crate::chrome::{ActivationPolicy, ChromeChange, ChromeState, Feature, Look, ShareItems};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Rect;
@@ -66,6 +69,8 @@ pub(crate) struct Mac {
     pool: Retained<WKProcessPool>,
     tasks: Tasks,
     menus: menus::Menus,
+    /// The share menu, which nobody else holds on to.
+    picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     running: Cell<bool>,
     /// AppKit is ready for windows.
     launched: Cell<bool>,
@@ -196,7 +201,11 @@ impl App {
             .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
             .clone();
         let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.setActivationPolicy(if options.agent {
+            NSApplicationActivationPolicy::Accessory
+        } else {
+            NSApplicationActivationPolicy::Regular
+        });
         let delegate = AppDelegate::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let native = Mac {
@@ -205,6 +214,7 @@ impl App {
             app,
             _delegate: delegate,
             pool: webview::process_pool(mtm),
+            picker: RefCell::default(),
             tasks: Tasks::default(),
             running: Cell::new(false),
             launched: Cell::new(false),
@@ -287,14 +297,25 @@ impl Native for Mac {
     const DIVIDER: i32 = 1;
     const SLOP: i32 = 3;
     const ONE_BAR: bool = true;
+    const APP_FEATURES: &'static [Feature] = &[Feature::Share, Feature::Dock];
 
     fn current() -> Rc<Core<Self>> {
         CORE.with(|c| c.get().cloned())
             .expect("callbacks run on the main thread after App::new")
     }
 
-    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Rc<MacWindow>> {
-        Ok(Rc::new(MacWindow::new(self.mtm, id, options)))
+    fn new_window(
+        &self,
+        id: WindowRef,
+        options: &WindowOptions,
+        look: &Look,
+    ) -> Result<Rc<MacWindow>> {
+        let window = MacWindow::new(self.mtm, id, options, look);
+        let spec = &options.chrome;
+        if !spec.tabbing_identifier.is_empty() || !spec.tabbing_mode.is_empty() {
+            window.set_tabbing(&spec.tabbing_identifier, &spec.tabbing_mode);
+        }
+        Ok(Rc::new(window))
     }
 
     fn show_first(&self, window: &Rc<MacWindow>) {
@@ -405,6 +426,73 @@ impl Native for Mac {
 
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
         clipboard::write(&entries)
+    }
+
+    fn features(&self) -> Vec<Feature> {
+        use Feature as F;
+        vec![
+            F::TitleBar,
+            F::Transparent,
+            F::Vibrancy,
+            F::TrafficLights,
+            F::Drag,
+            F::Document,
+            F::Sheets,
+            F::Tabs,
+        ]
+    }
+
+    fn set_look(&self, window: &Rc<MacWindow>, _: &Look, look: &Look) -> Result<()> {
+        window.dress(look)
+    }
+
+    fn read_chrome(&self, window: &Rc<MacWindow>, state: &mut ChromeState) {
+        window.read_chrome(state);
+    }
+
+    fn set_clear(&self, webview: &Rc<Webview>, clear: bool) {
+        chrome::set_clear(&webview.web, clear);
+    }
+
+    fn title_bar_double_click(&self, window: &Rc<MacWindow>) -> bool {
+        window.double_click()
+    }
+
+    fn change_chrome(&self, window: &Rc<MacWindow>, change: &ChromeChange) -> Result<()> {
+        use ChromeChange as C;
+        match change {
+            C::StartDrag => return self.drag(window),
+            C::DocumentEdited(on) => window.set_edited(*on),
+            C::RepresentedFile(path) => window.represent(path),
+            C::MergeWindows => window.merge_windows(),
+            C::MoveTabToNewWindow => window.leave_tabs(),
+            other => return Err(other.feature().missing()),
+        }
+        Ok(())
+    }
+
+    fn set_tabbing(&self, window: &Rc<MacWindow>, id: &str, mode: &str) {
+        window.set_tabbing(id, mode);
+    }
+
+    fn tabs(&self, window: &Rc<MacWindow>) -> Vec<WindowRef> {
+        window.tab_group()
+    }
+
+    fn begin_sheet(&self, parent: &Rc<MacWindow>, child: &Rc<MacWindow>) {
+        parent.begin_sheet(child);
+    }
+
+    fn end_sheet(&self, parent: &Rc<MacWindow>, child: &Rc<MacWindow>) {
+        parent.end_sheet(child);
+    }
+
+    fn share(&self, window: &Rc<MacWindow>, items: &ShareItems) {
+        self.show_share(window, items);
+    }
+
+    fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
+        self.set_policy(policy)
     }
 
     fn quit(&self) {

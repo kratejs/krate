@@ -4,6 +4,8 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, header};
 use krate_native_platform::{Body, Request, Response};
 
+use crate::chrome;
+
 /// Tells the page which window it is in, for the `x-krate-window` header. A
 /// scoped window opens at a URL with the `__krate_win` parameter; the value
 /// stays in sessionStorage for the later pages of the window. In a native
@@ -14,14 +16,21 @@ const WINDOW_ID: &str = r#"<script>(function(){try{var k="__krate_win",v=new URL
 /// Records what a page throws from its first line on, for the test driver.
 pub const DEV_ERRORS: &str = r#"<script>(function(){var a=globalThis.__krateDriverErrs=[];function s(e){try{return String((e&&e.stack)||(e&&e.message)||e)}catch(_){return "unprintable error"}}addEventListener("error",function(e){a.push(s(e.error||e.message))});addEventListener("unhandledrejection",function(e){a.push(s(e.reason))})})()</script>"#;
 
-/// Puts `WINDOW_ID` and `extra` into an HTML response to a page request.
-pub async fn inject(method: &Method, mut r: Response, extra: &str) -> Response {
+/// Puts `WINDOW_ID` and `extra` into an HTML response to a page request, and
+/// the script for drag regions when the page has some or `chrome` says so.
+pub async fn inject(method: &Method, mut r: Response, extra: &str, chrome: bool) -> Response {
     let html = r.content_type().starts_with("text/html")
         && !r.headers.contains_key(header::CONTENT_ENCODING);
     if !html || (method != Method::GET && method != Method::HEAD) {
         return r;
     }
-    let added = WINDOW_ID.len() + extra.len();
+    let page = r.body.collect().await;
+    let chrome = if chrome || chrome::wanted(&page) {
+        chrome::SCRIPT.as_str()
+    } else {
+        ""
+    };
+    let added = WINDOW_ID.len() + extra.len() + chrome.len();
     let old = r
         .headers
         .get(header::CONTENT_LENGTH)
@@ -31,14 +40,16 @@ pub async fn inject(method: &Method, mut r: Response, extra: &str) -> Response {
             .insert(header::CONTENT_LENGTH, HeaderValue::from(old + added));
     }
     if method == Method::GET {
-        let page = r.body.collect().await;
         let at = insert_at(&page);
         let mut out = Vec::with_capacity(page.len() + added);
         out.extend_from_slice(&page[..at]);
         out.extend_from_slice(WINDOW_ID.as_bytes());
         out.extend_from_slice(extra.as_bytes());
+        out.extend_from_slice(chrome.as_bytes());
         out.extend_from_slice(&page[at..]);
         r.body = Body::Full(Bytes::from(out));
+    } else {
+        r.body = Body::Full(Bytes::new());
     }
     r
 }
@@ -70,7 +81,7 @@ mod tests {
     async fn page(html: &'static str) -> String {
         let r = Response::full(StatusCode::OK, "text/html; charset=utf-8", html)
             .header(header::CONTENT_LENGTH, HeaderValue::from(html.len()));
-        let r = inject(&Method::GET, r, "[extra]").await;
+        let r = inject(&Method::GET, r, "[extra]", false).await;
         let len = r.headers[header::CONTENT_LENGTH]
             .to_str()
             .expect("ascii")
@@ -78,6 +89,7 @@ mod tests {
         let body = String::from_utf8(r.body.collect().await).expect("utf-8");
         assert_eq!(len, body.len().to_string());
         body.replace(WINDOW_ID, "[id]")
+            .replace(chrome::SCRIPT.as_str(), "[chrome]")
     }
 
     #[tokio::test]
@@ -90,6 +102,10 @@ mod tests {
             ("<html><p>", "<html>[id][extra]<p>"),
             ("<!doctype html>hi", "<!doctype html>[id][extra]hi"),
             ("hi", "[id][extra]hi"),
+            (
+                "<p data-krate-drag>",
+                "[id][extra][chrome]<p data-krate-drag>",
+            ),
         ] {
             assert_eq!(page(html).await, want);
         }
@@ -97,6 +113,7 @@ mod tests {
             &Method::GET,
             Response::full(StatusCode::OK, "text/javascript", "<head>"),
             "x",
+            true,
         )
         .await;
         assert_eq!(js.body.collect().await, b"<head>");

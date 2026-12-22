@@ -51,6 +51,8 @@ pub struct Webview {
     requests: RefCell<Vec<AbortHandle>>,
     streams: RefCell<Streams>,
     visible: Cell<bool>,
+    /// What is behind the window shows through.
+    clear: Cell<bool>,
 }
 
 /// Reads a string property, which the caller of COM has to free.
@@ -213,7 +215,13 @@ fn set_up(
     // number that nothing here needs again.
     unsafe {
         let page = controller.CoreWebView2()?;
-        page.Settings()?.SetAreDevToolsEnabled(core.options.debug)?;
+        let settings = page.Settings()?;
+        settings.SetAreDevToolsEnabled(core.options.debug)?;
+        // An older runtime leaves the regions to the script of the shell.
+        let regions = settings
+            .cast::<ICoreWebView2Settings9>()
+            .and_then(|s| s.SetIsNonClientRegionSupportEnabled(true));
+        core.native.regions.set(regions.is_ok());
 
         let requested = move |_, args: Option<ICoreWebView2WebResourceRequestedEventArgs>| {
             com(|core| args.map_or(Ok(()), |args| on_request(core, view, args)))
@@ -362,6 +370,7 @@ fn set_up(
             requests: RefCell::default(),
             streams: RefCell::default(),
             visible: Cell::new(true),
+            clear: Cell::new(false),
         };
         webview.set_memory_target(true, &core.options);
         Ok(Rc::new(webview))
@@ -665,6 +674,30 @@ impl Webview {
         // SAFETY: called on the main thread.
         let set = unsafe { self.controller.SetIsVisible(visible) };
         self.log("showing", set);
+    }
+
+    pub fn set_clear(&self, clear: bool) {
+        self.clear.set(clear);
+        self.repaint_under();
+    }
+
+    /// The color under the page, which follows the theme of the window.
+    pub fn repaint_under(&self) {
+        let extra = Win::current().native.extra(Hwnd(parent(&self.controller)));
+        let dark = extra.is_some_and(|e| e.dark.get());
+        let c = crate::winlook::page_background(dark, self.clear.get());
+        let color = COREWEBVIEW2_COLOR {
+            A: c.a,
+            R: c.r,
+            G: c.g,
+            B: c.b,
+        };
+        // An older runtime stays white.
+        if let Ok(controller) = self.controller.cast::<ICoreWebView2Controller2>() {
+            // SAFETY: called on the main thread.
+            let set = unsafe { controller.SetDefaultBackgroundColor(color) };
+            self.log("setting the background", set);
+        }
     }
 
     pub fn focus(&self) {

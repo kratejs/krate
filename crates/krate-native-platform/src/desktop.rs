@@ -8,6 +8,9 @@ use krate_native_proto::manifest::{ChromeSpec, Features, MemoryProfile};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::chrome::{
+    ActivationPolicy, ChromeChange, ChromeEventKind, ChromeState, Feature, JumpTask, ShareItems,
+};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::{Layout, Placement};
@@ -117,6 +120,12 @@ pub enum Event {
     },
     /// A right click in a view whose context menu is up to the app.
     ContextMenu { view: ViewRef, click: ContextClick },
+    Chrome {
+        window: WindowRef,
+        kind: ChromeEventKind,
+        /// The button of a thumbnail that was clicked.
+        id: String,
+    },
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked { view: ViewRef, url: String },
 }
@@ -134,6 +143,8 @@ pub struct Options {
     pub features: Features,
     /// Keeps the app running without a window.
     pub keep_alive: bool,
+    /// Starts without a dock icon and a menu bar. macOS only.
+    pub agent: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,6 +194,7 @@ pub enum WindowCommand {
     SetPosition(i32, i32),
     SetAlwaysOnTop(bool),
     SetFullscreen(bool),
+    /// Another way to say `TitleBar::Native` or `TitleBar::None`.
     SetDecorated(bool),
     /// Turns the close button into [`WindowEventKind::CloseRequested`].
     SetPreventClose(bool),
@@ -256,6 +268,33 @@ pub trait Desktop {
     /// Replaces the clipboard with all of these formats at once; none empties
     /// it.
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()>;
+
+    fn chrome(&self, window: WindowRef) -> Result<ChromeState>;
+    fn change_chrome(&self, window: WindowRef, change: ChromeChange) -> Result<()>;
+    /// The windows in the tab group of a window, in the order of the tabs.
+    fn tabs(&self, window: WindowRef) -> Result<Vec<WindowRef>> {
+        let _ = window;
+        Err(Feature::Tabs.missing())
+    }
+    /// Which of [`Feature::JumpList`], [`Feature::Share`] and
+    /// [`Feature::Dock`] there are.
+    fn app_features(&self) -> &'static [Feature] {
+        &[]
+    }
+    /// Replaces the tasks in the jump list; none empties it.
+    fn set_jump_list(&self, tasks: Vec<JumpTask>) -> Result<()> {
+        let _ = tasks;
+        Err(Feature::JumpList.missing())
+    }
+    /// Shows the share menu on a window and does not wait for the choice.
+    fn share(&self, window: WindowRef, items: ShareItems) -> Result<()> {
+        let _ = (window, items);
+        Err(Feature::Share.missing())
+    }
+    fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
+        let _ = policy;
+        Err(Feature::Dock.missing())
+    }
 
     /// Ends the event loop.
     fn quit(&self);

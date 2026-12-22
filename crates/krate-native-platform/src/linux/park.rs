@@ -116,6 +116,7 @@ impl Gtk {
         for v in &views {
             self.set_up(v);
         }
+        w.clear_views();
         self.apply_layout(w);
         self.emit(Event::Window {
             window: w.id,

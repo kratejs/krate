@@ -1,21 +1,25 @@
 //! Windows. AppKit counts from the bottom of the main screen, the app from
 //! its top.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
-    NSRectFill, NSResponder, NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSRectFill, NSResponder, NSScreen, NSView, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use objc2_web_kit::WKWebView;
 
-use super::{Mac, callback};
+use krate_native_proto::manifest::PointSpec;
+
+use super::{Mac, callback, chrome};
+use crate::chrome::Look;
 use crate::layout::{Axis, Rect};
 use crate::toolkit::{Client, Native};
 use crate::{WindowCommand, WindowOptions, WindowRef, WindowState};
@@ -28,7 +32,7 @@ define_class!(
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "KrateWindow"]
-    struct Frame;
+    pub struct Frame;
 
     impl Frame {
         /// A window without a title bar takes no keys otherwise.
@@ -118,6 +122,11 @@ define_class!(
             self.with_window(|w| w.full.set(Full::Is(true)));
         }
 
+        #[unsafe(method(windowDidEndSheet:))]
+        fn did_end_sheet(&self, _: &NSNotification) {
+            callback((), |core| core.sheet_ended(self.ivars().0));
+        }
+
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _: &NSNotification) {
             callback((), |core| core.focus_changed(self.ivars().0, true));
@@ -126,6 +135,15 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _: &NSNotification) {
             callback((), |core| core.focus_changed(self.ivars().0, false));
+        }
+    }
+
+    impl Delegate {
+        /// The button for a new tab in a tab bar. It is shown because
+        /// somebody answers it.
+        #[unsafe(method(newWindowForTab:))]
+        fn new_tab(&self, _: Option<&AnyObject>) {
+            callback((), |core| core.new_tab(self.ivars().0));
         }
     }
 );
@@ -171,7 +189,12 @@ define_class!(
         fn set_frame_size(&self, size: NSSize) {
             // SAFETY: the same method of NSView.
             unsafe { msg_send![super(self), setFrameSize: size] }
-            callback((), |core| core.resized(self.ivars().0));
+            callback((), |core| {
+                core.resized(self.ivars().0);
+                if let Ok(w) = core.window(self.ivars().0) {
+                    w.handle.place_lights();
+                }
+            });
         }
 
         #[unsafe(method(drawRect:))]
@@ -289,14 +312,17 @@ pub fn id_of(window: &NSWindow) -> Option<WindowRef> {
 }
 
 pub struct MacWindow {
-    frame: Retained<Frame>,
+    pub frame: Retained<Frame>,
     /// The window does not hold on to it.
     _delegate: Retained<Delegate>,
     pub content: Retained<Content>,
-    resizable: bool,
-    /// The style mask before the title bar was taken away.
-    decorated: Cell<NSWindowStyleMask>,
+    pub resizable: bool,
     full: Cell<Full>,
+    /// The material behind the content.
+    pub effect: RefCell<Option<Retained<NSVisualEffectView>>>,
+    /// Where the app wants the traffic lights, and how far they are apart.
+    pub lights: RefCell<Option<PointSpec>>,
+    pub spacing: Cell<f64>,
 }
 
 /// The height of the screen whose lower left corner is the origin.
@@ -306,17 +332,14 @@ fn main_height(mtm: MainThreadMarker) -> f64 {
 }
 
 impl MacWindow {
-    pub fn new(mtm: MainThreadMarker, id: WindowRef, o: &WindowOptions) -> Self {
+    pub fn new(mtm: MainThreadMarker, id: WindowRef, o: &WindowOptions, look: &Look) -> Self {
         let mut style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable;
         if o.resizable {
             style |= NSWindowStyleMask::Resizable;
         }
-        let decorated = style;
-        if o.chrome.title_bar == "none" {
-            style &= !NSWindowStyleMask::Titled;
-        }
+        let style = chrome::styled(style, look.title_bar);
         let size = NSSize::new(o.width.max(1).into(), o.height.max(1).into());
         let rect = NSRect::new(NSPoint::ZERO, size);
         // SAFETY: the designated initializers with their own types.
@@ -341,14 +364,23 @@ impl MacWindow {
         frame.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         frame.setContentView(Some(&content));
         frame.center();
-        Self {
+        let window = Self {
             frame,
             _delegate: delegate,
             content,
             resizable: o.resizable,
-            decorated: Cell::new(decorated),
             full: Cell::new(Full::Is(false)),
+            effect: RefCell::default(),
+            lights: RefCell::default(),
+            spacing: Cell::new(0.0),
+        };
+        // A plain window is left to AppKit.
+        if *look != Look::default()
+            && let Err(e) = window.dress(look)
+        {
+            eprintln!("krate: a window lacks what was asked for: {e}");
         }
+        window
     }
 
     pub fn show_first(&self) {
@@ -394,6 +426,9 @@ impl MacWindow {
 
     fn full_changed(&self, now: bool) {
         let before = self.full.replace(Full::Is(now));
+        if !now {
+            self.place_lights();
+        }
         if let Full::Then(_, wanted) = before {
             self.set_full(wanted);
         }
@@ -425,16 +460,6 @@ impl MacWindow {
                 NSNormalWindowLevel
             }),
             C::SetFullscreen(on) => self.set_full(*on),
-            C::SetDecorated(on) => {
-                let titled = self.has(NSWindowStyleMask::Titled);
-                if titled && !on {
-                    self.decorated.set(w.styleMask());
-                    let bare = NSWindowStyleMask::Titled;
-                    w.setStyleMask(w.styleMask() & !bare);
-                } else if !titled && *on {
-                    w.setStyleMask(self.decorated.get());
-                }
-            }
             C::Minimize => w.miniaturize(None),
             C::Maximize => {
                 if !w.isZoomed() {
@@ -465,7 +490,7 @@ impl MacWindow {
             }
             C::Show => w.orderFront(None),
             C::Hide => w.orderOut(None),
-            C::Close | C::SetPreventClose(_) | C::Release => {}
+            C::Close | C::SetDecorated(_) | C::SetPreventClose(_) | C::Release => {}
         }
     }
 
@@ -483,7 +508,8 @@ impl MacWindow {
             minimized: w.isMiniaturized(),
             fullscreen: self.has(NSWindowStyleMask::FullScreen),
             always_on_top: w.level() >= NSFloatingWindowLevel,
-            decorated: self.has(NSWindowStyleMask::Titled),
+            // The core knows.
+            decorated: true,
             visible: w.isVisible() || w.isMiniaturized(),
             focused: w.isKeyWindow(),
             title: w.title().to_string(),

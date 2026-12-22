@@ -5,6 +5,7 @@
 //! hangs hides nothing about the others. `KRATE_NATIVE_TRACE=1` prints every
 //! request and event; one that fails always tells what it saw last.
 
+mod chrome;
 mod input;
 mod system_ui;
 mod views;
@@ -235,13 +236,17 @@ impl Test {
     }
 
     async fn open(&mut self, path: &str) -> (WindowRef, ViewRef) {
+        self.open_with(path, WindowOptions::default()).await
+    }
+
+    async fn open_with(&mut self, path: &str, options: WindowOptions) -> (WindowRef, ViewRef) {
         let options = WindowOptions {
             title: format!("test {path}"),
             width: 640,
             height: 480,
             resizable: true,
             path: path.into(),
-            ..WindowOptions::default()
+            ..options
         };
         let ids = self
             .app
@@ -397,7 +402,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 12] = [
+const SCENARIOS: [&str; 13] = [
     "page",
     "navigation_lock",
     "abort",
@@ -410,6 +415,7 @@ const SCENARIOS: [&str; 12] = [
     "dialogs",
     "menus",
     "context_menus",
+    "chrome",
 ];
 
 /// Runs every scenario in a process of its own.
@@ -486,6 +492,7 @@ fn main() {
         memory: Default::default(),
         features: Default::default(),
         keep_alive: true,
+        agent: false,
     })
     .expect("the app starts");
     let mut test = Test {
@@ -526,6 +533,7 @@ fn main() {
                 dialogs,
                 menus,
                 context_menus,
+                chrome,
             );
             assert!(ran > 0, "no scenario is called {only:?}");
         });

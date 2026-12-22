@@ -250,6 +250,74 @@ const CALL: &str = r#"window.call = async (fn, ...args) => {
   return r.err ? r.err.code + ": " + r.err.message : r.ok;
 };"#;
 
+/// An app that draws its own title bar. Ported from
+/// `native_e2e_chrome_test.go`.
+#[test]
+fn a_page_draws_the_title_bar() {
+    if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+        eprintln!("skipped: set KRATE_NATIVE_GUI=1 to open real windows");
+        return;
+    }
+    let app = app(
+        r#"{"appId":"dev.krate.bin","permissions":["window","app"],"window":{"chrome":{"titleBar":"none"}}}"#,
+    );
+    let mut shell = Shell::start(&["--dev"], app.path());
+    assert_eq!(shell.line(), "ready");
+    let mut ask = |js: &str| {
+        let js = serde_json::to_string(&format!("(async () => {{ {CALL} return {js} }})()"));
+        shell.send(&format!("query-in main @json {}", js.expect("a string")))
+    };
+    let regions = r#"(() => {
+      document.body.innerHTML = '<header data-krate-drag><i id=a></i><button id=b></button><p data-krate-drag=false id=c></p></header>';
+      return ['a', 'b', 'c'].map(id => __krateChrome.regionOf(document.getElementById(id)));
+    })()"#;
+    assert_eq!(ask(regions), r#"ok ["drag","no-drag","no-drag"]"#);
+    let info = "(({titleBar, decorated, resizable}) => [titleBar, decorated, resizable])(await (await fetch('/__krate/chrome')).json())";
+    assert_eq!(ask(info), r#"ok ["none",false,true]"#);
+    let status = |body: &str| {
+        format!("(await fetch('/__krate/chrome', {{ method: 'POST', body: '{body}' }})).status")
+    };
+    assert_eq!(
+        ask(&status(r#"{"op":"resize","edge":"nowhere"}"#)),
+        "ok 400"
+    );
+    assert_ne!(ask(&status(r#"{"op":"drag"}"#)), "ok 404");
+    for (js, want) in [
+        (
+            "await call('krate/chrome.setTitleBar', '', 'native')",
+            "null",
+        ),
+        (
+            "(await call('krate/chrome.state', 'main')).titleBar",
+            r#""native""#,
+        ),
+        (
+            "await call('krate/chrome.setTitleBar', '', 'round')",
+            r#""bad_args: titleBar must be native, hidden or none, got \"round\"""#,
+        ),
+        (
+            "await call('krate/app.supports', 'chrome:titleBar')",
+            "true",
+        ),
+        (
+            "await call('krate/app.supports', 'chrome:nothing')",
+            "false",
+        ),
+        ("await call('krate/app.supports', 'chrome')", "true"),
+    ] {
+        assert_eq!(ask(js), format!("ok {want}"), "{js}");
+    }
+    let list = ask("await call('krate/chrome.setJumpList', [{ title: 'New', args: ['--new'] }])");
+    let supported = ask("await call('krate/app.supports', 'chrome:jumpList')");
+    assert_eq!(supported, format!("ok {}", cfg!(windows)));
+    assert_eq!(list == "ok null", cfg!(windows), "{list}");
+    if !cfg!(windows) {
+        assert!(list.starts_with("ok \"unsupported: "), "{list}");
+    }
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}
+
 /// Pages open and drive windows through the SDK.
 #[test]
 fn pages_manage_windows_and_views() {

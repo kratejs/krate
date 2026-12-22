@@ -5,6 +5,7 @@
 //! [`AppHandle`] and sends closures there, so no widget ever leaves the thread
 //! that owns it.
 
+pub mod chrome;
 pub mod clipboard;
 mod desktop;
 pub mod dialog;
@@ -43,6 +44,9 @@ mod toolkit;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod winclip;
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
+mod winlook;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod wv2;

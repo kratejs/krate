@@ -76,6 +76,27 @@ mod linux {
         assert!(xdotool(&[&args[..], &click].concat()).await, "no click");
     }
 
+    /// Presses the left button at a place in a window, and keeps it down.
+    pub async fn press(_: &AppHandle, title: &str, x: i32, y: i32) {
+        let (x, y) = (x.to_string(), y.to_string());
+        let args = ["search", "--sync", "--onlyvisible", "--name", title];
+        let press = ["mousemove", "--window", "%1", &x, &y, "mousedown", "1"];
+        assert!(xdotool(&[&args[..], &press].concat()).await, "no press");
+    }
+
+    /// Moves the pointer in small steps, as a hand does.
+    pub async fn drag(_: &AppHandle, x: i32, y: i32) {
+        for _ in 0..10 {
+            let (x, y) = ((x / 10).to_string(), (y / 10).to_string());
+            assert!(xdotool(&["mousemove_relative", "--", &x, &y]).await);
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    pub async fn release(_: &AppHandle) {
+        assert!(xdotool(&["mouseup", "1"]).await);
+    }
+
     pub async fn describe(_: &AppHandle) -> String {
         let run = Command::new("xdotool")
             .args(["getactivewindow", "getwindowname"])
@@ -240,6 +261,16 @@ mod windows_input {
     }
 
     pub async fn right_click(_: &AppHandle, title: &str, x: i32, y: i32) {
+        point_at(title, x, y);
+        sleep(Duration::from_millis(100)).await;
+        for flags in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
+            send(&[mouse(flags, 0, 0)]);
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Puts the pointer on a place in a window.
+    fn point_at(title: &str, x: i32, y: i32) {
         let w = HWND(find(title).expect("the window") as *mut _);
         let mut p = POINT { x, y };
         // SAFETY: the point is changed in place.
@@ -247,19 +278,43 @@ mod windows_input {
             let _ = ClientToScreen(w, &raw mut p);
             SetCursorPos(p.x, p.y).expect("the pointer moves");
         }
-        sleep(Duration::from_millis(100)).await;
-        for flags in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
-            send(&[INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: flags,
-                        ..MOUSEINPUT::default()
-                    },
+    }
+
+    fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    dwFlags: flags,
+                    ..MOUSEINPUT::default()
                 },
-            }]);
-            sleep(Duration::from_millis(50)).await;
+            },
         }
+    }
+
+    /// Presses the left button at a place in a window, and keeps it down.
+    pub async fn press(_: &AppHandle, title: &str, x: i32, y: i32) {
+        point_at(title, x, y);
+        sleep(Duration::from_millis(100)).await;
+        send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0)]);
+    }
+
+    /// Moves the pointer in small steps, as a hand does.
+    pub async fn drag(_: &AppHandle, x: i32, y: i32) {
+        let mut p = POINT::default();
+        // SAFETY: the point is written.
+        unsafe { GetCursorPos(&raw mut p) }.expect("the pointer");
+        for n in 1..=10 {
+            // SAFETY: takes any place.
+            let _ = unsafe { SetCursorPos(p.x + x * n / 10, p.y + y * n / 10) };
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    pub async fn release(_: &AppHandle) {
+        send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0)]);
     }
 
     pub async fn describe(_: &AppHandle) -> String {
@@ -373,9 +428,9 @@ mod mac {
         CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
     }
 
-    fn post_click(kind: CGEventType, x: f64, y: f64) {
+    fn post_mouse(kind: CGEventType, button: CGMouseButton, x: f64, y: f64) {
         let p = CGPoint::new(x, y);
-        let event = CGEvent::new_mouse_event(None, kind, p, CGMouseButton::Right);
+        let event = CGEvent::new_mouse_event(None, kind, p, button);
         CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
     }
 
@@ -424,7 +479,8 @@ mod mac {
         unreachable!("an open panel takes no keys of this process")
     }
 
-    pub async fn right_click(handle: &AppHandle, title: &str, x: i32, y: i32) {
+    /// A place in a window, on the screen.
+    async fn on_screen(handle: &AppHandle, title: &str, x: i32, y: i32) -> (f64, f64) {
         let title = title.to_owned();
         let at = handle.call(move |_| {
             let window = find(&title)?;
@@ -436,15 +492,51 @@ mod mac {
             let height = screens.firstObject()?.frame().size.height;
             Some((p.x, height - p.y))
         });
-        let (x, y) = at.await.expect("running").expect("the window");
+        at.await.expect("running").expect("the window")
+    }
+
+    pub async fn right_click(handle: &AppHandle, title: &str, x: i32, y: i32) {
+        let (x, y) = on_screen(handle, title, x, y).await;
         for kind in [
             CGEventType::MouseMoved,
             CGEventType::RightMouseDown,
             CGEventType::RightMouseUp,
         ] {
-            post_click(kind, x, y);
+            post_mouse(kind, CGMouseButton::Right, x, y);
             sleep(Duration::from_millis(80)).await;
         }
+    }
+
+    /// Where the pointer is while the left button is down.
+    static HELD: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((0.0, 0.0));
+
+    /// Presses the left button at a place in a window, and keeps it down.
+    pub async fn press(handle: &AppHandle, title: &str, x: i32, y: i32) {
+        let (x, y) = on_screen(handle, title, x, y).await;
+        *HELD.lock().expect("alive") = (x, y);
+        for kind in [CGEventType::MouseMoved, CGEventType::LeftMouseDown] {
+            post_mouse(kind, CGMouseButton::Left, x, y);
+            sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    /// Moves the pointer in small steps, as a hand does.
+    pub async fn drag(_: &AppHandle, x: i32, y: i32) {
+        for _ in 0..10 {
+            let (x, y) = {
+                let mut held = HELD.lock().expect("alive");
+                held.0 += f64::from(x) / 10.0;
+                held.1 += f64::from(y) / 10.0;
+                *held
+            };
+            post_mouse(CGEventType::LeftMouseDragged, CGMouseButton::Left, x, y);
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    pub async fn release(_: &AppHandle) {
+        let (x, y) = *HELD.lock().expect("alive");
+        post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
     }
 
     pub async fn describe(handle: &AppHandle) -> String {

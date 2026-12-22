@@ -280,6 +280,9 @@ pub fn area(app: &Arc<AppArea>) -> Vec<Registration> {
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
+                if capability.starts_with("chrome") {
+                    return encode(&super::chrome::supports(&desk, &capability).await);
+                }
                 encode(&supports(&desk, &capability))
             }
         }),

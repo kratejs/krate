@@ -3,6 +3,7 @@
 
 pub mod browser;
 pub mod child;
+mod chrome;
 pub mod cli;
 pub mod control;
 mod devtools;

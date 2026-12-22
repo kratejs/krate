@@ -2,10 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_void};
 use std::rc::Rc;
 
+use super::chrome::{self, Press};
 use super::drops::{self, Drag};
 use super::ffi::{NULL, Ptr, cstr, text};
 use super::panes::Paned;
 use super::{Gtk, Owned, api, ask, callback, connect, context, memory, next};
+use crate::chrome::{Feature, Look, TitleBar};
 use crate::layout::Layout;
 use crate::menu::ContextPolicy;
 use crate::origin;
@@ -69,7 +71,9 @@ pub struct Window {
     pub context: RefCell<Option<ContextPolicy>>,
     /// The view that was right-clicked last.
     pub clicked: Cell<Option<ViewRef>>,
-    resizable: bool,
+    pub look: RefCell<Look>,
+    pub press: Cell<Option<Press>>,
+    pub resizable: bool,
     prevent_close: Cell<bool>,
     /// The request; not every window manager acknowledges it.
     above: Cell<bool>,
@@ -176,13 +180,12 @@ impl Window {
         let w = self.widget;
         let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
         // SAFETY: the window is alive; the strings are copied.
-        let (title, decorated, visible, focused, flags) = unsafe {
+        let (title, visible, focused, flags) = unsafe {
             (gtk.gtk_window_get_position)(w, &raw mut x, &raw mut y);
             (gtk.gtk_window_get_size)(w, &raw mut width, &raw mut height);
             let surface = (gtk.gtk_widget_get_window)(w);
             (
                 text((gtk.gtk_window_get_title)(w)),
-                (gtk.gtk_window_get_decorated)(w) != 0,
                 (gtk.gtk_widget_get_visible)(w) != 0,
                 (gtk.gtk_window_is_active)(w) != 0,
                 if surface.is_null() {
@@ -201,7 +204,7 @@ impl Window {
             minimized: flags & ICONIFIED != 0,
             fullscreen: flags & FULLSCREEN != 0,
             always_on_top: self.above.get() || flags & ABOVE != 0,
-            decorated,
+            decorated: !self.look.borrow().title_bar.is_custom(),
             visible,
             focused,
             title,
@@ -241,6 +244,7 @@ impl Gtk {
         connect(widget, "close", on_page_close as *const c_void, id);
         drops::watch(view);
         context::watch(view);
+        chrome::watch(view);
     }
 
     fn new_view(&self) -> Result<Rc<View>> {
@@ -254,6 +258,7 @@ impl Gtk {
         o.chrome.validate().map_err(Error::Failed)?;
         let view = self.new_view()?;
         let id = WindowRef(next(&self.next_window));
+        let mut look = Look::new(&o.chrome, &[Feature::Transparent], false);
         let (width, height) = (o.width.max(1), o.height.max(1));
         let gtk = &api().gtk;
         // SAFETY: GTK is initialized; every pointer was just created. The
@@ -263,9 +268,10 @@ impl Gtk {
             (gtk.gtk_window_set_title)(widget, cstr(&o.title).as_ptr());
             (gtk.gtk_window_set_default_size)(widget, width, height);
             (gtk.gtk_window_set_resizable)(widget, c_int::from(o.resizable));
-            if o.chrome.title_bar == "none" {
+            if look.title_bar.is_custom() {
                 (gtk.gtk_window_set_decorated)(widget, 0);
             }
+            look.transparent = look.transparent && chrome::make_clear(widget);
             let content = (gtk.gtk_box_new)(1, 0);
             (gtk.gtk_container_add)(widget, content);
             if !o.resizable {
@@ -293,6 +299,8 @@ impl Gtk {
             accelerators: RefCell::default(),
             context: RefCell::default(),
             clicked: Cell::new(None),
+            look: RefCell::new(look),
+            press: Cell::new(None),
             resizable: o.resizable,
             prevent_close: Cell::new(false),
             above: Cell::new(false),
@@ -300,6 +308,7 @@ impl Gtk {
         self.windows.borrow_mut().insert(id, window.clone());
         self.install_bar(&window);
         self.apply_layout(&window);
+        window.clear_views();
         view.load(&o.path);
         // SAFETY: the window is alive.
         unsafe { (gtk.gtk_widget_show_all)(widget) };
@@ -325,6 +334,7 @@ impl Gtk {
         let layout = layout.map_err(Error::Failed)?;
         let view = self.new_view()?;
         w.views.borrow_mut().push(view.clone());
+        w.clear_views();
         self.change_layout(&w, layout)?;
         view.load(&o.path);
         Ok(view.id)
@@ -393,7 +403,7 @@ impl Gtk {
                 C::SetFullscreen(true) => (gtk.gtk_window_fullscreen)(w.widget),
                 C::SetFullscreen(false) => (gtk.gtk_window_unfullscreen)(w.widget),
                 C::SetDecorated(on) => {
-                    (gtk.gtk_window_set_decorated)(w.widget, c_int::from(on));
+                    w.set_title_bar(if on { TitleBar::Native } else { TitleBar::None })
                 }
                 C::SetPreventClose(on) => w.prevent_close.set(on),
                 C::Minimize => (gtk.gtk_window_iconify)(w.widget),

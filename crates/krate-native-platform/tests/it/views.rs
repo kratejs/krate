@@ -22,14 +22,14 @@ impl Test {
         self.app.call(f).await.expect("running")
     }
 
-    async fn control(&self, w: WindowRef, command: C) {
+    pub async fn control(&self, w: WindowRef, command: C) {
         self.on_main(move |d| d.control(w, command))
             .await
             .expect("a live window");
     }
 
     /// Waits for the window manager.
-    async fn until(&self, w: WindowRef, what: &str, wanted: impl Fn(&WindowState) -> bool) {
+    pub async fn until(&self, w: WindowRef, what: &str, wanted: impl Fn(&WindowState) -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.on_main(move |d| d.window_state(w)).await;

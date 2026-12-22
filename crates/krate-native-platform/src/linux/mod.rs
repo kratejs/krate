@@ -5,6 +5,7 @@
 //! `destroy` before it returns), so no `RefCell` is borrowed across a call
 //! into C.
 
+mod chrome;
 mod clipboard;
 mod context;
 mod dialogs;
@@ -30,6 +31,7 @@ pub use probe::probe;
 
 use self::ffi::{Api, NULL, Ptr, cstr};
 use self::window::{View, Window};
+use crate::chrome::{ChromeChange, ChromeState};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Layout;
@@ -393,6 +395,14 @@ impl Desktop for Gtk {
 
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
         clipboard::write(entries)
+    }
+
+    fn chrome(&self, window: WindowRef) -> Result<ChromeState> {
+        Ok(self.window(window)?.chrome_state())
+    }
+
+    fn change_chrome(&self, window: WindowRef, change: ChromeChange) -> Result<()> {
+        self.change_window_chrome(&*self.window(window)?, change)
     }
 
     fn quit(&self) {

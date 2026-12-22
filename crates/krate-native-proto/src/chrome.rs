@@ -29,7 +29,7 @@ pub const TABBING_MODES: [(&str, i64); 3] = [("auto", 0), ("preferred", 1), ("di
 pub const DEFAULT_OVERLAY_HEIGHT: i64 = 32;
 pub const MAX_OVERLAY_HEIGHT: i64 = 200;
 
-pub(crate) fn names<T>(table: &[(&str, T)]) -> String {
+pub fn names<T>(table: &[(&str, T)]) -> String {
     table.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
 }
 

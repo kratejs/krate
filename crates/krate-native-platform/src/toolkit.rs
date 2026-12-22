@@ -7,6 +7,8 @@
 //! A native call can call back at once: destroying a window tells the app of
 //! it before it returns. So no `RefCell` is borrowed across one.
 
+mod chrome;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -14,6 +16,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
+use self::chrome::Chrome;
+use crate::chrome::{
+    ActivationPolicy, ChromeChange, ChromeState, Feature, JumpTask, Look, ShareItems, ThumbButton,
+};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::{Axis, Divider, Layout, Rect};
@@ -50,12 +56,21 @@ pub(crate) trait Native: Sized + 'static {
     const SLOP: i32;
     /// The app has one menu bar, not each window its own.
     const ONE_BAR: bool = false;
+    /// The system draws window buttons over a hidden title bar, in colors the
+    /// app may choose.
+    const OVERLAYS: bool = false;
+    const APP_FEATURES: &'static [Feature] = &[];
 
     /// The app, on the main thread.
     fn current() -> Rc<Core<Self>>;
 
     /// Creates a window that is not shown yet.
-    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Self::Window>;
+    fn new_window(
+        &self,
+        id: WindowRef,
+        options: &WindowOptions,
+        look: &Look,
+    ) -> Result<Self::Window>;
     fn show_first(&self, window: &Self::Window);
     /// Creates a webview, or starts to: then it is `None`, and
     /// [`Core::webview_ready`] gets it.
@@ -64,8 +79,10 @@ pub(crate) trait Native: Sized + 'static {
     fn destroy_webview(&self, webview: Self::Webview);
     /// Calls [`Core::window_gone`], now or soon.
     fn destroy_window(&self, window: &Self::Window);
-    /// Any command but `Close`, `SetPreventClose` and `Release`.
+    /// Any command but `Close`, `SetDecorated`, `SetPreventClose` and
+    /// `Release`.
     fn command(&self, window: &Self::Window, command: &WindowCommand);
+    /// The state, but not whether the window is decorated.
     fn state(&self, window: &Self::Window) -> WindowState;
     fn client(&self, window: &Self::Window) -> Client;
     fn place(&self, webview: &Self::Webview, rect: Rect);
@@ -108,6 +125,41 @@ pub(crate) trait Native: Sized + 'static {
     fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>>;
     fn clipboard_formats(&self) -> Result<Vec<String>>;
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()>;
+
+    fn features(&self) -> Vec<Feature>;
+    /// Makes a window that looks like `old` look like `new`.
+    fn set_look(&self, window: &Self::Window, old: &Look, new: &Look) -> Result<()>;
+    /// Adds what only the toolkit knows.
+    fn read_chrome(&self, window: &Self::Window, state: &mut ChromeState);
+    /// Whether what is behind a webview shows through its page.
+    fn set_clear(&self, webview: &Self::Webview, clear: bool);
+    /// Does what a double click on a title bar does on this system. False
+    /// when that is to maximize the window.
+    fn title_bar_double_click(&self, _: &Self::Window) -> bool {
+        false
+    }
+    /// Any change that is neither about the look nor has a method here.
+    fn change_chrome(&self, window: &Self::Window, change: &ChromeChange) -> Result<()>;
+    fn set_tabbing(&self, _: &Self::Window, _id: &str, _mode: &str) {}
+    /// The windows in the tab group of a window; none when it is alone.
+    fn tabs(&self, _: &Self::Window) -> Vec<WindowRef> {
+        Vec::new()
+    }
+    fn begin_sheet(&self, _parent: &Self::Window, _child: &Self::Window) {}
+    /// Calls [`Core::sheet_ended`], now or soon.
+    fn end_sheet(&self, _parent: &Self::Window, _child: &Self::Window) {}
+    fn set_thumbs(&self, _: &Self::Window, _: &[ThumbButton]) -> Result<()> {
+        Err(Feature::ThumbButtons.missing())
+    }
+    fn set_jump_list(&self, _: &[JumpTask]) -> Result<()> {
+        Err(Feature::JumpList.missing())
+    }
+    /// Shows the share menu. This may run an event loop.
+    fn share(&self, _: &Self::Window, _: &ShareItems) {}
+    fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
+        Err(Feature::Dock.missing())
+    }
+
     /// Ends the event loop.
     fn quit(&self);
 }
@@ -155,6 +207,7 @@ pub(crate) struct Window<N: Native> {
     clicked: Cell<Option<ViewRef>>,
     prevent_close: Cell<bool>,
     hidden: Cell<bool>,
+    chrome: Chrome,
 }
 
 pub(crate) struct Core<N: Native> {
@@ -313,6 +366,10 @@ impl<N: Native> Core<N> {
         v.webview.replace(Some(webview));
         v.placed.set(None);
         v.loaded.set(false);
+        if let Some(webview) = v.webview() {
+            let clear = w.chrome.look.borrow().glass();
+            self.native.set_clear(&webview, clear);
+        }
         self.arrange(w);
         self.open(v);
         // The window may have the keyboard already, without a page to type in.
@@ -520,6 +577,7 @@ impl<N: Native> Core<N> {
 
     /// Closes the window, or releases it when the app keeps its last one.
     fn close(&self, w: &Window<N>) {
+        self.leave_sheets(w);
         if self.parks(w) {
             self.release(w);
         } else {
@@ -737,7 +795,9 @@ impl<N: Native> Desktop for Core<N> {
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)> {
         options.chrome.validate().map_err(Error::Failed)?;
         let id = WindowRef(next(&self.next_window));
-        let handle = self.native.new_window(id, &options)?;
+        let spec = &options.chrome;
+        let look = Look::new(spec, &self.native.features(), N::OVERLAYS);
+        let handle = self.native.new_window(id, &options, &look)?;
         let view = View::new(ViewRef(next(&self.next_view)), &options.path);
         let w = Rc::new(Window {
             id,
@@ -752,6 +812,7 @@ impl<N: Native> Desktop for Core<N> {
             clicked: Cell::new(None),
             prevent_close: Cell::new(false),
             hidden: Cell::new(false),
+            chrome: Chrome::new(look, &spec.tabbing_mode),
         });
         self.windows.borrow_mut().insert(id, w.clone());
         let menu = self.app_menu.borrow().clone();
@@ -776,6 +837,7 @@ impl<N: Native> Desktop for Core<N> {
         match command {
             C::Close => self.close(&w),
             C::SetPreventClose(on) => w.prevent_close.set(on),
+            C::SetDecorated(on) => self.set_decorated(&w, on)?,
             C::Release => self.release(&w),
             C::Show | C::Focus => {
                 self.revive(&w)?;
@@ -792,7 +854,10 @@ impl<N: Native> Desktop for Core<N> {
     }
 
     fn window_state(&self, window: WindowRef) -> Result<WindowState> {
-        Ok(self.native.state(&self.window(window)?.handle))
+        let w = self.window(window)?;
+        let mut state = self.native.state(&w.handle);
+        state.decorated = !w.chrome.look.borrow().title_bar.is_custom();
+        Ok(state)
     }
 
     fn add_view(&self, window: WindowRef, o: ViewOptions) -> Result<ViewRef> {
@@ -969,6 +1034,44 @@ impl<N: Native> Desktop for Core<N> {
 
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
         self.native.write_clipboard(entries)
+    }
+
+    fn chrome(&self, window: WindowRef) -> Result<ChromeState> {
+        Ok(self.chrome_state(&*self.window(window)?))
+    }
+
+    fn change_chrome(&self, window: WindowRef, change: ChromeChange) -> Result<()> {
+        self.change(&*self.window(window)?, change)
+    }
+
+    fn tabs(&self, window: WindowRef) -> Result<Vec<WindowRef>> {
+        self.tab_group(&*self.window(window)?)
+    }
+
+    fn app_features(&self) -> &'static [Feature] {
+        N::APP_FEATURES
+    }
+
+    fn set_jump_list(&self, tasks: Vec<JumpTask>) -> Result<()> {
+        self.native.set_jump_list(&tasks)
+    }
+
+    fn share(&self, window: WindowRef, items: ShareItems) -> Result<()> {
+        self.window(window)?;
+        if !N::APP_FEATURES.contains(&Feature::Share) {
+            return Err(Feature::Share.missing());
+        }
+        self.handle.post(move |_| {
+            let core = N::current();
+            if let Ok(w) = core.window(window) {
+                core.native.share(&w.handle, &items);
+            }
+        });
+        Ok(())
+    }
+
+    fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
+        self.native.set_activation_policy(policy)
     }
 
     fn quit(&self) {

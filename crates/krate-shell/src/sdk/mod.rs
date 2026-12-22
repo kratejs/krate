@@ -5,6 +5,7 @@
 //! module that returns its [`Registration`]s.
 
 pub mod app;
+pub mod chrome;
 pub mod clipboard;
 pub mod db;
 pub mod desk;

@@ -7,21 +7,25 @@ use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, COLOR_3DSHADOW, COLOR_WINDOW, EndPaint, FillRect, GetMonitorInfoW,
-    GetSysColorBrush, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    PAINTSTRUCT, ScreenToClient, UpdateWindow,
+    BLACK_BRUSH, BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
+    GetStockObject, HBRUSH, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, ScreenToClient, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Shell::THBN_CLICKED;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::menus::Bar;
-use super::{Win, callback, run_queue, wide};
+use super::{Win, callback, chrome, run_queue, wide};
+use crate::chrome::Look;
+use crate::chrome::frame::thumb_slot;
 use crate::layout::{Axis, Rect};
 use crate::toolkit::Client;
-use crate::{Result, ViewRef, WindowCommand, WindowOptions, WindowRef, WindowState};
+use crate::{Result, ViewRef, WindowCommand, WindowOptions, WindowRef, WindowState, winlook};
+use krate_native_proto::chrome::Rgba;
 
 /// Tells the message window that the queue has work.
 pub const QUEUED: u32 = WM_APP + 1;
@@ -44,6 +48,31 @@ pub struct Extra {
     pub bar: RefCell<Option<Bar>>,
     /// The view that had the keyboard last.
     pub focused: Cell<Option<ViewRef>>,
+    pub look: RefCell<Look>,
+    /// The system has dark apps.
+    pub dark: Cell<bool>,
+    pub taskbar: RefCell<chrome::Taskbar>,
+}
+
+impl Extra {
+    /// The style, or in full screen the one that comes back.
+    pub fn style(&self, w: Hwnd) -> isize {
+        self.before_full.get().map_or_else(|| w.style(), |(s, _)| s)
+    }
+
+    pub fn restyle(&self, w: Hwnd, change: impl Fn(isize) -> isize) {
+        if let Some((style, r)) = self.before_full.get() {
+            self.before_full.set(Some((change(style), r)));
+        } else {
+            w.set_style(change(w.style()));
+        }
+        let keep = RECT::default();
+        w.set_pos(keep, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    }
+
+    fn custom(&self) -> bool {
+        self.look.borrow().title_bar.is_custom()
+    }
 }
 
 pub fn register_classes() -> Result<()> {
@@ -141,6 +170,11 @@ impl Hwnd {
         }
     }
 
+    /// Pixels of the screen for pixels of a page.
+    pub fn scale(self, n: i32) -> i32 {
+        scale_up(n, self.dpi())
+    }
+
     fn client_rect(self) -> RECT {
         let mut r = RECT::default();
         // SAFETY: a window that is gone leaves the rectangle empty.
@@ -201,10 +235,10 @@ impl Hwnd {
 
     /// The size of the window around a client area, in the pixels of the
     /// screen.
-    fn outer(self, width: i32, height: i32) -> (i32, i32) {
+    fn outer(self, custom: bool, width: i32, height: i32) -> (i32, i32) {
         // SAFETY: reading a menu handle.
         let menu = !unsafe { GetMenu(self.0) }.is_invalid();
-        frame(self.style(), menu, width, height, self.dpi())
+        frame(self.style(), menu, custom, (width, height), self.dpi())
     }
 
     fn is(self, test: unsafe fn(HWND) -> windows::core::BOOL) -> bool {
@@ -213,7 +247,15 @@ impl Hwnd {
     }
 }
 
-fn frame(style: isize, menu: bool, width: i32, height: i32, dpi: i32) -> (i32, i32) {
+/// The size of a window around a client area. A title bar of the app is part
+/// of that area.
+fn frame(
+    style: isize,
+    menu: bool,
+    custom: bool,
+    (width, height): (i32, i32),
+    dpi: i32,
+) -> (i32, i32) {
     let mut r = RECT {
         right: scale_up(width, dpi),
         bottom: scale_up(height, dpi),
@@ -225,7 +267,8 @@ fn frame(style: isize, menu: bool, width: i32, height: i32, dpi: i32) -> (i32, i
     let _ = unsafe {
         AdjustWindowRectExForDpi(&raw mut r, style, menu, WINDOW_EX_STYLE(0), dpi as u32)
     };
-    (r.right - r.left, r.bottom - r.top)
+    let top = if custom { 0 } else { r.top };
+    (r.right - r.left, r.bottom - top)
 }
 
 unsafe fn is_zoomed(h: HWND) -> windows::core::BOOL {
@@ -244,21 +287,19 @@ unsafe fn is_visible(h: HWND) -> windows::core::BOOL {
 }
 
 impl Win {
-    pub fn create_window(&self, id: WindowRef, o: &WindowOptions) -> Result<Hwnd> {
+    pub fn create_window(&self, id: WindowRef, o: &WindowOptions, look: &Look) -> Result<Hwnd> {
         let mut style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
         if !o.resizable {
             style &= !(WS_THICKFRAME | WS_MAXIMIZEBOX);
         }
-        if o.chrome.title_bar == "none" {
-            style &= !WS_CAPTION;
-        }
+        let custom = look.title_bar.is_custom();
         // SAFETY: asks for a number.
         let dpi = unsafe { GetDpiForSystem() } as i32;
         let (width, height) = frame(
             style.0 as isize,
             false,
-            o.width.max(1),
-            o.height.max(1),
+            custom,
+            (o.width.max(1), o.height.max(1)),
             dpi,
         );
         // SAFETY: the class is registered; Windows copies the title.
@@ -278,19 +319,28 @@ impl Win {
                 None,
             )?)
         };
-        self.extra.borrow_mut().insert(window.key(), Rc::default());
+        let extra = Extra::default();
+        extra.look.replace(look.clone());
+        self.extra.borrow_mut().insert(window.key(), Rc::new(extra));
         // From here on its messages reach the app.
         // SAFETY: the slot belongs to the class.
         unsafe { SetWindowLongPtrW(window.0, GWLP_USERDATA, id.0 as isize) };
         if window.dpi() != dpi {
             // It opened on a screen with another scale.
-            let (right, bottom) = window.outer(o.width.max(1), o.height.max(1));
+            let (right, bottom) = window.outer(custom, o.width.max(1), o.height.max(1));
             let r = RECT {
                 right,
                 bottom,
                 ..RECT::default()
             };
             window.set_pos(r, SWP_NOMOVE);
+        }
+        self.follow_theme(window);
+        // A plain window is left to Windows.
+        if *look != Look::default()
+            && let Err(e) = self.dress(window, look)
+        {
+            eprintln!("krate: a window lacks what was asked for: {e}");
         }
         Ok(window)
     }
@@ -339,7 +389,8 @@ impl Win {
                 let _ = unsafe { SetWindowTextW(w.0, &wide(title)) };
             }
             C::SetSize(width, height) => {
-                let (right, bottom) = w.outer((*width).max(1), (*height).max(1));
+                let custom = self.extra(w).is_some_and(|e| e.custom());
+                let (right, bottom) = w.outer(custom, (*width).max(1), (*height).max(1));
                 w.set_pos(
                     RECT {
                         right,
@@ -368,12 +419,6 @@ impl Win {
                 let _ = unsafe { SetWindowPos(w.0, Some(after), 0, 0, 0, 0, flags) };
             }
             C::SetFullscreen(on) => self.set_fullscreen(w, *on),
-            C::SetDecorated(on) => {
-                let caption = WS_CAPTION.0 as isize;
-                let style = w.style() & !caption;
-                w.set_style(if *on { style | caption } else { style });
-                w.set_pos(keep, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
-            }
             C::Minimize => show(SW_MINIMIZE),
             C::Maximize => show(SW_MAXIMIZE),
             C::Restore => {
@@ -392,7 +437,7 @@ impl Win {
                 let _ = unsafe { SetForegroundWindow(w.0) };
             }
             C::Hide => show(SW_HIDE),
-            C::Close | C::SetPreventClose(_) | C::Release => {}
+            C::Close | C::SetDecorated(_) | C::SetPreventClose(_) | C::Release => {}
         }
     }
 
@@ -419,7 +464,8 @@ impl Win {
             // SAFETY: the structure has its length.
             if unsafe { GetWindowPlacement(w.0, &raw mut place) }.is_ok() {
                 r = place.rcNormalPosition;
-                let (frame_width, frame_height) = w.outer(0, 0);
+                let custom = extra.as_ref().is_some_and(|e| e.custom());
+                let (frame_width, frame_height) = w.outer(custom, 0, 0);
                 width = (r.right - r.left - frame_width).max(0);
                 height = (r.bottom - r.top - frame_height).max(0);
             }
@@ -435,7 +481,8 @@ impl Win {
                 .as_ref()
                 .is_some_and(|e| e.before_full.get().is_some()),
             always_on_top: extra.is_some_and(|e| e.on_top.get()),
-            decorated: w.style() & WS_CAPTION.0 as isize == WS_CAPTION.0 as isize,
+            // The core knows.
+            decorated: true,
             visible: w.is(is_visible),
             focused,
             title: String::from_utf16_lossy(&text[..length.max(0) as usize]),
@@ -453,22 +500,37 @@ fn native_rect(r: Rect) -> RECT {
 }
 
 /// Paints what no view covers: the background, and a thin line in the middle
-/// of every divider.
-fn paint(w: Hwnd, dividers: &[(Axis, Rect)]) {
+/// of every divider. Black is what shows a material or the desktop.
+fn paint(w: Hwnd, extra: &Extra, dividers: &[(Axis, Rect)]) {
     let mut ps = PAINTSTRUCT::default();
-    // SAFETY: called for WM_PAINT; the brushes belong to the system.
+    let (background, line) = winlook::window_colors(extra.dark.get());
+    let brush = |c: Rgba| {
+        // SAFETY: the brush is deleted below.
+        unsafe { CreateSolidBrush(windows::Win32::Foundation::COLORREF(winlook::color_ref(c))) }
+    };
+    let (background, thin_line) = (brush(background), brush(line));
+    let glass = extra.look.borrow().glass();
+    // SAFETY: called for WM_PAINT; the brushes live until its end.
     unsafe {
         let dc = BeginPaint(w.0, &raw mut ps);
-        FillRect(dc, &raw const ps.rcPaint, GetSysColorBrush(COLOR_WINDOW));
+        let under = if glass {
+            HBRUSH(GetStockObject(BLACK_BRUSH).0)
+        } else {
+            background
+        };
+        FillRect(dc, &raw const ps.rcPaint, under);
         for (axis, r) in dividers {
             let thin = scale_up(1, w.dpi()).max(1);
             let line = match axis {
                 Axis::Horizontal => Rect::new(r.x + (r.width - thin) / 2, r.y, thin, r.height),
                 Axis::Vertical => Rect::new(r.x, r.y + (r.height - thin) / 2, r.width, thin),
             };
-            FillRect(dc, &native_rect(line), GetSysColorBrush(COLOR_3DSHADOW));
+            FillRect(dc, &native_rect(line), thin_line);
         }
         let _ = EndPaint(w.0, &raw const ps);
+        for brush in [background, thin_line] {
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        }
     }
 }
 
@@ -551,6 +613,10 @@ fn handle(
             w.set_pos(r, SET_WINDOW_POS_FLAGS(0));
             // The size may be the same, but not the scale.
             core.resized(id);
+            if let Some(extra) = core.native.extra(w) {
+                let look = extra.look.borrow().clone();
+                w.extend_frame(&look);
+            }
             return done;
         }
         WM_ACTIVATE => {
@@ -567,9 +633,39 @@ fn handle(
             return done;
         }
         WM_ERASEBKGND => return Some(LRESULT(1)),
-        WM_PAINT => {
-            paint(w, &core.dividers(id));
+        WM_NCCALCSIZE => return chrome::calculate(w, &*core.native.extra(w)?, wp, lp),
+        WM_NCHITTEST => {
+            let (x, y) = point(lp);
+            return chrome::hit(w, &*core.native.extra(w)?, x, y);
+        }
+        WM_SETTINGCHANGE if lp.0 != 0 => {
+            // SAFETY: the message carries the name of what changed.
+            let what = unsafe { PCWSTR(lp.0 as *const u16).to_string() };
+            if what.is_ok_and(|w| w == "ImmersiveColorSet") {
+                core.native.follow_theme(w);
+                for webview in core.webviews(id) {
+                    webview.repaint_under();
+                }
+            }
+        }
+        // From a button of the taskbar thumbnail.
+        WM_COMMAND if (wp.0 >> 16) as u32 == THBN_CLICKED => {
+            if let Some(slot) = thumb_slot(low) {
+                core.thumb_clicked(id, slot);
+            }
             return done;
+        }
+        m if m == core.native.taskbar_created => {
+            if let Some(extra) = core.native.extra(w) {
+                chrome::taskbar_ready(w, &extra);
+            }
+            return done;
+        }
+        WM_PAINT => {
+            if let Some(extra) = core.native.extra(w) {
+                paint(w, &extra, &core.dividers(id));
+                return done;
+            }
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point(lp);

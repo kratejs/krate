@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use krate_native_platform::chrome::ChromeEventKind;
 use krate_native_platform::dialog::Answer;
 use krate_native_platform::{AppHandle, Desktop, Error, Event, ViewEventKind, WindowEventKind};
 use krate_native_proto::HostError;
@@ -25,12 +26,20 @@ pub struct Desk {
     pub drops: Arc<Topic>,
     pub menu_events: Arc<Topic>,
     pub context_events: Arc<Topic>,
+    pub chrome_events: Arc<Topic>,
 }
 
 #[derive(Serialize)]
 struct WindowEvent<'a> {
     window: &'a str,
     kind: WindowEventKind,
+}
+
+#[derive(Serialize)]
+struct ChromeEvent<'a> {
+    window: &'a str,
+    kind: ChromeEventKind,
+    id: &'a str,
 }
 
 #[derive(Serialize)]
@@ -69,6 +78,7 @@ impl Desk {
             drops: Topic::new(),
             menu_events: Topic::new(),
             context_events: Topic::new(),
+            chrome_events: Topic::new(),
         })
     }
 
@@ -183,6 +193,15 @@ impl Desk {
                 window,
                 checked,
             } => self.menu_clicked(id, *window, *checked),
+            Event::Chrome { window, kind, id } => {
+                if let Some(v) = views.iter().find(|v| v.on == *window && v.primary) {
+                    self.chrome_events.publish(&ChromeEvent {
+                        window: &v.id,
+                        kind: *kind,
+                        id,
+                    });
+                }
+            }
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app are for its own area.
             Event::NavigationBlocked { .. } | Event::Opened { .. } | Event::Reopened => {}

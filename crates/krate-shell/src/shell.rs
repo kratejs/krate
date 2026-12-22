@@ -14,6 +14,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
 use crate::browser::Browser;
+use crate::chrome;
 use crate::control::{Control, read_commands};
 use crate::devtools::DevTools;
 use crate::hosts::Hosts;
@@ -63,6 +64,8 @@ pub(crate) struct Shell {
     hosts: Hosts,
     /// More elements for every page.
     scripts: String,
+    /// The pages draw a title bar, which their style may tell elsewhere.
+    own_bar: bool,
 }
 
 pub(crate) fn log(message: impl std::fmt::Display) {
@@ -117,6 +120,8 @@ impl Shell {
         if let Some(dev) = dev.clone() {
             options.observe = Some(Box::new(move |e| dev.record(e)));
         }
+        let chrome = manifest.window.chrome.as_ref();
+        let own_bar = o.mode == Mode::Window && chrome.is_some_and(|c| c.needs_script());
         Ok(Arc::new(Self {
             manifest,
             windows,
@@ -126,6 +131,7 @@ impl Shell {
             server: Server::new(options),
             hosts: Hosts::new(registry, o.app_dir.clone(), o.dev),
             app_dir: o.app_dir.clone(),
+            own_bar,
             scripts: if o.dev {
                 inject::DEV_ERRORS.into()
             } else {
@@ -171,6 +177,7 @@ fn sdk_areas(
     areas.extend(sdk::db::area(&db));
     areas.extend(sdk::kv::area(&db));
     areas.extend(sdk::window::area(&desk));
+    areas.extend(sdk::chrome::area(&desk));
     areas.extend(sdk::dialog::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
@@ -206,11 +213,14 @@ impl Handler for Shell {
                     return answer;
                 }
             }
+            if r.path() == chrome::PATH {
+                return chrome::serve(&self.desk, &r).await;
+            }
             let page = inject::is_page_request(&r);
             let method = r.method.clone();
             let response = self.server.clone().handle(r).await;
             if page {
-                inject(&method, response, &self.scripts).await
+                inject(&method, response, &self.scripts, self.own_bar).await
             } else {
                 response
             }
@@ -359,6 +369,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         memory: m.memory_profile(),
         features: m.webview_features(),
         keep_alive: m.window.keep_alive,
+        agent: m.mac.as_ref().is_some_and(|mac| mac.agent),
     })
     .map_err(|e| e.to_string())?;
     let handle = app.handle();

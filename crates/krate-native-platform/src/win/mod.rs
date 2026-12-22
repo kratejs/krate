@@ -5,6 +5,7 @@
 //! call is still running (`SetWindowPos` sends `WM_SIZE` before it returns),
 //! so no `RefCell` is borrowed across one.
 
+mod chrome;
 mod clipboard;
 mod context;
 mod dialogs;
@@ -29,13 +30,14 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, DispatchMessageW, GetMessageW, MSG, PostMessageW, PostQuitMessage,
-    TranslateMessage,
+    CreateIconFromResourceEx, DestroyWindow, DispatchMessageW, GetMessageW, HICON, LR_DEFAULTCOLOR,
+    MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, TranslateMessage,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, w};
 
 use self::webview::Webview;
 use self::window::{Extra, Hwnd, QUEUED};
+use crate::chrome::{ChromeChange, ChromeState, Feature, JumpTask, Look, ThumbButton};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Rect;
@@ -63,6 +65,10 @@ pub(crate) struct Win {
     waiting: RefCell<Vec<(Hwnd, ViewRef)>>,
     extra: RefCell<HashMap<isize, Rc<Extra>>>,
     app_id: String,
+    /// The message Explorer sends when a window has its taskbar button.
+    taskbar_created: u32,
+    /// The engine finds the drag regions of the style by itself.
+    regions: Cell<bool>,
     data: PathBuf,
     failed: RefCell<Option<Error>>,
     running: Cell<bool>,
@@ -97,6 +103,22 @@ impl From<windows::core::Error> for Error {
 /// Text for Windows, which ends at the first NUL.
 fn wide(text: &str) -> HSTRING {
     HSTRING::from(text.replace('\0', ""))
+}
+
+/// Makes an icon of a PNG image, which the caller destroys. None for an image
+/// that is empty or none.
+fn icon(png: &[u8], size: i32) -> Option<HICON> {
+    if png.is_empty() {
+        return None;
+    }
+    // SAFETY: the bytes have the length given. The number is the version of
+    // the format.
+    let made =
+        unsafe { CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) };
+    if let Err(e) = &made {
+        eprintln!("krate: an icon is no usable PNG image: {e}");
+    }
+    made.ok()
 }
 
 pub struct App(Rc<Core<Win>>);
@@ -140,6 +162,7 @@ impl App {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             OleInitialize(None)?;
         }
+        chrome::name_process(&options.app_id);
         window::register_classes()?;
         MESSAGES.store(window::message_window()?.0.0 as isize, Ordering::Release);
         let queue = QUEUE
@@ -151,6 +174,9 @@ impl App {
             extra: RefCell::default(),
             data: crate::wv2::data_dir(&local_data(), &options.app_id),
             app_id: options.app_id.clone(),
+            // SAFETY: the name is a constant.
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
+            regions: Cell::new(false),
             failed: RefCell::default(),
             running: Cell::new(false),
         };
@@ -214,13 +240,15 @@ impl Native for Win {
     type Webview = Rc<Webview>;
     const DIVIDER: i32 = 6;
     const SLOP: i32 = 2;
+    const OVERLAYS: bool = true;
+    const APP_FEATURES: &'static [Feature] = &[Feature::JumpList];
 
     fn current() -> Rc<Core<Self>> {
         try_core().expect("callbacks run on the main thread after App::new")
     }
 
-    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Hwnd> {
-        self.create_window(id, options)
+    fn new_window(&self, id: WindowRef, options: &WindowOptions, look: &Look) -> Result<Hwnd> {
+        self.create_window(id, options, look)
     }
 
     fn show_first(&self, window: &Hwnd) {
@@ -319,6 +347,39 @@ impl Native for Win {
 
     fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
         clipboard::write(&entries)
+    }
+
+    fn features(&self) -> Vec<Feature> {
+        self.chrome_features()
+    }
+
+    fn set_look(&self, window: &Hwnd, _: &Look, look: &Look) -> Result<()> {
+        self.dress(*window, look)
+    }
+
+    fn read_chrome(&self, window: &Hwnd, state: &mut ChromeState) {
+        self.read_window_chrome(*window, state);
+    }
+
+    fn set_clear(&self, webview: &Rc<Webview>, clear: bool) {
+        webview.set_clear(clear);
+    }
+
+    fn change_chrome(&self, window: &Hwnd, change: &ChromeChange) -> Result<()> {
+        match change {
+            ChromeChange::StartDrag => window.grab(None),
+            ChromeChange::StartResize(edge) => window.grab(Some(*edge)),
+            other => return Err(other.feature().missing()),
+        }
+        Ok(())
+    }
+
+    fn set_thumbs(&self, window: &Hwnd, buttons: &[ThumbButton]) -> Result<()> {
+        self.thumbnail(*window, buttons)
+    }
+
+    fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {
+        self.jump_list(tasks)
     }
 
     fn quit(&self) {

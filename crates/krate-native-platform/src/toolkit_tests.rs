@@ -29,6 +29,7 @@ struct Fake {
     asked: RefCell<Vec<Evaluated>>,
     urls: RefCell<HashMap<u32, String>>,
     client: Cell<(i32, i32)>,
+    clear: Cell<bool>,
 }
 
 thread_local! {
@@ -57,7 +58,10 @@ impl Native for Fake {
         CORE.with(|c| c.get().expect("a test").clone())
     }
 
-    fn new_window(&self, id: WindowRef, _: &WindowOptions) -> Result<u64> {
+    fn new_window(&self, id: WindowRef, _: &WindowOptions, look: &Look) -> Result<u64> {
+        if look.title_bar.is_custom() {
+            self.note(format!("bar {:?}", look.title_bar));
+        }
         Ok(id.0)
     }
 
@@ -169,6 +173,57 @@ impl Native for Fake {
         Ok(())
     }
 
+    fn features(&self) -> Vec<Feature> {
+        use Feature as F;
+        vec![
+            F::TitleBar,
+            F::Backdrop,
+            F::Drag,
+            F::Sheets,
+            F::Tabs,
+            F::ThumbButtons,
+        ]
+    }
+
+    fn set_look(&self, window: &u64, old: &Look, new: &Look) -> Result<()> {
+        if new.backdrop.as_deref() == Some("acrylic") {
+            return Err(Error::failed("no acrylic"));
+        }
+        let (old, new) = (old.title_bar, new.title_bar);
+        self.note(format!("{window} from {old:?} to {new:?}"));
+        Ok(())
+    }
+
+    fn read_chrome(&self, _: &u64, state: &mut ChromeState) {
+        state.resizable = true;
+    }
+
+    fn set_clear(&self, webview: &u32, clear: bool) {
+        // Only what differs from a plain window.
+        if clear || self.clear.get() {
+            self.note(format!("clear {webview} {clear}"));
+        }
+        self.clear.set(clear);
+    }
+
+    fn change_chrome(&self, window: &u64, change: &ChromeChange) -> Result<()> {
+        self.note(format!("{window} {change:?}"));
+        Ok(())
+    }
+
+    fn begin_sheet(&self, parent: &u64, child: &u64) {
+        self.note(format!("sheet {child} on {parent}"));
+    }
+
+    fn end_sheet(&self, parent: &u64, child: &u64) {
+        self.note(format!("end sheet {child} on {parent}"));
+    }
+
+    fn set_thumbs(&self, _: &u64, buttons: &[ThumbButton]) -> Result<()> {
+        self.note(format!("thumbs {}", buttons.len()));
+        Ok(())
+    }
+
     fn quit(&self) {
         self.note("quit".into());
     }
@@ -203,6 +258,7 @@ fn app(keep_alive: bool) -> App {
         memory: Default::default(),
         features: Default::default(),
         keep_alive,
+        agent: false,
     };
     let native = Fake::default();
     native.client.set((900, 600));
@@ -457,4 +513,98 @@ fn menus_and_dialogs_find_their_window() {
     app.pump();
     app.did(&["popup Some((1, 2))", "files None"]);
     assert_eq!(*answered.lock().expect("alive"), Some(Vec::new()));
+}
+
+#[test]
+fn the_look_of_a_window() {
+    let app = app(false);
+    let options = WindowOptions {
+        chrome: krate_native_proto::manifest::ChromeSpec {
+            title_bar: "none".into(),
+            vibrancy: "menu".into(),
+            ..Default::default()
+        },
+        ..WindowOptions::default()
+    };
+    let (w, view) = app.core.open_window(options).expect("a window");
+    app.did(&["bar None", "place 1 0 0 900 600", "load 1 /"]);
+    let state = app.core.chrome(w).expect("a window");
+    assert!(state.resizable && !state.transparent, "{state:?}");
+    let decorated = || app.core.window_state(w).expect("a window").decorated;
+    assert!(!decorated());
+    let change = |c| app.core.change_chrome(w, c);
+    app.core
+        .control(w, WindowCommand::SetDecorated(true))
+        .expect("a window");
+    assert!(decorated());
+    app.did(&["1 from None to Native"]);
+
+    change(ChromeChange::Backdrop("mica".into())).expect("a backdrop");
+    app.did(&["1 from Native to Native", "clear 1 true"]);
+    app.core.add_view(w, on_the_right(view)).expect("a view");
+    app.did(&[
+        "place 1 0 0 665 600",
+        "clear 2 true",
+        "place 2 680 0 220 600",
+        "load 2 /side",
+    ]);
+    // What fails leaves the window as it was.
+    assert!(change(ChromeChange::Backdrop("acrylic".into())).is_err());
+    assert_eq!(app.core.chrome(w).expect("a window").backdrop, "mica");
+    let missing = change(ChromeChange::DocumentEdited(true));
+    assert!(matches!(missing, Err(Error::Unsupported(_))));
+    app.did(&[]);
+    change(ChromeChange::StartDrag).expect("dragged");
+    change(ChromeChange::DoubleClick).expect("maximized");
+    app.did(&["1 StartDrag", "1 Maximize"]);
+}
+
+#[test]
+fn sheets_end_with_their_windows() {
+    let app = app(true);
+    let ((a, _), (b, _), (c, _)) = (app.open(), app.open(), app.open());
+    app.core.native.log.take();
+    let sheet = |on, child| app.core.change_chrome(on, ChromeChange::AttachSheet(child));
+    assert!(sheet(a, a).is_err() && sheet(a, WindowRef(9)).is_err());
+    sheet(a, b).expect("a sheet");
+    assert!(sheet(c, b).is_err() && sheet(a, c).is_err());
+    assert!(app.core.chrome(b).expect("a window").sheet);
+    app.core
+        .change_chrome(b, ChromeChange::EndSheet)
+        .expect("ended");
+    app.did(&["sheet 2 on 1", "end sheet 2 on 1"]);
+    app.told(&[]);
+    app.core.sheet_ended(a);
+    app.core.sheet_ended(a);
+    app.told(&["Chrome { window: WindowRef(1), kind: SheetEnded, id: \"\" }"]);
+    assert!(!app.core.chrome(b).expect("a window").sheet);
+    app.core.native.log.take();
+    // Both the sheet and its parent may close.
+    for (parent, child, closes) in [(a, b, b), (a, c, a)] {
+        sheet(parent, child).expect("a sheet");
+        app.core.close_requested(closes);
+        let told = EVENTS.take();
+        assert!(told[0].contains("SheetEnded"), "{told:?}");
+    }
+    assert!(!app.core.chrome(c).expect("a window").sheet);
+}
+
+#[test]
+fn thumbnail_buttons_tell_their_id() {
+    let app = app(false);
+    let (w, _) = app.open();
+    app.core.native.log.take();
+    let button = |id: &str| ThumbButton {
+        id: id.into(),
+        ..ThumbButton::default()
+    };
+    let set = |list| app.core.change_chrome(w, ChromeChange::ThumbButtons(list));
+    assert!(set(vec![button("a"), button("a")]).is_err());
+    set(vec![button("a"), button("b")]).expect("set");
+    app.did(&["thumbs 2"]);
+    app.core.thumb_clicked(w, 1);
+    app.core.thumb_clicked(w, 2);
+    app.told(&["Chrome { window: WindowRef(1), kind: ThumbClick, id: \"b\" }"]);
+    assert_eq!(app.core.chrome(w).expect("a window").thumb_buttons, 2);
+    assert_eq!(app.core.tabs(w), Ok(vec![w]));
 }
