@@ -396,14 +396,19 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
             if !has_word(original, "optionResource") {
                 return Some(original.to_owned());
             }
-            let kept: String = original
+            let head = "createResource(source, fetcher, options)";
+            let test = "if (options)";
+            let call = "return optionResource(source, fetcher, options);";
+            let at = original.find(call)?;
+            let from = original[..at].trim_end().strip_suffix(test)?.len();
+            let code = format!("{}{}", &original[..from], &original[at + call.len()..]);
+            let code: String = code
                 .lines()
-                .filter(|l| !l.contains("optionResource"))
+                .filter(|l| !(l.starts_with("import ") && l.contains("optionResource")))
                 .flat_map(|l| [l, "\n"])
                 .collect();
-            let head = "createResource(source, fetcher, options)";
-            (kept.contains(head) && original.matches("optionResource").count() == 2)
-                .then(|| kept.replace(head, "createResource(source, fetcher)"))
+            (code.contains(head) && !has_word(&code, "optionResource"))
+                .then(|| code.replace(head, "createResource(source, fetcher)"))
         }
     }
 }
@@ -595,9 +600,13 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
         let lean = stand_in(Feature::Controls, &events).expect("events.js has the form part");
         assert!(lean.contains("export function krateOn(") && lean.contains("const TEXT_TYPES = "));
         assert!(!lean.contains("function radioGroup(") && !lean.contains("function setSelect("));
+        let resource = std::fs::read_to_string(dist.join("resource.js")).unwrap();
+        let lean = stand_in(Feature::ResourceOptions, &resource).unwrap();
+        assert!(!lean.contains("resource-options.js") && !lean.contains("(options)"));
         for f in ALL {
             let original = std::fs::read_to_string(dist.join(f.file())).unwrap();
             let lean = stand_in(f, &original).unwrap();
+            assert!(scan(&lean).is_some(), "{f:?} does not parse");
             // Every export of the runtime module is still exported.
             for line in original.lines() {
                 if let Some(rest) = line.strip_prefix("export function ") {
