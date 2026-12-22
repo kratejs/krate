@@ -590,7 +590,58 @@ fn a_client_component_behind_a_server_component_with_icons_is_an_island() {
     if !ready() {
         return;
     }
-    let (_dir, cfg) = site("async-islands-behind-icons");
+    let (_dir, cfg) = icons_site("async-islands-behind-icons");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        out.diagnostics
+    );
+    for (file, n) in [
+        ("index.html", 1),
+        ("direct/index.html", 2),
+        ("again/index.html", 2),
+    ] {
+        let html = read(&cfg.out_dir, file);
+        let body = root_html(&html);
+        let found = caps(body).iter().filter(|c| c["t"] == "krate").count();
+        assert_eq!(found, n, "{file}: {body}");
+    }
+}
+
+/// The islands of the pages above mount in the browser.
+#[test]
+fn islands_behind_a_server_component_with_icons_hydrate_in_the_browser() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (_dir, cfg) = icons_site("async-islands-behind-icons-browser");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([
+            { "path": "/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] },
+            { "path": "/again/", "steps": [{ "until": "[...document.querySelectorAll('#when')].map(e => e.textContent).join() === 'local 1,local 3'" }] },
+            { "path": "/direct/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] }
+        ]),
+    );
+    for (path, v) in r.as_object().unwrap() {
+        for key in ["errors", "failures"] {
+            assert!(
+                v.get(key)
+                    .and_then(|x| x.as_array())
+                    .is_none_or(|a| a.is_empty()),
+                "{path}: {key}: {}",
+                v[key]
+            );
+        }
+    }
+}
+
+/// Pages that render a client component through a server component whose
+/// module imports icons.
+fn icons_site(name: &str) -> (tempfile::TempDir, AppConfig) {
+    let (dir, cfg) = site(name);
     let root = &cfg.root;
     std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
     write(
@@ -649,44 +700,7 @@ export function List({ at }: { at: string }) { return <ul><li><Dot /><When at={a
             ),
         );
     }
-    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
-    assert!(
-        !out.diagnostics.iter().any(|d| !d.is_warning()),
-        "{:#?}",
-        out.diagnostics
-    );
-    for (file, n) in [
-        ("index.html", 1),
-        ("direct/index.html", 2),
-        ("again/index.html", 2),
-    ] {
-        let html = read(&cfg.out_dir, file);
-        let body = root_html(&html);
-        let found = caps(body).iter().filter(|c| c["t"] == "krate").count();
-        assert_eq!(found, n, "{file}: {body}");
-    }
-    if let Some(browser) = browser() {
-        let r = smoke(
-            &cfg,
-            &browser,
-            serde_json::json!([
-                { "path": "/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] },
-                { "path": "/again/", "steps": [{ "until": "[...document.querySelectorAll('#when')].map(e => e.textContent).join() === 'local 1,local 3'" }] },
-                { "path": "/direct/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] }
-            ]),
-        );
-        for (path, v) in r.as_object().unwrap() {
-            for key in ["errors", "failures"] {
-                assert!(
-                    v.get(key)
-                        .and_then(|x| x.as_array())
-                        .is_none_or(|a| a.is_empty()),
-                    "{path}: {key}: {}",
-                    v[key]
-                );
-            }
-        }
-    }
+    (dir, cfg)
 }
 
 /// Go's prerender: an async page that reads a request-time API (cookies,
