@@ -27,7 +27,7 @@ const REGISTRY: &str = "globalThis.__krateHost = {
 };
 ";
 
-fn app(all: &[(&str, &str)]) -> Files {
+pub fn app(all: &[(&str, &str)]) -> Files {
     let f = files(all);
     f.write("package.json", r#"{"name":"t","type":"module"}"#);
     f.write("node_modules/@krate/app/package.json", PACKAGE);
@@ -55,11 +55,11 @@ fn build(f: &Files) -> Result<HostCode, Vec<Diagnostic>> {
     split(&project, &placed, &options)
 }
 
-fn built(f: &Files) -> HostCode {
+pub fn built(f: &Files) -> HostCode {
     build(f).unwrap_or_else(|e| panic!("{e:#?}"))
 }
 
-fn overlay<'c>(f: &Files, code: &'c HostCode, path: &str) -> &'c str {
+pub fn overlay<'c>(f: &Files, code: &'c HostCode, path: &str) -> &'c str {
     &code.overlays[&krate_diag::paths::native(f.root().join(path))]
 }
 

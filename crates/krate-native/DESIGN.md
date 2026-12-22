@@ -365,16 +365,16 @@ system yet.
 
 | Command | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | open |
+| `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | done, without `--scriptc` |
 | `init` (`--go`) | `internal/native/scaffold` | `NativeInitThenBuild` | open |
 | `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-go`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | open |
 | `build` (`--out`, `--target`, `--arch`, `--shell`, `--layout`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | open |
-| Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | open |
-| Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | open |
-| Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | open |
-| Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | open |
-| Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | open |
-| Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | open |
+| Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | done but for the bundles of workers; `build` does not use it yet |
+| Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | written (`gobind/`, `src/go.rs`); `build` does not use it yet |
+| Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | written for TypeScript and Go; `build` does not use it yet |
+| Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | written (`src/capability.rs`); `build` does not use it yet |
+| Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | written (`src/features.rs`); `build` does not use it yet |
+| Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | written (`src/go/{toolchain,step}.rs`) |
 | Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | open |
 | `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | open |
 | App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | open |
@@ -517,6 +517,10 @@ dev tools cannot either. What the page sends goes through one function,
   on Linux and macOS.
 - `window.postMessage`, `navigateView` to a place outside the policy, and dropped files
   are refused for a remote view.
+- The permission report has no list of linked SDK areas: the shell is prebuilt and has all
+  of them. The ids of the SDK are read from the syntax tree, so one in a comment does not count.
+- The program that reads Go host code is built with the toolchain of the project, because
+  only that one can read what its own compiler wrote. It is kept in `.krate/native/gobind`.
 
 ## 10. Order of work
 
@@ -579,6 +583,9 @@ needed so far, about six lines for ten.
 | 11 | `sign`, `notarize` | `pkg/sign.go`, `signer.go` (600) | 400 | steps 9 and 10 |
 | 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
 | 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
+
+Step 1 is done. The libraries of steps 2 and 3 are there, and of step 4 the permissions and
+the webview features. No command calls them before `build` does.
 
 The flags and the help of the commands (1,300 lines of Go) come with each step. After
 that the platform packages ship the Rust shell, `scripts/native-smoke.mjs` runs on it,

@@ -2455,6 +2455,7 @@ dependencies = [
  "krate-diag",
  "krate-frontend",
  "krate-jseval",
+ "krate-native-proto",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

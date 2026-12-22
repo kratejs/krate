@@ -152,7 +152,7 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS, os: macos-26-intel }
           - part: compiler
-            crates: -p krate-config -p krate-css -p krate-diag -p krate-eval -p krate-frontend -p krate-highlight -p krate-ir -p krate-jseval -p krate-markdown -p krate-renderer -p krate-tools
+            crates: -p krate-config -p krate-css -p krate-diag -p krate-eval -p krate-frontend -p krate-highlight -p krate-ir -p krate-jseval -p krate-markdown -p krate-native -p krate-renderer -p krate-tools
           - part: sites
             crates: -p krate-build -p krate-bundler -p krate-cli -p krate-dev -p krate-serve
     env:
@@ -172,9 +172,9 @@ jobs:
         with:
           key: ${{ matrix.part }}
 
-      # Go API routes are compiled by the project's own Go.
+      # Go API routes and the Go host code of native apps are compiled by the
+      # project's own Go.
       - name: Set up Go
-        if: matrix.part == 'sites'
         uses: actions/setup-go@v5
         with:
           go-version-file: packages/compiler/go.mod

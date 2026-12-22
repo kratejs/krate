@@ -36,15 +36,15 @@ use self::bundle::{Bundles, Script};
 use self::exports::Export;
 pub use self::exports::Kind;
 use self::inline::Split;
-pub use self::ui::GoImport;
-use self::ui::{Modules, Place, Ui, Used};
+pub use self::ui::{GoImport, Used};
+use self::ui::{Modules, Place, Ui};
 use crate::placement::Placement;
 use crate::project::{Project, SourceFile};
 
 /// The runtime in the shell.
 pub const QUICKJS: &str = "quickjs";
 /// The module of the client of host code, in the directory of the output.
-const CLIENT: &str = "app.js";
+pub(crate) const CLIENT: &str = "app.js";
 /// Compiled code. While an app is developed it runs on QuickJS.
 const SCRIPTC: &str = "scriptc";
 
@@ -53,8 +53,8 @@ const IMPORT_MISSING: &str = "KR7195";
 const PLAIN_VALUE: &str = "KR7196";
 const NOT_LITERAL: &str = "KR7240";
 const NOT_CALLED: &str = "KR7241";
-const BUILD_FAILED: &str = "KR7242";
-const BUILD_VALUE: &str = "KR7243";
+pub(crate) const BUILD_FAILED: &str = "KR7242";
+pub(crate) const BUILD_VALUE: &str = "KR7243";
 const BUILD_KIND: &str = "KR7244";
 
 const INSTEAD_OF_IO: &str = "build functions run in a bare JavaScript VM during the build: no fetch, timers, file system or locale-dependent methods";
@@ -741,7 +741,7 @@ fn write_types(all: &[Declarations], dir: &Path) -> std::io::Result<()> {
 }
 
 /// The specifier of a module as a file in `from` imports it.
-fn specifier(from: &Path, to: &Path) -> String {
+pub(crate) fn specifier(from: &Path, to: &Path) -> String {
     let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
     let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
     let up = from[shared..].iter().map(|_| "..".to_owned());
