@@ -292,8 +292,8 @@ async fn params_reach_the_live_page_in_dev() {
     opts.port = 0;
     opts.port_fixed = true;
     let (ready, started) = tokio::sync::oneshot::channel();
-    opts.on_ready = Some(Box::new(move |addr, _| {
-        let _ = ready.send(addr);
+    opts.on_ready = Some(Box::new(move |started, _| {
+        let _ = ready.send(started.addr);
     }));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let dev = tokio::spawn(krate_dev::run(opts, async move {
