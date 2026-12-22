@@ -125,6 +125,9 @@ pub(crate) struct HostState<'a> {
     pub sources: Vec<(&'a str, &'a str)>,
     /// Diagnostics the render reports.
     pub diagnostics: Vec<krate_diag::Diagnostic>,
+    /// Where the data of loading resources was read (module and call), until
+    /// the `<Suspense>` around the read takes it and shows its fallback.
+    pub loading_reads: Vec<(usize, Span)>,
     /// The page's route, for the router hooks (None: unknown, a dynamic
     /// route's template or a status page).
     pub route: Option<crate::lower::PageRoute>,
@@ -353,14 +356,15 @@ impl<'a> ApiFn<'a> {
                     _ => Value::Undefined,
                 };
                 let ready = !matches!(initial, Value::Undefined | Value::Unknown);
-                // Data the browser loads is unknown, not empty.
-                let (cell, value) = if ready {
-                    (initial.clone(), initial)
+                let value = if ready { initial } else { Value::Undefined };
+                self.cell(cx, CellKind::Store, &value);
+                let read = if ready {
+                    cx.host_function(Rc::new(Getter { value }))
                 } else {
-                    (Value::Undefined, Value::Unknown)
+                    cx.host_function(Rc::new(LoadingGetter {
+                        state: self.state.clone(),
+                    }))
                 };
-                self.cell(cx, CellKind::Store, &cell);
-                let read = cx.host_function(Rc::new(Getter { value }));
                 cx.set(&read, "loading", Value::Bool(!ready))?;
                 cx.set(&read, "error", Value::Undefined)?;
                 let state = if ready { "ready" } else { "unresolved" };
@@ -709,6 +713,23 @@ impl<'a> HostFunction<'a> for ScopeMethod<'a> {
 
 struct Getter<'a> {
     value: Value<'a>,
+}
+
+/// The getter of a resource that is loading: its data is unknown.
+struct LoadingGetter<'a> {
+    state: Shared<'a>,
+}
+
+impl<'a> HostFunction<'a> for LoadingGetter<'a> {
+    fn name(&self) -> &str {
+        "get"
+    }
+
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        let read = (cx.evaluator().module().index(), cx.span());
+        self.state.borrow_mut().loading_reads.push(read);
+        Ok(Value::Unknown)
+    }
 }
 
 impl<'a> HostFunction<'a> for Getter<'a> {

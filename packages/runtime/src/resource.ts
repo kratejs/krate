@@ -17,11 +17,13 @@ export interface ResourceActions<T> {
 }
 
 // Bridge to the optional Suspense module (shipped as a separate bundle). When
-// present, a resource read while loading suspends the Suspense boundary of the
-// component that created it.
+// present, a resource read while loading suspends the Suspense boundary around
+// the read or the component that created it.
 interface SuspenseHook {
+  /** Where a resource is created. */
   current(): unknown;
-  suspend(boundary: unknown, promise: PromiseLike<unknown>): void;
+  /** Without a promise the resource waits for the browser (a server render). */
+  suspend(creator: unknown, promise: PromiseLike<unknown> | null): void;
 }
 
 export function suspenseHook(): SuspenseHook | undefined {
@@ -55,7 +57,6 @@ export function createResource<T, S = void>(
   let abortController: AbortController | undefined;
   const owner = suspenseHook()?.current() ?? null;
   let inflight: Promise<void> | null = null;
-  let notified: Promise<void> | null = null;
 
   const getSourceValue = (): S => {
     return typeof source === 'function' ? (source as () => S)() : source;
@@ -125,10 +126,7 @@ export function createResource<T, S = void>(
   // as a plain data property, snapshotting state/loading/error once at creation
   // so they never track reactive updates. defineProperties installs live accessors.
   const resource = function (): T | undefined {
-    if (owner && inflight && notified !== inflight) {
-      notified = inflight;
-      suspenseHook()?.suspend(owner, inflight);
-    }
+    if (inflight) suspenseHook()?.suspend(owner, inflight);
     return data();
   } as ResourceReturn<T>;
   Object.defineProperties(resource, {

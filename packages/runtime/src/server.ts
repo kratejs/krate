@@ -557,6 +557,23 @@ export async function renderToStreamAsync(node: unknown, sink: StreamSink): Prom
   return renderNode(await resolveTree(node, vals));
 }
 
+// The innermost streamed boundary of a component, in the same way. A resource
+// loads in the browser, so a boundary that reads one shows its fallback.
+const BOUNDARY_KEY = { __krateBoundary: true } as unknown as ForeignContext;
+
+/** Runs a component; a loading resource it reads marks `boundary`. */
+function watchResources<T>(boundary: { loading: boolean } | undefined, run: () => T): T {
+  if (!boundary) return run();
+  const g = globalThis as { __krateSuspenseHook?: unknown };
+  const outer = g.__krateSuspenseHook;
+  g.__krateSuspenseHook = { current: () => null, suspend: () => void (boundary.loading = true) };
+  try {
+    return run();
+  } finally {
+    g.__krateSuspenseHook = outer;
+  }
+}
+
 async function streamBoundary(props: Record<string, any>, children: unknown, vals: ContextValues): Promise<unknown> {
   const state = vals.get(STREAM_KEY) as { sink: StreamSink; next: number };
   // "ks" ids, in document order: the client adopts <!--k:ksN--> as a
@@ -565,13 +582,19 @@ async function streamBoundary(props: Record<string, any>, children: unknown, val
   const id = "ks" + state.next++;
   const inner = new Map(vals);
   inner.delete(STREAM_KEY);
+  const boundary = { loading: false };
+  inner.set(BOUNDARY_KEY, boundary);
   const work = resolveTree(children, inner).then(renderNode);
   const done = await Promise.race([
     work.then(() => true, () => true),
     new Promise<boolean>((ok) => setTimeout(ok, 0, false)),
   ]);
-  if (done) return raw(`<!--k:${id}-->${await work}<!--/k:${id}-->`);
+  if (done) {
+    const html = await work;
+    if (!boundary.loading) return raw(`<!--k:${id}-->${html}<!--/k:${id}-->`);
+  }
   const fallback = renderNode(await resolveTree(props.fallback, inner));
+  if (done) return raw(`<!--k:${id}:fallback-->${fallback}<!--/k:${id}:fallback-->`);
   state.sink.defer(id, work);
   return raw(`<!--krate:h:${id}-->${fallback}<!--/krate:h:${id}-->`);
 }
@@ -647,7 +670,9 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
   let out: unknown;
   for (;;) {
     try {
-      out = fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps);
+      out = watchResources(vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined, () =>
+        fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps),
+      );
       break;
     } catch (e) {
       if (!isThenable(e)) throw e;

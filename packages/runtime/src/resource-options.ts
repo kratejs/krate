@@ -389,7 +389,6 @@ export function optionResource<T, S>(
   const base = options.key === undefined ? undefined : keyText(options.key);
   let current: Entry<T> | undefined;
   let force = false;
-  let notified: Promise<void> | null = null;
   // What the resource showed before its source changed; shown until the new
   // data is there, as without options.
   let last: Box<T> | undefined;
@@ -432,10 +431,7 @@ export function optionResource<T, S>(
   const resource = function (): T | undefined {
     const e = entry();
     const box = e.data[0]() ?? last;
-    if (!box && owner && e.request && notified !== e.request) {
-      notified = e.request;
-      suspenseHook()?.suspend(owner, e.request);
-    }
+    if (!box) suspenseHook()?.suspend(owner, e.request);
     return box?.v;
   } as ResourceReturn<T>;
   Object.defineProperties(resource, {

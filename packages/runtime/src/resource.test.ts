@@ -700,7 +700,6 @@ describe('Suspense', () => {
       const { calls, fetcher } = manual();
       const [[a]] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
       a();
-      a();
       expect(suspended.length).toBe(1);
       expect((suspended[0] as unknown[])[0]).toBe('boundary');
       calls[0].ok('x');

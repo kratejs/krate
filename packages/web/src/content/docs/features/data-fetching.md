@@ -245,6 +245,20 @@ export default function User({ id }) {
 }
 ```
 
+Inside `<Suspense>`, reading the data while it loads shows the fallback, so the
+component needs no loading state of its own:
+
+```tsx
+import { createResource, Suspense } from '@krate/runtime';
+
+function Profile() {
+  const [user] = createResource(undefined, fetchMe);
+  return <h1>{user().name}</h1>;
+}
+
+<Suspense fallback={<p>Loading...</p>}><Profile /></Suspense>
+```
+
 A third argument turns on the features below. Each one is off until you ask for
 it, and a page that uses none of them ships none of their code.
 

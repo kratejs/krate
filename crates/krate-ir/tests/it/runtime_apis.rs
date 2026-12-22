@@ -157,6 +157,48 @@ fn resources_without_known_initial_data_render_the_loading_state() {
     assert!(!out.contains("ready"), "{out}");
 }
 
+/// Reading the data of a loading resource suspends the boundary around the
+/// read, and only that one; asking whether it loads does not.
+#[test]
+fn a_loading_resource_shows_the_fallback() {
+    let page = |markup: &str| {
+        html(&format!(
+            r#"import {{ createResource, Suspense }} from '@krate/runtime';
+function Slow({{ data }}) {{ const [r] = createResource(1, async (n) => n, data); return <b>{{r()}}</b>; }}
+function Careful() {{ const [r] = createResource(1, async (n) => n); return <b>{{r.loading ? 'busy' : r()}}</b>; }}
+export default function P() {{ const [own] = createResource(1, async (n) => n); return <main>{markup}</main>; }}"#
+        ))
+    };
+    for (markup, want) in [
+        (
+            "<Suspense fallback={<i>wait</i>}><Slow /></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback={<i>wait</i>}><p>{own()}</p></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback='outer'><p>text</p><Suspense fallback='inner'><Slow /></Suspense></Suspense>",
+            "<p>text</p>inner",
+        ),
+        (
+            "{own()}<Suspense fallback='wait'><p>text</p></Suspense>",
+            "<p>text</p>",
+        ),
+        (
+            "<Suspense fallback='wait'><Careful /></Suspense>",
+            "<b>busy</b>",
+        ),
+        (
+            "<Suspense fallback='wait'><Slow data={{ initialData: 7 }} /></Suspense>",
+            "<b>7</b>",
+        ),
+    ] {
+        assert_eq!(page(markup), format!("<main>{want}</main>"), "{markup}");
+    }
+}
+
 #[test]
 fn reducers_stores_and_deferred_values_start_from_their_initial_value() {
     let out = html(

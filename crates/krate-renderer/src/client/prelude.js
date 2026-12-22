@@ -1075,7 +1075,7 @@ export function lazy(loader) {
  * `<Suspense fallback>`: the content renders out of the document; while
  * anything in it waits for a promise, the fallback shows instead.
  */
-export function suspense(fallback, content) {
+function suspenseBoundary(fallback, content) {
   // A renderer handles suspension itself.
   if (inScene()) return globalThis.h('krate-suspense', { fallback: fallback() }, content());
   const owner = krateGetOwner();
@@ -1119,7 +1119,9 @@ export function suspense(fallback, content) {
       for (const effect of layout.effects) effect(visible);
     };
     const early = [];
-    krateProvide(SUSPENSE, { suspend: (t) => early.push(t) }, inner);
+    // Resources load in the browser only: the server had no data to show.
+    let loads = false;
+    krateProvide(SUSPENSE, { suspend: (t) => early.push(t), load: (t) => (loads = !!early.push(t)) }, inner);
     let fallbackOwner;
     const showFallback = (adopt) => {
       fallbackOwner = withOwner(owner, () => krateWithOwner(() => {})).owner;
@@ -1150,6 +1152,10 @@ export function suspense(fallback, content) {
     // The content is out of the document until it is revealed: its onMount
     // callbacks and effects wait for that.
     if (early.length) krateSetOwnerShown(inner, false);
+    if (loads && server === 'content') {
+      while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+      server = undefined;
+    }
     if (early.length && server === 'content') {
       // Server content whose client render suspends (data the client loads
       // again): as in React, the server markup stays until the content is
@@ -1228,6 +1234,19 @@ export function suspense(fallback, content) {
     for (const t of early) boundary.suspend(t);
   }
 }
+
+// With <Suspense> in the app, a resource that is read while it loads suspends
+// the boundary around the read, else the one around where it was created.
+export const suspense = /* @__PURE__ */ (() => {
+  globalThis.__krateSuspenseHook = {
+    current: () => krateGetOwner(),
+    suspend: (creator, promise) => {
+      const b = krateLookup(SUSPENSE, krateGetOwner()) || (creator && krateLookup(SUSPENSE, creator));
+      if (b && promise) (b.load || b.suspend).call(b, promise);
+    },
+  };
+  return suspenseBoundary;
+})();
 
 // Class components.
 
