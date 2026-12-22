@@ -226,6 +226,9 @@ pub struct BundleOutput {
     pub watch_files: Vec<String>,
     /// The `?raw` and `?url` imports in it, as module paths with their query.
     pub data_modules: Vec<String>,
+    /// The environment variables a browser bundle's project modules read in
+    /// the code that is in it ("" for a read of the whole object).
+    pub env_reads: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -251,8 +254,12 @@ impl BundleOutput {
                 continue;
             }
             if let Some(f) = self.file(&p) {
+                // What another build serves has a URL; a package left
+                // external has nothing to load.
                 for i in f.imports.iter().rev() {
-                    stack.push(i.clone());
+                    if i.starts_with('/') || i.contains("://") || self.file(i).is_some() {
+                        stack.push(i.clone());
+                    }
                 }
             }
             out.push(p);

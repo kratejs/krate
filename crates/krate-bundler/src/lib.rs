@@ -43,6 +43,7 @@ mod links;
 mod lints;
 pub mod metadata;
 mod namespaces;
+mod node_builtins;
 pub mod node_eval;
 pub mod params;
 pub mod publish;

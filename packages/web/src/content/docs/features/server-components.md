@@ -214,6 +214,11 @@ export default async function Home() {
   component never calls, stays out of the client chunks. If client code does
   use Node built-ins or a `.node` addon, the build stops with
   [KR8009](/docs/reference/diagnostics/#kr8009).
+- A page that renders per request (`dynamic = "force-dynamic"`, `revalidate`)
+  and reaches such server code is a server component even when it is not
+  `async`, as long as it has no state, effects or event handlers of its own:
+  it can call the database while it renders, and a form in it can post to a
+  server action.
 - `lazy(() => import("./heavy"))` in a server component renders the module on
   the server, in place; no browser chunk is made for it. `process.env` reads
   in modules only the server tree uses are real, so [KR8310](/docs/reference/diagnostics/#kr8310)

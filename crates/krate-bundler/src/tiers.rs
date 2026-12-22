@@ -308,6 +308,53 @@ impl TierAnalyzer {
         found
     }
 
+    /// Reports whether a module needs the server when it runs: it, or a
+    /// module or package it imports, imports a Node built-in, or project code
+    /// reads an environment variable that `defines` does not make public.
+    /// Client components are not followed: they run in the browser.
+    pub(crate) fn needs_server(&self, path: &str, defines: &crate::defines::Defines) -> bool {
+        // Enough to find the entry of a driver; a package that needs more is
+        // taken to run anywhere.
+        const PACKAGE_FILES: usize = 300;
+        let mut seen = BTreeSet::new();
+        let mut packages = 0;
+        let mut pending = std::collections::VecDeque::from([path.to_owned()]);
+        while let Some(file) = pending.pop_front() {
+            if !seen.insert(file.clone()) || !is_script(&file) {
+                continue;
+            }
+            let package = in_node_modules(&file);
+            packages += usize::from(package);
+            if packages > PACKAGE_FILES {
+                return false;
+            }
+            let imports = self.imports_of(&file);
+            if imports.client {
+                continue;
+            }
+            let built_in = |s: &String| krate_frontend::resolve::is_node_builtin(s);
+            if imports.specifiers.iter().any(built_in)
+                || !package
+                    && self
+                        .read_module(&file)
+                        .is_ok_and(|s| crate::defines::reads_private(&s, defines))
+            {
+                return true;
+            }
+            // Krate's own packages have entries for both sides.
+            let krate = |t: &str| self.metadata(t).is_some_and(|p| p.name.starts_with("@krate/"));
+            pending.extend(
+                imports
+                    .imports
+                    .iter()
+                    .map(|(target, _)| target)
+                    .filter(|t| !krate(t))
+                    .cloned(),
+            );
+        }
+        false
+    }
+
     /// Reads modules the embedder compiles (Markdown) through `sources`.
     pub fn with_sources(mut self, sources: Option<Arc<dyn crate::sources::ModuleSource>>) -> Self {
         self.sources = sources;

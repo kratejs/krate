@@ -8,10 +8,10 @@
 //! the rest of the module keeps its offsets (diagnostics point at the
 //! source as written).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, MemberExpression, SimpleAssignmentTarget};
+use oxc_ast::ast::{Expression, MemberExpression, SimpleAssignmentTarget, Statement};
 use oxc_ast_visit::Visit;
 use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
@@ -122,13 +122,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 }
 
-/// Go's KR8310: the `process.env` and `import.meta.env` reads left in a
-/// client or statically rendered module after the defines replaced the
-/// public ones. They read as undefined in the browser and in the static
-/// HTML. Reads inside `generateStaticParams` and `generateMetadata` (they
-/// run at build time with the real environment), in modules with server
-/// actions and in modules exporting an async function (server
-/// components) are legitimate.
+/// Go's KR8310: the `process.env` and `import.meta.env` reads of the
+/// variables `names` in a module. The caller found those names where they
+/// read as undefined, in the code the browser gets ([`shipped_env_reads`]) or
+/// in what the static render ran ([`env_read_at`]). `generateStaticParams`
+/// and `generateMetadata` run at build time with the real environment.
 ///
 /// `source` is the module as written; reads of a key in `defines` are
 /// inlined at build time and not reported.
@@ -136,23 +134,19 @@ pub fn unexposed_env_reads(
     path: &str,
     source: &str,
     defines: &Defines,
+    names: &BTreeSet<String>,
 ) -> Vec<krate_diag::Diagnostic> {
-    if !(source.contains("import.meta.env") || source.contains("process.env"))
-        || source.contains("use server")
-    {
+    if names.is_empty() || !mentions_env(source) {
         return Vec::new();
     }
     let alloc = Allocator::default();
     let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
     let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
-    if ret.diagnostics.has_errors() || exports_async_function(&ret.program) {
+    if ret.diagnostics.has_errors() {
         return Vec::new();
     }
     let semantic = SemanticBuilder::new().build(&ret.program).semantic;
-    let mut finder = EnvReads {
-        scoping: semantic.scoping(),
-        reads: Vec::new(),
-    };
+    let mut finder = EnvReads::new(semantic.scoping());
     for stmt in &ret.program.body {
         if !is_build_time_export(stmt) {
             finder.visit_statement(stmt);
@@ -162,9 +156,12 @@ pub fn unexposed_env_reads(
     finder
         .reads
         .into_iter()
-        .filter(|(_, root, name)| name.is_empty() || !defines.contains_key(&format!("{root}.{name}")))
-        .map(|(off, root, name)| {
-            let (line, col) = lines.line_col(off as usize);
+        .filter(|r| {
+            names.contains(&r.name)
+                && (r.name.is_empty() || !defines.contains_key(&format!("{}.{}", r.root, r.name)))
+        })
+        .map(|EnvRead { span, root, name }| {
+            let (line, col) = lines.line_col(span.start as usize);
             let what = if name.is_empty() {
                 root.to_owned()
             } else {
@@ -207,35 +204,158 @@ fn is_build_time_export(stmt: &oxc_ast::ast::Statement<'_>) -> bool {
     }
 }
 
-/// Go's exportsAsyncFunction: an exported async function (declaration or
-/// arrow), which makes the module a server component.
-fn exports_async_function(program: &oxc_ast::ast::Program<'_>) -> bool {
-    use oxc_ast::ast::{Declaration, Statement};
-    program.body.iter().any(|stmt| match stmt {
-        Statement::ExportDeclaration(e) => match &e.declaration {
-            Declaration::FunctionDeclaration(f) => f.r#async,
-            Declaration::VariableDeclaration(v) => v.declarations.iter().any(
-                |d| matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async),
-            ),
-            _ => false,
-        },
-        Statement::ExportDefaultDeclaration(e) => match &e.declaration {
-            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
-            oxc_ast::ast::ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
-            _ => false,
-        },
-        _ => false,
+/// Whether a source may read the environment.
+pub(crate) fn mentions_env(source: &str) -> bool {
+    source.contains("import.meta") || source.contains("process.env")
+}
+
+/// Whether the text reads a variable by a name that is not in `defines`.
+pub(crate) fn reads_private(source: &str, defines: &Defines) -> bool {
+    [
+        ("process", "process.env"),
+        ("import.meta", "import.meta.env"),
+    ]
+    .into_iter()
+    .any(|(word, root)| {
+        source.match_indices(word).any(|(i, _)| {
+            env_read_at(&source[i..]).is_some_and(|name| {
+                !name.is_empty() && !defines.contains_key(&format!("{root}.{name}"))
+            })
+        })
     })
+}
+
+/// The variable read by the text at a `process` or `import.meta`: "" for the
+/// whole object or a name the code computes. None when it is no such read.
+pub(crate) fn env_read_at(text: &str) -> Option<String> {
+    let rest = text
+        .strip_prefix("process")
+        .or_else(|| text.strip_prefix("import.meta"))?;
+    let rest = member(rest, "env")?;
+    Some(member_name(rest).unwrap_or_default())
+}
+
+fn member<'t>(text: &'t str, name: &str) -> Option<&'t str> {
+    let rest = text.trim_start();
+    let rest = rest.strip_prefix('?').unwrap_or(rest).strip_prefix('.')?;
+    let rest = rest.trim_start().strip_prefix(name)?;
+    (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')).then_some(rest)
+}
+
+/// The name of the member read after an object: `.X`, `?.X` or `["X"]`.
+fn member_name(text: &str) -> Option<String> {
+    let rest = text.trim_start();
+    let rest = rest.strip_prefix('?').unwrap_or(rest);
+    let dot = rest.strip_prefix('.');
+    let rest = dot.unwrap_or(rest).trim_start();
+    if let Some(key) = rest.strip_prefix('[') {
+        let key = key.trim_start();
+        let quote = key.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        return key[1..].split_once(quote).map(|(name, _)| name.to_owned());
+    }
+    dot?;
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| rest[..end].to_owned())
+}
+
+/// What a marked read of the environment starts with.
+const ENV_MARK: &str = "Object(\"krate:env:";
+
+/// A browser module with its reads of the environment made what they are
+/// there: undefined, or an empty object for a read of the whole. None when it
+/// has none. Unlike `process.env.X` neither can have an effect, so the bundle
+/// drops an unused one. With `mark` they are pure calls that say the name,
+/// which are in the bundle when the reads would be ([`shipped_env_reads`]).
+pub(crate) fn blank_env(
+    path: &str,
+    code: &str,
+    defined: &[(String, String)],
+    mark: bool,
+) -> Option<Blanked> {
+    if !mentions_env(code) {
+        return None;
+    }
+    krate_frontend::with_allocator(|alloc| {
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let ret = oxc_parser::Parser::new(alloc, code, st).parse();
+        if ret.diagnostics.has_errors() {
+            return None;
+        }
+        let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+        let mut finder = EnvReads::new(semantic.scoping());
+        finder.visit_program(&ret.program);
+        finder.reads.retain(|r| {
+            let key = format!("{}.{}", r.root, r.name);
+            !defined.iter().any(|(k, _)| *k == key)
+        });
+        finder.reads.sort_by_key(|r| r.span.start);
+        if finder.reads.is_empty() {
+            return None;
+        }
+        let mut out = code.to_owned();
+        for r in finder.reads.iter().rev() {
+            let (start, end) = (r.span.start as usize, r.span.end as usize);
+            // `process.env[name]` keeps its key.
+            let end = match code[start..end].find("env") {
+                Some(i) if r.name.is_empty() => start + i + 3,
+                _ => end,
+            };
+            let value = match (mark, r.name.is_empty()) {
+                (true, _) => format!("(/* @__PURE__ */ {ENV_MARK}{}\"))", r.name),
+                (false, true) => "({})".to_owned(),
+                (false, false) => "(void 0)".to_owned(),
+            };
+            out.replace_range(start..end, &value);
+        }
+        let exports =
+            ret.program.body.iter().any(|s| {
+                s.is_module_declaration() && !matches!(s, Statement::ImportDeclaration(_))
+            });
+        Some(Blanked { code: out, exports })
+    })
+}
+
+/// See [`blank_env`].
+pub(crate) struct Blanked {
+    pub code: String,
+    /// Whether the module exports anything: one that does not is imported
+    /// for what it does.
+    pub exports: bool,
+}
+
+/// The variables the bundled code of a marked [`blank_env`] module reads.
+pub(crate) fn shipped_env_reads(code: &str) -> BTreeSet<String> {
+    code.match_indices(ENV_MARK)
+        .filter_map(|(i, mark)| code[i + mark.len()..].split_once('"'))
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 struct EnvReads<'s> {
     scoping: &'s Scoping,
-    /// Offset, root (`process.env` or `import.meta.env`) and variable name
-    /// ("" for a dynamic read or the whole object).
-    reads: Vec<(u32, &'static str, String)>,
+    reads: Vec<EnvRead>,
+    /// Inside an assignment target.
+    writes: usize,
 }
 
-impl EnvReads<'_> {
+struct EnvRead {
+    span: oxc_span::Span,
+    /// `process.env` or `import.meta.env`.
+    root: &'static str,
+    /// The variable; "" for a dynamic read or the whole object.
+    name: String,
+}
+
+impl<'s> EnvReads<'s> {
+    fn new(scoping: &'s Scoping) -> Self {
+        EnvReads {
+            scoping,
+            reads: Vec::new(),
+            writes: 0,
+        }
+    }
     /// `process.env` (with `process` a global) or `import.meta.env`.
     fn env_root(&self, e: &Expression<'_>) -> Option<&'static str> {
         let Expression::StaticMemberExpression(m) = e else {
@@ -257,8 +377,16 @@ impl EnvReads<'_> {
 }
 
 impl<'a> Visit<'a> for EnvReads<'_> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.writes += 1;
+        oxc_ast_visit::walk::walk_simple_assignment_target(self, it);
+        self.writes -= 1;
+    }
+
     fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
-        if let Some(root) = self.env_root(it.object()) {
+        if self.writes == 0
+            && let Some(root) = self.env_root(it.object())
+        {
             let name = match it {
                 MemberExpression::StaticMemberExpression(m) => m.property.name.to_string(),
                 MemberExpression::ComputedMemberExpression(m) => match &m.expression {
@@ -267,7 +395,11 @@ impl<'a> Visit<'a> for EnvReads<'_> {
                 },
                 MemberExpression::PrivateFieldExpression(_) => String::new(),
             };
-            self.reads.push((it.span().start, root, name));
+            self.reads.push(EnvRead {
+                span: it.span(),
+                root,
+                name,
+            });
             return;
         }
         oxc_ast_visit::walk::walk_member_expression(self, it);
@@ -275,8 +407,14 @@ impl<'a> Visit<'a> for EnvReads<'_> {
 
     fn visit_expression(&mut self, it: &Expression<'a>) {
         // A bare `process.env` (passed whole, spread) is a read of the object.
-        if let Some(root) = self.env_root(it) {
-            self.reads.push((it.span().start, root, String::new()));
+        if self.writes == 0
+            && let Some(root) = self.env_root(it)
+        {
+            self.reads.push(EnvRead {
+                span: it.span(),
+                root,
+                name: String::new(),
+            });
             return;
         }
         oxc_ast_visit::walk::walk_expression(self, it);
@@ -346,7 +484,20 @@ mod tests {
     #[test]
     fn unexposed_env_reads_are_reported_where_they_reach_the_browser() {
         let src = "export const generateMetadata = () => ({ title: process.env.TITLE });\nexport default function P() {\n  const env = process.env;\n  return <p>{import.meta.env.API_URL}{process.env['TOKEN']}</p>;\n}\n";
-        let d = unexposed_env_reads("p.tsx", src, &defs());
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|n| (*n).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let all = names(&[
+            "",
+            "TITLE",
+            "API_URL",
+            "TOKEN",
+            "X",
+            "KRATE_PUBLIC_BASE_PATH",
+        ]);
+        let d = unexposed_env_reads("p.tsx", src, &defs(), &all);
         let got: Vec<(i64, i64, &str, &str)> = d
             .iter()
             .map(|d| (d.line, d.col, d.env_root.as_str(), d.env_name.as_str()))
@@ -368,20 +519,42 @@ mod tests {
             d[1].source,
             "  return <p>{import.meta.env.API_URL}{process.env['TOKEN']}</p>;"
         );
-        // Server components, action modules and shadowed names are fine.
-        let none = |src: &str| unexposed_env_reads("a.tsx", src, &defs()).is_empty();
-        assert!(none("export async function P() { return process.env.X; }"));
-        assert!(none(
-            "export default async function P() { return process.env.X; }"
-        ));
-        assert!(none(
-            "'use server';\nexport function f() { return process.env.X; }"
-        ));
+        // Shadowed names are fine, and what the caller did not find.
+        let none = |src: &str| unexposed_env_reads("a.tsx", src, &defs(), &all).is_empty();
+        let other = unexposed_env_reads("p.tsx", src, &defs(), &names(&["OTHER"]));
+        assert!(other.is_empty(), "{other:?}");
         assert!(none("export function f(process) { return process.env.X; }"));
         // Defined (public and build) names are inlined.
         assert!(none(
             "export const a = import.meta.env.MODE + process.env.KRATE_PUBLIC_BASE_PATH;"
         ));
+    }
+
+    #[test]
+    fn env_reads_of_bundled_code() {
+        for (text, name) in [
+            ("process.env.A + 1", Some("A")),
+            ("process?.env?.A_1", Some("A_1")),
+            ("import.meta.env[\"B\"]", Some("B")),
+            ("process.env[key]", Some("")),
+            ("process.env)", Some("")),
+            ("process.cwd()", None),
+            ("import.meta.url", None),
+            ("process.envelope", None),
+        ] {
+            assert_eq!(env_read_at(text).as_deref(), name, "{text}");
+        }
+        let source = "export const a = process.env.DB_URL ?? process.env.NODE_ENV;\nconst b = import.meta.env[\"KEY\"], c = process.env[a];\nprocess.env.W = 1;\n";
+        let defined = [("process.env.NODE_ENV".to_owned(), "1".to_owned())];
+        let blank = blank_env("a.ts", source, &defined, false).unwrap();
+        assert!(blank.exports);
+        assert_eq!(
+            blank.code,
+            "export const a = (void 0) ?? process.env.NODE_ENV;\nconst b = (void 0), c = ({})[a];\nprocess.env.W = 1;\n"
+        );
+        let marked = blank_env("a.ts", source, &defined, true).unwrap();
+        let got: Vec<String> = shipped_env_reads(&marked.code).into_iter().collect();
+        assert_eq!(got, ["", "DB_URL", "KEY"]);
     }
 
     #[test]

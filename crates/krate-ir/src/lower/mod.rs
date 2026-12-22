@@ -245,6 +245,9 @@ pub fn compile_page_routed<'a, 'm>(
         }
     }
     let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
+    if route.as_ref().is_some_and(|r| r.prerendered) {
+        lw.evaluator.without_env();
+    }
     lw.host.borrow_mut().route = route;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
@@ -688,6 +691,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .left_out
                 .iter()
                 .map(|&(m, span)| (self.mods[m].path.to_owned(), span))
+                .collect(),
+            env_reads: self
+                .evaluator
+                .env_reads()
+                .map(|(m, at)| (self.mods[m.0 as usize].path.to_owned(), at))
                 .collect(),
             declined: self.declined,
             server_ids,

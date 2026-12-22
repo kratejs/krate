@@ -224,3 +224,97 @@ fn json_imports_are_constants() {
     let html = read(&cfg.out_dir, "index.html");
     assert_eq!(root_html(&html), "<p>A1|A1|22|C3|A1|1</p>");
 }
+
+/// A Node built-in of server code is not in the browser's output, whatever
+/// barrel or page reaches it; browser code that uses one is an error where
+/// it is imported.
+#[test]
+fn node_builtins_stay_out_of_browser_code() {
+    if !runtime_built() {
+        eprintln!("skipped: the runtime is not built");
+        return;
+    }
+    let root = project("node-builtins");
+    link_package(
+        &root,
+        "preact",
+        &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
+    );
+    write(
+        &root,
+        "node_modules/uses-fs/package.json",
+        "{\"name\":\"uses-fs\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+    );
+    write(
+        &root,
+        "node_modules/uses-fs/index.js",
+        "import fs from 'node:fs';\nexport function open(name) { return { rows: () => [name, typeof fs.readFileSync] }; }\n",
+    );
+    write(
+        &root,
+        "src/server/store.ts",
+        "import { open } from 'uses-fs';\nimport * as crypto from 'crypto';\nexport const store = open('STORE-FILE');\nexport const digest = (s: string) => crypto.createHash('sha256').update(s).digest('hex');\n",
+    );
+    write(
+        &root,
+        "src/lib/index.ts",
+        "export * from '../server/store';\nexport const shout = (s: string) => s.toUpperCase();\n",
+    );
+    write(
+        &root,
+        "src/lib/Count.tsx",
+        "import { createSignal } from '@krate/runtime';\nimport { shout } from '.';\nexport function Count() { const [n, set] = createSignal(0); return <button onClick={() => set(n() + 1)}>{shout('n')}{n()}</button>; }\n",
+    );
+    for (page, source) in [
+        (
+            "index",
+            "import { Count } from '../lib/Count';\nexport default function P() { return <Count/>; }\n",
+        ),
+        (
+            "live",
+            "import { store } from '../lib';\nimport { Count } from '../lib/Count';\nexport const dynamic = 'force-dynamic';\nexport default function P() { return <main>{store.rows()}<Count/></main>; }\n",
+        ),
+        (
+            "async",
+            "import { digest } from '../lib';\nimport { Count } from '../lib/Count';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main>{digest('a')}<Count/></main>; }\n",
+        ),
+    ] {
+        write(&root, &format!("src/pages/{page}.tsx"), source);
+    }
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let unresolved: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("resolve"))
+        .collect();
+    assert!(unresolved.is_empty(), "{unresolved:#?}");
+    let js = all_js(&cfg.out_dir.join("assets"));
+    assert!(js.contains("toUpperCase"));
+    for page in ["index.html", "live/index.html", "async/index.html"] {
+        let html = read(&cfg.out_dir, page);
+        assert!(
+            !html.contains("node:") && !html.contains("/crypto"),
+            "{page}: {html}"
+        );
+    }
+    for server in ["node:fs", "\"crypto\"", "STORE-FILE", "createHash"] {
+        assert!(!js.contains(server), "{server}");
+    }
+    write(
+        &root,
+        "src/pages/click.tsx",
+        "import { digest } from '../server/store';\nexport default function P() { return <main onClick={() => alert(digest('x'))}>x</main>; }\n",
+    );
+    let err = build(&cfg).expect_err("a built-in in a click handler");
+    let d = err
+        .iter()
+        .find(|d| {
+            d.message
+                .contains("Node built-ins do not exist in the browser")
+        })
+        .unwrap_or_else(|| panic!("{err:#?}"));
+    assert!(d.file.ends_with("store.ts"), "{d:#?}");
+    assert_eq!((d.line, d.col), (2, 25));
+    assert!(d.hint.contains("server action"), "{d:#?}");
+}

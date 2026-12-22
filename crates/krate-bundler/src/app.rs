@@ -1401,6 +1401,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     };
     diagnostics.extend(client.warnings.iter().cloned());
     timings.push(("client", t2.elapsed()));
+    // The environment reads in the code the browser gets (KR8310).
+    for (module, names) in std::iter::once(&client)
+        .chain(island_out.as_ref())
+        .flat_map(|out| &out.env_reads)
+    {
+        let Ok(written) = tiers.read_module(module) else {
+            continue;
+        };
+        let defines = &cfg.env_defines;
+        for d in crate::defines::unexposed_env_reads(module, &written, defines, names) {
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
+            }
+        }
+    }
 
     // Every stylesheet the bundles import, processed before the shared
     // Tailwind sheet is generated: their directives configure it.
@@ -2009,11 +2024,28 @@ fn compile_page_in<'a>(
                 krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
             })
     };
+    // A page rendered per request that does nothing in the browser itself
+    // and reaches server code (a database, a private variable) is a server
+    // component too: the browser cannot run it again.
+    let runs_on_server = |i: usize| {
+        let m = set.get(i);
+        Some(i) == entry
+            && krate_frontend::graph::route_exports(m.program, m.source, m.path)
+                .render_mode
+                .0
+                != krate_frontend::graph::RenderMode::Ssg
+            && m.components
+                .entry()
+                .is_some_and(|id| !m.components.get(id).hydrates())
+            && (tiers.reaches_server_only(m.path)
+                || tiers.needs_server(m.path, compiler.env_defines()))
+    };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
         is_async(i)
             || component_class(m.path, m.source) == "server"
             || tiers.reaches_server_marker(m.path)
+            || runs_on_server(i)
     };
     let server_layouts: Vec<usize> = layout_ids
         .iter()
@@ -2211,6 +2243,7 @@ fn compile_page_in<'a>(
     let mut uses = Vec::new();
     let mut body = String::new();
     let mut head = String::new();
+    let mut env_reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut heads = Vec::new();
     let mut ids = None;
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
@@ -2245,7 +2278,10 @@ fn compile_page_in<'a>(
             wrapper.unwrap_or(entry),
             &layout_ids,
             host_modules.as_deref(),
-            page_route(page),
+            page_route(page).map(|r| krate_ir::PageRoute {
+                prerendered: !request_time,
+                ..r
+            }),
         ) {
             Ok(ir) => {
                 let uses_cell = std::cell::RefCell::new(Vec::new());
@@ -2348,6 +2384,15 @@ fn compile_page_in<'a>(
                 // renders it then).
                 if !per_request {
                     diagnostics.extend(crate::ir_notes::page(&ir, &set));
+                }
+                for (module, at) in &ir.env_reads {
+                    let name = set
+                        .index_of(module)
+                        .and_then(|i| set.get(i).source.get(*at as usize..))
+                        .and_then(crate::defines::env_read_at);
+                    if let Some(name) = name {
+                        env_reads.entry(module.clone()).or_default().insert(name);
+                    }
                 }
                 // A page rendered per request computes its head then.
                 for h in ir.deferred_heads().into_iter().filter(|_| !per_request) {
@@ -2462,28 +2507,19 @@ fn compile_page_in<'a>(
         }
     }
     let _ = island_id;
-    // Environment reads the defines left (KR8310), in the client and
-    // static modules that reach the browser or the static HTML. On a page
-    // rendered per request only `"client"` modules reach the browser.
-    for (i, m) in set.modules().iter().enumerate() {
-        let cls = component_class(m.path, m.source);
-        if in_node_modules(m.path)
-            || !matches!(cls, "client" | "static")
-            || ((server_only || request_time || server_islands.is_some())
-                && (cls != "client" || !reached.modules.contains(&i)))
-            || m.source.contains("\"server-only\"")
-            || m.source.contains("'server-only'")
-        {
-            continue;
+    // Environment reads the static render ran into (KR8310): the HTML has
+    // none of them. Those of browser code are found in the bundle.
+    if !server_only && !request_time && server_islands.is_none() {
+        for (module, names) in &env_reads {
+            if !in_node_modules(module)
+                && let Ok(written) = compiler.read(module)
+            {
+                let defines = compiler.env_defines();
+                diagnostics.extend(crate::defines::unexposed_env_reads(
+                    module, &written, defines, names,
+                ));
+            }
         }
-        let Ok(written) = compiler.read(m.path) else {
-            continue;
-        };
-        diagnostics.extend(crate::defines::unexposed_env_reads(
-            m.path,
-            &written,
-            compiler.env_defines(),
-        ));
     }
     // Record AST metadata export flags from the already-parsed ModuleSet so
     // `metadata::apply_all` can batch static QuickJS evaluations once across
@@ -3202,6 +3238,7 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     Some(krate_ir::PageRoute {
         pathname: page.route.clone(),
         params,
+        prerendered: false,
     })
 }
 

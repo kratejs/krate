@@ -501,6 +501,16 @@ intact and serve as the live compatibility oracle throughout the migration.
     (`krate-build/tests/it/entries.rs`).
   - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
     named import (`krate-bundler/src/namespaces.rs`).
+  - Server code in the browser bundle: a module that reads private variables
+    or leads to a Node built-in has no side effects there, so a barrel that
+    names it does not ship it (`rolldown_backend.rs`, `ServerCode`; a second
+    pass runs only for a site that has such code). A built-in the bundle
+    still uses is KR8009 at the project's import. A page rendered per request
+    that does nothing in the browser itself and reaches server code is a
+    server component.
+  - KR8310 is about reads that are in the browser's code or that the static
+    render ran, not about the modules a page can reach. Static HTML has such
+    a read as undefined, as the browser does.
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,

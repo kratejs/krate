@@ -591,6 +591,9 @@ pub struct PageIr<'a> {
     /// build time, and neither the server nor a Suspense fallback fills
     /// them in.
     pub left_out: Vec<(String, Span)>,
+    /// Where the render read `process` or `import.meta`: module path and
+    /// offset in it.
+    pub env_reads: Vec<(String, u32)>,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
     /// Each useId call site and its server id, in render order.
