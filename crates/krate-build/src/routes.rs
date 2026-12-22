@@ -156,16 +156,22 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 .push((f.clone(), "metadata routes are not pages"));
             continue;
         }
-        if (ext == "ts" || ext == "js") && !has_default_export(&f) {
-            if reexports_default(&f) {
-                if ext == "ts" {
-                    out.skipped.push((
-                        f.clone(),
-                        "a page that exports the component of another module is a .tsx file",
-                    ));
-                    continue;
-                }
-            } else {
+        if ext == "ts" || ext == "js" {
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            let own = has_default_export(&src);
+            if !own && !reexports_default(&src) {
+                continue;
+            }
+            if ext == "ts"
+                && let Some(at) = krate_bundler::entry_exports::borrowed_component(&src)
+            {
+                out.diagnostics.push(borrowed_page(&f, &src, at, own));
+            }
+            if !own && ext == "ts" {
+                out.skipped.push((
+                    f.clone(),
+                    "a page that exports the component of another module is a .tsx file",
+                ));
                 continue;
             }
         }
@@ -303,19 +309,39 @@ pub fn root_layouts(pages_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a `.ts`/`.js` file in the pages directory default-exports
-/// something (a page component); other modules there are helpers.
-fn has_default_export(path: &Path) -> bool {
-    let Ok(src) = std::fs::read_to_string(path) else {
-        return false;
+/// The warning for a `.ts` page whose component is another module's: a page
+/// renders it as a tag, which only a `.tsx` file can hold. `built` is for the
+/// forms that still render in the browser.
+fn borrowed_page(path: &Path, src: &str, at: usize, built: bool) -> Diagnostic {
+    let line = src[..at].matches('\n').count() + 1;
+    let col = at - src[..at].rfind('\n').map_or(0, |i| i + 1) + 1;
+    let what = if built {
+        "this .ts page takes its component from another module, so its HTML is empty until the browser has run its script"
+    } else {
+        "this .ts file is not built: a page that takes its component from another module has to be a .tsx file"
     };
+    let name = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Diagnostic::error(what)
+        .with_severity(krate_diag::Severity::Warning)
+        .with_span(path.to_string_lossy(), line as i64, col as i64)
+        .with_hint(format!(
+            "rename it to {name}.tsx, or start its name with an underscore when it is not a page"
+        ))
+}
+
+/// Whether the text of a `.ts`/`.js` file in the pages directory
+/// default-exports something (a page component); other modules there are
+/// helpers.
+fn has_default_export(src: &str) -> bool {
     src.contains("export default") || src.contains("as default")
 }
 
 /// Whether a file exports the default export of another module as its own:
 /// `export { default } from "./Home"`.
-fn reexports_default(path: &Path) -> bool {
-    let src = std::fs::read_to_string(path).unwrap_or_default();
+fn reexports_default(src: &str) -> bool {
     src.match_indices("export").any(|(i, word)| {
         src[i + word.len()..]
             .trim_start()
@@ -538,6 +564,43 @@ mod tests {
         let result = scan(dir.path());
         assert_eq!(result.routes.len(), 2);
         assert_eq!(result.skipped.len(), 1);
+    }
+
+    #[test]
+    fn ts_pages_that_borrow_their_component_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("a.ts", "// a\n  export { default } from '../Home';"),
+            ("b.ts", "import H from '../Home';\nexport default H;"),
+            ("c.ts", "export { Home as default } from '../Home';"),
+            ("d.ts", "export default function D() { return null; }"),
+            ("e.ts", "export const helper = 1;"),
+            ("f.js", "export { default } from '../Home';"),
+            ("g.tsx", "export { default } from '../Home';"),
+        ] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let s = scan(dir.path());
+        let built: Vec<&str> = s.routes.iter().map(|r| r.rel.as_str()).collect();
+        assert_eq!(built, ["b", "c", "d", "f", "g"]);
+        let warned: Vec<(String, i64, i64, bool)> = s
+            .diagnostics
+            .iter()
+            .map(|d| {
+                assert!(d.is_warning() && d.hint.contains(".tsx"), "{d:?}");
+                let file = Path::new(&d.file).file_name().unwrap();
+                let left_out = d.message.contains("not built");
+                (file.to_string_lossy().into_owned(), d.line, d.col, left_out)
+            })
+            .collect();
+        assert_eq!(
+            warned,
+            [
+                ("a.ts".into(), 2, 3, true),
+                ("b.ts".into(), 2, 1, false),
+                ("c.ts".into(), 1, 1, false)
+            ]
+        );
     }
 
     #[test]

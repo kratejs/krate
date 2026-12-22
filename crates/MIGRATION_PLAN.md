@@ -499,7 +499,8 @@ intact and serve as the live compatibility oracle throughout the migration.
   - A page or layout that exports the component of another module is read as
     one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
     an async component or a class keeps its tier
-    (`krate-build/tests/it/entries.rs`).
+    (`krate-build/tests/it/entries.rs`). TSX cannot stand in a `.ts` file:
+    such a page is a warning of the route scan (`krate-build/src/routes.rs`).
   - Icons in browser code (`krate-bundler/src/client_icons.rs`): a name
     written on `<Icon>` compiles to a marker that the bundler replaces with
     the picture, so it is tree-shaken with its component. A computed name
