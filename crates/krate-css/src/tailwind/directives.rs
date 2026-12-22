@@ -176,7 +176,8 @@ impl TailwindDirectives {
             }
         }
         let mut abs = p.clone();
-        if !fpath::is_abs(&abs) {
+        // "/abs" is no drive path on Windows, but no relative one either.
+        if !fpath::is_abs(&abs) && !abs.starts_with('/') {
             abs = fpath::join2(base_dir, &p);
         }
         let abs = fpath::clean(&abs);

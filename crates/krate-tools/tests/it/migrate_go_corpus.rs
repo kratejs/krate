@@ -93,7 +93,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
     let d: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let go_base = d["base"].as_str().unwrap().to_string();
     let base = scratch.join(fixture.file_stem().unwrap());
-    let base_s = base.to_string_lossy().into_owned();
+    let base_s = base.to_string_lossy().replace('\\', "/");
     std::fs::create_dir_all(&base).unwrap();
     for (rel, content) in d["files"].as_object().unwrap() {
         let p = base.join(rel);

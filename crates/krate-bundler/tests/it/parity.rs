@@ -200,7 +200,7 @@ export default function Page() {
     assert!(
         modules
             .iter()
-            .any(|m| m.ends_with("/runtime/dist/builtin-tags.js"))
+            .any(|m| m.replace('\\', "/").ends_with("/runtime/dist/builtin-tags.js"))
     );
     if let Some(b) = browser() {
         let r = smoke(

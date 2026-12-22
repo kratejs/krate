@@ -19,7 +19,7 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+  existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -166,7 +166,13 @@ put('src/images/dot.png', PNG);
 const modules = join(dir, 'node_modules');
 mkdirSync(join(modules, '@krate/runtime'), { recursive: true });
 mkdirSync(join(modules, '@smoke'));
-for (const f of ['dist', 'package.json']) cpSync(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f), { recursive: true });
+// Not cpSync: Node's own copy of a directory garbles a non-ASCII target path on Windows.
+function copy(from, to) {
+  if (!statSync(from).isDirectory()) return writeFileSync(to, readFileSync(from));
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) copy(join(from, name), join(to, name));
+}
+for (const f of ['dist', 'package.json']) copy(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f));
 symlinkSync(join(top, 'packages/ui'), join(modules, '@smoke/ui'), 'junction');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

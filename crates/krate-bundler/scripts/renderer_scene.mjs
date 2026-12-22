@@ -6,6 +6,7 @@
 // Usage: node renderer_scene.mjs <dist> [page.html]
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -37,7 +38,7 @@ const entry = html.match(/data-krate-page="\/([^"]+)"/);
 if (!entry) throw new Error("no page module");
 const out = console.log;
 console.log = () => {};
-const page = await import(path.join(dist, entry[1]));
+const page = await import(pathToFileURL(path.join(dist, entry[1])).href);
 await page.mount();
 for (let i = 0; i < 20 && !globalThis.__sceneChildren; i++) await new Promise((r) => setTimeout(r, 10));
 

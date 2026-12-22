@@ -434,7 +434,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let inner = site.inner().clone();
     let pages_dir = session.pages_dir();
-    let api_dir = root.join("src/api");
+    let api_dir = krate_diag::paths::native(root.join("src/api"));
     let changes = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             if inner.verbose {

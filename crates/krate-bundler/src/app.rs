@@ -160,9 +160,9 @@ impl AppConfig {
     /// The defaults for a project: src/pages, dist, the runtime from the
     /// project's node_modules (or `runtime_dist`).
     pub fn for_project(root: impl Into<PathBuf>, runtime_dist: impl Into<PathBuf>) -> Self {
-        let root = root.into();
+        let root = krate_diag::paths::native(root);
         AppConfig {
-            pages_dir: root.join("src/pages"),
+            pages_dir: krate_diag::paths::native(root.join("src/pages")),
             out_dir: root.join("dist"),
             runtime_dist: runtime_dist.into(),
             root,
@@ -1724,7 +1724,10 @@ fn bundle_lean(
             {
                 std::fs::read_to_string(path).map_or_else(
                     |_| BTreeSet::new(),
-                    |text| lean::used_by_runtime_module(&rel.to_string_lossy(), &text),
+                    |text| {
+                        let rel = rel.to_string_lossy().replace('\\', "/");
+                        lean::used_by_runtime_module(&rel, &text)
+                    },
                 )
             } else if let Some(c) = compiled.get(m) {
                 lean::used_by(&c.client.code)
@@ -2103,7 +2106,7 @@ fn compile_page_in<'a>(
                 && !matches!(r.specifier.as_str(), "server-only" | "client-only")
                 && tiers.resolve(m.path, &r.specifier).is_none()
             {
-                let hint = if r.specifier.starts_with('.') || r.specifier.starts_with('/') {
+                let hint = if krate_diag::paths::is_path_specifier(&r.specifier) {
                     "no file matches that path (tried .tsx, .ts, .jsx, .js, .css, .json and index files); check the spelling and the file extension"
                 } else {
                     "install the package (it is not in node_modules), or check the spelling of its name"
