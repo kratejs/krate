@@ -1622,8 +1622,12 @@ Method:
     follow is a KR7110 warning. A page with state under an async layout is
     one island: its server entry renders the host (no alias of the page
     module, which the island itself imports) and passes the props its
-    signature names, so a static page stays prerendered. Tests: bundler
-    `async_islands` (`client_components_*`, `a_client_page_*`).
+    signature names, so a static page stays prerendered. Only modules the
+    server tree renders from start Krate islands (`server_targets`); lazy
+    and scheduled ones are `import()`ed by the page's entry; a component
+    with only the handlers of its props is one per use (`prop_events.rs`).
+    Tests: bundler `async_islands` (`client_components_*`,
+    `a_client_page_*`, `only_the_server_tree_*`, `handlers_from_props_*`).
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,

@@ -48,6 +48,7 @@ use crate::app::{AppConfig, CompiledPage, IslandUse, KrateLoader, Page, PageHook
 use crate::bundler::{BundleRequest, Bundler, EntryPoint, FileKind};
 use crate::client::ClientCompiler;
 use crate::islands::Island;
+use crate::prop_events::Needs;
 use crate::tiers::{Tier, TierAnalyzer};
 
 /// The server stub of `krate:islands`.
@@ -127,8 +128,8 @@ fn client_page_host(id: &str) -> String {
 
 /// The components of a module set that hydrate on their own, as
 /// (module, name; also "default" for the default export).
-fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
-    let mut out = BTreeSet::new();
+fn client_components(set: &ModuleSet<'_>) -> BTreeMap<(String, String), Needs> {
+    let mut out = BTreeMap::new();
     for m in set.modules() {
         if crate::app::component_class(m.path, m.source) == "server" {
             continue;
@@ -137,22 +138,23 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
             if c.parent.is_some() || !c.hydrates() || c.function.is_async() {
                 continue;
             }
+            let needs = Needs::of(c, m.semantic.scoping());
             if c.export == krate_ir::analysis::Export::Default {
-                out.insert((m.path.to_owned(), "default".to_owned()));
+                out.insert((m.path.to_owned(), "default".to_owned()), needs.clone());
             }
             // By its own name: it can be exported under another, or be a
             // part of a compound component.
             if !c.name.is_empty() {
-                out.insert((m.path.to_owned(), c.name.to_owned()));
+                out.insert((m.path.to_owned(), c.name.to_owned()), needs);
             }
         }
         // A class component has state and a lifecycle.
         for c in &m.components.classes {
             if c.default_export {
-                out.insert((m.path.to_owned(), "default".to_owned()));
+                out.insert((m.path.to_owned(), "default".to_owned()), Needs::Always);
             }
             if !c.name.is_empty() {
-                out.insert((m.path.to_owned(), c.name.to_owned()));
+                out.insert((m.path.to_owned(), c.name.to_owned()), Needs::Always);
             }
         }
     }
@@ -176,7 +178,11 @@ fn local_client_components(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for c in m.components.iter() {
-        if c.parent.is_none() && c.hydrates() && !c.function.is_async() {
+        if c.parent.is_none()
+            && c.hydrates()
+            && !c.function.is_async()
+            && Needs::of(c, m.semantic.scoping()).browser(&[])
+        {
             // A layout with state is alive on its other pages.
             let (name, why) = match c.export {
                 krate_ir::analysis::Export::Default if is_layout => (
@@ -210,21 +216,32 @@ fn outside_client(
     config: &krate_ir::analysis::TierConfig,
     compiler: &ClientCompiler,
 ) -> bool {
+    let names = outside_clients(path, tiers, config, compiler);
+    names.contains_key(name) || (name == "*" && !names.is_empty())
+}
+
+/// The client components of a module outside the page's module set.
+fn outside_clients(
+    path: &str,
+    tiers: &TierAnalyzer,
+    config: &krate_ir::analysis::TierConfig,
+    compiler: &ClientCompiler,
+) -> std::sync::Arc<BTreeMap<String, Needs>> {
     if let Some(names) = compiler
         .outside_clients
         .read()
         .expect("outside_clients")
         .get(path)
     {
-        return names.contains(name) || (name == "*" && !names.is_empty());
+        return names.clone();
     }
-    let names: BTreeSet<String> = if (krate_frontend::resolve::in_node_modules(path)
+    let names: BTreeMap<String, Needs> = if (krate_frontend::resolve::in_node_modules(path)
         && !crate::client::is_krate_package_source(tiers, path))
         || !krate_ir::modules::is_source_path(path)
         || tiers.module_tier(path) != Tier::Krate
         || tiers.reaches_server_only(path)
     {
-        BTreeSet::new()
+        BTreeMap::new()
     } else {
         krate_frontend::with_allocator(|alloc| {
             let mut set = ModuleSet::new();
@@ -235,17 +252,17 @@ fn outside_client(
             }
             client_components(&set)
                 .into_iter()
-                .map(|(_, name)| name)
+                .map(|((_, name), needs)| (name, needs))
                 .collect()
         })
     };
-    let found = names.contains(name) || (name == "*" && !names.is_empty());
+    let names = std::sync::Arc::new(names);
     compiler
         .outside_clients
         .write()
         .expect("outside_clients")
-        .insert(path.to_owned(), std::sync::Arc::new(names));
-    found
+        .insert(path.to_owned(), names.clone());
+    names
 }
 
 /// The path of a Krate island's module (virtual, beside the module the
@@ -293,10 +310,30 @@ pub(crate) fn analyze(
             .map(|p| p.to_string_lossy().into_owned());
         let target = real.as_deref().unwrap_or(target);
         if name != "*" && in_set.contains(target) {
-            client.contains(&(target.to_owned(), name.to_owned()))
+            client.contains_key(&(target.to_owned(), name.to_owned()))
         } else {
             outside_client(target, name, tiers, config, compiler)
         }
+    };
+    let needs = |target: &str, name: &str| {
+        let key = (target.to_owned(), name.to_owned());
+        client.get(&key).cloned().or_else(|| {
+            // By the real path, or outside the page's module set.
+            let real = krate_frontend::resolve::in_node_modules(target)
+                .then(|| krate_diag::paths::canonicalize(target).ok())
+                .flatten()
+                .map(|p| p.to_string_lossy().into_owned());
+            let target = real.unwrap_or(key.0);
+            if in_set.contains(target.as_str()) {
+                return client.get(&(target, key.1)).cloned();
+            }
+            if tiers.is_runtime_package(&target) {
+                return None;
+            }
+            outside_clients(&target, tiers, config, compiler)
+                .get(name)
+                .cloned()
+        })
     };
     let mut out = AsyncIslands::default();
     let mut visited: BTreeSet<String> = BTreeSet::new();
@@ -315,7 +352,8 @@ pub(crate) fn analyze(
         // client code, only the layout around it is the server's.
         let client_page = i == entry
             && if tier == Tier::Krate {
-                client.contains(&(m.path.to_owned(), "default".to_owned()))
+                !page.is_error_page()
+                    && client.contains_key(&(m.path.to_owned(), "default".to_owned()))
                     && !tiers.reaches_server_only(m.path)
             } else {
                 m.program
@@ -347,6 +385,7 @@ pub(crate) fn analyze(
                 handler_captures: vec![],
                 fallback: None,
                 deferred: false,
+                lazy: false,
                 slot: false,
                 parts: 0,
             };
@@ -362,16 +401,58 @@ pub(crate) fn analyze(
         }
         extra_queue.push(m.path.to_owned());
     }
+    // Only what the server renders starts Krate islands. The other modules of
+    // the page are the client components' own: what those render is part of
+    // their island. Their package islands still need a server form.
+    let real = |target: String| {
+        if in_set.contains(target.as_str()) || !krate_frontend::resolve::in_node_modules(&target) {
+            return target;
+        }
+        krate_diag::paths::canonicalize(&target)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(target)
+    };
+    let walk = |roots: Vec<String>, next: &dyn Fn(&str) -> Vec<String>| {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pending = roots;
+        while let Some(path) = pending.pop() {
+            if seen.insert(path.clone()) {
+                pending.extend(next(&path).into_iter().map(&real));
+            }
+        }
+        seen
+    };
+    let entry_path = set.get(entry).path.to_owned();
+    let layouts = || {
+        let paths = page.layouts.iter();
+        paths.map(|l| l.to_string_lossy().into_owned())
+    };
+    let mut roots: Vec<String> = layouts().collect();
+    if out.client_page.is_none() {
+        roots.push(entry_path.clone());
+    }
+    let server_tree = walk(roots, &|p| {
+        crate::islands::server_targets(tiers, &is_client, &needs, p)
+    });
+    let reached = walk(layouts().chain([entry_path.clone()]).collect(), &|p| {
+        let mut targets = tiers.import_targets(p);
+        targets.retain(|t| crate::islands::follows(tiers, t));
+        targets
+    });
+    let no_client = |_: &str, _: &str| false;
     let mut idx = 0;
     while idx < extra_queue.len() {
         let mod_path = extra_queue[idx].clone();
         idx += 1;
         let targets = tiers.import_targets(&mod_path);
+        // A module the walk does not know (a generated one) is the server's.
+        let on_server = server_tree.contains(&mod_path) || !reached.contains(&mod_path);
+        let of_error = page.is_error_page() && mod_path == entry_path;
         let extract_key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             for target in &targets {
-                for (m, name) in client.range((target.clone(), String::new())..) {
+                for ((m, name), _) in client.range((target.clone(), String::new())..) {
                     if m != target {
                         break;
                     }
@@ -379,6 +460,8 @@ pub(crate) fn analyze(
                     name.hash(&mut h);
                 }
             }
+            on_server.hash(&mut h);
+            of_error.hash(&mut h);
             (mod_path.clone(), h.finish())
         };
         let x = if let Some(cached) = compiler
@@ -396,8 +479,19 @@ pub(crate) fn analyze(
             let source = tiers
                 .inline_actions(&mod_path, &source, crate::tiers::InlineReader::Server)
                 .unwrap_or(source);
+            let is_client: &dyn Fn(&str, &str) -> bool =
+                if on_server { &is_client } else { &no_client };
+            // `<Button onClick={reset}>`: the server has no `reset` to give.
+            let without_handlers = |target: &str, name: &str| {
+                needs(target, name).map(|n| match n {
+                    Needs::Handlers(_) => Needs::Never,
+                    n => n,
+                })
+            };
+            let needs: &dyn Fn(&str, &str) -> Option<Needs> =
+                if of_error { &without_handlers } else { &needs };
             let extracted = std::sync::Arc::new(crate::islands::extract_with(
-                &mod_path, &source, tiers, &is_client,
+                &mod_path, &source, tiers, is_client, needs,
             ));
             compiler
                 .server_island_extract
@@ -841,16 +935,35 @@ pub(crate) fn client_entry(
         "function inScope(K, s) {\n  const [vals, set] = createSignal(s.vals);\n  s.subs.push(() => set(s.vals));\n  const own = s.vals.map((e) => [e.k, krateContext(e.k)]).filter((e) => e[1]);\n  if (!own.length) return K;\n  return (p) => own.reduce((build, [k, c]) => () => provide(c, () => (vals().find((e) => e.k === k) || {}).v, build), () => el(K, p))();\n}\n",
     );
     let mut table = Vec::new();
+    let mut later = Vec::new();
     if let Some(a) = &c.server_islands {
         for (i, id) in a.krate_modules.keys().enumerate() {
+            // Its component is loaded lazily, or it waits for its schedule.
+            if a.islands
+                .iter()
+                .filter(|i| i.id == *id)
+                .all(|i| i.lazy || i.deferred)
+            {
+                later.push(format!("{id:?}: () => import({:?})", krate_module_id(id)));
+                continue;
+            }
             out.push_str(&format!("import K{i} from {:?};\n", krate_module_id(id)));
             table.push(format!("{id:?}: K{i}"));
         }
     }
-    out.push_str(&format!(
-        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
-        table.join(", ")
-    ));
+    if later.is_empty() {
+        out.push_str(&format!(
+            "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
+            table.join(", ")
+        ));
+    } else {
+        // The server's markup stays in the host until the code is there.
+        out.push_str(&format!(
+            "import {{ krateGetOwner, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n    const run = () => hydrateRoot(K, live.props, host);\n    if (cap.i) krateHydrateIds(cap.i, run); else run();\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }});\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
+            table.join(", "),
+            later.join(", ")
+        ));
+    }
     let mut loaders: Vec<String> = island_entries
         .iter()
         .map(|(t, url)| format!("{}: () => import({url:?})", t.as_str()))

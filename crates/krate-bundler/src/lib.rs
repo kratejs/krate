@@ -43,6 +43,7 @@ mod lints;
 pub mod metadata;
 pub mod node_eval;
 pub mod params;
+mod prop_events;
 pub mod publish;
 mod reach;
 pub mod react_ssr;

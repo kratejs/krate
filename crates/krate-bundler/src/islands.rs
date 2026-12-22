@@ -37,6 +37,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use sha2::{Digest, Sha256};
 
+use crate::prop_events::Needs;
 use crate::tiers::{Tier, TierAnalyzer};
 
 /// One extracted island.
@@ -62,6 +63,9 @@ pub struct Island {
     /// `client:fallback` text.
     pub fallback: Option<String>,
     pub deferred: bool,
+    /// Its component is behind `lazy(() => import(..))`.
+    #[serde(default)]
+    pub lazy: bool,
     /// A Krate island of a server component with children: they stay
     /// server code, rendered into a `<krate-children>` slot the island
     /// module receives as `__slot` (see `js/islands.js` slot).
@@ -131,6 +135,10 @@ struct ImportBinding<'a> {
     /// A hydrating Krate component of another module, rendered by a
     /// server component: its instances are Krate islands.
     client: bool,
+    /// When it, or a part of it, needs the browser, by part.
+    needs: Vec<(String, Needs)>,
+    /// Bound by `lazy(() => import(..))`, not by an import.
+    lazy: bool,
     /// The parts of it that are one (`Trigger` for `<Panel.Trigger>`, also
     /// of a namespace import).
     client_parts: Vec<String>,
@@ -155,6 +163,13 @@ impl ImportBinding<'_> {
             self.client_parts.iter().any(|p| p == part)
         };
         (self.tier != Tier::Krate || client).then_some(self.tier)
+    }
+
+    /// Whether `part` of it has something to run in the browser with these
+    /// props.
+    fn runs(&self, part: &str, passed: &[&str]) -> bool {
+        let needs = self.needs.iter().find(|(p, _)| p == part);
+        needs.is_none_or(|(_, n)| n.browser(passed))
     }
 }
 
@@ -512,7 +527,7 @@ enum Meaning {
 
 /// Whether names are followed into a module: the project's, and the source
 /// an installed Krate package ships, whose barrel exports its components.
-fn follows(tiers: &TierAnalyzer, path: &str) -> bool {
+pub(crate) fn follows(tiers: &TierAnalyzer, path: &str) -> bool {
     crate::tiers::is_script(path)
         && (!krate_frontend::resolve::in_node_modules(path)
             || crate::client::is_krate_package_source(tiers, path))
@@ -635,6 +650,144 @@ fn meaning_of_part(tiers: &TierAnalyzer, of: &Meaning, part: &str) -> Option<Mea
     }
 }
 
+/// When what a name stands for needs the browser, if that depends on its use.
+fn needs_of(needs: &dyn Fn(&str, &str) -> Option<Needs>, of: &Meaning) -> Option<Needs> {
+    let Meaning::Value {
+        module,
+        exported,
+        local,
+    } = of
+    else {
+        return None;
+    };
+    needs(
+        module,
+        if exported == "default" {
+            exported
+        } else {
+            local
+        },
+    )
+}
+
+/// The modules a server module renders from, or runs code of, on the server:
+/// not the ones it only takes client components from. What those render is
+/// their own, in the browser too.
+pub(crate) fn server_targets(
+    tiers: &TierAnalyzer,
+    client: &dyn Fn(&str, &str) -> bool,
+    needs: &dyn Fn(&str, &str) -> Option<Needs>,
+    path: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let imports = tiers.static_imports(path);
+    for (target, names) in &imports {
+        if names.is_empty() {
+            out.push(target.clone());
+        }
+        for name in names {
+            match meaning_of_import(tiers, target, name) {
+                Meaning::Module(module) => out.extend(namespace_modules(tiers, client, module)),
+                // One without handlers of its own can be the server's.
+                of if is_client(tiers, client, &of, 4)
+                    && needs_of(needs, &of).is_none_or(|n| n.browser(&[])) => {}
+                Meaning::Value { module, .. } => out.push(module),
+            }
+        }
+    }
+    // Loaded with import() or require().
+    out.extend(tiers.import_targets(path).into_iter().filter(|t| {
+        !imports.iter().any(|(target, _)| target == t) && !has_client_component(tiers, client, t)
+    }));
+    out.retain(|t| follows(tiers, t) && !tiers.is_client_module(t));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The modules behind `import * as ui`: a barrel and what it exports again.
+/// The ones with client components count only for what they export besides.
+fn namespace_modules(
+    tiers: &TierAnalyzer,
+    client: &dyn Fn(&str, &str) -> bool,
+    module: String,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![module];
+    while let Some(path) = pending.pop() {
+        if !follows(tiers, &path) || !seen.insert(path.clone()) {
+            continue;
+        }
+        for export in &tiers.exports_of(&path).exports {
+            if let Export::From { source, .. }
+            | Export::Star(source)
+            | Export::Namespace { source, .. } = export
+            {
+                pending.extend(tiers.resolve(&path, source));
+            }
+        }
+    }
+    let server = |path: &String| {
+        !client(path, "*")
+            || tiers.exports_of(path).exports.iter().any(|e| {
+                matches!(e, Export::Local { local, .. }
+                    if local.starts_with(|c: char| c.is_ascii_uppercase()) && !client(path, local))
+            })
+    };
+    seen.into_iter().filter(server).collect()
+}
+
+/// Where the client components a module declares are in it.
+fn client_components_of(
+    path: &str,
+    client: &dyn Fn(&str, &str) -> bool,
+    needs: &dyn Fn(&str, &str) -> Option<Needs>,
+    program: &Program<'_>,
+) -> Vec<Span> {
+    fn declared<'e>(d: &'e Declaration<'_>) -> Vec<(&'e str, Span)> {
+        match d {
+            Declaration::FunctionDeclaration(f) => {
+                f.id.iter().map(|id| (id.name.as_str(), f.span)).collect()
+            }
+            Declaration::ClassDeclaration(c) => {
+                c.id.iter().map(|id| (id.name.as_str(), c.span)).collect()
+            }
+            Declaration::VariableDeclaration(v) => variables(v),
+            _ => Vec::new(),
+        }
+    }
+    fn variables<'e>(v: &'e VariableDeclaration<'_>) -> Vec<(&'e str, Span)> {
+        v.declarations
+            .iter()
+            .filter_map(|d| Some((d.id.get_binding_identifier()?.name.as_str(), d.span)))
+            .collect()
+    }
+    let mut out = Vec::new();
+    for stmt in &program.body {
+        let names = match stmt {
+            Statement::FunctionDeclaration(f) => {
+                f.id.iter().map(|id| (id.name.as_str(), f.span)).collect()
+            }
+            Statement::ClassDeclaration(c) => {
+                c.id.iter().map(|id| (id.name.as_str(), c.span)).collect()
+            }
+            Statement::VariableDeclaration(v) => variables(v),
+            Statement::ExportDeclaration(e) => declared(&e.declaration),
+            Statement::ExportDefaultDeclaration(e) => vec![("default", e.span)],
+            _ => Vec::new(),
+        };
+        out.extend(
+            names
+                .into_iter()
+                .filter(|(name, _)| {
+                    client(path, name) && needs(path, name).is_none_or(|n| n.browser(&[]))
+                })
+                .map(|(_, span)| span),
+        );
+    }
+    out
+}
+
 /// Whether a module declares a client component or exports one again.
 fn has_client_component(
     tiers: &TierAnalyzer,
@@ -750,7 +903,7 @@ fn w5a_async_server_exports() {
 
 /// Extracts the islands of a module (see the module docs).
 pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
-    extract_in(path, source, tiers, &|_, _| false, false)
+    extract_in(path, source, tiers, &|_, _| false, &|_, _| None, false)
 }
 
 /// [`extract`] for a server component module (see
@@ -758,13 +911,14 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
 /// `client(resolved module, imported name)` holds is a Krate island too.
 /// It stays a Krate island whatever tags it contains; the client compiler
 /// extracts their islands from the island module.
-pub fn extract_with(
+pub(crate) fn extract_with(
     path: &str,
     source: &str,
     tiers: &TierAnalyzer,
     client: &dyn Fn(&str, &str) -> bool,
+    needs: &dyn Fn(&str, &str) -> Option<Needs>,
 ) -> Extracted {
-    extract_in(path, source, tiers, client, true)
+    extract_in(path, source, tiers, client, needs, true)
 }
 
 /// The extraction; `server` for a server component module, whose getters
@@ -774,6 +928,7 @@ fn extract_in(
     source: &str,
     tiers: &TierAnalyzer,
     client: &dyn Fn(&str, &str) -> bool,
+    needs: &dyn Fn(&str, &str) -> Option<Needs>,
     server: bool,
 ) -> Extracted {
     krate_frontend::with_allocator(|alloc| {
@@ -864,6 +1019,8 @@ fn extract_in(
                     imported,
                     tier,
                     client: is_client,
+                    needs: Vec::new(),
+                    lazy: false,
                     client_parts: Vec::new(),
                     declared: resolved.clone().filter(|(p, _)| {
                         is_client
@@ -896,6 +1053,19 @@ fn extract_in(
             &meanings,
             &mut out.diagnostics,
         );
+        for (import, meaning) in imports.iter_mut().zip(&meanings) {
+            let Some(root) = meaning else { continue };
+            let parts = import.client_parts.iter().map(String::as_str);
+            for part in import.client.then_some("").into_iter().chain(parts) {
+                let of = part
+                    .split('.')
+                    .filter(|p| !p.is_empty())
+                    .try_fold(root.clone(), |of, name| meaning_of_part(tiers, &of, name));
+                if let Some(n) = of.and_then(|of| needs_of(needs, &of)) {
+                    import.needs.push((part.to_owned(), n));
+                }
+            }
+        }
     }
     if !imports.iter().any(ImportBinding::has_islands) {
         if server {
@@ -912,6 +1082,13 @@ fn extract_in(
     };
     finder.visit_program(&program);
     let mut found = finder.found;
+    if server {
+        // What a client component beside the server's renders is its own.
+        let own = client_components_of(path, client, needs, &program);
+        found.retain(|(span, tier)| {
+            *tier != Tier::Krate || !own.iter().any(|c| c.contains_inclusive(*span))
+        });
+    }
     found.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
     // Outermost elements, and those in the server children of a Krate
     // island; an inner tag raises the outer island's tier.
@@ -1398,6 +1575,10 @@ fn extract_in(
             captures,
             fallback,
             deferred: !schedule.is_empty() && schedule != ", undefined",
+            lazy: refs
+                .refs
+                .iter()
+                .any(|(_, sym)| imports.iter().any(|i| i.symbol == *sym && i.lazy)),
             slot: slot.is_some(),
             parts: pieces.len(),
         });
@@ -1829,6 +2010,8 @@ fn lazy_imports<'a>(
                     imported: name,
                     tier: Tier::Krate,
                     client: true,
+                    needs: Vec::new(),
+                    lazy: true,
                     client_parts: Vec::new(),
                     declared: None,
                 });
@@ -2041,7 +2224,7 @@ fn values_of_client_components(
                 AstKind::StaticMemberExpression(m) => m.property.name.as_str(),
                 _ => "",
             };
-            if import.island_tier(part).is_none() {
+            if import.island_tier(part).is_none() || !import.runs(part, &[]) {
                 continue;
             }
             let name = if part.is_empty() {
@@ -2081,6 +2264,22 @@ fn values_of_client_components(
     }
 }
 
+/// Whether a tag of a client component has something to run in the browser: a
+/// spread or a schedule (`client:idle`) says so.
+fn runs(import: &ImportBinding<'_>, part: &str, el: &JSXOpeningElement<'_>) -> bool {
+    let mut passed = Vec::new();
+    for item in &el.attributes {
+        match item {
+            JSXAttributeItem::Attribute(a) => match &a.name {
+                JSXAttributeName::Identifier(name) => passed.push(name.name.as_str()),
+                JSXAttributeName::NamespacedName(_) => return true,
+            },
+            JSXAttributeItem::SpreadAttribute(_) => return true,
+        }
+    }
+    import.runs(part, &passed)
+}
+
 struct Finder<'s, 'a> {
     scoping: &'s Scoping,
     imports: &'s [ImportBinding<'a>],
@@ -2091,7 +2290,9 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
         if let Some(sym) = tag_symbol(self.scoping, &el.opening_element.name)
             && let Some(imp) = self.imports.iter().find(|i| i.symbol == sym)
-            && let Some(tier) = imp.island_tier(&tag_part(&el.opening_element.name))
+            && let part = tag_part(&el.opening_element.name)
+            && let Some(tier) = imp.island_tier(&part)
+            && (tier != Tier::Krate || runs(imp, &part, &el.opening_element))
         {
             self.found.push((el.span, tier));
         }
@@ -2541,9 +2742,9 @@ fn w5a_shared_layout_distinguishes_server_slots() {
     let source = "import Provider from 'provider'; function Frame(p) {return <main>{p.children}</main>} export default function Layout({children}) {return <Provider><Frame>{children}</Frame></Provider>}";
     let tiers = TierAnalyzer::new(Default::default(), vec![]);
     let client = extract(&path, source, &tiers);
-    let server = extract_with(&path, source, &tiers, &|_, _| false);
+    let server = extract_with(&path, source, &tiers, &|_, _| false, &|_, _| None);
     let link = source.replace("<Frame>{children}</Frame>", "<Link href='/' />");
-    let linked = extract_with(&path, &link, &tiers, &|_, _| false);
+    let linked = extract_with(&path, &link, &tiers, &|_, _| false, &|_, _| None);
     assert!(linked.islands[0].source.contains("import { Link }"));
     assert_ne!(client.islands[0].id, server.islands[0].id);
     assert!(server.islands[0].source.contains("__s0"));
@@ -2568,7 +2769,7 @@ fn server_island_hoists_helper_call_expressions() {
     let path = path.to_string_lossy();
     let source = "import { Avatar, AvatarFallback } from 'avatar-ui';\nconst initials = (name: string) => name.slice(0, 2);\nexport function Featured({ d }: { d: { name: string } }) {\n  return <Avatar><AvatarFallback>{initials(d.name)}</AvatarFallback></Avatar>;\n}\n";
     let tiers = TierAnalyzer::new(Default::default(), vec![]);
-    let out = extract_with(&path, source, &tiers, &|_, _| false);
+    let out = extract_with(&path, source, &tiers, &|_, _| false, &|_, _| None);
     assert_eq!(out.islands.len(), 1);
     let rewritten = out.code.expect("rewritten");
     assert!(
@@ -2606,7 +2807,7 @@ fn server_island_hoists_guarded_helper_call_expressions() {
     let path = path.to_string_lossy();
     let source = "import { Button } from 'btn-ui';\nfunction href(p: number) { return '?page=' + p; }\nexport function Pager({ data }: { data: { page: number } }) {\n  return <Button>{data.page > 1 ? <a href={href(data.page - 1)}>Prev</a> : <span>Prev</span>}</Button>;\n}\n";
     let tiers = TierAnalyzer::new(Default::default(), vec![]);
-    let out = extract_with(&path, source, &tiers, &|_, _| false);
+    let out = extract_with(&path, source, &tiers, &|_, _| false, &|_, _| None);
     assert_eq!(out.islands.len(), 1);
     let rewritten = out.code.expect("rewritten");
     assert!(
@@ -2657,6 +2858,7 @@ fn client_boundary_through_star_and_default_reexports() {
         "import {Screen} from './index'; export default function Page(){return <Screen/>}",
         &tiers,
         &|_, _| false,
+        &|_, _| None,
     );
     assert_eq!(out.islands.len(), 1, "{out:?}");
     assert_eq!(out.islands[0].tier, Tier::Preact);

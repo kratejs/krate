@@ -235,6 +235,14 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page of an `error.tsx`. The server renders it without `reset`,
+    /// and answers with its prerendered file when a render fails.
+    pub(crate) fn is_error_page(&self) -> bool {
+        Path::new(&self.html_file)
+            .file_name()
+            .is_some_and(|f| f == "500.html")
+    }
+
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
     /// match no route, so no link is the current page on it.
     pub fn is_status_page(&self) -> bool {

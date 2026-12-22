@@ -143,6 +143,12 @@ export default async function Home() {
   (`const Tag = wide ? Toggle : Button`, `<Row action={Toggle} />`), one that the
   file of the page declares itself, or an event handler written on an element of an
   async component. Move that code into a component in a file of its own.
+- What a client component renders is part of it. Code behind `import()` or
+  `lazy()`, and a component with `client:visible` or `client:idle`, stays in a
+  script of its own that the page loads when it is needed.
+- A component that only puts the event handlers of its props on an element, such
+  as `<Button>`, is hydrated where a prop turns a handler on (`<Button loading={..}>`).
+  Elsewhere, a submit button of a form for example, it is plain HTML.
 - A page that has state or event handlers itself, under an async layout, is a client
   component as a whole: the server renders it and the browser hydrates it. Its
   `metadata` and page settings apply as usual. The props its signature names are sent

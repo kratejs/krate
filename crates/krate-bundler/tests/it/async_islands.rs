@@ -3,6 +3,7 @@
 //! the page's awaited data, are server-rendered at build time where their
 //! tier allows, and hydrate in the browser (`KRATE_BROWSER=chromium`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::common::*;
@@ -1095,6 +1096,278 @@ fn client_components_without_a_wrapper_react_in_the_browser() {
                 { "click": "#layout-theme" },
                 { "text": "#layout-theme", "is": "ann 1 up" }
             ]}
+        ]),
+    );
+    assert_clean(&r);
+}
+
+/// Pages whose client component `Stage` ends up at a heavy one, each another
+/// way, and pages that load the heavy one lazily themselves.
+fn heavy_site(name: &str) -> (tempfile::TempDir, AppConfig) {
+    let (dir, cfg) = site(name);
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    write(
+        root,
+        "src/ui/canvas.tsx",
+        "import { useState } from 'react';\nexport const weight = 'HEAVY_CANVAS';\nexport default function Canvas({ id }: any) { const [n, setN] = useState(0); return <button id={id ?? 'canvas'} title={weight} onClick={() => setN(n + 1)}>canvas {n}</button>; }\n",
+    );
+    let viewer = |canvas: &str| {
+        [
+            (
+                "lazy",
+                format!(
+                    "import {{ lazy, Suspense, useState }} from 'react';\nconst Canvas = lazy(() => import('{canvas}'));\nexport function Viewer() {{ const [on, setOn] = useState(false); return <div><button class=\"open\" onClick={{() => setOn(true)}}>open {{on ? 'yes' : 'no'}}</button>{{on ? <Suspense fallback={{<i>wait</i>}}><Canvas /></Suspense> : null}}</div>; }}\n"
+                ),
+            ),
+            (
+                "effect",
+                format!(
+                    "import {{ useEffect, useState }} from 'react';\nexport function Viewer() {{ const [on, setOn] = useState(false); const [w, setW] = useState(''); useEffect(() => {{ if (on) import('{canvas}').then((m) => setW(m.weight)); }}, [on]); return <div><button class=\"open\" onClick={{() => setOn(true)}}>open {{on ? 'yes' : 'no'}}</button><b id=\"canvas\">{{w}}</b></div>; }}\n"
+                ),
+            ),
+        ]
+    };
+    let page = |name: &str, head: &str, body: &str| {
+        write(
+            root,
+            &format!("src/pages/{name}.tsx"),
+            &format!(
+                "{head}\nexport const dynamic = 'force-static';\nexport default async function P() {{ const t = await Promise.resolve('x'); return <main><h1>{{t}}</h1>{body}</main>; }}\n"
+            ),
+        );
+    };
+    let stage = |from: &str| {
+        format!(
+            "'use client';\nimport {{ useState }} from 'react';\nimport {{ Viewer }} from '{from}';\nexport function Stage() {{ const [n, setN] = useState(0); return <section><button id=\"stage\" onClick={{() => setN(n + 1)}}>stage {{n}}</button><Viewer /></section>; }}\n"
+        )
+    };
+    for (kind, text) in viewer("./canvas") {
+        write(root, &format!("src/ui/viewer-{kind}.tsx"), &text);
+        write(
+            root,
+            &format!("src/ui/stage-{kind}.tsx"),
+            &stage(&format!("./viewer-{kind}")),
+        );
+        page(
+            kind,
+            &format!("import {{ Stage }} from '../ui/stage-{kind}';"),
+            "<Stage />",
+        );
+    }
+    // The viewer in a workspace package, linked from outside the project.
+    let package = root.join("packages/viewer");
+    for (file, text) in [
+        (
+            "package.json",
+            r#"{"name":"@site/viewer","version":"1.0.0","type":"module","exports":{".":"./src/index.ts"}}"#.to_owned(),
+        ),
+        ("src/index.ts", "export { Viewer } from './viewer';\n".to_owned()),
+        ("src/viewer.tsx", viewer("./canvas")[0].1.clone()),
+        (
+            "src/canvas.tsx",
+            std::fs::read_to_string(root.join("src/ui/canvas.tsx")).unwrap(),
+        ),
+    ] {
+        write(&package, file, &text);
+    }
+    link_package(root, "@site/viewer", &package);
+    write(root, "src/ui/stage-package.tsx", &stage("@site/viewer"));
+    page(
+        "package",
+        "import { Stage } from '../ui/stage-package';",
+        "<Stage />",
+    );
+    page(
+        "both",
+        "import { Stage } from '../ui/stage-lazy';\nimport { Viewer } from '../ui/viewer-lazy';",
+        "<Stage /><p id=\"own\"><Viewer /></p>",
+    );
+    // Lazy in the page itself, and a schedule.
+    page(
+        "own-lazy",
+        "import { lazy } from 'react';\nconst Canvas = lazy(() => import('../ui/canvas'));",
+        "<Canvas />",
+    );
+    page(
+        "idle",
+        "import Canvas from '../ui/canvas';",
+        "<Canvas client:idle />",
+    );
+    (dir, cfg)
+}
+
+/// A component that only puts the handlers of its props on an element is an
+/// island where a prop turns one on, and markup elsewhere.
+#[test]
+fn handlers_from_props_make_an_island_only_where_they_are_on() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-prop-events");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    write(
+        root,
+        "src/ui/btn.tsx",
+        "export function Btn(props: any) { const { loading, onClick, children, ...rest } = props; const guard = (e: any) => { if (props.loading) e.preventDefault(); }; return <button {...rest} onClick={loading === undefined ? onClick : guard}>{children}</button>; }\n",
+    );
+    write(
+        root,
+        "src/ui/counter.tsx",
+        "import { useState } from 'react';\nexport function Counter() { const [n, setN] = useState(0); return <i onClick={() => setN(n + 1)}>{n}</i>; }\n",
+    );
+    for (page, body) in [
+        (
+            "plain",
+            "<form action=\"/x\"><Btn type=\"submit\" title={t}>Go</Btn></form>",
+        ),
+        ("busy", "<Btn loading={t === 'x'}>Go</Btn>"),
+        ("inside", "<Btn type=\"submit\">Go <Counter /></Btn>"),
+    ] {
+        write(
+            root,
+            &format!("src/pages/{page}.tsx"),
+            &format!(
+                "import {{ Btn }} from '../ui/btn';\nimport {{ Counter }} from '../ui/counter';\nexport const dynamic = 'force-static';\nexport default async function P() {{ const t = await Promise.resolve('x'); return <main>{body}</main>; }}\n"
+            ),
+        );
+    }
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    for (page, islands) in [("plain", 0), ("busy", 1), ("inside", 1)] {
+        let html = read(&cfg.out_dir, &format!("{page}/index.html"));
+        let body = root_html(&html);
+        assert_eq!(caps(body).len(), islands, "{page}: {html}");
+        assert!(body.contains("<button") && body.contains("Go"), "{html}");
+        let built = out
+            .pages
+            .iter()
+            .find(|p| p.route == format!("/{page}/"))
+            .unwrap();
+        assert_eq!(built.scripts.is_empty(), islands == 0, "{page}: {built:?}");
+    }
+    // The server has no `reset` for an error page: no script for it.
+    write(
+        root,
+        "src/pages/_layout.tsx",
+        "export default async function L({ children }: any) { return <div>{children}</div>; }\n",
+    );
+    write(
+        root,
+        "src/pages/error.tsx",
+        "import { Btn } from '../ui/btn';\nexport default function E({ reset }: any) { return <main><button onClick={reset}>a</button><Btn onClick={reset}>b</Btn></main>; }\n",
+    );
+    let (pages, _) = krate_bundler::app::discover_pages(&cfg.pages_dir);
+    let mut error = pages.iter().find(|p| p.route == "/plain/").unwrap().clone();
+    error.route = "/__500/".into();
+    error.slug = "error".into();
+    error.source = root.join("src/pages/error.tsx");
+    error.html_file = "500.html".into();
+    let mut cfg = cfg.clone();
+    cfg.pages = Some(vec![error]);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let error = out
+        .pages
+        .iter()
+        .find(|p| p.html_file == "500.html")
+        .unwrap();
+    assert!(error.scripts.is_empty(), "{error:?}");
+}
+
+/// What a client component renders is part of its island, and what is loaded
+/// lazily stays out of what the page loads up front.
+#[test]
+fn only_the_server_tree_starts_islands_and_lazy_code_stays_lazy() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = heavy_site("async-islands-heavy");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let heavy: Vec<&str> = out
+        .client
+        .files
+        .iter()
+        .filter(|f| String::from_utf8_lossy(&f.contents).contains("HEAVY_CANVAS"))
+        .map(|f| f.path.as_str())
+        .collect();
+    assert!(!heavy.is_empty());
+    for (page, islands) in [
+        ("lazy", 1),
+        ("effect", 1),
+        ("package", 1),
+        ("both", 2),
+        ("own-lazy", 1),
+        ("idle", 1),
+    ] {
+        let html = read(&cfg.out_dir, &format!("{page}/index.html"));
+        assert_eq!(caps(root_html(&html)).len(), islands, "{page}: {html}");
+        let built = out
+            .pages
+            .iter()
+            .find(|p| p.route == format!("/{page}/"))
+            .unwrap();
+        for file in &heavy {
+            assert!(!html.contains(file), "{page} preloads {file}: {html}");
+            assert!(
+                !built.scripts.iter().any(|s| s.contains(file)),
+                "{page}: {:?}",
+                built.scripts
+            );
+        }
+        // The island table: each entry is a module of its own.
+        let entry = out.client.entry(page).unwrap();
+        let mut up_front = BTreeSet::new();
+        for file in out.client.static_closure(&entry.path) {
+            let modules = &out.client.file(&file).unwrap().modules;
+            up_front.extend(
+                modules
+                    .iter()
+                    .filter(|m| m.contains("krate:server-island/"))
+                    .cloned(),
+            );
+        }
+        let lazy = matches!(page, "own-lazy" | "idle");
+        assert_eq!(
+            up_front.len(),
+            if lazy { 0 } else { islands },
+            "{page}: {up_front:?}"
+        );
+    }
+}
+
+#[test]
+fn lazy_code_of_islands_loads_in_the_browser_when_it_is_used() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (_dir, cfg) = heavy_site("async-islands-heavy-browser");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let stage = [
+        serde_json::json!({ "click": "#stage" }),
+        serde_json::json!({ "text": "#stage", "is": "stage 1" }),
+        serde_json::json!({ "click": "section .open" }),
+        serde_json::json!({ "text": "section .open", "is": "open yes" }),
+        serde_json::json!({ "wait": "#canvas" }),
+    ];
+    let canvas = [
+        serde_json::json!({ "until": "document.querySelector('#canvas')?.textContent === 'canvas 0'" }),
+        serde_json::json!({ "until": "(document.querySelector('#canvas').click(), document.querySelector('#canvas').textContent !== 'canvas 0')" }),
+    ];
+    let steps = |parts: &[&[serde_json::Value]]| parts.concat();
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([
+            { "path": "/lazy/", "steps": steps(&[&stage, &canvas]) },
+            { "path": "/package/", "steps": steps(&[&stage, &canvas]) },
+            { "path": "/effect/", "steps": steps(&[&stage, &[serde_json::json!({ "until": "document.querySelector('#canvas').textContent === 'HEAVY_CANVAS'" })]]) },
+            { "path": "/both/", "steps": steps(&[&stage, &canvas, &[
+                serde_json::json!({ "click": "#own .open" }),
+                serde_json::json!({ "text": "#own .open", "is": "open yes" })
+            ]]) },
+            { "path": "/own-lazy/", "steps": steps(&[&canvas]) },
+            { "path": "/idle/", "steps": steps(&[&canvas]) }
         ]),
     );
     assert_clean(&r);
