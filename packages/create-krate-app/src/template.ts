@@ -1,26 +1,6 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from 'node:fs';
-import { basename, dirname, extname, join, relative } from 'node:path';
-import { escapeDisplayName } from './escape.js';
-
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.krate']);
-const TEXT_EXT = new Set([
-  '', '.json', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.md', '.mdx',
-  '.css', '.html', '.htm', '.svg', '.txt', '.yml', '.yaml', '.toml', '.xml',
-  '.map', '.webmanifest', '.go', '.mod', '.sum',
-]);
-
-// npm renames `.gitignore` to `.npmignore` and may omit dotfiles when packing,
-// so templates ship dotless filenames and we restore the leading dot on copy.
-const DOTFILE_RENAMES: Record<string, string> = {
-  gitignore: '.gitignore',
-};
+import { join } from 'node:path';
+import { addYarnFiles, editJson, renderTemplates, type FileMap } from './files.js';
+import type { PackageManager } from './pm.js';
 
 // mcpConfig is the Claude Code `.mcp.json` for a new app. krate is a local
 // dependency, not on PATH, so clients start it through `npx --no`, which runs
@@ -42,53 +22,9 @@ export function mcpConfig(platform: NodeJS.Platform): string {
   return `${JSON.stringify({ mcpServers: { krate: launch } }, null, 2)}\n`;
 }
 
-export function templateDestRel(rel: string): string {
-  const renamed = DOTFILE_RENAMES[basename(rel)];
-  if (!renamed) return rel;
-  const dir = dirname(rel);
-  return dir === '.' ? renamed : join(dir, renamed);
-}
+export type TemplateName = 'react' | 'krate' | 'dashboard';
 
-function walkDir(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkDir(full));
-    else out.push(full);
-  }
-  return out;
-}
-
-export function copyTemplate(
-  templateDir: string,
-  destDir: string,
-  vars: Record<string, string>,
-): void {
-  if (!existsSync(templateDir)) {
-    throw new Error(`Template directory not found: ${templateDir}`);
-  }
-  for (const src of walkDir(templateDir)) {
-    const rel = relative(templateDir, src);
-    const dest = join(destDir, templateDestRel(rel));
-    mkdirSync(dirname(dest), { recursive: true });
-    if (!TEXT_EXT.has(extname(src).toLowerCase())) {
-      copyFileSync(src, dest);
-      continue;
-    }
-    let content = readFileSync(src, 'utf-8');
-    const ext = extname(src);
-    for (const [key, value] of Object.entries(vars)) {
-      const v = key === '__PROJECT_DISPLAY_NAME__' ? escapeDisplayName(ext, value) : value;
-      content = content.split(key).join(v);
-    }
-    writeFileSync(dest, content);
-  }
-}
-
-export type TemplateName = 'react' | 'krate';
-
-export const TEMPLATE_NAMES: readonly TemplateName[] = ['react', 'krate'];
+export const TEMPLATE_NAMES: readonly TemplateName[] = ['react', 'krate', 'dashboard'];
 export const DEFAULT_TEMPLATE: TemplateName = 'react';
 
 // Returns the template for a user-supplied value, or undefined when it is not
@@ -98,28 +34,48 @@ export function parseTemplate(value: string): TemplateName | undefined {
   return (TEMPLATE_NAMES as readonly string[]).includes(v) ? (v as TemplateName) : undefined;
 }
 
-// Maps an interactive answer ("", "1", "2", "react", "krate") to a template.
+// Maps an interactive answer ("", "1" to "3", or a name) to a template.
 // An empty answer picks the default; anything unrecognised returns undefined.
 export function parseTemplateAnswer(answer: string): TemplateName | undefined {
   const a = answer.trim().toLowerCase();
   if (a === '') return DEFAULT_TEMPLATE;
-  if (a === '1') return 'react';
-  if (a === '2') return 'krate';
-  return parseTemplate(a);
+  return TEMPLATE_NAMES[Number(a) - 1] ?? parseTemplate(a);
 }
 
 // templateDirs lists the directories that make up a template, in copy order:
-// the shared `base` files first, then the template's own files, which win on
-// conflict.
-export function templateDirs(templatesRoot: string, name: TemplateName): string[] {
-  return [join(templatesRoot, 'base'), join(templatesRoot, name)];
+// the shared `base` files first, then the template's own files and the Tailwind
+// stylesheet, which win on conflict.
+export function templateDirs(templatesRoot: string, name: TemplateName, tailwind = false): string[] {
+  const dirs = [join(templatesRoot, 'base'), join(templatesRoot, name)];
+  return tailwind ? [...dirs, join(templatesRoot, name === 'dashboard' ? 'dashboard-tailwind' : 'tailwind')] : dirs;
 }
 
-export function copyScaffold(
-  templatesRoot: string,
-  name: TemplateName,
-  destDir: string,
-  vars: Record<string, string>,
-): void {
-  for (const dir of templateDirs(templatesRoot, name)) copyTemplate(dir, destDir, vars);
+/** What a starter adds besides files, written like an add-on's addon.json, or null. */
+export function starterManifest(templatesRoot: string, name: TemplateName): string | null {
+  return name === 'dashboard' ? join(templatesRoot, 'dashboard.json') : null;
+}
+
+export interface ProjectOptions {
+  template: TemplateName;
+  packageManager: PackageManager;
+  /** Where the project goes; what is above it matters to yarn. */
+  targetDir: string;
+  tailwind?: boolean;
+  vars: Record<string, string>;
+  platform?: NodeJS.Platform;
+}
+
+/** Every file of a new project. */
+export function projectFiles(templatesRoot: string, opts: ProjectOptions): FileMap {
+  const files = renderTemplates(templateDirs(templatesRoot, opts.template, opts.tailwind), opts.vars, opts.packageManager);
+  files.set('.mcp.json', mcpConfig(opts.platform ?? process.platform));
+  if (opts.tailwind) {
+    editJson(files, '.vscode/extensions.json', (v) => v.recommendations.push('bradlc.vscode-tailwindcss'));
+    // The CSS checker of VS Code does not know @theme, @utility and @apply.
+    editJson(files, '.vscode/settings.json', (v) => {
+      v['css.lint.unknownAtRules'] = 'ignore';
+    });
+  }
+  if (opts.packageManager === 'yarn') addYarnFiles(files, opts.targetDir);
+  return files;
 }

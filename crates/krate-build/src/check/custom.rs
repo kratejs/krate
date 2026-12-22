@@ -77,8 +77,8 @@ fn open(module: &str, cfg: &CheckConfig) -> Result<Session, String> {
         await_jobs: true,
         node_shims: true,
         console: Some(Arc::new(move |level, line| match level {
-            krate_jseval::ConsoleLevel::Log => eprintln!("  [check:{name}] {line}"),
-            _ => eprintln!("  \x1b[33m[check:{name}]\x1b[0m {line}"),
+            krate_jseval::ConsoleLevel::Log => krate_diag::errln!("  [check:{name}] {line}"),
+            _ => krate_diag::errln!("  \x1b[33m[check:{name}]\x1b[0m {line}"),
         })),
         ..Default::default()
     };

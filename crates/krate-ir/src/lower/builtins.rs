@@ -3,7 +3,7 @@
 
 use krate_eval::{Env, Value};
 use oxc_ast::ast::JSXElement;
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, Span};
 
 use super::Lowerer;
 use super::jsx::{PropEntry, Props, is_truthy};
@@ -28,7 +28,7 @@ const IMAGE_ONLY_PROPS: &[&str] = &[
 ];
 
 impl<'a> Lowerer<'a, '_> {
-    fn synthetic(&self, name: &'a str, v: &str, span: oxc_span::Span) -> PropEntry<'a> {
+    fn synthetic(&self, name: &'a str, v: &str, span: Span) -> PropEntry<'a> {
         PropEntry {
             name,
             value: Some(Value::str(v.to_owned())),
@@ -81,9 +81,18 @@ impl<'a> Lowerer<'a, '_> {
                 // renderer writes the fallback instead.
                 self.suspense.push(false);
                 self.suspense_runtime.push(false);
+                // The expressions written in the content ran already, those
+                // of its components run now. A boundary inside takes its own.
+                let content = Span::new(el.opening_element.span.end, el.span.end);
+                let reads = std::mem::take(&mut self.host.borrow_mut().loading_reads);
+                let (inside, outside) = reads
+                    .into_iter()
+                    .partition(|(at, read)| *at == m && content.contains_inclusive(*read));
+                self.host.borrow_mut().loading_reads = inside;
                 let mut c = Vec::new();
                 self.lower_children(m, &el.children, scope, &mut c);
-                let suspended = self.suspense.pop().unwrap_or(false);
+                let loading = std::mem::replace(&mut self.host.borrow_mut().loading_reads, outside);
+                let suspended = self.suspense.pop().unwrap_or(false) || !loading.is_empty();
                 runtime = self.suspense_runtime.pop().unwrap_or(false);
                 suspense_shown = suspended;
                 children = self.nodes(c);
@@ -379,8 +388,7 @@ impl<'a> Lowerer<'a, '_> {
             return;
         }
         if taken.is_none() {
-            self.unresolved += 1;
-            self.unknown_regions.push((m, el.span));
+            self.leave_out(m, el.span);
         }
         let region = self.region(&deps, expr, expr.map_or(el.span, GetSpan::span));
         out.push(Node::Cond(self.alloc.alloc(Cond {
@@ -437,8 +445,7 @@ impl<'a> Lowerer<'a, '_> {
         let (items, keyed) = match mapped.as_ref().and_then(|v| self.list_items(m, v)) {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {
-                self.unresolved += 1;
-                self.unknown_regions.push((m, el.span));
+                self.leave_out(m, el.span);
                 (Initial::Unknown, false)
             }
         };

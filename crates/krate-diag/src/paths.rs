@@ -56,7 +56,11 @@ pub fn native(path: impl Into<PathBuf>) -> PathBuf {
 #[doc(hidden)]
 pub fn file_url(path: impl AsRef<Path>) -> String {
     let p = path.as_ref().to_string_lossy().replace('\\', "/");
-    let mut out = String::from(if p.starts_with('/') { "file://" } else { "file:///" });
+    let mut out = String::from(if p.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for b in p.bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~:@".contains(&b) {
             out.push(b as char);
@@ -103,7 +107,11 @@ pub fn link_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<
                 .arg(link)
                 .arg(&target)
                 .output()?;
-            if made.status.success() { Ok(()) } else { Err(e) }
+            if made.status.success() {
+                Ok(())
+            } else {
+                Err(e)
+            }
         })
     }
     #[cfg(not(any(unix, windows)))]

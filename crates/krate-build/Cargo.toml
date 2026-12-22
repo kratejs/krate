@@ -45,6 +45,7 @@ rayon = "1"
 roxmltree = "0.21"
 scraper = "0.29"
 rustls-native-certs = "0.8"
+webpki-roots = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -52,10 +53,11 @@ tempfile = "3"
 # pagefind needs tokio's file and io helpers, which only its server feature turns on.
 tokio = { version = "1", default-features = false, features = ["rt", "io-util", "fs", "sync"], optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+toml = "1"
 webp = { version = "0.3", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [[example]]
 name = "compare"

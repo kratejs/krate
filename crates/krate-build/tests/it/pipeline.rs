@@ -9,9 +9,7 @@ use krate_build::{BuildOptions, Builder};
 mod warm;
 
 fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn runtime_built() -> bool {
@@ -216,7 +214,8 @@ fn output_is_the_same_on_every_thread_count() {
     let mut snaps = Vec::new();
     // The page pool and the bundler's pool, varied independently.
     for (threads, bundler) in [(1, 1), (2, 8), (8, 1), (8, 8), (1, 4)] {
-        let root = project(&format!("threads-{threads}-{bundler}"));
+        // At one path: server bundles name their sources by it.
+        let root = project("threads");
         link_runtime(&root);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -1263,6 +1262,137 @@ fn async_layouts_build() {
     assert!(root.join("dist/a/b/page/index.html").is_file());
 }
 
+/// `<Icon>` in pages a server bundle renders: per request, and async ones at
+/// build time. Their bundle has the icons the code can name, the static
+/// render's markup, and an icon that does not exist fails the build.
+#[test]
+fn icons_in_pages_rendered_by_a_server_bundle() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("server-icons");
+    link_runtime(&root);
+    for name in ["star", "moon", "gear"] {
+        write(
+            &root,
+            &format!("icons/{name}.svg"),
+            &format!(
+                "<svg viewBox=\"0 0 16 16\" fill=\"currentColor\"><path id=\"{name}\" d=\"M0 0h1\"/></svg>"
+            ),
+        );
+    }
+    write(
+        &root,
+        "src/lib/nav.ts",
+        "export const nav = [{ title: 'Moon', icon: 'moon' }];\n",
+    );
+    write(
+        &root,
+        "src/components/Toggle.tsx",
+        "import { useState } from 'react';\nexport function Toggle() { const [on, setOn] = useState(false); return <button onClick={() => setOn(!on)}><Icon name={on ? 'moon' : 'gear'} /></button>; }\n",
+    );
+    let body = "<main><Icon name=\"star\" size={20} className=\"big\" />{nav.map((n) => <i><Icon name={n.icon} /></i>)}<Toggle /></main>";
+    let head =
+        "import { nav } from '../lib/nav';\nimport { Toggle } from '../components/Toggle';\n";
+    write(
+        &root,
+        "src/pages/static.tsx",
+        "export default function S() { return <main><Icon name=\"star\" size={20} className=\"big\" /></main>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/live.tsx",
+        &format!(
+            "{head}export const dynamic = 'force-dynamic';\nexport default async function L({{ searchParams }}) {{ return <>{body}<Icon name={{(await searchParams).glyph}} /><Icon name={{['st', 'ar'].join('')}} /></>; }}\n"
+        ),
+    );
+    write(
+        &root,
+        "src/pages/pinned.tsx",
+        &format!(
+            "{head}export const dynamic = 'force-static';\nexport default async function P() {{ return {body}; }}\n"
+        ),
+    );
+    write(
+        &root,
+        "src/pages/sync.tsx",
+        "export const dynamic = 'force-dynamic';\nexport default function S() { return <main><Icon name=\"star\" size={20} className=\"big\" /></main>; }\n",
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let render = |page: &str| {
+        let file = krate_diag::paths::file_url(
+            root.join(format!("dist/.krate/server-bundles/{page}.server.mjs")),
+        );
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({file:?}); process.stdout.write(await m.render({{ searchParams: {{ glyph: 'gone' }} }}));"
+            ))
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        (
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        )
+    };
+    let html = read(&root, "dist/static/index.html");
+    let at = html.find("<svg").expect("an svg in the static page");
+    let star = &html[at..at + html[at..].find("</svg>").unwrap() + "</svg>".len()];
+    assert!(star.contains("width=\"20\"") && star.contains("class=\"big\""));
+    let (live, notes) = render("live");
+    let (sync, _) = render("sync");
+    let pinned = read(&root, "dist/pinned/index.html");
+    for (page, html) in [("live", &live), ("sync", &sync), ("pinned", &pinned)] {
+        assert!(html.contains(star), "{page}: {star}\n{html}");
+    }
+    // A name from data, and one from the state of an island (the static
+    // render leaves that one to the browser).
+    for html in [&live, &pinned] {
+        assert!(html.contains("id=\"moon\""), "{html}");
+    }
+    assert!(live.contains("id=\"gear\""), "{live}");
+    assert!(notes.contains("<Icon name=\"gone\">"), "{notes}");
+    // Written on the tag, it has to exist.
+    write(
+        &root,
+        "src/pages/sync.tsx",
+        "export const dynamic = 'force-dynamic';\nexport default async function S() {\n  return <main><Icon name=\"gone\" /></main>;\n}\n",
+    );
+    let failed = builder(&root)
+        .build(&BuildOptions::default())
+        .expect_err("an icon that does not exist");
+    let d = failed
+        .diagnostics
+        .iter()
+        .find(|d| d.code.0 == "KR8840")
+        .unwrap_or_else(|| panic!("{:#?}", failed.diagnostics));
+    assert!(d.file.ends_with("sync.tsx") && d.line == 3, "{d:#?}");
+    // An edit of a project icon reaches the prerendered page.
+    write(
+        &root,
+        "src/pages/sync.tsx",
+        "export default function S() { return <p>x</p>; }\n",
+    );
+    write(
+        &root,
+        "icons/star.svg",
+        "<svg viewBox=\"0 0 16 16\" fill=\"currentColor\"><path id=\"newstar\" d=\"M0 0h1\"/></svg>",
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(read(&root, "dist/pinned/index.html").contains("id=\"newstar\""));
+    assert!(render("live").0.contains("id=\"newstar\""));
+}
+
 /// A stylesheet of a workspace package (linked into node_modules from
 /// outside the project, as pnpm does) has its relative `@import`s
 /// inlined, whether a page imports it or another stylesheet does.
@@ -1743,6 +1873,92 @@ fn after_build_reads_the_staged_output() {
     );
 }
 
+/// KR8011 names an attribute the HTML lacks, as it names content.
+#[test]
+fn attributes_without_a_build_time_value_warn() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("attr-warn");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { createSignal } from '@krate/runtime';\nexport default function P() {\n  const [n, set] = createSignal(0);\n  return <main onClick={() => set(n() + 1)}>\n    <a href={location.origin + '/x'} class={n() ? 'on' : 'off'}>x</a>\n    {location.host}\n  </main>;\n}\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let found: Vec<String> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8011")
+        .map(|d| format!("{}:{} {}", d.line, d.col, d.message.split(':').next().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "5:14 the `href` attribute is missing from the page's HTML",
+            "6:6 `location.host` is missing from the page's HTML",
+        ]
+    );
+}
+
+/// KR8310 is about what the browser and the static HTML get, not about the
+/// modules a page can reach: server code behind barrels that a layout and
+/// client components share is quiet, a read that ships or that the static
+/// render runs is reported.
+#[test]
+fn env_reads_of_server_code_are_quiet() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("env-server");
+    link_runtime(&root);
+    for (file, text) in [
+        ("src/db/index.ts", "const connect = (o: any) => ({ o, rows: () => ['r'], add(v: any) { return v; } });\nexport const db = connect({ url: process.env.DATABASE_URL ?? 'file:local.db', token: process.env.DATABASE_TOKEN });\n"),
+        ("src/server/config.ts", "export const APP = 'App';\nexport const config = { secret: process.env.AUTH_SECRET };\nexport function need(name: string) { return process.env[name]; }\n"),
+        ("src/server/session.ts", "import { config } from './config';\nimport { db } from '../db';\nexport async function session() { return { ok: !!config.secret, rows: db.rows() }; }\n"),
+        ("src/auth/index.ts", "export * from '../server/session';\nexport * from '../server/config';\nexport { role } from './roles';\n"),
+        ("src/auth/roles.ts", "export const role = (r: string) => r.toUpperCase();\n"),
+        ("src/lib/index.ts", "export * from '../auth';\nexport { db } from '../db';\n"),
+        ("src/ui/Button.tsx", "import { createSignal } from '@krate/runtime';\nimport { role } from '../auth';\nexport function Button() { const [n, set] = createSignal(0); return <button onClick={() => set(n() + 1)}>{role('x')}{n()}</button>; }\n"),
+        ("src/pages/_layout.tsx", "import { APP, role } from '../lib';\nexport default function Layout({ children }: any) { return <div><nav>{APP}{role('a')}</nav>{children}</div>; }\n"),
+        ("src/pages/index.tsx", "import { Button } from '../ui/Button';\nexport default function P() { return <main><Button/></main>; }\n"),
+        ("src/pages/notes.tsx", "import { db } from '../lib';\nexport const dynamic = 'force-dynamic';\nasync function add(form: FormData) { 'use server'; db.add([form.get('t'), process.env.MAIL_KEY]); }\nexport default async function P() { return <main>{db.rows().join()}<form action={add}><input name=\"t\"/></form></main>; }\n"),
+        ("src/pages/account.tsx", "import { session } from '../auth';\nimport { Button } from '../ui/Button';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main>{String((await session()).ok)}<Button/></main>; }\n"),
+    ] {
+        write(&root, file, text);
+    }
+    let reads = || {
+        let report = builder(&root)
+            .build(&BuildOptions::default())
+            .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+        let mut found: Vec<String> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_str() == "KR8310")
+            .map(|d| d.env_name.clone())
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(reads(), [""; 0]);
+    // The same modules when their reads do ship or are in the HTML.
+    write(&root, "src/lib/send.ts", "export async function send() { return fetch('/x', { headers: { k: process.env.LEAK_HANDLER ?? '' } }); }\n");
+    write(&root, "src/pages/leak.tsx", "import { send } from '../lib/send';\nimport { config } from '../auth';\nconst site = process.env.LEAK_HTML;\nexport default function P() { return <main onClick={() => send()}>{`${site || ''}/logo.png`}<b onClick={() => alert(config.secret)}>x</b></main>; }\n");
+    write(&root, "src/pages/live.tsx", "export const dynamic = 'force-dynamic';\nexport default function P() { return <main onClick={() => alert(process.env.LEAK_LIVE)}>x</main>; }\n");
+    assert_eq!(
+        reads(),
+        ["AUTH_SECRET", "LEAK_HANDLER", "LEAK_HTML", "LEAK_LIVE"]
+    );
+    // The static HTML has the read as undefined.
+    let html = std::fs::read_to_string(root.join("dist/leak/index.html")).unwrap();
+    assert!(html.contains(">/logo.png<"), "{html}");
+}
+
 /// KR8310: environment reads the defines leave in client or static code
 /// read as undefined, so the build warns, with Go's hint for a twin name
 /// that is set. Build-time exports and server components are quiet.
@@ -2041,4 +2257,140 @@ fn static_get_protects_compressed_siblings_in_both_directions() {
             assert_eq!(snapshot(&dist), previous);
         }
     }
+}
+
+/// The phases a build reports, collected while it runs. The table of
+/// progress is one per process: other tests' builds may be in it too.
+#[test]
+fn a_build_reports_its_phases() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("progress");
+    link_runtime(&root);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let listener = krate_diag::progress::listen();
+    let seen = std::thread::scope(|s| {
+        let sampler = s.spawn(|| {
+            let mut seen = std::collections::BTreeSet::new();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for p in krate_diag::progress::snapshot().children {
+                    assert!(p.done <= p.total, "{p:?}");
+                    seen.insert(p.name);
+                }
+            }
+            seen
+        });
+        let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+            .0
+            .expect("config");
+        let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(report.is_ok());
+        sampler.join().unwrap()
+    });
+    drop(listener);
+    for phase in ["pages", "client bundle", "compression", "publishing"] {
+        assert!(seen.contains(phase), "{phase} is not in {seen:?}");
+    }
+}
+
+/// The message points at the specifier, not at the statement.
+#[test]
+fn an_unresolved_import_points_at_its_specifier() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("unresolved");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/about.tsx",
+        "import {\n  a,\n} from './gone';\nexport { b } from \"../gone too\";\nexport default function A() { return <h1>{a}</h1>; }\n",
+    );
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+        .0
+        .expect("config");
+    let failure = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .err()
+        .expect("the build fails");
+    let mut at: Vec<_> = failure
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR1002")
+        .map(|d| (d.line, d.col, d.message.as_str()))
+        .collect();
+    at.sort();
+    assert_eq!(
+        at,
+        [
+            (3, 8, "could not resolve \"./gone\""),
+            (4, 19, "could not resolve \"../gone too\""),
+        ]
+    );
+}
+
+/// The docs pages as Markdown beside their HTML and in llms-full.txt: only
+/// what visitors may read, without MDX statements, with links that work
+/// anywhere.
+#[test]
+fn docs_pages_have_their_markdown() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let (root, _) = content_project("page-markdown");
+    let config = |docs: &str| {
+        write(
+            &root,
+            "krate.config.ts",
+            &format!(
+                r#"export default {{ basePath: "/site", auth: {{ protect: [{{ source: "/docs/team" }}] }}, plugins: [{{ name: "docs", options: {{ lastUpdated: false, search: {{ enabled: false }}{docs} }} }}, {{ name: "llms", options: {{ baseUrl: "https://e.com" }} }}] }}"#
+            ),
+        );
+        let opts = krate_config::LoadOptions {
+            command: "build".into(),
+            mode: "production".into(),
+            ..Default::default()
+        };
+        let cfg = krate_config::load_with(&root.to_string_lossy(), &opts);
+        Builder::for_project(&root, cfg.0.expect("config"))
+    };
+    write(&root, "src/pages/index.tsx", "export default function Home() { return <p>home</p>; }\n");
+    write(
+        &root,
+        "src/content/docs/guide/start.mdx",
+        "---\r\ntitle: Start: here\r\ndescription: The first steps\r\norder: 3\r\ntags: [a]\r\n---\r\n\r\nimport { Note } from './note';\r\n\r\n# Start\r\n\r\n<Note>Hi</Note>\r\n\r\n[one](../../one/) [file](../one.md#x) [abs](/docs/one/) [out](https://e.com/) [here](#start)\r\n\r\n```js\r\nimport x from './x';\r\n```\r\n",
+    );
+    write(&root, "src/content/docs/guide/note.tsx", "export function Note({ children }) { return <b>{children}</b>; }\n");
+    write(&root, "src/content/docs/wip.md", "---\ntitle: WIP\ndraft: true\n---\nsecret draft\n");
+    write(&root, "src/content/docs/team/pay.md", "---\ntitle: Pay\n---\nsecret pay\n");
+    write(&root, "public/docs/own/index.md", "from public");
+    write(&root, "src/content/docs/own.md", "---\ntitle: Own\n---\nfrom content\n");
+    let builder = config("");
+    builder.build(&BuildOptions::default()).unwrap();
+    assert_eq!(
+        read(&root, "dist/docs/guide/start/index.md"),
+        "---\ntitle: \"Start: here\"\ndescription: \"The first steps\"\n---\n\n# Start\n\n<Note>Hi</Note>\n\n[one](/site/docs/one/) [file](/site/docs/one/#x) [abs](/site/docs/one/) [out](https://e.com/) [here](#start)\n\n```js\nimport x from './x';\n```\n"
+    );
+    assert_eq!(read(&root, "dist/docs/own/index.md"), "from public");
+    for gone in ["dist/docs/wip/index.md", "dist/docs/team/pay/index.md", "dist/docs/tags/a/index.md"] {
+        assert!(!root.join(gone).exists(), "{gone}");
+    }
+    let full = read(&root, "dist/llms-full.txt");
+    assert!(full.contains("# Start: here\n\nURL: https://e.com/site/docs/guide/start/\n\n# Start\n\n<Note>Hi</Note>"), "{full}");
+    assert!(!full.contains("secret") && !full.contains("<p>"), "{full}");
+    assert!(!read(&root, "dist/llms.txt").contains("Pay"));
+    // Turned off: the files go, and the report of the build names them.
+    config(", pageMarkdown: false").build(&BuildOptions::default()).unwrap();
+    assert!(!root.join("dist/docs/guide/start/index.md").exists());
+    let changes = read(&root, "dist/.krate/changes.json");
+    let changes: serde_json::Value = serde_json::from_str(&changes).unwrap();
+    assert!(
+        changes["removed"].as_array().unwrap().iter().any(|f| f == "dist/docs/guide/start/index.md"),
+        "{changes:#}"
+    );
 }

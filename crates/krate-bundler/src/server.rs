@@ -90,7 +90,7 @@ pub fn build_server_bundles(
         } else {
             "server-plain"
         };
-        let out =
+        let mut out =
             match crate::app::bundle_cached(cfg, cache_name, &request(true), bundler, compiler) {
                 Ok(o) => o,
                 Err(_) if group[0].server_islands.is_some() => crate::app::bundle_cached(
@@ -102,19 +102,20 @@ pub fn build_server_bundles(
                 )?,
                 Err(e) => return Err(e),
             };
-        outs.push((out, group));
+        let icons = crate::server_icons::fill(cfg, &group, &mut out, compiler)?;
+        outs.push((out, group, icons));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    for (out, _) in &outs {
+    for (out, _, _) in &outs {
         for f in &out.files {
             let contents = crate::app::server_file(cfg, &f.path, &f.contents);
             write_file(&dir.join(&f.path), &contents)?;
         }
     }
     let mut bundles = Vec::new();
-    for (out, p) in outs
+    for (out, p, icons) in outs
         .iter()
-        .flat_map(|(o, g)| g.iter().map(move |p| (o, *p)))
+        .flat_map(|(o, g, i)| g.iter().map(move |p| (o, *p, i)))
     {
         let entry = out.entry(&p.page.slug).ok_or_else(|| {
             vec![Diagnostic::error(format!(
@@ -127,6 +128,7 @@ pub fn build_server_bundles(
         for f in out.static_closure(&entry.path) {
             let Some(file) = out.file(&f) else { continue };
             for m in &file.modules {
+                let m = &krate_frontend::resolve::file_of_module(m).to_owned();
                 if !PathBuf::from(m).is_absolute() || watch.contains(m) {
                     continue;
                 }
@@ -142,6 +144,11 @@ pub fn build_server_bundles(
         for m in &p.modules {
             if !watch.contains(m) {
                 watch.push(m.clone());
+            }
+        }
+        for f in icons {
+            if !watch.contains(f) {
+                watch.push(f.clone());
             }
         }
         watch.sort();
@@ -275,7 +282,7 @@ pub fn build_server_routes(
         let (secs, warnings) =
             krate_frontend::graph::route::api_max_duration(&ret.program, &src, &path);
         for w in warnings {
-            eprintln!("  {path}: {w}");
+            krate_diag::errln!("  {path}: {w}");
         }
         if secs > 0 {
             built.max_duration.insert(route.clone(), secs);
@@ -303,9 +310,14 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
     req.virtual_modules.insert(
         RUNTIME_TAGS.into(),
         format!(
-            "export * from {:?};\nexport {{ Head, Suspense, Script, Style, Link, Image, Icon, SyntaxHighlight }} from \"@krate/runtime/server\";\n",
-            cfg.runtime_dist.join("index.js").to_string_lossy()
+            "export * from {:?};\nexport {{ Head, Suspense, Script, Style, Link, Image, SyntaxHighlight }} from \"@krate/runtime/server\";\nexport {{ Icon }} from {:?};\n",
+            cfg.runtime_dist.join("index.js").to_string_lossy(),
+            crate::server_icons::MODULE
         ),
+    );
+    req.virtual_modules.insert(
+        crate::server_icons::MODULE.into(),
+        crate::server_icons::SOURCE.into(),
     );
     req.alias
         .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
@@ -329,8 +341,14 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
 
 pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let page = p.page.source.to_string_lossy();
+    // Its metadata and settings stay the page module's.
+    let host = p
+        .server_islands
+        .as_ref()
+        .and_then(crate::server_islands::AsyncIslands::krate_page_host);
+    let rendered = host.as_deref().unwrap_or(&page);
     let mut out = format!(
-        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
     );
     // The metadata of the layouts and the page (outermost first), resolved
     // per request with the runtime's rules.
@@ -352,8 +370,13 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
         out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
         tree = format!(
-            "jsx({}, {{ children: {tree} }})",
-            crate::app::layout_ref(p, i)
+            "jsx({}, {{ children: {tree}{} }})",
+            crate::app::layout_ref(p, i),
+            if p.layout_params.get(i).copied().unwrap_or(false) {
+                ", params: props.params ?? {}"
+            } else {
+                ""
+            }
         );
     }
     out.push_str(&format!(

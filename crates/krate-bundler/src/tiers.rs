@@ -129,6 +129,8 @@ pub struct TierAnalyzer {
     generated: Option<RwLock<FxHashMap<String, GeneratedSource>>>,
     /// Server action modules and the runtime module their proxies import.
     actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
+    /// The project's directory, which names made of paths leave out.
+    root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for TierAnalyzer {
@@ -143,6 +145,7 @@ impl TierAnalyzer {
             sources: None,
             generated: None,
             actions: None,
+            root: None,
             resolver,
             react_islands,
             packages: RwLock::default(),
@@ -160,6 +163,43 @@ impl TierAnalyzer {
 
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
+    }
+
+    /// Sets the project's directory (see [`Self::stable_path`]).
+    pub fn with_root(mut self, root: &Path) -> Self {
+        self.root = Some(root.to_path_buf());
+        self
+    }
+
+    /// The path of a module from the project's directory, with `/`: what ids
+    /// and class names are made of, so a copy of the project in another
+    /// directory gives the same files.
+    pub fn stable_path(&self, path: &str) -> String {
+        let file = Path::new(path);
+        let real = self
+            .root
+            .as_deref()
+            .and_then(|r| krate_diag::paths::canonicalize(r).ok());
+        for root in self.root.iter().chain(&real) {
+            if let Ok(rel) = file.strip_prefix(root) {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
+        // A workspace package beside the project.
+        let Some(root) = real.or_else(|| self.root.clone()) else {
+            return path.to_owned();
+        };
+        let shared = root
+            .components()
+            .zip(file.components())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if shared == 0 {
+            return path.to_owned();
+        }
+        let up = root.components().count() - shared;
+        let rest: PathBuf = file.components().skip(shared).collect();
+        format!("{}{}", "../".repeat(up), rest.to_string_lossy()).replace('\\', "/")
     }
 
     /// Evicts cached module imports for `paths` and clears derived tier maps
@@ -308,6 +348,56 @@ impl TierAnalyzer {
         found
     }
 
+    /// Reports whether a module needs the server when it runs: it, or a
+    /// module or package it imports, imports a Node built-in, or project code
+    /// reads an environment variable that `defines` does not make public.
+    /// Client components are not followed: they run in the browser.
+    pub(crate) fn needs_server(&self, path: &str, defines: &crate::defines::Defines) -> bool {
+        // Enough to find the entry of a driver; a package that needs more is
+        // taken to run anywhere.
+        const PACKAGE_FILES: usize = 300;
+        let mut seen = BTreeSet::new();
+        let mut packages = 0;
+        let mut pending = std::collections::VecDeque::from([path.to_owned()]);
+        while let Some(file) = pending.pop_front() {
+            if !seen.insert(file.clone()) || !is_script(&file) {
+                continue;
+            }
+            let package = in_node_modules(&file);
+            packages += usize::from(package);
+            if packages > PACKAGE_FILES {
+                return false;
+            }
+            let imports = self.imports_of(&file);
+            if imports.client {
+                continue;
+            }
+            let built_in = |s: &String| krate_frontend::resolve::is_node_builtin(s);
+            if imports.specifiers.iter().any(built_in)
+                || !package
+                    && self
+                        .read_module(&file)
+                        .is_ok_and(|s| crate::defines::reads_private(&s, defines))
+            {
+                return true;
+            }
+            // Krate's own packages have entries for both sides.
+            let krate = |t: &str| {
+                self.metadata(t)
+                    .is_some_and(|p| p.name.starts_with("@krate/"))
+            };
+            pending.extend(
+                imports
+                    .imports
+                    .iter()
+                    .map(|(target, _)| target)
+                    .filter(|t| !krate(t))
+                    .cloned(),
+            );
+        }
+        false
+    }
+
     /// Reads modules the embedder compiles (Markdown) through `sources`.
     pub fn with_sources(mut self, sources: Option<Arc<dyn crate::sources::ModuleSource>>) -> Self {
         self.sources = sources;
@@ -454,6 +544,48 @@ impl TierAnalyzer {
         }))
     }
 
+    /// Whether `path` is in an installed package of components written for
+    /// the Krate runtime: compiled code, which does not tell its client
+    /// components from the others.
+    pub(crate) fn is_runtime_package(&self, path: &str) -> bool {
+        if !in_node_modules(path) || crate::client::is_krate_package_source(self, path) {
+            return false;
+        }
+        let Some(package) = self.package_of(path) else {
+            return false;
+        };
+        if package.tier != Tier::Krate
+            || matches!(
+                package.name.as_str(),
+                "@krate/runtime" | "@krate/core" | "@krate/plugin" | "@krate/auth"
+            )
+        {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![path.to_owned()];
+        while let Some(file) = pending.pop() {
+            if !is_script(&file) || !seen.insert(file.clone()) {
+                continue;
+            }
+            let imports = self.imports_of(&file);
+            if imports.specifiers.iter().any(|s| {
+                s == "@krate/runtime"
+                    || s.starts_with("@krate/runtime/") && !s.starts_with("@krate/runtime/server")
+            }) {
+                return true;
+            }
+            pending.extend(
+                imports
+                    .targets
+                    .iter()
+                    .filter(|t| self.package_of(t).is_some_and(|p| p.root == package.root))
+                    .cloned(),
+            );
+        }
+        false
+    }
+
     fn package_uses_react(&self, path: &str, root: &Path) -> bool {
         if let Some(&cached) = self
             .package_reaches
@@ -565,6 +697,16 @@ impl TierAnalyzer {
     /// The files a module's imports resolve to.
     pub fn import_targets(&self, path: &str) -> Vec<String> {
         self.imports_of(path).targets.clone()
+    }
+
+    /// The static imports of a module: (resolved path, names imported).
+    pub(crate) fn static_imports(&self, path: &str) -> Vec<(String, Vec<String>)> {
+        self.imports_of(path).imports.clone()
+    }
+
+    /// Whether a module starts with "use client".
+    pub(crate) fn is_client_module(&self, path: &str) -> bool {
+        self.imports_of(path).client
     }
 
     /// Reports whether `path` directly imports React/Preact or any `node_modules`
@@ -763,8 +905,13 @@ impl TierAnalyzer {
         while let Some(file) = pending.pop() {
             if seen.insert(file.clone()) && is_script(&file) {
                 for (target, _) in &self.imports_of(&file).imports {
-                    if !in_node_modules(target) && is_script(target) {
-                        pending.push(target.clone());
+                    let file = krate_frontend::resolve::file_of_module(target);
+                    if !in_node_modules(file)
+                        && (is_script(target)
+                            || crate::client::is_asset(target)
+                            || target.ends_with(".json"))
+                    {
+                        pending.push(file.to_owned());
                     }
                 }
             }

@@ -195,7 +195,7 @@ impl Redis {
             Ok((n, _)) if n as f64 <= max => Some(ALLOWED),
             Ok((_, ttl)) => Some(refused(Duration::from_millis(ttl.max(0) as u64))),
             Err(e) => {
-                eprintln!("  [krate] auth rate limit: {e}; counting in this process");
+                krate_diag::errln!("  [krate] auth rate limit: {e}; counting in this process");
                 if let Ok(mut p) = self.paused.lock() {
                     *p = Some(Instant::now() + REDIS_PAUSE);
                 }

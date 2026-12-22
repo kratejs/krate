@@ -215,6 +215,13 @@ build time for every returned param set (with `params` readable both as
 `headers()`, `cookies()`, or `searchParams` stay request-time (or report
 `KR7103` under `output: "static"`).
 
+A layout gets the same `params` as the page it wraps, so
+`src/pages/[locale]/_layout.tsx` reads `params.locale`, and `params.id` too when
+the page below it has one. On a page without dynamic segments they are `{}`.
+In the browser, `params` and
+[`useParams()`](/docs/reference/runtime-api/#router-hooks) follow the URL across
+client navigations.
+
 ## Client-side data (`createResource`)
 
 ```typescript
@@ -244,6 +251,156 @@ export default function User({ id }) {
   );
 }
 ```
+
+Inside `<Suspense>`, reading the data while it loads shows the fallback, so the
+component needs no loading state of its own:
+
+```tsx
+import { createResource, Suspense } from '@krate/runtime';
+
+function Profile() {
+  const [user] = createResource(undefined, fetchMe);
+  return <h1>{user().name}</h1>;
+}
+
+<Suspense fallback={<p>Loading...</p>}><Profile /></Suspense>
+```
+
+A third argument turns on the features below. Each one is off until you ask for
+it, and a page that uses none of them ships none of their code.
+
+### Share data between components
+
+Give a resource a `key`. Resources with the same key and the same source value
+share the data, one request, and every update:
+
+```tsx
+function useUser(id: () => number) {
+  return createResource(id, fetchUser, { key: 'user' });
+}
+```
+
+The source value is part of the key: `useUser` with id 7 is the entry
+`['user', 7]`. Use a list for more parts: `key: ['team', teamId]`.
+
+A component that starts reading an entry shows its data at once. If the data is
+older than `staleTime`, it is also requested again in the background.
+
+| Option | Default | |
+|--------|---------|---|
+| `key` | none | Name of the shared entry: a string, a number or a list |
+| `staleTime` | `5000` | Age in ms after which data is requested again |
+| `keepFor` | `300000` | How long an entry stays after its last reader is gone, in ms |
+
+After a change, mark the data out of date with `invalidateResources`:
+
+```ts
+import { invalidateResources } from '@krate/runtime';
+
+await invalidateResources('user');                      // every user
+await invalidateResources(['user', 7]);                 // user 7, and keys below it
+await invalidateResources(['user', 7], { exact: true }); // only ['user', 7]
+await invalidateResources();                            // everything with a key
+```
+
+Entries on the page are requested again, the others are forgotten. The promise
+resolves when the new data is there.
+
+Entries live in the browser tab. Nothing is shared between requests on the
+server.
+
+### Start with data you already have
+
+Pass data from the server, or any value, as `initialData`. The resource is ready
+from the first render: no loading state and no first request.
+
+```tsx
+const [user] = createResource(id, fetchUser, {
+  initialData: props.user,
+  refreshInitialData: true, // optional: also request it once in the background
+});
+```
+
+`initialData` belongs to the first source value; when the source changes, the
+new data is requested as usual. With a `key`, shared data that is already there
+wins over it. `undefined` means there is no initial data; `null` is a value.
+
+### Try again after a failure
+
+```tsx
+createResource(id, fetchUser, { retry: 3 });
+```
+
+The waits are about 1, 2 and 4 seconds, up to 30, with a random part so that
+visitors do not all come back at once. The resource stays in its loading state
+until the last try has failed. Aborted requests are never tried again.
+
+Throw the response to let the resource read it. A `Retry-After` header then
+sets the wait, and a 4xx status other than 408 and 429 is not tried again:
+
+```ts
+async function fetchUser(id: number, { signal } = {}) {
+  const res = await fetch(`/api/user/${id}`, { signal });
+  if (!res.ok) throw res;
+  return res.json();
+}
+```
+
+Decide yourself with a function. It gets the error and the number of failures so
+far, and returns `true`, `false` or the wait in ms:
+
+```ts
+retry: (error, failures) => failures < 5 && 200 * failures
+```
+
+### Keep data fresh
+
+```tsx
+createResource(undefined, fetchOrders, {
+  refetchOnFocus: true,      // the visitor comes back to the page
+  refetchOnReconnect: true,  // the network comes back
+  refetchInterval: 30_000,   // 30 seconds after the last request
+});
+```
+
+These run in the background: `loading` stays false and `state` is
+`'refreshing'`. Focus and reconnect only request data older than `staleTime` (5
+seconds unless you set it). The interval stops while the tab is hidden and
+catches up when it is shown. Resources with the same key share these requests.
+
+### Show a change before the server has it
+
+A resource with options (`{}` is enough) has an `optimistic` action. It takes the
+change to show now and the request that saves it:
+
+```tsx
+import { createResource } from '@krate/runtime';
+import { listTodos, addTodo } from '../actions';
+
+const [todos, { optimistic }] = createResource(undefined, () => listTodos(), { key: 'todos' });
+
+async function add(text: string) {
+  try {
+    await optimistic(
+      (list = []) => [...list, { id: 'new', text }],
+      () => addTodo(text),
+    );
+  } catch {
+    setMessage('Could not save. Try again.');
+  }
+}
+```
+
+- If the request fails, the change is taken back and the promise rejects with the
+  error. When several changes run at once, only the failed one is taken back.
+- After the last running change, the data is requested again. Pass
+  `{ refetch: false }` as the third argument to skip that.
+- `change` can run more than once. Return new data; do not edit what you get.
+
+The request can be a [server action](/docs/guides/server-actions/), a `fetch`, or
+any function that returns a promise. For state that is not in a resource, use
+[`useOptimistic`](/docs/guides/server-actions/#useoptimistic): its updates last
+until the running action ends, whether it works or fails.
 
 ## Other request-time concerns
 

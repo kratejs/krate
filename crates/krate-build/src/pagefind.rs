@@ -59,10 +59,12 @@ impl Pending {
         cache: Option<PathBuf>,
     ) -> Self {
         let (dir, o) = (out.to_path_buf(), opts.clone());
+        let doing = krate_diag::progress::phase("search index", None);
         Pending {
             out: out.to_path_buf(),
             opts,
             thread: Some(std::thread::spawn(move || {
+                let _doing = doing;
                 let pages = read_pages(&dir, &html_files);
                 let Some(cache) = cache else {
                     return build(pages, &o);

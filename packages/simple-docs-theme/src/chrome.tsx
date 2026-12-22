@@ -39,9 +39,9 @@ function NavItem(props: { item: DocsSidebarItem }) {
       return <span class="simple-nav-link simple-nav-text"><ItemLabel item={item} /></span>;
     }
     return (
-      <a class={`simple-nav-link${active ? " is-active" : ""}`} href={item.url} aria-current={active ? "page" : undefined}>
+      <Link prefetch={false} class={`simple-nav-link${active ? " is-active" : ""}`} href={item.url} aria-current={active ? "page" : undefined}>
         <ItemLabel item={item} />
-      </a>
+      </Link>
     );
   }
 
@@ -57,7 +57,7 @@ function NavItem(props: { item: DocsSidebarItem }) {
       </summary>
       <div class="simple-nav-children">
         {item.indexURL && (
-          <a class="simple-nav-link simple-nav-index" href={item.indexURL}>Overview</a>
+          <Link prefetch={false} class="simple-nav-link simple-nav-index" href={item.indexURL}>Overview</Link>
         )}
         {children.map((child) => <NavItem item={child} />)}
       </div>
@@ -119,11 +119,47 @@ export function Breadcrumbs(props: { items: { label: string; url: string; isLast
           <li>
             {item.isLast
               ? <span aria-current="page">{item.label}</span>
-              : <a href={item.url}>{item.label}</a>}
+              : <Link prefetch={false} href={item.url}>{item.label}</Link>}
           </li>
         ))}
       </ol>
     </nav>
+  );
+}
+
+// The page ships no theme runtime, so the copy button is a form that opens the
+// page's Markdown, and this script copies it instead where the page may use
+// the clipboard. Safari only copies within the click, so it gets the promise.
+const COPY_SCRIPT = `(function(){
+var clip=navigator.clipboard;if(!clip)return;
+document.addEventListener("submit",function(e){
+var f=e.target;if(!f.matches||!f.matches(".simple-copy-page"))return;
+e.preventDefault();
+var text=fetch(f.action).then(function(r){if(!r.ok)throw r;return r.text()});
+function plain(){return text.then(function(t){return clip.writeText(t)})}
+function show(state,message){f.dataset.state=state;f.lastElementChild.textContent=message}
+var done=window.ClipboardItem?clip.write([new ClipboardItem({"text/plain":text.then(function(t){return new Blob([t],{type:"text/plain"})})})]).catch(plain):plain();
+done.then(function(){show("copied","Page copied as Markdown")},function(){show("failed","The page could not be copied")}).then(function(){
+clearTimeout(f.timer);f.timer=setTimeout(show,2500,"","")})
+})})()`;
+
+export function CopyPage(props: { url: string }) {
+  return (
+    <>
+      <form class="simple-copy-page" action={props.url}>
+        <button type="submit" aria-label="Copy page as Markdown" title="Copy page as Markdown">
+          <Icon name="lucide:copy" width="14" height="14" class="simple-copy-icon" />
+          <Icon name="lucide:check" width="14" height="14" class="simple-copy-done" />
+          <span class="simple-copy-labels" aria-hidden="true">
+            <span>Copy page</span>
+            <span>Copied</span>
+            <span>Not copied</span>
+          </span>
+        </button>
+        <span class="simple-copy-status" role="status"></span>
+      </form>
+      <script data-krate-once="copy-page">{COPY_SCRIPT}</script>
+    </>
   );
 }
 
@@ -137,16 +173,16 @@ export function PrevNext(props: {
   return (
     <nav class="simple-prevnext" aria-label="Page navigation">
       {props.prevLink ? (
-        <a class="simple-prevnext-link simple-prevnext-prev" href={props.prevLink}>
+        <Link prefetch={false} class="simple-prevnext-link simple-prevnext-prev" href={props.prevLink}>
           <span class="simple-prevnext-label">Previous</span>
           <span class="simple-prevnext-title">{props.prevTitle || "Previous"}</span>
-        </a>
+        </Link>
       ) : <span />}
       {props.nextLink ? (
-        <a class="simple-prevnext-link simple-prevnext-next" href={props.nextLink}>
+        <Link prefetch={false} class="simple-prevnext-link simple-prevnext-next" href={props.nextLink}>
           <span class="simple-prevnext-label">Next</span>
           <span class="simple-prevnext-title">{props.nextTitle || "Next"}</span>
-        </a>
+        </Link>
       ) : <span />}
     </nav>
   );

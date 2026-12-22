@@ -5,7 +5,7 @@ import { createSSRCore, type ManifestPage, type RegionMeta, type SSRCoreOptions 
 import { installRenderStore, markNoStore, type CacheScope } from "./cache-scope.js";
 import { forbidden, unauthorized } from "./request-context.js";
 import { cookies, headers } from "./action-context.js";
-import { jsx, Suspense } from "./server.js";
+import { jsx, renderToString, Suspense } from "./server.js";
 
 // The renderer installs the cache scope store once per process; so does this file.
 installRenderStore(new AsyncLocalStorage<CacheScope>());
@@ -217,5 +217,20 @@ describe("prerender mode", () => {
       expect(frame.dynamicUsage).toBe(api);
       expect(frame.error).toBeUndefined();
     }
+  });
+});
+
+describe("the children prop", () => {
+  const Box = (props: any) => jsx("p", { children: props.children || jsx("b", { children: "none" }) });
+  const Kind = (props: any) => jsx("i", { children: "children" in props ? typeof props.children : "absent" });
+  it("is absent without children and the value itself when there is one, as in React", () => {
+    expect(renderToString(jsx(Box, {}))).toBe("<p><b>none</b></p>");
+    expect(renderToString(jsx(Box, { children: false }))).toBe("<p><b>none</b></p>");
+    expect(renderToString(jsx(Box, { children: "x" }))).toBe("<p>x</p>");
+    expect(renderToString(jsx(Box, { children: ["x", "y"] }))).toBe("<p>xy</p>");
+    expect(renderToString(jsx(Kind, {}))).toBe("<i>absent</i>");
+    expect(renderToString(jsx(Kind, { children: "x" }))).toBe("<i>string</i>");
+    const Call = (props: any) => props.children("y");
+    expect(renderToString(jsx(Call, { children: (v: string) => jsx("u", { children: v }) }))).toBe("<u>y</u>");
   });
 });

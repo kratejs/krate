@@ -29,6 +29,9 @@ enum Tag<'a> {
     Suspense,
     Provider(Expression<'a>),
     Consumer(Expression<'a>),
+    /// `<X.Provider>` or `<X.Consumer>` of an X that may be a context: X
+    /// and the helper that finds out when it renders.
+    Part(&'static str, Expression<'a>),
     /// The global `<Show when fallback>` (krate-ir lowers it as a
     /// conditional).
     Show,
@@ -95,11 +98,18 @@ impl<'a> Lower<'a, '_> {
                     _ => {}
                 }
                 let prop = m.property.name.as_str();
-                if prop == "Provider" || prop == "Consumer" {
+                let known = match &m.object {
+                    JSXMemberExpressionObject::IdentifierReference(r) => {
+                        self.context_of(self.symbol_of(r))
+                    }
+                    _ => None,
+                };
+                if (prop == "Provider" || prop == "Consumer") && known != Some(false) {
                     let obj = match &m.object {
-                        JSXMemberExpressionObject::IdentifierReference(r) => {
-                            self.g.id(r.name.as_str())
-                        }
+                        JSXMemberExpressionObject::IdentifierReference(r) => Expression::Identifier(
+                            self.g
+                                .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+                        ),
                         JSXMemberExpressionObject::MemberExpression(inner) => {
                             self.jsx_member(inner)
                         }
@@ -108,10 +118,11 @@ impl<'a> Lower<'a, '_> {
                         }
                     };
                     let obj = self.lowered(obj);
-                    return if prop == "Provider" {
-                        Tag::Provider(obj)
-                    } else {
-                        Tag::Consumer(obj)
+                    return match (known, prop) {
+                        (None, "Provider") => Tag::Part("provider", obj),
+                        (None, _) => Tag::Part("consumerPart", obj),
+                        (_, "Provider") => Tag::Provider(obj),
+                        _ => Tag::Consumer(obj),
                     };
                 }
                 let e = self.lowered(e);
@@ -288,6 +299,12 @@ impl<'a> Lower<'a, '_> {
                 let render = kids.into_iter().next().unwrap_or_else(|| self.g.null());
                 let f = self.cl("consumer");
                 self.g.call(f, vec![ctx, render])
+            }
+            Tag::Part(helper, x) => {
+                let (props, k) = self.component_props(attrs, children, false, false);
+                key = k;
+                let f = self.cl(helper);
+                self.g.call(f, vec![x, props])
             }
             Tag::Show => self.show(attrs, children),
             Tag::For => self.for_each(attrs, children),
@@ -545,6 +562,15 @@ impl<'a> Lower<'a, '_> {
                         let f = self.cl("selectValue");
                         refs.push(self.g.call(f, vec![self.thunk(self.clone_expr(&x))]));
                     }
+                    props.push(self.g.prop(&name, self.thunk(x)));
+                    continue;
+                }
+                "defaultValue" if tag == "textarea" && dynamic => {
+                    // As on an input, a new default reaches the element: a
+                    // form action resets the field to it.
+                    let x = self.lowered(x);
+                    let untrack = self.rt("untrack");
+                    text_child = Some(self.g.call(untrack, vec![self.thunk(self.clone_expr(&x))]));
                     props.push(self.g.prop(&name, self.thunk(x)));
                     continue;
                 }
@@ -1123,7 +1149,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let left = {
                     let x = l.left.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let right = {
                     let x = l.right.take_in(&self.g);
@@ -1160,7 +1186,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let test = {
                     let x = c.test.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let a = {
                     let x = c.consequent.take_in(&self.g);
@@ -1485,7 +1511,8 @@ impl<'a> Lower<'a, '_> {
                     other => {
                         let body = other.into_expression();
                         self.list_row_root = true;
-                        let body = self.child(body);
+                        // The component's setup cannot keep state per row.
+                        let body = self.runs_once(|lw| lw.child(body));
                         self.list_row_root = false;
                         a.body = ArrowFunctionBody::from(body);
                     }

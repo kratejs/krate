@@ -51,8 +51,19 @@ export function useOptimistic<T>(passthrough: T, _reducer?: unknown): [T, (actio
   return [passthrough, () => {}];
 }
 
-export function useActionState<S>(_action: unknown, initialState: S, _permalink?: string): [S, () => void, boolean] {
-  return [initialState, () => {}, false];
+/**
+ * Until the page hydrates, the form posts to a server action itself. The
+ * initial state goes with it in the open, as prerendered pages write it: the
+ * action treats it as client input.
+ */
+export function useActionState<S>(action: unknown, initialState: S, _permalink?: string): [S, () => void, boolean] {
+  const dispatch = () => {};
+  const url = typeof action === 'function' ? (action as { actionUrl?: unknown }).actionUrl : undefined;
+  if (typeof url === 'string') {
+    const args = encodeURIComponent(JSON.stringify([initialState ?? null]));
+    Object.defineProperty(dispatch, 'actionUrl', { value: `${url}?__krate_args=${args}` });
+  }
+  return [initialState, dispatch, false];
 }
 
 /**
@@ -183,8 +194,26 @@ export function cache<F extends AnyFn>(fn: F): F {
   return wrapped as unknown as F;
 }
 
+/** The base of class components: the server renders them once, from their first state. */
+export class Component {
+  props: Record<string, unknown>;
+  state: Record<string, unknown> = {};
+  context: unknown = undefined;
+  refs: Record<string, unknown> = {};
+  constructor(props?: Record<string, unknown>) {
+    this.props = props ?? {};
+  }
+  setState(_update: unknown, _callback?: () => void): void {}
+  forceUpdate(_callback?: () => void): void {}
+  render(): unknown {
+    return null;
+  }
+}
+
+export class PureComponent extends Component {}
+
 export default {
-  Suspense, Fragment, lazy, createElement, forwardRef, memo, cache, use, useId, startTransition, useTransition,
+  Component, PureComponent, Suspense, Fragment, lazy, createElement, forwardRef, memo, cache, use, useId, startTransition, useTransition,
   useOptimistic, useActionState, useEffect, useLayoutEffect, useInsertionEffect, useState, useReducer, useRef,
   useMemo, useCallback, useDeferredValue, useSyncExternalStore, useImperativeHandle, useDebugValue,
 };

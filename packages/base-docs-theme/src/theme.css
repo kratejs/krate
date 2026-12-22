@@ -835,12 +835,89 @@ a:hover {
     overflow-wrap: break-word;
 }
 
+.docs-page-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.docs-copy-page {
+    position: relative;
+    flex: none;
+    margin: 0 0 0 auto;
+}
+
+.docs-copy-page button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: transparent;
+    font: 500 0.8125rem / 1.4 var(--font-sans);
+    color: var(--color-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.docs-copy-page button:hover {
+    border-color: var(--color-muted);
+    color: var(--color-fg);
+}
+
+.docs-copy-page button:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+}
+
+/* The labels share one place, so the button keeps its width. */
+.docs-copy-labels {
+    display: grid;
+    text-align: left;
+}
+
+.docs-copy-labels > * {
+    grid-area: 1 / 1;
+    white-space: nowrap;
+}
+
+.docs-copy-labels > :nth-child(n + 2),
+.docs-copy-page[data-state="copied"] .docs-copy-labels > :first-child,
+.docs-copy-page[data-state="failed"] .docs-copy-labels > :first-child {
+    visibility: hidden;
+}
+
+.docs-copy-page[data-state="copied"] .docs-copy-labels > :nth-child(2),
+.docs-copy-page[data-state="failed"] .docs-copy-labels > :nth-child(3) {
+    visibility: visible;
+}
+
+.docs-copy-done,
+.docs-copy-page[data-state="copied"] .docs-copy-icon {
+    display: none;
+}
+
+.docs-copy-page[data-state="copied"] .docs-copy-done {
+    display: block;
+}
+
+.docs-copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
 .breadcrumbs {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
-    margin-bottom: 1.5rem;
+    padding: 0.25rem 0;
     font-size: 0.8125rem;
     color: var(--color-muted);
 }
@@ -2309,6 +2386,7 @@ pre.mermaid,
     .docs-nav,
     .docs-feedback,
     .docs-edit-link,
+    .docs-copy-page,
     .docs-version-banner,
     .skip-link,
     .krate-code-header,

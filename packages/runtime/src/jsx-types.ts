@@ -50,6 +50,8 @@ declare global {
      * Both are compiler-erased and never reach emitted HTML or component props.
      */
     interface IntrinsicAttributes {
+      /** Identifies an item of a list, on an element or a component. */
+      key?: string | number | bigint | CompatKey | null;
       /** Conditionally render this element (sugar for `{expr && <el/>}`). */
       showIf?: unknown;
       /** Alias of `showIf`. */
@@ -236,7 +238,6 @@ declare global {
 
     interface DOMAttributes extends IntrinsicAttributes {
       children?: unknown[] | unknown;
-      key?: string | number | bigint | CompatKey | null;
       /** Assigns the mounted DOM element. Pass a mutable holder (`ref={myRef}`), a callback (`ref={el => ...}`), or an element. */
       ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
       slot?: string;

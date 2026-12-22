@@ -61,6 +61,13 @@ fn go_api_problem(target: &str) -> String {
     format!("Go API routes (src/api/*.go) need the Go runtime and cannot run on {target}")
 }
 
+/// Rust API routes are a program too.
+fn rust_api_problem(target: &str) -> String {
+    format!(
+        "Rust API routes (src/api/*.rs) are compiled into a program that runs beside the Krate server and cannot run on {target}"
+    )
+}
+
 /// What a project uses that the portable handler cannot run.
 pub fn problems(cfg: &Config, target: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -195,6 +202,14 @@ fn route_of(path: &str) -> String {
     } else {
         t.to_owned()
     }
+}
+
+/// Whether a manifest route is a status page of a directory (`/x/__404/`).
+fn is_status_page(route: &str) -> bool {
+    matches!(
+        route.trim_end_matches('/').rsplit('/').next(),
+        Some("__401" | "__403" | "__404" | "__500")
+    )
 }
 
 /// A request-time shell in Go's region format, with its runtime holes
@@ -554,6 +569,9 @@ pub fn build_server_bundle(
     if crate::goapi::manifest_path(root).is_file() {
         probs.insert(0, go_api_problem(target));
     }
+    if super::has_rust_api(root) {
+        probs.insert(0, rust_api_problem(target));
+    }
     if !probs.is_empty() {
         return Err(format!(
             "this project cannot be deployed to {target}:\n  - {}\n  Deploy with `krate deploy --target docker` (or run `krate start` on a host with the krate binary), or pass --static-only to publish only the static pages",
@@ -648,6 +666,12 @@ pub fn build_server_bundle(
         let path = s(b, "route");
         let route = route_of(&path);
         let Some(p) = by_path.get(&path) else {
+            // A not-found or error page under an async layout has a bundle
+            // too. It is answered from its prerendered file (segmentPages),
+            // as `krate start` does.
+            if is_status_page(&path) {
+                continue;
+            }
             return Err(format!(
                 "the manifest lists a server bundle for {path} but no page (run `krate build` again)"
             ));
@@ -1646,6 +1670,32 @@ mod tests {
             err.contains("Go API routes (src/api/*.go) need the Go runtime and cannot run on node"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rust_api_routes_are_refused() {
+        let t = tempfile::tempdir().unwrap();
+        crate::deploy::tests::write_rust_api(t.path());
+        let cfg = Config::default_for(t.path());
+        let err = build_server_bundle(t.path(), &cfg, t.path(), "vercel")
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("Rust API routes (src/api/*.rs)")
+                && err.contains("cannot run on vercel")
+                && err.contains("--target docker"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn status_pages_are_no_routes_of_the_bundle() {
+        for route in ["/__404/", "/app/__500/", "/app/__403", "/__401"] {
+            assert!(is_status_page(route), "{route}");
+        }
+        for route in ["/", "/app/", "/__404/x/", "/app/__4040/", "/__300/"] {
+            assert!(!is_status_page(route), "{route}");
+        }
     }
 
     #[test]

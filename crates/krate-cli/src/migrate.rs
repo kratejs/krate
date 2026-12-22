@@ -6,93 +6,42 @@ use std::process::ExitCode;
 
 use krate_tools::migrate::{self, ApplyOptions, Report, ScanOptions, Severity, go_json_indent};
 
-const C_RED: &str = "\x1b[31m";
-const C_RESET: &str = "\x1b[0m";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::cli::{C_RED, C_RESET, Cli, VERSION};
 
-#[derive(Default)]
-struct Flags {
-    apply: bool,
-    force: bool,
-    json: bool,
-    verify: bool,
-    no_update_package: bool,
-    report: String,
-    config: String,
-    args: Vec<String>,
-}
-
-fn parse(argv: &[String]) -> Flags {
-    let mut f = Flags::default();
-    let mut i = 0;
-    while i < argv.len() {
-        let a = &argv[i];
-        let (name, inline) = match a.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
-            _ => (a.as_str(), None),
-        };
-        let value = |i: &mut usize| -> String {
-            if let Some(v) = &inline {
-                return v.clone();
-            }
-            *i += 1;
-            argv.get(*i).cloned().unwrap_or_default()
-        };
-        match name {
-            "--apply" => f.apply = true,
-            "--force" => f.force = true,
-            "--json" => f.json = true,
-            "--verify" => f.verify = true,
-            "--no-update-package" => f.no_update_package = true,
-            "--report" => f.report = value(&mut i),
-            "--config" | "-c" => f.config = value(&mut i),
-            _ => f.args.push(a.clone()),
-        }
-        i += 1;
-    }
-    f
-}
-
-fn usage() {
-    eprint!(
-        "Usage: krate migrate nextjs [dir] [--apply] [--verify] [--force] [--no-update-package] [--report <path>]\n       krate migrate rollback <backup-dir>\n\nPlan or apply a framework migration. Dry-run by default. package.json is updated unless --no-update-package.\n"
-    );
-}
-
-pub fn run(argv: &[String]) -> ExitCode {
-    let flags = parse(argv);
-    let args = &flags.args;
+pub fn run(cli: &Cli) -> ExitCode {
+    let args = &cli.args;
     if args.len() < 2 {
-        usage();
+        krate_diag::err!("{}", crate::help::command("migrate").unwrap_or_default());
         return ExitCode::FAILURE;
     }
     match args[1].as_str() {
-        "nextjs" => run_next(&flags),
+        "nextjs" => run_next(cli),
         "rollback" => {
             let Some(dir) = args.get(2) else {
-                eprintln!("usage: krate migrate rollback <backup-dir>");
+                krate_diag::errln!("usage: krate migrate rollback <backup-dir>");
                 return ExitCode::FAILURE;
             };
             if let Err(e) = migrate::rollback(dir) {
-                eprintln!("{C_RED}Rollback error:{C_RESET} {e}");
+                krate_diag::errln!("{C_RED}Rollback error:{C_RESET} {e}");
                 return ExitCode::FAILURE;
             }
-            println!("migrate: rolled back {dir}");
+            krate_diag::outln!("migrate: rolled back {dir}");
             ExitCode::SUCCESS
         }
         other => {
-            eprintln!("{C_RED}Unknown migration:{C_RESET} {other}");
-            eprintln!("Supported: nextjs, rollback");
+            krate_diag::errln!("{C_RED}Unknown migration:{C_RESET} {other}");
+            krate_diag::errln!("Supported: nextjs, rollback");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run_next(flags: &Flags) -> ExitCode {
-    let root = flags.args.get(2).map_or(".", String::as_str);
+fn run_next(cli: &Cli) -> ExitCode {
+    let flags = &cli.flags;
+    let root = cli.args.get(2).map_or(".", String::as_str);
     let abs = krate_config::paths::abs(root);
-    if let Err(e) = krate_config::load::check_explicit_config(&abs, &flags.config) {
-        eprintln!("{C_RED}Config error:{C_RESET} {e}");
+    if let Err(e) = krate_config::load::check_explicit_config(&abs, &flags.config_path) {
+        krate_diag::errln!("{C_RED}Config error:{C_RESET} {e}");
         return ExitCode::FAILURE;
     }
     let opts = ScanOptions {
@@ -103,33 +52,33 @@ fn run_next(flags: &Flags) -> ExitCode {
     let rep = match migrate::scan_next_with_options(root, &opts) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{C_RED}Migration plan error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Migration plan error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
     if !flags.report.is_empty() {
         if let Err(e) = write_report(&flags.report, &rep) {
-            eprintln!("{C_RED}Report error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Report error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
         if !flags.json {
-            println!("migration report: {}", flags.report);
+            krate_diag::outln!("migration report: {}", flags.report);
         }
     }
     if !flags.apply {
         if flags.json {
-            println!("{}", go_json_indent(&rep));
+            krate_diag::outln!("{}", go_json_indent(&rep));
             return ExitCode::SUCCESS;
         }
         print_plan(&rep);
         if !rep.files.is_empty() {
             let n = rep.files.iter().filter(|f| f.overwrites).count();
             if n > 0 {
-                println!(
+                krate_diag::outln!(
                     "\nDry run. {n} file(s) above already exist, so --apply needs --force.\nThe originals are backed up first and `krate migrate rollback` restores them."
                 );
             } else {
-                println!("\nDry run. Re-run with --apply to write these files.");
+                krate_diag::outln!("\nDry run. Re-run with --apply to write these files.");
             }
         }
         return ExitCode::SUCCESS;
@@ -137,15 +86,15 @@ fn run_next(flags: &Flags) -> ExitCode {
     if flags.verify {
         let missing = migrate::unresolved_krate_packages(&rep);
         if !missing.is_empty() {
-            eprintln!(
+            krate_diag::errln!(
                 "{C_RED}Cannot verify:{C_RESET} {} does not resolve from {}, so nothing was written.",
                 missing.join(", "),
                 rep.root
             );
-            eprintln!(
+            krate_diag::errln!(
                 "  Install the dependencies first (the plan adds them to package.json; npm/pnpm/yarn/bun install), then re-run with --apply --verify."
             );
-            eprintln!(
+            krate_diag::errln!(
                 "  Or run --apply without --verify and run `krate build` once the packages are installed."
             );
             return ExitCode::FAILURE;
@@ -160,7 +109,7 @@ fn run_next(flags: &Flags) -> ExitCode {
     ) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{C_RED}Migration error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Migration error:{C_RESET} {e}");
             if !flags.json && !rep.manual.is_empty() {
                 print_manual(&rep);
             }
@@ -171,12 +120,12 @@ fn run_next(flags: &Flags) -> ExitCode {
         let ver = match migrate::verify::verify_migration(root, &rep.routes) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("{C_RED}Verification error:{C_RESET} {e}");
+                krate_diag::errln!("{C_RED}Verification error:{C_RESET} {e}");
                 return ExitCode::FAILURE;
             }
         };
         if flags.json {
-            println!("{}", migrate::applied_json(&rep, &res, Some(&ver)));
+            krate_diag::outln!("{}", migrate::applied_json(&rep, &res, Some(&ver)));
             return if ver.ok() {
                 ExitCode::SUCCESS
             } else {
@@ -184,9 +133,9 @@ fn run_next(flags: &Flags) -> ExitCode {
             };
         }
         let (out, ok) = migrate::verify::format_migration_verification(&ver);
-        print!("{out}");
+        krate_diag::out!("{out}");
         if !ok {
-            eprintln!(
+            krate_diag::errln!(
                 "\nVerification failed. Keep the backup or roll back with:\n  krate migrate rollback {}",
                 res.backup_dir
             );
@@ -194,19 +143,19 @@ fn run_next(flags: &Flags) -> ExitCode {
         }
     }
     if flags.json {
-        println!("{}", migrate::applied_json(&rep, &res, None));
+        krate_diag::outln!("{}", migrate::applied_json(&rep, &res, None));
         return ExitCode::SUCCESS;
     }
-    println!(
+    krate_diag::outln!(
         "migrate: wrote {} file(s) from {}",
         res.written.len(),
         rep.root
     );
-    println!("  backup: {}", res.backup_dir);
+    krate_diag::outln!("  backup: {}", res.backup_dir);
     if !res.moved.is_empty() {
-        println!("  moved aside into the backup: {}", res.moved.join(", "));
+        krate_diag::outln!("  moved aside into the backup: {}", res.moved.join(", "));
     }
-    println!("  rollback: krate migrate rollback {}", res.backup_dir);
+    krate_diag::outln!("  rollback: krate migrate rollback {}", res.backup_dir);
     if !rep.manual.is_empty() {
         print_manual(&rep);
     }
@@ -214,17 +163,17 @@ fn run_next(flags: &Flags) -> ExitCode {
 }
 
 fn print_plan(rep: &Report) {
-    println!("Next.js migration plan: {}", rep.root);
+    krate_diag::outln!("Next.js migration plan: {}", rep.root);
     if !rep.detected.is_empty() {
-        println!("  detected: [{}]", rep.detected.join(" "));
+        krate_diag::outln!("  detected: [{}]", rep.detected.join(" "));
     }
     let pf = rep
         .preflight
         .clone()
         .unwrap_or_else(|| migrate::compute_preflight(rep));
-    print!("{}", migrate::format_preflight(&pf));
+    krate_diag::out!("{}", migrate::format_preflight(&pf));
     if !rep.files.is_empty() {
-        println!("\nPlanned files:");
+        krate_diag::outln!("\nPlanned files:");
     }
     for f in &rep.files {
         let marker = if f.conflict { "!" } else { "+" };
@@ -238,19 +187,19 @@ fn print_plan(rep: &Report) {
         } else {
             ""
         };
-        println!("  {marker} {src} -> {}{note}", f.target);
+        krate_diag::outln!("  {marker} {src} -> {}{note}", f.target);
         for r in &f.rewrites {
-            println!("      {r}");
+            krate_diag::outln!("      {r}");
         }
     }
     for w in &rep.warnings {
-        println!("  warning: {w}");
+        krate_diag::outln!("  warning: {w}");
     }
     for n in &rep.info {
-        println!("  info: {n}");
+        krate_diag::outln!("  info: {n}");
     }
     if !rep.move_aside.is_empty() {
-        println!(
+        krate_diag::outln!(
             "\n--apply moves the original Next route tree(s) into the backup so Krate does not build them twice: {}\n  `krate migrate rollback` moves them back.",
             rep.move_aside.join(", ")
         );
@@ -262,7 +211,7 @@ fn print_manual(rep: &Report) {
     if rep.manual.is_empty() {
         return;
     }
-    println!("\nManual follow-up:");
+    krate_diag::outln!("\nManual follow-up:");
     for m in &rep.manual {
         let src = if m.source.is_empty() {
             &rep.root
@@ -270,12 +219,12 @@ fn print_manual(rep: &Report) {
             &m.source
         };
         if m.severity == Severity::Advisory {
-            println!("  ! {src} (advisory): {}", m.reason);
+            krate_diag::outln!("  ! {src} (advisory): {}", m.reason);
         } else {
-            println!("  ! {src}: {}", m.reason);
+            krate_diag::outln!("  ! {src}: {}", m.reason);
         }
         if !m.hint.is_empty() {
-            println!("      hint: {}", m.hint);
+            krate_diag::outln!("      hint: {}", m.hint);
         }
     }
 }

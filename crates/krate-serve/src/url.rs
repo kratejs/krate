@@ -80,6 +80,26 @@ pub fn path_in_url(path: &str) -> String {
     out
 }
 
+/// The path and query of a request line for a decoded path: ASCII only.
+pub fn request_target(path: &str, query: &str) -> String {
+    let mut out = path
+        .split('/')
+        .map(encode_segment)
+        .collect::<Vec<_>>()
+        .join("/");
+    if !query.is_empty() {
+        out.push('?');
+        for b in query.bytes() {
+            if b.is_ascii_graphic() && b != b'#' {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
 /// Whether a Host header is only a host and port, so that a URL built with
 /// it has the path the request has.
 pub fn is_host(h: &str) -> bool {

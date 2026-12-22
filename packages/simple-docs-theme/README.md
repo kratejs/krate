@@ -39,6 +39,7 @@ export default defineConfig({
 | Option        | Description |
 | ------------- | ----------- |
 | `searchHref`  | URL of a search page or external search UI. A search link shows in the header only when this is set. |
+| `copyPage`    | The "Copy page" button, which copies the page as Markdown (default `true`). |
 | `feedback`    | `{ repo, discussions?, label? }`. "Was this helpful?" links that open a prefilled GitHub issue (or discussion) on `owner/repo`. |
 | `editLabel`   | Text of the edit link (default `Edit this page`). The link itself appears when the docs plugin has an `editLink`. |
 

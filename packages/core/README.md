@@ -46,8 +46,9 @@ export default defineConfig({
 
 ## Commands
 
-`krate help` prints the canonical list; `krate <command> --help` prints one
-command's usage.
+`krate` or `krate help` prints the canonical list; `krate <command> --help`
+prints one command's usage. The npm wrapper only adds `init` and passes everything
+else to the compiler.
 
 | Command | Purpose |
 |---|---|

@@ -6,6 +6,22 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The TLS settings of an HTTPS client: rustls with ring, trusting the OS
+/// certificate store, or Mozilla's roots when it cannot be read.
+#[allow(deprecated)]
+pub fn client_tls() -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    if roots.is_empty() {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring has the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
 /// GETs url with the user agent, following redirects, and returns the
 /// status and at most `limit` bytes of the body.
 #[allow(deprecated)]

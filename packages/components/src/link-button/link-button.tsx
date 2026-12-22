@@ -27,10 +27,10 @@ export function LinkButton(props: LinkButtonProps) {
   if (props.className) className += " " + props.className;
 
   return (
-    <a class={className} href={href} id={props.id}>
+    <Link class={className} href={href} id={props.id} prefetch={false}>
       {icon !== "" && iconPosition === "left" ? <Icon name={icon} /> : null}
       <span>{children}</span>
       {icon !== "" && iconPosition === "right" ? <Icon name={icon} /> : null}
-    </a>
+    </Link>
   );
 }

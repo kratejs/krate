@@ -324,7 +324,15 @@ function select(pick, build) {
   // The region already skips equal selections. Subscribe it directly so
   // the outer guard disposes its children before they read cleared data.
   // A separate memo queues that disposal a flush pass too late.
-  return region(pick, build);
+  const r = region(pick, build);
+  r.__read = () => build(pick());
+  return r;
+}
+
+/** The value of a `children` prop a component tests: what a region renders. */
+export function kids(v) {
+  while (v && v.__read) v = withVNodes(v.__read);
+  return v;
 }
 
 /** `test ? a : b` */
@@ -636,6 +644,13 @@ export function init(v) {
   return typeof v === 'function' ? v() : v;
 }
 
+/** State a region creates: made on its first run, kept with the component. */
+export function keep() {
+  const owner = krateGetOwner();
+  let made;
+  return (make) => (made ||= [untrack(() => withOwner(owner, make))])[0];
+}
+
 // Refs. The runtime attaches an element's ref once the element is in the
 // document with its children (krateRefsBatch), and a ref callback is a
 // scope: effects it creates live until the ref detaches.
@@ -676,12 +691,26 @@ export function bindRef(get) {
   };
 }
 
+// A form action in a spread, bound as `formAction` binds a written one. The
+// submit listener comes with the action itself, so this adds no import to
+// pages that only spread attributes.
+function bindSpreadAction(el, view, key) {
+  el.__krateFormAction = () => view[key];
+  const names = el.tagName === 'FORM' ? ['action', 'method'] : ['formaction', 'formmethod'];
+  for (const name of [...names, 'data-krate-action']) el.removeAttribute(name);
+}
+
 function applySpread(el, view) {
   const restore = fieldEdit(el);
   krateSpread(el, () => {
     const out = Object.create(null);
     for (const key of Object.keys(view)) {
       const value = view[key];
+      // Here a function is the action to run on submit, not a value to read.
+      if (typeof value === 'function' && (key === 'action' || key === 'formAction')) {
+        bindSpreadAction(el, view, key);
+        continue;
+      }
       out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
     }
     return out;
@@ -853,6 +882,24 @@ export function useContext(ctx) {
 export function consumer(ctx, render) {
   const get = useContext(ctx);
   return dyn(() => (typeof render === 'function' ? render(get()) : null));
+}
+
+// `<X.Provider>` and `X.use()` where the compiler cannot know X: a context,
+// or a component or store with a part of that name.
+const isContext = (x) => !!x && /context/.test(String(x.$$typeof));
+
+export function provider(x, props) {
+  return isContext(x) ? provide(x, () => props.value, () => props.children) : el(x.Provider, props);
+}
+
+export function consumerPart(x, props) {
+  return isContext(x) ? consumer(x, props.children) : el(x.Consumer, props);
+}
+
+export function contextUse(x, method) {
+  if (isContext(x)) return useContext(x);
+  const v = x[method]();
+  return () => v;
 }
 
 // Ids, in React's client format.
@@ -1075,7 +1122,7 @@ export function lazy(loader) {
  * `<Suspense fallback>`: the content renders out of the document; while
  * anything in it waits for a promise, the fallback shows instead.
  */
-export function suspense(fallback, content) {
+function suspenseBoundary(fallback, content) {
   // A renderer handles suspension itself.
   if (inScene()) return globalThis.h('krate-suspense', { fallback: fallback() }, content());
   const owner = krateGetOwner();
@@ -1119,7 +1166,9 @@ export function suspense(fallback, content) {
       for (const effect of layout.effects) effect(visible);
     };
     const early = [];
-    krateProvide(SUSPENSE, { suspend: (t) => early.push(t) }, inner);
+    // Resources load in the browser only: the server had no data to show.
+    let loads = false;
+    krateProvide(SUSPENSE, { suspend: (t) => early.push(t), load: (t) => (loads = !!early.push(t)) }, inner);
     let fallbackOwner;
     const showFallback = (adopt) => {
       fallbackOwner = withOwner(owner, () => krateWithOwner(() => {})).owner;
@@ -1150,6 +1199,10 @@ export function suspense(fallback, content) {
     // The content is out of the document until it is revealed: its onMount
     // callbacks and effects wait for that.
     if (early.length) krateSetOwnerShown(inner, false);
+    if (loads && server === 'content') {
+      while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+      server = undefined;
+    }
     if (early.length && server === 'content') {
       // Server content whose client render suspends (data the client loads
       // again): as in React, the server markup stays until the content is
@@ -1228,6 +1281,19 @@ export function suspense(fallback, content) {
     for (const t of early) boundary.suspend(t);
   }
 }
+
+// With <Suspense> in the app, a resource that is read while it loads suspends
+// the boundary around the read, else the one around where it was created.
+export const suspense = /* @__PURE__ */ (() => {
+  globalThis.__krateSuspenseHook = {
+    current: () => krateGetOwner(),
+    suspend: (creator, promise) => {
+      const b = krateLookup(SUSPENSE, krateGetOwner()) || (creator && krateLookup(SUSPENSE, creator));
+      if (b && promise) (b.load || b.suspend).call(b, promise);
+    },
+  };
+  return suspenseBoundary;
+})();
 
 // Class components.
 
@@ -1553,7 +1619,9 @@ export function cssScope(scope, d, token, props, label) {
   const radioId = (o) => tok + '-r-' + cssToken(o);
   const checkId = (o) => (k === 'toggle' ? tok + '-c' : tok + '-c-' + cssToken(o));
   const panelId = (o) => tok + '-p-' + cssToken(o);
+  const off = (o) => !!d.d && d.d.includes(o);
   const hidden = (a) => {
+    if (d.n) a.name = d.n;
     if (d.tr) {
       a['aria-hidden'] = 'true';
       a.tabindex = '-1';
@@ -1597,6 +1665,7 @@ export function cssScope(scope, d, token, props, label) {
       a = hidden({ type: 'checkbox', class: 'krc-h ' + c + '-c-' + cssToken(o), name: checkId(o), id: checkId(o), value: o });
       if (flags.includes(o)) a.checked = true;
     }
+    if (off(o)) a.disabled = true;
     return a;
   };
   scope.$radio = (v) => input(v, false);
@@ -1606,6 +1675,7 @@ export function cssScope(scope, d, token, props, label) {
     if (o === undefined) return null;
     if (alt && (k !== 'group' || o === '')) return null;
     const a = { for: alt ? radioId('') : choice ? radioId(o) : checkId(o) };
+    if (!alt && off(o)) a['aria-disabled'] = 'true';
     if (d.tr) {
       a['data-ka'] = alt ? 'a' : 't';
       a.role = d.tr;

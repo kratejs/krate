@@ -24,13 +24,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::api::{Api, ApiImports, ImportKind, is_hook_name};
 use super::build::Gen;
 use super::scan::{RenderFns, RenderKind};
+use super::state::{Creates, Creators};
 
 /// How a binding is read in compiled code.
 #[derive(Debug)]
 pub(crate) enum Bind<'a> {
     /// A getter: `x` is read as `x()`.
     Getter,
-    /// An object read as is whose properties are live (props).
+    /// A value read as is whose properties are live (props, a resource).
     Source,
     /// A destructured prop: `x` is read as `obj.key` (with its default).
     Prop {
@@ -57,14 +58,22 @@ pub(crate) enum Bind<'a> {
     Rest {
         base: Ident<'a>,
         path: Vec<PathSeg<'a>>,
-        omit: Vec<Ident<'a>>,
+        /// The keys the pattern takes, as expressions.
+        omit: Vec<&'a Expression<'a>>,
     },
 }
 
+/// A step from a destructured value to a name in its pattern.
 #[derive(Clone, Debug)]
 pub(crate) enum PathSeg<'a> {
     Key(Ident<'a>),
+    /// `[key]: x`
+    Computed(&'a Expression<'a>),
     Index(u32),
+    /// `...rest` of an array pattern, from this index.
+    From(u32),
+    /// `x = default`
+    Default(&'a Expression<'a>),
 }
 
 /// A render function being lowered.
@@ -88,10 +97,18 @@ pub(crate) struct Lower<'a, 's> {
     pub fns: &'s RenderFns,
     pub mutable: &'s FxHashSet<SymbolId>,
     pub contexts: &'s FxHashSet<SymbolId>,
+    /// Module-level functions, classes and objects: never a context.
+    pub plain: FxHashSet<SymbolId>,
     pub binds: FxHashMap<SymbolId, Bind<'a>>,
     pub frames: Vec<Frame<'a>>,
-    /// IDs allocated once in the current render body's setup.
-    nested_ids: Option<Vec<Statement<'a>>>,
+    /// IDs allocated once in the current render body's setup, and the
+    /// state its re-run parts keep.
+    pub(super) nested_ids: Option<Vec<Statement<'a>>>,
+    /// The calls that create state.
+    pub creators: Creators,
+    /// Whether the code being lowered runs again when what it reads
+    /// changes: state it creates is kept from the first run.
+    pub(super) reruns: bool,
     pub runtime: BTreeSet<&'static str>,
     pub client: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
@@ -109,15 +126,17 @@ pub(crate) struct Lower<'a, 's> {
     pub render_returns: u32,
     /// Functions entered since the render region started.
     pub fn_depth_in_render: u32,
-    /// Bindings imported from local modules (compiled the same way).
     pub inherited: FxHashMap<u32, Vec<ClassElement<'a>>>,
     pub row_functions: FxHashMap<SymbolId, Expression<'a>>,
-    pub local_imports: FxHashSet<SymbolId>,
     /// Module-level signal and memo getters, declared here or imported:
     /// a call to one is a reactive read.
     pub reactive: FxHashSet<SymbolId>,
-    /// Bindings imported from packages (not compiled here).
-    pub package_imports: FxHashSet<SymbolId>,
+    /// Resources and what holds them.
+    pub live: super::live::LiveValues,
+    /// The imported custom hooks compiled as this module is.
+    pub hook_imports: super::HookImports,
+    /// The getters of hook calls lifted out of an expression.
+    pub lifted: FxHashSet<Ident<'a>>,
     /// Local functions listed in a hook's dependency array.
     pub dep_functions: FxHashSet<SymbolId>,
     /// Bindings of `useRef` results.
@@ -179,9 +198,12 @@ impl<'a, 's> Lower<'a, 's> {
             fns,
             mutable,
             contexts,
+            plain: FxHashSet::default(),
             binds: FxHashMap::default(),
             frames: Vec::new(),
             nested_ids: None,
+            creators: Creators::default(),
+            reruns: false,
             runtime: BTreeSet::new(),
             client: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -195,9 +217,10 @@ impl<'a, 's> Lower<'a, 's> {
             fn_depth_in_render: 0,
             inherited: FxHashMap::default(),
             row_functions: FxHashMap::default(),
-            local_imports: FxHashSet::default(),
             reactive: FxHashSet::default(),
-            package_imports: FxHashSet::default(),
+            live: Default::default(),
+            hook_imports: Default::default(),
+            lifted: FxHashSet::default(),
             dep_functions: FxHashSet::default(),
             ref_symbols: FxHashSet::default(),
             list_row_root: false,
@@ -312,14 +335,8 @@ impl<'a, 's> Lower<'a, 's> {
                 }
             }
             Bind::Member { base, path } => {
-                let mut e = g.call(g.id(base.as_str()), vec![]);
-                for seg in path {
-                    e = match seg {
-                        PathSeg::Key(k) => g.member(e, k.as_str()),
-                        PathSeg::Index(i) => g.index(e, f64::from(*i)),
-                    };
-                }
-                e
+                let (base, path) = (*base, path.clone());
+                self.read_path(base, &path)
             }
             Bind::GetterDefault { base, default } => {
                 let read = g.call(g.id(base.as_str()), vec![]);
@@ -329,18 +346,57 @@ impl<'a, 's> Lower<'a, 's> {
                 self.g.call(f, vec![read, thunk])
             }
             Bind::Rest { base, path, omit } => {
-                let mut e = g.call(g.id(base.as_str()), vec![]);
-                for seg in path {
-                    e = match seg {
-                        PathSeg::Key(k) => g.member(e, k.as_str()),
-                        PathSeg::Index(i) => g.index(e, f64::from(*i)),
-                    };
-                }
-                let omit = g.array(omit.iter().map(|k| g.str(k.as_str())).collect());
+                let (base, path) = (*base, path.clone());
+                let omit = g.array(omit.iter().map(|k| self.clone_expr(k)).collect());
+                let e = self.read_path(base, &path);
                 let f = self.cl("rest");
                 self.g.call(f, vec![e, omit])
             }
         })
+    }
+
+    /// `base()` and the steps of a pattern after it.
+    fn read_path(&mut self, base: Ident<'a>, path: &[PathSeg<'a>]) -> Expression<'a> {
+        let mut e = self.g.call(self.g.id(base.as_str()), vec![]);
+        for seg in path {
+            e = match seg {
+                PathSeg::Key(k) => self.g.member(e, k.as_str()),
+                PathSeg::Computed(k) => self.g.computed(e, self.clone_expr(k)),
+                PathSeg::Index(i) => self.g.index(e, f64::from(*i)),
+                PathSeg::From(i) => {
+                    let slice = self.g.member(e, "slice");
+                    self.g.call(slice, vec![self.g.num(f64::from(*i))])
+                }
+                PathSeg::Default(d) => {
+                    let default = self.thunk(self.clone_expr(d));
+                    let f = self.cl("dflt");
+                    self.g.call(f, vec![e, default])
+                }
+            };
+        }
+        e
+    }
+
+    /// A lowered copy of an expression in a pattern (a default, a computed
+    /// key), which every read of the name repeats.
+    fn pattern_expr(&mut self, e: &Expression<'a>) -> &'a Expression<'a> {
+        let e = self.clone_expr(e);
+        let e = self.lowered(e);
+        self.alloc().alloc(e)
+    }
+
+    /// The step a property of an object pattern takes, and its key for
+    /// `...rest`.
+    fn pattern_key(&mut self, key: &PropertyKey<'a>) -> (PathSeg<'a>, &'a Expression<'a>) {
+        if let Some(name) = key.static_name()
+            && let Some(name) = name.as_str()
+        {
+            let name = self.g.ident(name);
+            let omit = self.g.str(name.as_str());
+            return (PathSeg::Key(name), self.alloc().alloc(omit));
+        }
+        let key = self.pattern_expr(key.to_expression());
+        (PathSeg::Computed(key), key)
     }
 
     // Dynamic analysis.
@@ -398,17 +454,10 @@ impl<'a, 's> Lower<'a, 's> {
             BindingPattern::ObjectPattern(o) => {
                 let mut taken = Vec::new();
                 for p in &o.properties {
-                    let Some(name) = p
-                        .key
-                        .static_name()
-                        .and_then(|n| n.as_str().map(str::to_owned))
-                    else {
-                        continue;
-                    };
-                    let key = self.g.ident(&name);
+                    let (step, key) = self.pattern_key(&p.key);
                     taken.push(key);
                     let mut sub = path.clone();
-                    sub.push(PathSeg::Key(key));
+                    sub.push(step);
                     self.bind_pattern_from(&p.value, base, sub);
                 }
                 if let Some(rest) = &o.rest
@@ -434,8 +483,18 @@ impl<'a, 's> Lower<'a, 's> {
                     sub.push(PathSeg::Index(i as u32));
                     self.bind_pattern_from(el, base, sub);
                 }
+                if let Some(rest) = &a.rest {
+                    let mut sub = path;
+                    sub.push(PathSeg::From(a.elements.len() as u32));
+                    self.bind_pattern_from(&rest.argument, base, sub);
+                }
             }
-            BindingPattern::AssignmentPattern(ap) => self.bind_pattern_from(&ap.left, base, path),
+            BindingPattern::AssignmentPattern(ap) => {
+                let default = self.pattern_expr(&ap.right);
+                let mut path = path;
+                path.push(PathSeg::Default(default));
+                self.bind_pattern_from(&ap.left, base, path);
+            }
         }
     }
 
@@ -539,9 +598,16 @@ impl<'a, 's> Lower<'a, 's> {
         out: &mut Vec<Statement<'a>>,
     ) {
         let outer_ids = self.nested_ids.replace(Vec::new());
+        let outer_reruns = std::mem::take(&mut self.reruns);
+        // `if (!context) throw ..` before a hook is a check of the setup.
         let split = stmts
             .iter()
-            .position(is_render_control)
+            .enumerate()
+            .position(|(i, s)| {
+                is_render_control(s)
+                    && !(only_throws(s)
+                        && stmts[i + 1..].iter().any(|s| self.statement_calls_hook(s)))
+            })
             .unwrap_or(stmts.len());
         for st in &stmts {
             self.collect_dep_functions(st);
@@ -616,6 +682,7 @@ impl<'a, 's> Lower<'a, 's> {
             self.setup_statement(s, out);
         }
         self.render_tail(kind, tail, out);
+        self.reruns = outer_reruns;
         let ids = std::mem::replace(&mut self.nested_ids, outer_ids).expect("render body");
         if !ids.is_empty() {
             out.splice(0..0, ids);
@@ -753,8 +820,13 @@ impl<'a, 's> Lower<'a, 's> {
         out: &mut Vec<Statement<'a>>,
     ) {
         for s in group.iter_mut() {
-            self.visit_statement(s);
+            self.lift_statement(s, out);
         }
+        self.runs_again(|lw| {
+            for s in group.iter_mut() {
+                lw.visit_statement(s);
+            }
+        });
         let (name, result) = if let [sym] = vars {
             let name = self.scoping.symbol_name(*sym);
             self.binds.insert(*sym, Bind::Getter);
@@ -838,21 +910,14 @@ impl<'a, 's> Lower<'a, 's> {
             BindingPattern::ObjectPattern(o) => {
                 let mut taken = Vec::new();
                 for p in &o.properties {
-                    let Some(name) = p
-                        .key
-                        .static_name()
-                        .and_then(|n| n.as_str().map(str::to_owned))
-                    else {
-                        continue;
-                    };
-                    let key = self.g.ident(&name);
-                    taken.push(key);
+                    let (step, omit) = self.pattern_key(&p.key);
+                    taken.push(omit);
                     let (target, default) = match &p.value {
                         BindingPattern::AssignmentPattern(ap) => (&ap.left, Some(&ap.right)),
                         other => (other, None),
                     };
-                    match target {
-                        BindingPattern::BindingIdentifier(id) => {
+                    match (target, &step) {
+                        (BindingPattern::BindingIdentifier(id), &PathSeg::Key(key)) => {
                             if let Some(sym) = id.symbol_id.get() {
                                 let default = default.map(|d| {
                                     let d = self.clone_expr(d);
@@ -862,9 +927,24 @@ impl<'a, 's> Lower<'a, 's> {
                             }
                         }
                         _ => {
-                            // A nested pattern: bind it to a getter of the prop.
-                            let base = self.fresh("p");
-                            let read = self.g.member(self.g.id(obj.as_str()), key.as_str());
+                            // A nested pattern or a computed key: bind it to
+                            // a getter of the prop.
+                            let base = match target {
+                                BindingPattern::BindingIdentifier(id) => id.name,
+                                _ => self.fresh("p"),
+                            };
+                            let object = self.g.id(obj.as_str());
+                            let mut read = match &step {
+                                PathSeg::Key(key) => self.g.member(object, key.as_str()),
+                                _ => self.g.computed(object, self.clone_expr(omit)),
+                            };
+                            if let Some(d) = default {
+                                let d = self.clone_expr(d);
+                                let d = self.lowered(d);
+                                let d = self.thunk(d);
+                                let f = self.cl("dflt");
+                                read = self.g.call(f, vec![read, d]);
+                            }
                             let thunk = self.thunk(read);
                             out.push(self.g.const_decl(base.as_str(), thunk));
                             self.bind_pattern_from(target, base, Vec::new());
@@ -876,7 +956,7 @@ impl<'a, 's> Lower<'a, 's> {
                 {
                     let omit = self
                         .g
-                        .array(taken.iter().map(|k| self.g.str(k.as_str())).collect());
+                        .array(taken.iter().map(|k| self.clone_expr(k)).collect());
                     let f = self.cl("rest");
                     let init = self.g.call(f, vec![self.g.id(obj.as_str()), omit]);
                     out.push(self.g.const_decl(id.name.as_str(), init));
@@ -963,7 +1043,19 @@ impl<'a, 's> Lower<'a, 's> {
     /// A statement before the render: declarations become signals and
     /// getters, hook calls are lowered, anything else runs once.
     fn setup_statement(&mut self, stmt: Statement<'a>, out: &mut Vec<Statement<'a>>) {
+        let mut stmt = stmt;
+        if !matches!(
+            stmt,
+            Statement::VariableDeclaration(_) | Statement::ExpressionStatement(_)
+        ) {
+            self.lift_statement(&mut stmt, out);
+        }
         match stmt {
+            s if is_render_control(&s) => {
+                let mut s = s;
+                self.visit_statement(&mut s);
+                out.push(s);
+            }
             Statement::VariableDeclaration(mut decl) => {
                 let kind = decl.kind;
                 for mut d in decl.declarations.take_in(&self.g) {
@@ -971,6 +1063,7 @@ impl<'a, 's> Lower<'a, 's> {
                 }
             }
             Statement::ExpressionStatement(mut es) => {
+                self.lift_arguments(&mut es.expression, out);
                 if let Expression::CallExpression(_) = es.expression.without_parentheses()
                     && let Some(stmt) = self.hook_statement(&mut es.expression)
                 {
@@ -982,6 +1075,8 @@ impl<'a, 's> Lower<'a, 's> {
                 // set up once synchronously during component setup.
                 if let Expression::CallExpression(c) = es.expression.without_parentheses()
                     && (self.imports.is_lifecycle_call(self.scoping, &c.callee)
+                        || self.creates(&c.callee).is_some()
+                        || self.is_custom_hook_callee(&c.callee)
                         || matches!(
                             c.callee.without_parentheses(),
                             Expression::Identifier(id) if is_hook_name(id.name.as_str())
@@ -1008,7 +1103,7 @@ impl<'a, 's> Lower<'a, 's> {
     /// A statement React runs on every render: it runs now and again
     /// whenever the component would re-render.
     fn render_statement(&mut self, mut s: Statement<'a>, out: &mut Vec<Statement<'a>>) {
-        self.visit_statement(&mut s);
+        self.runs_again(|lw| lw.visit_statement(&mut s));
         let triggers = self.render_triggers();
         let read = self.g.expr_stmt(self.g.call(triggers, vec![]));
         let body = self.g.arrow_block(&[], vec![read, s]);
@@ -1030,6 +1125,7 @@ impl<'a, 's> Lower<'a, 's> {
             return;
         };
         // A hook call.
+        self.lift_arguments(&mut init, out);
         if let Some(stmts) = self.hook_declarator(&d.id, &mut init) {
             out.extend(stmts);
             return;
@@ -1056,6 +1152,27 @@ impl<'a, 's> Lower<'a, 's> {
             self.bind_props_pattern(&pat, obj, out);
             return;
         }
+        // A resource is made once; its properties are read where they are
+        // used.
+        let reads = self.live.pattern_reads(self.scoping, &d.id, &init);
+        if kind == VariableDeclarationKind::Const
+            && (reads || self.live.gives_object(self.scoping, &init))
+            && self.is_made_once(&init)
+        {
+            if reads {
+                let value = self.fresh("live");
+                let base = self.fresh("d");
+                self.bind_pattern_from(&d.id, base, Vec::new());
+                let init = self.lowered(init);
+                out.push(self.g.const_decl(value.as_str(), init));
+                let get = self.thunk(self.g.id(value.as_str()));
+                out.push(self.g.const_decl(base.as_str(), get));
+            } else {
+                let init = self.lowered(init);
+                out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+            }
+            return;
+        }
         // A function React re-creates on every render and an effect or memo
         // depends on: a new identity whenever the component re-renders.
         if is_fn
@@ -1074,9 +1191,27 @@ impl<'a, 's> Lower<'a, 's> {
             out.push(self.g.declare(kind, d.id.take_in(&self.g), call));
             return;
         }
-        if !is_fn && self.is_dynamic(&init) && kind == VariableDeclarationKind::Const {
-            // A value React recomputes on every render.
+        let dynamic = !is_fn && self.is_dynamic(&init);
+        if dynamic
+            && kind == VariableDeclarationKind::Const
+            && let Some(creates) = self.creates_state(&init)
+        {
+            // State lives as long as the component: its initial value is
+            // read once, whatever changes later.
+            if creates == Creates::Resource {
+                self.live_source(&mut init);
+            }
             let init = self.lowered(init);
+            if matches!(creates, Creates::Resource | Creates::Function) {
+                // Its properties (`data.loading`) may read signals.
+                self.bind_live(&d.id);
+            }
+            out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+            return;
+        }
+        if dynamic && kind == VariableDeclarationKind::Const {
+            // A value React recomputes on every render.
+            let init = self.runs_again(|lw| lw.lowered(init));
             let thunk = self.thunk(init);
             let triggers = self.render_triggers();
             let derived = self.rt("krateDerived");
@@ -1100,15 +1235,57 @@ impl<'a, 's> Lower<'a, 's> {
         out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
     }
 
+    /// Whether an initializer with a live value gives the same one for the
+    /// component's whole life: a call without changing arguments (what a
+    /// callback reads does not count), or a path to one that is.
+    fn is_made_once(&self, init: &Expression<'a>) -> bool {
+        match init.without_parentheses() {
+            Expression::Identifier(id) => self.symbol_of(id).is_none_or(|s| {
+                !self.mutable.contains(&s)
+                    && !self.fns.mutable_locals.contains(&s)
+                    && matches!(self.binds.get(&s), None | Some(Bind::Source))
+            }),
+            Expression::StaticMemberExpression(m) => self.is_made_once(&m.object),
+            Expression::ComputedMemberExpression(m) => {
+                (m.static_property_name().is_some()
+                    || matches!(m.expression, Expression::NumericLiteral(_)))
+                    && self.is_made_once(&m.object)
+            }
+            Expression::CallExpression(c) => {
+                self.is_made_once(&c.callee)
+                    && c.arguments.iter().enumerate().all(|(i, a)| {
+                        match a.as_expression().map(|e| e.without_parentheses()) {
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_),
+                            ) => true,
+                            // Its options are read once.
+                            Some(_)
+                                if i == 2 && self.live.makes_resource(self.scoping, &c.callee) =>
+                            {
+                                true
+                            }
+                            Some(e) => !self.is_dynamic(e),
+                            None => false,
+                        }
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// The statements from the first one that can return: the render.
     fn render_tail(
         &mut self,
         kind: RenderKind,
-        tail: Vec<Statement<'a>>,
+        mut tail: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
         if tail.is_empty() {
             return;
+        }
+        for s in tail.iter_mut() {
+            self.lift_statement(s, out);
         }
         // `if (a) return x; if (b) return y; return z;` renders
         // `a ? x : b ? y : z`: a branch is kept while it stays selected.
@@ -1124,7 +1301,7 @@ impl<'a, 's> Lower<'a, 's> {
             };
             let value = match r.argument.take() {
                 Some(e) => match kind {
-                    RenderKind::Hook => self.hook_return(e, out),
+                    RenderKind::Hook => self.hook_return(e),
                     _ => {
                         let element = is_intrinsic_element(&e);
                         self.list_row_root = std::mem::take(&mut self.row_key_pending);
@@ -1147,9 +1324,11 @@ impl<'a, 's> Lower<'a, 's> {
         if kind == RenderKind::Hook {
             // A hook with early returns: the result is derived.
             let mut stmts = tail;
-            for s in stmts.iter_mut() {
-                self.visit_statement(s);
-            }
+            self.runs_again(|lw| {
+                for s in stmts.iter_mut() {
+                    lw.visit_statement(s);
+                }
+            });
             let body = self.g.arrow_block(&[], stmts);
             let triggers = self.render_triggers();
             let derived = self.rt("krateDerived");
@@ -1160,9 +1339,11 @@ impl<'a, 's> Lower<'a, 's> {
         // and renders what they return.
         let mut stmts = tail;
         self.render_returns = self.render_returns.saturating_add(1);
-        for s in stmts.iter_mut() {
-            self.visit_statement(s);
-        }
+        self.runs_again(|lw| {
+            for s in stmts.iter_mut() {
+                lw.visit_statement(s);
+            }
+        });
         self.render_returns -= 1;
         let body = self.g.arrow_block(&[], stmts);
         let dyn_ = self.cl("dyn");
@@ -1179,30 +1360,25 @@ impl<'a, 's> Lower<'a, 's> {
 
     /// The value a custom hook returns: React computes it on every render,
     /// so anything but a constant or a function is derived.
-    fn hook_return(
-        &mut self,
-        mut e: Expression<'a>,
-        out: &mut Vec<Statement<'a>>,
-    ) -> Expression<'a> {
-        // A direct return must allocate the memo once in setup, just like
-        // `const result = useCallback(...); return result`. The caller
-        // expects a marked derived getter, even when the value is callable.
-        if let Expression::CallExpression(call) = e.without_parentheses()
-            && let Some(api @ (Api::UseCallback | Api::UseMemo)) =
-                self.imports.api_of(self.scoping, &call.callee)
-        {
-            let plain = api == Api::UseCallback && call.arguments.len() < 2;
-            let name = self.fresh("result");
-            let pat = self.g.binding(name.as_str());
-            if let Some(setup) = self.hook_declarator(&pat, &mut e) {
-                out.extend(setup);
-                let result = self.g.id(name.as_str());
-                if plain {
-                    return result;
+    fn hook_return(&mut self, mut e: Expression<'a>) -> Expression<'a> {
+        // `return useContext(Ctx)`: a lifted call is a getter, and stable
+        // values (a ref, a callback) are returned as they are.
+        match e.without_parentheses_mut() {
+            Expression::CallExpression(c) if c.arguments.is_empty() => {
+                if let Expression::Identifier(id) = &c.callee
+                    && self.lifted.contains(&id.name)
+                {
+                    let getter = c.callee.take_in(&self.g);
+                    let derived = self.rt("krateDerived");
+                    return self.g.call(derived, vec![getter]);
                 }
-                let derived = self.rt("krateDerived");
-                return self.g.call(derived, vec![result]);
             }
+            Expression::Identifier(id) if id.reference_id.get().is_none() => return e,
+            _ => {}
+        }
+        // `return createSignal(start)`: the state itself.
+        if self.creates_state(&e).is_some() {
+            return self.lowered(e);
         }
         let constant = matches!(
             e.without_parentheses(),
@@ -1216,7 +1392,7 @@ impl<'a, 's> Lower<'a, 's> {
         if constant {
             return self.lowered(e);
         }
-        let e = self.lowered(e);
+        let e = self.runs_again(|lw| lw.lowered(e));
         let thunk = self.thunk(e);
         let triggers = self.render_triggers();
         let derived = self.rt("krateDerived");
@@ -1251,6 +1427,22 @@ fn is_render_control(s: &Statement<'_>) -> bool {
     f.found
 }
 
+/// Whether a statement can end the render only by throwing.
+fn only_throws(s: &Statement<'_>) -> bool {
+    struct Returns(bool);
+    impl<'a> Visit<'a> for Returns {
+        fn visit_return_statement(&mut self, _: &ReturnStatement<'a>) {
+            self.0 = true;
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+    }
+    let mut r = Returns(false);
+    r.visit_statement(s);
+    !r.0
+}
+
 /// Whether an expression can change after it first ran.
 fn root_ident<'a>(mut expr: &'a Expression<'a>) -> Option<&'a IdentifierReference<'a>> {
     loop {
@@ -1275,6 +1467,7 @@ struct Dynamic<'l, 'a, 's> {
 
 impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.found |= self.lw.lifted.contains(&id.name);
         if let Some(sym) = self.lw.symbol_of(id)
             && (self.lw.binds.contains_key(&sym) || self.lw.mutable.contains(&sym))
         {
@@ -1285,6 +1478,22 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
         if self.lw.class_depth > 0 {
             self.found = true;
         }
+    }
+    fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+        self.found |=
+            self.lw
+                .live
+                .is_live_read(self.lw.scoping, &m.object, Some(m.property.name.as_str()));
+        walk::walk_static_member_expression(self, m);
+    }
+    fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+        let name = m.static_property_name();
+        self.found |= self.lw.live.is_live_read(
+            self.lw.scoping,
+            &m.object,
+            name.as_ref().and_then(|n| n.as_str()),
+        );
+        walk::walk_computed_member_expression(self, m);
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
         let callee_root = match c.callee.without_parentheses() {
@@ -1369,6 +1578,13 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
         // API imports are replaced by the runtime; other names an API module
         // exports (`cn` from @krate/runtime, say) stay imported from it.
         let imports = self.imports;
+        let mut uses = NamespaceUses {
+            imports,
+            scoping: self.scoping,
+            found: FxHashSet::default(),
+        };
+        uses.visit_program(program);
+        let namespaces = uses.found;
         program.body.retain_mut(|s| match s {
             Statement::ImportDeclaration(d) => {
                 let src = d.source.value.as_str().unwrap_or("");
@@ -1378,11 +1594,13 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
                 let Some(specs) = &mut d.specifiers else {
                     return false;
                 };
+                // The runtime as a value (`K[name]`), once its members are lowered.
+                let whole = src == "@krate/runtime";
                 specs.retain(|sp| {
-                    sp.local()
-                        .symbol_id
-                        .get()
-                        .is_some_and(|s| imports.kind(s) == Some(ImportKind::Other))
+                    sp.local().symbol_id.get().is_some_and(|s| {
+                        imports.kind(s) == Some(ImportKind::Other)
+                            || whole && namespaces.contains(&s)
+                    })
                 });
                 !specs.is_empty()
             }
@@ -1433,7 +1651,38 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
                     walk_mut::walk_expression(self, e);
                 }
             }
-            _ => walk_mut::walk_expression(self, e),
+            _ => {
+                // Children that can change are a region; a test of them is
+                // one of what it renders now.
+                let mut tested = [false; 2];
+                match e {
+                    Expression::LogicalExpression(l) => tested[0] = self.is_children(&l.left),
+                    Expression::ConditionalExpression(c) => tested[0] = self.is_children(&c.test),
+                    Expression::UnaryExpression(u) => tested[0] = self.is_children(&u.argument),
+                    Expression::BinaryExpression(b) => {
+                        tested = [self.is_children(&b.left), self.is_children(&b.right)]
+                    }
+                    _ => {}
+                }
+                walk_mut::walk_expression(self, e);
+                if tested == [false; 2] {
+                    return;
+                }
+                match e {
+                    Expression::LogicalExpression(l) => self.children_value(&mut l.left),
+                    Expression::ConditionalExpression(c) => self.children_value(&mut c.test),
+                    Expression::UnaryExpression(u) => self.children_value(&mut u.argument),
+                    Expression::BinaryExpression(b) => {
+                        if tested[0] {
+                            self.children_value(&mut b.left);
+                        }
+                        if tested[1] {
+                            self.children_value(&mut b.right);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1501,7 +1750,30 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
         self.fn_depth_in_render -= 1;
     }
 
+    fn visit_variable_declarator(&mut self, d: &mut VariableDeclarator<'a>) {
+        if let Some(init) = &mut d.init
+            && self.keep_state(init, true)
+        {
+            return;
+        }
+        walk_mut::walk_variable_declarator(self, d);
+    }
+
     fn visit_statement(&mut self, s: &mut Statement<'a>) {
+        // Each turn of a loop creates its own.
+        if self.reruns
+            && matches!(
+                s,
+                Statement::ForStatement(_)
+                    | Statement::ForInStatement(_)
+                    | Statement::ForOfStatement(_)
+                    | Statement::WhileStatement(_)
+                    | Statement::DoWhileStatement(_)
+            )
+        {
+            self.runs_once(|lw| walk_mut::walk_statement(lw, s));
+            return;
+        }
         match s {
             Statement::ClassDeclaration(c) => {
                 if let Some(pure) = self.fns.classes.get(&c.span.start).copied()
@@ -1536,6 +1808,61 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
 }
 
 impl<'a> Lower<'a, '_> {
+    /// Whether a binding is a context: None when only its value tells (it
+    /// is imported from a package, a prop, the result of a call).
+    pub(super) fn context_of(&self, sym: Option<SymbolId>) -> Option<bool> {
+        let sym = sym?;
+        if self.contexts.contains(&sym) {
+            Some(true)
+        } else if self.plain.contains(&sym) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `e` reads a component's children: `props.children`,
+    /// `this.props.children` or the destructured prop.
+    pub(super) fn is_children(&self, e: &Expression<'a>) -> bool {
+        match e.without_parentheses() {
+            Expression::Identifier(id) => self
+                .symbol_of(id)
+                .and_then(|s| self.binds.get(&s))
+                .is_some_and(|b| matches!(b, Bind::Prop { key, .. } if key == "children")),
+            Expression::StaticMemberExpression(m) if m.property.name == "children" => {
+                match m.object.without_parentheses() {
+                    Expression::Identifier(id) => self
+                        .symbol_of(id)
+                        .and_then(|s| self.binds.get(&s))
+                        .is_some_and(|b| matches!(b, Bind::Source)),
+                    Expression::StaticMemberExpression(p) => {
+                        p.property.name == "props"
+                            && matches!(p.object, Expression::ThisExpression(_))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Wraps a lowered read of the children in their current value.
+    pub(super) fn children_value(&mut self, e: &mut Expression<'a>) {
+        let read = self.take(e);
+        let f = self.cl("kids");
+        *e = self.g.call(f, vec![read]);
+    }
+
+    /// Lowers the test of a conditional or logical child.
+    pub(super) fn test(&mut self, e: Expression<'a>) -> Expression<'a> {
+        let children = self.is_children(&e);
+        let mut e = self.lowered(e);
+        if children {
+            self.children_value(&mut e);
+        }
+        e
+    }
+
     /// Lowers API calls outside hook positions. Returns false to walk the
     /// call normally.
     fn lower_call(&mut self, e: &mut Expression<'a>) -> bool {
@@ -1656,7 +1983,7 @@ impl<'a> Lower<'a, '_> {
                     *e = self.g.call(f, vec![v]);
                     return true;
                 }
-                false
+                self.keep_state(e, false)
             }
         }
     }
@@ -1758,19 +2085,38 @@ impl<'a> Lower<'a, '_> {
     /// Whether a callee is a custom hook compiled with the thunk-argument
     /// convention (declared here or imported from a local module).
     pub fn is_custom_hook_callee(&self, callee: &Expression<'a>) -> bool {
-        let Expression::Identifier(id) = callee.without_parentheses() else {
-            return false;
+        self.hook_arguments(callee).is_some()
+    }
+
+    /// The arguments a call of a custom hook must pass; None for another
+    /// callee.
+    fn hook_arguments(&self, callee: &Expression<'a>) -> Option<usize> {
+        let id = match callee.without_parentheses() {
+            Expression::Identifier(id) => id,
+            // `cart.useCart()` of a namespace import.
+            Expression::StaticMemberExpression(m) => {
+                let Expression::Identifier(ns) = m.object.without_parentheses() else {
+                    return None;
+                };
+                let members = self.hook_imports.members.get(&self.symbol_of(ns)?)?;
+                return members.get(m.property.name.as_str()).copied();
+            }
+            _ => return None,
         };
+        let sym = self.symbol_of(id)?;
+        if let Some(n) = self.hook_imports.named.get(&sym) {
+            return Some(*n);
+        }
         if !is_hook_name(id.name.as_str()) {
-            return false;
+            return None;
         }
-        match self.symbol_of(id) {
-            // A runtime router hook returns a getter (Go's routerHooks).
-            Some(sym) if self.imports.is_router_hook(sym) => true,
-            // A binding of this module, or imported from a local module.
-            Some(sym) => !self.package_imports.contains(&sym) && self.imports.kind(sym).is_none(),
-            None => false,
-        }
+        // A runtime router hook returns a getter (Go's routerHooks).
+        let router = self.imports.is_router_hook(sym);
+        let imported = self
+            .scoping
+            .symbol_flags(sym)
+            .contains(oxc_syntax::symbol::SymbolFlags::Import);
+        (router || !imported).then(|| self.fns.hook_arguments.get(&sym).copied().unwrap_or(0))
     }
 
     /// Wraps a custom hook call's arguments in getters.
@@ -1789,11 +2135,19 @@ impl<'a> Lower<'a, '_> {
             }
             return;
         }
+        let needed = self.hook_arguments(&c.callee).unwrap_or(0);
         for a in c.arguments.iter_mut() {
             if let Some(x) = a.as_expression_mut() {
                 let v = x.take_in(&self.g);
                 let v = self.lowered(v);
                 *x = self.thunk(v);
+            }
+        }
+        // The hook calls every parameter without a default.
+        if !c.arguments.iter().any(Argument::is_spread) {
+            while c.arguments.len() < needed {
+                let none = self.thunk(self.g.undefined());
+                c.arguments.push(Argument::from(none));
             }
         }
     }
@@ -1951,5 +2305,25 @@ fn take_returned<'a>(s: &mut Statement<'a>) -> Option<Expression<'a>> {
         Statement::ReturnStatement(r) => r.argument.take(),
         Statement::BlockStatement(b) if b.body.len() == 1 => take_returned(&mut b.body[0]),
         _ => None,
+    }
+}
+
+/// The API namespaces a lowered module still reads.
+struct NamespaceUses<'s> {
+    imports: &'s ApiImports,
+    scoping: &'s Scoping,
+    found: FxHashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for NamespaceUses<'_> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if let Some(sym) = it
+            .reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            && self.imports.kind(sym) == Some(ImportKind::Namespace)
+        {
+            self.found.insert(sym);
+        }
     }
 }

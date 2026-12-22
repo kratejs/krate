@@ -24,6 +24,9 @@ use krate_config::Config;
 use krate_diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
+use crate::toolrun::RunError;
+pub use crate::toolrun::timeout;
+
 const GOEXT_MODULE: &str = "github.com/kratejs/krate/packages/compiler";
 const GOEXT_RUNTIME: &str = "github.com/kratejs/krate/packages/compiler/goext/runtime";
 const DEFAULT_MODULE: &str = "krate-goapi";
@@ -590,77 +593,16 @@ fn dir_hash(dir: &Path, h: &mut blake3::Hasher) {
     }
 }
 
-/// Go's `execx.Timeout`: a duration env var (`0`/`off`/`none` disables).
-fn timeout(var: &str, def: Duration) -> Option<Duration> {
-    let v = std::env::var(var).unwrap_or_default();
-    let v = v.trim();
-    if v.is_empty() {
-        return Some(def);
-    }
-    if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "none") {
-        return None;
-    }
-    let (num, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len()));
-    let n: f64 = num.parse().ok().unwrap_or(-1.0);
-    let secs = match unit {
-        "h" => n * 3600.0,
-        "m" => n * 60.0,
-        "s" => n,
-        "ms" => n / 1000.0,
-        _ => -1.0,
-    };
-    Some(if secs >= 0.0 {
-        Duration::from_secs_f64(secs)
-    } else {
-        def
-    })
-}
-
-/// Runs a command in `dir`, killing it after `limit`: (success, output).
+/// Runs `go <args>` in `dir`: (success, output).
 fn run(dir: &Path, args: &[&str], limit: Option<Duration>) -> Result<(bool, String), String> {
-    let mut child = Command::new("go")
-        .args(args)
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("running go {}: {e}", args.join(" ")))?;
-    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-    let t_out = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(o) = out.as_mut() {
-            let _ = std::io::Read::read_to_string(o, &mut s);
-        }
-        s
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(e) = err.as_mut() {
-            let _ = std::io::Read::read_to_string(e, &mut s);
-        }
-        s
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if limit.is_some_and(|l| start.elapsed() > l) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "go {} did not finish within {:?}",
-                args.join(" "),
-                limit.unwrap_or_default()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let text = t_out.join().unwrap_or_default() + &t_err.join().unwrap_or_default();
-    Ok((status.success(), text))
+    let mut cmd = Command::new("go");
+    cmd.args(args).current_dir(dir);
+    let what = format!("go {}", args.join(" "));
+    match crate::toolrun::run(cmd, &what, limit, None) {
+        Ok(o) => Ok((o.ok, o.stdout + &o.stderr)),
+        Err(RunError::Failed(m)) => Err(m),
+        Err(RunError::Cancelled) => Err(format!("{what} was stopped")),
+    }
 }
 
 /// Go compiler error lines (`file.go:line[:col]: message`) as
@@ -757,6 +699,7 @@ pub fn build(root: &Path, cfg: &Config) -> Result<Option<Built>, Vec<Diagnostic>
                 "Go routes require the Go toolchain: go was not found on PATH".into(),
             ));
         }
+        let _doing = krate_diag::progress::phase("Go API routes", None);
         if cfg.go.tidy == Some(true) {
             let (ok, out) = run(
                 &mod_dir,
@@ -813,9 +756,161 @@ pub fn build(root: &Path, cfg: &Config) -> Result<Option<Built>, Vec<Diagnostic>
     }))
 }
 
+/// Sets the project up for editors that resolve the helper imports of Go
+/// API routes (`krate go:init`): the helper module under `.krate/goext`, a
+/// `go.mod` when there is none, `go.work` and the generated types in the
+/// tsconfig. Returns a note for each step.
+pub fn init_workspace(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut notes = Vec::new();
+    write_goext(root)?;
+    let go_mod = root.join("go.mod");
+    if go_mod.exists() {
+        notes.push("kept existing go.mod".to_owned());
+    } else {
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let module = module_name(&name);
+        std::fs::write(
+            &go_mod,
+            format!(
+                "module {module}\n\ngo {}\n\nrequire {GOEXT_MODULE} v0.0.0\n\nreplace {GOEXT_MODULE} => ./.krate/goext\n",
+                installed_go().unwrap_or_else(|| "1.25".into())
+            ),
+        )?;
+        notes.push(format!("wrote go.mod (module {module})"));
+    }
+    // go refuses a workspace that names a directory without a module, and
+    // the host module is written by the first build.
+    let host = module_dir(root).join("go.mod");
+    if !host.exists() {
+        std::fs::create_dir_all(module_dir(root))?;
+        std::fs::write(&host, format!("module {DEFAULT_MODULE}\n\ngo 1.21\n"))?;
+    }
+    let work = std::fs::read_to_string(root.join("go.work")).unwrap_or_default();
+    if work.is_empty() || work.starts_with("// Code generated by krate") {
+        write_go_work(root);
+        notes.push("wrote go.work".into());
+    } else {
+        notes.push("kept your go.work".into());
+    }
+    let tsconfig = root.join("tsconfig.json");
+    if let Ok(text) = std::fs::read_to_string(&tsconfig) {
+        notes.push(match include_types(&text) {
+            Ok(None) => "tsconfig already includes .krate/types".into(),
+            Ok(Some(text)) => {
+                std::fs::write(&tsconfig, text)?;
+                "added .krate/types to tsconfig include".into()
+            }
+            Err(()) => "tsconfig: not plain JSON; add \".krate/types\" to include manually".into(),
+        });
+    }
+    Ok(notes)
+}
+
+/// A module path made of a lower-case directory name.
+fn module_name(dir: &str) -> String {
+    let mut out = String::new();
+    for c in dir.chars() {
+        if matches!(c, 'a'..='z' | '0'..='9' | '.' | '_' | '-') {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    match out.trim_matches(['-', '.']) {
+        "" => "krate-app".into(),
+        m => m.into(),
+    }
+}
+
+/// The version of the Go toolchain on PATH ("1.26.1").
+fn installed_go() -> Option<String> {
+    let out = Command::new("go")
+        .args(["env", "GOVERSION"])
+        .output()
+        .ok()?;
+    let v = String::from_utf8_lossy(&out.stdout);
+    let v = v.trim().strip_prefix("go")?;
+    v.bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.')
+        .then(|| v.to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// A tsconfig with `.krate/types` in `include`, or None when it is there.
+/// Without `include` TypeScript takes every file, so that is written out
+/// too. Err for a file with comments, which would be lost.
+fn include_types(text: &str) -> Result<Option<String>, ()> {
+    const TYPES: &str = ".krate/types";
+    let mut doc: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| ())?;
+    let include = match doc.get_mut("include") {
+        Some(serde_json::Value::Array(a)) => a,
+        Some(_) => return Err(()),
+        None => doc
+            .entry("include")
+            .or_insert_with(|| serde_json::json!(["**/*"]))
+            .as_array_mut()
+            .ok_or(())?,
+    };
+    if include.iter().any(|v| v == TYPES) {
+        return Ok(None);
+    }
+    include.push(TYPES.into());
+    serde_json::to_string_pretty(&doc)
+        .map(|s| Some(s + "\n"))
+        .map_err(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_init_writes_a_workspace_once() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("My Site \u{e9}");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"include":["src"]}"#).unwrap();
+        let notes = init_workspace(&root).unwrap();
+        assert_eq!(
+            notes,
+            [
+                "wrote go.mod (module my-site)",
+                "wrote go.work",
+                "added .krate/types to tsconfig include"
+            ]
+        );
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+        assert!(read("go.mod").contains(&format!("replace {GOEXT_MODULE} => ./.krate/goext")));
+        assert!(read(".krate/goext/goext/krate/krate.go").contains("package krate"));
+        assert!(read("go.work").contains("\t.krate/goapi\n"));
+        assert!(root.join(".krate/goapi/go.mod").exists());
+        assert!(read("tsconfig.json").contains("\".krate/types\""));
+        let before = (read("go.mod"), read("tsconfig.json"));
+        std::fs::write(root.join("go.work"), "go 1.25\n").unwrap();
+        let notes = init_workspace(&root).unwrap();
+        assert_eq!(
+            notes,
+            [
+                "kept existing go.mod",
+                "kept your go.work",
+                "tsconfig already includes .krate/types"
+            ]
+        );
+        assert_eq!((read("go.mod"), read("tsconfig.json")), before);
+        assert_eq!(read("go.work"), "go 1.25\n");
+    }
+
+    #[test]
+    fn a_tsconfig_keeps_what_it_includes() {
+        assert_eq!(include_types("{ // c\n }"), Err(()));
+        let all = include_types("{}").unwrap().unwrap();
+        assert!(all.contains("\"**/*\""), "{all}");
+        assert_eq!(module_name("\u{e9}"), "krate-app");
+    }
 
     #[test]
     fn routes_and_methods_follow_go() {

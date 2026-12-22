@@ -3,11 +3,11 @@
 //! a default component (KR4007), a child with no build-time value
 //! (KR8011) and a component the build could not run (KR8352).
 //!
-//! Only content nothing renders again is reported: a component that
-//! hydrates, or one inside an island or a runtime component, is rendered
-//! again by the browser or per request, so what the build left out is
-//! filled in there. Go fails the build for most of these; krate-ir
-//! renders what it can, so they are warnings.
+//! What a runtime component leaves out is filled in per request. What a
+//! component that hydrates leaves out is filled in by the browser: crawlers
+//! and visitors without JavaScript miss it and others see it appear, so
+//! the page's HTML must not lack it silently (KR8011). Go fails the build
+//! for most of these; krate-ir renders what it can, so they are warnings.
 
 use krate_diag::{Diagnostic, Severity};
 use krate_ir::ModuleSet;
@@ -102,6 +102,49 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
         };
         if !out.contains(&d) {
             out.push(d);
+        }
+    }
+    let content = ir.left_out.iter().map(|(module, span)| (module, span, None));
+    let attrs = ir
+        .left_out_attrs
+        .iter()
+        .map(|(module, span, name)| (module, span, Some(name.as_str())));
+    for (module, span, attr) in content.chain(attrs) {
+        let Some((line, col, text)) = at(set, module, *span) else {
+            continue;
+        };
+        // A package's component is not the project's to change, and the
+        // reasons above say more.
+        if krate_frontend::resolve::in_node_modules(module)
+            || ir
+                .unsupported
+                .iter()
+                .any(|u| !u.client && u.module == *module && u.span == *span)
+        {
+            continue;
+        }
+        let mut short: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if short.chars().count() > 60 {
+            short = short.chars().take(57).collect::<String>() + "...";
+        }
+        let what = match attr {
+            None => format!("`{short}` is missing from the page's HTML: it has"),
+            Some("...") => {
+                format!("the attributes of `{short}` are missing from the page's HTML: it has")
+            }
+            Some(name) => {
+                format!("the `{name}` attribute is missing from the page's HTML: `{short}` has")
+            }
+        };
+        let w = warn(
+            module,
+            (line, col),
+            "KR8011",
+            format!("{what} no value at build time, so it only appears once the browser has run the page's script"),
+            "compute it from values the build can run (constants, props, project functions that read no browser globals), or start from a value and read the browser's in an effect",
+        );
+        if !out.contains(&w) {
+            out.push(w);
         }
     }
     for d in ir.declined.iter().filter(|d| !d.client) {

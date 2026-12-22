@@ -501,7 +501,7 @@ impl<'a> Evaluator<'a, '_> {
                     Resolution::Found(cell) => cell,
                     _ => continue,
                 };
-                if !self.in_module(m, |ev| ev.import_aliases_safe(sym)) {
+                if !self.in_module(m, |ev| ev.aliases_safe(sym)) {
                     self.invalidate(cell);
                 }
             }

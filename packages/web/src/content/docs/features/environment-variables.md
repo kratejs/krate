@@ -51,9 +51,19 @@ itself, which sees the variables from `envDir`). The built `server.mjs` of
 `krate deploy --target node` never reads `.env` files: set the variables in the
 environment of the process (systemd `EnvironmentFile=`, `docker run --env-file`).
 
-Files named `.env.local` and `.env.*.local` (your local, machine-specific
-overrides) are listed in the `.gitignore` that `create-krate-app` generates so
-secrets are not committed; add them to the `.gitignore` of an existing project. Keep non-secret defaults in committed `.env` files.
+The `.gitignore` that `create-krate-app` and `create-krate-docs` generate lists
+`.env` and `.env.*`, so secrets are not committed, and leaves `.env.example` in:
+name the variables your project needs there, without their secret values, and
+copy it to `.env` on each machine. For an existing project, add the same lines:
+
+```txt
+.env
+.env.*
+!.env.example
+```
+
+To commit a file with non-secret defaults, such as `.env.production`, add an
+exception for it (`!.env.production`).
 
 ## File syntax
 
@@ -83,8 +93,8 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 
 `.env` values reach `process.env` in every server-side execution context:
 
-- **API routes** - `src/api/*.ts` (embedded QuickJS) and `src/api/*.go` (the
-  Go sidecar subprocess).
+- **API routes** - `src/api/*.ts` (embedded QuickJS), `src/api/*.go` (the
+  Go sidecar subprocess) and `src/api/*.rs` (`std::env::var`).
 - **Plugins** - Go plugin hooks and JS/TS community plugins running in
   QuickJS.
 - **SSR / ISR / streaming pages** - the renderer sidecar subprocess.

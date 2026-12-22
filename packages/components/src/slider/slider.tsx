@@ -1,24 +1,19 @@
 import './slider.css';
+import type { NativeInputProps } from '../native';
 
-export interface SliderProps {
-  min?: number;
-  max?: number;
-  step?: number;
-  defaultValue?: number;
+/** Every attribute and event of `<input>` is accepted and put on the element. */
+export interface SliderProps extends NativeInputProps {
+  min?: number | string;
+  max?: number | string;
+  step?: number | string;
+  defaultValue?: number | string;
+  /** Accessible name. */
   label?: string;
-  name?: string;
-  disabled?: boolean;
-  /** Pair with `<Label htmlFor>`. */
-  id?: string;
   /**
-   * Runs when the value is committed (the handle is released, or a key press
-   * lands). Opt-in: a Slider that passes no handler stays script-free.
+   * Runs on every value change while the handle moves, as in React. Opt-in: a
+   * Slider that passes no handler stays script-free.
    */
-  onChange?: (e: Event) => void;
-  /** Runs on every value change while the handle moves. Opt-in like onChange. */
-  onInput?: (e: Event) => void;
-  class?: string;
-  className?: string;
+  onChange?: NativeInputProps['onChange'];
 }
 
 /**
@@ -27,20 +22,17 @@ export interface SliderProps {
  * or `onInput` hydrates that one slider; the others stay static.
  */
 export function Slider(props: SliderProps) {
+  const { label, min, max, step, value, defaultValue, class: cls, className, ...rest } = props;
   return (
     <input
+      aria-label={label}
+      {...rest}
       type="range"
-      class={"krate-slider" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-      id={props.id}
-      disabled={props.disabled}
-      min={props.min === undefined ? 0 : props.min}
-      max={props.max === undefined ? 100 : props.max}
-      step={props.step === undefined ? 1 : props.step}
-      value={props.defaultValue === undefined ? 0 : props.defaultValue}
-      name={props.name}
-      onChange={props.onChange}
-      onInput={props.onInput}
-      aria-label={props.label}
+      class={"krate-slider" + (cls ? " " + cls : "") + (className ? " " + className : "")}
+      min={min === undefined ? 0 : min}
+      max={max === undefined ? 100 : max}
+      step={step === undefined ? 1 : step}
+      value={value !== undefined ? value : defaultValue === undefined ? 0 : defaultValue}
     />
   );
 }

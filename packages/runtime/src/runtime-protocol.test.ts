@@ -265,3 +265,16 @@ describe('metadata placement', () => {
     expect(el.textContent).toBe('<meta name="fallback">');
   });
 });
+
+describe('the children prop', () => {
+  it('is absent when a component gets none, as in React', () => {
+    const seen: unknown[] = [];
+    const C = (props: Record<string, unknown>) => {
+      seen.push('children' in props, props.children);
+      return h('p', null);
+    };
+    h(C as never, null);
+    h(C as never, {}, 'x');
+    expect(seen).toEqual([false, undefined, true, ['x']]);
+  });
+});

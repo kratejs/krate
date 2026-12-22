@@ -15,7 +15,10 @@ fn routed(src: &str, route: Option<PageRoute>) -> (String, bool) {
         .add_entry(&alloc, "page.tsx", src, &ctx.tiers)
         .expect("parse");
     let ir = compile_page_routed(&ctx, &alloc, &set, i, &[], None, route).expect("compile");
-    (render_page(&ir, RenderOptions::default()), ir.needs_client())
+    (
+        render_page(&ir, RenderOptions::default()),
+        ir.needs_client(),
+    )
 }
 
 fn html(src: &str) -> String {
@@ -43,6 +46,7 @@ fn router_hooks_read_the_page_route() {
     let route = PageRoute {
         pathname: "/docs/intro/".into(),
         params: vec![("slug".into(), RouteParam::One("intro".into()))],
+        ..Default::default()
     };
     let (out, _) = routed(NAV, Some(route));
     assert_eq!(
@@ -60,6 +64,66 @@ fn router_hooks_without_a_route_stay_with_the_browser() {
     assert!(client);
 }
 
+/// What a fallback template may do with a placeholder: write it, not read it.
+#[test]
+fn a_template_tells_when_it_depends_on_a_param() {
+    let examines = |slug: RouteParam, body: &str| {
+        let ctx = context();
+        let alloc = Allocator::default();
+        let src = format!(
+            "import {{ useParams }} from '@krate/runtime';\nconst posts = [{{ slug: 'a', title: 'A' }}];\nexport default function P() {{ const {{ slug }} = useParams(); {body} }}"
+        );
+        let mut set = ModuleSet::new();
+        let entry = set.add_entry(&alloc, "page.tsx", &src, &ctx.tiers).unwrap();
+        let route = PageRoute {
+            pathname: "/p/__KRATE_PARAMURL_slug__/".into(),
+            params: vec![("slug".into(), slug)],
+            prerendered: true,
+        };
+        krate_ir::compile_page_routed(&ctx, &alloc, &set, entry, &[], None, Some(route))
+            .unwrap()
+            .examines_params
+    };
+    let mark = || RouteParam::One("__KRATE_PARAM_slug__".into());
+    for body in [
+        "return <p id={slug} title={'x ' + slug}>{slug} {`a ${slug}`} {String(slug)} {JSON.stringify({ slug })} {['a', slug].join('/')}</p>;",
+        "if (!slug) return <p>none</p>; return <p>{slug}</p>;",
+        "return slug === undefined || slug == null ? <p>none</p> : <a href={`/p/${slug}`}>{slug}</a>;",
+        "const other = 'x'; return <p>{posts.find((p) => p.slug === 'a').title}{other.toUpperCase()}{slug}</p>;",
+    ] {
+        assert!(!examines(mark(), body), "{body}");
+    }
+    for body in [
+        "return <p>{posts.find((p) => p.slug === slug)?.title ?? 'none'}</p>;",
+        "return <p>{slug.toUpperCase()}</p>;",
+        "return <p>{slug.length}</p>;",
+        "return <p>{({ a: 1 })[slug]}</p>;",
+        "return <p>{['a'].includes(slug) ? 1 : 2}</p>;",
+        "return <p>{new Map([['a', 1]]).get(slug)}</p>;",
+        "return <p>{Number(slug) + 1}</p>;",
+        "return <p>{slug * 2}</p>;",
+        "return <p>{/^a/.test(slug) ? 1 : 2}</p>;",
+        "switch (slug) { case 'a': return <p>1</p>; default: return <p>2</p>; }",
+        "return <p>{encodeURIComponent(slug)}</p>;",
+        "return <p>{slug > 'm' ? 1 : 2}</p>;",
+    ] {
+        assert!(examines(mark(), body), "{body}");
+    }
+    // An optional catch-all may match nothing.
+    let many = RouteParam::Many(vec!["__KRATE_PARAM_slug__".into()]);
+    assert!(examines(many, "return slug.join('/') ? <p>1</p> : <p>2</p>;"));
+    // A page with its own params is not a template.
+    assert!(!examines(RouteParam::One("a".into()), "return <p>{slug.toUpperCase()}</p>;"));
+}
+
+#[test]
+fn use_reads_a_plain_value_as_itself() {
+    let out = html(
+        "import { use } from 'react';\nfunction Item({ params }) { const { id } = use(params); return <b>{id}</b>; }\nexport default function P() { return <Item params={{ id: 'x' }} />; }",
+    );
+    assert_eq!(out, "<b>x</b>");
+}
+
 #[test]
 fn catch_all_params_are_lists() {
     let route = PageRoute {
@@ -68,6 +132,7 @@ fn catch_all_params_are_lists() {
             "path".into(),
             RouteParam::Many(vec!["a".into(), "b".into()]),
         )],
+        ..Default::default()
     };
     let (out, _) = routed(
         "import { useParams } from '@krate/runtime';\nexport default function P() { const p = useParams(); return <p>{p.path.join('/')}</p>; }",
@@ -91,6 +156,109 @@ export default function P() {
         out,
         "<div><p>Loading...</p><p>State: unresolved</p><button>R</button></div>"
     );
+}
+
+/// A page with a child that reads a resource with `options`.
+fn resource_with(options: &str, props: &str) -> String {
+    html(&format!(
+        r#"import {{ createResource }} from '@krate/runtime';
+function User(props) {{
+  const [user, {{ optimistic }}] = createResource(1, async (n) => n, {options});
+  return <p>{{user.loading ? 'Loading...' : JSON.stringify(user())}}|{{user.state}}</p>;
+}}
+export default function P() {{ return <User {props} />; }}"#
+    ))
+}
+
+#[test]
+fn resources_render_their_initial_data() {
+    let ready = |v: &str| format!("<p>{v}|ready</p>");
+    assert_eq!(
+        resource_with("{ initialData: 'server' }", ""),
+        ready("&quot;server&quot;"),
+    );
+    // Empty values are data.
+    for v in ["null", "0", "\"\"", "false"] {
+        assert_eq!(
+            resource_with(&format!("{{ initialData: {v} }}"), ""),
+            ready(&v.replace('"', "&quot;")),
+            "{v}"
+        );
+    }
+    // From props, also through an options variable.
+    assert_eq!(
+        resource_with(
+            "{ key: 'u', initialData: props.user.id }",
+            "user={{ id: 7 }}"
+        ),
+        ready("7")
+    );
+    assert_eq!(
+        resource_with("props.options", "options={{ initialData: 7 }}"),
+        ready("7")
+    );
+}
+
+#[test]
+fn resources_without_known_initial_data_render_the_loading_state() {
+    let loading = "<p>Loading...|unresolved</p>";
+    for options in [
+        "{}",
+        "{ key: 'u' }",
+        "{ initialData: undefined }",
+        "{ initialData: props.missing }",
+        "undefined",
+        "null",
+        // Data only the browser has.
+        "{ initialData: createResource(2, async (n) => n)[0]() }",
+    ] {
+        assert_eq!(resource_with(options, ""), loading, "{options}");
+    }
+    // Options that need the browser leave the component to it.
+    let out = resource_with("{ initialData: window.__user }", "");
+    assert!(!out.contains("ready"), "{out}");
+}
+
+/// Reading the data of a loading resource suspends the boundary around the
+/// read, and only that one; asking whether it loads does not.
+#[test]
+fn a_loading_resource_shows_the_fallback() {
+    let page = |markup: &str| {
+        html(&format!(
+            r#"import {{ createResource, Suspense }} from '@krate/runtime';
+function Slow({{ data }}) {{ const [r] = createResource(1, async (n) => n, data); return <b>{{r()}}</b>; }}
+function Careful() {{ const [r] = createResource(1, async (n) => n); return <b>{{r.loading ? 'busy' : r()}}</b>; }}
+export default function P() {{ const [own] = createResource(1, async (n) => n); return <main>{markup}</main>; }}"#
+        ))
+    };
+    for (markup, want) in [
+        (
+            "<Suspense fallback={<i>wait</i>}><Slow /></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback={<i>wait</i>}><p>{own()}</p></Suspense>",
+            "<i>wait</i>",
+        ),
+        (
+            "<Suspense fallback='outer'><p>text</p><Suspense fallback='inner'><Slow /></Suspense></Suspense>",
+            "<p>text</p>inner",
+        ),
+        (
+            "{own()}<Suspense fallback='wait'><p>text</p></Suspense>",
+            "<p>text</p>",
+        ),
+        (
+            "<Suspense fallback='wait'><Careful /></Suspense>",
+            "<b>busy</b>",
+        ),
+        (
+            "<Suspense fallback='wait'><Slow data={{ initialData: 7 }} /></Suspense>",
+            "<b>7</b>",
+        ),
+    ] {
+        assert_eq!(page(markup), format!("<main>{want}</main>"), "{markup}");
+    }
 }
 
 #[test]

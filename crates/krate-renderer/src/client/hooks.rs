@@ -57,6 +57,14 @@ impl<'a> Lower<'a, '_> {
         if let Some(f) = self.frames.last_mut() {
             f.getters.push(getter);
         }
+        if !matches!(id, BindingPattern::ArrayPattern(_)) {
+            let mut out = self.live_tuple(id, call, pair, &[true, false]);
+            out.push(
+                self.g
+                    .const_decl(getter.as_str(), self.g.index(self.g.id(pair.as_str()), 0.0)),
+            );
+            return out;
+        }
         let pat = id.clone_in_with_semantic_ids_pattern(self.alloc());
         vec![
             self.g.const_decl(pair.as_str(), call),
@@ -67,6 +75,40 @@ impl<'a> Lower<'a, '_> {
             ),
             self.g
                 .const_decl(getter.as_str(), self.g.index(self.g.id(pair.as_str()), 0.0)),
+        ]
+    }
+
+    /// `const state = <hook result>` without destructuring: `pair` is the
+    /// hook's result, in which the items marked `live` are getters, and the
+    /// name reads as an array of their values.
+    fn live_tuple(
+        &mut self,
+        id: &BindingPattern<'a>,
+        call: Expression<'a>,
+        pair: Ident<'a>,
+        live: &[bool],
+    ) -> Vec<Statement<'a>> {
+        let items = live
+            .iter()
+            .enumerate()
+            .map(|(i, live)| {
+                let item = self.g.index(self.g.id(pair.as_str()), i as f64);
+                if *live {
+                    self.g.call(item, vec![])
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let read = self.thunk(self.g.array(items));
+        let name = match id {
+            BindingPattern::BindingIdentifier(i) => i.name,
+            _ => self.fresh("d"),
+        };
+        self.bind_pattern_from(id, name, Vec::new());
+        vec![
+            self.g.const_decl(pair.as_str(), call),
+            self.g.const_decl(name.as_str(), read),
         ]
     }
 
@@ -107,26 +149,24 @@ impl<'a> Lower<'a, '_> {
         };
         // `Ctx.useContext()` / `Ctx.use()` of a Krate context: the owner
         // based lookup that `<Ctx.Provider>` provides to, as useContext.
-        if call.arguments.is_empty()
+        if let Some(known) = self.context_use(call)
             && let Expression::StaticMemberExpression(m) = call.callee.without_parentheses()
             && let Expression::Identifier(obj) = m.object.without_parentheses()
-            && (m.property.name == "useContext"
-                || (m.property.name == "use"
-                    && self.symbol_of(obj).is_some_and(|s| {
-                        self.contexts.contains(&s)
-                            || self
-                                .scoping
-                                .symbol_flags(s)
-                                .contains(oxc_syntax::symbol::SymbolFlags::Import)
-                    })))
         {
+            let method = m.property.name;
             let ctx = Expression::Identifier(oxc_allocator::CloneIn::clone_in_with_semantic_ids(
                 obj,
                 self.alloc(),
             ));
             let ctx = self.lowered(ctx);
-            let f = self.cl("useContext");
-            let live = self.g.call(f, vec![ctx]);
+            let live = if known {
+                let f = self.cl("useContext");
+                self.g.call(f, vec![ctx])
+            } else {
+                // Perhaps another object's method of that name.
+                let f = self.cl("contextUse");
+                self.g.call(f, vec![ctx, self.g.str(method.as_str())])
+            };
             return Some(match id {
                 BindingPattern::BindingIdentifier(_) => {
                     self.note_getter(id);
@@ -319,6 +359,10 @@ impl<'a> Lower<'a, '_> {
             Api::UseTransition => {
                 let f = self.rt("useTransition");
                 let call = self.g.call(f, vec![]);
+                if !matches!(id, BindingPattern::ArrayPattern(_)) {
+                    let pair = self.fresh("tr");
+                    return Some(self.live_tuple(id, call, pair, &[true, false]));
+                }
                 if let Some(first) = Self::array_elem(id, 0) {
                     self.note_getter(first);
                 }
@@ -365,6 +409,10 @@ impl<'a> Lower<'a, '_> {
                 }
                 let f = self.cl("optimistic");
                 let call = self.g.call(f, a);
+                if !matches!(id, BindingPattern::ArrayPattern(_)) {
+                    let pair = self.fresh("opt");
+                    return Some(self.live_tuple(id, call, pair, &[true, false]));
+                }
                 if let Some(first) = Self::array_elem(id, 0) {
                     self.note_getter(first);
                 }
@@ -379,6 +427,10 @@ impl<'a> Lower<'a, '_> {
                     .unwrap_or_else(|| self.g.undefined());
                 let f = self.cl("actionState");
                 let call = self.g.call(f, vec![action, initial]);
+                if !matches!(id, BindingPattern::ArrayPattern(_)) {
+                    let pair = self.fresh("as");
+                    return Some(self.live_tuple(id, call, pair, &[true, false, true]));
+                }
                 if let Some(first) = Self::array_elem(id, 0) {
                     self.note_getter(first);
                 }

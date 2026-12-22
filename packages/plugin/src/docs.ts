@@ -144,6 +144,8 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   tocLabel?: string;
   /** "Edit this page" link (from `editUrl` or `editLinkBase`). */
   editUrl?: string;
+  /** URL of the page's Markdown file; absent without one (see `pageMarkdown`). */
+  markdownUrl?: string;
   /** Page tags (rendered as chips + included in search). */
   tags?: string[];
   /** Page categories (rendered as chips linking to category indexes). */
@@ -240,6 +242,12 @@ export interface DocsOptions {
    * manages the colour mode itself.
    */
   themeScript?: boolean;
+  /**
+   * Write the Markdown of each page as `<page>/index.md`, for the "Copy page"
+   * button and for tools that read Markdown (default true). Pages behind
+   * `auth.protect` get no file.
+   */
+  pageMarkdown?: boolean;
 }
 
 /**

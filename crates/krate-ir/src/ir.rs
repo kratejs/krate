@@ -587,6 +587,20 @@ pub struct PageIr<'a> {
     pub unsupported: Vec<Unsupported>,
     /// Regions whose value the build could not compute.
     pub unresolved: u32,
+    /// The page is a dynamic route's fallback template and depends on what
+    /// a param says (it looks it up, compares or transforms it): only a
+    /// render with the request's params is right.
+    pub examines_params: bool,
+    /// The regions the page's HTML is without, by module path: no value at
+    /// build time, and neither the server nor a Suspense fallback fills
+    /// them in.
+    pub left_out: Vec<(String, Span)>,
+    /// The attributes the page's HTML is without, for the same reason: module
+    /// path, the value's span and the attribute ("..." for a spread).
+    pub left_out_attrs: Vec<(String, Span, String)>,
+    /// Where the render read `process` or `import.meta`: module path and
+    /// offset in it.
+    pub env_reads: Vec<(String, u32)>,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
     /// Each useId call site and its server id, in render order.

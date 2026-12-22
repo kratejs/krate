@@ -123,7 +123,7 @@ pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
     {
         let msg = json!({ "origin": bus.instance, "paths": payload.paths, "tags": payload.tags });
         if let Err(e) = bus.publish(&msg.to_string()).await {
-            eprintln!("  [krate] cluster revalidation not sent: {e}");
+            krate_diag::errln!("  [krate] cluster revalidation not sent: {e}");
         }
     }
     body::json(StatusCode::OK, &out)
@@ -230,7 +230,7 @@ async fn apply(app: &App, p: &Payload) -> serde_json::Value {
             .post_json("/invalidate", &json!({ "tags": data_tags }))
             .await
     {
-        eprintln!("  [krate] invalidating the sidecar's data cache: {e}");
+        krate_diag::errln!("  [krate] invalidating the sidecar's data cache: {e}");
     }
     json!({ "revalidated": revalidated, "skipped": skipped })
 }
