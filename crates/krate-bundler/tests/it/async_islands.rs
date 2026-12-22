@@ -1463,6 +1463,73 @@ fn an_island_the_server_cannot_bundle_leaves_the_others_their_html() {
     assert!(render("/other/").contains(">Fine 0</button>"));
 }
 
+/// Library components in a page rendered per request: the attributes of a
+/// table head and the query of the pagination links are in the HTML, and
+/// initials need no script.
+#[test]
+fn library_components_are_complete_in_the_server_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-library");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    link_package(
+        root,
+        "@krate/components",
+        &repo().join("packages/components"),
+    );
+    write(
+        root,
+        "src/pages/list.tsx",
+        "import { Avatar, LinkButton, Pagination, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><LinkButton variant=\"outline\" href=\"/a\">Go</LinkButton><Table><Table.Header><Table.Row data-id=\"7\"><Table.Head aria-sort=\"ascending\" className=\"wide\">Name</Table.Head></Table.Row></Table.Header></Table><Pagination page={2} total={5} /></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/plain.tsx",
+        "import { Avatar, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><Table><Table.Body><Table.Row><Table.Cell>x</Table.Cell></Table.Row></Table.Body></Table></main>; }\n",
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); const {{ AsyncLocalStorage }} = await import('node:async_hooks'); const store = globalThis[Symbol.for('krate.request.store')] ??= new AsyncLocalStorage(); const searchParams = {{ q: 'a b', page: '2', sort: 'name' }}; process.stdout.write(await store.run({{ url: '/list/?q=a%20b&page=2&sort=name', headers: new Headers(), cookies: new Map(), params: {{}}, searchParams }}, () => m.render({{ searchParams }})));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/list/");
+    for part in [
+        "aria-sort=\"ascending\"",
+        "krate-table-head wide",
+        "data-id=\"7\"",
+        "krate-link-button-outline",
+        "krate-avatar-fallback\">AB<",
+        "q=a+b&amp;sort=name&amp;page=3",
+    ] {
+        assert!(html.contains(part), "no {part}: {html}");
+    }
+    let plain = render("/plain/");
+    assert!(
+        plain.contains(">AB<") && !plain.contains("krate-island"),
+        "{plain}"
+    );
+}
+
 /// What the compiler cannot make an island is reported, with the place.
 #[test]
 fn client_components_that_are_no_island_are_reported() {
