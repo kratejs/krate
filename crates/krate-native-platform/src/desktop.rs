@@ -17,6 +17,7 @@ use crate::download::{ChooseDownload, Download};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::shortcut::Shortcut;
+use crate::site::{Cookie, SiteData};
 use crate::tray::{TrayEvent, TrayIcon};
 use crate::{Handler, ViewRef};
 
@@ -327,6 +328,12 @@ pub trait Desktop {
     }
     /// Whether there was such a download.
     fn cancel_download(&self, id: u64) -> bool;
+    /// The cookies that are sent to an address.
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()>;
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()>;
+    /// Removes the cookies of this name that are sent to an address.
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;
         Err(Feature::Dock.missing())

@@ -116,6 +116,10 @@ library!(GLib, "libglib-2.0.so.0", "libglib2.0-0" {
     fn g_quark_from_string(Str) -> u32;
     fn g_error_new_literal(u32, c_int, Str) -> Ptr;
     fn g_error_free(Ptr);
+    fn g_list_free(Ptr);
+    fn g_date_time_new_from_unix_utc(i64) -> Ptr;
+    fn g_date_time_to_unix(Ptr) -> i64;
+    fn g_date_time_unref(Ptr);
     fn g_set_prgname(Str);
     fn g_set_application_name(Str);
     fn g_bytes_new_with_free_func(*const c_void, usize, Notify, Ptr) -> Ptr;
@@ -146,6 +150,20 @@ library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
 } optional {});
 
 library!(Soup, "libsoup-3.0.so.0", "libsoup-3.0-0" {
+    fn soup_cookie_new(Str, Str, Str, Str, c_int) -> Ptr;
+    fn soup_cookie_free(Ptr);
+    fn soup_cookie_get_name(Ptr) -> Str;
+    fn soup_cookie_get_value(Ptr) -> Str;
+    fn soup_cookie_get_domain(Ptr) -> Str;
+    fn soup_cookie_get_path(Ptr) -> Str;
+    fn soup_cookie_get_expires(Ptr) -> Ptr;
+    fn soup_cookie_get_secure(Ptr) -> c_int;
+    fn soup_cookie_get_http_only(Ptr) -> c_int;
+    fn soup_cookie_get_same_site_policy(Ptr) -> c_int;
+    fn soup_cookie_set_secure(Ptr, c_int);
+    fn soup_cookie_set_http_only(Ptr, c_int);
+    fn soup_cookie_set_same_site_policy(Ptr, c_int);
+    fn soup_cookie_set_expires(Ptr, Ptr);
     fn soup_message_headers_new(c_int) -> Ptr;
     fn soup_message_headers_append(Ptr, Str, Str);
     fn soup_message_headers_foreach(Ptr, HeaderFn, Ptr);
@@ -294,6 +312,18 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_context_new_with_website_data_manager(Ptr) -> Ptr;
     fn webkit_web_context_register_uri_scheme(Ptr, Str, SchemeFn, Ptr, Option<Notify>);
     fn webkit_web_context_get_security_manager(Ptr) -> Ptr;
+    fn webkit_web_context_get_website_data_manager(Ptr) -> Ptr;
+    fn webkit_website_data_manager_get_cookie_manager(Ptr) -> Ptr;
+    fn webkit_website_data_manager_clear(Ptr, c_uint, i64, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_website_data_manager_clear_finish(Ptr, Ptr, *mut Ptr) -> c_int;
+    fn webkit_cookie_manager_set_accept_policy(Ptr, c_int);
+    fn webkit_cookie_manager_set_persistent_storage(Ptr, Str, c_int);
+    fn webkit_cookie_manager_get_cookies(Ptr, Str, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_cookie_manager_get_cookies_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
+    fn webkit_cookie_manager_add_cookie(Ptr, Ptr, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_cookie_manager_add_cookie_finish(Ptr, Ptr, *mut Ptr) -> c_int;
+    fn webkit_cookie_manager_delete_cookie(Ptr, Ptr, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_cookie_manager_delete_cookie_finish(Ptr, Ptr, *mut Ptr) -> c_int;
     fn webkit_security_manager_register_uri_scheme_as_secure(Ptr, Str);
     fn webkit_security_manager_register_uri_scheme_as_cors_enabled(Ptr, Str);
     fn webkit_uri_scheme_request_get_uri(Ptr) -> Str;
@@ -351,6 +381,8 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_inspector_show(Ptr);
     variadic fn webkit_website_data_manager_new(Str) -> Ptr;
 } optional {
+    fn webkit_cookie_manager_get_all_cookies(Ptr, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_cookie_manager_get_all_cookies_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
     fn webkit_memory_pressure_settings_new() -> Ptr;
     fn webkit_memory_pressure_settings_free(Ptr);
     fn webkit_memory_pressure_settings_set_memory_limit(Ptr, c_uint);

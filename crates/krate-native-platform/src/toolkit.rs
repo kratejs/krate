@@ -29,6 +29,7 @@ use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::shortcut::Shortcut;
+use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
@@ -164,6 +165,10 @@ pub(crate) trait Native: Sized + 'static {
     fn give_shortcut(&self, name: &str);
     /// Cancels a download of the engine, if there is such a one.
     fn cancel_running(&self, id: u64) -> bool;
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()>;
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()>;
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
@@ -1102,6 +1107,22 @@ impl<N: Native> Desktop for Core<N> {
 
     fn cancel_download(&self, id: u64) -> bool {
         self.downloads.cancel(id) || self.native.cancel_running(id)
+    }
+
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        self.native.cookies(url, answer)
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()> {
+        self.native.set_cookie(url, cookie, answer)
+    }
+
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()> {
+        self.native.delete_cookie(url, name, answer)
+    }
+
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
+        self.native.clear_site_data(what, answer)
     }
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {

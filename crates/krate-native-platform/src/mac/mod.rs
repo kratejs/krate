@@ -18,6 +18,7 @@ pub mod notify;
 mod scheme;
 pub mod secrets;
 mod shortcut;
+mod site;
 mod tray;
 mod webview;
 mod window;
@@ -51,6 +52,7 @@ use crate::menu::{MenuItem, PageCommand};
 use crate::probe::{Display, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
 use crate::shortcut::Shortcut;
+use crate::site::{Cookie, SiteData};
 use crate::toolkit::{Client, Core, Evaluated, Native};
 use crate::tray::TrayIcon;
 use crate::{
@@ -516,6 +518,22 @@ impl Native for Mac {
 
     fn cancel_running(&self, id: u64) -> bool {
         self.cancel_running(id)
+    }
+
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        self.read_cookies(url, answer)
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()> {
+        self.write_cookie(url, cookie, answer)
+    }
+
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()> {
+        self.remove_cookie(url, name, answer)
+    }
+
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
+        self.clear_data(what, answer)
     }
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {

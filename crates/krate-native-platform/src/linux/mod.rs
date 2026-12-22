@@ -23,6 +23,7 @@ mod probe;
 mod scheme;
 pub mod secrets;
 pub mod shortcut;
+mod site;
 mod status_icon;
 pub mod tray;
 mod window;
@@ -47,6 +48,7 @@ use crate::layout::Layout;
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::queue::Queue;
+use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, Options, Result, ViewEventKind, ViewOptions, ViewRef,
@@ -91,6 +93,8 @@ pub(crate) struct Gtk {
     context_policy: RefCell<ContextPolicy>,
     /// The engine's item that learns the misspelled word clicked last.
     learn: RefCell<Option<Owned>>,
+    /// The cookies of the app are kept between runs.
+    cookies_kept: Cell<bool>,
     downloads: Arc<Downloads>,
     /// Those of WebKit, by their number.
     engine_downloads: RefCell<BTreeMap<u64, Rc<downloads::Running>>>,
@@ -172,6 +176,7 @@ impl App {
             learn: RefCell::default(),
             downloads,
             engine_downloads: RefCell::default(),
+            cookies_kept: Cell::new(false),
             status_icon: RefCell::default(),
             running: Cell::new(false),
             handle,
@@ -436,6 +441,22 @@ impl Desktop for Gtk {
 
     fn cancel_download(&self, id: u64) -> bool {
         self.stop_download(id)
+    }
+
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        self.read_cookies(url, answer)
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()> {
+        self.write_cookie(url, cookie, answer)
+    }
+
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()> {
+        self.remove_cookie(url, name, answer)
+    }
+
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
+        self.clear_data(what, answer)
     }
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {

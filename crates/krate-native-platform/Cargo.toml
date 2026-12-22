@@ -85,10 +85,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSBundle",
     "NSData",
+    "NSDate",
     "NSDictionary",
     "NSError",
     "NSEnumerator",
     "NSGeometry",
+    "NSHTTPCookie",
     "NSKeyValueCoding",
     "NSLocale",
     "NSNotification",
@@ -130,6 +132,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKDownload",
     "WKDownloadDelegate",
     "WKFrameInfo",
+    "WKHTTPCookieStore",
     "WKNavigation",
     "WKNavigationAction",
     "WKNavigationDelegate",
@@ -142,6 +145,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKURLSchemeTask",
     "WKWebView",
     "WKWebViewConfiguration",
+    "WKWebsiteDataRecord",
+    "WKWebsiteDataStore",
 ] }
 
 [target.'cfg(windows)'.dependencies]

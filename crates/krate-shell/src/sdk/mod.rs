@@ -7,6 +7,7 @@
 pub mod app;
 pub mod chrome;
 pub mod clipboard;
+pub mod cookies;
 pub mod db;
 pub mod desk;
 pub mod dialog;

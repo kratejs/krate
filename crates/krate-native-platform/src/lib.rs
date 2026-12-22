@@ -45,6 +45,7 @@ mod request;
 mod restore;
 pub mod secrets;
 pub mod shortcut;
+pub mod site;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod stream;

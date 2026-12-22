@@ -7,6 +7,7 @@ use super::*;
 use crate::layout::{Pane, Placement};
 use crate::menu::ContextMode;
 use crate::queue::Queue;
+use crate::site::{Cookie, SiteData};
 use crate::{Handler, Request, ResponseFuture};
 
 struct Nobody;
@@ -62,6 +63,30 @@ impl Native for Fake {
 
     fn cancel_running(&self, _: u64) -> bool {
         false
+    }
+
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        answer(Ok(Vec::new()));
+        let _ = url;
+        Ok(())
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()> {
+        let _ = (url, cookie);
+        answer(Ok(()));
+        Ok(())
+    }
+
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()> {
+        let _ = (url, name);
+        answer(Ok(()));
+        Ok(())
+    }
+
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
+        let _ = what;
+        answer(Ok(()));
+        Ok(())
     }
 
     fn set_tray(&self, _: Option<&crate::tray::TrayIcon>) -> Result<()> {

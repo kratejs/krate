@@ -184,6 +184,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     areas.extend(sdk::window::area(&desk));
     areas.extend(sdk::chrome::area(&desk));
     areas.extend(sdk::dialog::area(&desk));
+    areas.extend(sdk::cookies::area(&desk));
     areas.extend(sdk::downloads::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
