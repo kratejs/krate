@@ -37,11 +37,17 @@ order: 1
 
 ## Scripts
 
-| Command          | Description                          |
-| ---------------- | ------------------------------------ |
-| `npm run dev`    | Start the dev server with hot reload |
-| `npm run build`  | Build a production bundle into `dist/` |
-| `npm run serve`  | Build and serve the production output |
+| Command             | Description                                        |
+| ------------------- | -------------------------------------------------- |
+| `npm run dev`       | Start the dev server with hot reload               |
+| `npm run build`     | Build a production bundle into `dist/`             |
+| `npm run serve`     | Build and serve the production output              |
+| `npm run check`     | Build, then check accessibility, SEO and page size |
+| `npm run typecheck` | Generate types and run `tsc`                       |
+
+## Environment variables
+
+Copy `.env.example` to `.env` and fill in the values. Git ignores `.env`.
 
 ## Project structure
 

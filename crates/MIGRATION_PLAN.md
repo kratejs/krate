@@ -2396,6 +2396,19 @@ Method:
      `showIf={false}` button out of the static HTML (Go renders it
      hidden). Binary size is out of scope by decision (2026-12-18).
 
+### The npm wrapper and the scaffolders (TypeScript, not ported)
+
+- `@krate/core` starts the compiler once. The version check compares its
+  `package.json` with the platform package's; only `KRATE_BINARY` and source
+  builds are still asked with `krate version`.
+- The wrapper owns `init` and `create`. Everything else, `krate` without a
+  command included, goes to the binary, so its help is the only list of
+  commands and has to name both (`packages/core/test/start.test.ts` and
+  `scripts/smoke-install.mjs` check it).
+- `create-krate-app` and `create-krate-docs` share nine source files, kept
+  identical by a test. `scripts/smoke-install.mjs` builds what they scaffold,
+  add-ons and Tailwind included, on every system.
+
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
 | Command (input) | Go (ms) | Rust (ms) | Rust / Go |

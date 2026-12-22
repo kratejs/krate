@@ -39,16 +39,23 @@ npm run dev
 
 `create-krate-app` scaffolds a complete project: `krate.config.ts`,
 `tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. In a
-terminal it asks which starter to use; pass `--template react|krate` to choose
-without the prompt:
+terminal it asks which starter to use, whether to set up
+[Tailwind CSS](/docs/core-concepts/styling/#tailwind-css), and which add-ons you want; pass
+`--template react|krate|dashboard` and `--tailwind` or `--no-tailwind` to choose without the
+prompts. The starters:
 
 - `react` (the default) writes components the way you write them in React:
   `useState` from `"react"`, `className`, and `@types/react` for the types.
   Krate compiles them without shipping React.
 - `krate` writes the native API: `createSignal` and `class`.
+- `dashboard` is a larger example in the React style: sign-in, a sidebar, a chart, a
+  table and forms (see [the dashboard starter](/docs/cli/#the-dashboard-starter)).
 
-Both run on the same compiler and can be mixed in one project. The dev server
+All run on the same compiler, and the two styles can be mixed in one project. The dev server
 runs on http://localhost:3000 with hot reload.
+
+`--with auth,drizzle,vitest` adds sign-in, a database or a test setup (see
+[add-ons](/docs/cli/#add-ons)).
 
 ## Build and run
 
@@ -59,6 +66,8 @@ scripts run it:
 npm run dev       # dev server with hot reload (krate dev)
 npm run build     # production build -> dist/ (krate build)
 npm run serve     # serve the production build (krate serve)
+npm run check     # build, then check accessibility, SEO and size (krate check)
+npm run typecheck # generate types and run tsc (krate typecheck)
 ```
 
 To use `krate` directly from the shell, install it globally with

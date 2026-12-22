@@ -72,6 +72,9 @@ tailwind: {
 }
 ```
 
+A new project gets this set up, with a theme and base styles, from
+`npx create-krate-app@latest my-app --tailwind`.
+
 As in Tailwind v4, importing Tailwind turns it on: a project stylesheet with
 `@import "tailwindcss"` (or a v3 `@tailwind` directive) enables it without a
 `tailwind` key in the config. Set `enabled: false` to keep it off. The preflight

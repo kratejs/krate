@@ -7,6 +7,7 @@
     "dev": "krate dev",
     "build": "krate build",
     "serve": "krate serve",
+    "check": "krate check",
     "typecheck": "krate typecheck"
   },
   "dependencies": {

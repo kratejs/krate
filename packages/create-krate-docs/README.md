@@ -31,15 +31,26 @@ create-krate-docs [project-directory] [options]
 | `--use-yarn`    | Install dependencies with yarn           |
 | `--use-bun`     | Install dependencies with bun            |
 | `--skip-install`| Skip dependency installation (alias: `--no-install`) |
-| `--git`         | Initialize a git repository and commit (the default) |
-| `--no-git`      | Do not initialize a git repository       |
+| `--git`         | Create a git repository and commit (the default; never inside an existing one) |
+| `--no-git`      | Do not create a git repository           |
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
 
 Run without a project directory to be prompted for a name. Without a
 `--use-*` flag the package manager is taken from the command that launched the
-CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
-empty or not exist yet.
+CLI (pnpm, yarn or bun), and falls back to npm.
+
+The folder may already hold what a new repository has: `.git`, `README*`,
+`LICENSE*`, `.gitignore`, `.gitattributes`, `.github`, `.vscode`, `.idea` and
+`.DS_Store`. Your README is kept and the missing lines are added to your
+`.gitignore`. When any other file would be overwritten, or the folder holds
+anything else, the CLI names it and changes nothing. Use `.` for the current
+folder.
+
+A new project gets a git repository with a first commit, unless the folder
+already is inside a repository or a worktree: then nothing is created or
+committed. When the first commit fails (git has no name and email, or a hook
+refuses it), the project is still complete and the CLI prints what to run.
 
 Then:
 
@@ -54,7 +65,7 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
 
 - `krate.config.ts` - the `docs()` plugin (search, social links), `sitemap()`,
   Markdown options and site metadata
-- `package.json` - `dev`, `build`, `serve` and `typecheck` scripts
+- `package.json` - `dev`, `build`, `serve`, `check` and `typecheck` scripts
 - `tsconfig.json` - TypeScript configuration
 - `src/pages/` - home, `_layout`, and 404 pages
 - `src/content/docs/` - Markdown/MDX content: a welcome page, getting
@@ -62,6 +73,9 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
   pages)
 - `src/styles/site.css` - styles for the site chrome around the docs
 - `public/` - favicon, `robots.txt` and the Inter and JetBrains Mono fonts
+- `.vscode/` - `settings.json` loads the TypeScript plugin that knows `@server` and the other tier decorators, and offers the workspace's TypeScript; `extensions.json` lists the extensions that fit
+- `.env.example` - the variables the site reads; copy it to `.env`, which git ignores
+- `README.md` - with the commands of the package manager you chose
 - `AGENTS.md` - guidance for AI agents and contributors working in the site
 - `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
