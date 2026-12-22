@@ -49,6 +49,7 @@
     "./dialog": "./src/dialog/dialog.tsx",
     "./dropdown-menu": "./src/dropdown-menu/dropdown-menu.tsx",
     "./file-tree": "./src/file-tree/file-tree.tsx",
+    "./file-upload": "./src/file-upload/file-upload.tsx",
     "./form": "./src/form/form.tsx",
     "./hover-card": "./src/hover-card/hover-card.tsx",
     "./input": "./src/input/input.tsx",

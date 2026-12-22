@@ -51,6 +51,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
 | `Label` | Form label | `disabled`, `required` |
 | `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`/`Form.ErrorSummary`) | `action` (a URL or a server action), `method` |
+| `FileUpload` | File input with a drop area, previews and checks | `label`, `description`, `maxSize`, `maxFiles`, `onFilesChange`, `onReject`, `progress`, `texts` |
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
@@ -302,6 +303,39 @@ It also shows what the browser itself finds (`required`, `type="email"`, `patter
 in place of the bubble on the first field, and marks those fields `aria-invalid`
 until they are right. `native={false}` leaves that to the browser. `title` changes
 the heading.
+
+### File upload
+
+```tsx
+<Form action="/api/files" method="post" enctype="multipart/form-data">
+  <FileUpload
+    name="photos"
+    multiple
+    accept="image/*"
+    maxSize={5 * 1024 * 1024}
+    maxFiles={4}
+    description="Up to 4 images of 5 MB"
+  />
+  <Form.Submit>Upload</Form.Submit>
+</Form>
+```
+
+A native file input covers the drop area, so choosing, dropping and posting the form
+work before the script loads and without it. With it, a second choice adds to the
+first, each file has a preview and a remove button, and files that break `accept`,
+`maxSize` or `maxFiles` are left out with a message. The input always holds exactly
+the files on the list, so a plain form post sends those. These checks help the
+visitor; check type and size on the server too.
+
+To upload yourself, take the files from `onFilesChange(files)` and show how far they
+are with `progress`. It returns a percentage for a bar, or anything else to show:
+
+```tsx
+<FileUpload multiple onFilesChange={setFiles} progress={(file) => done()[file.name]} />
+```
+
+`onReject(rejected)` gets the files that were left out with a `reason` (`type`,
+`size` or `count`), and `texts` translates the texts.
 
 ## Controlling overlays
 
