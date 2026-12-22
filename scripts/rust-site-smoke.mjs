@@ -297,7 +297,9 @@ async function pages(base, p) {
   await has(base, '/with%20space.txt', 'spaced file', p);
   await has(base, '/missing/page/', '', p, 404);
   for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA', '/hello.txt.', '/KRATE~1/manifest.json']) {
-    const r = await get(base + evil);
+    let r = await get(base + evil);
+    // The slash a page URL ends with is added first.
+    if (r.status === 301) r = await get(new URL(r.headers.get('location'), base + evil).href);
     check(r.status >= 400 && !r.text.includes('smoke-workspace'), `${evil} is refused (${r.status})`, r.text.slice(0, 200));
   }
   await has(base, '/api/health', '"ok":true', p);
