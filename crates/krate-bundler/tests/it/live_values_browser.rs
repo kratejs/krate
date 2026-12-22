@@ -162,7 +162,7 @@ fn a_loading_resource_suspends_its_boundary() {
         &root,
         "src/pages/index.tsx",
         r#"import { createResource, createSignal, Suspense } from '@krate/runtime';
-const load = (id: unknown) => new Promise<string>((ok) => setTimeout(() => ok('data' + id), 700));
+const load = (id: unknown) => new Promise<string>((ok) => setTimeout(() => ok('data' + id), 2500));
 const [shared] = createResource('S', load);
 function Child(props: { options?: object }) {
   const [r] = createResource('C', load, props.options as {});
