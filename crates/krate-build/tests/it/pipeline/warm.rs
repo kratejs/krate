@@ -336,7 +336,10 @@ fn a_symlinked_project_root_has_one_module_identity() {
     let alias = dir.path().join("alias");
     std::fs::create_dir(&physical).unwrap();
     krate_diag::paths::link_dir(&physical, &alias).unwrap();
-    assert_eq!(builder(&alias).root, krate_diag::paths::canonicalize(&physical).unwrap());
+    assert_eq!(
+        builder(&alias).root,
+        krate_diag::paths::canonicalize(&physical).unwrap()
+    );
 }
 
 #[test]

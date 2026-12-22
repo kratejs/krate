@@ -845,6 +845,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let mut shared_modules: BTreeSet<String> = BTreeSet::new();
     let mut settled: BTreeSet<String> = BTreeSet::new();
     let mut t_meta_elapsed = Duration::ZERO;
+    let doing = krate_diag::progress::phase("pages", Some(pages.len()));
     for window in pages.chunks(PAGE_WINDOW) {
         let meta_flags = std::sync::Mutex::new(BTreeMap::new());
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -863,6 +864,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                             done = true;
                             break;
                         };
+                        let _item = doing.item(&p.route);
                         let item = if let Some(hit) = cfg.cache.as_ref().and_then(|c| c.page(p)) {
                             (hit, true)
                         } else {
@@ -960,6 +962,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         }
         compiled.extend(part);
     }
+    drop(doing);
+    let doing = krate_diag::progress::phase("shared modules", None);
     // A settled page's module that another page imports is part of that
     // page's code: compile it again if it was released before or after.
     shared_modules.extend(compiled.iter().flat_map(|c| &c.modules).cloned());
@@ -980,9 +984,15 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let cache_misses = compiled.len() - cache_hits;
     // Async pages rendered at build time, with their islands' props.
     let t_prerender = Instant::now();
+    drop(doing);
+    let doing = compiled
+        .iter()
+        .any(|c| c.server_islands.is_some())
+        .then(|| krate_diag::progress::phase("async pages", None));
     let krate_islands =
         crate::server_islands::prerender(cfg, &mut compiled, bundler, &tiers, &compiler, &ctx);
     let t_prerender_elapsed = t_prerender.elapsed();
+    drop(doing);
     if std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty()) {
         krate_diag::errln!(
             "  [compile breakdown] pages={t_pages_done:.1?} meta_batch={t_meta_elapsed:.1?} precompile={t_pre_elapsed:.1?} prerender={t_prerender_elapsed:.1?}"
@@ -1018,13 +1028,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let t_srv = Instant::now();
             let srv_bundles_handle = scope.spawn(|| {
                 if cfg.server_bundles {
+                    let _doing = krate_diag::progress::phase("server code", None);
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
                 } else {
                     Ok(Vec::new())
                 }
             });
-            let srv_routes_handle =
-                scope.spawn(|| crate::server::build_server_routes(cfg, &compiler, bundler, &tiers));
+            let srv_routes_handle = scope.spawn(|| {
+                let _doing = (!cfg.server_routes.api.is_empty())
+                    .then(|| krate_diag::progress::phase("API routes", None));
+                crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)
+            });
 
             // Island bundle: both tiers in one, so modules without React are
             // shared by both kinds of island.
@@ -1036,6 +1050,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let island_out = if users.is_empty() {
                 None
             } else {
+                let _doing = krate_diag::progress::phase("island bundle", None);
                 let mut req = island_request(cfg, &users, &compiler, &tiers);
                 req.resolve_hook = Some(Arc::new(AliasHook::new(tiers.clone())));
                 let out = bundle_cached(cfg, "islands", &req, bundler, &compiler)?;
@@ -1064,6 +1079,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             // side by side (their keys are distinct).
             let mut client_only_islands = Vec::new();
             let ssr = if cfg.island_ssr {
+                let _doing = (!users.is_empty())
+                    .then(|| krate_diag::progress::phase("island rendering", None));
                 let (preact, react) = std::thread::scope(|s| {
                     let react = s.spawn(|| {
                         crate::react_ssr::render_react_islands(
@@ -1099,6 +1116,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
 
             // The Krate client bundle.
             let t2 = Instant::now();
+            let doing = krate_diag::progress::phase("client bundle", None);
             let any_islands = compiled.iter().any(|c| !c.islands.is_empty());
             let compiled_modules = compiler.compiled();
             // The island entry of an async page also gives a Krate island in a
@@ -1376,6 +1394,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             };
             diagnostics.extend(client.warnings.iter().cloned());
             timings.push(("client", t2.elapsed()));
+            drop(doing);
+            let doing = krate_diag::progress::phase("styles", None);
 
             // Every stylesheet the bundles import, processed before the shared
             // Tailwind sheet is generated: their directives configure it.
@@ -1476,6 +1496,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 None => None,
             };
             timings.push(("tailwind", t_tw.elapsed()));
+            drop(doing);
 
             // Write.
             let t3 = Instant::now();
@@ -1504,16 +1525,19 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 ssr: &ssr,
                 names: &names,
             };
+            let doing = krate_diag::progress::phase("writing pages", Some(compiled.len()));
             let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
                 .par_iter()
                 .zip(planned_css.par_iter())
                 .map(|(c, css_plan)| {
+                    let _item = doing.item(&c.page.route);
                     let entry = entry_of
                         .get(&c.page.slug)
                         .map_or(c.page.slug.as_str(), String::as_str);
                     write_page(&writer, c, entry, css_plan)
                 })
                 .collect();
+            drop(doing);
             // The first failing page in route order reports, whatever finished first.
             for page in pages {
                 built.push(page?);
