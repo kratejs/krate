@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+krate-bundler.workspace = true
 krate-config.workspace = true
 krate-diag.workspace = true
 krate-frontend.workspace = true
@@ -18,10 +19,13 @@ oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 oxc_semantic.workspace = true
+oxc_sourcemap = "11"
 oxc_span.workspace = true
 oxc_syntax.workspace = true
 rayon = "1"
 regex = "1"
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

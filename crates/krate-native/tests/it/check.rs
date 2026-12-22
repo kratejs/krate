@@ -99,7 +99,7 @@ fn the_range_of_a_function() {
         [
             "@host\nexport async function one() { return `}`; }",
             "export const two = () => { \"@host\"; return /}/; };",
-            "three = (x) => { '@host'; return x; }",
+            "const three = (x) => { '@host'; return x; };",
         ]
     );
 }

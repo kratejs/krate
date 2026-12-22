@@ -253,6 +253,7 @@ async fn generate_once(
         }
     }
     let errors: Arc<std::sync::Mutex<Vec<Diagnostic>>> = Arc::default();
+    let graph: Arc<std::sync::Mutex<BTreeMap<String, Vec<String>>>> = Arc::default();
     let plugin = KratePlugin {
         errors: errors.clone(),
         browser: browser.clone(),
@@ -290,6 +291,7 @@ async fn generate_once(
         platform: req.platform,
         self_resolve: req.self_resolve.clone(),
         external_packages: req.external_packages.clone(),
+        graph: req.script.is_some().then(|| graph.clone()),
     };
     let define: rolldown_utils::indexmap::FxIndexMap<String, String> =
         req.define.iter().cloned().collect();
@@ -313,7 +315,16 @@ async fn generate_once(
         code_splitting: req
             .single_file
             .then_some(rolldown_common::CodeSplittingMode::Bool(false)),
-        format: Some(OutputFormat::Esm),
+        format: Some(match &req.script {
+            Some(s) if s.enclosed => OutputFormat::Iife,
+            _ => OutputFormat::Esm,
+        }),
+        sourcemap: req.script.as_ref().map(|_| rolldown::SourceMapType::Hidden),
+        banner: req
+            .script
+            .as_ref()
+            .filter(|s| !s.banner.is_empty())
+            .map(|s| rolldown::AddonOutputOption::String(Some(s.banner.clone()))),
         dir: Some("out".into()),
         entry_filenames: Some(ChunkFilenamesOutputOption::String(req.entry_names.clone())),
         chunk_filenames: Some(ChunkFilenamesOutputOption::String(req.chunk_names.clone())),
@@ -325,20 +336,29 @@ async fn generate_once(
         } else {
             RawMinifyOptions::DeadCodeEliminationOnly
         }),
-        transform: req.jsx_import_source.as_ref().map(|src| {
+        transform: (req.jsx_import_source.is_some() || req.script.is_some()).then(|| {
             rolldown_common::BundlerTransformOptions {
-                jsx: Some(rolldown_common::Either::Right(
-                    rolldown_common::JsxOptions {
+                jsx: req.jsx_import_source.as_ref().map(|src| {
+                    rolldown_common::Either::Right(rolldown_common::JsxOptions {
                         runtime: Some("automatic".into()),
                         import_source: Some(src.clone()),
                         ..Default::default()
-                    },
-                )),
+                    })
+                }),
+                target: req
+                    .script
+                    .as_ref()
+                    .map(|s| rolldown_common::Either::Left(s.target.clone())),
                 ..Default::default()
             }
         }),
         resolve: Some(ResolveOptions {
             condition_names: Some(match req.platform {
+                _ if req.script.is_some() => req
+                    .script
+                    .as_ref()
+                    .map(|s| s.conditions.clone())
+                    .unwrap_or_default(),
                 Platform::Browser => vec!["browser".into(), "import".into(), "default".into()],
                 Platform::Node => vec!["node".into(), "import".into(), "default".into()],
                 Platform::Worker => vec![
@@ -349,8 +369,11 @@ async fn generate_once(
                     "default".into(),
                 ],
             }),
-            main_fields: matches!(req.platform, Platform::Worker)
-                .then(|| vec!["module".into(), "main".into()]),
+            main_fields: match &req.script {
+                Some(s) => s.main_fields.clone(),
+                None => matches!(req.platform, Platform::Worker)
+                    .then(|| vec!["module".into(), "main".into()]),
+            },
             ..Default::default()
         }),
         define: (!define.is_empty()).then_some(define),
@@ -472,6 +495,7 @@ async fn generate_once(
         watch_files: watch.into_iter().collect(),
         data_modules: published.into_iter().collect(),
         env_reads,
+        graph: std::mem::take(&mut *graph.lock().expect("graph")),
         warnings,
     })
 }
@@ -675,6 +699,8 @@ struct KratePlugin {
     define: Vec<(String, String)>,
     /// Set for a browser bundle.
     browser: Option<Arc<ServerCode>>,
+    /// Gets the modules of a script and their imports.
+    graph: Option<Arc<std::sync::Mutex<BTreeMap<String, Vec<String>>>>>,
 }
 
 /// The server code a browser bundle meets. A module of the project that
@@ -943,12 +969,25 @@ impl Plugin for KratePlugin {
         HookUsage::ResolveId | HookUsage::Load | HookUsage::BuildEnd
     }
 
-    /// Records the module graph of a browser bundle for [`ServerCode::next`].
+    /// Records the module graph of a script, and that of a browser bundle for
+    /// [`ServerCode::next`].
     async fn build_end(
         &self,
         ctx: &PluginContext,
         _args: Option<&rolldown::plugin::HookBuildEndArgs<'_>>,
     ) -> rolldown::plugin::HookNoopReturn {
+        if let Some(graph) = &self.graph {
+            let mut graph = graph.lock().expect("graph");
+            let ids: Vec<String> = graph.keys().cloned().collect();
+            for id in ids {
+                if let Some(info) = ctx.get_module_info(&id) {
+                    let imports = info.imported_ids.iter();
+                    let imports = imports.chain(info.dynamically_imported_ids.iter());
+                    let imports = imports.map(|i| i.to_string()).collect();
+                    graph.insert(id, imports);
+                }
+            }
+        }
         let Some(browser) = &self.browser else {
             return Ok(());
         };
@@ -1188,6 +1227,10 @@ impl Plugin for KratePlugin {
         if let Some(browser) = &self.browser {
             let mut found = browser.found.lock().expect("server code");
             found.loaded.insert(args.id.to_owned());
+        }
+        if let Some(graph) = &self.graph {
+            let mut graph = graph.lock().expect("graph");
+            graph.insert(args.id.to_owned(), Vec::new());
         }
         if args.id == "\0krate:empty-marker" {
             return Ok(Some(HookLoadOutput {

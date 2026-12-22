@@ -439,7 +439,7 @@ pub fn is_compiled_dependency(path: &str) -> bool {
 
 /// Node built-ins that resolve from a bare specifier. Prefix-only modules
 /// (node:test, node:sqlite, node:sea) are left out.
-const NODE_BUILTINS: &[&str] = &[
+pub const NODE_BUILTINS: &[&str] = &[
     "assert",
     "assert/strict",
     "async_hooks",

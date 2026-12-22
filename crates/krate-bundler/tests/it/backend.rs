@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use krate_bundler::{
-    BundleRequest, Bundler, EntryPoint, FileKind, Platform, RolldownBundler, SourceTransform,
+    BundleRequest, Bundler, EntryPoint, FileKind, Platform, RolldownBundler, ScriptOptions,
+    SourceTransform,
 };
 use krate_diag::Diagnostic;
 
@@ -133,4 +134,64 @@ fn transforms_source_files_and_reports_errors() {
     let err = RolldownBundler.bundle(&req).expect_err("fails");
     assert!(err.iter().any(|d| d.message.contains("nope")), "{err:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The host code of a native app: one script for a runtime of its own, with a
+/// source map and the graph of its modules.
+#[test]
+fn a_script_for_a_runtime_of_its_own() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let root = krate_diag::paths::canonicalize(dir.path()).expect("a path");
+    std::fs::write(
+        root.join("dep.ts"),
+        "export const dep: number = globalThis.start ** 3;\n",
+    )
+    .expect("written");
+    let mut req = BundleRequest::new(Platform::Node, &root);
+    let inline = root.join("page.host.ts").to_string_lossy().into_owned();
+    req.virtual_modules.insert(
+        inline.clone(),
+        "import { dep } from './dep';\nexport const f = (o?: { n: number }) => o?.n ?? dep;\n"
+            .into(),
+    );
+    let entry =
+        format!("import {{ f }} from {inline:?};\nimport 'node:fs';\nglobalThis.out = f;\n");
+    req.virtual_modules.insert("krate:entry".into(), entry);
+    req.entries = vec![EntryPoint {
+        name: "host".into(),
+        module: "krate:entry".into(),
+    }];
+    req.entry_names = "[name].js".into();
+    req.minify = false;
+    req.single_file = true;
+    let script = |enclosed| ScriptOptions {
+        enclosed,
+        target: "es2019".into(),
+        conditions: vec!["import".into(), "default".into()],
+        main_fields: Some(vec!["module".into(), "main".into()]),
+        banner: "// first".into(),
+    };
+    for enclosed in [true, false] {
+        req.script = Some(script(enclosed));
+        let out = RolldownBundler.bundle(&req).expect("bundles");
+        let file = out.entry("host").expect("the script");
+        let code = String::from_utf8_lossy(&file.contents);
+        assert!(code.starts_with("// first"), "{code}");
+        assert!(
+            !code.contains("??") && !code.contains("?."),
+            "for es2019: {code}"
+        );
+        assert_eq!(code.contains("import \"node:fs\""), !enclosed, "{code}");
+        let map = out.file("host.js.map").expect("a source map");
+        let map: serde_json::Value = serde_json::from_slice(&map.contents).expect("json");
+        let sources = map["sources"].as_array().expect("sources");
+        assert!(
+            sources
+                .iter()
+                .any(|s| s.as_str().is_some_and(|s| s.ends_with("dep.ts")))
+        );
+        let dep = root.join("dep.ts").to_string_lossy().into_owned();
+        assert_eq!(out.graph[&inline], [dep]);
+        assert_eq!(out.graph["krate:entry"], [inline.clone(), "node:fs".into()]);
+    }
 }

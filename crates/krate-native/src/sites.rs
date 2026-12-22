@@ -8,10 +8,9 @@ use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, ConditionalExpression, Declaration,
     ExportDefaultDeclarationKind, Expression, Function, FunctionBody, JSXElement, JSXFragment,
     LogicalExpression, MethodDefinition, Program, ReturnStatement, Statement, VariableDeclaration,
-    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{GetSpan, Span};
+use oxc_span::Span;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
 #[derive(Clone, Copy)]
@@ -355,13 +354,17 @@ impl<'a> Collector<'a, '_> {
 }
 
 impl<'a> Visit<'a> for Collector<'a, '_> {
-    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
-        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
-            && let Some(start) = function_start(init)
-        {
-            self.bound.insert(start, (id.name.to_string(), d.span()));
+    fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+        for d in &v.declarations {
+            if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
+                && let Some(start) = function_start(init)
+            {
+                let alone = v.declarations.len() == 1;
+                let range = if alone { v.span } else { d.span };
+                self.bound.insert(start, (id.name.to_string(), range));
+            }
         }
-        walk::walk_variable_declarator(self, d);
+        walk::walk_variable_declaration(self, v);
     }
 
     // A method cannot move out of its class.

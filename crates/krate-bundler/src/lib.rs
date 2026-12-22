@@ -71,10 +71,10 @@ pub use app::{
 };
 pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
-    SourceTransform,
+    ScriptOptions, SourceTransform,
 };
 pub use cache::{BuildCache, CachedModule};
-pub use server_icons::ServerIcon;
 pub use rolldown_backend::{RolldownBundler, RolldownThreads};
+pub use server_icons::ServerIcon;
 pub use sources::{HostProvider, ModuleSource};
 pub use tiers::{Tier, TierAnalyzer};

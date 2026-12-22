@@ -2450,6 +2450,7 @@ name = "krate-native"
 version = "0.6.0"
 dependencies = [
  "image",
+ "krate-bundler",
  "krate-config",
  "krate-diag",
  "krate-frontend",
@@ -2458,10 +2459,13 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_semantic",
+ "oxc_sourcemap",
  "oxc_span",
  "oxc_syntax",
  "rayon",
  "regex",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
