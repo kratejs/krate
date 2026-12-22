@@ -278,6 +278,8 @@ pub struct ScriptEnv {
     /// cannot run (it fetches or needs a Node built-in): it then runs on
     /// Node, as in Go. None leaves such a module unevaluated.
     pub node: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Modules that evaluations with clones of this environment share.
+    pub modules: krate_jseval::ModuleCache,
 }
 
 /// Evaluates `generateStaticParams` with the static evaluator: of the
@@ -403,6 +405,7 @@ fn script_eval(
         jsx_import_source: Some(JSX_STUB_SOURCE.into()),
         virtual_files,
         resolve_import: Some(hook),
+        modules: Some(script.modules.clone()),
         ..Default::default()
     })
     .map_err(|e| e.to_string())
@@ -566,6 +569,7 @@ pub(crate) fn batch_script_eval(
         jsx_import_source: Some(JSX_STUB_SOURCE.into()),
         virtual_files,
         resolve_import: Some(hook),
+        modules: Some(script.modules.clone()),
         ..Default::default()
     })
     .map_err(|e| e.to_string())?;
@@ -655,6 +659,7 @@ pub fn static_params_for(
         env: cfg.script_env.clone().into_iter().collect(),
         resolver: Some(std::sync::Arc::new(cfg.resolver.clone())),
         node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+        modules: Default::default(),
     };
     static_params(page, &tiers, &compiler, cfg.hosts.as_deref(), &script)
 }

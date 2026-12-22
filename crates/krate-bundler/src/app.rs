@@ -1677,8 +1677,10 @@ fn bundle_lean(
 ) -> Result<BundleOutput, Vec<Diagnostic>> {
     use crate::lean_runtime as lean;
     let mut used = lean::used_by_names(&usage.names);
-    for m in compiler.compiled().values() {
-        used.extend(lean::used_by(&m.client.code));
+    let compiled = compiler.compiled();
+    let mut codes: Vec<&str> = Vec::with_capacity(compiled.len() + req.virtual_modules.len());
+    for m in compiled.values() {
+        codes.push(&m.client.code);
         used.extend(m.client.client.iter().flat_map(|h| lean::used_by_helper(h)));
     }
     for (id, code) in &req.virtual_modules {
@@ -1689,9 +1691,10 @@ fn bundle_lean(
             && id != krate_renderer::client::CLIENT_SPECIFIER
             && !(id == "krate:islands" && code == ISLANDS_JS)
         {
-            used.extend(lean::used_by(code));
+            codes.push(code);
         }
     }
+    used.par_extend(codes.into_par_iter().flat_map_iter(lean::used_by));
     let dist = cfg
         .runtime_dist
         .canonicalize()
@@ -1711,25 +1714,31 @@ fn bundle_lean(
         lean_req.virtual_modules.extend(stand_ins);
         let out = bundle_cached(cfg, "client", &lean_req, bundler, compiler)?;
         let compiled = compiler.compiled();
-        let mut found = BTreeSet::new();
-        for m in out.files.iter().flat_map(|f| &f.modules) {
+        let modules: Vec<&String> = out.files.iter().flat_map(|f| &f.modules).collect();
+        let used_by_module = |m: &String| {
             let path = Path::new(m);
             if !path.is_absolute() {
-                continue;
+                return BTreeSet::new();
             }
             if let Ok(rel) = path
                 .strip_prefix(&dist)
                 .or_else(|_| path.strip_prefix(&cfg.runtime_dist))
             {
-                if let Ok(text) = std::fs::read_to_string(path) {
-                    found.extend(lean::used_by_runtime_module(&rel.to_string_lossy(), &text));
-                }
+                std::fs::read_to_string(path).map_or_else(
+                    |_| BTreeSet::new(),
+                    |text| lean::used_by_runtime_module(&rel.to_string_lossy(), &text),
+                )
             } else if let Some(c) = compiled.get(m) {
-                found.extend(lean::used_by(&c.client.code));
-            } else if let Ok(text) = std::fs::read_to_string(path) {
-                found.extend(lean::used_by(&text));
+                lean::used_by(&c.client.code)
+            } else {
+                std::fs::read_to_string(path)
+                    .map_or_else(|_| BTreeSet::new(), |text| lean::used_by(&text))
             }
-        }
+        };
+        let found: BTreeSet<lean::Feature> = modules
+            .into_par_iter()
+            .flat_map_iter(used_by_module)
+            .collect();
         if found.is_disjoint(&left) {
             return Ok(out);
         }

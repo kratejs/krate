@@ -453,15 +453,10 @@ impl BuildCache for DiskCache {
     }
 }
 
-/// What every record of a build depends on: this compiler binary, the
-/// runtime it builds against, the installed packages (lockfiles and
-/// package.json) and the resolved configuration.
-pub fn identity(root: &Path, runtime_dist: &Path, config: &krate_config::Config) -> String {
-    let mut h = blake3::Hasher::new();
-    h.update(&VERSION.to_le_bytes());
-    // The compiler itself: its version and binary (by size and
-    // modification time; hashing a debug binary would cost more than the
-    // build it saves).
+/// Adds the compiler itself to `h`: its version and binary (by size and
+/// modification time; hashing a debug binary would cost more than the
+/// build it saves).
+pub(crate) fn hash_compiler(h: &mut blake3::Hasher) {
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     if let Ok(exe) = std::env::current_exe()
         && let Ok(meta) = std::fs::metadata(&exe)
@@ -473,6 +468,15 @@ pub fn identity(root: &Path, runtime_dist: &Path, config: &krate_config::Config)
             h.update(&d.as_nanos().to_le_bytes());
         }
     }
+}
+
+/// What every record of a build depends on: this compiler binary, the
+/// runtime it builds against, the installed packages (lockfiles and
+/// package.json) and the resolved configuration.
+pub fn identity(root: &Path, runtime_dist: &Path, config: &krate_config::Config) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&VERSION.to_le_bytes());
+    hash_compiler(&mut h);
     for f in [
         runtime_dist.join("krate-features.json"),
         root.join("package.json"),

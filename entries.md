@@ -1,11 +1,67 @@
 # Krate JS reliability and performance register
 
-Updated 21 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 22 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Rust general build speed · 22 December 2026
+
+Release builds on 12 cores and ext4 with a 6 GB cgroup limit, medians
+of alternating runs of `ba8c297c` and this change (5, 5, 7 and 3 rounds).
+"Edit" changes one source file. Peak is the largest process RSS.
+
+| Site | Build | Before | After | Peak before | Peak after |
+| --- | --- | --- | --- | --- | --- |
+| `packages/web` | cold | 4.20 s | 3.12 s | 370 MB | 319 MB |
+| | edit | 3.15 s | 2.57 s | 261 MB | 252 MB |
+| | unchanged | 2.42 s | 0.99 s | 226 MB | 180 MB |
+| `examples` | cold | 2.36 s | 2.28 s | 182 MB | 170 MB |
+| | edit | 1.47 s | 1.44 s | 152 MB | 142 MB |
+| | unchanged | 1.47 s | 1.45 s | 150 MB | 138 MB |
+| 200 interactive pages | cold | 0.98 s | 0.99 s | 129 MB | 130 MB |
+| | edit | 0.82 s | 0.82 s | 106 MB | 104 MB |
+| | unchanged | 0.32 s | 0.27 s | 47 MB | 47 MB |
+| private production app | cold | 14.07 s | 12.21 s | 1,163 MB | 1,093 MB |
+| | edit | 9.44 s | 7.80 s | 795 MB | 671 MB |
+| | unchanged | 5.41 s | 4.31 s | 389 MB | 388 MB |
+
+- Following a name through barrel files parsed each barrel again for every
+  import of it. Exports are now read once per module.
+- The Pagefind index is built beside the later stages and kept in
+  `.krate/cache/pagefind.bin` until a page changes.
+- Cached bundles held file contents as JSON number arrays; now as text.
+  The server code of prerendered pages comes from the bundle cache too.
+  The pages still render on every build.
+- `generateStaticParams` runs in parallel across routes, which share
+  resolved and compiled modules: 1.53 s to 0.68 s for eight routes that
+  import `three`. It does nothing for a site with one such route.
+- Tailwind scans files, and the lean runtime check scans modules, in
+  parallel. Highlighter rules compile when first tried.
+- Every site gave the same bytes as before, cold and after an edit, except
+  `.krate/actions/manifest.json`, which differs between any two builds.
+- The generated interactive app gains nothing cold or on an edit: page
+  compilation, Rolldown and Brotli share its time and none stands out.
+  Dev edit latency there is unchanged too (about 125 ms).
+- jemalloc in place of glibc malloc was up to 11% faster but raised peak
+  memory by 7 to 84%, so the allocator stays.
+
+Open findings, all also in `ba8c297c`:
+
+- A bundle can differ between two builds of one source. In the private app
+  one `import()` of a CommonJS package got Node interop (`default,1`) or
+  not. The old binary does it when pinned to two CPUs. The likely cause is
+  that a module resolved by the Krate plugin carries no package.json while
+  one resolved by Rolldown does, and the first to arrive wins.
+- `krate dev` did not serve an edit of a docs page within 15 s.
+  `a_docs_edit_drops_only_the_pages_it_changes` fails for the same step.
+- Sites with page plugins (`examples`) run without the build cache, so an
+  unchanged build costs as much as an edit. The private app spends 2 to 3 s
+  of every build rendering async pages in Node.
+- `scan_matches_go` and `examples_matches_go` still fail as listed below.
+  Clippy with `-D warnings` stops at older code in `krate-eval`.
 
 ## Rust page-count scaling · 21 December 2026
 

@@ -206,16 +206,21 @@ pub fn is_compressible(path: &Path) -> bool {
 /// Directories named `.krate` (internal artifacts, never served) are
 /// skipped.
 pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
-    encode_dir(out_dir, opts, None)
+    encode_dir(out_dir, opts, None, Vec::new)
 }
 
 /// A new staging tree has no readers until the generation is published.
 /// Avoid a temporary file and rename for each newly created sibling. Also
 /// returns the digests of the sources and siblings, by relative path, so
-/// publication does not read them again.
-pub(crate) fn precompress_staged(out_dir: &Path, opts: &Options) -> io::Result<(Report, Digests)> {
+/// publication does not read them again. `late` is called once the files
+/// already there are encoded: it adds files to the output and returns them.
+pub(crate) fn precompress_staged(
+    out_dir: &Path,
+    opts: &Options,
+    late: impl FnOnce() -> Vec<PathBuf>,
+) -> io::Result<(Report, Digests)> {
     let digests = Mutex::default();
-    let report = encode_dir(out_dir, opts, Some(&digests))?;
+    let report = encode_dir(out_dir, opts, Some(&digests), late)?;
     Ok((report, digests.into_inner().expect("digests")))
 }
 
@@ -226,6 +231,7 @@ fn encode_dir(
     out_dir: &Path,
     opts: &Options,
     digests: Option<&Mutex<Digests>>,
+    late: impl FnOnce() -> Vec<PathBuf>,
 ) -> io::Result<Report> {
     let staged = digests.is_some();
     let mut encodings = Vec::new();
@@ -236,16 +242,11 @@ fn encode_dir(
         encodings.push(Encoding::Gzip);
     }
     if encodings.is_empty() {
+        late();
         return Ok(Report::default());
     }
     let mut files = Vec::new();
     collect(out_dir, &mut files)?;
-    if files.is_empty() && opts.cache_dir.is_none() {
-        return Ok(Report::default());
-    }
-    // Largest first, so the slowest encodes do not trail at the end.
-    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let total_bytes: u64 = files.iter().map(|(_, len)| *len).sum();
     let cache = opts.cache_dir.as_deref().map(Cache::new);
     let written = AtomicUsize::new(0);
     let hits = AtomicUsize::new(0);
@@ -316,6 +317,32 @@ fn encode_dir(
         }
         Ok(())
     };
+    encode_files(files, &process)?;
+    let mut added = Vec::new();
+    for path in late() {
+        add_compressible(path, &mut added)?;
+    }
+    encode_files(added, &process)?;
+    if let Some(c) = &cache {
+        c.prune();
+    }
+    Ok(Report {
+        written: written.into_inner(),
+        cache_hits: hits.into_inner(),
+        encoded: encoded.into_inner(),
+    })
+}
+
+fn encode_files(
+    mut files: Vec<(PathBuf, u64)>,
+    process: &(impl Fn(&(PathBuf, u64)) -> io::Result<()> + Sync),
+) -> io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    // Largest first, so the slowest encodes do not trail at the end.
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let total_bytes: u64 = files.iter().map(|(_, len)| *len).sum();
     let work = || -> io::Result<()> { files.par_iter().try_for_each(process) };
     // Small documents use narrow Brotli windows. Bound ordinary
     // project workers more conservatively than the static batch path.
@@ -347,14 +374,7 @@ fn encode_dir(
             Err(_) => work()?,
         }
     }
-    if let Some(c) = &cache {
-        c.prune();
-    }
-    Ok(Report {
-        written: written.into_inner(),
-        cache_hits: hits.into_inner(),
-        encoded: encoded.into_inner(),
-    })
+    Ok(())
 }
 
 /// Writes an encoded file unless it is there already.
@@ -398,11 +418,18 @@ fn collect(dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
             if entry.file_name() != ".krate" {
                 collect(&path, out)?;
             }
-        } else if ty.is_file() && is_compressible(&path) {
-            let len = entry.metadata()?.len();
-            if len >= MIN_SIZE {
-                out.push((path, len));
-            }
+        } else if ty.is_file() {
+            add_compressible(path, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_compressible(path: PathBuf, out: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
+    if is_compressible(&path) {
+        let len = std::fs::metadata(&path)?.len();
+        if len >= MIN_SIZE {
+            out.push((path, len));
         }
     }
     Ok(())
@@ -591,6 +618,47 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_files_are_encoded_and_stay_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "text to compress ".repeat(200);
+        let opts = Options {
+            brotli: true,
+            gzip: true,
+            cache_dir: Some(dir.path().join("cache")),
+        };
+        let run = |name: &str| {
+            let out = dir.path().join(name);
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("a.js"), format!("a {text}")).unwrap();
+            let (report, digests) = precompress_staged(&out, &opts, || {
+                let late = ["late.js", "late.bin"].map(|n| out.join(n));
+                for p in &late {
+                    std::fs::write(p, format!("late {text}")).unwrap();
+                }
+                late.to_vec()
+            })
+            .unwrap();
+            (report, digests.into_keys().collect::<Vec<_>>())
+        };
+        let (first, files) = run("one");
+        assert_eq!((first.encoded, first.written), (4, 4));
+        assert_eq!(
+            files,
+            [
+                "a.js",
+                "a.js.br",
+                "a.js.gz",
+                "late.js",
+                "late.js.br",
+                "late.js.gz"
+            ]
+        );
+        let (second, again) = run("two");
+        assert_eq!((second.encoded, second.cache_hits), (0, 4));
+        assert_eq!(again, files);
+    }
 
     #[test]
     fn brotli_lgwin_scales_with_input_size() {

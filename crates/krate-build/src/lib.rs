@@ -964,6 +964,36 @@ impl Builder {
             return Err(diagnostics.into());
         }
 
+        // The pages are final: the search index is built beside the stages
+        // up to the compression of everything else.
+        let mut search = docs_site
+            .as_ref()
+            .filter(|(site, _)| site.opts.search.enabled && site.opts.search.engine == "pagefind")
+            .map(|_| {
+                pagefind::Pending::start(
+                    &staging,
+                    routes.iter().map(|r| r.html_file.clone()).collect(),
+                    pagefind::Options::default(),
+                    build_cache
+                        .as_ref()
+                        .map(|_| self.root.join(".krate/cache/pagefind.bin")),
+                )
+            });
+        let write_search = |search: &mut Option<pagefind::Pending>,
+                            diagnostics: &mut Vec<Diagnostic>| {
+            search.take().map_or_else(Vec::new, |s| {
+                s.write().unwrap_or_else(|e| {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "docs search: pagefind: {e} (the search falls back to the JSON index)"
+                        ))
+                        .with_severity(Severity::Warning),
+                    );
+                    Vec::new()
+                })
+            })
+        };
+
         let t = Instant::now();
         let image_report = images
             .write_variants(&staging)
@@ -1021,20 +1051,6 @@ impl Builder {
             content.as_deref(),
             &mut diagnostics,
         )?;
-        if let Some((site, _)) = &docs_site
-            && site.opts.search.enabled
-            && site.opts.search.engine == "pagefind"
-        {
-            let files: Vec<String> = routes.iter().map(|r| r.html_file.clone()).collect();
-            if let Err(e) = pagefind::index(&staging, &files, &pagefind::Options::default()) {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "docs search: pagefind: {e} (the search falls back to the JSON index)"
-                    ))
-                    .with_severity(Severity::Warning),
-                );
-            }
-        }
         let static_only: Vec<String> = route_files
             .iter()
             .filter(|r| r.is_dynamic() && matches!(r.kind, PageKind::Page))
@@ -1048,6 +1064,7 @@ impl Builder {
         if let (Some(h), Some(run)) = (&plugin_host, &plugin_run)
             && h.has("AfterBuild")
         {
+            write_search(&mut search, &mut diagnostics);
             let mut ctx = plugins::BuildResultCtx {
                 root: self.root.to_string_lossy().into_owned(),
                 out_dir: self.out_dir().to_string_lossy().into_owned(),
@@ -1108,11 +1125,13 @@ impl Builder {
                         .is_none()
                         .then(|| self.root.join(".krate/cache/precompress")),
                 },
+                || write_search(&mut search, &mut diagnostics),
             )
             .map_err(|e| vec![Diagnostic::error(format!("precompressing: {e}"))])?;
             digests = known;
             Some(r)
         } else {
+            write_search(&mut search, &mut diagnostics);
             None
         };
         timings.push(("precompress", t.elapsed()));
@@ -1729,7 +1748,18 @@ impl Builder {
         use rayon::prelude::*;
         // Size planning by source files, not generated routes. Avoid
         // creating a global Rayon pool that outlives the planning pass.
-        let inspect = |r: &RouteFile| page_module_info(&r.source);
+        let planner = std::sync::OnceLock::new();
+        let inspect = |r: &RouteFile| {
+            let info = page_module_info(&r.source);
+            let listed =
+                info.has_static_params && r.is_dynamic() && !matches!(r.kind, PageKind::Status(_));
+            let params = listed.then(|| {
+                planner
+                    .get_or_init(|| static_params::Planner::new(app))
+                    .evaluate(&r.source)
+            });
+            (info, params)
+        };
         let workers = default_build_threads(routes.len());
         let infos: Vec<_> = if routes.len() <= 4 || workers == 1 {
             routes.iter().map(inspect).collect()
@@ -1740,7 +1770,7 @@ impl Builder {
         } else {
             routes.iter().map(inspect).collect()
         };
-        for (r, info) in routes.iter().zip(infos) {
+        for (r, (info, params)) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
                     route: route_path(path, r.kind),
@@ -1765,8 +1795,8 @@ impl Builder {
             // A dynamic route: its listed params, then the fallback
             // template when other params are served too.
             let mut listed = 0;
-            if info.has_static_params {
-                match crate::static_params::evaluate(app, &r.source) {
+            if let Some(params) = params {
+                match params {
                     Ok(sets) => {
                         for params in sets {
                             let path =

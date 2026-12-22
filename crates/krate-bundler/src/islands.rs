@@ -175,6 +175,102 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     dependency
 }
 
+/// One export statement of a module, as far as following names needs it.
+#[derive(Debug)]
+enum Export {
+    /// `export { local as exported } from 'source'`, without type exports.
+    From {
+        source: String,
+        names: Vec<(String, String)>,
+    },
+    /// A name defined or exported in the module itself.
+    Local(String),
+    /// `export * from 'source'`.
+    Star(String),
+}
+
+/// The value exports of a module, in source order. Empty when it does not
+/// parse.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleExports(Vec<Export>);
+
+impl ModuleExports {
+    pub(crate) fn parse(path: &str, source: &str) -> Self {
+        if !source.contains("export") {
+            return Self::default();
+        }
+        krate_frontend::with_allocator(|alloc| {
+            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let ret = Parser::new(alloc, source, st).parse();
+            if ret.diagnostics.has_errors() {
+                return Self::default();
+            }
+            let mut out = Vec::new();
+            for stmt in &ret.program.body {
+                Self::statement(stmt, &mut out);
+            }
+            Self(out)
+        })
+    }
+
+    fn statement(stmt: &Statement<'_>, out: &mut Vec<Export>) {
+        match stmt {
+            Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
+                if let Some(spec) = e.source.value.as_str() {
+                    out.push(Export::From {
+                        source: spec.to_owned(),
+                        names: e
+                            .specifiers
+                            .iter()
+                            .filter(|s| !s.export_kind.is_type())
+                            .map(|s| {
+                                (
+                                    s.exported.name().as_str().to_owned(),
+                                    s.local.name().as_str().to_owned(),
+                                )
+                            })
+                            .collect(),
+                    });
+                }
+            }
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => {
+                    out.extend(f.id.iter().map(|id| Export::Local(id.name.to_string())));
+                }
+                Declaration::ClassDeclaration(c) => {
+                    out.extend(c.id.iter().map(|id| Export::Local(id.name.to_string())));
+                }
+                Declaration::VariableDeclaration(v) => {
+                    out.extend(
+                        v.declarations
+                            .iter()
+                            .filter_map(|d| d.id.get_binding_identifier())
+                            .map(|id| Export::Local(id.name.to_string())),
+                    );
+                }
+                _ => {}
+            },
+            Statement::ExportNamedDeclaration(e) if !e.export_kind.is_type() => {
+                out.extend(
+                    e.specifiers
+                        .iter()
+                        .filter(|s| !s.export_kind.is_type())
+                        .map(|s| Export::Local(s.exported.name().as_str().to_owned())),
+                );
+            }
+            Statement::ExportDefaultDeclaration(_) => {
+                out.push(Export::Local("default".to_owned()));
+            }
+            Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
+                if let Some(spec) = e.source.value.as_str() {
+                    out.push(Export::Star(spec.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Follows local barrel re-exports (`export { Foo } from './bar'`,
 /// `export { Foo as Bar } from './bar'`, `export * from './bar'`) to find
 /// the module that actually defines `imported`.
@@ -192,76 +288,22 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
         {
             break;
         }
-        let Ok(source) = tiers.read_module(&path) else {
-            break;
-        };
-        if !source.contains("export") {
-            break;
-        }
-        let alloc = Allocator::default();
-        let st = SourceType::from_path(&path).unwrap_or_else(|_| SourceType::tsx());
-        let ret = Parser::new(&alloc, &source, st).parse();
-        if ret.diagnostics.has_errors() {
-            break;
-        }
-        // Check explicit `export { Local as Exported } from './mod'` first.
+        let exports = tiers.exports_of(&path);
+        // The first statement that exports the name decides.
         let mut next: Option<(String, String)> = None;
-        let mut star_sources: Vec<String> = Vec::new();
         let mut defined_locally = false;
-        for stmt in &ret.program.body {
-            match stmt {
-                Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
-                    if let Some(spec) = e.source.value.as_str() {
-                        for s in &e.specifiers {
-                            if !s.export_kind.is_type() && s.exported.name().as_str() == name {
-                                if let Some(t) = tiers.resolve(&path, spec) {
-                                    next = Some((t, s.local.name().as_str().to_owned()));
-                                    break;
-                                }
-                            }
-                        }
-                    }
+        for export in &exports.0 {
+            match export {
+                Export::From { source, names } => {
+                    next = names
+                        .iter()
+                        .filter(|(exported, _)| *exported == name)
+                        .find_map(|(_, local)| {
+                            Some((tiers.resolve(&path, source)?, local.clone()))
+                        });
                 }
-                Statement::ExportDeclaration(e) => match &e.declaration {
-                    Declaration::FunctionDeclaration(f)
-                        if f.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
-                    {
-                        defined_locally = true;
-                    }
-                    Declaration::ClassDeclaration(c)
-                        if c.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
-                    {
-                        defined_locally = true;
-                    }
-                    Declaration::VariableDeclaration(v)
-                        if v.declarations.iter().any(|d| {
-                            d.id.get_binding_identifier()
-                                .is_some_and(|id| id.name.as_str() == name)
-                        }) =>
-                    {
-                        defined_locally = true;
-                    }
-                    _ => {}
-                },
-                Statement::ExportNamedDeclaration(e)
-                    if !e.export_kind.is_type()
-                        && e.specifiers.iter().any(|s| {
-                            !s.export_kind.is_type() && s.exported.name().as_str() == name
-                        }) =>
-                {
-                    defined_locally = true;
-                }
-                Statement::ExportDefaultDeclaration(_) if name == "default" => {
-                    defined_locally = true;
-                }
-                Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
-                    if let Some(spec) = e.source.value.as_str()
-                        && let Some(t) = tiers.resolve(&path, spec)
-                    {
-                        star_sources.push(t);
-                    }
-                }
-                _ => {}
+                Export::Local(n) => defined_locally = *n == name,
+                Export::Star(_) => {}
             }
             if next.is_some() || defined_locally {
                 break;
@@ -272,12 +314,17 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
             name = nn;
             continue;
         }
-        if defined_locally || star_sources.is_empty() {
+        if defined_locally {
             break;
         }
         // Search `export * from '...'` targets for one that exports `name`.
-        let mut found_star = None;
-        for star in star_sources {
+        for export in &exports.0 {
+            let Export::Star(source) = export else {
+                continue;
+            };
+            let Some(star) = tiers.resolve(&path, source) else {
+                continue;
+            };
             if visited.contains(&star) {
                 continue;
             }
@@ -288,12 +335,8 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
                     || src.contains(&format!("class {rn}"))
                     || src.contains(&format!("export {{ {rn}")))
             {
-                found_star = Some((rp, rn));
-                break;
+                return (rp, rn);
             }
-        }
-        if let Some((np, nn)) = found_star {
-            return (np, nn);
         }
         break;
     }
@@ -1657,4 +1700,45 @@ fn server_island_hoists_guarded_helper_call_expressions() {
         "local helper function should not be captured: {:?}",
         out.islands[0].captures
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_followed_through_barrels() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = |name: &str, text: &str| {
+            let p = root.join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let card = file(
+            "card.tsx",
+            "export function Card() { return null }\nexport const a = 1, b = 2;\nexport default class X {}",
+        );
+        let types = file(
+            "types.ts",
+            "export type Card = string;\nexport const T = 1;",
+        );
+        let barrel = file(
+            "index.ts",
+            "export type { Card } from './types';\nexport { Card as Box, default as X } from './card';\nexport { Gone } from './missing';\nexport * from './types';\nexport * from './card';\nconst own = 1;\nexport { own };",
+        );
+        let tiers = TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+        let at = |name: &str| resolve_reexport(&tiers, &barrel, name);
+        assert_eq!(at("Box"), (card.clone(), "Card".into()));
+        assert_eq!(at("X"), (card.clone(), "default".into()));
+        assert_eq!(at("Card"), (card.clone(), "Card".into()));
+        assert_eq!(at("T"), (types, "T".into()));
+        for name in ["own", "Gone", "nothing", "*"] {
+            assert_eq!(at(name), (barrel.clone(), name.into()));
+        }
+        // An edit is seen once the module is invalidated.
+        std::fs::write(&barrel, "export const Box = 1;").unwrap();
+        tiers.invalidate(&[barrel.clone().into()]);
+        assert_eq!(at("Box"), (barrel.clone(), "Box".into()));
+    }
 }

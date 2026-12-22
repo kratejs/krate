@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use krate_frontend::resolve::fpath;
+use rayon::prelude::*;
 use regex::bytes::Regex;
 
 use super::gostr::{StrSet, sorted_set};
@@ -170,72 +171,74 @@ impl TailwindScanner {
 
     /// ScanClasses walks dirs and files and returns every class candidate.
     pub fn scan_classes(&mut self, dirs: &[String], files: &[String]) -> StrSet {
-        let mut classes = StrSet::new();
-        let names = names_signature(&self.names);
-        let exclude = self.exclude.clone();
-        let own_names = self.names.clone();
-        let mut visit = |path: &str, _: FileStamp, this: &mut Self| {
-            if exclude
-                .iter()
-                .any(|ex| super::directives::within_path(ex, path))
-            {
-                return;
-            }
-            let Ok(data) = std::fs::read(path) else {
-                return;
-            };
-            let hash = content_hash(&data);
-            let scan = match this.session.get(path, hash, &names) {
-                Some(s) => s,
-                None => {
-                    let mut fs = FileScan {
-                        tokens: candidate_tokens_names(&data, Some(&own_names)),
-                        ..Default::default()
-                    };
-                    collect_vars_bytes(&data, &mut fs.refs, &mut fs.decls);
-                    let fs = Arc::new(fs);
-                    this.session.files.lock().unwrap().insert(
-                        path.to_owned(),
-                        ScannedFile {
-                            hash,
-                            names: names.clone(),
-                            scan: fs.clone(),
-                        },
-                    );
-                    fs
-                }
-            };
-            for t in &scan.tokens {
-                classes.insert(t.clone());
-            }
-            for k in &scan.refs {
-                this.var_refs.insert(k.clone());
-            }
-            for k in &scan.decls {
-                this.var_decls.insert(k.clone());
-            }
-        };
+        let mut paths: Vec<String> = Vec::new();
         for dir in dirs {
-            let mut found: Vec<(String, FileStamp)> = Vec::new();
-            let _ = walk_ext(dir, SCAN_EXTS, SCAN_SKIP_DIRS, &mut |p, st| {
-                found.push((p.to_string(), st));
+            let _ = walk_ext(dir, SCAN_EXTS, SCAN_SKIP_DIRS, &mut |p, _| {
+                paths.push(p.to_string());
             });
-            for (p, st) in found {
-                visit(&p, st, self);
-            }
         }
-        for path in files {
-            let ext = fpath::ext(path).to_lowercase();
-            if !SCAN_EXTS.contains(&ext.as_str()) {
-                continue;
-            }
-            if let Ok(meta) = std::fs::metadata(path)
-                && meta.file_type().is_file()
-            {
-                visit(path, stamp(&meta), self);
-            }
+        paths.extend(
+            files
+                .iter()
+                .filter(|path| {
+                    SCAN_EXTS.contains(&fpath::ext(path).to_lowercase().as_str())
+                        && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_file())
+                })
+                .cloned(),
+        );
+        // The results only fill sets, so the order of the files is free.
+        let names = names_signature(&self.names);
+        let scans: Vec<Arc<FileScan>> = paths
+            .par_iter()
+            .filter_map(|path| self.scan_file(path, &names))
+            .collect();
+        let mut classes = StrSet::new();
+        for scan in scans {
+            add_all(&mut classes, &scan.tokens);
+            add_all(&mut self.var_refs, &scan.refs);
+            add_all(&mut self.var_decls, &scan.decls);
         }
         classes
+    }
+
+    /// What `path` holds; None for an excluded or unreadable file.
+    fn scan_file(&self, path: &str, names: &str) -> Option<Arc<FileScan>> {
+        if self
+            .exclude
+            .iter()
+            .any(|ex| super::directives::within_path(ex, path))
+        {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let hash = content_hash(&data);
+        if let Some(scan) = self.session.get(path, hash, names) {
+            return Some(scan);
+        }
+        let mut scan = FileScan {
+            tokens: candidate_tokens_names(&data, Some(&self.names)),
+            ..Default::default()
+        };
+        collect_vars_bytes(&data, &mut scan.refs, &mut scan.decls);
+        let scan = Arc::new(scan);
+        self.session.files.lock().unwrap().insert(
+            path.to_owned(),
+            ScannedFile {
+                hash,
+                names: names.to_owned(),
+                scan: scan.clone(),
+            },
+        );
+        Some(scan)
+    }
+}
+
+/// Adds `words` to `set`, copying only new ones: files share most classes.
+fn add_all<'w>(set: &mut StrSet, words: impl IntoIterator<Item = &'w String>) {
+    for w in words {
+        if !set.contains(w) {
+            set.insert(w.clone());
+        }
     }
 }
 

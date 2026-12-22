@@ -107,6 +107,12 @@ pub(crate) struct ModuleResolver {
     require_plain: Resolver,
 }
 
+impl Default for ModuleResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ModuleResolver {
     pub(crate) fn new() -> Self {
         let base = ResolveOptions {

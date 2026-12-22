@@ -195,11 +195,13 @@ impl Registry {
         Some(
             e.compiled
                 .get_or_init(|| {
+                    let rules: Vec<Vec<data::RuleData>> =
+                        serde_json::from_str(e.data.rules.get()).expect("embedded rules are valid");
                     Arc::new(Lexer::compile(
                         &e.data.name,
                         e.data.ensure_nl,
                         e.data.frontmatter,
-                        &e.data.rules,
+                        rules,
                         &|c| ix.class_index.get(c).copied(),
                     ))
                 })
