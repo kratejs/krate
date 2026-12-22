@@ -4,15 +4,18 @@
 //!   written once the server listens and removed when it stops (only if it
 //!   still names this process).
 //! - `.krate/dev.log`: the console, mirrored line by line with a UTC time
-//!   prefix and no colour codes, truncated past 4 MiB. On Unix the process's
-//!   stdout and stderr are teed at the descriptor level, so sidecar output
-//!   that inherits them is logged too; elsewhere the dev server's own
-//!   console lines are.
+//!   prefix and no colour codes, truncated past 4 MiB.
+//! - `<logs.dir>/<time>.log`: the same copy of one run of a command, kept
+//!   when the config turns `logs` on.
+//!
+//! The process's stdout and stderr are teed below the standard library (file
+//! descriptors on Unix, the standard handles on Windows), so what a sidecar
+//! that inherits them prints is logged too.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The discovery file of a project's dev server.
 pub fn record_path(root: &Path) -> PathBuf {
@@ -154,6 +157,18 @@ impl LogFile {
         })
     }
 
+    /// The log of one run: never truncated.
+    fn append(path: &Path) -> std::io::Result<LogFile> {
+        Ok(LogFile {
+            file: std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?,
+            written: 0,
+            max: usize::MAX,
+        })
+    }
+
     /// Appends one console line (without its newline).
     pub fn line(&mut self, text: &str) {
         let now = now_ms();
@@ -171,20 +186,22 @@ impl LogFile {
     }
 }
 
-static SINK: Mutex<Option<LogFile>> = Mutex::new(None);
-/// The descriptors are teed: console lines reach the log through them.
-static FD_TEE: AtomicBool = AtomicBool::new(false);
+/// The open logs. The console is captured while there is one.
+static SINKS: Mutex<Vec<(u64, LogFile)>> = Mutex::new(Vec::new());
+static CAPTURE: Mutex<Option<capture::Capture>> = Mutex::new(None);
+/// The console is captured: its lines reach the logs through it.
+static CAPTURED: AtomicBool = AtomicBool::new(false);
 
 fn sink_line(text: &str) {
-    if let Some(f) = SINK.lock().expect("dev log").as_mut() {
+    for (_, f) in SINKS.lock().expect("console logs").iter_mut() {
         f.line(text);
     }
 }
 
-/// A console line the dev server printed. It reaches the log here only when
-/// the descriptors are not teed.
+/// A console line the dev server printed. It reaches the logs here only when
+/// the console itself could not be captured.
 pub(crate) fn mirror(text: &str) {
-    if FD_TEE.load(Ordering::Relaxed) {
+    if CAPTURED.load(Ordering::Relaxed) {
         return;
     }
     for l in text.split('\n') {
@@ -192,80 +209,180 @@ pub(crate) fn mirror(text: &str) {
     }
 }
 
-/// Mirrors the console into `.krate/dev.log` until dropped (Go's
-/// `TeeDevLog`). None when the file cannot be created.
-pub fn tee(root: &Path) -> Option<Tee> {
-    let f = LogFile::create(root).ok()?;
-    *SINK.lock().expect("dev log") = Some(f);
-    #[cfg(unix)]
-    let fd = unix::start().ok();
-    #[cfg(unix)]
-    FD_TEE.store(fd.is_some(), Ordering::Relaxed);
-    Some(Tee {
-        #[cfg(unix)]
-        fd,
-    })
+/// Copies the console to a log until dropped.
+pub struct Tee {
+    id: u64,
 }
 
-/// The active mirror.
-pub struct Tee {
-    #[cfg(unix)]
-    fd: Option<unix::FdTee>,
+impl Tee {
+    fn new(file: LogFile) -> Tee {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        SINKS.lock().expect("console logs").push((id, file));
+        let mut capture = CAPTURE.lock().expect("console capture");
+        if capture.is_none() {
+            *capture = capture::Capture::start().ok();
+            CAPTURED.store(capture.is_some(), Ordering::Relaxed);
+        }
+        Tee { id }
+    }
 }
 
 impl Drop for Tee {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(t) = self.fd.take() {
-            t.stop();
+        let mut capture = CAPTURE.lock().expect("console capture");
+        // Stopping writes out what is still on its way to the logs.
+        if let Some(c) = capture.take() {
+            c.stop();
         }
-        FD_TEE.store(false, Ordering::Relaxed);
-        *SINK.lock().expect("dev log") = None;
+        let left = {
+            let mut sinks = SINKS.lock().expect("console logs");
+            sinks.retain(|(id, _)| *id != self.id);
+            !sinks.is_empty()
+        };
+        if left {
+            *capture = capture::Capture::start().ok();
+        }
+        CAPTURED.store(capture.is_some(), Ordering::Relaxed);
     }
 }
 
-#[cfg(unix)]
-mod unix {
-    use std::io::{Read as _, Write as _};
-    use std::os::fd::{AsFd as _, OwnedFd};
-    use std::sync::Arc;
+/// Mirrors the console into `.krate/dev.log` until dropped (Go's
+/// `TeeDevLog`). None when the file cannot be created.
+pub fn tee(root: &Path) -> Option<Tee> {
+    LogFile::create(root).ok().map(Tee::new)
+}
+
+/// The log of one run of a command (Go's `StartRunLog`).
+pub struct RunLog {
+    tee: Option<Tee>,
+    path: PathBuf,
+}
+
+impl RunLog {
+    /// Starts `<logs.dir>/<time>.log` when `logs.enabled` is set, and removes
+    /// the oldest logs beyond `logs.keep`.
+    pub fn start(
+        root: &Path,
+        logs: &krate_config::LogsConfig,
+        command: &str,
+    ) -> Result<Option<RunLog>, String> {
+        if !logs.enabled {
+            return Ok(None);
+        }
+        let dir = run_log_dir(root, &logs.dir)?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        // No colons: they are not allowed in Windows file names.
+        let name = log_time(now_ms()).replace(':', "-");
+        let path = dir.join(format!("{}.log", name.trim_end_matches('Z')));
+        let mut file =
+            LogFile::append(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        prune_run_logs(&dir, logs.keep, &path);
+        file.line(&format!("krate {command}"));
+        Ok(Some(RunLog {
+            tee: Some(Tee::new(file)),
+            path,
+        }))
+    }
+
+    /// Ends the log and returns its file.
+    pub fn finish(mut self) -> PathBuf {
+        self.tee = None;
+        std::mem::take(&mut self.path)
+    }
+}
+
+/// `logs.dir` as an absolute path; it has to be inside the project.
+fn run_log_dir(root: &Path, dir: &str) -> Result<PathBuf, String> {
+    let shown = if dir.is_empty() { ".krate/logs" } else { dir };
+    let root = krate_config::paths::clean(&root.to_string_lossy());
+    let abs = if krate_config::paths::is_abs(shown) {
+        krate_config::paths::clean(shown)
+    } else {
+        krate_config::paths::join2(&root, shown)
+    };
+    match Path::new(&abs).strip_prefix(&root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => Ok(PathBuf::from(abs)),
+        _ => Err(format!(
+            "logs.dir {dir:?} must be a directory inside the project"
+        )),
+    }
+}
+
+/// Removes the oldest logs so that at most `keep` remain (0: 20, negative:
+/// all). Their names sort by time.
+fn prune_run_logs(dir: &Path, keep: i64, current: &Path) {
+    let keep = match usize::try_from(keep) {
+        Ok(0) => 20,
+        Ok(n) => n,
+        Err(_) => return,
+    };
+    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "log") && p.is_file())
+        .collect();
+    logs.sort();
+    let extra = logs.len().saturating_sub(keep);
+    for p in logs.iter().take(extra).filter(|p| *p != current) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The console between the process and its terminal: stdout and stderr are
+/// pointed at pipes whose readers pass every byte on and every line to the
+/// logs.
+mod capture {
+    use std::io::{Read, Write};
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
-    pub(super) struct FdTee {
-        out: Arc<std::fs::File>,
-        err: Arc<std::fs::File>,
-        done: std::sync::mpsc::Receiver<()>,
+    pub(super) struct Capture {
+        console: console::Console,
+        done: Receiver<()>,
     }
 
-    /// Points fd 1 and 2 at pipes whose readers copy every byte to the
-    /// original descriptors and every line to the log.
-    pub(super) fn start() -> std::io::Result<FdTee> {
-        let _ = std::io::stdout().flush();
-        let out = Arc::new(std::fs::File::from(rustix::io::dup(
-            std::io::stdout().as_fd(),
-        )?));
-        let err = Arc::new(std::fs::File::from(rustix::io::dup(
-            std::io::stderr().as_fd(),
-        )?));
-        let (r1, w1) = rustix::pipe::pipe()?;
-        let (r2, w2) = rustix::pipe::pipe()?;
-        let (tx, done) = std::sync::mpsc::channel();
-        for (r, orig) in [(r1, out.clone()), (r2, err.clone())] {
-            let tx = tx.clone();
-            std::thread::Builder::new()
-                .name("krate-dev-log".into())
-                .spawn(move || {
-                    pump(r, &orig);
-                    let _ = tx.send(());
-                })?;
+    impl Capture {
+        pub(super) fn start() -> std::io::Result<Capture> {
+            let _ = std::io::stdout().flush();
+            let (r1, w1) = std::io::pipe()?;
+            let (r2, w2) = std::io::pipe()?;
+            let (out, err) = console::outputs()?;
+            let (tx, done) = std::sync::mpsc::channel();
+            let pump = |r, to| {
+                let tx = tx.clone();
+                std::thread::Builder::new()
+                    .name("krate-console-log".into())
+                    .spawn(move || {
+                        copy(r, to);
+                        let _ = tx.send(());
+                    })
+            };
+            pump(r1, out)?;
+            pump(r2, err)?;
+            Ok(Capture {
+                console: console::Console::redirect(w1, w2)?,
+                done,
+            })
         }
-        rustix::stdio::dup2_stdout(&w1)?;
-        rustix::stdio::dup2_stderr(&w2)?;
-        Ok(FdTee { out, err, done })
+
+        /// Gives the process its console back and lets the readers finish
+        /// (briefly: a child that still holds a pipe keeps its reader open).
+        pub(super) fn stop(self) {
+            let _ = std::io::stdout().flush();
+            self.console.restore();
+            for _ in 0..2 {
+                if self.done.recv_timeout(Duration::from_millis(500)).is_err() {
+                    break;
+                }
+            }
+        }
     }
 
-    fn pump(r: OwnedFd, orig: &std::fs::File) {
-        let mut r = std::fs::File::from(r);
+    fn copy(mut r: impl Read, mut to: impl Write) {
         let mut buf = [0u8; 8192];
         let mut partial: Vec<u8> = Vec::new();
         loop {
@@ -273,7 +390,7 @@ mod unix {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let _ = (&*orig).write_all(&buf[..n]);
+            let _ = to.write_all(&buf[..n]);
             partial.extend_from_slice(&buf[..n]);
             while let Some(i) = partial.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = partial.drain(..=i).collect();
@@ -285,16 +402,156 @@ mod unix {
         }
     }
 
-    impl FdTee {
-        /// Restores fd 1 and 2 and lets the readers drain (briefly: a child
-        /// that still holds a pipe keeps its reader open).
-        pub(super) fn stop(self) {
-            let _ = std::io::stdout().flush();
-            let _ = rustix::stdio::dup2_stdout(&*self.out);
-            let _ = rustix::stdio::dup2_stderr(&*self.err);
-            for _ in 0..2 {
-                if self.done.recv_timeout(Duration::from_millis(500)).is_err() {
-                    break;
+    #[cfg(unix)]
+    mod console {
+        use std::fs::File;
+        use std::io::PipeWriter;
+        use std::os::fd::AsFd as _;
+
+        pub struct Console {
+            out: File,
+            err: File,
+        }
+
+        pub fn outputs() -> std::io::Result<(File, File)> {
+            Ok((
+                File::from(std::io::stdout().as_fd().try_clone_to_owned()?),
+                File::from(std::io::stderr().as_fd().try_clone_to_owned()?),
+            ))
+        }
+
+        impl Console {
+            pub fn redirect(out: PipeWriter, err: PipeWriter) -> std::io::Result<Console> {
+                let (o, e) = outputs()?;
+                rustix::stdio::dup2_stdout(&out)?;
+                if let Err(e) = rustix::stdio::dup2_stderr(&err) {
+                    let _ = rustix::stdio::dup2_stdout(&o);
+                    return Err(e.into());
+                }
+                Ok(Console { out: o, err: e })
+            }
+
+            pub fn restore(self) {
+                let _ = rustix::stdio::dup2_stdout(&self.out);
+                let _ = rustix::stdio::dup2_stderr(&self.err);
+            }
+        }
+    }
+
+    /// The standard library asks Windows for the standard handles on every
+    /// write and when it starts a child, so replacing them redirects both.
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    mod console {
+        use std::io::{PipeWriter, Write};
+        use std::os::windows::io::{AsHandle as _, AsRawHandle as _, OwnedHandle};
+
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::Console::{
+            GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+            WriteConsoleW,
+        };
+
+        pub struct Console {
+            out: HANDLE,
+            err: HANDLE,
+            // The pipe ends the standard handles name while redirected.
+            _pipes: (PipeWriter, PipeWriter),
+        }
+
+        // SAFETY: standard handles are process wide, not bound to a thread.
+        unsafe impl Send for Console {}
+
+        /// Where the console output goes. A terminal takes UTF-16: bytes
+        /// would be read in its code page.
+        pub enum Output {
+            File(std::fs::File),
+            Terminal(OwnedHandle, Vec<u8>),
+        }
+
+        fn output(h: OwnedHandle) -> Output {
+            let mut mode = 0;
+            // SAFETY: `h` is open and `mode` outlives the call.
+            if unsafe { GetConsoleMode(h.as_raw_handle(), &mut mode) } != 0 {
+                Output::Terminal(h, Vec::new())
+            } else {
+                Output::File(h.into())
+            }
+        }
+
+        pub fn outputs() -> std::io::Result<(Output, Output)> {
+            Ok((
+                output(std::io::stdout().as_handle().try_clone_to_owned()?),
+                output(std::io::stderr().as_handle().try_clone_to_owned()?),
+            ))
+        }
+
+        impl Write for Output {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let (h, pending) = match self {
+                    Output::File(f) => return f.write(buf),
+                    Output::Terminal(h, pending) => (h, pending),
+                };
+                pending.extend_from_slice(buf);
+                // A character cut by the end of the buffer waits for its rest.
+                let end = match std::str::from_utf8(pending) {
+                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                    _ => pending.len(),
+                };
+                let ready: Vec<u8> = pending.drain(..end).collect();
+                let text: Vec<u16> = String::from_utf8_lossy(&ready).encode_utf16().collect();
+                let mut rest = text.as_slice();
+                while !rest.is_empty() {
+                    let mut n = 0;
+                    // SAFETY: the pointer and length are of `rest`.
+                    let ok = unsafe {
+                        WriteConsoleW(
+                            h.as_raw_handle(),
+                            rest.as_ptr(),
+                            rest.len() as u32,
+                            &mut n,
+                            std::ptr::null(),
+                        )
+                    };
+                    if ok == 0 || n == 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    rest = &rest[n as usize..];
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Console {
+            pub fn redirect(out: PipeWriter, err: PipeWriter) -> std::io::Result<Console> {
+                // SAFETY: the pipes stay open while the standard handles
+                // name them: `restore` runs before they are closed.
+                unsafe {
+                    let c = Console {
+                        out: GetStdHandle(STD_OUTPUT_HANDLE),
+                        err: GetStdHandle(STD_ERROR_HANDLE),
+                        _pipes: (out, err),
+                    };
+                    if SetStdHandle(STD_OUTPUT_HANDLE, c._pipes.0.as_raw_handle()) == 0
+                        || SetStdHandle(STD_ERROR_HANDLE, c._pipes.1.as_raw_handle()) == 0
+                    {
+                        let e = std::io::Error::last_os_error();
+                        c.restore();
+                        return Err(e);
+                    }
+                    Ok(c)
+                }
+            }
+
+            pub fn restore(self) {
+                // SAFETY: the handles the process started with stay open.
+                unsafe {
+                    SetStdHandle(STD_OUTPUT_HANDLE, self.out);
+                    SetStdHandle(STD_ERROR_HANDLE, self.err);
                 }
             }
         }
@@ -327,6 +584,51 @@ mod tests {
         assert!(!text.contains("built"), "{text:?}");
         assert!(text.contains(" [log truncated]\n"), "{text:?}");
         assert!(text.ends_with(" third\n"), "{text:?}");
+    }
+
+    #[test]
+    fn a_run_log_is_named_by_time_and_old_ones_go() {
+        let t = tempfile::tempdir().unwrap();
+        let logs = |enabled, dir: &str, keep| krate_config::LogsConfig {
+            enabled,
+            dir: dir.into(),
+            keep,
+        };
+        assert!(
+            RunLog::start(t.path(), &logs(false, "", 0), "build")
+                .unwrap()
+                .is_none()
+        );
+        for bad in ["..", ".", "../x", "a/../.."] {
+            let e = RunLog::start(t.path(), &logs(true, bad, 0), "build")
+                .err()
+                .unwrap();
+            assert!(e.contains("inside the project"), "{bad}: {e}");
+        }
+        let dir = t.path().join("logs dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        for d in 1..5 {
+            let old = format!("2020-01-0{d}T00-00-00.log");
+            std::fs::write(dir.join(old), "").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        let log = RunLog::start(t.path(), &logs(true, "logs dir", 2), "build")
+            .unwrap()
+            .unwrap();
+        let path = log.finish();
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(names, ["2020-01-04T00-00-00.log", &name, "notes.txt"]);
+        assert!(!name.contains(':') && name.len() == "2020-01-04T00-00-00.log".len());
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.lines().next().unwrap().ends_with("Z krate build"),
+            "{text}"
+        );
     }
 
     #[test]
