@@ -491,7 +491,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     component, changes nothing else (`interp/lazy.rs`).
   - `PageIr::left_out` lists content with no value at build time that waits
     for the browser; the build reports it (KR8011).
-    `left_out_attrs` is the same for attributes.
+    `left_out_attrs` is the same for attributes. What a loading resource
+    leaves out is in neither.
   - Numbers formatted for `en-US` have a value (`krate-eval/src/builtins/
     intl.rs`), compared with Node's in `tests/it/number_format.rs`.
   - `?raw` and `?url` imports are modules of their own (the file's path with
@@ -899,7 +900,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     URL and a dynamic page's params), as Go's routehooks.go. A dynamic
     route's template and status pages have none, so what reads them is
     left to the browser. Test: `tests/runtime_apis.rs`.
-  - Runtime APIs: `createResource` (loading, `unresolved`, data unknown),
+  - Runtime APIs: `createResource` (loading, `unresolved`; the data is
+    `undefined` as in the browser, and a declaration that throws on it is
+    unknown instead of ending the render),
     `createReducer`, `createExternalStore` (server snapshot, else the
     snapshot), `createDeferredValue`, `createMemoDeps`,
     `createCallbackDeps`, `createEffectEvent`, `createEffectDeps` and

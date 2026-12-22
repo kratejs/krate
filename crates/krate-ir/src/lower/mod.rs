@@ -875,10 +875,62 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     pub(crate) fn leave_out(&mut self, m: usize, span: Span) {
         self.unresolved += 1;
         self.unknown_regions.push((m, span));
-        if self.runtime_depth == 0 && self.suspense.is_empty() && !self.left_out.contains(&(m, span))
+        if self.runtime_depth == 0
+            && self.suspense.is_empty()
+            && !self.left_out.contains(&(m, span))
+            && !self.is_loading(m, span)
         {
             self.left_out.push((m, span));
         }
+    }
+
+    /// Whether an expression has no value because it reads a resource that
+    /// is still loading, itself or through the variables in it. The page has
+    /// the loading state, as the browser's first render.
+    fn is_loading(&self, m: usize, span: Span) -> bool {
+        let state = self.host.borrow();
+        if state.pending_reads.is_empty() {
+            return false;
+        }
+        let semantic = &self.module(m).semantic;
+        let scoping = semantic.scoping();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut queue = vec![span];
+        while let Some(span) = queue.pop() {
+            if state
+                .pending_reads
+                .iter()
+                .any(|(at, read)| *at == m && span.contains_inclusive(*read))
+            {
+                return true;
+            }
+            for node in semantic.nodes().iter() {
+                let oxc_ast::AstKind::IdentifierReference(id) = node.kind() else {
+                    continue;
+                };
+                if !span.contains_inclusive(id.span) {
+                    continue;
+                }
+                let Some(symbol) = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| scoping.get_reference(r).symbol_id())
+                    .filter(|s| seen.insert(*s))
+                else {
+                    continue;
+                };
+                if self.evaluator.is_pending(krate_eval::ModuleId(m as u32), symbol) {
+                    return true;
+                }
+                if let oxc_ast::AstKind::VariableDeclarator(d) =
+                    semantic.nodes().kind(scoping.symbol_declaration(symbol))
+                    && let Some(init) = &d.init
+                {
+                    queue.push(init.span());
+                }
+            }
+        }
+        false
     }
 
     /// [`Lowerer::leave_out`] for the value of an attribute.
@@ -891,6 +943,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         if self.runtime_depth == 0
             && self.suspense.is_empty()
             && !self.left_out_attrs.contains(&left)
+            && !self.is_loading(m, span)
         {
             self.left_out_attrs.push(left);
         }

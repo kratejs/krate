@@ -290,3 +290,60 @@ fn a_store_that_needs_the_browser_is_left_to_it() {
     assert!(ir.needs_client());
     assert_eq!(render_page(&ir, RenderOptions::default()), "<p></p>");
 }
+
+/// Outside `<Suspense>` a loading resource reads undefined, as in the
+/// browser's first render, and what it leaves out is not reported.
+#[test]
+fn a_loading_resource_leaves_nothing_out() {
+    let page = |setup: &str, markup: &str| {
+        let src = format!(
+            r#"import {{ createExternalStore, createMemo, createResource, createSignal }} from '@krate/runtime';
+const load = async (n: number) => ({{ name: 'x' + n, tags: ['a'] }});
+function useUser() {{ const [r] = createResource(1, load); const name = r().name; return {{ data: r(), name, pending: r.loading, error: r.error }}; }}
+const upper = (s: string) => s.toUpperCase();
+export default function P() {{ const [id] = createSignal(1); const [item] = createResource(() => id(), load); {setup} return <main>{markup}</main>; }}"#
+        );
+        let ctx = context();
+        let alloc = Allocator::default();
+        let module = Module::parse(&alloc, "page.tsx", &src, &ctx.tiers).expect("parse");
+        let ir = krate_ir::compile_page(&ctx, &alloc, &module, &[]).expect("compile");
+        let left = ir.left_out.iter().map(|(_, s)| s.source_text(&src).to_owned());
+        let attrs = ir.left_out_attrs.iter().map(|(_, _, name)| name.clone());
+        let html = render_page(&ir, RenderOptions::default());
+        let html = html.replace("<main>", "").replace("</main>", "");
+        (html, left.chain(attrs).collect::<Vec<_>>())
+    };
+    for (setup, markup, want) in [
+        ("", "{item() && !item.loading && <b>{item()!.name}</b>}", ""),
+        ("", "{item() ? <b>{item()!.name}</b> : <i>wait</i>}", "<i>wait</i>"),
+        ("", "<b>{item()?.name ?? 'none'}</b>", "<b>none</b>"),
+        ("", "<b title={item()!.name}>{item()!.name}</b>", "<b></b>"),
+        ("", "{item()!.tags.map((t) => <b>{t}</b>)}", ""),
+        ("const data = item();", "{data ? <b>{data.name}</b> : <i>wait</i>}", "<i>wait</i>"),
+        (
+            "const name = item()!.name; const big = upper(name);",
+            "{item.loading ? <i>wait</i> : <b>{name}</b>}<p>{big}</p>",
+            "<i>wait</i><p></p>",
+        ),
+        (
+            "const { name, tags: [first] } = item()!;",
+            "{item.loading && <i>wait</i>}<b>{name}{first}</b>",
+            "<i>wait</i><b></b>",
+        ),
+        ("const name = createMemo(() => item()?.name ?? '-');", "<b>{name()}</b>", "<b>-</b>"),
+        (
+            "const { data, name, pending, error } = useUser();",
+            "{pending && <i>wait</i>}{error && <b>e</b>}{data && <b>{data.name}</b>}<p>{name}</p>",
+            "<i>wait</i><p></p>",
+        ),
+        ("if (!item()) return <i>early</i>;", "<b>{item()!.name}</b>", "<i>early</i>"),
+    ] {
+        assert_eq!(page(setup, markup), (want.to_owned(), vec![]), "{setup} {markup}");
+    }
+    // What the browser alone knows is reported beside it.
+    let (html, left) = page(
+        "const w = createExternalStore(() => () => {}, () => window.innerWidth);",
+        "{item() && <b />}<p>{w()}</p>",
+    );
+    assert_eq!((html.as_str(), left), ("<p></p>", vec!["w()".to_owned()]));
+}
