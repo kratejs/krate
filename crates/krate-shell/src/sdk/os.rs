@@ -90,7 +90,7 @@ fn check_url(raw: &str) -> HostResult<()> {
 }
 
 /// Starts the system's handler and does not wait for it.
-fn open_external(url: &str) -> HostResult<()> {
+pub(super) fn open_external(url: &str) -> HostResult<()> {
     check_url(url)?;
     let (program, args): (_, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])

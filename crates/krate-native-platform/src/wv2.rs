@@ -118,11 +118,59 @@ pub(crate) fn bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> 
     Some(out)
 }
 
+/// `COREWEBVIEW2_WEB_ERROR_STATUS` of a certificate, by the names of
+/// `BadCertificate::errors`.
+pub(crate) fn certificate_problem(status: i32) -> &'static str {
+    match status {
+        1 => "mismatch",
+        2 => "expired",
+        4 => "revoked",
+        5 => "untrusted",
+        _ => "unknown",
+    }
+}
+
+/// The scheme and the realm of a challenge such as `Basic realm="x"`.
+pub(crate) fn challenge(text: &str) -> (String, String) {
+    let (scheme, rest) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    let scheme = if scheme.is_empty() {
+        "other".into()
+    } else {
+        scheme.to_ascii_lowercase()
+    };
+    let at = rest.to_ascii_lowercase().find("realm=");
+    let realm = at.map_or("", |at| rest[at + "realm=".len()..].trim_start());
+    let realm = match realm.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => realm.split([',', ' ']).next(),
+    };
+    (scheme, realm.unwrap_or_default().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use http::HeaderValue;
 
     use super::*;
+
+    #[test]
+    fn challenges_and_certificates_have_words() {
+        for (text, scheme, realm) in [
+            (
+                r#"Basic realm="the vault", charset="UTF-8""#,
+                "basic",
+                "the vault",
+            ),
+            (r#"Digest qop="auth", Realm=a, nonce="x""#, "digest", "a"),
+            ("NTLM", "ntlm", ""),
+            ("", "other", ""),
+            (r#"Basic realm="open"#, "basic", "open"),
+        ] {
+            assert_eq!(challenge(text), (scheme.into(), realm.into()), "{text}");
+        }
+        assert_eq!(certificate_problem(2), "expired");
+        assert_eq!(certificate_problem(99), "unknown");
+    }
 
     #[test]
     fn a_profile_becomes_switches() {

@@ -12,6 +12,7 @@ use crate::chrome::{Feature, Look, TitleBar};
 use crate::layout::Layout;
 use crate::menu::ContextPolicy;
 use crate::origin;
+use crate::remote::{Page, Policy};
 use crate::restore::{PageState, clean_route};
 use crate::{
     Error, Event, ORIGIN, Result, ViewEventKind, ViewOptions, ViewRef, WindowCommand,
@@ -43,6 +44,8 @@ pub struct View {
     /// What a right click does, when it differs from the window.
     pub context: RefCell<Option<ContextPolicy>>,
     pub page: PageControls,
+    /// Set for a page of the web.
+    pub remote: Option<Rc<Page>>,
 }
 
 /// Whether a window has its webviews.
@@ -83,7 +86,7 @@ pub struct Window {
 }
 
 impl View {
-    fn new(id: ViewRef, widget: Ptr) -> Self {
+    fn new(id: ViewRef, widget: Ptr, remote: Option<Rc<Page>>) -> Self {
         Self {
             id,
             widget: Cell::new(widget),
@@ -92,6 +95,7 @@ impl View {
             drag: RefCell::default(),
             context: RefCell::default(),
             page: PageControls::default(),
+            remote,
         }
     }
 
@@ -103,21 +107,28 @@ impl View {
         self.widget.set(widget);
     }
 
-    fn open(&self, route: &str) {
+    fn open(&self, url: &str) {
         let widget = self.widget();
         if widget.is_null() {
             return;
         }
-        let url = cstr(&format!("{ORIGIN}{route}"));
+        let url = cstr(url);
         // SAFETY: the view is alive; WebKit copies the string.
         unsafe { (api().webkit.webkit_web_view_load_uri)(widget, url.as_ptr()) };
     }
 
-    /// Shows a route of the app. A view without a webview shows it when it
-    /// gets one.
+    /// Shows a route of the app, or an address that was checked. A view
+    /// without a webview shows it when it gets one.
     pub fn load(&self, path: &str) {
+        if let Some(page) = &self.remote {
+            if self.widget().is_null() {
+                page.commit(path);
+            }
+            self.open(path);
+            return;
+        }
         let route = clean_route(path);
-        self.open(&route);
+        self.open(&format!("{ORIGIN}{route}"));
         self.scroll.take();
         self.state.replace(PageState {
             route,
@@ -125,22 +136,40 @@ impl View {
         });
     }
 
-    /// Loads the page again that a release saved.
-    pub fn come_back(&self) {
-        let state = self.state.borrow().clone();
-        self.scroll.replace(state.scroll_script());
-        self.open(&state.route);
+    /// Shows the first page, which for one of the web its policy names.
+    fn start(&self, path: &str) {
+        match &self.remote {
+            Some(page) => self.load(&page.first()),
+            None => self.load(path),
+        }
     }
 
-    /// The route it shows, without the origin.
+    /// Loads the page again that a release saved.
+    pub fn come_back(&self) {
+        if let Some(page) = &self.remote {
+            self.open(&page.first());
+            return;
+        }
+        let state = self.state.borrow().clone();
+        self.scroll.replace(state.scroll_script());
+        self.open(&format!("{ORIGIN}{}", state.route));
+    }
+
+    /// The route it shows, without the origin, or the address of a page of
+    /// the web.
     pub fn route(&self) -> String {
         let widget = self.widget();
-        if !widget.is_null() {
+        let url = if widget.is_null() {
+            String::new()
+        } else {
             // SAFETY: the view is alive and owns the string.
-            let url = unsafe { text((api().webkit.webkit_web_view_get_uri)(widget)) };
-            if let Some(route) = origin::route(&url) {
-                return route.to_owned();
-            }
+            unsafe { text((api().webkit.webkit_web_view_get_uri)(widget)) }
+        };
+        if let Some(page) = &self.remote {
+            return page.address(&url);
+        }
+        if let Some(route) = origin::route(&url) {
+            return route.to_owned();
         }
         self.state.borrow().route.clone()
     }
@@ -217,14 +246,19 @@ impl Window {
 }
 
 impl Gtk {
-    /// Creates a webview. All of them share one web process, so each is
-    /// related to one that already runs.
-    pub fn new_webview(&self) -> Result<Ptr> {
-        let related = self
-            .windows
-            .borrow()
-            .values()
-            .find_map(|w| w.live_views().first().map(|v| v.widget()));
+    /// Creates a webview. All of the app share one web process, so each is
+    /// related to one that already runs. A page of the web has nothing to do
+    /// with them.
+    pub fn new_webview(&self, remote: Option<&Page>) -> Result<Ptr> {
+        if let Some(page) = remote {
+            return self.new_remote_webview(page);
+        }
+        let of_app = |v: &&Rc<View>| v.remote.is_none();
+        let related = {
+            let windows = self.windows.borrow();
+            let view = |w: &Rc<Window>| w.live_views().iter().find(of_app).map(|v| v.widget());
+            windows.values().find_map(view)
+        };
         let webkit = &api().webkit;
         // SAFETY: the context and the related view are alive.
         let widget = unsafe {
@@ -242,29 +276,34 @@ impl Gtk {
     /// Settings and signals of a new webview.
     pub fn set_up(&self, view: &View) {
         let (widget, id) = (view.widget(), view.id.0);
-        memory::apply_settings(&self.options, widget);
-        connect(widget, "decide-policy", on_policy as *const c_void, id);
-        connect(widget, "load-changed", on_load as *const c_void, id);
         connect(widget, "close", on_page_close as *const c_void, id);
         let gone = on_process_gone as *const c_void;
         connect(widget, "web-process-terminated", gone, id);
+        page::watch(view);
+        if let Some(page) = &view.remote {
+            self.set_up_remote(view, page);
+            return;
+        }
+        memory::apply_settings(&self.options, widget);
+        connect(widget, "decide-policy", on_policy as *const c_void, id);
+        connect(widget, "load-changed", on_load as *const c_void, id);
         drops::watch(view);
         context::watch(view);
         chrome::watch(view);
-        page::watch(view);
         media::watch(view);
     }
 
-    fn new_view(&self) -> Result<Rc<View>> {
-        let widget = self.new_webview()?;
-        let view = View::new(ViewRef(next(&self.next_view)), widget);
+    fn new_view(&self, remote: Option<Policy>) -> Result<Rc<View>> {
+        let remote = remote.map(|p| Page::new(p, &self.web.stores)).transpose()?;
+        let widget = self.new_webview(remote.as_deref())?;
+        let view = View::new(ViewRef(next(&self.next_view)), widget, remote);
         self.set_up(&view);
         Ok(Rc::new(view))
     }
 
     pub fn new_window(&self, o: WindowOptions) -> Result<(WindowRef, ViewRef)> {
         o.chrome.validate().map_err(Error::Failed)?;
-        let view = self.new_view()?;
+        let view = self.new_view(o.remote)?;
         let id = WindowRef(next(&self.next_window));
         let mut look = Look::new(&o.chrome, &[Feature::Transparent], false);
         let (width, height) = (o.width.max(1), o.height.max(1));
@@ -324,7 +363,7 @@ impl Gtk {
         }
         self.apply_layout(&window);
         window.clear_views();
-        view.load(&o.path);
+        view.start(&o.path);
         // SAFETY: the window is alive.
         unsafe { (gtk.gtk_widget_show_all)(widget) };
         Ok((id, view.id))
@@ -347,11 +386,11 @@ impl Gtk {
         let id = ViewRef(self.next_view.get());
         let layout = w.layout.borrow().with_view(&o.beside, id, o.at);
         let layout = layout.map_err(Error::Failed)?;
-        let view = self.new_view()?;
+        let view = self.new_view(o.remote)?;
         w.views.borrow_mut().push(view.clone());
         w.clear_views();
         self.change_layout(&w, layout)?;
-        view.load(&o.path);
+        view.start(&o.path);
         Ok(view.id)
     }
 

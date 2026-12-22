@@ -168,8 +168,9 @@ impl Control {
     }
 
     fn every_view(&self) -> Vec<ViewRef> {
-        let views = self.shell.windows.views();
-        views.into_iter().map(|v| v.view).collect()
+        // A page of the web runs nothing of the app.
+        let views = self.shell.windows.views().into_iter();
+        views.filter(|v| !v.remote).map(|v| v.view).collect()
     }
 
     fn view(&self, id: &str) -> Result<ViewRef, String> {

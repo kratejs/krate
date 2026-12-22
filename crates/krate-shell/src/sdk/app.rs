@@ -246,7 +246,7 @@ fn supports(desk: &Desk, capability: &str) -> bool {
         "window:fullscreen" | "window:frameless" | "window:release" | "dialog" | "menu"
         | "clipboard" | "clipboard:image" | "clipboard:files" | "clipboard:html"
         | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" | "media"
-        | "offscreen" | "automation" | "screen" | "crash" => native,
+        | "offscreen" | "automation" | "screen" | "crash" | "remote" => native,
         _ => false,
     }
 }

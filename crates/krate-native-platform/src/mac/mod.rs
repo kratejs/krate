@@ -20,6 +20,7 @@ pub mod media;
 mod menus;
 pub mod notify;
 mod page;
+mod remote;
 mod scheme;
 pub mod secrets;
 mod shortcut;
@@ -30,6 +31,7 @@ mod webview;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -63,6 +65,7 @@ use crate::page::{FindOptions, PdfOptions, ZoomKey};
 use crate::power::{Awake, PowerEvent, Sample};
 use crate::probe::{Display as ProbedDisplay, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
+use crate::remote::{Capabilities, Page, Proxy, Rules, Store};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
@@ -91,6 +94,7 @@ pub(crate) struct Mac {
     /// Shared by all webviews, which then share one web process.
     pool: Retained<WKProcessPool>,
     tasks: Tasks,
+    web: remote::Web,
     menus: menus::Menus,
     /// The share menu, which nobody else holds on to.
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
@@ -292,6 +296,7 @@ impl App {
             extensions: options.extensions.then(engine::Controller::new).flatten(),
             picker: RefCell::default(),
             tasks: Tasks::default(),
+            web: remote::Web::default(),
             tray: RefCell::default(),
             tile: badge::Tile::default(),
             locked: Cell::new(false),
@@ -405,8 +410,19 @@ impl Native for Mac {
         window.show_first();
     }
 
-    fn new_webview(&self, window: &Rc<MacWindow>, view: ViewRef) -> Result<Option<Rc<Webview>>> {
-        let options = &Self::current().options;
+    fn new_webview(
+        &self,
+        window: &Rc<MacWindow>,
+        view: ViewRef,
+        remote: Option<&Rc<Page>>,
+    ) -> Result<Option<Rc<Webview>>> {
+        let core = Self::current();
+        let options = &core.options;
+        if let Some(page) = remote {
+            let webview = self.new_remote_webview(options, view, page)?;
+            window.add(&webview.web);
+            return Ok(Some(webview));
+        }
         let extensions = self.extensions.as_ref();
         let webview = Webview::new(self.mtm, options, &self.pool, extensions, view);
         window.add(&webview.web);
@@ -468,6 +484,36 @@ impl Native for Mac {
 
     fn url(&self, webview: &Rc<Webview>) -> String {
         webview.url()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        remote::capabilities()
+    }
+
+    fn load_with(&self, webview: &Rc<Webview>, url: &str, headers: &BTreeMap<String, String>) {
+        webview.load_with(url, headers);
+    }
+
+    fn set_agent(&self, webview: &Rc<Webview>, agent: &str) {
+        webview.set_agent(agent);
+    }
+
+    fn set_rules(&self, store: &Rc<Store>, rules: Rules, answer: Answer<Result<()>>) -> Result<()> {
+        self.compile_rules(store, rules, answer)
+    }
+
+    fn set_proxy(&self, store: &Rc<Store>, proxy: Proxy) -> Result<()> {
+        self.use_proxy(store, proxy)
+    }
+
+    fn clear_partition(
+        &self,
+        store: &Rc<Store>,
+        what: SiteData,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        site::clear(&*self.store_of(store)?, what, answer);
+        Ok(())
     }
 
     fn run(&self, webview: &Rc<Webview>, js: &str) {

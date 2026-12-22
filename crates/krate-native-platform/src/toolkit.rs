@@ -8,6 +8,7 @@
 //! it before it returns. So no `RefCell` is borrowed across one.
 
 mod chrome;
+mod remote;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -33,6 +34,9 @@ use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::page::{FindOptions, PdfOptions, STOP_FIND, Search, ZoomKey};
 use crate::power::{Awake, Sample};
+use crate::remote::{
+    Capabilities, Page, Policy, Proxy, Remote, RemoteEvent, Rules, Store, Stores, no_scripts,
+};
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
@@ -88,8 +92,14 @@ pub(crate) trait Native: Sized + 'static {
     ) -> Result<Self::Window>;
     fn show_first(&self, window: &Self::Window);
     /// Creates a webview, or starts to: then it is `None`, and
-    /// [`Core::webview_ready`] gets it.
-    fn new_webview(&self, window: &Self::Window, view: ViewRef) -> Result<Option<Self::Webview>>;
+    /// [`Core::webview_ready`] gets it. One for a page of the web has a
+    /// partition of its own and nothing of the app.
+    fn new_webview(
+        &self,
+        window: &Self::Window,
+        view: ViewRef,
+        remote: Option<&Rc<Page>>,
+    ) -> Result<Option<Self::Webview>>;
     /// Ends the requests of a webview and frees it.
     fn destroy_webview(&self, webview: Self::Webview);
     /// Calls [`Core::window_gone`], now or soon.
@@ -111,6 +121,23 @@ pub(crate) trait Native: Sized + 'static {
     fn focus(&self, window: &Self::Window, webview: &Self::Webview);
     fn load(&self, webview: &Self::Webview, url: &str);
     fn url(&self, webview: &Self::Webview) -> String;
+
+    // Pages of the web.
+    fn capabilities(&self) -> Capabilities;
+    /// Loads an address with more headers.
+    fn load_with(&self, webview: &Self::Webview, url: &str, headers: &BTreeMap<String, String>);
+    /// An empty one is that of the engine.
+    fn set_agent(&self, webview: &Self::Webview, agent: &str);
+    /// Makes the rules those of the store, as soon as the engine has them.
+    fn set_rules(&self, store: &Rc<Store>, rules: Rules, answer: Answer<Result<()>>) -> Result<()>;
+    fn set_proxy(&self, store: &Rc<Store>, proxy: Proxy) -> Result<()>;
+    fn clear_partition(
+        &self,
+        store: &Rc<Store>,
+        what: SiteData,
+        answer: Answer<Result<()>>,
+    ) -> Result<()>;
+
     fn run(&self, webview: &Self::Webview, js: &str);
     /// Runs JavaScript that makes a string. The answer is empty when it
     /// failed.
@@ -257,6 +284,8 @@ pub(crate) struct View<N: Native> {
     /// Set again when the webview comes back.
     zoom: Cell<Option<f64>>,
     search: RefCell<Search>,
+    /// Set for a page of the web.
+    remote: Option<Rc<Page>>,
 }
 
 /// Whether a window has its webviews.
@@ -295,6 +324,7 @@ pub(crate) struct Core<N: Native> {
     pub options: Options,
     pub handle: AppHandle,
     pub downloads: Arc<Downloads>,
+    pub stores: Stores,
     windows: RefCell<BTreeMap<WindowRef, Rc<Window<N>>>>,
     next_window: Cell<u64>,
     next_view: Cell<u64>,
@@ -327,7 +357,7 @@ fn unscaled(c: Client) -> Rect {
 }
 
 impl<N: Native> View<N> {
-    fn new(id: ViewRef, path: &str) -> Rc<Self> {
+    fn new(id: ViewRef, path: &str, remote: Option<Rc<Page>>) -> Rc<Self> {
         Rc::new(Self {
             id,
             webview: RefCell::default(),
@@ -342,6 +372,7 @@ impl<N: Native> View<N> {
             context: RefCell::default(),
             zoom: Cell::new(None),
             search: RefCell::default(),
+            remote,
         })
     }
 
@@ -386,6 +417,7 @@ impl<N: Native> Core<N> {
         );
         Rc::new(Self {
             downloads,
+            stores: Stores::default(),
             native,
             options,
             handle,
@@ -438,6 +470,9 @@ impl<N: Native> Core<N> {
 
     fn route(&self, v: &View<N>) -> String {
         let url = v.webview().map(|w| self.native.url(&w)).unwrap_or_default();
+        if let Some(page) = &v.remote {
+            return page.address(&url);
+        }
         match origin::route(&url) {
             Some(route) => route.to_owned(),
             None => v.state.borrow().route.clone(),
@@ -445,16 +480,26 @@ impl<N: Native> Core<N> {
     }
 
     fn open(&self, v: &View<N>) {
-        if let Some(webview) = v.webview() {
-            let url = format!("{ORIGIN}{}", v.state.borrow().route);
-            self.native.load(&webview, &url);
+        let Some(webview) = v.webview() else { return };
+        if let Some(page) = &v.remote {
+            self.open_remote(page, &webview);
+            return;
         }
+        let url = format!("{ORIGIN}{}", v.state.borrow().route);
+        self.native.load(&webview, &url);
     }
 
     // Webviews.
 
+    fn new_page(&self, policy: Option<Policy>) -> Result<Option<Rc<Page>>> {
+        policy.map(|p| Page::new(p, &self.stores)).transpose()
+    }
+
     fn create(&self, w: &Window<N>, v: &View<N>) -> Result<()> {
-        if let Some(webview) = self.native.new_webview(&w.handle, v.id)? {
+        if let Some(webview) = self
+            .native
+            .new_webview(&w.handle, v.id, v.remote.as_ref())?
+        {
             self.adopt(w, v, webview);
         }
         Ok(())
@@ -551,6 +596,10 @@ impl<N: Native> Core<N> {
             self.native.run(&webview, &js);
         }
         let route = self.route(&v);
+        if v.remote.is_some() {
+            let url = route.clone();
+            self.tell(view, RemoteEvent::Loaded { url });
+        }
         self.view_event(view, ViewEventKind::Navigated, route);
     }
 
@@ -773,8 +822,9 @@ impl<N: Native> Core<N> {
         if w.hidden.replace(!visible) != visible {
             return;
         }
-        for webview in w.webviews() {
-            if !visible {
+        for v in w.views() {
+            let Some(webview) = v.webview() else { continue };
+            if !visible && v.remote.is_none() {
                 self.native.run(&webview, MEMORY_PRESSURE);
             }
             self.native.set_visible(&webview, visible);
@@ -792,10 +842,10 @@ impl<N: Native> Core<N> {
         let round = next(&self.next_round);
         w.webviews.set(Webviews::Leaving(round));
         self.native.command(&w.handle, &WindowCommand::Hide);
-        let live: Vec<(ViewRef, N::Webview)> = w
-            .views()
+        let views = w.views();
+        let live: Vec<_> = views
             .iter()
-            .filter_map(|v| Some((v.id, v.webview()?)))
+            .filter_map(|v| Some((v.id, v.webview()?, v.remote.is_some())))
             .collect();
         let routes = w
             .views()
@@ -809,9 +859,14 @@ impl<N: Native> Core<N> {
             return;
         }
         let id = w.id;
-        for (view, webview) in live {
+        for (view, webview, remote) in live {
             let answer = move |text: String| N::current().settle(id, round, view, &text);
-            self.native.ask(&webview, READ_STATE, Box::new(answer));
+            if remote {
+                // Nothing of the app runs there.
+                self.handle.post(move |_| answer(String::new()));
+            } else {
+                self.native.ask(&webview, READ_STATE, Box::new(answer));
+            }
         }
         let handle = self.handle.clone();
         self.options.runtime.spawn(async move {
@@ -838,7 +893,10 @@ impl<N: Native> Core<N> {
             return;
         };
         if let Some(v) = w.view(view) {
-            v.state.replace(PageState::parse(answer, &route));
+            match &v.remote {
+                Some(page) => page.commit(&route),
+                None => drop(v.state.replace(PageState::parse(answer, &route))),
+            }
         }
         if w.leaving.borrow().is_empty() {
             self.released(&w);
@@ -927,11 +985,12 @@ impl<N: Native> Core<N> {
 impl<N: Native> Desktop for Core<N> {
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)> {
         options.chrome.validate().map_err(Error::Failed)?;
+        let remote = self.new_page(options.remote.clone())?;
         let id = WindowRef(next(&self.next_window));
         let spec = &options.chrome;
         let look = Look::new(spec, &self.native.features(), N::OVERLAYS);
         let handle = self.native.new_window(id, &options, &look)?;
-        let view = View::new(ViewRef(next(&self.next_view)), &options.path);
+        let view = View::new(ViewRef(next(&self.next_view)), &options.path, remote);
         let w = Rc::new(Window {
             id,
             handle,
@@ -1003,12 +1062,13 @@ impl<N: Native> Desktop for Core<N> {
 
     fn add_view(&self, window: WindowRef, o: ViewOptions) -> Result<ViewRef> {
         let w = self.with_webviews(window)?;
+        let remote = self.new_page(o.remote)?;
         // The layout first: it may refuse, and nothing exists yet.
         let id = ViewRef(self.next_view.get());
         let layout = w.layout.borrow().with_view(&o.beside, id, o.at);
         let layout = layout.map_err(Error::Failed)?;
         next(&self.next_view);
-        let view = View::new(id, &o.path);
+        let view = View::new(id, &o.path, remote);
         w.views.borrow_mut().push(view.clone());
         if let Err(e) = self.change_layout(&w, layout) {
             w.views.borrow_mut().retain(|v| v.id != id);
@@ -1058,6 +1118,15 @@ impl<N: Native> Desktop for Core<N> {
 
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()> {
         let (_, v) = self.view(view)?;
+        if let Some(page) = &v.remote {
+            page.check(path)?;
+            match v.webview() {
+                Some(webview) => self.native.load_with(&webview, path, &BTreeMap::new()),
+                // It is what the webview starts with.
+                None => page.commit(path),
+            }
+            return Ok(());
+        }
         v.scroll.take();
         v.state.replace(PageState {
             route: clean_route(path),
@@ -1069,6 +1138,9 @@ impl<N: Native> Desktop for Core<N> {
 
     fn eval(&self, view: ViewRef, js: &str) -> Result<()> {
         let (w, v) = self.view(view)?;
+        if v.remote.is_some() {
+            return Err(no_scripts());
+        }
         if w.webviews.get() == Webviews::Gone {
             return Err(Error::failed("the window is released; show it first"));
         }
@@ -1291,6 +1363,10 @@ impl<N: Native> Desktop for Core<N> {
 
     fn extensions(&self) -> Option<&dyn Extensions> {
         self.native.extensions(&self.options)
+    }
+
+    fn remote(&self) -> Option<&dyn Remote> {
+        Some(self)
     }
 
     fn cancel_download(&self, id: u64) -> bool {

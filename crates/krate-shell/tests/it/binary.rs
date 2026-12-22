@@ -463,6 +463,72 @@ fn pages_manage_windows_and_views() {
 }
 
 /// A second launch hands its files over and stops; the first copy keeps them.
+/// A page of the web has no permission and no part in the dev tools, whatever
+/// the app may do.
+#[test]
+fn a_page_of_the_web_stays_outside() {
+    if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+        return;
+    }
+    let site = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = format!("http://{}/", site.local_addr().expect("an address"));
+    std::thread::spawn(move || {
+        for mut stream in site.incoming().flatten() {
+            let mut head = [0; 2048];
+            let _ = stream.read(&mut head);
+            let page = "<!doctype html><title>web</title><script>krateRemote.postMessage({at: 1})</script>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    let app = app(
+        r#"{"appId":"dev.krate.remote","permissions":["window","remote","kv","app"],
+            "window":{"title":"t","width":600,"height":400}}"#,
+    );
+    let mut shell = Shell::start(&["--dev"], app.path());
+    assert_eq!(shell.line(), "ready");
+    // Waits for the page, which would lose what comes before it.
+    assert_eq!(shell.send("query document.title"), "ok \"bin ok\"");
+    assert_eq!(
+        shell.send(&format!("eval {}", CALL.replace('\n', " "))),
+        "ok"
+    );
+    let mut call = |id: &str, args: &str| {
+        let js = format!("call({id:?}, {args}).catch(String)");
+        shell.send(&format!("query {js}"))
+    };
+    let view = format!(r#"{{url: {address:?}, id: "pane", messages: true}}"#);
+    let opened = call("krate/remote.addView", &format!(r#""", {view}"#));
+    assert_eq!(opened, r#"ok "pane""#);
+    let views = call("krate/window.views", r#""""#);
+    assert!(views.contains(r#""id":"pane""#), "{views}");
+    for (id, args, code) in [
+        (
+            "krate/window.postMessage",
+            r#""pane", 1"#,
+            "permission_denied",
+        ),
+        (
+            "krate/window.navigateView",
+            r#""pane", "https://other.invalid/""#,
+            "permission_denied",
+        ),
+        ("krate/remote.post", r#""main", "*", 1"#, "not_found"),
+    ] {
+        let reply = call(id, args);
+        assert!(reply.contains(code), "{id}: {reply}");
+    }
+    // Queries go to the pages of the app only, or none would answer in time.
+    let reply = shell.send("query-in pane 1");
+    assert!(reply.starts_with("error"), "{reply}");
+    assert_eq!(shell.send("query 1"), "ok 1");
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}
+
 #[test]
 fn a_second_launch_goes_to_the_running_copy() {
     if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {

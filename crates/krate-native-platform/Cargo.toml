@@ -17,6 +17,7 @@ all = { level = "warn", priority = -1 }
 
 [dependencies]
 bytes = { version = "1", features = ["serde"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
 http = "1"
 krate-native-proto.workspace = true
 png = "0.18"
@@ -115,7 +116,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSThread",
     "NSURL",
+    "NSURLAuthenticationChallenge",
+    "NSURLCredential",
     "NSURLError",
+    "NSURLProtectionSpace",
+    "NSURLSession",
+    "NSUUID",
     "NSURLRequest",
     "NSURLResponse",
     "NSUserDefaults",
@@ -146,6 +152,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKDownloadDelegate",
     "WKFindConfiguration",
     "WKFindResult",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
     "WKFrameInfo",
     "WKHTTPCookieStore",
     "WKNavigation",
@@ -154,11 +162,15 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationResponse",
     "WKPreferences",
     "WKProcessPool",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
     "WKSecurityOrigin",
     "WKSnapshotConfiguration",
     "WKUIDelegate",
     "WKOpenPanelParameters",
     "WKURLSchemeHandler",
+    "WKUserContentController",
+    "WKUserScript",
     "WKURLSchemeTask",
     "WKWebView",
     "WKWebViewConfiguration",
@@ -216,7 +228,14 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGRemoteOperation",
 ] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+sha2 = "0.10"
+
 [dev-dependencies]
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
 
 # Real windows need the main thread, which the test harness keeps for itself.

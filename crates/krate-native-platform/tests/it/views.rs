@@ -47,6 +47,7 @@ impl Test {
             path: "/blank".into(),
             beside,
             at,
+            remote: None,
         };
         let view = self.on_main(move |d| d.add_view(w, options)).await;
         let view = view.expect("a view");

@@ -30,6 +30,7 @@ pub mod page;
 pub mod permission;
 pub mod port;
 pub mod power;
+pub mod remote;
 pub mod screen;
 pub mod shortcut;
 pub mod theme;

@@ -40,7 +40,7 @@ use crate::{Error, Event, ORIGIN, Request, Response, Result, ViewRef, origin, wv
 const MAX_BODY: usize = 256 << 20;
 const MAX_DROPPED: u32 = 4096;
 
-type ComResult<T> = windows::core::Result<T>;
+pub type ComResult<T> = windows::core::Result<T>;
 
 /// One webview: its place in a window, and the page.
 pub struct Webview {
@@ -191,6 +191,9 @@ impl Win {
                 })
             },
         ));
+        if let Some(page) = Self::current().page_of(view) {
+            return super::remote::request(&environment, window, &page, &done);
+        }
         // SAFETY: called on the thread of the window.
         unsafe { environment.CreateCoreWebView2Controller(window.0, &done)? };
         Ok(())
@@ -220,6 +223,119 @@ fn set_up(
         let page = controller.CoreWebView2()?;
         let settings = page.Settings()?;
         settings.SetAreDevToolsEnabled(core.options.debug)?;
+        match core.page_of(view) {
+            Some(remote) => super::remote::watch(&page, view, &remote)?,
+            None => watch_own(core, &page, &settings, view)?,
+        }
+
+        let loaded = move |_, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
+            com(|core| {
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                if let Some(args) = args {
+                    args.WebErrorStatus(&raw mut status)?;
+                }
+                // One that was stopped left the page as it was.
+                if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    core.page_loaded(view);
+                }
+                Ok(())
+            })
+        };
+        let loaded = NavigationCompletedEventHandler::create(Box::new(loaded));
+        page.add_NavigationCompleted(&loaded, token)?;
+        let closed = move |_, _| {
+            com(|core| {
+                core.page_closed(view);
+                Ok(())
+            })
+        };
+        let closed = WindowCloseRequestedEventHandler::create(Box::new(closed));
+        page.add_WindowCloseRequested(&closed, token)?;
+        let failed = move |_, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
+            com(|core| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&raw mut kind)?;
+                }
+                // WebView2 replaces the other processes by itself.
+                let reason = match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    | COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => "crashed",
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => "unresponsive",
+                    _ => return Ok(()),
+                };
+                core.emit(Event::ViewCrashed { view, reason });
+                Ok(())
+            })
+        };
+        let failed = ProcessFailedEventHandler::create(Box::new(failed));
+        page.add_ProcessFailed(&failed, token)?;
+
+        let key =
+            move |controller: Option<ICoreWebView2Controller>,
+                  args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
+                com(|core| {
+                    let (Some(controller), Some(args)) = (controller, args) else {
+                        return Ok(());
+                    };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(-1);
+                    let mut code = 0;
+                    args.KeyEventKind(&raw mut kind)?;
+                    args.VirtualKey(&raw mut code)?;
+                    let down = [
+                        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+                        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+                    ];
+                    if down.contains(&kind)
+                        && menus::key_from_webview(core, parent(&controller), code as u16)
+                    {
+                        args.SetHandled(true)?;
+                    }
+                    Ok(())
+                })
+            };
+        let key = AcceleratorKeyPressedEventHandler::create(Box::new(key));
+        controller.add_AcceleratorKeyPressed(&key, token)?;
+        let focused = move |controller: Option<ICoreWebView2Controller>, _| {
+            com(|core| {
+                let window = controller.as_ref().map(|c| Hwnd(parent(c)));
+                if let Some(extra) = window.and_then(|w| core.native.extra(w)) {
+                    extra.focused.set(Some(view));
+                }
+                Ok(())
+            })
+        };
+        let focused = FocusChangedEventHandler::create(Box::new(focused));
+        controller.add_GotFocus(&focused, token)?;
+        controller.SetIsVisible(true)?;
+
+        let webview = Webview {
+            view,
+            controller,
+            page,
+            requests: RefCell::default(),
+            streams: RefCell::default(),
+            visible: Cell::new(true),
+            clear: Cell::new(false),
+        };
+        webview.set_memory_target(true, &core.options);
+        Ok(Rc::new(webview))
+    }
+}
+
+/// The events of a webview for pages of the app: its requests, the navigation
+/// lock and the bridge.
+fn watch_own(
+    core: &Rc<Core<Win>>,
+    page: &ICoreWebView2,
+    settings: &ICoreWebView2Settings,
+    view: ViewRef,
+) -> ComResult<()> {
+    let mut token = 0;
+    let token = &raw mut token;
+    // SAFETY: as in set_up.
+    unsafe {
         // An older runtime leaves the regions to the script of the shell.
         let regions = settings
             .cast::<ICoreWebView2Settings9>()
@@ -276,52 +392,8 @@ fn set_up(
             page.add_LaunchingExternalUriScheme(&launching, token)?;
         }
 
-        super::downloads::watch(&page, view)?;
-        super::media::watch(&page, view)?;
-
-        let loaded = move |_, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
-            com(|core| {
-                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                if let Some(args) = args {
-                    args.WebErrorStatus(&raw mut status)?;
-                }
-                // One that was stopped left the page as it was.
-                if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                    core.page_loaded(view);
-                }
-                Ok(())
-            })
-        };
-        let loaded = NavigationCompletedEventHandler::create(Box::new(loaded));
-        page.add_NavigationCompleted(&loaded, token)?;
-        let closed = move |_, _| {
-            com(|core| {
-                core.page_closed(view);
-                Ok(())
-            })
-        };
-        let closed = WindowCloseRequestedEventHandler::create(Box::new(closed));
-        page.add_WindowCloseRequested(&closed, token)?;
-        let failed = move |_, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
-            com(|core| {
-                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
-                if let Some(args) = args {
-                    args.ProcessFailedKind(&raw mut kind)?;
-                }
-                // WebView2 replaces the other processes by itself.
-                let reason = match kind {
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                    | COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => "crashed",
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => "unresponsive",
-                    _ => return Ok(()),
-                };
-                core.emit(Event::ViewCrashed { view, reason });
-                Ok(())
-            })
-        };
-        let failed = ProcessFailedEventHandler::create(Box::new(failed));
-        page.add_ProcessFailed(&failed, token)?;
+        super::downloads::watch(page, view)?;
+        super::media::watch(page, view)?;
 
         let said = move |_, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
             com(|core| {
@@ -335,56 +407,7 @@ fn set_up(
         page.add_WebMessageReceived(&said, token)?;
         page.AddScriptToExecuteOnDocumentCreated(&wide(SHIM), None)?;
 
-        let key =
-            move |controller: Option<ICoreWebView2Controller>,
-                  args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
-                com(|core| {
-                    let (Some(controller), Some(args)) = (controller, args) else {
-                        return Ok(());
-                    };
-                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(-1);
-                    let mut code = 0;
-                    args.KeyEventKind(&raw mut kind)?;
-                    args.VirtualKey(&raw mut code)?;
-                    let down = [
-                        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-                        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-                    ];
-                    if down.contains(&kind)
-                        && menus::key_from_webview(core, parent(&controller), code as u16)
-                    {
-                        args.SetHandled(true)?;
-                    }
-                    Ok(())
-                })
-            };
-        let key = AcceleratorKeyPressedEventHandler::create(Box::new(key));
-        controller.add_AcceleratorKeyPressed(&key, token)?;
-        let focused = move |controller: Option<ICoreWebView2Controller>, _| {
-            com(|core| {
-                let window = controller.as_ref().map(|c| Hwnd(parent(c)));
-                if let Some(extra) = window.and_then(|w| core.native.extra(w)) {
-                    extra.focused.set(Some(view));
-                }
-                Ok(())
-            })
-        };
-        let focused = FocusChangedEventHandler::create(Box::new(focused));
-        controller.add_GotFocus(&focused, token)?;
-        super::context::watch(&page, view)?;
-        controller.SetIsVisible(true)?;
-
-        let webview = Webview {
-            view,
-            controller,
-            page,
-            requests: RefCell::default(),
-            streams: RefCell::default(),
-            visible: Cell::new(true),
-            clear: Cell::new(false),
-        };
-        webview.set_memory_target(true, &core.options);
-        Ok(Rc::new(webview))
+        super::context::watch(page, view)
     }
 }
 

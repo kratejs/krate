@@ -22,6 +22,7 @@ use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand}
 use crate::page::{FindEvent, FindOptions, PdfOptions};
 use crate::permission::DecidePermission;
 use crate::power::{Awake, PowerEvent, Sample};
+use crate::remote::{Judge, Policy, Remote, RemoteEvent};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
@@ -164,6 +165,12 @@ pub enum Event {
         /// `crashed`, `killed`, `out-of-memory`, `unresponsive` or `unknown`.
         reason: &'static str,
     },
+    /// A view with a page of the web, for which
+    /// [`ViewEventKind::Navigated`] names the whole address.
+    Remote {
+        view: ViewRef,
+        event: RemoteEvent,
+    },
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked {
         view: ViewRef,
@@ -182,6 +189,8 @@ pub struct Options {
     pub choose_download: ChooseDownload,
     /// Decides whether a page may use the camera and the like.
     pub decide_permission: DecidePermission,
+    /// Decides about certificates and logins of pages of the web.
+    pub judge: Judge,
     /// Turns the webview's developer tools on.
     pub debug: bool,
     pub memory: MemoryProfile,
@@ -207,6 +216,9 @@ pub struct WindowOptions {
     pub chrome: ChromeSpec,
     /// Out of the user's sight, for pictures of its page.
     pub offscreen: bool,
+    /// Shows a page of the web and nothing of the app. The path does not
+    /// count then.
+    pub remote: Option<Policy>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +228,8 @@ pub struct ViewOptions {
     /// The view whose space it shares.
     pub beside: ViewRef,
     pub at: Placement,
+    /// As for a window.
+    pub remote: Option<Policy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -264,7 +278,7 @@ pub enum WindowCommand {
 
 /// The desktop as the main thread sees it.
 pub trait Desktop {
-    /// Opens a window with one webview on the app origin.
+    /// Opens a window with one webview on the app origin, or on the web.
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)>;
     fn control(&self, window: WindowRef, command: WindowCommand) -> Result<()>;
     fn window_state(&self, window: WindowRef) -> Result<WindowState>;
@@ -277,19 +291,22 @@ pub trait Desktop {
     /// Any view but the first of a window.
     fn remove_view(&self, view: ViewRef) -> Result<()>;
     fn focus_view(&self, view: ViewRef) -> Result<()>;
-    /// The route a view shows.
+    /// The route a view shows, or the address of a page of the web.
     fn view_path(&self, view: ViewRef) -> Result<String>;
     /// Rearranges a window. The layout names each of its views once.
     fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()>;
     /// The layout with the dividers where the user has them.
     fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>>;
+    /// Shows another page. For one of the web `path` is an address that the
+    /// policy of the view has to allow.
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()>;
     /// Loads the page of a view again, in a new process when it has none.
     fn reload(&self, view: ViewRef) -> Result<()> {
         let path = self.view_path(view)?;
         self.navigate(view, &path)
     }
-    /// Runs JavaScript in a page without waiting for a result.
+    /// Runs JavaScript in a page of the app without waiting for a result. A
+    /// page of the web refuses it.
     fn eval(&self, view: ViewRef, js: &str) -> Result<()>;
 
     /// Shows a dialog that chooses files. The answer comes when the user
@@ -430,6 +447,11 @@ pub trait Desktop {
     }
     /// `None` also when the options say that the app has none.
     fn extensions(&self) -> Option<&dyn Extensions> {
+        None
+    }
+
+    /// Pages of the web, where the engine can keep them apart.
+    fn remote(&self) -> Option<&dyn Remote> {
         None
     }
 

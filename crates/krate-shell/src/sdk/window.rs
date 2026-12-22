@@ -17,6 +17,7 @@ use super::desk::{Desk, platform_error};
 use super::{Args, encode, func};
 use crate::registry::{Ctx, Registration};
 use crate::shell::scoped_path;
+use crate::windows::{Claim, ViewInfo};
 
 /// The largest message between views, in bytes of JSON.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -119,7 +120,7 @@ async fn open(desk: Arc<Desk>, ctx: Ctx, mut args: Args) -> HostResult<Payload> 
         resizable: !o.fixed,
         path,
         chrome,
-        offscreen: false,
+        ..WindowOptions::default()
     };
     let commands = o.commands();
     desk.on_main(move |desktop| {
@@ -144,18 +145,88 @@ enum Side {
     Bottom,
 }
 
+/// Where a new view goes, and its id.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct NewView {
-    id: String,
-    path: String,
+pub(super) struct Place {
+    pub id: String,
     /// The view to split. Empty means the window's first.
     beside: String,
     side: Option<Side>,
     size: f64,
     min_width: i32,
     min_height: i32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NewView {
+    #[serde(flatten)]
+    place: Place,
+    path: String,
     permissions: Option<Vec<String>>,
+}
+
+impl Place {
+    /// The view it shares the space of, and how.
+    pub fn find(
+        &self,
+        desk: &Desk,
+        what: &str,
+        window: &ViewInfo,
+    ) -> HostResult<(ViewRef, Placement)> {
+        if !(0.0..1.0).contains(&self.size) {
+            return Err(HostError::bad_args(format!(
+                "{what}: size {} must be between 0 and 1",
+                self.size
+            )));
+        }
+        if self.min_width < 0 || self.min_height < 0 {
+            return Err(HostError::bad_args(format!(
+                "{what}: minimum sizes cannot be negative"
+            )));
+        }
+        let beside = if self.beside.is_empty() {
+            window.view
+        } else {
+            let view = desk.windows.find(&self.beside);
+            let view = view.filter(|v| v.window == window.id).ok_or_else(|| {
+                let (view, window) = (&self.beside, &window.id);
+                HostError::not_found(format!("no view {view:?} in window {window:?}"))
+            })?;
+            view.view
+        };
+        let (axis, before) = match self.side {
+            None | Some(Side::Right) => (Axis::Horizontal, false),
+            Some(Side::Left) => (Axis::Horizontal, true),
+            Some(Side::Bottom) => (Axis::Vertical, false),
+            Some(Side::Top) => (Axis::Vertical, true),
+        };
+        let at = Placement {
+            axis,
+            before,
+            share: self.size,
+            min_width: self.min_width,
+            min_height: self.min_height,
+        };
+        Ok((beside, at))
+    }
+}
+
+/// Claims the id the app chose, or the next one with a prefix.
+pub(super) fn own_id(desk: &Desk, what: &str, id: &str, prefix: &str) -> HostResult<Claim> {
+    if id.is_empty() {
+        return Ok(desk.windows.claim_next(prefix));
+    }
+    if !valid_view_id(id) {
+        return Err(HostError::bad_args(format!(
+            "{what}: the id {id:?} must be a letter followed by up to 31 letters, digits, '_' or '-'"
+        )));
+    }
+    desk.windows.claim(id).ok_or_else(|| {
+        let why = format!("the id {id:?} is already in use by a window or view");
+        HostError::new("already_exists", why)
+    })
 }
 
 fn valid_view_id(id: &str) -> bool {
@@ -171,64 +242,18 @@ async fn add_view(desk: Arc<Desk>, ctx: Ctx, mut args: Args) -> HostResult<Paylo
     let o: NewView = args.optional("options")?.unwrap_or_default();
     args.done()?;
     let window = desk.window(&window)?;
-    if !(0.0..1.0).contains(&o.size) {
-        return Err(HostError::bad_args(format!(
-            "addView: size {} must be between 0 and 1",
-            o.size
-        )));
-    }
-    if o.min_width < 0 || o.min_height < 0 {
-        return Err(HostError::bad_args(
-            "addView: minimum sizes cannot be negative",
-        ));
-    }
-    let beside = if o.beside.is_empty() {
-        window.view
-    } else {
-        desk.windows
-            .find(&o.beside)
-            .filter(|v| v.window == window.id)
-            .ok_or_else(|| {
-                HostError::not_found(format!("no view {:?} in window {:?}", o.beside, window.id))
-            })?
-            .view
-    };
-    let claim = if o.id.is_empty() {
-        desk.windows.claim_next("v")
-    } else if valid_view_id(&o.id) {
-        desk.windows.claim(&o.id).ok_or_else(|| {
-            HostError::new(
-                "already_exists",
-                format!("the id {:?} is already in use by a window or view", o.id),
-            )
-        })?
-    } else {
-        return Err(HostError::bad_args(format!(
-            "addView: view id {:?} must be a letter followed by up to 31 letters, digits, '_' or '-'",
-            o.id
-        )));
-    };
+    let (beside, at) = o.place.find(&desk, "addView", &window)?;
+    let claim = own_id(&desk, "addView", &o.place.id, "v")?;
     let id = claim.id().clone();
     let mut path = o.path.clone();
     if claim.scope(&ctx.window, o.permissions.as_deref())? {
         path = scoped_path(if path.is_empty() { "/" } else { &path }, &id);
     }
-    let (axis, before) = match o.side {
-        None | Some(Side::Right) => (Axis::Horizontal, false),
-        Some(Side::Left) => (Axis::Horizontal, true),
-        Some(Side::Bottom) => (Axis::Vertical, false),
-        Some(Side::Top) => (Axis::Vertical, true),
-    };
     let options = ViewOptions {
         path,
         beside,
-        at: Placement {
-            axis,
-            before,
-            share: o.size,
-            min_width: o.min_width,
-            min_height: o.min_height,
-        },
+        at,
+        remote: None,
     };
     let added = desk.clone();
     desk.on_main(move |desktop| {

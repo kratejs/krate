@@ -219,7 +219,7 @@ the code of its stage.
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | done |
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
 | App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: CI; Linux done) |
-| Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
+| Remote views cannot reach the app | `platform::remote`, `sdk::remote`, `Shell::handle` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | partial (mac/win: CI; Linux done: `krate-native-platform/tests/it/remote.rs` tries it from the page, `krate-shell/tests/it/binary.rs` from the app) |
 | Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
 | Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
 | Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | done |
@@ -293,7 +293,7 @@ system yet.
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | done (`krate-native-platform/tests/it/contents.rs`) | partial (CI) | partial (CI) |
 | automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | done (Go's end-to-end test; WebKitGTK has no DevTools protocol) | partial (CI; Safari's Develop menu needs a hand) | partial (the DevTools protocol has no test there yet) |
 | extension | 4 | `sdk/extension` | `GUIProcs` | done (WebKitGTK has no extensions: `unsupported`) | partial (written, not tested) | partial (written, not tested) |
-| remote | 17 | `sdk/remote`, `platform/caps/remote.go` | `remote_test`, `NativeE2ERemoteGUI` | open | open | open |
+| remote | 17 | `sdk/remote`, `platform/caps/remote.go` | `remote_test`, `NativeE2ERemoteGUI` | done (`krate-native-platform/tests/it/remote.rs`, and Go's end-to-end test) | partial (CI; certificates, and proxies of macOS 14, have no test there) | partial (CI; certificates have no test there) |
 | badge and progress | 5 | `sdk/badge` | `NativeE2ESystemGUI` | done (against a launcher of the test) | partial (type-checked; nobody has looked at the dock) | partial (type-checked; nobody has looked at the taskbar) |
 | screen | 5 | `sdk/screen` | `NativeE2ESystemGUI` | done (one display) | partial (CI) | partial (CI) |
 | power | 6 | `sdk/power` | `NativeE2ESystemGUI` | done (services of the test on a private bus; no machine was put to sleep) | partial (type-checked) | partial (type-checked) |
@@ -347,6 +347,25 @@ Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
 `NativeE2EProcsGUI`, `NativeE2ESystemGUI` and `NativeE2EBrowser` (Chromium). In
 `NativeE2ESystemGUI` the badge was `unsupported`, because the test display had no
 session bus. `NativeE2ERemoteGUI` fails because its area is open.
+
+### Pages of the web
+
+A view of the web is a view like the others for the window, with a `Page`: its
+policy, its partition and a secret. Four things keep it away from the app, and each
+would do by itself:
+
+1. The engine. Every partition is a web context, data store or browser profile of
+   its own. The app's scheme, its scripts and its bridge are not there. On Windows
+   the app's address is one of https, so requests for it are refused too.
+2. The policy. Every navigation, frame and new window goes through `Page::step`
+   or `Core::judge_frame`.
+3. The id. It has no permission from before the view exists (`Claim::for_web`).
+4. The shell. `Shell::handle` answers a request of such a view with 403, before the
+   dev tools, the files and the calls.
+
+The app runs no script there: `Desktop::eval` refuses, so `window.postMessage` and the
+dev tools cannot either. What the page sends goes through one function,
+`Page::message`.
 
 ### Differences from Go on purpose
 
@@ -413,6 +432,25 @@ session bus. `NativeE2ERemoteGUI` fails because its area is open.
   dead Go host says `host`, not `shell`.
 - A view whose process crashed is loaded again after the engine's callback has
   returned.
+- Remote pages: the origin of a message is that of the document that runs. Go on
+  Linux takes the address the engine shows, which is already the next page while
+  the old one still runs, so a page could speak for the site it goes to. The script
+  tells its origin too, and both have to agree.
+- The script of a remote page takes `postMessage` and `JSON.stringify` before the page
+  runs. In Go the page can replace `window.webkit`, read the secret and give it to
+  a frame of another origin.
+- What a remote page sends is plain data. Go puts its JSON into the wire format as it
+  is, where `{"$b": 1}` stands for a blob and breaks the stream of the app.
+- A partition in memory is a directory with a lock on Linux, not one named by a
+  process number, which means nothing between two sandboxes.
+- On Windows a partition with upper-case letters has a hashed profile name, because
+  WebView2 takes `Shop` and `shop` for one profile.
+- On macOS an accepted certificate counts for its host and its bytes, not for whatever
+  the host shows later.
+- A rule that adds headers leaves forms alone, whose body a new request would lose.
+  New rules count once the engine has compiled them, or not at all.
+- `window.postMessage`, `navigateView` to a place outside the policy, and dropped files
+  are refused for a remote view.
 
 ## 10. Order of work
 

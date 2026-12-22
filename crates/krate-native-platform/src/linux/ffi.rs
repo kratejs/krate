@@ -150,6 +150,7 @@ library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
     fn g_memory_input_stream_new_from_bytes(Ptr) -> Ptr;
     fn g_simple_action_new(Str, Ptr) -> Ptr;
     fn g_simple_action_new_stateful(Str, Ptr, Ptr) -> Ptr;
+    fn g_tls_certificate_new_from_files(Str, Str, *mut Ptr) -> Ptr;
     fn g_simple_action_set_enabled(Ptr, c_int);
     fn g_action_activate(Ptr, Ptr);
 } optional {});
@@ -172,6 +173,8 @@ library!(Soup, "libsoup-3.0.so.0", "libsoup-3.0-0" {
     fn soup_message_headers_new(c_int) -> Ptr;
     fn soup_message_headers_append(Ptr, Str, Str);
     fn soup_message_headers_foreach(Ptr, HeaderFn, Ptr);
+    fn soup_message_headers_get_one(Ptr, Str) -> Str;
+    fn soup_message_headers_replace(Ptr, Str, Str);
 } optional {});
 
 library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
@@ -407,6 +410,40 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_navigation_policy_decision_get_navigation_action(Ptr) -> Ptr;
     fn webkit_navigation_action_get_request(Ptr) -> Ptr;
     fn webkit_uri_request_get_uri(Ptr) -> Str;
+    fn webkit_uri_request_new(Str) -> Ptr;
+    fn webkit_uri_request_get_http_method(Ptr) -> Str;
+    fn webkit_uri_request_get_http_headers(Ptr) -> Ptr;
+    fn webkit_web_view_load_request(Ptr, Ptr);
+    fn webkit_web_view_get_user_content_manager(Ptr) -> Ptr;
+    fn webkit_user_content_manager_register_script_message_handler(Ptr, Str) -> c_int;
+    fn webkit_user_content_manager_add_script(Ptr, Ptr);
+    fn webkit_user_content_manager_add_filter(Ptr, Ptr);
+    fn webkit_user_content_manager_remove_all_filters(Ptr);
+    fn webkit_user_script_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
+    fn webkit_user_script_unref(Ptr);
+    fn webkit_user_content_filter_store_new(Str) -> Ptr;
+    fn webkit_user_content_filter_store_save(Ptr, Str, Ptr, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_user_content_filter_store_save_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
+    fn webkit_user_content_filter_unref(Ptr);
+    fn webkit_javascript_result_get_js_value(Ptr) -> Ptr;
+    fn webkit_web_resource_get_uri(Ptr) -> Str;
+    fn webkit_settings_set_user_agent(Ptr, Str);
+    fn webkit_settings_set_javascript_can_open_windows_automatically(Ptr, c_int);
+    fn webkit_web_context_allow_tls_certificate_for_host(Ptr, Ptr, Str);
+    fn webkit_network_proxy_settings_new(Str, *const Str) -> Ptr;
+    fn webkit_network_proxy_settings_free(Ptr);
+    fn webkit_website_data_manager_set_network_proxy_settings(Ptr, c_int, Ptr);
+    fn webkit_authentication_request_get_host(Ptr) -> Str;
+    fn webkit_authentication_request_get_port(Ptr) -> c_uint;
+    fn webkit_authentication_request_get_realm(Ptr) -> Str;
+    fn webkit_authentication_request_get_scheme(Ptr) -> c_int;
+    fn webkit_authentication_request_is_for_proxy(Ptr) -> c_int;
+    fn webkit_authentication_request_is_retry(Ptr) -> c_int;
+    fn webkit_authentication_request_authenticate(Ptr, Ptr);
+    fn webkit_authentication_request_cancel(Ptr);
+    fn webkit_credential_new(Str, Str, c_int) -> Ptr;
+    fn webkit_credential_new_for_certificate(Ptr, c_int) -> Ptr;
+    fn webkit_credential_free(Ptr);
     fn webkit_policy_decision_ignore(Ptr);
     fn webkit_response_policy_decision_get_request(Ptr) -> Ptr;
     fn webkit_response_policy_decision_get_response(Ptr) -> Ptr;

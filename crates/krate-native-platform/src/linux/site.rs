@@ -196,29 +196,35 @@ impl Gtk {
     }
 
     pub fn clear_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
-        let types = [
-            (what.cookies, COOKIES),
-            (what.cache, CACHE),
-            (what.storage, STORAGE),
-        ];
-        let types = types.iter().filter(|(on, _)| *on).map(|(_, t)| t).sum();
-        let (ready, done) = ready(move |manager, result| {
-            let mut error = NULL;
-            let finish = api().webkit.webkit_website_data_manager_clear_finish;
-            // SAFETY: the arguments of the callback.
-            let ok = unsafe { finish(manager, result, &raw mut error) } != 0;
-            answer(
-                ok.then_some(())
-                    .ok_or_else(|| failed("removing the site data", error)),
-            );
-        });
-        let clear = api().webkit.webkit_website_data_manager_clear;
         // The jar has to know its file, or the cookies in it stay.
         self.cookie_manager();
-        // SAFETY: the callback is told once. No time span means all of it.
-        unsafe { clear(self.data_manager(), types, 0, NULL, ready, done) };
+        clear(self.data_manager(), what, answer);
         Ok(())
     }
+}
+
+/// Empties a data manager.
+pub fn clear(manager: Ptr, what: SiteData, answer: Answer<Result<()>>) {
+    let types = [
+        (what.cookies, COOKIES),
+        (what.cache, CACHE),
+        (what.storage, STORAGE),
+    ];
+    let types = types.iter().filter(|(on, _)| *on).map(|(_, t)| t).sum();
+    let (ready, done) = ready(move |manager, result| {
+        let mut error = NULL;
+        let finish = api().webkit.webkit_website_data_manager_clear_finish;
+        // SAFETY: the arguments of the callback.
+        let ok = unsafe { finish(manager, result, &raw mut error) } != 0;
+        answer(
+            ok.then_some(())
+                .ok_or_else(|| failed("removing the site data", error)),
+        );
+    });
+    let clear = api().webkit.webkit_website_data_manager_clear;
+    // SAFETY: the manager is alive, and the callback is told once. No time
+    // span means all of it.
+    unsafe { clear(manager, types, 0, NULL, ready, done) };
 }
 
 fn remove_all(mut left: Vec<Cookie>, answer: Answer<Result<()>>) {

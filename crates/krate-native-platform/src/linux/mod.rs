@@ -25,6 +25,7 @@ mod park;
 mod portal;
 pub mod power;
 mod probe;
+mod remote;
 mod scheme;
 mod screen;
 pub mod secrets;
@@ -59,6 +60,7 @@ use crate::memstat::{WebProcess, webkit_processes};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
+use crate::remote::{Remote, no_scripts};
 use crate::screen::Display;
 use crate::site::{Cookie, SiteData};
 use crate::theme::Source;
@@ -112,6 +114,7 @@ pub(crate) struct Gtk {
     /// Those of WebKit, by their number.
     engine_downloads: RefCell<BTreeMap<u64, Rc<downloads::Running>>>,
     status_icon: RefCell<Option<status_icon::StatusIcon>>,
+    web: remote::Web,
     running: Cell<bool>,
     handle: AppHandle,
 }
@@ -197,10 +200,12 @@ impl App {
             engine_downloads: RefCell::default(),
             cookies_kept: Cell::new(false),
             status_icon: RefCell::default(),
+            web: remote::Web::default(),
             running: Cell::new(false),
             handle,
         });
         CURRENT.with(|c| c.set(gtk.clone()).ok());
+        gtk.sweep_partitions();
         screen::watch();
         Ok(Self(gtk))
     }
@@ -219,6 +224,7 @@ impl App {
             queue.stop();
         }
         memory::clean_up();
+        self.0.web.clean_up();
         Ok(())
     }
 }
@@ -420,12 +426,20 @@ impl Desktop for Gtk {
     }
 
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()> {
-        self.view(view)?.1.load(path);
+        let view = self.view(view)?.1;
+        if let Some(page) = &view.remote {
+            page.check(path)?;
+        }
+        view.load(path);
         Ok(())
     }
 
     fn eval(&self, view: ViewRef, js: &str) -> Result<()> {
-        self.live_view(view)?.run(js);
+        let view = self.live_view(view)?;
+        if view.remote.is_some() {
+            return Err(no_scripts());
+        }
+        view.run(js);
         Ok(())
     }
 
@@ -556,6 +570,10 @@ impl Desktop for Gtk {
 
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
         self.clear_data(what, answer)
+    }
+
+    fn remote(&self) -> Option<&dyn Remote> {
+        Some(self)
     }
 
     fn set_theme(&self, _: Source, dark: bool) -> Result<()> {

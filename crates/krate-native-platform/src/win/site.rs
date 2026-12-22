@@ -31,9 +31,7 @@ const SAME_SITE: [(COREWEBVIEW2_COOKIE_SAME_SITE_KIND, SameSite); 3] = [
 ];
 
 fn page(core: &Core<Win>) -> Result<ICoreWebView2> {
-    let ids = core.window_ids().into_iter();
-    let page = ids.flat_map(|id| core.webviews(id)).next();
-    page.map(|w| w.page.clone()).ok_or_else(|| {
+    core.own_webview().map(|w| w.page.clone()).ok_or_else(|| {
         Error::failed("no webview is open; cookies can be reached once there is a window")
     })
 }

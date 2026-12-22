@@ -246,6 +246,7 @@ impl Desk {
             Event::FilesDropped { view, paths, x, y } => {
                 if let Some(v) = views.iter().find(|v| v.view == *view)
                     && !paths.is_empty()
+                    && !v.remote
                 {
                     self.dropped(v, paths, *x, *y);
                 }
@@ -271,6 +272,7 @@ impl Desk {
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app and the machine are for other areas.
             Event::NavigationBlocked { .. }
+            | Event::Remote { .. }
             | Event::Opened { .. }
             | Event::Reopened
             | Event::DisplaysChanged

@@ -116,7 +116,7 @@ impl Native for Fake {
 
     fn show_first(&self, _: &u64) {}
 
-    fn new_webview(&self, _: &u64, view: ViewRef) -> Result<Option<u32>> {
+    fn new_webview(&self, _: &u64, view: ViewRef, _: Option<&Rc<Page>>) -> Result<Option<u32>> {
         if self.fails.get() {
             return Err(Error::failed("no webview"));
         }
@@ -172,6 +172,39 @@ impl Native for Fake {
             origin::route(url).unwrap_or(url)
         ));
         self.urls.borrow_mut().insert(*webview, url.into());
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn load_with(&self, webview: &u32, url: &str, headers: &BTreeMap<String, String>) {
+        self.note(format!("load {webview} {url} {}", headers.len()));
+        self.urls.borrow_mut().insert(*webview, url.into());
+    }
+
+    fn set_agent(&self, webview: &u32, agent: &str) {
+        self.note(format!("agent {webview} {agent}"));
+    }
+
+    fn set_rules(&self, store: &Rc<Store>, rules: Rules, answer: Answer<Result<()>>) -> Result<()> {
+        store.rules.replace(rules);
+        answer(Ok(()));
+        Ok(())
+    }
+
+    fn set_proxy(&self, _: &Rc<Store>, _: Proxy) -> Result<()> {
+        Ok(())
+    }
+
+    fn clear_partition(
+        &self,
+        _: &Rc<Store>,
+        _: SiteData,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        answer(Ok(()));
+        Ok(())
     }
 
     fn url(&self, webview: &u32) -> String {
@@ -343,6 +376,7 @@ fn app(keep_alive: bool) -> App {
         }),
         choose_download: Arc::new(|_| Box::pin(async { None })),
         decide_permission: Arc::new(|_| Box::pin(async { false })),
+        judge: Default::default(),
         debug: false,
         memory: Default::default(),
         features: Default::default(),
@@ -394,6 +428,7 @@ fn on_the_right(beside: ViewRef) -> ViewOptions {
             share: 0.25,
             ..Placement::default()
         },
+        remote: None,
     }
 }
 
@@ -757,4 +792,88 @@ fn what_a_page_can_be_asked_for() {
     app.core.control(w, WindowCommand::Show).expect("a window");
     let zooms = (app.core.zoom(first), app.core.zoom(side));
     assert_eq!(zooms, (Ok(0.9), Ok(1.1)), "the new webviews have it too");
+}
+
+/// Pages of the web hear nothing of the app, and stay what they are.
+#[test]
+fn a_page_of_the_web() {
+    use crate::remote::{Policy, RemoteOptions, Verdict};
+    let app = app(false);
+    let policy = |url: &str| {
+        let o = RemoteOptions {
+            url: url.into(),
+            messages: true,
+            ..RemoteOptions::default()
+        };
+        Some(Policy::new(&o).expect("a policy"))
+    };
+    let (w, first) = app.open();
+    app.did(&["place 1 0 0 900 600", "load 1 /start"]);
+    let beside = ViewOptions {
+        remote: policy("https://a.test/x"),
+        ..on_the_right(first)
+    };
+    let side = app.core.add_view(w, beside).expect("a view");
+    app.did(&[
+        "place 1 0 0 665 600",
+        "place 2 680 0 220 600",
+        "load 2 https://a.test/x 0",
+    ]);
+    assert_eq!(app.core.own_webview(), Some(1));
+    assert!(matches!(app.core.eval(side, "1"), Err(Error::Denied(_))));
+    app.core.page_committed(side, "https://a.test/x");
+    app.core.page_loaded(side);
+    app.told(&[
+        &format!("Remote {{ view: {side:?}, event: Loaded {{ url: \"https://a.test/x\" }} }}"),
+        "Navigated v2 https://a.test/x",
+    ]);
+    let refused = app.core.navigate(side, "https://b.test/");
+    assert!(matches!(refused, Err(Error::Denied(_))), "{refused:?}");
+    app.core
+        .navigate(side, "https://a.test/y")
+        .expect("allowed");
+    app.did(&["load 2 https://a.test/y 0"]);
+    app.core.page_committed(side, "https://a.test/y");
+
+    // Frames may show what the page made, and never open the browser.
+    let web = &app.core;
+    assert!(web.judge_frame(side, "about:srcdoc") && web.judge_frame(side, "https://a.test/f"));
+    assert!(!web.judge_frame(side, "https://b.test/"));
+    app.told(&[&format!(
+        "Remote {{ view: {side:?}, event: Blocked {{ url: \"https://b.test/\", verdict: {:?} }} }}",
+        Verdict::Block
+    )]);
+    assert!(
+        !web.judge(first, "https://a.test/", "GET", false, |_| true),
+        "no such page"
+    );
+    assert!(!web.judge(side, "https://a.test/pop", "GET", true, |_| true));
+    app.did(&[]);
+    app.pump();
+    app.did(&["load 2 https://a.test/pop 0"]);
+    app.core.page_committed(side, "https://a.test/pop");
+
+    // Released, it is not asked for its state, and comes back where it was.
+    let state = |on| app.core.visible_changed(w, on);
+    state(false);
+    app.did(&["run 1 try{windo"]);
+    state(true);
+    app.core
+        .control(w, WindowCommand::Release)
+        .expect("a window");
+    assert_eq!(app.core.native.asked.borrow().len(), 1);
+    let ask = app.core.native.asked.take().pop().expect("the app's page");
+    ask(STATE.into());
+    app.pump();
+    app.did(&["1 Hide", "free 1", "free 2"]);
+    app.core.control(w, WindowCommand::Show).expect("a window");
+    let log = app.core.native.log.take();
+    let loads: Vec<_> = log.iter().filter(|l| l.starts_with("load")).collect();
+    assert_eq!(
+        loads,
+        [
+            "load 3 /moved?a=1&__krate_win=w1",
+            "load 4 https://a.test/pop 0"
+        ]
+    );
 }

@@ -17,6 +17,7 @@ mod menus;
 pub mod notify;
 mod page;
 mod probe;
+mod remote;
 pub mod secrets;
 mod shortcut;
 mod site;
@@ -26,7 +27,7 @@ mod webview;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -62,6 +63,7 @@ use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, find_script};
 use crate::power::{Awake, Sample};
 use crate::queue::Queue;
+use crate::remote::{Capabilities, Page, Proxy, Rules, Store};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
@@ -307,7 +309,12 @@ impl Native for Win {
         window.show_first();
     }
 
-    fn new_webview(&self, window: &Hwnd, view: ViewRef) -> Result<Option<Rc<Webview>>> {
+    fn new_webview(
+        &self,
+        window: &Hwnd,
+        view: ViewRef,
+        _: Option<&Rc<Page>>,
+    ) -> Result<Option<Rc<Webview>>> {
         self.request_webview(*window, view)?;
         Ok(None)
     }
@@ -362,6 +369,42 @@ impl Native for Win {
 
     fn url(&self, webview: &Rc<Webview>) -> String {
         webview.url()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        remote::capabilities()
+    }
+
+    /// The rules add their headers to every request.
+    fn load_with(&self, webview: &Rc<Webview>, url: &str, _: &BTreeMap<String, String>) {
+        webview.load(url);
+    }
+
+    fn set_agent(&self, webview: &Rc<Webview>, agent: &str) {
+        if let Err(e) = remote::set_agent(&webview.page, agent) {
+            eprintln!("krate: the user agent was not set: {e}");
+        }
+    }
+
+    /// They are read at every request.
+    fn set_rules(&self, store: &Rc<Store>, rules: Rules, answer: Answer<Result<()>>) -> Result<()> {
+        store.rules.replace(rules);
+        answer(Ok(()));
+        Ok(())
+    }
+
+    fn set_proxy(&self, _: &Rc<Store>, _: Proxy) -> Result<()> {
+        let what = "a proxy for one partition (WebView2 has one for the whole browser)";
+        Err(Error::Unsupported(what.into()))
+    }
+
+    fn clear_partition(
+        &self,
+        store: &Rc<Store>,
+        what: SiteData,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        remote::clear(store, what, answer)
     }
 
     fn run(&self, webview: &Rc<Webview>, js: &str) {

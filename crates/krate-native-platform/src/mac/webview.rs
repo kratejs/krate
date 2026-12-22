@@ -35,8 +35,8 @@ use crate::{Error, Event, Options, Result, ViewRef, hit, origin};
 use krate_native_proto::manifest::MemoryProfile;
 
 /// `NSURLErrorCancelled`, and the error of a navigation the lock stopped.
-const CANCELLED: isize = -999;
-const STOPPED_BY_POLICY: isize = 102;
+pub const CANCELLED: isize = -999;
+pub const STOPPED_BY_POLICY: isize = 102;
 
 define_class!(
     // SAFETY: the overrides call WKWebView's own methods.
@@ -59,7 +59,12 @@ define_class!(
             if !paths.is_empty() {
                 let (x, y) = (p.x as i32, p.y as i32);
                 let view = *self.ivars();
-                callback((), |core| core.emit(Event::FilesDropped { view, paths, x, y }));
+                callback((), |core| {
+                    // What is dropped on a page of the web is not for the app.
+                    if core.page_of(view).is_none() {
+                        core.emit(Event::FilesDropped { view, paths, x, y });
+                    }
+                });
             }
             taken
         }
@@ -68,7 +73,11 @@ define_class!(
         fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
             // SAFETY: the same method of the superclass.
             let () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
-            callback((), |core| on_menu(core, self, menu, event));
+            callback((), |core| {
+                if core.page_of(*self.ivars()).is_none() {
+                    on_menu(core, self, menu, event);
+                }
+            });
         }
     }
 );
@@ -173,11 +182,6 @@ define_class!(
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_early(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
             self.failed(error);
-        }
-
-        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-        fn process_ended(&self, _: &WKWebView) {
-            eprintln!("krate: the web process of view {} ended", self.ivars());
         }
     }
 
@@ -419,8 +423,16 @@ pub struct Webview {
     pub view: ViewRef,
     pub web: Retained<Web>,
     /// WebKit does not hold on to it.
-    _delegate: Retained<PageDelegate>,
+    _delegate: Retained<NSObject>,
 }
+
+/// Who hears of navigations and who of the page's other wishes, and the
+/// object that is both.
+type Delegates<'a> = (
+    &'a ProtocolObject<dyn WKNavigationDelegate>,
+    &'a ProtocolObject<dyn WKUIDelegate>,
+    Retained<NSObject>,
+);
 
 fn configure(
     mtm: MainThreadMarker,
@@ -443,6 +455,15 @@ fn configure(
             Some(ProtocolObject::from_ref(&*handler)),
             &NSString::from_str("krate"),
         );
+        tune(o, &config);
+        config
+    }
+}
+
+/// The settings that pages of the app and of the web share.
+pub fn tune(o: &Options, config: &WKWebViewConfiguration) {
+    // SAFETY: as above.
+    unsafe {
         let preferences = config.preferences();
         if o.debug {
             let yes = NSNumber::new_bool(true);
@@ -454,7 +475,7 @@ fn configure(
             let () = msg_send![&*preferences, _setMockCaptureDevicesEnabled: true];
         }
         if o.memory == MemoryProfile::Performance {
-            return config;
+            return;
         }
         preferences.setJavaScriptCanOpenWindowsAutomatically(false);
         if !o.features.media {
@@ -471,7 +492,6 @@ fn configure(
         switch_off!(!o.features.webaudio, _setWebAudioEnabled:);
         switch_off!(!o.features.webrtc && !mock, _setMediaDevicesEnabled:);
         switch_off!(true, _setUsesPageCache:);
-        config
     }
 }
 
@@ -485,13 +505,26 @@ impl Webview {
     ) -> Self {
         let config = configure(mtm, o, pool, extensions, view);
         let delegate = PageDelegate::new(mtm, view);
+        let navigation = ProtocolObject::from_ref(&*delegate);
+        let ui = ProtocolObject::from_ref(&*delegate);
+        let keep = delegate.clone().into_super();
+        Self::with(mtm, o, &config, view, (navigation, ui, keep))
+    }
+
+    pub fn with(
+        mtm: MainThreadMarker,
+        o: &Options,
+        config: &WKWebViewConfiguration,
+        view: ViewRef,
+        (navigation, ui, keep): Delegates<'_>,
+    ) -> Self {
         let web = Web::alloc(mtm).set_ivars(view);
         // SAFETY: the designated initializer; the delegates outlive the view.
         let web: Retained<Web> = unsafe {
             let web: Retained<Web> =
-                msg_send![super(web), initWithFrame: NSRect::ZERO, configuration: &*config];
-            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                msg_send![super(web), initWithFrame: NSRect::ZERO, configuration: config];
+            web.setNavigationDelegate(Some(navigation));
+            web.setUIDelegate(Some(ui));
             // New in macOS 13.3.
             if o.debug && web.respondsToSelector(sel!(setInspectable:)) {
                 web.setInspectable(true);
@@ -501,7 +534,7 @@ impl Webview {
         Self {
             view,
             web,
-            _delegate: delegate,
+            _delegate: keep,
         }
     }
 

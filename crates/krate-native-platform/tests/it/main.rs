@@ -12,6 +12,7 @@ mod downloads;
 mod everywhere;
 mod input;
 mod permissions;
+mod remote;
 mod system_ui;
 mod views;
 
@@ -409,7 +410,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 19] = [
+const SCENARIOS: &[&str] = &[
     "page",
     "navigation_lock",
     "abort",
@@ -429,13 +430,17 @@ const SCENARIOS: [&str; 19] = [
     "cookies",
     "contents",
     "permissions",
+    "remote",
+    "remote_rules",
+    #[cfg(target_os = "linux")]
+    "remote_tls",
 ];
 
 /// Runs every scenario in a process of its own.
 fn run_all() -> ! {
     let program = std::env::current_exe().expect("this program");
     let mut failed = Vec::new();
-    for name in SCENARIOS {
+    for name in SCENARIOS.iter().copied() {
         println!("--- scenario {name}");
         let mut child = std::process::Command::new(&program)
             .arg(name)
@@ -507,6 +512,7 @@ fn main() {
         }),
         choose_download: downloads::chooser(),
         decide_permission: permissions::decider(),
+        judge: remote::judge(),
         debug: true,
         memory: Default::default(),
         features: Features {
@@ -564,7 +570,11 @@ fn main() {
                 cookies,
                 contents,
                 permissions,
+                remote,
+                remote_rules,
             );
+            #[cfg(target_os = "linux")]
+            run!(remote_tls);
             assert!(ran > 0, "no scenario is called {only:?}");
         });
         let ok = matches!(timeout(LIMIT, run).await, Ok(Ok(())));

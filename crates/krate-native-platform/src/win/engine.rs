@@ -131,9 +131,9 @@ impl DevTools for Win {
 /// The profile, which all webviews of the app share.
 fn profile() -> Result<ICoreWebView2Profile7> {
     let core = Win::current();
-    let live = |w| core.window(w).ok()?.primary_webview();
-    let webview = core.window_ids().into_iter().find_map(live);
-    let webview = webview.ok_or_else(|| Error::failed("no window is open"))?;
+    let webview = core
+        .own_webview()
+        .ok_or_else(|| Error::failed("no window is open"))?;
     let old = |_| Error::Unsupported("an extension in this WebView2 runtime".into());
     let page: ICoreWebView2_13 = webview.page.cast().map_err(old)?;
     // SAFETY: called on the main thread.

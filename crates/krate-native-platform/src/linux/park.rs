@@ -23,7 +23,10 @@ fn settle(w: &Window, round: u64, waiting: &Waiting, id: ViewRef, answer: &str) 
     let Some((view, route)) = waiting.borrow_mut().remove(&id) else {
         return;
     };
-    view.state.replace(PageState::parse(answer, &route));
+    match &view.remote {
+        Some(page) => page.commit(&route),
+        None => drop(view.state.replace(PageState::parse(answer, &route))),
+    }
     if waiting.borrow().is_empty() {
         current().released(w, round);
     }
@@ -49,6 +52,12 @@ impl Gtk {
         ));
         for v in views {
             let (w, waiting, id) = (w.clone(), waiting.clone(), v.id);
+            if v.remote.is_some() {
+                // Nothing of the app runs there. Later, because the window
+                // counts as released with the last answer.
+                after(Duration::ZERO, move || settle(&w, round, &waiting, id, ""));
+                continue;
+            }
             v.ask(READ_STATE, move |answer| {
                 settle(&w, round, &waiting, id, &answer);
             });
@@ -99,7 +108,7 @@ impl Gtk {
         for v in &views {
             // Set at once, so that the next one is related to it and shares
             // its web process.
-            match self.new_webview() {
+            match self.new_webview(v.remote.as_deref()) {
                 Ok(widget) => v.set_widget(widget),
                 Err(e) => {
                     for v in w.live_views() {
@@ -131,7 +140,7 @@ impl Gtk {
     /// Tells the pages of a window that it was hidden, and gives free memory
     /// back to the system.
     pub fn memory_pressure(&self, w: &Window) {
-        for v in w.live_views() {
+        for v in w.live_views().iter().filter(|v| v.remote.is_none()) {
             v.run(MEMORY_PRESSURE);
         }
         memory::trim_soon();

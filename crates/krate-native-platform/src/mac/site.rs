@@ -170,36 +170,40 @@ impl Mac {
     }
 
     pub fn clear_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
-        let mut types: Vec<&NSString> = Vec::new();
-        // SAFETY: constants of WebKit, and a call on the main thread.
-        unsafe {
-            if what.cookies {
-                types.push(WKWebsiteDataTypeCookies);
-            }
-            if what.cache {
-                types.extend([
-                    WKWebsiteDataTypeDiskCache,
-                    WKWebsiteDataTypeMemoryCache,
-                    WKWebsiteDataTypeOfflineWebApplicationCache,
-                    WKWebsiteDataTypeFetchCache,
-                ]);
-            }
-            if what.storage {
-                types.extend([
-                    WKWebsiteDataTypeLocalStorage,
-                    WKWebsiteDataTypeSessionStorage,
-                    WKWebsiteDataTypeIndexedDBDatabases,
-                    WKWebsiteDataTypeWebSQLDatabases,
-                    WKWebsiteDataTypeServiceWorkerRegistrations,
-                ]);
-            }
-            self.store()
-                .removeDataOfTypes_modifiedSince_completionHandler(
-                    &NSSet::from_slice(&types),
-                    &NSDate::dateWithTimeIntervalSince1970(0.0),
-                    &once(answer),
-                );
-        }
+        clear(&self.store(), what, answer);
         Ok(())
+    }
+}
+
+/// Empties a data store.
+pub fn clear(store: &WKWebsiteDataStore, what: SiteData, answer: Answer<Result<()>>) {
+    let mut types: Vec<&NSString> = Vec::new();
+    // SAFETY: constants of WebKit, and a call on the main thread.
+    unsafe {
+        if what.cookies {
+            types.push(WKWebsiteDataTypeCookies);
+        }
+        if what.cache {
+            types.extend([
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache,
+                WKWebsiteDataTypeFetchCache,
+            ]);
+        }
+        if what.storage {
+            types.extend([
+                WKWebsiteDataTypeLocalStorage,
+                WKWebsiteDataTypeSessionStorage,
+                WKWebsiteDataTypeIndexedDBDatabases,
+                WKWebsiteDataTypeWebSQLDatabases,
+                WKWebsiteDataTypeServiceWorkerRegistrations,
+            ]);
+        }
+        store.removeDataOfTypes_modifiedSince_completionHandler(
+            &NSSet::from_slice(&types),
+            &NSDate::dateWithTimeIntervalSince1970(0.0),
+            &once(answer),
+        );
     }
 }

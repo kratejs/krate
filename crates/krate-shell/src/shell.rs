@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use http::Method;
+use http::{Method, StatusCode};
 use krate_native_platform::engine::DEFAULT_PORT;
 use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, Response, ResponseFuture, WindowOptions,
@@ -37,6 +37,7 @@ use crate::sdk::fs::Scope;
 use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
 use crate::sdk::power::PowerArea;
+use crate::sdk::remote::RemoteArea;
 use crate::sdk::shortcut::ShortcutArea;
 use crate::sdk::theme::ThemeArea;
 use crate::sdk::tray::TrayArea;
@@ -77,6 +78,7 @@ pub(crate) struct Shell {
     power: Arc<PowerArea>,
     theme: Arc<ThemeArea>,
     crash: Arc<CrashArea>,
+    remote: Arc<RemoteArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
     pub queries: Queries,
@@ -150,6 +152,7 @@ impl Shell {
             power,
             theme,
             crash,
+            remote,
             workers,
             extensions,
         } = sdk;
@@ -166,6 +169,7 @@ impl Shell {
             power,
             theme,
             crash,
+            remote,
             workers,
             extensions,
             queries: Queries::default(),
@@ -205,6 +209,7 @@ struct Sdk {
     power: Arc<PowerArea>,
     theme: Arc<ThemeArea>,
     crash: Arc<CrashArea>,
+    remote: Arc<RemoteArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
 }
@@ -258,6 +263,8 @@ fn sdk_areas(
     areas.extend(sdk::theme::area(&theme));
     let crash = CrashArea::new(&desk, Reports::new(dirs.log.join("crashes"), &info));
     areas.extend(sdk::crash::area(&crash));
+    let remote = RemoteArea::new(&desk);
+    areas.extend(sdk::remote::area(&remote));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
@@ -293,6 +300,7 @@ fn sdk_areas(
         power,
         theme,
         crash,
+        remote,
         workers,
         extensions,
     };
@@ -315,6 +323,12 @@ fn identify(windows: &Windows, r: &Request) -> Option<Arc<str>> {
 impl Handler for Shell {
     fn handle(self: Arc<Self>, r: Request) -> ResponseFuture {
         Box::pin(async move {
+            // The engine has no way here for a page of the web. This is for
+            // the day it finds one.
+            let view = identify(&self.windows, &r).and_then(|id| self.windows.find(&id));
+            if view.is_some_and(|v| v.remote) {
+                return Response::text(StatusCode::FORBIDDEN, "a page of the web has no app\n");
+            }
             if let Some(dev) = &self.dev {
                 if r.path() == memory::PATH {
                     return if r.method == Method::GET {
@@ -480,7 +494,7 @@ fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
             resizable: spec.is_resizable(),
             path,
             chrome: spec.chrome.clone().unwrap_or_default(),
-            offscreen: false,
+            ..WindowOptions::default()
         })
         .map_err(|e| format!("opening the window: {e}"))?;
     // Requests of the page arrive on this thread, so none can come before
@@ -506,13 +520,14 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let (power, theme) = (shell.power.clone(), shell.theme.clone());
-    let crash = shell.crash.clone();
+    let (crash, remote) = (shell.crash.clone(), shell.remote.clone());
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
         runtime: runtime.handle().clone(),
         choose_download: shell.desk.chooser(),
         decide_permission: shell.desk.permission_decider(),
+        judge: shell.remote.judge(),
         on_event: Box::new(move |desktop, event| {
             match &event {
                 Event::NavigationBlocked { url, .. } => {
@@ -521,6 +536,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
                 Event::DisplaysChanged => desk.displays_changed(desktop),
                 Event::Power(kind) => power.told(*kind),
                 Event::ThemeChanged => theme.changed(),
+                Event::Remote { view, event } => remote.told(*view, event),
                 Event::ViewCrashed { view, reason } => crash.view_crashed(*view, reason),
                 _ => {}
             }

@@ -18,6 +18,9 @@ pub struct ViewInfo {
     pub id: Arc<str>,
     pub window: Arc<str>,
     pub primary: bool,
+    /// It shows a page of the web, which has nothing to ask of the shell.
+    #[serde(skip)]
+    pub remote: bool,
     #[serde(skip)]
     pub view: ViewRef,
     #[serde(skip)]
@@ -72,6 +75,7 @@ impl Windows {
             id,
             windows: self.clone(),
             held: true,
+            remote: false,
         })
     }
 
@@ -136,6 +140,7 @@ pub struct Claim {
     id: Arc<str>,
     windows: Arc<Windows>,
     held: bool,
+    remote: bool,
 }
 
 impl Claim {
@@ -151,6 +156,14 @@ impl Claim {
         list: Option<&[S]>,
     ) -> Result<bool, HostError> {
         self.windows.permissions.scope_child(opener, &self.id, list)
+    }
+
+    /// Takes every permission from the id, for a page of the web.
+    pub fn for_web(mut self, opener: &str) -> Result<Self, HostError> {
+        let nothing: [&str; 0] = [];
+        self.scope(opener, Some(&nothing))?;
+        self.remote = true;
+        Ok(self)
     }
 
     /// Hands the id to a window's primary view.
@@ -173,6 +186,7 @@ impl Claim {
             id: self.id.clone(),
             window,
             primary,
+            remote: self.remote,
             view,
             on,
         });
@@ -255,6 +269,18 @@ mod tests {
             assert_eq!(won, 1);
             assert!(!w.permissions.allows_for("side", "db"));
         }
+    }
+
+    #[test]
+    fn a_page_of_the_web_has_no_permission() {
+        let w = windows();
+        let claim = w.claim("shop").expect("free");
+        let claim = claim.for_web("main").expect("a subset of all");
+        assert!(!w.permissions.allows_for("shop", "kv"), "before it opens");
+        claim.open_window(WindowRef(1), ViewRef(1));
+        assert!(!w.permissions.allows_for("shop", "window"));
+        assert!(w.find("shop").is_some_and(|v| v.remote));
+        assert!(w.permissions.allows_for("main", "kv"));
     }
 
     #[test]
