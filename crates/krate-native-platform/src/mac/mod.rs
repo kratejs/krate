@@ -16,6 +16,7 @@ mod menus;
 pub mod notify;
 mod scheme;
 pub mod secrets;
+mod shortcut;
 mod tray;
 mod webview;
 mod window;
@@ -48,6 +49,7 @@ use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::probe::{Display, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
+use crate::shortcut::Shortcut;
 use crate::toolkit::{Client, Core, Evaluated, Native};
 use crate::tray::TrayIcon;
 use crate::{
@@ -76,6 +78,7 @@ pub(crate) struct Mac {
     /// The share menu, which nobody else holds on to.
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     tray: RefCell<Option<tray::Tray>>,
+    shortcuts: shortcut::Keys,
     running: Cell<bool>,
     /// AppKit is ready for windows.
     launched: Cell<bool>,
@@ -222,6 +225,7 @@ impl App {
             picker: RefCell::default(),
             tasks: Tasks::default(),
             tray: RefCell::default(),
+            shortcuts: shortcut::Keys::default(),
             running: Cell::new(false),
             launched: Cell::new(false),
             ended: Cell::new(false),
@@ -244,6 +248,7 @@ impl App {
         }
         core.native.running.set(false);
         let _ = core.native.show_tray(None);
+        core.native.drop_all_shortcuts();
         for id in core.window_ids() {
             if let Ok(w) = core.window(id) {
                 core.native.destroy_window(&w.handle);
@@ -496,6 +501,14 @@ impl Native for Mac {
 
     fn share(&self, window: &Rc<MacWindow>, items: &ShareItems) {
         self.show_share(window, items);
+    }
+
+    fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
+        self.add_shortcut(name, keys)
+    }
+
+    fn give_shortcut(&self, name: &str) {
+        self.drop_shortcut(name);
     }
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {

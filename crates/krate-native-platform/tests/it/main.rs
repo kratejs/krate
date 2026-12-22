@@ -403,7 +403,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 14] = [
+const SCENARIOS: [&str; 15] = [
     "page",
     "navigation_lock",
     "abort",
@@ -418,6 +418,7 @@ const SCENARIOS: [&str; 14] = [
     "context_menus",
     "chrome",
     "tray",
+    "shortcuts",
 ];
 
 /// Runs every scenario in a process of its own.
@@ -537,6 +538,7 @@ fn main() {
                 context_menus,
                 chrome,
                 tray,
+                shortcuts,
             );
             assert!(ran > 0, "no scenario is called {only:?}");
         });

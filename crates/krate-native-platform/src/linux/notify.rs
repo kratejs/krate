@@ -495,6 +495,7 @@ mod tests {
             eprintln!("skipped: set KRATE_TEST_BUS=1 on a private session bus");
             return;
         }
+        let _turn = bus::PORTAL_TURN.lock().await;
         let (n, mut events) = notifier(false);
         assert!(!n.available().await);
         let mut note = Notification {

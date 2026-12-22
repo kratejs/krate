@@ -400,6 +400,8 @@ fn pages_manage_windows_and_views() {
     assert!(shell.send("emit menu {}").starts_with("error menu event"));
     let click = r#"emit tray {"kind":"menu","id":"q"}"#;
     assert_eq!(shell.send(click), "ok");
+    let none = shell.send(r#"emit shortcut {"accelerator":"Ctrl+K"}"#);
+    assert!(none.contains("none is registered"), "{none}");
     let bad = shell.send(r#"emit tray {"kind":"wink"}"#);
     assert!(bad.starts_with("error tray event"), "{bad}");
     assert_eq!(shell.send("quit"), "ok");

@@ -1,11 +1,17 @@
-//! What the app does outside of its windows: the tray icon.
+//! What the app does outside of its windows: the tray icon and shortcuts.
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use krate_native_platform::menu::MenuItem;
+use krate_native_platform::shortcut::{Shortcut, Shortcuts};
 use krate_native_platform::tray::TrayIcon;
-use krate_native_platform::{Error, Result};
+use krate_native_platform::{Error, Event, Result};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
 
-use crate::Test;
 use crate::system_ui::PIXEL;
+use crate::{Test, input};
 
 impl Test {
     async fn show_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
@@ -57,12 +63,75 @@ impl Test {
         }
     }
 
+    /// The next press, told in either way, or none in this time.
+    async fn pressed(
+        &mut self,
+        direct: &mut mpsc::UnboundedReceiver<String>,
+        wait: Duration,
+    ) -> Option<String> {
+        let heard = async {
+            loop {
+                tokio::select! {
+                    id = direct.recv() => return id,
+                    event = self.events.recv() => match event {
+                        Some(Event::Shortcut { id }) => return Some(id),
+                        Some(_) => {}
+                        None => return None,
+                    },
+                }
+            }
+        };
+        timeout(wait, heard).await.ok().flatten()
+    }
+
+    pub async fn shortcuts(&mut self) {
+        let (tx, mut direct) = mpsc::unbounded_channel();
+        let all = Shortcuts::new(Arc::new(move |id| drop(tx.send(id))));
+        let app = self.app.clone();
+        let app = Some(&app);
+        assert!(all.available(app).await);
+        let keys = |text: &str| Shortcut::parse(text).expect("keys");
+        all.register(app, "quick", &keys("Ctrl+Shift+K"))
+            .await
+            .expect("registered");
+        for (taken, why) in [("Ctrl+Shift+K", "the same keys"), ("Ctrl+Nokey", "no key")] {
+            let e = all.register(app, "other", &keys(taken)).await;
+            assert!(matches!(e, Err(Error::Failed(_))), "{why}: {e:?}");
+        }
+        // Pressed again if nothing comes: a menu that just closed may hold the
+        // keyboard for a moment.
+        let mut heard = None;
+        for _ in 0..3 {
+            input::keys(&self.app, &["ctrl+shift+k"]).await;
+            heard = self.pressed(&mut direct, Duration::from_secs(2)).await;
+            if heard.is_some() {
+                break;
+            }
+        }
+        assert_eq!(heard.as_deref(), Some("quick"));
+        while self
+            .pressed(&mut direct, Duration::from_millis(500))
+            .await
+            .is_some()
+        {}
+
+        for _ in 0..2 {
+            all.unregister(app, "quick").await.expect("given back");
+        }
+        input::keys(&self.app, &["ctrl+shift+k"]).await;
+        let late = self.pressed(&mut direct, Duration::from_millis(500)).await;
+        assert_eq!(late, None);
+        all.register(app, "again", &keys("Ctrl+Shift+K"))
+            .await
+            .expect("free again");
+        all.unregister(app, "again").await.expect("given back");
+    }
+
     #[cfg(target_os = "linux")]
     async fn click_docked(&mut self, docked: tokio::sync::oneshot::Receiver<()>) {
-        use krate_native_platform::Event;
         use krate_native_platform::tray::{TrayEvent, TrayEventKind};
 
-        use crate::{input, soon};
+        use crate::soon;
 
         soon("the icon in the tray", async { docked.await.ok() }).await;
         for (button, kind) in [

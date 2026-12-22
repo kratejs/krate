@@ -363,8 +363,8 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_settings_set_enable_page_cache(Ptr, c_int);
 });
 
-// Only the tray of older desktops needs these, so nothing else fails without
-// them.
+// Only the tray of older desktops and shortcuts need these, so nothing else
+// fails without them.
 library!(StatusIcons, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_status_icon_new_from_pixbuf(Ptr) -> Ptr;
     fn gtk_status_icon_new_from_icon_name(Str) -> Ptr;
@@ -382,6 +382,16 @@ library!(X11, "libX11.so.6", "libx11-6" {
     fn XDefaultScreen(Ptr) -> c_int;
     fn XInternAtom(Ptr, Str, c_int) -> c_ulong;
     fn XGetSelectionOwner(Ptr, c_ulong) -> c_ulong;
+    fn XDefaultRootWindow(Ptr) -> c_ulong;
+    fn XStringToKeysym(Str) -> c_ulong;
+    fn XKeysymToKeycode(Ptr, c_ulong) -> u8;
+    fn XGrabKey(Ptr, c_int, c_uint, c_ulong, c_int, c_int, c_int) -> c_int;
+    fn XUngrabKey(Ptr, c_int, c_uint, c_ulong) -> c_int;
+    fn XSync(Ptr, c_int) -> c_int;
+    fn XSetErrorHandler(Ptr) -> Ptr;
+    fn XPending(Ptr) -> c_int;
+    fn XNextEvent(Ptr, Ptr) -> c_int;
+    fn XConnectionNumber(Ptr) -> c_int;
 } optional {});
 
 /// Every function table.

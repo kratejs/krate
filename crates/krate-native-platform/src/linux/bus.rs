@@ -73,3 +73,7 @@ pub fn sandboxed() -> bool {
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     set("FLATPAK_ID") || Path::new("/.flatpak-info").exists() || (set("SNAP") && set("SNAP_NAME"))
 }
+
+/// Two tests that play the same service take turns.
+#[cfg(test)]
+pub static PORTAL_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

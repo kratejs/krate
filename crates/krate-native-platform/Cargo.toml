@@ -31,7 +31,7 @@ rustix = { version = "1", features = ["system"] }
 futures-util = { version = "0.3", default-features = false }
 libloading = "0.8"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-rustix = { version = "1", features = ["pipe", "fs", "thread", "process"] }
+rustix = { version = "1", features = ["event", "pipe", "fs", "thread", "process"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

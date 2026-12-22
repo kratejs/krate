@@ -15,6 +15,7 @@ use serde::Serialize;
 use super::desk::Desk;
 use super::instance::{self, Instance, Launch};
 use super::notify::NotifyArea;
+use super::shortcut::ShortcutArea;
 use super::topic::Topic;
 use super::tray::TrayArea;
 use super::{encode, func};
@@ -254,8 +255,9 @@ pub fn area(
     app: &Arc<AppArea>,
     notify: &Arc<NotifyArea>,
     tray: &Arc<TrayArea>,
+    shortcuts: &Arc<ShortcutArea>,
 ) -> Vec<Registration> {
-    let (notify, tray) = (notify.clone(), tray.clone());
+    let (notify, tray, shortcuts) = (notify.clone(), tray.clone(), shortcuts.clone());
     let (quit, relaunch, single, desk, opened) = (
         app.desk.clone(),
         app.clone(),
@@ -284,11 +286,15 @@ pub fn area(
         }),
         func("krate/app.supports", move |_, mut args| {
             let (desk, notify, tray) = (desk.clone(), notify.clone(), tray.clone());
+            let shortcuts = shortcuts.clone();
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
                 if capability == "os.secrets" {
                     return encode(&krate_native_platform::secrets::available().await);
+                }
+                if capability == "shortcut" {
+                    return encode(&shortcuts.keys.available(desk.app().ok()).await);
                 }
                 if capability == "tray" {
                     return encode(&tray.icon.available(desk.app().ok()).await);

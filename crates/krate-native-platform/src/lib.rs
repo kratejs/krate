@@ -12,6 +12,10 @@ pub mod dialog;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod hit;
+#[cfg(any(windows, target_os = "macos", test))]
+// Each system uses its part of it, and the tests all.
+#[allow(dead_code)]
+mod hotkey;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod image;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -37,6 +41,7 @@ mod request;
 )]
 mod restore;
 pub mod secrets;
+pub mod shortcut;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod stream;

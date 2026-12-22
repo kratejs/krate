@@ -13,6 +13,7 @@ mod menus;
 pub mod notify;
 mod probe;
 pub mod secrets;
+mod shortcut;
 mod tray;
 mod webview;
 mod window;
@@ -47,6 +48,7 @@ use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::queue::Queue;
+use crate::shortcut::Shortcut;
 use crate::toolkit::{Client, Core, Evaluated, Native};
 use crate::tray::TrayIcon;
 use crate::{
@@ -77,6 +79,7 @@ pub(crate) struct Win {
     data: PathBuf,
     tray: tray::Tray,
     failed: RefCell<Option<Error>>,
+    shortcuts: shortcut::Keys,
     running: Cell<bool>,
 }
 
@@ -193,6 +196,7 @@ impl App {
             regions: Cell::new(false),
             tray: tray::Tray::default(),
             failed: RefCell::default(),
+            shortcuts: shortcut::Keys::default(),
             running: Cell::new(false),
         };
         let core = Core::new(native, options, AppHandle::new(queue));
@@ -235,6 +239,7 @@ impl App {
         }
         core.native.environment.take();
         let _ = core.native.show_tray(None);
+        core.native.drop_all_shortcuts();
         // SAFETY: the window is this process' own.
         let _ = unsafe { DestroyWindow(HWND(MESSAGES.load(Ordering::Acquire) as *mut _)) };
         core.native.failed.take().map_or(Ok(()), Err)
@@ -392,6 +397,14 @@ impl Native for Win {
 
     fn set_thumbs(&self, window: &Hwnd, buttons: &[ThumbButton]) -> Result<()> {
         self.thumbnail(*window, buttons)
+    }
+
+    fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
+        self.add_shortcut(name, keys)
+    }
+
+    fn give_shortcut(&self, name: &str) {
+        self.drop_shortcut(name);
     }
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {

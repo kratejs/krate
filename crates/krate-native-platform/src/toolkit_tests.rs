@@ -54,6 +54,12 @@ impl Native for Fake {
     const DIVIDER: i32 = 10;
     const SLOP: i32 = 2;
 
+    fn take_shortcut(&self, _: &str, _: &crate::shortcut::Shortcut) -> Result<()> {
+        Ok(())
+    }
+
+    fn give_shortcut(&self, _: &str) {}
+
     fn set_tray(&self, _: Option<&crate::tray::TrayIcon>) -> Result<()> {
         Ok(())
     }

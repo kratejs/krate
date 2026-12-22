@@ -26,6 +26,7 @@ use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
+use crate::shortcut::Shortcut;
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
@@ -157,6 +158,8 @@ pub(crate) trait Native: Sized + 'static {
     }
     /// Shows the share menu. This may run an event loop.
     fn share(&self, _: &Self::Window, _: &ShareItems) {}
+    fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()>;
+    fn give_shortcut(&self, name: &str);
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
@@ -1070,6 +1073,15 @@ impl<N: Native> Desktop for Core<N> {
                 core.native.share(&w.handle, &items);
             }
         });
+        Ok(())
+    }
+
+    fn register_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
+        self.native.take_shortcut(name, keys)
+    }
+
+    fn unregister_shortcut(&self, name: &str) -> Result<()> {
+        self.native.give_shortcut(name);
         Ok(())
     }
 

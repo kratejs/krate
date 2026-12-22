@@ -18,6 +18,7 @@ pub mod menu;
 pub mod notify;
 pub mod os;
 pub mod permission;
+pub mod shortcut;
 pub mod topic;
 pub mod tray;
 pub mod window;

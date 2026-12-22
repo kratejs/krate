@@ -35,6 +35,33 @@ const NAMED: &[(&str, u16, &str)] = &[
     ("quote", 0xde, "'"),
 ];
 
+fn function_key(key: &str) -> Option<u16> {
+    let digits = key.strip_prefix('f')?;
+    let n: u16 = digits.parse().ok().filter(|_| !digits.starts_with('0'))?;
+    (1..=20).contains(&n).then_some(n)
+}
+
+/// The virtual key code of Windows for the lower-case name of a key.
+pub(crate) fn virtual_key(key: &str) -> Option<u16> {
+    if let Some(n) = function_key(key) {
+        return Some(0x6f + n);
+    }
+    let mut chars = key.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_alphanumeric() {
+            return Some(c.to_ascii_uppercase() as u16);
+        }
+        return NAMED
+            .iter()
+            .find(|(.., mac)| *mac == key)
+            .map(|(_, vk, _)| *vk);
+    }
+    NAMED
+        .iter()
+        .find(|(name, ..)| *name == key)
+        .map(|(_, vk, _)| *vk)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Accelerator {
     /// The command key of a Mac, Ctrl elsewhere.
@@ -75,35 +102,14 @@ impl Accelerator {
         Some(out)
     }
 
-    fn function_key(&self) -> Option<u16> {
-        let n: u16 = self.key.strip_prefix('f')?.parse().ok()?;
-        (1..=20).contains(&n).then_some(n)
-    }
-
     /// The virtual key code of Windows.
     pub fn virtual_key(&self) -> Option<u16> {
-        if let Some(n) = self.function_key() {
-            return Some(0x6f + n);
-        }
-        let mut chars = self.key.chars();
-        if let (Some(c), None) = (chars.next(), chars.next()) {
-            if c.is_ascii_alphanumeric() {
-                return Some(c.to_ascii_uppercase() as u16);
-            }
-            return NAMED
-                .iter()
-                .find(|(.., mac)| *mac == self.key)
-                .map(|(_, vk, _)| *vk);
-        }
-        NAMED
-            .iter()
-            .find(|(name, ..)| *name == self.key)
-            .map(|(_, vk, _)| *vk)
+        virtual_key(&self.key)
     }
 
     /// The key equivalent of a menu item of macOS.
     pub fn key_equivalent(&self) -> Option<String> {
-        if let Some(n) = self.function_key() {
+        if let Some(n) = function_key(&self.key) {
             return char::from_u32(0xf703 + u32::from(n)).map(String::from);
         }
         if self.key.chars().count() == 1 {

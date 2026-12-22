@@ -15,6 +15,7 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::shortcut::Shortcut;
 use crate::tray::{TrayEvent, TrayIcon};
 use crate::{Handler, ViewRef};
 
@@ -122,6 +123,10 @@ pub enum Event {
         checked: bool,
     },
     Tray(TrayEvent),
+    /// The keys of a shortcut were pressed, in whatever program.
+    Shortcut {
+        id: String,
+    },
     /// A right click in a view whose context menu is up to the app.
     ContextMenu {
         view: ViewRef,
@@ -306,6 +311,15 @@ pub trait Desktop {
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
         let _ = icon;
         Err(Error::Unsupported("a tray icon".into()))
+    }
+    /// Takes keys in every program. See [`crate::shortcut::Shortcuts`].
+    fn register_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
+        let _ = (name, keys);
+        Err(Error::Unsupported("a global shortcut".into()))
+    }
+    fn unregister_shortcut(&self, name: &str) -> Result<()> {
+        let _ = name;
+        Ok(())
     }
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;

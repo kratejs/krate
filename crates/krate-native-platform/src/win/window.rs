@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::menus::Bar;
-use super::{Win, callback, chrome, run_queue, wide};
+use super::{Win, callback, chrome, run_queue, shortcut, wide};
 use crate::chrome::Look;
 use crate::chrome::frame::thumb_slot;
 use crate::layout::{Axis, Rect};
@@ -127,12 +127,13 @@ pub fn message_window() -> Result<Hwnd> {
 }
 
 unsafe extern "system" fn on_queue(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if message == QUEUED {
-        run_queue();
-        return LRESULT(0);
+    match message {
+        QUEUED => run_queue(),
+        WM_HOTKEY => shortcut::pressed(w.0),
+        // SAFETY: these are the arguments of the message.
+        _ => return unsafe { DefWindowProcW(h, message, w, l) },
     }
-    // SAFETY: these are the arguments of the message.
-    unsafe { DefWindowProcW(h, message, w, l) }
+    LRESULT(0)
 }
 
 fn scale_up(n: i32, dpi: i32) -> i32 {

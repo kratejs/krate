@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use super::fs::Scope;
+use super::shortcut::Handles;
 use super::topic::Topic;
 use crate::windows::{ViewInfo, Windows};
 
@@ -28,6 +29,8 @@ pub struct Desk {
     pub context_events: Arc<Topic>,
     pub chrome_events: Arc<Topic>,
     pub tray_events: Arc<Topic>,
+    pub shortcut_events: Arc<Topic>,
+    pub shortcuts: Handles,
 }
 
 #[derive(Serialize)]
@@ -82,6 +85,8 @@ impl Desk {
             context_events: Topic::new(),
             chrome_events: Topic::new(),
             tray_events: Topic::new(),
+            shortcut_events: Topic::new(),
+            shortcuts: Handles::default(),
         })
     }
 
@@ -205,6 +210,7 @@ impl Desk {
                     });
                 }
             }
+            Event::Shortcut { id } => self.shortcut_pressed(id),
             Event::Tray(event) => self.tray_clicked(event),
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app are for its own area.

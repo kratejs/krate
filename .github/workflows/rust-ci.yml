@@ -286,12 +286,13 @@ jobs:
             run
           fi
 
-      - name: The notification service
+      # The tests play the desktop: notifications, the tray and the portals.
+      - name: The services of a Linux desktop
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         timeout-minutes: 5
         env:
           KRATE_TEST_BUS: "1"
-        run: dbus-run-session -- cargo test -p krate-native-platform --lib linux::notify
+        run: dbus-run-session -- cargo test -p krate-native-platform --lib linux::
 
       # One process for each scenario, each with its own time limit. What
       # fails prints its last requests and events and the state of its windows.
