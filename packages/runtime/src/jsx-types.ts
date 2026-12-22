@@ -364,7 +364,7 @@ declare global {
       name?: string;
     }
 
-    interface DialogHTMLAttributes extends HTMLAttributes { open?: boolean | string }
+    interface DialogHTMLAttributes extends HTMLAttributes { open?: boolean | string; onCancel?: (e: Event) => void; onClose?: (e: Event) => void }
 
     interface EmbedHTMLAttributes extends HTMLAttributes {
       height?: number | string;
