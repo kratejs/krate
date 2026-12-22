@@ -1,4 +1,4 @@
-import { Alert, Button, Input, Table } from "@krate/components";
+import { Alert, Button, Input, LinkButton, Table } from "@krate/components";
 import DeleteCustomer from "../../../components/DeleteCustomer";
 import StatusBadge from "../../../components/StatusBadge";
 import { revenue, type SortKey } from "../../../lib/customer";
@@ -35,7 +35,7 @@ export default async function Customers({ searchParams }: { searchParams: any })
     <>
       <div className="page-head">
         <h1>Customers</h1>
-        <Link className="button-link" href="/dashboard/customers/new">Add customer</Link>
+        <LinkButton href="/dashboard/customers/new">Add customer</LinkButton>
       </div>
 
       {saved ? <Alert variant="success">{saved.name} was saved.</Alert> : null}
@@ -56,9 +56,9 @@ export default async function Customers({ searchParams }: { searchParams: any })
           <h2>{query.q ? `Nothing matches "${query.q}"` : "No customers yet"}</h2>
           <p className="muted">{query.q ? "Try a shorter word, or part of the email address." : "Add the first one, or put the samples back in Settings."}</p>
           {query.q ? (
-            <Link className="button-link" href={customersUrl(query, { q: "", page: 1 })}>Show all customers</Link>
+            <LinkButton href={customersUrl(query, { q: "", page: 1 })}>Show all customers</LinkButton>
           ) : (
-            <Link className="button-link" href="/dashboard/customers/new">Add customer</Link>
+            <LinkButton href="/dashboard/customers/new">Add customer</LinkButton>
           )}
         </div>
       ) : (
@@ -70,10 +70,9 @@ export default async function Customers({ searchParams }: { searchParams: any })
                   const active = query.sort === key;
                   const next = active && query.dir === "asc" ? "desc" : "asc";
                   return (
-                    <th
+                    <Table.Head
                       key={key}
-                      scope="col"
-                      className={`krate-table-head ${className ?? ""}`}
+                      className={className}
                       style={key === "revenue" ? { textAlign: "end" } : undefined}
                       aria-sort={active ? (query.dir === "asc" ? "ascending" : "descending") : "none"}
                     >
@@ -81,12 +80,10 @@ export default async function Customers({ searchParams }: { searchParams: any })
                         {label}
                         {active ? <span aria-hidden="true">{query.dir === "asc" ? "\u2191" : "\u2193"}</span> : null}
                       </Link>
-                    </th>
+                    </Table.Head>
                   );
                 })}
-                <th scope="col" className="krate-table-head">
-                  <span className="sr-only">Actions</span>
-                </th>
+                <Table.Head><span className="sr-only">Actions</span></Table.Head>
               </Table.Row>
             </Table.Header>
             <Table.Body>

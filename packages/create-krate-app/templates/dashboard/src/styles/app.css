@@ -52,37 +52,6 @@ code {
   clip-path: inset(50%);
 }
 
-/* A link that looks like the primary button. */
-
-.button-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 2.25rem;
-  padding: 0.5rem 1rem;
-  border-radius: 6px;
-  background: var(--krate-primary);
-  color: var(--krate-primary-fg);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.25;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.button-link:hover {
-  background: var(--krate-primary-hover);
-}
-
-.button-link.quiet {
-  background: transparent;
-  color: var(--krate-text);
-}
-
-.button-link.quiet:hover {
-  background: var(--krate-surface-hover);
-}
-
 a:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--krate-focus-ring);
@@ -91,8 +60,7 @@ summary:focus-visible {
 
 /* Frame */
 
-.logo,
-.initial {
+.logo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -103,18 +71,6 @@ summary:focus-visible {
   background: var(--krate-primary);
   color: var(--krate-primary-fg);
   font-weight: 700;
-}
-
-.initial {
-  border-radius: 50%;
-  background: var(--krate-surface-hover);
-  color: var(--krate-text);
-  font-size: 0.8rem;
-}
-
-/* A page that could not be rendered does not know who is signed in. */
-.initial:empty {
-  visibility: hidden;
 }
 
 .profile {

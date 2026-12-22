@@ -1,3 +1,5 @@
+import { LinkButton } from "@krate/components";
+
 export default function CustomerNotFound() {
   return (
     <div className="message">
@@ -6,7 +8,7 @@ export default function CustomerNotFound() {
       </Head>
       <h1>Customer not found</h1>
       <p className="muted">It may have been deleted.</p>
-      <Link className="button-link" href="/dashboard/customers">All customers</Link>
+      <LinkButton href="/dashboard/customers">All customers</LinkButton>
     </div>
   );
 }
