@@ -1,5 +1,5 @@
 import './pagination.css';
-import { createSignal, onMount, onCleanup } from '@krate/runtime';
+import { createSignal, onMount, onCleanup, useSearchParams } from '@krate/runtime';
 
 export interface PaginationProps {
   /** Initial/fallback page (also defaults to 1). */
@@ -38,18 +38,12 @@ export function Pagination(props: PaginationProps) {
 
   var [current, setCurrent] = createSignal(props.page || 1);
   // The other query parameters of the current URL, kept on every link.
-  var [others, setOthers] = createSignal("");
+  // A page rendered per request has them in its HTML, a static one in the browser.
+  var [others, setOthers] = createSignal(typeof window === "undefined" && !props.hrefPrefix ? requestParams(param) : "");
 
   function otherParams(): string {
     if (typeof window === "undefined" || !window.location) return "";
-    var kept: string[] = [];
-    var parts = window.location.search.replace(/^\?/, "").split("&");
-    for (var i = 0; i < parts.length; i++) {
-      if (parts[i] === "") continue;
-      var name = parts[i].split("=")[0];
-      if (name !== param) kept.push(parts[i]);
-    }
-    return kept.join("&");
+    return without(window.location.search.replace(/^\?/, ""), param);
   }
 
   // The href of page `n`; `rest` is the preserved query (passed in so the link
@@ -150,6 +144,23 @@ export function Pagination(props: PaginationProps) {
       </PageLink>
     </nav>
   );
+}
+
+// A query string without the parameter `param`.
+function without(query: string, param: string): string {
+  return query
+    .split("&")
+    .filter((part) => part !== "" && part.split("=")[0] !== param)
+    .join("&");
+}
+
+// The other parameters of the request. A page that is prerendered has none.
+function requestParams(param: string): string {
+  try {
+    return without(useSearchParams().toString(), param);
+  } catch {
+    return "";
+  }
 }
 
 // paginationRange returns up to `window` page numbers centered on `page`. Kept

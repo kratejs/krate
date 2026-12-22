@@ -55,3 +55,9 @@
 .krate-command-dialog .krate-command-list {
   max-height: min(400px, 60vh);
 }
+/* A touch screen has no such key. */
+@media (hover: none) and (pointer: coarse) {
+  .krate-command-key {
+    display: none;
+  }
+}

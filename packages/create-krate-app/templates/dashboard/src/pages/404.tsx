@@ -1,3 +1,5 @@
+import { LinkButton } from "@krate/components";
+
 export default function NotFound() {
   return (
     <main className="message">
@@ -7,7 +9,7 @@ export default function NotFound() {
       <p className="message-code">404</p>
       <h1>Page not found</h1>
       <p className="muted">The address may be mistyped, or the page has moved.</p>
-      <Link className="button-link" href="/dashboard">Go to the dashboard</Link>
+      <LinkButton href="/dashboard">Go to the dashboard</LinkButton>
     </main>
   );
 }

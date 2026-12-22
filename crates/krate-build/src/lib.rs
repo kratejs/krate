@@ -177,11 +177,16 @@ fn error_count(diagnostics: &[Diagnostic]) -> usize {
 #[derive(Debug)]
 pub struct BuildFailure {
     pub diagnostics: Vec<Diagnostic>,
+    /// What the quality gates found, when the build got to them.
+    pub checks: Option<ChecksRun>,
 }
 
 impl From<Vec<Diagnostic>> for BuildFailure {
     fn from(diagnostics: Vec<Diagnostic>) -> Self {
-        BuildFailure { diagnostics }
+        BuildFailure {
+            diagnostics,
+            checks: None,
+        }
     }
 }
 
@@ -197,6 +202,8 @@ pub struct Builder {
     pub env_mode: Option<String>,
     /// Also print what plugins log for debugging (`KRATE_VERBOSE` does too).
     pub verbose: bool,
+    /// The build is for a host that runs no code of the site.
+    pub static_host: bool,
 }
 
 impl Builder {
@@ -215,6 +222,7 @@ impl Builder {
             dev_mode: false,
             env_mode: None,
             verbose: false,
+            static_host: false,
         }
     }
 
@@ -314,6 +322,9 @@ impl Builder {
         cfg.out_dir = self.out_dir();
         cfg.minify = self.config.minify;
         cfg.spa = self.config.spa.unwrap_or(true);
+        cfg.static_host = self.static_host
+            || self.config.output == "static"
+            || self.config.deploy.target == "gh-pages";
         cfg.react_islands = self.config.react.islands.clone();
         cfg.compat = krate_css::signals::StyleMode::parse(&self.config.compat.mode_or_default());
         cfg.ua_documents =
@@ -861,9 +872,15 @@ impl Builder {
         drop(doing);
         diagnostics.extend(meta.diagnostics);
         write_plugin_files(&staging, meta.files)?;
+        if app.static_host
+            && let Some(c) = &build_cache
+        {
+            c.set_page_salt("static host".into());
+        }
         if !meta.meta.by_dir.is_empty() {
             if let Some(c) = &build_cache {
-                c.set_page_salt(serde_json::to_string(&meta.meta.by_dir).unwrap_or_default());
+                let files = serde_json::to_string(&meta.meta.by_dir).unwrap_or_default();
+                c.set_page_salt(format!("{} {files}", app.static_host));
             }
             app.meta_files = Some(Arc::new(meta.meta));
         }
@@ -1227,7 +1244,10 @@ impl Builder {
         // the caller asked to publish what built.
         let errors = error_count(&diagnostics);
         if errors > 0 && !opts.keep_going {
-            return Err(diagnostics.into());
+            return Err(BuildFailure {
+                diagnostics,
+                checks: checks_run,
+            });
         }
 
         // Release intermediate build structures (docs HTML, content
@@ -1995,7 +2015,7 @@ impl Builder {
             if !r.is_dynamic() || matches!(r.kind, PageKind::Status(_)) {
                 out.push(PlannedPage {
                     rank: 0,
-                    page: page(&r.pattern, slug_of(&r.rel), None, None),
+                    page: page(&r.pattern, slug_of(&r.rel), error_props(r.kind), None),
                     path: route_path(&r.pattern, r.kind),
                     mode: info.mode.clone(),
                     kind: r.kind,
@@ -2365,6 +2385,19 @@ fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// The props the build renders an error page with: what the server says of
+/// any failure, and a place for the digest of this one.
+fn error_props(kind: PageKind) -> Option<String> {
+    (kind == PageKind::Status(500)).then(|| {
+        serde_json::json!({ "error": {
+            "name": "Error",
+            "message": "Internal Server Error",
+            "digest": krate_diag::ERROR_DIGEST,
+        } })
+        .to_string()
+    })
 }
 
 /// The bundler's route for a URL path ("/" or "/about/"). Status pages get
@@ -2764,6 +2797,8 @@ fn write_manifest(
                 "status": code,
                 "dir": r.status_dir(),
                 "file": r.html_file,
+                "route": r.path,
+                "mode": r.mode,
             })),
             (_, true) => templates.push(entry),
             _ => pages.push(entry),

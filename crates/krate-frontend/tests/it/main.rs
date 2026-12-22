@@ -2,6 +2,9 @@
 //! dependencies are linked once. The tests share a process: none may set
 //! environment variables, the working directory or other global state.
 
+#[path = "../../../recorded/mod.rs"]
+mod recorded;
+
 mod conformance;
 mod graph_golden;
 mod rename_golden;

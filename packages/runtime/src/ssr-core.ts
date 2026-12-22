@@ -96,6 +96,8 @@ export interface RenderRequest {
   // (headers(), cookies(), searchParams) bail out with dynamicUsage instead of
   // returning empty values, and ISR caching is bypassed.
   prerender?: boolean;
+  /** The `error` prop of an error page. */
+  error?: { name: string; message: string; digest: string };
 }
 
 export type CacheStatus = "hit" | "stale" | "miss";
@@ -665,6 +667,7 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
     // request without them keeps params undefined, as before.
     const props: Record<string, any> = {};
     if (req.params) props.params = thenableRecord(req.params);
+    if (req.error) props.error = req.error;
     if (req.prerender) {
       props.searchParams = prerenderSearchParams();
       return props;

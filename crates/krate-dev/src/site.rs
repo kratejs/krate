@@ -1576,9 +1576,10 @@ impl Inner {
             }
         };
         self.remember(path, Some(target.key.clone()));
-        let request_time = target.mode != "ssg";
         match self.ensure(target.clone(), priority).await {
-            Ok(_) => {
+            Ok(r) => {
+                // An async page may not say so: its build finds out.
+                let request_time = target.mode != "ssg" || r.page.is_some();
                 if request_time {
                     let why = format!(
                         "{} renders per request",
@@ -2262,7 +2263,7 @@ impl Site for DevSite {
         Box::pin(async move {
             self.0.ensure_status(code, path).await;
             if let Some(t) = self.0.session.status_target(code, path)
-                && t.mode != "ssg"
+                && (t.mode != "ssg" || self.0.ready(&t.key).is_some_and(|r| r.page.is_some()))
             {
                 let why = format!(
                     "{} renders per request",

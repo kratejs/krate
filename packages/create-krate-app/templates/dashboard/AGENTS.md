@@ -36,7 +36,7 @@ src/
     customer.ts      # types and form validation, shared with the browser
     customer-query.ts # search, sorting and page in the address
     session.ts       # requireUser()
-  components/        # forms, chart, delete button, top bar, icons
+  components/        # forms, chart, delete button
   pages/
     index.tsx        # / is the sign-in page
     404.tsx
@@ -50,9 +50,11 @@ data/                # the customers, as JSON; git-ignored
 - Call `requireUser()` in every page and every server action that reads or
   changes data. Middleware does not run it for you: an action is a public endpoint.
 - Change data in a server action, then `revalidatePath()`: open pages refresh in place.
-- Pages here render on the server. A component of `@krate/components` that reacts to
-  the visitor (ThemeToggle, Sidebar.Trigger, CommandDialog) goes into a `"use client"`
-  component of your own, as in `Topbar.tsx`; icons are inline SVG in `icons.tsx`.
+- Pages here render on the server. Components of `@krate/components` that react to the
+  visitor (ThemeToggle, Sidebar.Trigger, CommandDialog) work in them as they are. Your
+  own code with state or handlers is a component in `src/components`, as `ResetData.tsx`.
+- Icons are `<Icon name="lucide:users">`: any name from https://icon-sets.iconify.design.
+  The build puts them into the page.
 - In a client component, copy the props an async handler needs before its first
   `await` (see `DeleteCustomer.tsx`): props are read live, and a refresh can give the
   row to another customer.

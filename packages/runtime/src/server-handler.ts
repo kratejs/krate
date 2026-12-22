@@ -68,6 +68,7 @@ import {
   renderSegmentPage,
   type SegmentEntry,
   SEGMENT_KIND_OF_STATUS,
+  type ServerError,
   type SegmentKind,
   type SegmentMatch,
 } from "./handler-segments.js";
@@ -1129,7 +1130,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
   }
 
   /** Renders a segment page that renders per request, with the status of its role. Null: the baked shell answers. */
-  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number): Promise<Response | null> {
+  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number, error?: ServerError): Promise<Response | null> {
     const route = m.route || "";
     const page = data.pages.find((p) => p.route === route);
     const shell = loadShell(route);
@@ -1138,7 +1139,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     rs.res.set("Cache-Control", "no-store");
     rs.res.delete("Etag");
     rs.res.delete("Last-Modified");
-    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status);
+    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status, undefined, error);
   }
 
   interface Frame {
@@ -1200,10 +1201,11 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     outOfOrder: boolean,
     segmentStatus = 0,
     rendered?: Array<Promise<Frame>>,
+    error?: ServerError,
   ): Promise<Response | null> {
     const shell = shellInfo.shell;
     // A segment page renders for the URL that missed, not for its own route.
-    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query };
+    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query, error };
     const skipIds = !isISR && !segmentStatus ? keptLayoutSkipSet(shellInfo, headers["x-krate-keep-layouts"] || "") : undefined;
     const pending = rendered ?? startRegionRenders(page, route, shellInfo, renderReq, skipIds);
 
@@ -1294,6 +1296,10 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       rs.res.delete("X-Krate-Cache");
       rs.res.set("Cache-Control", "no-store");
       rs.res.set("Content-Type", "text/html; charset=utf-8");
+      if (segError && segError.match && segError.match.route) {
+        const page500 = await renderSegmentPage404(rs, segError.match, 500, srvErr);
+        if (page500) return page500;
+      }
       if (segError && segError.match) return finish(rs, 500, renderSegmentPage(segError.html, segError.match, srvErr));
       return finish(rs, 500, segError ? segError.html : PLAIN_500);
     }

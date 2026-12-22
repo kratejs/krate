@@ -27,7 +27,7 @@ use tokio::net::TcpListener;
 
 use crate::body::{self, Body, Response};
 use crate::isr::IsrCache;
-use crate::render::{self, PageRequest};
+use crate::render::{self, PageError, PageRequest};
 use crate::rules::{Pattern, RequestView, Rules};
 use crate::sidecar::{Runtime, Sidecar, SidecarConfig};
 use crate::site::{Resolved, Site};
@@ -612,29 +612,66 @@ struct Ctx {
 }
 
 impl App {
-    /// The status page for `code` closest to `path`, or a plain one.
-    pub async fn status_page(&self, code: StatusCode, path: &str) -> Response {
-        self.status_page_for(code, None, path).await
-    }
-
-    /// The status page for `code` closest to `path`, rendering via SSR when
-    /// the status page itself is request-time (e.g. under an async layout).
-    pub async fn status_page_for(
+    /// The status page for `code` closest to the path of `req`, or a plain
+    /// one. One under an async layout is rendered for the request; when that
+    /// layout fails on a 404, the answer is the 500 page.
+    pub async fn status_page(
         &self,
         code: StatusCode,
-        req: Option<&crate::render::PageRequest>,
-        path: &str,
+        req: &PageRequest,
+        error: Option<&PageError>,
     ) -> Response {
-        self.site.prepare_status(code.as_u16(), path).await;
-        if let Some(ssr_page) = self.site.status_ssr_page(code.as_u16(), path)
-            && let Some(res) = crate::render::render_status(self, &ssr_page, code, req, path).await
-        {
-            return res;
+        match self.status_page_of(code, req, error).await {
+            Ok(r) => r,
+            Err(e) => {
+                let code = StatusCode::INTERNAL_SERVER_ERROR;
+                let mut r = match self.status_page_of(code, req, Some(&e)).await {
+                    Ok(r) => r,
+                    Err(_) => self.status_file(code, req, Some(&e)).await,
+                };
+                r.headers_mut()
+                    .insert("x-krate-error", HeaderValue::from_static("render"));
+                r
+            }
         }
-        let page = match self.site.status_page(code.as_u16(), path) {
+    }
+
+    async fn status_page_of(
+        &self,
+        code: StatusCode,
+        req: &PageRequest,
+        error: Option<&PageError>,
+    ) -> Result<Response, PageError> {
+        self.site.prepare_status(code.as_u16(), &req.path).await;
+        // A missing script or image needs no page of its own.
+        if (req.wants_html() || !crate::url::is_file_like(&req.path))
+            && let Some(page) = self.site.status_ssr_page(code.as_u16(), &req.path)
+            && let Some(res) =
+                crate::render::render_status(self, &page, code, req, error).await?
+        {
+            return Ok(res);
+        }
+        Ok(self.status_file(code, req, error).await)
+    }
+
+    /// The status page as the build wrote it.
+    async fn status_file(
+        &self,
+        code: StatusCode,
+        req: &PageRequest,
+        error: Option<&PageError>,
+    ) -> Response {
+        let page = match self.site.status_page(code.as_u16(), &req.path) {
             Some(f) => crate::files::read_small(&f).await,
             None => None,
         };
+        let page = page.map(|b| {
+            if code == StatusCode::INTERNAL_SERVER_ERROR {
+                crate::render::with_digest(b, error.map_or("", |e| e.digest.as_str()))
+            } else {
+                b
+            }
+        });
         let mut r = match page {
             Some(b) => body::html(code, b),
             None if code == StatusCode::NOT_FOUND => body::text(code, "404 page not found"),
@@ -652,6 +689,10 @@ impl App {
     /// The request body limit (`server.maxBodySize`).
     pub fn max_body(&self) -> u64 {
         self.max_body
+    }
+
+    pub(crate) fn dev(&self) -> bool {
+        self.dev
     }
 
     /// The deployment base path ("" or "/docs").
@@ -673,6 +714,12 @@ impl App {
             "no-cache"
         }
     }
+}
+
+/// The not-found page for a request.
+async fn not_found(app: &App, ctx: &Ctx, path: &str) -> Response {
+    let req = PageRequest::new(&ctx.method, path, &ctx.query, &ctx.headers);
+    app.status_page(StatusCode::NOT_FOUND, &req, None).await
 }
 
 async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAddr>) -> Response {
@@ -1045,7 +1092,8 @@ async fn route_pipeline(
         } else if let Some(rest) = path.strip_prefix(base).filter(|r| r.starts_with('/')) {
             path = rest.to_owned();
         } else {
-            let r = app.status_page(StatusCode::NOT_FOUND, &path).await;
+            let req = PageRequest::new(&parts.method, &path, "", &parts.headers);
+            let r = app.status_page(StatusCode::NOT_FOUND, &req, None).await;
             return (r, raw_path, Vec::new());
         }
     }
@@ -1088,7 +1136,8 @@ async fn route_pipeline(
         }
     }
     if crate::files::has_hidden_segment(&path) {
-        let r = app.status_page(StatusCode::NOT_FOUND, &path).await;
+        let req = PageRequest::new(&parts.method, &path, &query, &parts.headers);
+        let r = app.status_page(StatusCode::NOT_FOUND, &req, None).await;
         return (r, original, Vec::new());
     }
 
@@ -1324,7 +1373,7 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                 return r;
             }
             if path == "/404" || path == "/404/" || path == "/404.html" {
-                return app.status_page(StatusCode::NOT_FOUND, &path).await;
+                return not_found(app, &ctx, &path).await;
             }
             let cc = app.cache_control(&path);
             crate::files::serve_file_with_headers(&ctx.method, &ctx.headers, &f, cc, route_headers)
@@ -1358,7 +1407,7 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                     }
                     r
                 }
-                None => app.status_page(StatusCode::NOT_FOUND, &path).await,
+                None => not_found(app, &ctx, &path).await,
             }
         }
         _ => {
@@ -1373,7 +1422,7 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                 // Unknown URLs 404 at their canonical form.
                 return slash_redirect(&path, &ctx.query);
             }
-            app.status_page(StatusCode::NOT_FOUND, &path).await
+            not_found(app, &ctx, &path).await
         }
     }
 }
@@ -1757,8 +1806,12 @@ async fn run_middleware(
         let msg = v["error"].as_str().unwrap_or("middleware failed");
         krate_diag::errln!("  [krate] middleware error (HTTP {status}): {msg}");
         return Some(
-            app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
-                .await,
+            app.status_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &PageRequest::new(&ctx.method, &ctx.path, &ctx.query, &ctx.headers),
+                None,
+            )
+            .await,
         );
     }
     let pairs = |key: &str| -> Vec<(HeaderName, HeaderValue)> {
@@ -1839,8 +1892,12 @@ async fn run_middleware(
                 v["error"].as_str().unwrap_or("unknown")
             );
             Some(
-                app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
-                    .await,
+                app.status_page(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &PageRequest::new(&ctx.method, &ctx.path, &ctx.query, &ctx.headers),
+                    None,
+                )
+                .await,
             )
         }
     }

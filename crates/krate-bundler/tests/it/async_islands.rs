@@ -10,9 +10,7 @@ use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
@@ -54,9 +52,7 @@ fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
     link_package(
         &root,
         "preact",
-        &krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
     );
     for n in ["react", "react-dom"] {
         link_package(&root, n, &oracle(n));
@@ -515,6 +511,8 @@ fn async_page_islands_hydrate_in_the_browser() {
         &browser,
         serde_json::json!([{ "path": "/", "holdIdle": true, "steps": [
             { "wait": "#react" },
+            // A click before its island is mounted is lost.
+            { "until": "['#inc','#stepper','#react','#layout-toggle'].every((s) => document.querySelector(s).closest('krate-island').__krateHandle)" },
             { "eval": kept, "is": [] },
             { "text": "#title", "is": TITLE },
             // The Krate island: its awaited props, its signal reaching its
@@ -1247,16 +1245,11 @@ fn handlers_from_props_make_an_island_only_where_they_are_on() {
             .unwrap();
         assert_eq!(built.scripts.is_empty(), islands == 0, "{page}: {built:?}");
     }
-    // The server has no `reset` for an error page: no script for it.
+    // An error page that takes `reset` needs the browser for it, another not.
     write(
         root,
         "src/pages/_layout.tsx",
         "export default async function L({ children }: any) { return <div>{children}</div>; }\n",
-    );
-    write(
-        root,
-        "src/pages/error.tsx",
-        "import { Btn } from '../ui/btn';\nexport default function E({ reset }: any) { return <main><button onClick={reset}>a</button><Btn onClick={reset}>b</Btn></main>; }\n",
     );
     let (pages, _) = krate_bundler::app::discover_pages(&cfg.pages_dir);
     let mut error = pages.iter().find(|p| p.route == "/plain/").unwrap().clone();
@@ -1266,13 +1259,25 @@ fn handlers_from_props_make_an_island_only_where_they_are_on() {
     error.html_file = "500.html".into();
     let mut cfg = cfg.clone();
     cfg.pages = Some(vec![error]);
-    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
-    let error = out
-        .pages
-        .iter()
-        .find(|p| p.html_file == "500.html")
-        .unwrap();
-    assert!(error.scripts.is_empty(), "{error:?}");
+    for (props, on, scripts) in [
+        ("{ reset }", "onClick={reset}", true),
+        ("{ error }", "title={error?.name}", false),
+    ] {
+        write(
+            root,
+            "src/pages/error.tsx",
+            &format!(
+                "import {{ Btn }} from '../ui/btn';\nexport default function E({props}: any) {{ return <main><button {on}>a</button><Btn {on}>b</Btn></main>; }}\n"
+            ),
+        );
+        let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let error = out
+            .pages
+            .iter()
+            .find(|p| p.html_file == "500.html")
+            .unwrap();
+        assert_eq!(!error.scripts.is_empty(), scripts, "{error:?}");
+    }
 }
 
 /// What a client component renders is part of its island, and what is loaded
@@ -1371,6 +1376,176 @@ fn lazy_code_of_islands_loads_in_the_browser_when_it_is_used() {
         ]),
     );
     assert_clean(&r);
+}
+
+/// An island that cannot be bundled for the server is left to the browser,
+/// with a warning; the others keep their HTML, on its page and elsewhere.
+#[test]
+fn an_island_the_server_cannot_bundle_leaves_the_others_their_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-left-out");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    for (name, import) in [
+        ("Good", "useState"),
+        ("Fine", "useState"),
+        ("Bad", "useState, createRef"),
+    ] {
+        let extra = if name == "Bad" {
+            "const r = createRef();"
+        } else {
+            ""
+        };
+        write(
+            root,
+            &format!("src/ui/{name}.tsx"),
+            &format!(
+                "import {{ {import} }} from 'react';\n{extra}\nexport function {name}() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{name} {{n}}</button>; }}\n"
+            ),
+        );
+    }
+    let page = |names: &[&str]| {
+        let mut out = String::new();
+        for n in names {
+            out.push_str(&format!("import {{ {n} }} from '../ui/{n}';\n"));
+        }
+        let tags: String = names.iter().map(|n| format!("<{n} />")).collect();
+        format!(
+            "{out}export const dynamic = 'force-dynamic';\nexport default async function P() {{ return <main>{tags}</main>; }}\n"
+        )
+    };
+    write(root, "src/pages/index.tsx", &page(&["Good", "Bad", "Fine"]));
+    write(root, "src/pages/other.tsx", &page(&["Fine"]));
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let found: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8008")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", out.diagnostics);
+    let d = found[0];
+    assert!(
+        d.is_warning() && d.file.ends_with("index.tsx") && d.line == 5,
+        "{d:#?}"
+    );
+    assert!(
+        d.message.contains("Bad.tsx") && d.message.contains("createRef"),
+        "{d:#?}"
+    );
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/");
+    assert!(
+        html.contains(">Good 0</button>") && html.contains(">Fine 0</button>"),
+        "{html}"
+    );
+    assert!(!html.contains("Bad 0"), "{html}");
+    assert!(render("/other/").contains(">Fine 0</button>"));
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// Library components in a page rendered per request: the attributes of a
+/// table head and the query of the pagination links are in the HTML, and
+/// initials need no script.
+#[test]
+fn library_components_are_complete_in_the_server_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-library");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    // A copy, as an install makes it: its modules are below node_modules.
+    copy_dir(
+        &repo().join("packages/components/src"),
+        &root.join("node_modules/@krate/components/src"),
+    );
+    std::fs::copy(
+        repo().join("packages/components/package.json"),
+        root.join("node_modules/@krate/components/package.json"),
+    )
+    .unwrap();
+    write(
+        root,
+        "src/pages/list.tsx",
+        "import { Avatar, LinkButton, Pagination, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><LinkButton variant=\"outline\" href=\"/a\">Go</LinkButton><Table><Table.Header><Table.Row data-id=\"7\"><Table.Head aria-sort=\"ascending\" className=\"wide\">Name</Table.Head></Table.Row></Table.Header></Table><Pagination page={2} total={5} /></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/plain.tsx",
+        "import { Avatar, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><Table><Table.Body><Table.Row><Table.Cell>x</Table.Cell></Table.Row></Table.Body></Table></main>; }\n",
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); const {{ AsyncLocalStorage }} = await import('node:async_hooks'); const store = globalThis[Symbol.for('krate.request.store')] ??= new AsyncLocalStorage(); const searchParams = {{ q: 'a b', page: '2', sort: 'name' }}; process.stdout.write(await store.run({{ url: '/list/?q=a%20b&page=2&sort=name', headers: new Headers(), cookies: new Map(), params: {{}}, searchParams }}, () => m.render({{ searchParams }})));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/list/");
+    for part in [
+        "aria-sort=\"ascending\"",
+        "krate-table-head wide",
+        "data-id=\"7\"",
+        "krate-link-button-outline",
+        "krate-avatar-fallback\">AB<",
+        "q=a+b&amp;sort=name&amp;page=3",
+    ] {
+        assert!(html.contains(part), "no {part}: {html}");
+    }
+    let plain = render("/plain/");
+    assert!(
+        plain.contains(">AB<") && !plain.contains("krate-island"),
+        "{plain}"
+    );
 }
 
 /// What the compiler cannot make an island is reported, with the place.

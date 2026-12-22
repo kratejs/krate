@@ -686,7 +686,7 @@ impl DevSession {
                 source: r.source.clone(),
                 layouts: r.layouts.clone(),
                 html_file: r.html_file(&r.pattern),
-                props: None,
+                props: crate::error_props(r.kind),
                 pattern: None,
             },
             rank: 0,

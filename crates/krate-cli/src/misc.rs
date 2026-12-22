@@ -767,7 +767,7 @@ pub fn inspect(cli: &Cli) -> ExitCode {
     let report = match project.build(&builder, &krate_build::BuildOptions::default()) {
         Ok(r) if r.succeeded() => r,
         Ok(krate_build::BuildReport { diagnostics, .. })
-        | Err(krate_build::BuildFailure { diagnostics }) => {
+        | Err(krate_build::BuildFailure { diagnostics, .. }) => {
             crate::cli::report(&project.root, &diagnostics);
             return fail("Build error", "the build failed");
         }

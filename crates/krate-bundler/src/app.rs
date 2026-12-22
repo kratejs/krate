@@ -67,6 +67,8 @@ pub struct AppConfig {
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
     pub server_bundles: bool,
+    /// The output goes to a host that runs no code of the site.
+    pub static_host: bool,
     /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
@@ -174,6 +176,7 @@ impl AppConfig {
             url_rules: false,
             react_islands: Vec::new(),
             server_bundles: true,
+            static_host: false,
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
@@ -239,12 +242,21 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page of an `error.tsx`. The server renders it without `reset`,
-    /// and answers with its prerendered file when a render fails.
+    /// The page of an `error.tsx`. The server renders it without `reset`
+    /// and `retry`: in the browser they reload the page.
     pub(crate) fn is_error_page(&self) -> bool {
         Path::new(&self.html_file)
             .file_name()
             .is_some_and(|f| f == "500.html")
+    }
+
+    /// The attributes a page gets besides its props.
+    pub(crate) fn handlers(&self) -> &'static str {
+        if self.is_error_page() {
+            " reset={() => location.reload()} retry={() => location.reload()}"
+        } else {
+            ""
+        }
     }
 
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
@@ -1087,7 +1099,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     let _doing = krate_diag::progress::phase("server code", None);
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
                 } else {
-                    Ok(Vec::new())
+                    Ok(Default::default())
                 }
             });
             let srv_routes_handle = scope.spawn(|| {
@@ -1630,6 +1642,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 .join()
                 .expect("server routes thread panicked")?;
             timings.push(("server", t_srv.elapsed()));
+            let (server_bundles, warnings) = server_bundles;
+            diagnostics.extend(warnings);
             Ok::<_, Vec<Diagnostic>>((
                 built,
                 client,
@@ -2057,7 +2071,7 @@ fn compile_page_in<'a>(
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
-        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
+        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props, page.handlers()) {
             Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
             Err(d) => {
                 diagnostics.push(*d);
@@ -2076,12 +2090,11 @@ fn compile_page_in<'a>(
     // layout (`await` in a layout), whose layout runs on the server only.
     let is_async = |i: usize| {
         let m = set.get(i);
-        m.components
-            .entry()
-            .is_some_and(|id| match m.components.get(id).function {
-                krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
-                krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
-            })
+        match m.components.entry() {
+            Some(id) => m.components.get(id).function.is_async(),
+            // It has no JSX: a page that only redirects.
+            None => default_is_async(m.program),
+        }
     };
     // A page rendered per request that does nothing in the browser itself
     // and reaches server code (a database, a private variable) is a server
@@ -2357,16 +2370,26 @@ fn compile_page_in<'a>(
                 // rendered per request. Not one the build could not wholly
                 // evaluate: it may need the browser (localStorage), and
                 // gets its params there.
+                // So is one whose generateMetadata does.
                 let evaluated = ir.unresolved == 0 && ir.declined.is_empty();
-                if ir.examines_params
-                    && evaluated
+                if evaluated
                     && !per_request
                     && !has_async
                     && cfg.server_bundles
+                    && page_route(page).is_some_and(|r| r.is_template())
+                    && (ir.examines_params
+                        || crate::metadata::template_needs_request(
+                            page, tiers, compiler, hosts, cfg,
+                        ))
                 {
-                    per_request = true;
-                    request_time = true;
-                    examines_params = true;
+                    if cfg.static_host {
+                        // As a file: the browser renders it with the params.
+                        diagnostics.push(template_on_static_host(page));
+                    } else {
+                        per_request = true;
+                        request_time = true;
+                        examines_params = true;
+                    }
                 }
                 let uses_cell = std::cell::RefCell::new(Vec::new());
                 let failed = std::cell::RefCell::new(Vec::new());
@@ -2663,6 +2686,33 @@ fn compile_page_in<'a>(
         plugin_styles,
         stylesheets: reached.stylesheets,
     }
+}
+
+/// Whether the default export of a module is an async function.
+fn default_is_async(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind as Kind, Expression, Statement};
+    let of = |e: &Expression<'_>| match e.get_inner_expression() {
+        Expression::FunctionExpression(f) => f.r#async,
+        Expression::ArrowFunctionExpression(a) => a.r#async,
+        _ => false,
+    };
+    program.body.iter().any(|s| match s {
+        Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+            Kind::FunctionDeclaration(f) => f.r#async,
+            // `const Page = async () => ...; export default Page`.
+            Kind::Identifier(id) => program.body.iter().any(|s| match s {
+                Statement::FunctionDeclaration(f) => {
+                    f.r#async && f.id.as_ref().is_some_and(|n| n.name == id.name)
+                }
+                Statement::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                    d.id.get_identifier_name() == Some(id.name) && d.init.as_ref().is_some_and(of)
+                }),
+                _ => false,
+            }),
+            other => other.as_expression().is_some_and(of),
+        },
+        _ => false,
+    })
 }
 
 /// `html` without the region and list markers of hydration
@@ -3106,6 +3156,13 @@ fn hydration_entry(
             ));
             "props".to_owned()
         }
+        // The server puts the digest of the failure in the document.
+        (None, Some(p)) if c.page.is_error_page() => {
+            out.push_str(&format!(
+                "const data = document.getElementById('__krate_error');\nconst props = {p};\nprops.error.digest = data ? JSON.parse(data.textContent).digest : '';\nprops.reset = props.retry = () => location.reload();\n"
+            ));
+            "props".to_owned()
+        }
         (None, Some(p)) => p.clone(),
         (None, None) => "{}".to_owned(),
     };
@@ -3358,9 +3415,21 @@ fn page_pathname(page: &Page, params: &[(String, krate_ir::RouteParam)]) -> Stri
     out
 }
 
+/// The fallback template of a page that depends on what its params say, on
+/// a host that cannot render it.
+fn template_on_static_host(page: &Page) -> Diagnostic {
+    Diagnostic::error(format!(
+        "{} depends on what its params say, and a static host cannot render it for a URL the build did not list: the file for those URLs has placeholders for the params, which the browser replaces only on a page with client code",
+        page.route
+    ))
+    .with_severity(Severity::Warning)
+    .with_span(page.source.to_string_lossy(), 0, 0)
+    .with_hint("list the params in generateStaticParams (each becomes a page of its own), or deploy to a target that runs the site's code: node, docker, vercel, netlify or cloudflare")
+}
+
 /// The name of a `[id]`, `[...slug]` or `[[...slug]]` segment and whether
 /// it takes the rest of the path.
-fn route_param(seg: &str) -> Option<(&str, bool)> {
+pub(crate) fn route_param(seg: &str) -> Option<(&str, bool)> {
     let inner = seg.strip_prefix('[')?.strip_suffix(']')?;
     let inner = inner
         .strip_prefix('[')
@@ -3391,6 +3460,28 @@ fn mark_json_placeholders(html: String) -> String {
         out.push_str(before);
         let end = value.find('"').unwrap_or(value.len());
         out.push_str(&value[..end].replace(PLACEHOLDER, PLACEHOLDER_JSON));
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Marks the placeholders in the attributes of head tags that are URLs.
+pub(crate) fn mark_url_placeholders(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(at) = rest.find("=\"") {
+        let (before, value) = rest.split_at(at + 2);
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        let url = ["/", "http://", "https://"]
+            .iter()
+            .any(|p| value.starts_with(p));
+        if url {
+            out.push_str(&value[..end].replace(PLACEHOLDER, PLACEHOLDER_URL));
+        } else {
+            out.push_str(&value[..end]);
+        }
         rest = &value[end..];
     }
     out.push_str(rest);

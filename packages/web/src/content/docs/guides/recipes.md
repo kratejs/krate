@@ -1,6 +1,6 @@
 ---
 title: Recipes
-description: Working pieces to copy into an app - a list with create, edit and delete, a search kept in the URL, an empty state and a copy button.
+description: Working pieces to copy into an app - a list with create, edit and delete, a search kept in the URL, an empty state, a copy button, a photo upload and a dashboard.
 ---
 
 # Recipes
@@ -234,6 +234,286 @@ export default function CopyButton({ text }: { text: string }) {
 `navigator.clipboard` exists only on HTTPS and `localhost`, and the browser may
 refuse it, so the button has a failed state. The label sits in an `aria-live`
 region: a screen reader hears "Copied".
+
+## Photo upload
+
+[`FileUpload`](/docs/reference/component-library/#file-upload) is a native file
+input with a drop area, previews and checks. The form around it posts the files to a
+server action, with or without JavaScript:
+
+```tsx
+// src/pages/upload.tsx
+import { FileUpload } from "@krate/components";
+import { useActionState } from "react";
+import { uploadPhotos, type UploadState } from "../actions/photos";
+
+const start: UploadState = {};
+
+export default function Upload() {
+  const [state, upload, pending] = useActionState(uploadPhotos, start, "/upload/");
+  return (
+    <main>
+      <h1>Photos</h1>
+      <form action={upload} encType="multipart/form-data">
+        <FileUpload
+          name="photos"
+          multiple
+          accept="image/png,image/jpeg,image/webp"
+          maxSize={2 * 1024 * 1024}
+          maxFiles={4}
+          description="Up to 4 images of 2 MB"
+        />
+        <button disabled={pending}>{pending ? "Uploading" : "Upload"}</button>
+      </form>
+      <p role="status">{state.error ?? state.message}</p>
+    </main>
+  );
+}
+```
+
+The action checks everything again, because a request need not come from the form:
+
+```ts
+// src/actions/photos.ts
+"use server";
+
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const folder = join(process.cwd(), "uploads");
+const types: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+const maxSize = 2 * 1024 * 1024;
+
+export interface UploadState {
+  message?: string;
+  error?: string;
+}
+
+export async function uploadPhotos(_previous: UploadState, form: FormData): Promise<UploadState> {
+  const files = form.getAll("photos").filter((f): f is File => f instanceof File && f.size > 0);
+  if (files.length === 0) return { error: "Choose at least one photo" };
+  if (files.length > 4) return { error: "No more than 4 photos" };
+  const bad = files.find((f) => !types[f.type] || f.size > maxSize);
+  if (bad) return { error: `${bad.name} is not a PNG, JPEG or WebP image of up to 2 MB` };
+
+  await mkdir(folder, { recursive: true });
+  for (const file of files) {
+    // A name of our own: never the one the visitor sent.
+    const name = `${crypto.randomUUID()}.${types[file.type]}`;
+    await writeFile(join(folder, name), new Uint8Array(await file.arrayBuffer()));
+  }
+  return { message: files.length === 1 ? "1 photo saved" : `${files.length} photos saved` };
+}
+```
+
+A request may have 1 MB unless the config says otherwise:
+
+```ts
+// krate.config.ts
+export default {
+  // Four photos of 2 MB and the rest of the form. The default is 1 MB.
+  server: { maxBodySize: 9 * 1024 * 1024 },
+};
+```
+
+- `encType` is for a browser without JavaScript, which would send only the file names.
+  The answer then appears in a notice at the top of the form.
+- The type a browser sends is only a claim. Before you show uploads to others, decode
+  them with an image library, and serve them from a folder or a host of their own.
+- A platform function has no disk that stays. Write to object storage there, and
+  mind the platform's own limit on the size of a request.
+- For a progress bar, send the files yourself: see
+  [File upload](/docs/reference/component-library/#file-upload).
+
+## Dashboard
+
+A layout with the [app sidebar](/docs/reference/component-library/#app-sidebar), an
+overview, a list and a page per entry. The layout asks for the user, so every page
+under `dashboard/` is behind the login:
+
+```ts
+// src/lib/session.ts
+import { cookies, redirect } from "@krate/runtime/server";
+
+/** The signed-in user; sends everyone else to the login page. */
+export async function requireUser(): Promise<{ name: string }> {
+  const name = (await cookies()).get("user")?.value;
+  if (!name) redirect("/login/");
+  return { name };
+}
+```
+
+```tsx
+// src/pages/dashboard/_layout.tsx
+import { Icon } from "@krate/runtime";
+import { Sidebar } from "@krate/components";
+import type { ReactNode } from "react";
+import { requireUser } from "../../lib/session";
+
+export default async function DashboardLayout({ children }: { children: ReactNode }) {
+  const user = await requireUser();
+  return (
+    <Sidebar.Layout>
+      <Sidebar>
+        <Sidebar.Header>Acme</Sidebar.Header>
+        <Sidebar.Content>
+          <Sidebar.Group label="Shop">
+            <Sidebar.Item href="/dashboard/" icon={<Icon name="lucide:house" />} exact>
+              Overview
+            </Sidebar.Item>
+            <Sidebar.Item href="/dashboard/orders/" icon={<Icon name="lucide:package" />}>
+              Orders
+            </Sidebar.Item>
+          </Sidebar.Group>
+        </Sidebar.Content>
+        <Sidebar.Footer>
+          <span className="krate-sidebar-text">{user.name}</span>
+        </Sidebar.Footer>
+      </Sidebar>
+      <Sidebar.Inset>
+        <header>
+          <Sidebar.Trigger />
+        </header>
+        <main>{children}</main>
+      </Sidebar.Inset>
+    </Sidebar.Layout>
+  );
+}
+```
+
+```ts
+// src/lib/orders.ts
+export interface Order {
+  id: string;
+  customer: string;
+  total: number;
+  state: "open" | "paid";
+}
+
+// Stands in for your database.
+const orders: Order[] = [
+  { id: "1042", customer: "Ada", total: 48, state: "open" },
+  { id: "1041", customer: "Grace", total: 120, state: "paid" },
+  { id: "1040", customer: "Linus", total: 32, state: "paid" },
+];
+
+export async function listOrders(): Promise<Order[]> {
+  return orders;
+}
+
+export async function findOrder(id: string): Promise<Order | undefined> {
+  return orders.find((order) => order.id === id);
+}
+```
+
+```tsx
+// src/pages/dashboard/index.tsx
+import { Card } from "@krate/components";
+import { listOrders } from "../../lib/orders";
+
+export const dynamic = "force-dynamic";
+
+export default async function Overview() {
+  const orders = await listOrders();
+  const paid = orders.filter((order) => order.state === "paid");
+  const revenue = paid.reduce((sum, order) => sum + order.total, 0);
+  return (
+    <>
+      <h1>Overview</h1>
+      <div className="stats">
+        <Card title="Revenue" titleAs="h2">
+          ${revenue}
+        </Card>
+        <Card title="Open orders" titleAs="h2">
+          {orders.length - paid.length}
+        </Card>
+      </div>
+    </>
+  );
+}
+```
+
+```tsx
+// src/pages/dashboard/orders/index.tsx
+import { Badge, Table } from "@krate/components";
+import { Link } from "@krate/runtime";
+import { listOrders } from "../../../lib/orders";
+
+export const dynamic = "force-dynamic";
+
+export default async function Orders() {
+  const orders = await listOrders();
+  return (
+    <>
+      <h1>Orders</h1>
+      <Table>
+        <Table.Header>
+          <Table.Row>
+            <Table.Head>Order</Table.Head>
+            <Table.Head>Customer</Table.Head>
+            <Table.Head>State</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {orders.map((order) => (
+            <Table.Row key={order.id}>
+              <Table.Cell>
+                <Link href={`/dashboard/orders/${order.id}/`}>{order.id}</Link>
+              </Table.Cell>
+              <Table.Cell>{order.customer}</Table.Cell>
+              <Table.Cell>
+                <Badge>{order.state}</Badge>
+              </Table.Cell>
+            </Table.Row>
+          ))}
+        </Table.Body>
+      </Table>
+    </>
+  );
+}
+```
+
+```tsx
+// src/pages/dashboard/orders/[id].tsx
+import { notFound } from "@krate/runtime/server";
+import { findOrder } from "../../../lib/orders";
+
+export const dynamic = "force-dynamic";
+
+export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
+  const order = await findOrder((await params).id);
+  if (!order) notFound();
+  return (
+    <>
+      <h1>Order {order.id}</h1>
+      <p>
+        {order.customer} pays ${order.total}
+      </p>
+    </>
+  );
+}
+```
+
+```css
+/* In your stylesheet */
+.krate-sidebar-layout main {
+  padding: 1.5rem;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+}
+```
+
+- The router marks the sidebar's current entry; `exact` keeps Overview from being
+  marked on the pages below it.
+- `force-dynamic` renders the pages for each request, so the numbers are current.
+- The cookie stands in for your login: a visitor can write any name into it. Use
+  [Authentication](/docs/features/authentication/), and check the user in each
+  server action too, because an action can be called without the page.
+- `notFound()` answers 404 with your 404 page for an order that does not exist.
 
 ## Related
 

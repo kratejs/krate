@@ -526,7 +526,9 @@ const STREAM_SWAP: &str = r#"const __KRATE_SWAP = "<script>window.$kh=window.$kh
 
 const PAGE_ADAPTER: &str = r#"function __kratePage(mod, holes) {
   const out = Object.assign({}, mod);
-  out.default = async (props) => ({ __raw: String((await mod.render(props)) ?? '') });
+  // An error page renders again without the layouts that fail.
+  const render = (props) => (props.error && mod.renderError ? mod.renderError(props) : mod.render(props));
+  out.default = async (props) => ({ __raw: String((await render(props)) ?? '') });
   const segs = Array.isArray(mod.__krateMetadata) ? mod.__krateMetadata : [];
   out.__krateMetadata = segs.slice(0, -1).map((m) => ({ mod: m, file: 'layout' }));
   for (const id of holes) {
@@ -630,6 +632,9 @@ pub fn build_server_bundle(
     let mut html500 = String::new();
     let mut segments: BTreeMap<String, Value> = BTreeMap::new();
     let mut segment_pages = serde_json::Map::new();
+    // The ones that render per request, by the route of their bundle.
+    let mut dynamic: BTreeMap<String, Value> = BTreeMap::new();
+    let bundled: BTreeSet<String> = arr("serverBundles").iter().map(|b| s(b, "route")).collect();
     for sp in arr("statusPages") {
         let code = sp.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
         let dir = s(&sp, "dir");
@@ -639,7 +644,7 @@ pub fn build_server_bundle(
         if key.is_empty() {
             match code {
                 404 => html404 = html.clone(),
-                500 => html500 = html.clone(),
+                500 => html500 = html.replace(krate_diag::ERROR_DIGEST, ""),
                 _ => {}
             }
         }
@@ -654,6 +659,16 @@ pub fn build_server_bundle(
             .entry(key.clone())
             .or_insert_with(|| json!({ "key": key, "dir": if key.is_empty() { "/".to_owned() } else { format!("/{key}") } }));
         e[role] = file.clone().into();
+        let route = s(&sp, "route");
+        if s(&sp, "mode") != "ssg" && bundled.contains(&route) {
+            match e["dynamic"].as_array_mut() {
+                Some(d) => d.push(role.into()),
+                None => e["dynamic"] = json!([role]),
+            }
+            dynamic.insert(route, sp.clone());
+        }
+        // The handler's own place for it.
+        let html = html.replace(krate_diag::ERROR_DIGEST, "__KRATE_ERR_DIGEST__");
         segment_pages.insert(file, html.into());
     }
 
@@ -665,10 +680,9 @@ pub fn build_server_bundle(
     for (i, b) in arr("serverBundles").iter().enumerate() {
         let path = s(b, "route");
         let route = route_of(&path);
-        let Some(p) = by_path.get(&path) else {
-            // A not-found or error page under an async layout has a bundle
-            // too. It is answered from its prerendered file (segmentPages),
-            // as `krate start` does.
+        let segment = dynamic.get(&path);
+        let Some(p) = segment.or_else(|| by_path.get(&path)) else {
+            // A site built before status pages had their mode.
             if is_status_page(&path) {
                 continue;
             }
@@ -681,6 +695,9 @@ pub fn build_server_bundle(
         let (shell, holes) = convert_shell(&read(&out_dir.join(&file))?);
         let key = s(b, "file");
         let mut page = json!({ "route": route, "mode": mode, "bundlePath": key, "segDir": seg_dir(&s(p, "source")) });
+        if segment.is_some() {
+            page["segment"] = true.into();
+        }
         if let Some(r) = p.get("revalidate").and_then(|v| v.as_u64()) {
             page["revalidate"] = r.into();
         }
@@ -695,7 +712,10 @@ pub fn build_server_bundle(
                     .collect(),
             );
         }
-        plan.exclude.push(file);
+        // A static host answers with the file of a status page.
+        if segment.is_none() {
+            plan.exclude.push(file);
+        }
         imports.push_str(&format!(
             "import * as P{i} from {};\n",
             js(&out_dir.join(&key).to_string_lossy())
@@ -706,7 +726,9 @@ pub fn build_server_bundle(
             js(&key),
             ids.join(", ")
         ));
-        plan.server_paths.push(route_to_glob(&route));
+        if segment.is_none() {
+            plan.server_paths.push(route_to_glob(&route));
+        }
     }
 
     // API routes: keyed like the handler's file keys ("users/[id]").

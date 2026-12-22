@@ -1,5 +1,5 @@
+import { ThemeToggle } from "@krate/components";
 import ResetData from "../../components/ResetData";
-import ThemeSwitch from "../../components/ThemeSwitch";
 import { requireUser } from "../../lib/session";
 
 export const metadata = { title: "Settings - __PROJECT_DISPLAY_NAME__", description: "Appearance, account and data." };
@@ -18,7 +18,7 @@ export default async function Settings() {
           <h2>Appearance</h2>
           <p className="muted">Light, dark, or what your system uses. Kept in this browser.</p>
         </div>
-        <ThemeSwitch />
+        <ThemeToggle />
       </section>
       <section className="panel setting">
         <div>

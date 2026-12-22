@@ -1678,6 +1678,20 @@ Method:
     icons its modules can name, filled in after bundling, with the static
     render's markup and KR8840 for a name on a tag that does not exist.
     Test: `icons_in_pages_rendered_by_a_server_bundle`.
+  - An island that cannot be bundled for the server is left to the
+    browser on its own (KR8008 with the module and the reason; Go drops
+    them all without a message): `bundle_with_islands` in
+    `server_islands.rs` halves the set until it has the ones that fail.
+    Test: `an_island_the_server_cannot_bundle_leaves_the_others_their_html`.
+  - Not-found and error pages (`App::status_page`, `render_status`):
+    under an async layout they render for the request, the error page too
+    (Go prerenders that one without the layout). `renderError` of its
+    bundle leaves out the layouts that fail. The digest is made in
+    `sidecar.mjs`; a prerendered error page has a placeholder for it
+    (`krate_diag::ERROR_DIGEST`). An error page that takes `reset` or
+    `retry` hydrates, and both reload. Tests: serve `status_pages`.
+    Deploy targets do the same through `segments[].dynamic`; there a
+    not-found page whose layout fails is still its prerendered file.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,
@@ -2663,6 +2677,32 @@ first, the path kept below the target's, the browser's Host kept. Beyond Go:
 a rule that cannot be used is reported instead of skipped in silence, a 502
 says which target failed, and a path that climbs out of its prefix (also
 encoded) is a 400.
+
+### Server actions called on the server
+
+A server bundle holds a `"use server"` module as written, plus one call that
+marks its functions with their id, URL and `bind` (`krate:server-action`,
+`krate_bundler::actions`), so a server component that calls one runs it in the
+render. Browser bundles, and the Preact and React islands a server bundle
+renders, keep the proxies. The server form of an inline action is the function
+itself; its captured values are sealed when a form or a client component reads
+the URL, not when it is declared. Go gives server components the proxy.
+
+### Fallback templates: metadata and static hosts
+
+`generateMetadata` of a template (its own or a layout's) runs in the static
+evaluator with placeholders, `async` and `await` taken out. When it only writes
+its params the tags are in the file (`__KRATE_PARAMURL_` in URLs); when it
+examines one, or the evaluator cannot tell, the route renders per request, like
+a page that does. For a host that runs no code (`Builder::static_host`: gh-pages,
+`--static-only`, `output: "static"`, a platform that cannot run the project) such
+a route stays a file and the build warns with its name.
+
+### Active links in the browser
+
+`js/router.js` marks the links of the document when it starts and after a
+navigation, and has `mark(el)`, which the runtime's `<Link>` and the islands' one
+call for each link they make.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 

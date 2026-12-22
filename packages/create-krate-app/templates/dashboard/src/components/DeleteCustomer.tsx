@@ -2,7 +2,6 @@
 import { useState } from "react";
 import { useRouter } from "@krate/runtime";
 import { Button, confirm, toast } from "@krate/components";
-import { DeleteIcon } from "./icons";
 import { deleteCustomer, restoreCustomer } from "../actions/customers";
 
 interface Props {
@@ -55,7 +54,7 @@ export default function DeleteCustomer({ id, name, leaveTo }: Props) {
     </Button>
   ) : (
     <Button variant="ghost" size="icon" loading={busy} onClick={remove} aria-label={`Delete ${name}`}>
-      <DeleteIcon />
+      <Icon name="lucide:trash-2" width="18" height="18" />
     </Button>
   );
 }

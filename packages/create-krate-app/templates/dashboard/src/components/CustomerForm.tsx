@@ -1,6 +1,6 @@
 "use client";
 import { useActionState } from "react";
-import { Form, NativeSelect, RadioGroup } from "@krate/components";
+import { Form, LinkButton, NativeSelect, RadioGroup } from "@krate/components";
 import { saveCustomer } from "../actions/customers";
 import { MAX_SEATS, PLANS, STATUSES, type Customer } from "../lib/customer";
 import { capitalize, formatMoney } from "../lib/format";
@@ -50,7 +50,7 @@ export default function CustomerForm({ customer, submitLabel }: { customer?: Cus
       </Form.Field>
       <div className="actions">
         <Form.Submit loading={pending}>{submitLabel}</Form.Submit>
-        <Link className="button-link quiet" href="/dashboard/customers">Cancel</Link>
+        <LinkButton variant="ghost" href="/dashboard/customers">Cancel</LinkButton>
       </div>
     </Form>
   );

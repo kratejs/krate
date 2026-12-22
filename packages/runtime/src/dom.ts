@@ -459,6 +459,12 @@ function linkHref(href: unknown): unknown {
   return href;
 }
 
+/** Sets a link's URL; the client router, once it is there, marks it when it is active. */
+function setLinkHref(el: Element, href: unknown): void {
+  setAttr(el, 'href', href);
+  (globalThis as { [k: symbol]: { mark?: (el: Element) => void } | undefined })[Symbol.for('krate.router')]?.mark?.(el);
+}
+
 // Props applied once the element's children are in place: its ref (React
 // attaches refs in the commit) and a select's value (it needs the options).
 function isLate(el: Element, key: string): boolean {
@@ -469,13 +475,15 @@ function isLate(el: Element, key: string): boolean {
 function applyProps(el: Element, props: Record<string, unknown>, late?: boolean, adopting?: boolean): void {
   for (const key in props) {
     if (late !== undefined && isLate(el, key) !== late) continue;
-    const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
+    const link = key === 'href' && isLinkProps(props);
+    const value = link ? linkHref(props[key]) : props[key];
+    const set = link && 'data-krate-link' in props ? (v: unknown) => setLinkHref(el, v) : (v: unknown) => setAttr(el, key, v);
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
     } else if (typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref') {
-      trackEffect(el, createEffect(() => setAttr(el, key, (value as () => unknown)())));
+      trackEffect(el, createEffect(() => set((value as () => unknown)())));
     } else {
-      setAttr(el, key, value);
+      set(value);
     }
   }
   // An adopted element keeps the server's markup, as React's hydration
@@ -513,7 +521,8 @@ export function krateSpread(el: Element, get: () => Record<string, unknown> | nu
         if (key === 'children' || key === 'key' || key === 'dangerouslySetInnerHTML') continue;
         next.add(key);
         const isLink = key === 'href' && (isLinkProps(props) || (el.hasAttribute('data-krate-link') && !('data-krate-no-base' in props)));
-        setAttr(el, key, isLink ? linkHref(props[key]) : props[key]);
+        if (isLink) setLinkHref(el, linkHref(props[key]));
+        else setAttr(el, key, props[key]);
       }
       spreadKeys.set(el, next);
     })

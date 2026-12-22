@@ -3,7 +3,7 @@
 //! in the hydrated page (`KRATE_BROWSER=chromium`, `firefox`, `webkit`, or a
 //! comma-separated list).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -267,29 +267,8 @@ async fn in_browsers(name: &str, base: &str) {
     }
     let root = project(name, base);
     let s = Running::start_with(&root, |c| c.base_path = base.into()).await;
-    drive(s.addr, base, &engines).await;
+    drive(s.addr, base, &engines, &cases()).await;
     s.stop().await;
-}
-
-/// Checks every case in each engine.
-async fn drive(addr: std::net::SocketAddr, base: &str, engines: &str) {
-    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        let out = tokio::process::Command::new("node")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/route_params.mjs"))
-            .arg(format!("http://{addr}{base}"))
-            .arg(engine)
-            .arg(cases().to_string())
-            .output()
-            .await
-            .expect("node");
-        assert!(
-            out.status.success(),
-            "{engine}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let problems: Vec<String> = serde_json::from_slice(&out.stdout).expect("result");
-        assert!(problems.is_empty(), "{engine}:\n{}", problems.join("\n"));
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,7 +296,7 @@ async fn params_reach_the_live_page_in_dev() {
         let _ = stopped.await;
     }));
     let addr = started.await.expect("the dev server started");
-    drive(addr, "", &engines).await;
+    drive(addr, "", &engines, &cases()).await;
     let _ = stop.send(());
     dev.await.unwrap().unwrap();
 }
@@ -436,4 +415,106 @@ fn a_template_escapes_a_param_for_its_place() {
         ),
         "__KRATE_PARAM_b__ 1 __KRATE_PARAM_c__ __KRATE_PARAMX"
     );
+}
+
+/// `generateMetadata` for a URL the build did not list: one that only writes
+/// its params is in the file, any other runs per request.
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_of_unlisted_params() {
+    if !prerequisites() {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-params-meta");
+    let _ = std::fs::remove_dir_all(&root);
+    let page =
+        "export default function P({ params }) { return <main><h1>{params.id}</h1></main>; }\n";
+    let listed = "export const generateStaticParams = () => [{ id: 'x' }];\nexport const dynamicParams = true;\n";
+    let look = format!(
+        "import {{ posts }} from '../../posts';\n{listed}export async function generateMetadata({{ params }}) {{ const {{ id }} = await params; const p = posts.find((p) => p.id === id); return {{ title: p ? p.title : 'None' }}; }}\n{page}"
+    );
+    let plain = format!(
+        "{listed}export async function generateMetadata({{ params }}, parent) {{ const {{ id }} = await params; return {{ title: `Post ${{id}}`, description: 'About ' + id, alternates: {{ canonical: '/plain/' + id }} }}; }}\n{page}"
+    );
+    for (rel, text) in [
+        (
+            "package.json",
+            r#"{"name":"meta","private":true,"type":"module"}"#,
+        ),
+        (
+            "src/posts.ts",
+            "export const posts = [{ id: 'x', title: 'Ex' }, { id: 'new', title: 'New one' }];\n",
+        ),
+        ("src/pages/look/[id].tsx", look.as_str()),
+        ("src/pages/plain/[id].tsx", plain.as_str()),
+        (
+            "src/pages/laid/_layout.tsx",
+            "export function generateMetadata({ params }) { return { title: params.id.toUpperCase() }; }\nexport default function L({ children }) { return <div>{children}</div>; }\n",
+        ),
+        ("src/pages/laid/[id].tsx", page),
+    ] {
+        write(&root, rel, text);
+    }
+    let dst = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
+    krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    let s = Running::start(&root).await;
+    for (path, want) in [
+        ("/look/x/", "<title>Ex</title>"),
+        ("/look/new/", "<title>New one</title>"),
+        ("/look/zz/", "<title>None</title>"),
+        ("/laid/ab/", "<title>AB</title>"),
+        ("/plain/x/", "<title>Post x</title>"),
+        (
+            "/plain/caf%C3%A9%22%3C/",
+            "<title>Post caf\u{e9}&quot;&lt;</title>",
+        ),
+        (
+            "/plain/caf%C3%A9%22%3C/",
+            "content=\"About caf\u{e9}&quot;&lt;\"",
+        ),
+        ("/plain/caf%C3%A9%22%3C/", "/plain/caf%C3%A9%22%3C"),
+    ] {
+        let h = get(&s.url(path), &[]).await.text();
+        assert!(h.contains(want), "{path}: {want} is not in {h}");
+        assert!(!h.contains("__KRATE_PARAM"), "{path}: {h}");
+    }
+    s.stop().await;
+    let mode = |route: &str| {
+        let m = std::fs::read_to_string(root.join("dist/.krate/manifest.json")).unwrap();
+        let m: Value = serde_json::from_str(&m).unwrap();
+        let t = m["templates"].as_array().unwrap().iter();
+        let mut t = t.filter(|t| t["path"] == route);
+        t.next().unwrap()["mode"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(mode("/plain/[id]/"), "ssg");
+    assert_eq!(mode("/look/[id]/"), "ssr");
+    assert_eq!(mode("/laid/[id]/"), "ssr");
+
+    // On a host that runs no code every route stays a file, with a warning.
+    let mut builder = krate_build::Builder::for_project(&root, config(&root));
+    builder.static_host = true;
+    let report = builder.build(&Default::default()).unwrap();
+    let named: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("a static host cannot render it"))
+        .map(|d| d.message.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        ["/laid/[id]/", "/look/[id]/"],
+        "{:#?}",
+        report.diagnostics
+    );
+    for r in ["/plain/[id]/", "/look/[id]/", "/laid/[id]/"] {
+        assert_eq!(mode(r), "ssg");
+    }
+    let dist = root.join("dist");
+    assert!(krate_build::deploy::server_features(&dist).is_empty());
+    let cfg = krate_config::Config::default_for(&root);
+    krate_build::deploy::emit("gh-pages", &cfg, &root, &dist, false).unwrap();
+    assert!(dist.join("look/[id]/index.html").is_file());
 }

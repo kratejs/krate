@@ -25,7 +25,8 @@ pub fn run(cli: &Cli) -> ExitCode {
     }
     project.config.deploy.target.clone_from(&target);
     let (root, cfg) = (&project.root, &project.config);
-    let builder = project.builder();
+    let mut builder = project.builder();
+    builder.static_host = deploy::is_static_host(&target, cfg, static_only);
     let out = builder.out_dir();
     krate_diag::outln!(
         "{C_BOLD}{C_CYAN}  Building {} -> {}{C_RESET}",

@@ -44,9 +44,13 @@ fn import_of(page: &Path) -> Result<String, Box<Diagnostic>> {
         .map_err(|e| Box::new(Diagnostic::error(format!("{}: {e}", page.display()))))
 }
 
-/// The wrapper that renders `page` with `props` (a JSON object): its path
-/// and source.
-pub(crate) fn props_wrapper(page: &Path, props: &str) -> Result<(String, String), Box<Diagnostic>> {
+/// The wrapper that renders `page` with `props` (a JSON object) and the
+/// attributes `handlers`: its path and source.
+pub(crate) fn props_wrapper(
+    page: &Path,
+    props: &str,
+    handlers: &str,
+) -> Result<(String, String), Box<Diagnostic>> {
     let value: serde_json::Value = serde_json::from_str(props).map_err(|e| {
         Box::new(Diagnostic::error(format!(
             "page props of {}: {e}",
@@ -74,7 +78,7 @@ pub(crate) fn props_wrapper(page: &Path, props: &str) -> Result<(String, String)
         attrs.push_str(&format!(" {k}={{{v}}}"));
     }
     let src = format!(
-        "import KratePage from {};\nexport default function KratePageProps() {{ return <KratePage{attrs} />; }}\n",
+        "import KratePage from {};\nexport default function KratePageProps() {{ return <KratePage{attrs}{handlers} />; }}\n",
         import_of(page)?
     );
     Ok((wrapper_path(page, "props"), src))
@@ -171,6 +175,7 @@ impl Evaluation<'_> {
                 self.tiers,
                 self.compiler,
                 self.hosts,
+                None,
             )
             .ok()
             .filter(|v| accept(v))
@@ -285,9 +290,95 @@ pub struct ScriptEnv {
     pub modules: krate_jseval::ModuleCache,
 }
 
+/// What `generateMetadata` of the module at `path` returns for a route's
+/// fallback template (`route` and `params` hold placeholders), when it does no
+/// more with a param than write it. None when it does, or when the static
+/// evaluator cannot tell (a fetch, searchParams): then only a call with the
+/// request's params is right.
+pub(crate) fn template_metadata(
+    path: &Path,
+    route: &krate_ir::PageRoute,
+    params: &serde_json::Value,
+    parent: &serde_json::Map<String, serde_json::Value>,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+    hosts: Option<&dyn crate::sources::HostProvider>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const NAME: &str = "generateMetadata";
+    let name = path.to_string_lossy();
+    let source = compiler.prepare(&name, compiler.read(&name).ok()?);
+    let slice = crate::slice::slice_module(path, &source, &[NAME])?;
+    let source = without_async(&name, &slice.source);
+    let parent = serde_json::to_string(parent).ok()?;
+    let call = format!("{NAME}({{ params: {params} }}, {parent})");
+    match static_eval(
+        path,
+        Some(&source),
+        NAME,
+        &call,
+        tiers,
+        compiler,
+        hosts,
+        Some(route),
+    ) {
+        Ok(serde_json::Value::Object(m)) => Some(m),
+        _ => None,
+    }
+}
+
+/// `source` without the `async` of its functions and its `await`s. With
+/// values that are no promises both run the same; what does wait (an imported
+/// async function, `.then()`) the static evaluator declines.
+fn without_async(path: &str, source: &str) -> String {
+    use oxc_ast::ast::{ArrowFunctionExpression, AwaitExpression, Function};
+    use oxc_ast_visit::{Visit, walk};
+    struct Words<'s>(&'s str, Vec<(usize, usize)>);
+    impl Words<'_> {
+        fn drop(&mut self, at: u32, word: &str) {
+            let at = at as usize;
+            if self.0[at..].starts_with(word) {
+                self.1.push((at, at + word.len()));
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Words<'_> {
+        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if f.r#async && !f.generator {
+                self.drop(f.span.start, "async");
+            }
+            walk::walk_function(self, f, flags);
+        }
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            if f.r#async {
+                self.drop(f.span.start, "async");
+            }
+            walk::walk_arrow_function_expression(self, f);
+        }
+        fn visit_await_expression(&mut self, e: &AwaitExpression<'a>) {
+            self.drop(e.span.start, "await");
+            walk::walk_await_expression(self, e);
+        }
+    }
+    let alloc = Allocator::default();
+    let st = oxc_span::SourceType::from_path(path)
+        .unwrap_or_default()
+        .with_module(true);
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    let mut words = Words(source, Vec::new());
+    words.visit_program(&ret.program);
+    let mut out = source.to_owned();
+    words.1.sort_unstable();
+    for (start, end) in words.1.into_iter().rev() {
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
 /// Evaluates `generateStaticParams` with the static evaluator: of the
 /// page's `slice` (standing at the page's place), or imported from the
-/// page itself.
+/// page itself. With the `route` of a fallback template it fails when the
+/// value depends on what a param says.
+#[allow(clippy::too_many_arguments)]
 fn static_eval(
     page: &Path,
     slice: Option<&str>,
@@ -296,6 +387,7 @@ fn static_eval(
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
     hosts: Option<&dyn crate::sources::HostProvider>,
+    route: Option<&krate_ir::PageRoute>,
 ) -> Result<serde_json::Value, String> {
     let ctx = IrContext::default();
     let alloc = Allocator::default();
@@ -316,8 +408,19 @@ fn static_eval(
         .map_err(|_| "the page does not parse".to_owned())?;
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
     let host_modules = hosts.map(|h| h.for_page(&format!("params:{}", page.display())));
-    let ir = krate_ir::compile_page_with(&ctx, &alloc, &set, id, &[], host_modules.as_deref())
-        .map_err(|e| e.to_string())?;
+    let ir = krate_ir::compile_page_routed(
+        &ctx,
+        &alloc,
+        &set,
+        id,
+        &[],
+        host_modules.as_deref(),
+        route.cloned(),
+    )
+    .map_err(|e| e.to_string())?;
+    if ir.examines_params {
+        return Err("it depends on what a param says".to_owned());
+    }
     let html = krate_ir::html::render_page(&ir, Default::default());
     let unknown = || "unknown at build time".to_owned();
     let start = html.find("data-json=\"").ok_or_else(unknown)? + "data-json=\"".len();
@@ -437,7 +540,7 @@ pub(crate) fn try_static_export(
         .map_err(|_| format!("cannot read {}", page.display()))?;
     let slice = crate::slice::slice_module(page, &source, &[name]);
     let statically = |s: Option<&str>| {
-        static_eval(page, s, name, name, tiers, compiler, hosts)
+        static_eval(page, s, name, name, tiers, compiler, hosts, None)
             .ok()
             .filter(|v| accept(v))
     };
