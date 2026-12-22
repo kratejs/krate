@@ -1,34 +1,19 @@
 import './textarea.css';
+import type { NativeTextareaProps } from '../native';
 
-export interface TextareaProps {
-  value?: string;
-  placeholder?: string;
-  name?: string;
-  id?: string;
-  rows?: number;
-  disabled?: boolean;
-  required?: boolean;
-  readonly?: boolean;
-  class?: string;
-  onInput?: (e: Event) => void;
-}
+/**
+ * Every attribute and event of `<textarea>` is accepted and put on the
+ * element, in the React (`maxLength`) or HTML (`maxlength`) spelling.
+ */
+export interface TextareaProps extends NativeTextareaProps {}
 
 export function Textarea(props: TextareaProps) {
-  var className = "krate-textarea";
-  if (props.class) className += " " + props.class;
+  const { rows, class: cls, className, ...rest } = props;
   return (
     <textarea
-      class={className}
-      rows={props.rows || 3}
-      placeholder={props.placeholder}
-      name={props.name}
-      id={props.id}
-      disabled={props.disabled}
-      required={props.required}
-      readonly={props.readonly}
-      onInput={props.onInput}
-    >
-      {props.value}
-    </textarea>
+      {...rest}
+      class={"krate-textarea" + (cls ? " " + cls : "") + (className ? " " + className : "")}
+      rows={rows || 3}
+    />
   );
 }

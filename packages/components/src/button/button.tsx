@@ -1,37 +1,32 @@
 import './button.css';
 import { Slot } from '@krate/runtime';
+import type { NativeButtonProps } from '../native';
 
-export interface ButtonProps {
+/** Every attribute and event of `<button>` is accepted and put on the element. */
+export interface ButtonProps extends NativeButtonProps {
   children?: any;
   variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'destructive' | 'link';
   size?: 'sm' | 'md' | 'lg' | 'icon';
   type?: 'button' | 'submit' | 'reset';
-  disabled?: boolean;
+  /** Render the only child (a link, for example) with the button's classes and attributes. */
   asChild?: boolean;
-  class?: string;
-  onClick?: (e: MouseEvent) => void;
 }
 
 export function Button(props: ButtonProps) {
-  var variant = props.variant || "primary";
-  var size = props.size || "md";
-  var type = props.type || "button";
+  const { variant, size, type, asChild, class: cls, className, children, ...rest } = props;
+  const classes = "krate-button krate-button-" + (variant || "primary") + " krate-button-" + (size || "md") + (cls ? " " + cls : "") + (className ? " " + className : "");
 
-  var className = "krate-button krate-button-" + variant + " krate-button-" + size;
-  if (props.class) className += " " + props.class;
-
-  if (props.asChild) {
-    return <Slot class={className}>{props.children}</Slot>;
+  if (asChild) {
+    return <Slot {...rest} class={classes}>{children}</Slot>;
   }
 
   return (
     <button
-      class={className}
-      type={type}
-      disabled={props.disabled}
-      onClick={props.onClick}
+      {...rest}
+      class={classes}
+      type={type || "button"}
     >
-      {props.children}
+      {children}
     </button>
   );
 }

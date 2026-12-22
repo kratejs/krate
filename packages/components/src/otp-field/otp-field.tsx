@@ -1,6 +1,8 @@
 import './otp-field.css';
+import type { NativeDivProps } from '../native';
 
-export interface OTPFieldProps {
+/** Other attributes and events go on the group around the boxes. */
+export interface OTPFieldProps extends NativeDivProps {
   length?: number;
   /** Initial code. The field is uncontrolled: it owns the digits after mount. */
   value?: string;
@@ -20,8 +22,9 @@ export interface OTPFieldProps {
  * screen. Arrow keys, Home and End move between boxes.
  */
 export function OTPField(props: OTPFieldProps) {
-  var length = props.length || 6;
-  var initial = (props.value || "").replace(/[^0-9a-zA-Z]/g, "").slice(0, length).split("");
+  const { length: count, value, name, onValueChange, disabled, label, autoFocus, onComplete, class: cls, className, ...rest } = props;
+  var length = count || 6;
+  var initial = (value || "").replace(/[^0-9a-zA-Z]/g, "").slice(0, length).split("");
 
   function boxes(target: EventTarget | null): HTMLInputElement[] {
     var root = (target as HTMLElement).closest("[data-krate-otp-field]");
@@ -36,8 +39,8 @@ export function OTPField(props: OTPFieldProps) {
     var root = (target as HTMLElement).closest("[data-krate-otp-field]");
     var hidden = root ? (root.querySelector("input[data-otp-value]") as HTMLInputElement | null) : null;
     if (hidden) hidden.value = full;
-    if (props.onValueChange) props.onValueChange(full);
-    if (full.length === inputs.length && props.onComplete) props.onComplete(full);
+    if (onValueChange) onValueChange(full);
+    if (full.length === inputs.length && onComplete) onComplete(full);
   }
 
   // Writes chars into the boxes from `start` on and focuses the next empty one.
@@ -130,10 +133,10 @@ export function OTPField(props: OTPFieldProps) {
         autoComplete={i === 0 ? "one-time-code" : "off"}
         value={initial[i] || ""}
         data-prev={initial[i] || ""}
-        autoFocus={props.autoFocus && i === 0 ? true : undefined}
-        aria-label={(props.label || "Verification code") + " digit " + (i + 1) + " of " + length}
+        autoFocus={autoFocus && i === 0 ? true : undefined}
+        aria-label={(label || "Verification code") + " digit " + (i + 1) + " of " + length}
         data-otp-index={String(i)}
-        disabled={props.disabled}
+        disabled={disabled}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
         onFocus={handleFocus}
@@ -142,9 +145,9 @@ export function OTPField(props: OTPFieldProps) {
   }
 
   return (
-    <div class="krate-otp-field" role="group" aria-label={props.label || "Verification code"} data-krate-otp-field="true" data-length={length} onPaste={handlePaste}>
+    <div aria-label={label || "Verification code"} {...rest} class={"krate-otp-field" + (cls ? " " + cls : "") + (className ? " " + className : "")} role="group" data-krate-otp-field="true" data-length={length} onPaste={handlePaste}>
       {inputElements}
-      {props.name ? <input type="hidden" name={props.name} value={initial.join("")} data-otp-value="true" disabled={props.disabled} /> : null}
+      {name ? <input type="hidden" name={name} value={initial.join("")} data-otp-value="true" disabled={disabled} /> : null}
     </div>
   );
 }
