@@ -307,8 +307,7 @@ inside it). They return `false` when the target is not an overlay.
 ### Toasts
 
 `<Toast>` renders a toast in the page. For notifications from event handlers,
-call `toast()`; it appends to an `aria-live="polite"` region at the bottom
-corner and uses the same styles:
+call `toast()`; it shows them in the bottom corner with the same styles:
 
 ```tsx
 import { toast } from '@krate/components';
@@ -316,12 +315,46 @@ import { toast } from '@krate/components';
 toast({ title: 'Saved', description: 'Your changes were saved.', variant: 'success' });
 ```
 
-Options: `title`, `description`, `variant` (`default`, `success`, `destructive`),
-and `duration` in milliseconds (default 5000; `0` keeps it until closed).
-`toast()` returns `{ id, dismiss }` and is client-only; calling it during
-server rendering throws. It needs no `<Toast>` or other host on the page: it
-creates its own region and ships the toast styles itself, so importing `toast`
-is enough.
+| Option | Meaning |
+|--------|---------|
+| `title`, `description` | The text |
+| `variant` | `default`, `success`, `destructive` or `loading` (a spinner) |
+| `duration` | Milliseconds until it closes itself; `0` keeps it. Default 5000, 10000 with an `action`, and `loading` stays |
+| `action` | `{ label, onClick }`, a button such as Undo. The toast closes after it unless the handler calls `event.preventDefault()` |
+| `id` | Reuse the id of a toast to change it in place |
+| `onDismiss` | Runs once when the toast goes away |
+
+```tsx
+toast({
+  title: 'Message deleted',
+  action: { label: 'Undo', onClick: () => restore(id) },
+});
+```
+
+`toast()` returns `{ id, update, dismiss }`. `toast.promise()` shows a loading toast
+that becomes the success or error one, and returns the promise:
+
+```tsx
+const file = await toast.promise(upload(data), {
+  loading: 'Uploading',
+  success: (file) => `${file.name} uploaded`,
+  error: (e) => ({ title: 'Upload failed', description: String(e) }),
+});
+```
+
+Three toasts show at once and the rest wait for a place.
+`toast.configure({ limit, label, closeLabel })` changes the number and the texts
+for screen readers; `toast.dismiss(id?)` closes one toast or all.
+
+The time stops while the pointer or the focus is in the toasts and while the tab is
+hidden. Screen readers hear a toast politely, a `destructive` one at once. F8 moves
+the focus to the toasts, Escape closes the focused one, and the focus then goes
+back to where it was. Do not put something in a toast that cannot be reached
+elsewhere: it goes away.
+
+`toast()` is client-only; calling it during server rendering throws. It needs no
+`<Toast>` or other host on the page: it creates its own region and ships the toast
+styles itself, so importing `toast` is enough.
 
 ## Not yet included
 
