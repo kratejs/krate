@@ -438,6 +438,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let inner = site.inner().clone();
     let pages_dir = session.pages_dir();
     let api_dir = root.join("src/api");
+    let config = opts.config.clone();
     let changes = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             if inner.verbose {
@@ -459,17 +460,24 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 continue;
             }
             // A new or removed API route or middleware changes the routes
-            // the server was started with.
-            if batch.paths.iter().any(|p| {
-                // Go and Rust sources are their hosts' (handled above), not
-                // routes of the JS sidecar.
-                let js = !p
-                    .extension()
-                    .is_some_and(|e| ["go", "rs", "toml", "lock"].iter().any(|x| e == *x));
-                (js && p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
-                    || (api_files.contains(p) && !p.exists())
-                    || (is_middleware(&root, p) && p.exists() != api_files.contains(p))
-            }) {
+            // the server was started with. The folder is read again: an event
+            // may name a folder only, or a source of the Go or Rust host.
+            let api_changed = batch.paths.iter().any(|p| p.starts_with(&api_dir)) && {
+                let now = Builder::for_project(&root, config.clone())
+                    .server_routes()
+                    .api;
+                let now: BTreeSet<&PathBuf> = now.iter().map(|(_, f)| f).collect();
+                now != api_files
+                    .iter()
+                    .filter(|f| f.starts_with(&api_dir))
+                    .collect()
+            };
+            if api_changed
+                || batch
+                    .paths
+                    .iter()
+                    .any(|p| is_middleware(&root, p) && p.exists() != api_files.contains(p))
+            {
                 let _ = restart_tx.send("the API routes".into());
                 continue;
             }

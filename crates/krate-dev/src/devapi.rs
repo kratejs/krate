@@ -876,7 +876,10 @@ async fn action(inner: &Arc<Inner>, req: &serde_json::Value) -> Response {
             "ssr" | "api" | "go" | "rust" => {
                 error(StatusCode::CONFLICT, "that sidecar is not running")
             }
-            _ => error(StatusCode::BAD_REQUEST, "target must be ssr, api, go or rust"),
+            _ => error(
+                StatusCode::BAD_REQUEST,
+                "target must be ssr, api, go or rust",
+            ),
         },
         _ => error(StatusCode::BAD_REQUEST, "unknown action"),
     }

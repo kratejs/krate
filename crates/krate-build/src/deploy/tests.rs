@@ -197,7 +197,8 @@ pub(super) fn write_rust_api(root: &Path) {
 fn compiled_api_routes_need_a_server_and_their_toolchain() {
     let d = tempfile::tempdir().unwrap();
     let out = d.path().join("dist");
-    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(out.join(".krate")).unwrap();
+    std::fs::write(out.join(".krate/manifest.json"), r#"{"pages":[]}"#).unwrap();
     write_rust_api(d.path());
     let cfg = Config::default_for(d.path());
     // The output itself has no server features: it must not be published as

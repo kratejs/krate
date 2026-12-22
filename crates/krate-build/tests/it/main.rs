@@ -9,5 +9,6 @@ mod icons;
 mod images;
 mod pipeline;
 mod precompress;
+mod rust_api;
 mod w4a_server;
 mod w5c_precompress;

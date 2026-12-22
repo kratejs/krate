@@ -3,13 +3,11 @@
 //! requests in the same way; what only a program can show (state, streams,
 //! panics, budgets, restarts) is checked on the Rust host alone.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use common::*;
+use crate::common::*;
 use hyper::{Method, StatusCode};
 
 const ECHO_RS: &str = r#"
@@ -249,7 +247,7 @@ pub async fn POST() -> Json<u32> {
 use krate::prelude::*;
 
 #[derive(Deserialize, Serialize)]
-struct Input {
+pub struct Input {
     name: String,
     age: Option<u8>,
     #[serde(default)]
@@ -369,16 +367,26 @@ async fn the_same_route_in_every_language_answers_alike() {
                 .iter()
                 .map(|v| v.to_str().unwrap().to_owned())
                 .collect();
+            // The order of Allow, and the type of an empty body, differ
+            // between the JavaScript sidecar and the server's own answers.
+            let mut allow: Vec<_> = r.header("allow").split(", ").collect();
+            allow.sort_unstable();
+            let kind = r.header("content-type");
+            let kind = if r.status == StatusCode::NO_CONTENT {
+                ""
+            } else {
+                kind
+            };
             seen.push(format!(
-                "{what}: {} type={} allow={} reply={} cookies={cookies:?} cors={} body={}",
+                "{what}: {} type={kind} allow={allow:?} reply={} cookies={cookies:?} cors={} body={}",
                 r.status.as_u16(),
-                r.header("content-type"),
-                r.header("allow"),
                 r.header("x-reply"),
                 r.header("access-control-allow-origin"),
-                serde_json::from_slice::<serde_json::Value>(&r.body)
-                    .map_or_else(|_| r.text(), |v| v.to_string())
-                    .replace(&format!("/api/{lang}/"), "/api/LANG/"),
+                serde_json::from_slice::<std::collections::BTreeMap<String, serde_json::Value>>(
+                    &r.body
+                )
+                .map_or_else(|_| r.text(), |v| format!("{v:?}"))
+                .replace(&format!("/api/{lang}/"), "/api/LANG/"),
             ));
         };
         let h = [
@@ -420,13 +428,15 @@ async fn the_same_route_in_every_language_answers_alike() {
         answers.push((lang, seen));
     }
     let (_, js) = &answers[0];
+    let mut differ = Vec::new();
     for (lang, seen) in &answers[1..] {
-        for (a, b) in js.iter().zip(seen) {
-            assert_eq!(a, b, "{lang} differs from js");
+        for (a, b) in js.iter().zip(seen).filter(|(a, b)| a != b) {
+            differ.push(format!("js {a}\n{lang} {b}"));
         }
     }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
     assert!(
-        js[0].contains(r#""id":"é %""#) && js[0].contains("from-file"),
+        js[0].contains(r#""id": String("é %")"#) && js[0].contains("from-file"),
         "{}",
         js[0]
     );

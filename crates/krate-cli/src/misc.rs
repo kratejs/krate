@@ -208,6 +208,18 @@ pub fn clean(argv: &[String]) -> ExitCode {
         freed += size;
         removed.push((t, size));
     }
+    // Cargo's output of a project whose path the linker cannot take.
+    if (cache || all)
+        && let Some(d) = krate_build::rustapi::outside_cache(&root).filter(|d| d.is_dir())
+    {
+        let size = dir_size(&d);
+        if let Err(e) = std::fs::remove_dir_all(&d) {
+            eprintln!("{C_RED}Clean error:{C_RESET} removing {}: {e}", d.display());
+            return ExitCode::FAILURE;
+        }
+        freed += size;
+        removed.push((d, size));
+    }
     if removed.is_empty() {
         println!("{C_BOLD}{C_GREEN}  Nothing to clean.{C_RESET}");
         return ExitCode::SUCCESS;
@@ -618,7 +630,9 @@ pub fn doctor(argv: &[String]) -> ExitCode {
         }
         Err(e) if api_rs > 0 => {
             problems += 1;
-            println!("  {C_RED}x cargo{C_RESET}      {e}; src/api/*.rs needs it (https://rustup.rs)");
+            println!(
+                "  {C_RED}x cargo{C_RESET}      {e}; src/api/*.rs needs it (https://rustup.rs)"
+            );
         }
         Err(_) => {
             println!("  {C_GRAY}- cargo{C_RESET}      not found (optional; only for src/api/*.rs)");

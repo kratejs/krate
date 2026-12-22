@@ -550,25 +550,35 @@ impl Builder {
 
     /// The API routes of every language, by route (`krate inspect`).
     pub fn api_routes(&self) -> Vec<ApiRoute> {
-        let js = self.server_routes().api.into_iter().map(|(route, f)| ApiRoute {
-            route,
-            source: self.rel(&f),
-            language: "js",
-            methods: Vec::new(),
-        });
-        let go = self.go_routes().into_iter().map(|(route, f, methods)| ApiRoute {
-            route: route.replace('{', "[").replace('}', "]"),
-            source: self.rel(&f),
-            language: "go",
-            methods: methods.into_iter().filter(|m| m != "Handler").collect(),
-        });
+        let js = self
+            .server_routes()
+            .api
+            .into_iter()
+            .map(|(route, f)| ApiRoute {
+                route,
+                source: self.rel(&f),
+                language: "js",
+                methods: Vec::new(),
+            });
+        let go = self
+            .go_routes()
+            .into_iter()
+            .map(|(route, f, methods)| ApiRoute {
+                route: route.replace('{', "[").replace('}', "]"),
+                source: self.rel(&f),
+                language: "go",
+                methods: methods.into_iter().filter(|m| m != "Handler").collect(),
+            });
         let rust = self.rust_api_plan().ok().flatten();
-        let rust = rust.iter().flat_map(rustapi::Plan::entries).map(|e| ApiRoute {
-            route: e.pattern,
-            source: e.file,
-            language: "rust",
-            methods: e.methods.into_iter().filter(|m| !m.is_empty()).collect(),
-        });
+        let rust = rust
+            .iter()
+            .flat_map(rustapi::Plan::entries)
+            .map(|e| ApiRoute {
+                route: e.pattern,
+                source: e.file,
+                language: "rust",
+                methods: e.methods.into_iter().filter(|m| !m.is_empty()).collect(),
+            });
         let mut out: Vec<ApiRoute> = js.chain(go).chain(rust).collect();
         out.sort_by(|a, b| (&a.route, a.language).cmp(&(&b.route, b.language)));
         out
@@ -583,7 +593,9 @@ impl Builder {
             return Ok(Vec::new());
         };
         if rustapi::is_first_build(&self.root) {
-            eprintln!("  > compiling the Rust API routes and their crates (later builds reuse them)");
+            eprintln!(
+                "  > compiling the Rust API routes and their crates (later builds reuse them)"
+            );
         }
         match rustapi::compile(&plan, Profile::Release, None) {
             Ok(b) => {

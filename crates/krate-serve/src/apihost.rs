@@ -106,6 +106,9 @@ impl<T> Clone for Process<T> {
 
 struct Running<T> {
     child: Child,
+    /// Kept apart: `Child::wait` would close it, which tells the host that
+    /// its server is gone.
+    stdin: Option<tokio::process::ChildStdin>,
     endpoint: Arc<Endpoint<T>>,
 }
 
@@ -252,7 +255,7 @@ impl<T: Send + Sync + 'static> Process<T> {
                 let status = tokio::select! {
                     s = r.child.wait() => s,
                     done = &mut stop => {
-                        stop_child(&mut r.child).await;
+                        stop_child(&mut r.child, r.stdin.take()).await;
                         r.endpoint.remove_socket();
                         if let Ok(done) = done {
                             let _ = done.send(());
@@ -346,6 +349,7 @@ impl<T: Send + Sync + 'static> Process<T> {
                 Err(e) => return Err(format!("starting {}: {e}", bin.display())),
             }
         };
+        let stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
         self.forward(
             BufReader::new(child.stderr.take().expect("piped stderr")).lines(),
@@ -398,6 +402,7 @@ impl<T: Send + Sync + 'static> Process<T> {
         self.forward(stdout, false);
         Ok(Running {
             child,
+            stdin,
             endpoint: Arc::new(Endpoint {
                 addr,
                 idle: Mutex::default(),
@@ -497,8 +502,9 @@ pub(crate) fn free_port() -> Option<u16> {
 
 /// Asks a host to stop: SIGTERM to its group, and its stdin closes. It is
 /// killed after five seconds, or at once where it can hear neither.
-async fn stop_child(child: &mut Child) {
-    let asked = child.stdin.take().is_some() || cfg!(unix);
+async fn stop_child(child: &mut Child, stdin: Option<tokio::process::ChildStdin>) {
+    let asked = stdin.is_some() || cfg!(unix);
+    drop(stdin);
     #[cfg(unix)]
     signal(child, rustix::process::Signal::TERM);
     if asked

@@ -511,9 +511,11 @@ await section('krate deploy --target node', async () => {
 });
 
 await section('krate clean', async () => {
-  await cli(['clean']);
+  // Outside the project here: its path has a "%", which LLVM's linker cannot
+  // write to.
+  const cleaned = await cli(['clean']);
   check(!existsSync(dist), 'clean removes the output');
-  check(!existsSync(join(dir, '.krate/cache/rust-api')), "clean removes cargo's output");
+  check(/Removed .*krate[\\/]rust-api[\\/]/.test(cleaned), "clean removes cargo's output", cleaned);
   await cli(['build']);
 });
 

@@ -4,7 +4,7 @@
 use krate::prelude::*;
 
 #[derive(Serialize)]
-struct Quote {
+pub struct Quote {
     id: usize,
     text: &'static str,
 }

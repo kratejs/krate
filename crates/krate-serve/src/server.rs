@@ -345,11 +345,7 @@ impl Server {
             .map(|c| c.env.clone())
             .unwrap_or_default();
         let (go, rust) = tokio::join!(
-            crate::goapi::GoHost::start(
-                &opts.root,
-                host_env.clone(),
-                site.sidecar_log_for("go")
-            ),
+            crate::goapi::GoHost::start(&opts.root, host_env.clone(), site.sidecar_log_for("go")),
             crate::rustapi::RustHost::start(
                 &opts.root,
                 opts.dev,
@@ -1598,7 +1594,10 @@ async fn rust_api(
         }
         Ok(Err(SendError::TooLarge)) => too_large(),
         Ok(Err(SendError::Failed(e))) => {
-            eprintln!("  [krate] {} {}: the Rust API host failed: {e}", ctx.method, ctx.path);
+            eprintln!(
+                "  [krate] {} {}: the Rust API host failed: {e}",
+                ctx.method, ctx.path
+            );
             unavailable()
         }
     }

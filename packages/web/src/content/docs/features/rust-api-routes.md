@@ -57,7 +57,7 @@ that can be a response:
 use krate::prelude::*;
 
 #[derive(Serialize, Deserialize)]
-struct User {
+pub struct User {
     id: u64,
     name: String,
 }
@@ -89,6 +89,8 @@ pub async fn DELETE(req: Request) -> Result<()> {
 | `(u16, T)` | `T` with that status |
 | `Option<T>` | `T`, or 404 |
 | `Result<T, E>` | `T`, or the [error](#errors) |
+
+The types a handler returns are `pub`, as the handler is.
 
 An `async` handler must not block: use the async version of a library, or
 `tokio::task::spawn_blocking`. A handler that is **not** `async` runs on a
@@ -337,7 +339,9 @@ get a fresh page.
   the program and start it again if it exits.
 - cargo's output is in `.krate/cache/rust-api`, a few hundred megabytes for a
   project with few crates. Krate empties it when it has grown to more than
-  twice its first size, and `krate clean` removes it. In CI, cache this
+  twice its first size, and `krate clean` removes it. (When the
+  project's path has a `%`, which LLVM's linker cannot write to, it is in the
+  user's cache folder instead.) In CI, cache this
   directory to build faster.
 - `krate inspect` lists the routes with their methods, and `krate doctor` checks
   cargo.

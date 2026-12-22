@@ -118,9 +118,12 @@ fn ts_http_methods(path: &str, src: &str) -> Option<Vec<String>> {
     Some(ms)
 }
 
-fn rel_has_helper(dir: &Path, file: &Path) -> bool {
-    file.strip_prefix(dir)
-        .is_ok_and(|r| r.components().any(|c| c.as_os_str().to_string_lossy().starts_with('_')))
+/// Whether the file or a folder above it is a helper (`_name`).
+fn has_helper(dir: &Path, file: &Path) -> bool {
+    file.strip_prefix(dir).is_ok_and(|r| {
+        r.components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('_'))
+    })
 }
 
 /// The handlers of a Rust route file; none when `ANY` takes the rest.
@@ -198,7 +201,7 @@ impl Service {
                     ".ts" | ".tsx" | ".js" | ".mjs" => "typescript",
                     ".go" => "go",
                     // Folders of helper modules start with "_" too.
-                    ".rs" if !rel_has_helper(&abs, &p) => "rust",
+                    ".rs" if !has_helper(&abs, &p) => "rust",
                     _ => continue,
                 };
                 let rel = crate::paths::rel_slash(&self.root, &p);
@@ -546,5 +549,20 @@ fn walk_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         } else {
             out.push(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_routes_are_read_like_the_compiler_reads_them() {
+        let src = "// pub fn PUT() {}\npub async fn POST(r: Request) {}\npub fn GET() {}\nfn DELETE() {}\nfn help() {}\n";
+        assert_eq!(rust_http_methods(src), ["GET", "POST"]);
+        assert!(rust_http_methods("pub fn GET() {}\npub fn ANY() {}\n").is_empty());
+        let api = Path::new("/p/src/api");
+        assert!(has_helper(api, &api.join("_lib/mail.rs")));
+        assert!(!has_helper(api, &api.join("users/[id].rs")));
     }
 }

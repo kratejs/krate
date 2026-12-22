@@ -671,7 +671,9 @@ fn emit_docker(cfg: &Config, root: &Path, out_dir: &Path) -> Result<Vec<PathBuf>
     }
     if has_rust_api(root) {
         b.push_str("# Rust API routes compile with cargo and a C linker (build stage only). A crate that needs a\n");
-        b.push_str("# system library needs its -dev package here, and the library in the second stage.\n");
+        b.push_str(
+            "# system library needs its -dev package here, and the library in the second stage.\n",
+        );
         b.push_str("RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev pkg-config && rm -rf /var/lib/apt/lists/*\n");
         b.push_str("COPY --from=rust:1-slim-bookworm /usr/local/rustup /usr/local/rustup\n");
         b.push_str("COPY --from=rust:1-slim-bookworm /usr/local/cargo/bin /usr/local/cargo/bin\n");

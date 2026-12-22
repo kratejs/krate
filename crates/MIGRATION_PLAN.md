@@ -1986,8 +1986,7 @@ Method:
     route's address; the Go host on Windows uses loopback TCP (untested).
   - Not ported: the dev snapshot for anonymous probes, Go components
     (removed by design), native dev frames.
-  - Lost events still drop every page; a new Go API route (none before)
-    restarts the dev server to start the host.
+  - Lost events still drop every page.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
@@ -2464,6 +2463,27 @@ docs included). Every command is faster in Rust.
   requests to a Rust route wait for the first host, then the last good one
   serves while a newer one compiles. An edit during a compile stops it and
   starts over. The files cargo reports as inputs are watched.
+- **Types in handlers are `pub`:** rustc checks a handler's signature from the
+  generated module that registers it. Pulling the files in with `include!`
+  would lift that, but breaks `//!` comments and paths in rust-analyzer; the
+  error names the type to change instead.
+- **Size:** the dev profile has line tables only and no debug info for
+  crates. The target directory is emptied once it is over twice its first
+  size plus 512 MiB; `krate clean` removes it. A project with "%" in its
+  path has it in the user's cache folder: LLVM's linker takes each "%" of an
+  output path for a random digit.
+- **Shared with Go routes, and changed for them:** a crashed host is started
+  again (Go left it down), a rebuild swaps hosts without a gap, connections
+  are kept open, the first Go route no longer restarts the dev server, a
+  deploy to a static or serverless target names Go routes instead of
+  publishing without them, and the Dockerfile has Go's toolchain again.
+- **`krate inspect`** has a new `api` list with the routes of every language.
+- **Checked by:** `krate-build` (`rustapi`, `it rust_api::`), `krate-serve`
+  (`apihost` through `it rust_api::`, which sends the same requests to equal
+  routes in JavaScript, Go and Rust), `krate-dev`
+  (`it dev::rust_api_routes_compile_beside_the_server`), `krate-cli`
+  (`it project_cli::doctor_and_build_help_with_rust_api_routes`) and
+  `scripts/rust-site-smoke.mjs`.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.

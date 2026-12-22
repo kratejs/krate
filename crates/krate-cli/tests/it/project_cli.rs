@@ -11,9 +11,7 @@ fn write(root: &Path, rel: &str, body: &str) {
 }
 
 fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn krate(dir: &Path, args: &[&str]) -> (i32, String) {
@@ -205,6 +203,67 @@ fn doctor_reports_go_api_routes() {
         );
     }
     assert!(!out.contains("components"), "{out}");
+}
+
+/// doctor names cargo and its version for Rust API routes, and writes the
+/// Cargo.toml an editor needs, never over one that is there. A handler with
+/// a private type is explained at its line.
+#[test]
+fn doctor_and_build_help_with_rust_api_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function H() { return <h1>x</h1>; }\n",
+    );
+    let (_, out) = krate(root, &["doctor"]);
+    assert!(!out.contains("rust api"), "{out}");
+    write(
+        root,
+        "src/api/a.rs",
+        "async fn GET() -> &'static str { \"\" }\n",
+    );
+    write(root, "src/api/_b.rs", "");
+    let (code, out) = krate(root, &["doctor"]);
+    assert!(
+        out.contains("rust api     1 file(s) under src/api"),
+        "{out}"
+    );
+    assert!(out.contains("! Cargo.toml none"), "{out}");
+    if krate_build::rustapi::cargo_version(root).is_ok() {
+        assert!(
+            out.contains("+ cargo      available (Rust API routes)\n             cargo 1."),
+            "{out}"
+        );
+    } else {
+        assert_eq!(code, 1);
+        assert!(out.contains("x cargo"), "{out}");
+    }
+    let (_, out) = krate(root, &["doctor", "--fix"]);
+    assert!(out.contains("+ Cargo.toml: written"), "{out}");
+    let manifest = || std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert_eq!(manifest(), krate_build::rustapi::STARTER);
+    write(root, "Cargo.toml", "[package]\nname = \"mine\"\n");
+    let (_, out) = krate(root, &["doctor", "--fix"]);
+    assert!(
+        out.contains("+ Cargo.toml") && !out.contains("written"),
+        "{out}"
+    );
+    assert!(manifest().contains("mine"));
+
+    let runtime = repo().join("packages/runtime");
+    if !runtime.join("dist/krate-features.json").is_file() {
+        return;
+    }
+    std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
+    krate_diag::paths::link_dir(runtime, root.join("node_modules/@krate/runtime")).unwrap();
+    let (code, out) = krate(root, &["build"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("a.rs:1:10: the handler GET is private"),
+        "{out}"
+    );
 }
 
 #[test]

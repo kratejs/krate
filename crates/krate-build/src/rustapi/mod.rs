@@ -126,6 +126,8 @@ pub fn route_files(root: &Path) -> Vec<(String, PathBuf)> {
 pub fn is_source(root: &Path, p: &Path) -> bool {
     let api = api_dir(root);
     p.extension().is_some_and(|e| e == "rs")
+        // A folder that was moved or removed, which may be all an event says.
+        || (p.starts_with(&api) && (p.is_dir() || !p.exists()))
         || [root, &api].iter().any(|d| {
             p.parent() == Some(d)
                 && p.file_name()
@@ -527,8 +529,40 @@ pub fn is_first_build(root: &Path) -> bool {
 fn target_dir(root: &Path) -> (PathBuf, bool) {
     match std::env::var_os("KRATE_RUST_API_TARGET_DIR").filter(|d| !d.is_empty()) {
         Some(d) => (root.join(d), true),
-        None => (root.join(".krate/cache/rust-api"), false),
+        None => (
+            outside_cache(root).unwrap_or_else(|| root.join(".krate/cache/rust-api")),
+            false,
+        ),
     }
+}
+
+/// Where cargo's output goes for a project with "%" in its path: LLVM's
+/// linker takes each one in the name of its output for a random digit, and
+/// then finds no such folder. A folder of the user's cache, for this project
+/// alone. None for every other project.
+pub fn outside_cache(root: &Path) -> Option<PathBuf> {
+    if !root.to_string_lossy().contains('%') {
+        return None;
+    }
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let user = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Caches"))
+    } else {
+        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")))
+    };
+    let id = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
+    Some(
+        user.unwrap_or_else(std::env::temp_dir)
+            .join("krate")
+            .join("rust-api")
+            .join(&id[..16]),
+    )
 }
 
 /// Compiles the plan's host for `profile` and writes its `routes.json`.
@@ -903,6 +937,34 @@ fn diagnostic(m: &Message, root: &Path, host: &Path, lines: &Lines) -> Option<Di
         .take(3)
         .collect();
     d.hint = notes.join("\n        ");
+    if m.message.starts_with("linking with") || m.message.starts_with("linker `") {
+        // What the linker said, without the command, which fills a screen.
+        for l in m.children.iter().flat_map(|c| c.message.lines()) {
+            let l = l.trim();
+            if !l.is_empty() && !l.starts_with('"') && !l.starts_with("some arguments are omitted")
+            {
+                d.message.push_str("\n  ");
+                d.message.push_str(l);
+            }
+        }
+        d.hint = if m.message.ends_with("not found") {
+            "Rust needs a C linker: gcc or clang on Linux, `xcode-select --install` on macOS, the C++ Build Tools of Visual Studio on Windows".into()
+        } else {
+            String::new()
+        };
+    }
+    // A handler is called from another module, so what it takes and returns
+    // is seen there too.
+    if let Some(name) = m
+        .message
+        .strip_prefix("type `")
+        .and_then(|r| r.strip_suffix("` is private"))
+    {
+        d.message.clone_from(&m.message);
+        d.hint = format!(
+            "a handler's types are public like the handler: write `pub` before `{name}` where it is defined"
+        );
+    }
     Some(d)
 }
 
@@ -1070,12 +1132,15 @@ mod tests {
             message("src/../../../../src/api/a.rs", 4, "mismatched types"),
             message("src/../../../../src/api/a.rs", 4, "mismatched types"),
             message("src/lib.rs", 9, "a handler cannot return `X`"),
+            message("src/lib.rs", 9, "type `Input` is private"),
             r#"{"reason":"compiler-message","message":{"message":"aborting due to 2 previous errors","level":"error"}}"#.into(),
             r#"{"reason":"compiler-artifact","target":{"name":"krate-api-host"},"executable":"/t/krate-api-host","fresh":false}"#.into(),
         ]
         .join("\n");
         let r = Report::read(&out, HOST, &root, &host, &lines);
-        assert_eq!(r.errors.len(), 2);
+        assert_eq!(r.errors.len(), 3);
+        assert_eq!(r.errors[2].message, "type `Input` is private");
+        assert!(r.errors[2].hint.contains("write `pub` before `Input`"));
         assert_eq!(Path::new(&r.errors[0].file), api);
         assert_eq!((r.errors[0].line, r.errors[0].col), (4, 3));
         assert_eq!(r.errors[0].message, "mismatched types: expected `u32`");
@@ -1086,6 +1151,36 @@ mod tests {
             Some(Path::new("/t/krate-api-host"))
         );
         assert!(!r.fresh);
+    }
+
+    #[test]
+    fn a_percent_sign_moves_the_cargo_output() {
+        assert_eq!(outside_cache(Path::new("/p/app")), None);
+        let a = outside_cache(Path::new("/p/50% app")).unwrap();
+        assert!(a.is_absolute() && !a.starts_with("/p"), "{a:?}");
+        assert_ne!(a, outside_cache(Path::new("/p/60% app")).unwrap());
+    }
+
+    #[test]
+    fn linker_errors_keep_what_the_linker_said() {
+        let m = |message: &str, note: &str| {
+            let m = serde_json::json!({ "message": message, "level": "error", "children": [{ "message": note, "level": "note" }] });
+            let m: Message = serde_json::from_value(m).unwrap();
+            diagnostic(&m, Path::new("/p"), Path::new("/p/h"), &Lines::new()).unwrap()
+        };
+        let d = m(
+            "linking with `cc` failed: exit status: 1",
+            " \"cc\" \"-m64\" \"x.o\"\n some arguments are omitted. use `--verbose`\n rust-lld: error: undefined symbol: x\n",
+        );
+        assert_eq!(
+            d.message,
+            "linking with `cc` failed: exit status: 1\n  rust-lld: error: undefined symbol: x"
+        );
+        let d = m(
+            "linker `cc` not found",
+            "No such file or directory (os error 2)",
+        );
+        assert!(d.hint.contains("C linker"));
     }
 
     #[test]
