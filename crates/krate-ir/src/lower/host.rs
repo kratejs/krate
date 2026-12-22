@@ -344,21 +344,34 @@ impl<'a> ApiFn<'a> {
                 Ok(v)
             }
             Api::CreateResource => {
-                // Nothing is fetched at build time: the resource is loading
-                // with no data, as the runtime's signals start.
-                self.cell(cx, CellKind::Store, &Value::Undefined);
-                // Its data is unknown (the browser loads it), not empty.
-                let read = cx.host_function(Rc::new(Getter {
-                    value: Value::Unknown,
-                }));
-                cx.set(&read, "loading", Value::Bool(true))?;
+                // Nothing is fetched at build time: the resource shows its
+                // initialData, or is loading with no data, as the runtime's
+                // signals start. Initial data the build does not know leaves
+                // the loading state.
+                let initial = match arg(args, 2) {
+                    o @ Value::Object(_) => cx.get(&o, "initialData")?,
+                    _ => Value::Undefined,
+                };
+                let ready = !matches!(initial, Value::Undefined | Value::Unknown);
+                // Data the browser loads is unknown, not empty.
+                let (cell, value) = if ready {
+                    (initial.clone(), initial)
+                } else {
+                    (Value::Undefined, Value::Unknown)
+                };
+                self.cell(cx, CellKind::Store, &cell);
+                let read = cx.host_function(Rc::new(Getter { value }));
+                cx.set(&read, "loading", Value::Bool(!ready))?;
                 cx.set(&read, "error", Value::Undefined)?;
-                cx.set(&read, "state", Value::str("unresolved"))?;
+                let state = if ready { "ready" } else { "unresolved" };
+                cx.set(&read, "state", Value::str(state))?;
                 let mutate = cx.host_function(Rc::new(Inert { name: "mutate" }));
                 let refetch = cx.host_function(Rc::new(Inert { name: "refetch" }));
+                let optimistic = cx.host_function(Rc::new(Inert { name: "optimistic" }));
                 let actions = cx.object(vec![
                     ("mutate".into(), mutate),
                     ("refetch".into(), refetch),
+                    ("optimistic".into(), optimistic),
                 ]);
                 cx.array(vec![read, actions])
             }

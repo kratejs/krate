@@ -15,7 +15,10 @@ fn routed(src: &str, route: Option<PageRoute>) -> (String, bool) {
         .add_entry(&alloc, "page.tsx", src, &ctx.tiers)
         .expect("parse");
     let ir = compile_page_routed(&ctx, &alloc, &set, i, &[], None, route).expect("compile");
-    (render_page(&ir, RenderOptions::default()), ir.needs_client())
+    (
+        render_page(&ir, RenderOptions::default()),
+        ir.needs_client(),
+    )
 }
 
 fn html(src: &str) -> String {
@@ -91,6 +94,67 @@ export default function P() {
         out,
         "<div><p>Loading...</p><p>State: unresolved</p><button>R</button></div>"
     );
+}
+
+/// A page with a child that reads a resource with `options`.
+fn resource_with(options: &str, props: &str) -> String {
+    html(&format!(
+        r#"import {{ createResource }} from '@krate/runtime';
+function User(props) {{
+  const [user, {{ optimistic }}] = createResource(1, async (n) => n, {options});
+  return <p>{{user.loading ? 'Loading...' : JSON.stringify(user())}}|{{user.state}}</p>;
+}}
+export default function P() {{ return <User {props} />; }}"#
+    ))
+}
+
+#[test]
+fn resources_render_their_initial_data() {
+    let ready = |v: &str| format!("<p>{v}|ready</p>");
+    assert_eq!(
+        resource_with("{ initialData: 'server' }", ""),
+        ready("&quot;server&quot;"),
+    );
+    // Empty values are data.
+    for v in ["null", "0", "\"\"", "false"] {
+        assert_eq!(
+            resource_with(&format!("{{ initialData: {v} }}"), ""),
+            ready(&v.replace('"', "&quot;")),
+            "{v}"
+        );
+    }
+    // From props, also through an options variable.
+    assert_eq!(
+        resource_with(
+            "{ key: 'u', initialData: props.user.id }",
+            "user={{ id: 7 }}"
+        ),
+        ready("7")
+    );
+    assert_eq!(
+        resource_with("props.options", "options={{ initialData: 7 }}"),
+        ready("7")
+    );
+}
+
+#[test]
+fn resources_without_known_initial_data_render_the_loading_state() {
+    let loading = "<p>Loading...|unresolved</p>";
+    for options in [
+        "{}",
+        "{ key: 'u' }",
+        "{ initialData: undefined }",
+        "{ initialData: props.missing }",
+        "undefined",
+        "null",
+        // Data only the browser has.
+        "{ initialData: createResource(2, async (n) => n)[0]() }",
+    ] {
+        assert_eq!(resource_with(options, ""), loading, "{options}");
+    }
+    // Options that need the browser leave the component to it.
+    let out = resource_with("{ initialData: window.__user }", "");
+    assert!(!out.contains("ready"), "{out}");
 }
 
 #[test]
