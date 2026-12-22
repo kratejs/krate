@@ -304,6 +304,34 @@ const [user] = createResource(id, fetchUser, {
 new data is requested as usual. With a `key`, shared data that is already there
 wins over it. `undefined` means there is no initial data; `null` is a value.
 
+### Try again after a failure
+
+```tsx
+createResource(id, fetchUser, { retry: 3 });
+```
+
+The waits are about 1, 2 and 4 seconds, up to 30, with a random part so that
+visitors do not all come back at once. The resource stays in its loading state
+until the last try has failed. Aborted requests are never tried again.
+
+Throw the response to let the resource read it. A `Retry-After` header then
+sets the wait, and a 4xx status other than 408 and 429 is not tried again:
+
+```ts
+async function fetchUser(id: number, { signal } = {}) {
+  const res = await fetch(`/api/user/${id}`, { signal });
+  if (!res.ok) throw res;
+  return res.json();
+}
+```
+
+Decide yourself with a function. It gets the error and the number of failures so
+far, and returns `true`, `false` or the wait in ms:
+
+```ts
+retry: (error, failures) => failures < 5 && 200 * failures
+```
+
 ## Other request-time concerns
 
 Per-request redirects and headers are handled by `middleware.ts`, which runs

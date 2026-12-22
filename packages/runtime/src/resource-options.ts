@@ -1,4 +1,5 @@
-// createResource with options: shared cache entries and initial data.
+// createResource with options: shared cache entries, initial data and
+// retries.
 //
 // resource.ts calls optionResource only when a call passes options. A build
 // whose code never does leaves this module and that call out, so a plain
@@ -29,6 +30,14 @@ export interface ResourceOptions<T = any> {
   initialData?: T;
   /** Requests the data once in the background although there is `initialData`. */
   refreshInitialData?: boolean;
+  /**
+   * Tries a failed request again: how many times, or a function that gets
+   * the error and the number of failures so far and returns whether to try
+   * again (or the wait in ms). Off by default. Aborted requests are never
+   * tried again. With a count, nor is a thrown Response with a 4xx status
+   * other than 408 and 429.
+   */
+  retry?: number | ((error: unknown, failures: number) => boolean | number);
 }
 
 /** Boxed, so that undefined is a value a fetcher may return. */
@@ -42,6 +51,9 @@ interface Reader<T> {
 }
 
 type State = ResourceReturn<unknown>['state'];
+
+/** The longest wait a browser timer can do. */
+const MAX_TIMER = 2 ** 31 - 1;
 
 const store = new Map<string, Entry<any>>();
 
@@ -61,6 +73,39 @@ function part(value: unknown): string {
 /** One line per part, so the text of a key prefix is a prefix of the text. */
 function keyText(key: ResourceKey): string {
   return (Array.isArray(key) ? key : [key]).map((p) => part(p) + '\n').join('');
+}
+
+/** The Retry-After of a thrown Response, or of an error that carries one, in ms. */
+function retryAfter(e: any): number | undefined {
+  const headers = e?.headers ?? e?.response?.headers;
+  const text = typeof headers?.get === 'function' ? headers.get('retry-after') : undefined;
+  if (!text) return undefined;
+  const ms = /^\s*\d+\s*$/.test(text) ? Number(text) * 1000 : Date.parse(text) - Date.now();
+  return Number.isNaN(ms) ? undefined : Math.max(0, ms);
+}
+
+/** The wait before the next try in ms, or undefined for no more tries. */
+function retryWait(retry: ResourceOptions['retry'], e: any, failures: number): number | undefined {
+  const status = e?.status ?? e?.response?.status;
+  const again =
+    typeof retry === 'function'
+      ? retry(e, failures)
+      : failures <= (retry ?? 0) && !(status >= 400 && status < 500 && status !== 408 && status !== 429);
+  if (again === false) return undefined;
+  if (typeof again === 'number') return again;
+  // 1s, 2s, 4s up to 30s, less a random part so that clients spread out.
+  const backoff = Math.min(30_000, 500 * 2 ** failures);
+  return retryAfter(e) ?? backoff * (0.5 + Math.random() / 2);
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    const timer = setTimeout(done, Math.min(ms, MAX_TIMER));
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
 }
 
 /** The data of one key (or of one resource without a key) and its request. */
@@ -126,7 +171,7 @@ class Entry<T> {
       const ms = reader.options.keepFor ?? 300_000;
       if (!this.box || ms <= 0) this.drop();
       // Longer than a timer can wait: kept for the life of the page.
-      else if (ms < 2 ** 31) {
+      else if (ms <= MAX_TIMER) {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => this.drop(), ms);
       }
@@ -190,14 +235,25 @@ class Entry<T> {
     const run = async (): Promise<void> => {
       let state: State = 'ready';
       let error: unknown;
-      try {
-        const value = await reader.fetch(controller.signal);
-        if (current()) this.write(value);
-      } catch (e) {
-        if ((e as Error | undefined)?.name === 'AbortError') state = this.box ? 'ready' : 'unresolved';
-        else {
-          state = 'error';
-          error = e;
+      for (let failures = 1; ; failures++) {
+        try {
+          const value = await reader.fetch(controller.signal);
+          if (current()) this.write(value);
+          break;
+        } catch (e) {
+          if (!current()) return;
+          if ((e as Error | undefined)?.name === 'AbortError') {
+            state = this.box ? 'ready' : 'unresolved';
+            break;
+          }
+          const wait = retryWait(reader.options.retry, e, failures);
+          if (wait === undefined) {
+            state = 'error';
+            error = e;
+            break;
+          }
+          await sleep(wait, controller.signal);
+          if (!current()) return;
         }
       }
       if (!current()) return;

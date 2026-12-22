@@ -475,6 +475,7 @@ createResource(source, fetcher, {
   keepFor: 300000,    // ms an entry stays after its last reader is gone
   initialData: user,  // start with this data: no loading state, no first request
   refreshInitialData: false, // true: request it once in the background
+  retry: 3,           // or (error, failures) => boolean | ms
 })
 
 invalidateResources('user')  // request again (or forget) every matching entry

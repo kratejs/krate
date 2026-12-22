@@ -311,6 +311,138 @@ describe('initialData for an entry that is loading', () => {
   });
 });
 
+describe('retry', () => {
+  beforeEach(() => {
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is off by default', async () => {
+    const { calls, fetcher } = manual();
+    const [[r]] = mount(() => createResource(undefined, fetcher, {}));
+    calls[0].fail(new Error('down'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect([calls.length, r.state]).toEqual([1, 'error']);
+  });
+
+  it('waits longer each time, stays loading, and gives up after the count', async () => {
+    const { calls, fetcher } = manual();
+    const [[r]] = mount(() => createResource(undefined, fetcher, { retry: 2 }));
+    calls[0].fail(new Error('1'));
+    await vi.advanceTimersByTimeAsync(999);
+    expect([calls.length, r.loading, r.error]).toEqual([1, true, undefined]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.length).toBe(2);
+    calls[1].fail(new Error('2'));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(calls.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    calls[2].fail(new Error('3'));
+    await flush();
+    expect([calls.length, r.loading, r.state, (r.error as Error).message]).toEqual([3, false, 'error', '3']);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls.length).toBe(3);
+  });
+
+  it('takes a random part off the wait and stops at 30 seconds', async () => {
+    vi.mocked(Math.random).mockReturnValue(0);
+    const { calls, fetcher } = manual();
+    mount(() => createResource(undefined, fetcher, { retry: 20 }));
+    calls[0].fail(new Error('x'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls.length).toBe(2);
+    for (let i = 1; i < 12; i++) {
+      calls[i].fail(new Error('x'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(calls.length).toBe(i + 2);
+    }
+  });
+
+  it('asks a function, which may give the wait', async () => {
+    const { calls, fetcher } = manual();
+    const seen: unknown[] = [];
+    const [[r]] = mount(() =>
+      createResource(undefined, fetcher, {
+        retry: (e, failures) => {
+          seen.push([(e as Error).message, failures]);
+          return failures === 1 ? 50 : failures === 2;
+        },
+      }),
+    );
+    calls[0].fail(new Error('a'));
+    await vi.advanceTimersByTimeAsync(50);
+    calls[1].fail(new Error('b'));
+    await vi.advanceTimersByTimeAsync(2000);
+    calls[2].fail(new Error('c'));
+    await flush();
+    expect(seen).toEqual([['a', 1], ['b', 2], ['c', 3]]);
+    expect(r.state).toBe('error');
+  });
+
+  it('honours Retry-After in seconds and as a date', async () => {
+    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+    const { calls, fetcher } = manual();
+    mount(() => createResource(undefined, fetcher, { retry: 5 }));
+    calls[0].fail(new Response('', { status: 429, headers: { 'Retry-After': '7' } }));
+    await vi.advanceTimersByTimeAsync(6999);
+    expect(calls.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.length).toBe(2);
+    const response = new Response('', { headers: { 'Retry-After': 'Tue, 01 Jan 2030 00:00:27 GMT' } });
+    calls[1].fail(Object.assign(new Error('busy'), { response }));
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(calls.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.length).toBe(3);
+  });
+
+  it('does not repeat a request the server refused', async () => {
+    const { calls, fetcher } = manual();
+    const [[r]] = mount(() => createResource(undefined, fetcher, { retry: 5 }));
+    calls[0].fail(new Response('', { status: 404 }));
+    await flush();
+    expect(r.state).toBe('error');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.length).toBe(1);
+  });
+
+  it('stops for an abort, an unmount and a new source', async () => {
+    const { calls, fetcher } = manual();
+    const [id, setId] = createSignal(1);
+    const [[r], unmount] = mount(() => createResource(id, fetcher, { retry: 5 }));
+    calls[0].fail(new Error('x'));
+    await flush();
+    setId(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.map((c) => c.source)).toEqual([1, 2]);
+    calls[1].fail(new DOMException('stop', 'AbortError'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([calls.length, r.loading, r.error]).toEqual([2, false, undefined]);
+    setId(3);
+    await flush();
+    calls[2].fail(new Error('x'));
+    await flush();
+    unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.length).toBe(3);
+  });
+
+  it('refetch does not wait for the next try', async () => {
+    const { calls, fetcher } = manual();
+    const [[r, { refetch }]] = mount(() => createResource(undefined, fetcher, { retry: 5 }));
+    calls[0].fail(new Error('x'));
+    await flush();
+    refetch();
+    await flush();
+    expect(calls.length).toBe(2);
+    calls[1].ok('x');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([calls.length, r()]).toEqual([2, 'x']);
+  });
+});
+
 describe('Suspense', () => {
   it('suspends the boundary only while there is nothing to show', async () => {
     const suspended: unknown[] = [];
