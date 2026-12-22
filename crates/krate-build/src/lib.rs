@@ -177,11 +177,16 @@ fn error_count(diagnostics: &[Diagnostic]) -> usize {
 #[derive(Debug)]
 pub struct BuildFailure {
     pub diagnostics: Vec<Diagnostic>,
+    /// What the quality gates found, when the build got to them.
+    pub checks: Option<ChecksRun>,
 }
 
 impl From<Vec<Diagnostic>> for BuildFailure {
     fn from(diagnostics: Vec<Diagnostic>) -> Self {
-        BuildFailure { diagnostics }
+        BuildFailure {
+            diagnostics,
+            checks: None,
+        }
     }
 }
 
@@ -1227,7 +1232,10 @@ impl Builder {
         // the caller asked to publish what built.
         let errors = error_count(&diagnostics);
         if errors > 0 && !opts.keep_going {
-            return Err(diagnostics.into());
+            return Err(BuildFailure {
+                diagnostics,
+                checks: checks_run,
+            });
         }
 
         // Release intermediate build structures (docs HTML, content

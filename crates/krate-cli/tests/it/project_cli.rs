@@ -341,3 +341,29 @@ export default function Page({params}){return <main><b>{params.id}</b><p>{"abc".
         );
     }
 }
+
+/// A build that its quality gates stop says which finding on which page.
+#[test]
+fn a_build_names_the_checks_that_stop_it() {
+    let runtime = repo().join("packages/runtime");
+    if !runtime.join("dist/krate-features.json").is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
+    krate_diag::paths::link_dir(runtime, root.join("node_modules/@krate/runtime")).unwrap();
+    write(root, "krate.config.ts", "export default { checks: {} };");
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function Page() { return <main><h1>Home</h1><a href=\"#gone\">x</a></main>; }",
+    );
+    let (code, out) = krate(root, &["build"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("a11y/broken-anchor") && out.contains("#gone"),
+        "{out}"
+    );
+    assert!(!root.join("dist/index.html").exists());
+}

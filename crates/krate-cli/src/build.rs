@@ -179,7 +179,9 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
                     krate_diag::outln!("  changes: {a} added, {c} changed, {r} removed");
                 }
             }
-            print_checks(&report, verbose);
+            if let Some(run) = &report.checks {
+                print_checks(run, verbose);
+            }
             if let Err(e) = sizes(project, &builder.out_dir(), &report, flags.table)
                 && verbose
             {
@@ -204,6 +206,9 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
             Some(report)
         }
         Err(failure) => {
+            if let Some(run) = &failure.checks {
+                print_checks(run, verbose);
+            }
             crate::cli::report(&project.root, &failure.diagnostics);
             krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
             None
@@ -230,9 +235,8 @@ const BUDGET_WARNINGS: usize = 25;
 
 /// The in-build quality gates: errors and what is over budget (every
 /// warning when verbose), then a one-line tally.
-fn print_checks(report: &BuildReport, verbose: bool) {
+fn print_checks(run: &krate_build::ChecksRun, verbose: bool) {
     use krate_build::check;
-    let Some(run) = &report.checks else { return };
     let color = check::color_enabled();
     if run.findings.is_empty() {
         if verbose {
@@ -243,6 +247,9 @@ fn print_checks(report: &BuildReport, verbose: bool) {
         }
         return;
     }
+    let (errors, _) = check::counts(&run.findings);
+    // With `failOn: "warn"` the warnings are what stopped the build.
+    let verbose = verbose || (run.failing && errors == 0);
     let mut budget = 0;
     let shown: Vec<check::Finding> = run
         .findings

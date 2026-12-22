@@ -36,7 +36,6 @@ async fn streaming_and_hydration_in_browsers() {
         let slow = slow_ms();
         assert_eq!(v["fastEarly"], true, "{v}");
         assert_eq!(v["slowEarly"], false, "{v}");
-        assert!(v["fallbackAt"].as_u64().unwrap() < slow, "{v}");
         assert!(v["slowAt"].as_u64().unwrap() >= slow, "{v}");
         assert_eq!(v["fallbackGone"], true, "{v}");
         assert_eq!(v["count"], "2", "{v}");

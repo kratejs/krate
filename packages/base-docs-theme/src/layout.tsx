@@ -329,7 +329,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           <div class="navbar-social-links">
             <SocialLinks links={props.socialLinks} />
           </div>
-          <button class="theme-toggle" id="theme-toggle" ref={themeBtnRef} aria-label="Toggle light mode" type="button" onClick={toggleTheme}>
+          <button class="theme-toggle" ref={themeBtnRef} aria-label="Toggle light mode" type="button" onClick={toggleTheme}>
             <Icon name="tabler:sun" width="16" height="16" />
             <Icon name="tabler:moon" width="16" height="16" />
           </button>
