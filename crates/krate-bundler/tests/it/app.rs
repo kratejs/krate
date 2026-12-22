@@ -245,7 +245,7 @@ export function Badge(){return jsx('b',{children:useContext(Context)})}"#,
     assert!(
         first
             .iter()
-            .any(|(p, _)| p.to_string_lossy().contains("assets/"))
+            .any(|(p, _)| p.components().any(|c| c.as_os_str() == "assets"))
     );
     for n in [2, 4, 8] {
         assert!(snapshot(n) == first, "output differs on {n} threads");
@@ -638,7 +638,7 @@ fn client_pages_cannot_import_runtime_components() {
         .collect();
     assert_eq!(rule.len(), 1, "{:#?}", out.diagnostics);
     assert!(
-        rule[0].file.ends_with("src/pages/index.tsx") && rule[0].line == 1 && !rule[0].is_warning(),
+        rule[0].file.replace('\\', "/").ends_with("src/pages/index.tsx") && rule[0].line == 1 && !rule[0].is_warning(),
         "{rule:#?}"
     );
     let routes: Vec<&str> = out.pages.iter().map(|p| p.route.as_str()).collect();

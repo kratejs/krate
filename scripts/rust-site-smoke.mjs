@@ -296,7 +296,7 @@ async function pages(base, p) {
   await has(base, '/hello.txt', 'public file', p);
   await has(base, '/with%20space.txt', 'spaced file', p);
   await has(base, '/missing/page/', '', p, 404);
-  for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA']) {
+  for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA', '/hello.txt.', '/KRATE~1/manifest.json']) {
     const r = await get(base + evil);
     check(r.status >= 400 && !r.text.includes('smoke-workspace'), `${evil} is refused (${r.status})`, r.text.slice(0, 200));
   }
@@ -329,7 +329,10 @@ async function inBrowser(base, live) {
   browser ||= await createRequire(join(repo, 'package.json'))('playwright')[name].launch();
   const page = await browser.newPage();
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  // WebKit reports the imports a navigation or reload cancels. A script that
+  // really fails shows as a bad response, or as a counter that does not count.
+  const cancelled = (m) => name === 'webkit' && /Importing a module script failed/.test(m);
+  page.on('pageerror', (e) => cancelled(e.message) || errors.push(e.message));
   page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
   try {
     for (const path of ['/', '/now/']) {

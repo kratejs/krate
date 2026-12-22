@@ -434,6 +434,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let inner = site.inner().clone();
     let pages_dir = session.pages_dir();
     let api_dir = krate_diag::paths::native(root.join("src/api"));
+    let started_with = opts.snapshot.clone();
     let changes = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             if inner.verbose {
@@ -447,7 +448,17 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             {
                 inner.go_changed().await;
             }
-            if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
+            // macOS also reports edits made shortly before the watch began:
+            // only a file that differs from what the server read counts.
+            if batch
+                .paths
+                .iter()
+                .any(|p| restart_trigger(&root, p).is_some())
+                && let Some(name) = started_with
+                    .changes(&ConfigSnapshot::capture(&root))
+                    .into_iter()
+                    .next()
+            {
                 let _ = restart_tx.send(name);
                 continue;
             }

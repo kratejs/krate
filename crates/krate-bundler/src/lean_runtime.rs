@@ -369,7 +369,9 @@ pub fn virtual_modules(dist: &Path, features: &BTreeSet<Feature>) -> Option<Vec<
         let code = stand_in(f, &original)?;
         for d in &dirs {
             out.push((
-                d.join(f.file()).to_string_lossy().into_owned(),
+                krate_diag::paths::native(d.join(f.file()))
+                    .to_string_lossy()
+                    .into_owned(),
                 code.clone(),
             ));
         }

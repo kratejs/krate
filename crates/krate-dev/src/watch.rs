@@ -112,6 +112,24 @@ enum Raw {
     Rescan,
 }
 
+/// The paths an event is about, and whether it made a directory. An edit
+/// inside a directory is no edit of the directory: Windows reports both.
+fn changed_paths(ev: notify::Event) -> Option<(Vec<PathBuf>, bool)> {
+    use notify::event::ModifyKind;
+    let mut paths = ev.paths;
+    match ev.kind {
+        EventKind::Access(_) => return None,
+        EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)) => {
+            paths.retain(|p| !p.is_dir());
+        }
+        _ => {}
+    }
+    // Windows does not say what kind of entry was created.
+    let created_dir =
+        matches!(ev.kind, EventKind::Create(_)) && paths.iter().any(|p| p.is_dir());
+    (!paths.is_empty()).then_some((paths, created_dir))
+}
+
 /// Directories at the top of the project that are never watched.
 pub fn skipped_top(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist"
@@ -135,14 +153,10 @@ pub fn start(
             let raw = match res {
                 Ok(ev) if ev.need_rescan() => Raw::Rescan,
                 Ok(ev) => {
-                    if matches!(ev.kind, EventKind::Access(_)) {
+                    let Some((paths, created_dir)) = changed_paths(ev) else {
                         return;
-                    }
-                    let created_dir = matches!(
-                        ev.kind,
-                        EventKind::Create(notify::event::CreateKind::Folder)
-                    );
-                    Raw::Paths(ev.paths, created_dir)
+                    };
+                    Raw::Paths(paths, created_dir)
                 }
                 Err(_) => Raw::Rescan,
             };
@@ -274,6 +288,23 @@ mod tests {
         assert!(delivered(true));
         std::fs::remove_file(&path).unwrap();
         assert!(delivered(false));
+    }
+
+    #[test]
+    fn an_edit_in_a_directory_is_not_one_of_the_directory() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        let t = tempfile::tempdir().unwrap();
+        let (dir, file) = (t.path().to_path_buf(), t.path().join("a.css"));
+        std::fs::write(&file, "a").unwrap();
+        let paths = |kind, p: &PathBuf| changed_paths(notify::Event::new(kind).add_path(p.clone()));
+        let edit = EventKind::Modify(ModifyKind::Any);
+        assert_eq!(paths(edit, &dir), None);
+        assert_eq!(paths(edit, &file), Some((vec![file.clone()], false)));
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        assert_eq!(paths(renamed, &dir), Some((vec![dir.clone()], false)));
+        let created = EventKind::Create(CreateKind::Any);
+        assert_eq!(paths(created, &dir), Some((vec![dir.clone()], true)));
+        assert_eq!(paths(created, &file), Some((vec![file.clone()], false)));
     }
 
     #[test]

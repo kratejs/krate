@@ -69,7 +69,7 @@ ${hydrate ? "hydrateRoot(root, createElement(App));" : "createRoot(root).render(
         name: "react-oracle",
         setup(b) {
           b.onResolve({ filter: reactPkg }, async (args) => {
-            if (args.pluginData === "oracle" || args.importer.includes("/node_modules/")) return undefined;
+            if (args.pluginData === "oracle" || args.importer.replaceAll("\\", "/").includes("/node_modules/")) return undefined;
             const r = await b.resolve(args.path, { resolveDir: plan.oracle, kind: args.kind, pluginData: "oracle" });
             if (r.errors.length) return { errors: r.errors };
             return { path: r.path };

@@ -188,7 +188,9 @@ fn parse_import(css: &[u8], start: usize, end: usize) -> Option<ImportStmt> {
 
 /// Go's error text for an errno, as printed by *os.PathError.
 fn errno_text(e: &std::io::Error) -> String {
-    match e.raw_os_error() {
+    // The numbers below are Unix's; Windows numbers its errors its own way.
+    let raw = e.raw_os_error().filter(|_| cfg!(unix));
+    match raw {
         Some(1) => "operation not permitted".into(),
         Some(2) => "no such file or directory".into(),
         Some(5) => "input/output error".into(),
@@ -203,13 +205,21 @@ fn errno_text(e: &std::io::Error) -> String {
         Some(36) => "file name too long".into(),
         Some(40) => "too many levels of symbolic links".into(),
         Some(n) => format!("errno {n}"),
-        None => e.to_string(),
+        None => match e.kind() {
+            std::io::ErrorKind::NotFound => "no such file or directory".into(),
+            std::io::ErrorKind::PermissionDenied => "permission denied".into(),
+            _ => e.to_string(),
+        },
     }
 }
 
 /// os.ReadFile with Go's error text.
 fn read_file(p: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
+    // Windows refuses to open a directory, and calls it a denied access.
+    if std::fs::metadata(p).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("read {p}: is a directory"));
+    }
     let mut f = std::fs::File::open(p).map_err(|e| format!("open {p}: {}", errno_text(&e)))?;
     let mut data = Vec::new();
     f.read_to_end(&mut data)
@@ -470,18 +480,13 @@ impl Importer<'_> {
         self.via_package = false;
         let t = lossy(trim_prefix(target, b"~")).into_owned();
         let tq = go_quote(target);
-        if fpath::is_abs(&fpath::from_slash(&t)) {
+        // "/x" too: Windows does not count it as absolute.
+        if t.starts_with('/') || fpath::is_abs(&fpath::from_slash(&t)) {
             let t = fpath::from_slash(&t);
             if file_exists(&t) {
                 return Some(fpath::clean(&t));
             }
             self.import_failure(target, "", format!("@import {tq} not found"));
-            return None;
-        }
-        if t.starts_with('/') {
-            self.warn(format!(
-                "@import {tq} is root-relative and cannot be resolved; use a relative path or package specifier"
-            ));
             return None;
         }
         let p = fpath::join2(dir, &fpath::from_slash(&t));

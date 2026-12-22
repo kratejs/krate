@@ -96,6 +96,9 @@ impl Rel {
     fn fix_bytes(&self, s: &[u8]) -> Vec<u8> {
         let s = krate_css::goutil::replace(s, self.imports.as_bytes(), b"<IMP>", None);
         let s = krate_css::goutil::replace(&s, self.base.as_bytes(), b"<BASE>", None);
+        // Paths written into CSS have "/" on every platform.
+        let slashed = self.imports.replace('\\', "/");
+        let s = krate_css::goutil::replace(&s, slashed.as_bytes(), b"<IMP>", None);
         match std::str::from_utf8(&s) {
             Ok(text) => slash_paths(text).into_bytes(),
             Err(_) => s,

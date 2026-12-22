@@ -54,7 +54,8 @@ pub(crate) fn static_route_headers(out: &Path) -> Result<HashMap<String, HeaderM
 
 /// Maps a decoded URL path to a file below `root`, refusing anything that
 /// is not a plain relative path (`..`, drive prefixes, NUL, backslashes)
-/// and hidden segments (`.krate`, `.git`, `.env`).
+/// and hidden segments (`.krate`, `.git`, `.env`). On Windows also the other
+/// names a file answers to: streams, short names and dropped endings.
 pub fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
     if url_path.contains('\0') || url_path.contains('\\') {
         return None;
@@ -63,6 +64,9 @@ pub fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
     for seg in url_path.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
+        }
+        if cfg!(windows) && is_windows_alias(seg, &out) {
+            return None;
         }
         if seg == ".." || (seg.starts_with('.') && seg != ".well-known") {
             return None;
@@ -74,6 +78,31 @@ pub fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+
+/// Whether Windows would open something else than a file of this name in
+/// `dir`: `a.txt::$DATA` and `a.txt.` are `a.txt`, `KRATE~1` can be `.krate`,
+/// and `NUL` is a device.
+fn is_windows_alias(seg: &str, dir: &Path) -> bool {
+    if seg.contains(':') || seg.ends_with(['.', ' ']) {
+        return true;
+    }
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+        || stem.get(..3).is_some_and(|p| {
+            (p.eq_ignore_ascii_case("com") || p.eq_ignore_ascii_case("lpt"))
+                && stem[3..].chars().count() == 1
+                && stem[3..].contains(|c: char| c.is_numeric() && c != '0')
+        });
+    // A real name with a tilde resolves to itself.
+    device
+        || (seg.contains('~')
+            && krate_diag::paths::canonicalize(dir.join(seg)).is_ok_and(|p| {
+                p.file_name()
+                    .is_none_or(|n| n.to_string_lossy().to_lowercase() != seg.to_lowercase())
+            }))
 }
 
 /// Whether any segment of the path is hidden (starts with a dot, except
@@ -428,6 +457,14 @@ mod tests {
         assert_eq!(safe_join(root, "/.krate/manifest.json"), None);
         assert_eq!(safe_join(root, "/a\\b"), None);
         assert_eq!(safe_join(root, "/a\0"), None);
+        for seg in [
+            "a.txt::$DATA", "a.txt:x", "a.txt.", "a.txt ", "nul", "CON.txt", "com1", "LPT9.log", "com\u{b9}",
+        ] {
+            assert!(is_windows_alias(seg, root), "{seg:?}");
+        }
+        for seg in ["a.txt", "console.js", "com10", "com0", "common", "a~1.js", "null", "\u{e9}t\u{e9}"] {
+            assert!(!is_windows_alias(seg, root), "{seg:?}");
+        }
         assert_eq!(safe_join(root, "//a//b/"), Some(PathBuf::from("/srv/a/b")));
     }
 

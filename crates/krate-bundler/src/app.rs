@@ -164,7 +164,7 @@ impl AppConfig {
         AppConfig {
             pages_dir: krate_diag::paths::native(root.join("src/pages")),
             out_dir: root.join("dist"),
-            runtime_dist: runtime_dist.into(),
+            runtime_dist: krate_diag::paths::native(runtime_dist),
             root,
             minify: true,
             spa: true,
@@ -751,6 +751,22 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             discovered = discover_pages(&cfg.pages_dir).0;
             &discovered
         }
+    };
+    // Modules are looked up by the path the bundler reports.
+    let native: Vec<Page>;
+    let pages = if cfg!(windows) {
+        let one = |p: &PathBuf| krate_diag::paths::native(p);
+        native = pages
+            .iter()
+            .map(|p| Page {
+                source: one(&p.source),
+                layouts: p.layouts.iter().map(one).collect(),
+                ..p.clone()
+            })
+            .collect();
+        &native
+    } else {
+        pages
     };
     if pages.is_empty() {
         return Err(vec![Diagnostic::error(format!(

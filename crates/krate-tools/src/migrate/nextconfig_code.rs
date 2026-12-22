@@ -588,12 +588,17 @@ pub(crate) fn verify_carried(
 /// The first lines of an evaluation error.
 fn error_summary(err: &str) -> String {
     let msg = err.strip_prefix("evaluating config: ").unwrap_or(err);
-    let lines: Vec<&str> = msg
+    let lines: Vec<String> = msg
         .trim()
         .split('\n')
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with("at ") && *l != "bundling entry:")
         .take(3)
+        // `file:line:col: message`, the file with "/" as in the whole report.
+        .map(|l| match l.split_once(": ") {
+            Some((at, text)) => format!("{}: {text}", super::util::fp::to_slash(at)),
+            None => l.to_owned(),
+        })
         .collect();
     lines.join("\n")
 }

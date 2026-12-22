@@ -165,7 +165,7 @@ fn examples_build_and_hydrate_in_chromium() {
         .map(|d| {
             let rel = Path::new(&d.file)
                 .strip_prefix(&root)
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| d.file.clone());
             (rel, d.code.as_str().to_owned())
         })
