@@ -42,6 +42,7 @@ const EXTENSIONS: &[&str] = &[
     "svg",
     "xml",
     "txt",
+    "md",
     "webmanifest",
     "rss",
     "atom",

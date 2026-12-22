@@ -264,6 +264,7 @@ fn is_site_file(path: &str) -> bool {
             | "/llms-full.txt"
     ) || path.starts_with("/docs/data/")
         || path.starts_with("/docs/search/")
+        || path.starts_with("/docs/") && path.ends_with("/index.md")
         || is_metadata_file(path)
 }
 

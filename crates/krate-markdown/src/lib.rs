@@ -24,6 +24,7 @@ pub mod escape;
 pub mod frontmatter;
 pub mod mdx;
 pub mod render;
+pub mod source;
 
 pub use frontmatter::{Map, Value};
 pub use mdx::{Diagnostic, Document, Segment, compile, page_module};
