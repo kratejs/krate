@@ -79,6 +79,29 @@ describe("signals", () => {
 });
 ```
 
+## Linting
+
+`@krate/eslint-plugin` finds mistakes that type checking misses, such as reading
+a signal without calling it or changing its value in place:
+
+```sh
+npm install -D eslint @krate/eslint-plugin
+```
+
+```js
+// eslint.config.js
+import krate from "@krate/eslint-plugin";
+
+export default [krate.configs.recommended];
+```
+
+| Rule | Reports |
+|---|---|
+| `@krate/call-signals` | `count + 1` where `count` is a signal, memo or resource. `--fix` writes `count()` |
+| `@krate/no-signal-mutation` | `items().push(x)`, which updates nothing on the page |
+| `@krate/no-async-effect` | An `async` function in `createEffect` or `createMemo`, which stops tracking at the first `await` |
+| `@krate/no-set-in-memo` | A signal set while a memo computes |
+
 ## End-to-end tests
 
 `@krate/core/playwright` gives [Playwright](https://playwright.dev) a fixture that

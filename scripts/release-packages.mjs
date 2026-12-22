@@ -21,6 +21,7 @@ export const releasePackages = [
   'plugin',
   'ts-plugin',
   'tsconfig',
+  'eslint-plugin',
   'base-docs-theme',
   'simple-docs-theme',
   'auth',
