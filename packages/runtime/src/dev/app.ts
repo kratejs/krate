@@ -1104,7 +1104,7 @@ export class KrateDev {
     const t = e.target as (HTMLElement & { src?: string; href?: string }) | null;
     if (!t || t === (window as any) || !t.tagName) return;
     const src = t.src || t.href || '';
-    if (!src) return;
+    if (!src || src.startsWith('blob:')) return;
     const message = 'failed to load <' + t.tagName.toLowerCase() + '> ' + src;
     this.report({ message, url: src, kind: 'resource' });
     this.localLog('error', message);
