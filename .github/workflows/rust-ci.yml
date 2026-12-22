@@ -209,6 +209,65 @@ jobs:
         if: always()
         uses: ./.github/actions/icon-cache-save
 
+  # Krate Native: the shell that runs desktop apps. Linux opens real windows
+  # (WebKitGTK under Xvfb with a window manager). macOS and Windows run what
+  # needs no window, including the shell binary in browser mode; set `gui` for
+  # them when their window layers exist.
+  rust-native:
+    name: Rust native (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04, gui: "1" }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      KRATE_NATIVE_GUI: ${{ matrix.gui }}
+      CRATES: -p krate-native-proto -p krate-native-platform -p krate-shell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Built first: the shell loads the system webview at run time and must
+      # not need it, or its headers, to compile.
+      - name: Build the tests
+        run: cargo test $CRATES --no-run
+
+      - name: Install the Linux webview and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox
+
+      - name: Run the tests (Linux, real windows)
+        if: runner.os == 'Linux'
+        run: |
+          # shellcheck disable=SC2016
+          xvfb-run -a bash -c '
+            openbox --sm-disable &
+            wm=$!
+            sleep 1
+            cargo test $CRATES --no-fail-fast
+            status=$?
+            kill $wm
+            exit $status
+          '
+
+      - name: Run the tests (macOS, Windows)
+        if: runner.os != 'Linux'
+        run: cargo test $CRATES --no-fail-fast
+
   # The server side of a built site (API routes, actions, SSR, the deployed
   # server.mjs) under every Node version Krate supports.
   rust-cli:
