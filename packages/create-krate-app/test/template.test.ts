@@ -1,17 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import {
-  copyScaffold,
-  mcpConfig,
-  parseTemplate,
-  parseTemplateAnswer,
-  templateDestRel,
-  type TemplateName,
-} from '../src/template.js';
+import { templateDestRel, writeFiles } from '../src/files.js';
+import { detectPackageManager, rewriteCommands, type PackageManager } from '../src/pm.js';
+import { mcpConfig, parseTemplate, parseTemplateAnswer, projectFiles, type TemplateName } from '../src/template.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const templatesRoot = join(__dirname, '..', 'templates');
@@ -22,10 +17,10 @@ const vars = {
   __KRATE_VERSION__: '^0.5.0',
 };
 
-function scaffold(name: TemplateName, fn: (dest: string) => void): void {
+function scaffold(name: TemplateName, fn: (dest: string) => void, packageManager: PackageManager = 'npm'): void {
   const dest = mkdtempSync(join(tmpdir(), 'create-krate-app-test-'));
   try {
-    copyScaffold(templatesRoot, name, dest, vars);
+    writeFiles(dest, projectFiles(templatesRoot, { template: name, packageManager, vars }));
     fn(dest);
   } finally {
     rmSync(dest, { recursive: true, force: true });
@@ -37,7 +32,10 @@ const read = (dest: string, rel: string) => readFileSync(join(dest, rel), 'utf-8
 describe('template dotfile renames', () => {
   it('restores the leading dot for gitignore', () => {
     expect(templateDestRel('gitignore')).toBe('.gitignore');
-    expect(templateDestRel('src/pages/index.tsx')).toBe('src/pages/index.tsx');
+    expect(templateDestRel('env.example')).toBe('.env.example');
+    expect(templateDestRel('vscode/settings.json')).toBe('.vscode/settings.json');
+    expect(templateDestRel('src\\pages\\index.tsx')).toBe('src/pages/index.tsx');
+    expect(templateDestRel('src/vscode/index.tsx')).toBe('src/vscode/index.tsx');
   });
 
   it.each(['react', 'krate'] as const)('%s scaffolds .gitignore, AGENTS.md and a CLAUDE.md that imports it', (name) => {
@@ -101,6 +99,79 @@ describe('templates', () => {
       return out.sort();
     };
     expect(files('react').filter((f) => f !== 'src/krate-react.d.ts')).toEqual(files('krate'));
+  });
+});
+
+describe('package manager commands', () => {
+  it('writes the docs of a project for the chosen package manager', () => {
+    for (const pm of ['npm', 'pnpm', 'yarn', 'bun'] as const) {
+      scaffold('react', (dest) => {
+        const readme = read(dest, 'README.md');
+        for (const script of Object.keys(JSON.parse(read(dest, 'package.json')).scripts)) {
+          expect(readme).toContain(`${pm} run ${script}`);
+        }
+        expect(readme).toContain(`${pm} install\n`);
+        const agents = read(dest, 'AGENTS.md');
+        expect(agents).toContain(`${pm} run check`);
+        // What .mcp.json runs does not depend on the package manager.
+        expect(agents).toContain('npx --no krate mcp');
+        if (pm !== 'npm') expect(`${readme}${agents}`).not.toMatch(/\bnpm (run|install|i)\b|npx krate/);
+      }, pm);
+    }
+  });
+
+  it('keeps other words that contain npm', () => {
+    expect(rewriteCommands('https://www.npmjs.com npm packages, npm i -D x, npx krate mcp', 'bun')).toBe(
+      'https://www.npmjs.com npm packages, bun add -d x, bunx krate mcp',
+    );
+  });
+
+  it('reads the launcher from the user agent', () => {
+    expect(detectPackageManager('pnpm/11.9.0 npm/? node/v24')).toBe('pnpm');
+    expect(detectPackageManager('yarn/4.9.1 npm/? node/v24')).toBe('yarn');
+    expect(detectPackageManager('bun/1.3.0 npm/? node/v24')).toBe('bun');
+    expect(detectPackageManager('')).toBe('npm');
+  });
+
+  it('gives yarn a node_modules folder', () => {
+    scaffold('react', (dest) => {
+      expect(read(dest, '.yarnrc.yml')).toBe('nodeLinker: node-modules\n');
+      expect(read(dest, '.gitignore')).toContain('.yarn/install-state.gz');
+    }, 'yarn');
+    scaffold('react', (dest) => expect(existsSync(join(dest, '.yarnrc.yml'))).toBe(false), 'pnpm');
+  });
+});
+
+describe('ignored files', () => {
+  const hasGit = spawnSync('git', ['--version']).status === 0;
+
+  it.skipIf(!hasGit).each([
+    ['create-krate-app', 'base'],
+    ['create-krate-docs', 'docs'],
+  ])('%s keeps secrets out of git and the shared files in', (pkg, dir) => {
+    const dest = mkdtempSync(join(tmpdir(), 'create-krate-ignore-'));
+    try {
+      spawnSync('git', ['init', '--quiet'], { cwd: dest });
+      const template = join(__dirname, '..', '..', pkg, 'templates', dir);
+      writeFileSync(join(dest, '.gitignore'), readFileSync(join(template, 'gitignore')));
+      expect(existsSync(join(template, 'env.example'))).toBe(true);
+      const ignored = (path: string) => spawnSync('git', ['check-ignore', '--quiet', path], { cwd: dest }).status === 0;
+      for (const path of ['.env', '.env.local', '.env.production', '.vscode/launch.json', '.idea/x', 'dist/a', '.krate/a']) {
+        expect(ignored(path), path).toBe(true);
+      }
+      for (const path of ['.env.example', '.vscode/settings.json', '.vscode/extensions.json', 'src/env.ts']) {
+        expect(ignored(path), path).toBe(false);
+      }
+    } finally {
+      rmSync(dest, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('copies in create-krate-docs', () => {
+  it.each(['escape', 'files', 'names', 'pm', 'prompt', 'spawn', 'version'])('%s.ts is the same file', (name) => {
+    const other = join(__dirname, '..', '..', 'create-krate-docs', 'src', `${name}.ts`);
+    expect(readFileSync(other, 'utf-8')).toBe(readFileSync(join(__dirname, '..', 'src', `${name}.ts`), 'utf-8'));
   });
 });
 

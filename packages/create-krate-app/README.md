@@ -53,7 +53,7 @@ A ready-to-run Krate project:
 
 - `krate.config.ts` - Krate configuration
 - `tsconfig.json` - TypeScript config with `@/*` path aliases
-- `package.json` - `dev`, `build`, `serve` and `typecheck` scripts, with
+- `package.json` - `dev`, `build`, `serve`, `check` and `typecheck` scripts, with
   `@krate/core`, `@krate/runtime`, `@krate/components` and `@krate/ts-plugin`
   (plus `@types/react` in the `react` template)
 - `src/pages/` - file-based routes (`index.tsx`, `about.tsx`), a `_layout.tsx`
@@ -63,6 +63,8 @@ A ready-to-run Krate project:
 - `src/krate-react.d.ts` - (`react` template) bridges `@types/react` and Krate's JSX types so `npm run typecheck` passes
 - `src/styles/global.css` - global styles, imported by the layout
 - `public/` - static assets (favicon, `robots.txt`)
+- `.env.example` - the variables the app reads; copy it to `.env`, which git ignores
+- `README.md` - with the commands of the package manager you chose
 - `AGENTS.md` - guidance for AI agents and contributors working in the app
 - `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 

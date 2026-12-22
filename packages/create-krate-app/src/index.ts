@@ -4,20 +4,20 @@ import {
   readdirSync,
   readFileSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { projectNames } from './names.js';
+import { writeFiles } from './files.js';
+import { detectPackageManager, type PackageManager } from './pm.js';
 import { ask } from './prompt.js';
 import { commandSpec } from './spawn.js';
 import {
-  copyScaffold,
   DEFAULT_TEMPLATE,
-  mcpConfig,
   parseTemplate,
   parseTemplateAnswer,
+  projectFiles,
   TEMPLATE_NAMES,
   type TemplateName,
 } from './template.js';
@@ -41,10 +41,7 @@ const c = {
   green: '\x1B[32m',
   yellow: '\x1B[33m',
   cyan: '\x1B[36m',
-  magenta: '\x1B[35m',
 };
-
-type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
 interface Options {
   projectName: string;
@@ -84,14 +81,6 @@ function version(): void {
 function fail(message: string): never {
   process.stderr.write(`${c.red}Error:${c.reset} ${message}\n`);
   process.exit(1);
-}
-
-function detectPackageManager(): PackageManager {
-  const userAgent = process.env.npm_config_user_agent ?? '';
-  if (userAgent.startsWith('pnpm')) return 'pnpm';
-  if (userAgent.startsWith('yarn')) return 'yarn';
-  if (userAgent.startsWith('bun')) return 'bun';
-  return 'npm';
 }
 
 function templateValue(flag: string, value: string | undefined): TemplateName {
@@ -239,12 +228,16 @@ async function main(): Promise<void> {
     `\n${c.bold}Creating a new Krate app in ${c.reset}${targetDir}\n\n`,
   );
 
-  copyScaffold(templatesRoot, template, targetDir, {
-    __PROJECT_NAME__: names.pkg,
-    __PROJECT_DISPLAY_NAME__: names.display,
-    __KRATE_VERSION__: krateRange(pkg.version),
+  const files = projectFiles(templatesRoot, {
+    template,
+    packageManager,
+    vars: {
+      __PROJECT_NAME__: names.pkg,
+      __PROJECT_DISPLAY_NAME__: names.display,
+      __KRATE_VERSION__: krateRange(pkg.version),
+    },
   });
-  writeFileSync(join(targetDir, '.mcp.json'), mcpConfig(process.platform));
+  writeFiles(targetDir, files);
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);

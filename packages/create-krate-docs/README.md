@@ -54,7 +54,7 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
 
 - `krate.config.ts` - the `docs()` plugin (search, social links), `sitemap()`,
   Markdown options and site metadata
-- `package.json` - `dev`, `build`, `serve` and `typecheck` scripts
+- `package.json` - `dev`, `build`, `serve`, `check` and `typecheck` scripts
 - `tsconfig.json` - TypeScript configuration
 - `src/pages/` - home, `_layout`, and 404 pages
 - `src/content/docs/` - Markdown/MDX content: a welcome page, getting
@@ -62,6 +62,8 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
   pages)
 - `src/styles/site.css` - styles for the site chrome around the docs
 - `public/` - favicon, `robots.txt` and the Inter and JetBrains Mono fonts
+- `.env.example` - the variables the site reads; copy it to `.env`, which git ignores
+- `README.md` - with the commands of the package manager you chose
 - `AGENTS.md` - guidance for AI agents and contributors working in the site
 - `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
