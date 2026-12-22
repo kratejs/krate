@@ -31,6 +31,19 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./playwright": {
+      "types": "./dist/playwright.d.ts",
+      "default": "./dist/playwright.js"
+    },
+    "./bin/*": "./bin/*",
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "bin/krate.js",
     "dist",
@@ -45,8 +58,17 @@
     "@krate/plugin": "workspace:*"
   },
   "devDependencies": {
+    "@playwright/test": "1.64.1",
     "@types/node": "^20.19.43",
     "typescript": "^5.5.0"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.40"
+  },
+  "peerDependenciesMeta": {
+    "@playwright/test": {
+      "optional": true
+    }
   },
   "optionalDependencies": {
     "@krate/core-darwin-arm64": "0.1.0",

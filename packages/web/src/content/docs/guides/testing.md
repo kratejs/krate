@@ -81,8 +81,50 @@ describe("signals", () => {
 
 ## End-to-end tests
 
-Build the site and serve the output, then run a browser test (Playwright) or
-`curl`/`fetch` assertions against the rendered HTML:
+`@krate/core/playwright` gives [Playwright](https://playwright.dev) a fixture that
+builds the app, serves it on a free port and stops it afterwards:
+
+```sh
+npm install -D @playwright/test
+npx playwright install chromium
+```
+
+```ts
+// e2e/home.spec.ts
+import { expect, test } from "@krate/core/playwright";
+
+test("shows the title", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+});
+```
+
+Run it with `npx playwright test`. `baseURL` is set, so `page.goto("/")` opens the
+app. It is built once per run, and each worker gets its own server. In
+`--ui` mode the app is built once per session, so restart it after a change.
+
+Set options in `playwright.config.ts`:
+
+```ts
+import { defineConfig } from "@playwright/test";
+import type { KrateAppOptions } from "@krate/core/playwright";
+
+export default defineConfig<object, { krateOptions: KrateAppOptions }>({
+  testDir: "e2e",
+  use: { krateOptions: { env: { DATABASE_URL: "file:test.db" } } },
+});
+```
+
+| Option | Meaning |
+|---|---|
+| `dir` | The app's folder (default: where Playwright runs) |
+| `build` | `false` serves the existing `dist` |
+| `env` | Extra environment variables for the build and the server |
+
+The `krate` fixture has the server's `url`, and `output()` returns what it logged.
+
+Without Playwright, build the site, serve the output and check the HTML with
+`curl` or `fetch`:
 
 ```sh
 krate build
