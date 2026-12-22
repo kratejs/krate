@@ -1,5 +1,5 @@
 // createResource with options: shared cache entries, initial data,
-// retries and automatic refetches.
+// retries, automatic refetches and optimistic updates.
 //
 // resource.ts calls optionResource only when a call passes options. A build
 // whose code never does leaves this module and that call out, so a plain
@@ -46,6 +46,21 @@ export interface ResourceOptions<T = any> {
   refetchInterval?: number;
 }
 
+/** The actions of a resource with options. */
+export interface OptionResourceActions<T> extends ResourceActions<T> {
+  /**
+   * Shows `change` at once and runs `request`. When the request fails, the
+   * change is taken back, and only it: other changes stay. Afterwards the data
+   * is requested again. Resolves or rejects as `request` does. `change` may run
+   * more than once and must return new data, not edit what it gets.
+   */
+  optimistic: <R>(
+    change: (prev: T | undefined) => T,
+    request: () => R | Promise<R>,
+    options?: { refetch?: boolean },
+  ) => Promise<R>;
+}
+
 /** Boxed, so that undefined is a value a fetcher may return. */
 interface Box<T> {
   v: T;
@@ -54,6 +69,12 @@ interface Box<T> {
 interface Reader<T> {
   fetch(signal: AbortSignal): Promise<T>;
   options: ResourceOptions<T>;
+}
+
+/** A change on top of the data; one that is done waits for those before it. */
+interface Change<T> {
+  fn: (prev: T | undefined) => T;
+  done: boolean;
 }
 
 type State = ResourceReturn<unknown>['state'];
@@ -165,6 +186,11 @@ class Entry<T> {
   readonly error = createSignal<unknown>(undefined);
   readonly state;
   private busy: boolean;
+  /** What the server last sent, with the changes that are done. */
+  private base: Box<T> | undefined;
+  private changes: Change<T>[] = [];
+  /** Whether to request the data when the last running change has ended. */
+  private again = false;
   private controller: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -172,6 +198,7 @@ class Entry<T> {
     private text?: string,
     private box?: Box<T>,
   ) {
+    this.base = box;
     this.busy = !box;
     this.data = createSignal(box);
     this.loading = createSignal(!box);
@@ -183,10 +210,45 @@ class Entry<T> {
     return this.box;
   }
 
+  /** Shows the data with the changes on top of it. */
+  private show(): void {
+    while (this.changes[0]?.done) this.base = { v: this.changes.shift()!.fn(this.base?.v) };
+    let box = this.base;
+    for (const c of this.changes) box = { v: c.fn(box?.v) };
+    if (box && this.box && Object.is(box.v, this.box.v)) return;
+    this.box = box;
+    this.data[1](box);
+  }
+
   write(value: T): void {
-    if (this.box && Object.is(this.box.v, value)) return;
-    this.box = { v: value };
-    this.data[1](this.box);
+    this.base = { v: value };
+    this.show();
+  }
+
+  mutate(fn: (prev: T | undefined) => T): void {
+    this.changes.push({ fn, done: true });
+    this.show();
+  }
+
+  async optimistic<R>(change: (prev: T | undefined) => T, request: () => R | Promise<R>, refetch: boolean): Promise<R> {
+    const c: Change<T> = { fn: change, done: false };
+    this.changes.push(c);
+    try {
+      this.show();
+      const result = await request();
+      c.done = true;
+      return result;
+    } finally {
+      if (!c.done) this.changes.splice(this.changes.indexOf(c), 1);
+      this.again ||= refetch;
+      this.show();
+      // Data requested before the change was made may not have it.
+      if (!this.running() && (this.again || this.request)) this.load(true);
+    }
+  }
+
+  private running(): boolean {
+    return this.changes.some((c) => !c.done);
   }
 
   /** Initial data for an entry whose first request is still running. */
@@ -263,12 +325,13 @@ class Entry<T> {
    * flight. A quiet one leaves `loading` false while there is data to show.
    */
   load(quiet: boolean): void {
+    this.at = 0;
+    this.again = false;
     const reader = Array.from(this.readers).pop();
     if (!reader) return;
     const loud = !quiet || !this.box || (this.busy && !!this.controller);
     this.controller?.abort();
     const controller = (this.controller = new AbortController());
-    this.at = 0;
     this.state[1](this.box ? 'refreshing' : 'loading');
     if (loud) {
       this.busy = true;
@@ -283,7 +346,12 @@ class Entry<T> {
       for (let failures = 1; ; failures++) {
         try {
           const value = await reader.fetch(controller.signal);
-          if (current()) this.write(value);
+          // While changes run it is not known whether the server has them:
+          // the data is requested again after the last one.
+          if (current()) {
+            if (this.box && this.running()) this.again = true;
+            else this.write(value);
+          }
           break;
         } catch (e) {
           if (!current()) return;
@@ -313,7 +381,7 @@ export function optionResource<T, S>(
   source: (() => S) | S,
   fetcher: ResourceFetcher<T, S>,
   options: ResourceOptions<T>,
-): [ResourceReturn<T>, ResourceActions<T>] {
+): [ResourceReturn<T>, OptionResourceActions<T>] {
   const [version, setVersion] = createSignal(0);
   let initial: Box<T> | undefined = options.initialData === undefined ? undefined : { v: options.initialData };
   const [entry, setEntry] = createSignal(new Entry<T>(undefined, initial));
@@ -379,10 +447,9 @@ export function optionResource<T, S>(
   return [
     resource,
     {
-      mutate: (fn) => {
-        const e = current ?? entry();
-        e.write(fn(e.peek()?.v));
-      },
+      mutate: (fn) => (current ?? entry()).mutate(fn),
+      optimistic: (change, request, opts) =>
+        (current ?? entry()).optimistic(change, request, opts?.refetch !== false),
       refetch: () => {
         force = true;
         setVersion((v) => v + 1);

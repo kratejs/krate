@@ -347,6 +347,40 @@ These run in the background: `loading` stays false and `state` is
 seconds unless you set it). The interval stops while the tab is hidden and
 catches up when it is shown. Resources with the same key share these requests.
 
+### Show a change before the server has it
+
+A resource with options (`{}` is enough) has an `optimistic` action. It takes the
+change to show now and the request that saves it:
+
+```tsx
+import { createResource } from '@krate/runtime';
+import { listTodos, addTodo } from '../actions';
+
+const [todos, { optimistic }] = createResource(undefined, () => listTodos(), { key: 'todos' });
+
+async function add(text: string) {
+  try {
+    await optimistic(
+      (list = []) => [...list, { id: 'new', text }],
+      () => addTodo(text),
+    );
+  } catch {
+    setMessage('Could not save. Try again.');
+  }
+}
+```
+
+- If the request fails, the change is taken back and the promise rejects with the
+  error. When several changes run at once, only the failed one is taken back.
+- After the last running change, the data is requested again. Pass
+  `{ refetch: false }` as the third argument to skip that.
+- `change` can run more than once. Return new data; do not edit what you get.
+
+The request can be a [server action](/docs/guides/server-actions/), a `fetch`, or
+any function that returns a promise. For state that is not in a resource, use
+[`useOptimistic`](/docs/guides/server-actions/#useoptimistic): its updates last
+until the running action ends, whether it works or fails.
+
 ## Other request-time concerns
 
 Per-request redirects and headers are handled by `middleware.ts`, which runs

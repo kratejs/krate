@@ -545,6 +545,152 @@ describe('automatic refetch', () => {
   });
 });
 
+describe('optimistic', () => {
+  /** A list on a server that the test drives by hand. */
+  const list = async () => {
+    const { calls, fetcher } = manual<string[]>();
+    const [[r, actions], unmount] = mount(() => createResource(undefined, fetcher, { key: 'list' }));
+    const loaded = ['a'];
+    calls[0].ok(loaded);
+    await flush();
+    const add = (name: string, refetch?: boolean) => {
+      const request = manual<string>();
+      const done = actions.optimistic(
+        (l) => [...(l ?? []), name],
+        () => request.fetcher(name, { signal: new AbortController().signal }),
+        { refetch },
+      );
+      done.catch(() => {});
+      return { ok: () => request.calls[0].ok(name), fail: () => request.calls[0].fail(new Error(name)), done };
+    };
+    return { r, actions, calls, add, loaded, unmount };
+  };
+
+  it('shows the change at once, keeps it, and asks for the data afterwards', async () => {
+    const { r, calls, add } = await list();
+    const b = add('b');
+    expect([r(), r.loading, calls.length]).toEqual([['a', 'b'], false, 1]);
+    b.ok();
+    expect(await b.done).toBe('b');
+    expect([r(), r.loading, r.state, calls.length]).toEqual([['a', 'b'], false, 'refreshing', 2]);
+    calls[1].ok(['a', 'B']);
+    await flush();
+    expect(r()).toEqual(['a', 'B']);
+  });
+
+  it('restores the very same data on failure and rejects', async () => {
+    const { r, calls, add, loaded } = await list();
+    const b = add('b');
+    b.fail();
+    await expect(b.done).rejects.toThrow('b');
+    expect(r()).toBe(loaded);
+    expect([r.error, calls.length]).toEqual([undefined, 2]);
+  });
+
+  it('takes back only the failed one of overlapping changes, in any order', async () => {
+    for (const [first, second, left] of [
+      ['fail b', 'ok c', ['a', 'c']],
+      ['ok c', 'fail b', ['a', 'c']],
+      ['ok b', 'fail c', ['a', 'b']],
+      ['fail c', 'ok b', ['a', 'b']],
+      ['fail c', 'fail b', ['a']],
+      ['ok c', 'ok b', ['a', 'b', 'c']],
+    ] as const) {
+      const { r, calls, add, unmount } = await list();
+      const m: Record<string, ReturnType<typeof add>> = { b: add('b'), c: add('c') };
+      expect(r()).toEqual(['a', 'b', 'c']);
+      for (const step of [first, second]) {
+        expect(calls.length).toBe(1);
+        const [how, name] = step.split(' ');
+        m[name][how as 'ok' | 'fail']();
+        await flush();
+      }
+      expect([first, second, r()]).toEqual([first, second, left]);
+      // One request, after the last of them.
+      expect(calls.length).toBe(2);
+      unmount();
+      await flush();
+      await invalidateResources();
+    }
+  });
+
+  it('does not lose or repeat a change to data that arrives meanwhile', async () => {
+    const { r, calls, add, actions } = await list();
+    actions.refetch();
+    await flush();
+    const b = add('b');
+    // The server may or may not have had b when it answered.
+    calls[1].ok(['a', 'b']);
+    await flush();
+    expect([r(), r.loading]).toEqual([['a', 'b'], false]);
+    b.ok();
+    await flush();
+    expect([r(), calls.length]).toEqual([['a', 'b'], 3]);
+    calls[2].ok(['a', 'b', 'x']);
+    await flush();
+    expect(r()).toEqual(['a', 'b', 'x']);
+  });
+
+  it('replaces a request from before the change was made', async () => {
+    const { r, calls, add, actions } = await list();
+    actions.refetch();
+    await flush();
+    const b = add('b', false);
+    b.ok();
+    await flush();
+    expect([calls.length, calls[1].signal.aborted]).toEqual([3, true]);
+    expect(r()).toEqual(['a', 'b']);
+  });
+
+  it('can leave the data alone afterwards', async () => {
+    const { r, calls, add, actions } = await list();
+    const b = add('b', false);
+    actions.mutate((l) => [...l!, 'm']);
+    expect(r()).toEqual(['a', 'b', 'm']);
+    b.fail();
+    await flush();
+    expect([r(), calls.length]).toEqual([['a', 'm'], 1]);
+  });
+
+  it('works before the first data is there', async () => {
+    const { calls, fetcher } = manual<string[]>();
+    const [[r, { optimistic }]] = mount(() => createResource(undefined, fetcher, {}));
+    let ok!: () => void;
+    void optimistic((l) => [...(l ?? []), 'b'], () => new Promise<void>((done) => (ok = done)));
+    expect(r()).toEqual(['b']);
+    ok();
+    await flush();
+    calls[1].ok(['a', 'b']);
+    await flush();
+    expect(r()).toEqual(['a', 'b']);
+  });
+
+  it('refreshes for the next reader when nobody is left', async () => {
+    const { calls, add, unmount } = await list();
+    const b = add('b');
+    unmount();
+    b.ok();
+    await flush();
+    expect(calls.length).toBe(1);
+    const { fetcher, calls: later } = manual<string[]>();
+    const [[r]] = mount(() => createResource(undefined, fetcher, { key: 'list' }));
+    expect([r(), r.state, later.length]).toEqual([['a', 'b'], 'refreshing', 1]);
+  });
+
+  it('takes the change back when the request throws at once', async () => {
+    const { r, actions, loaded } = await list();
+    await expect(
+      actions.optimistic(
+        (l) => [...l!, 'b'],
+        () => {
+          throw new Error('sync');
+        },
+      ),
+    ).rejects.toThrow('sync');
+    expect(r()).toBe(loaded);
+  });
+});
+
 describe('Suspense', () => {
   it('suspends the boundary only while there is nothing to show', async () => {
     const suspended: unknown[] = [];

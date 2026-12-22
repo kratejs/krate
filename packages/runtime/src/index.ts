@@ -60,7 +60,7 @@ export { createContext, createScope, createScopeFlags, resetContexts } from './c
 export { createResource } from './resource.js';
 export type { ResourceActions, ResourceFetcher, ResourceReturn } from './resource.js';
 export { invalidateResources } from './resource-options.js';
-export type { ResourceKey, ResourceOptions } from './resource-options.js';
+export type { OptionResourceActions, ResourceKey, ResourceOptions } from './resource-options.js';
 export { requestFormReset, getFormStatus, isServerAction, ServerActionError } from './actions.js';
 export type { FormStatus, ServerActionProxy } from './actions.js';
 export type { Context } from './context.js';

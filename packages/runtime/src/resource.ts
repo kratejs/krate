@@ -1,6 +1,6 @@
 import { createSignal, createEffect, onCleanup } from './signal.js';
 import { optionResource } from './resource-options.js';
-import type { ResourceOptions } from './resource-options.js';
+import type { OptionResourceActions, ResourceOptions } from './resource-options.js';
 
 export interface ResourceReturn<T> {
   (): T | undefined;
@@ -28,6 +28,16 @@ export function suspenseHook(): SuspenseHook | undefined {
   return (globalThis as { __krateSuspenseHook?: SuspenseHook }).__krateSuspenseHook;
 }
 
+export function createResource<T, S = void>(
+  source: (() => S) | S,
+  fetcher: ResourceFetcher<T, S>,
+  options: ResourceOptions<T>,
+): [ResourceReturn<T>, OptionResourceActions<T>];
+export function createResource<T, S = void>(
+  source: (() => S) | S,
+  fetcher: ResourceFetcher<T, S>,
+  options?: undefined,
+): [ResourceReturn<T>, ResourceActions<T>];
 export function createResource<T, S = void>(
   source: (() => S) | S,
   fetcher: ResourceFetcher<T, S>,

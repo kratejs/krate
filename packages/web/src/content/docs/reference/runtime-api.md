@@ -482,6 +482,13 @@ createResource(source, fetcher, {
 })
 
 invalidateResources('user')  // request again (or forget) every matching entry
+
+const [todos, { optimistic }] = createResource(undefined, listTodos, {})
+optimistic(
+  (list = []) => [...list, todo],  // shown now, taken back if the request fails
+  () => addTodo(todo),
+  { refetch: false },              // default true: request the data afterwards
+)
 ```
 
 ### Class helpers & `Slot`
