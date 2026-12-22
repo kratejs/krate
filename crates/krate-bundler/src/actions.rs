@@ -504,11 +504,11 @@ impl ActionRegistry {
     /// Whether an action file lies under directory `dir` (a removed
     /// directory is reported without its files).
     pub fn has_under(&self, dir: &str) -> bool {
-        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        let dir = Path::new(dir);
         self.modules
             .keys()
             .chain(self.inline.keys())
-            .any(|k| k.starts_with(&prefix))
+            .any(|k| Path::new(k) != dir && Path::new(k).starts_with(dir))
     }
 
     /// The action ids, sorted (what a dev server compares to see whether

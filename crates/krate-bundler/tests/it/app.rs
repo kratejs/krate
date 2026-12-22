@@ -90,7 +90,7 @@ export default function Home() {
     let html = read(&cfg.out_dir, "index.html");
     let body = root_html(&html);
     let class = krate_css::process_module(
-        &root.join("src/pages/Card.module.css").to_string_lossy(),
+        &krate_diag::paths::native(root.join("src/pages/Card.module.css")).to_string_lossy(),
         ".card { color: red; }",
     )
     .1["card"]

@@ -64,17 +64,16 @@ export default async function Live() {
         "src/pages/Live.module.css",
         "src/pages/_layout.tsx",
     ] {
-        let p = root.join(f).to_string_lossy().into_owned();
+        let p = krate_diag::paths::native(root.join(f));
+        let p = p.to_string_lossy().into_owned();
         assert!(
             b.watch_files.contains(&p),
             "{f} not watched: {:?}",
             b.watch_files
         );
     }
-    let css = &b.css_modules[&root
-        .join("src/pages/Live.module.css")
-        .to_string_lossy()
-        .into_owned()];
+    let sheet = krate_diag::paths::native(root.join("src/pages/Live.module.css"));
+    let css = &b.css_modules[&sheet.to_string_lossy().into_owned()];
     let class = css["box"].clone();
     assert!(
         root.join("dist")
@@ -85,7 +84,7 @@ export default async function Live() {
     // Load it in Node and render.
     let script = format!(
         "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
-        root.join("dist").join(&b.file).to_string_lossy()
+        krate_diag::paths::file_url(root.join("dist").join(&b.file))
     );
     let run = Command::new("node")
         .arg("--input-type=module")

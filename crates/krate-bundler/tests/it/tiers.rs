@@ -480,7 +480,7 @@ fn reconciler_library_is_a_real_react_island() {
                     { "click": "#grow" },
                     { "text": "#grow", "is": "grow 2" },
                     { "click": "#recolor" },
-                    { "eval": "(() => { const c = document.getElementById('cv').getContext('2d'); return Array.from(c.getImageData(10, 1, 1, 1).data); })()", "is": [0, 0, 255, 255] }
+                    { "until": "Array.from(document.getElementById('cv').getContext('2d').getImageData(10, 1, 1, 1).data).join() === '0,0,255,255'" }
                 ]},
                 { "path": "/direct/", "steps": [{ "wait": "#cv" }] },
                 { "path": "/badge/", "steps": [{ "text": ".badge", "is": "plain" }] }
@@ -1043,7 +1043,7 @@ export default function Page(){
             {"click":"#change"},
             {"text":".badge","is":"blue"},
             {"text":"output","is":"blue"},
-            {"eval":"Array.from(document.querySelector('#cv').getContext('2d').getImageData(6,1,1,1).data)","is":[0,0,255,255]}
+            {"until":"Array.from(document.querySelector('#cv').getContext('2d').getImageData(6,1,1,1).data).join() === '0,0,255,255'"}
         ]}]),
     );
     assert_clean(&result);

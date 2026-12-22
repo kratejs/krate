@@ -39,6 +39,34 @@ pub fn strip_verbatim_str(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// The path with the platform's separators. On Windows a joined
+/// `"src/pages"` or a configured path keeps its `/`, and the bundler names
+/// the same file with `\\` only: module paths are compared as text, so
+/// every path that becomes one goes through this.
+pub fn native(path: impl Into<PathBuf>) -> PathBuf {
+    let path = path.into();
+    match path.to_str() {
+        Some(s) if cfg!(windows) && s.contains('/') => PathBuf::from(s.replace('/', "\\")),
+        _ => path,
+    }
+}
+
+/// The `file:` URL of an absolute path, as Node.js's `import()` needs on
+/// Windows. For the tests of every crate.
+#[doc(hidden)]
+pub fn file_url(path: impl AsRef<Path>) -> String {
+    let p = path.as_ref().to_string_lossy().replace('\\', "/");
+    let mut out = String::from(if p.starts_with('/') { "file://" } else { "file:///" });
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Whether an import names a file by its path: relative (`./x`, `../x`),
 /// or absolute (`/app/x`, and `C:\app\x`, `C:/app/x`, `\\server\x` on
 /// Windows: generated modules import project files by absolute path).
@@ -66,6 +94,8 @@ pub fn link_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<
     return std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
     {
+        // A relative target is relative to the link, not to the process.
+        let target = link.parent().unwrap_or(link).join(native(target));
         let target = canonicalize(target)?;
         std::os::windows::fs::symlink_dir(&target, link).or_else(|e| {
             let made = std::process::Command::new("cmd")
@@ -122,6 +152,15 @@ mod tests {
         ] {
             assert!(!is_path_specifier(spec), "{spec}");
         }
+    }
+
+    #[test]
+    fn native_paths_have_one_separator() {
+        let p = native(Path::new("app").join("src/pages").join("index.tsx"));
+        let want = ["app", "src", "pages", "index.tsx"].join(std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(p.to_str(), Some(want.as_str()));
+        assert_eq!(file_url("/a b/c#1.mjs"), "file:///a%20b/c%231.mjs");
+        assert_eq!(file_url(r"D:\a\b.mjs"), "file:///D:/a/b.mjs");
     }
 
     #[test]

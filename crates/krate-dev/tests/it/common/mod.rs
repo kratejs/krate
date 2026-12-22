@@ -196,12 +196,26 @@ pub async fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Resp
     read_resp(request(addr, path, headers).await).await
 }
 
+/// Like `get`; status 0 while the server restarts and takes no connection.
+pub async fn try_get(addr: SocketAddr, path: &str) -> Resp {
+    let up = TcpStream::connect(addr).await.is_ok();
+    if !up {
+        return Resp {
+            status: 0,
+            headers: Vec::new(),
+            body: String::new(),
+        };
+    }
+    get(addr, path, &[]).await
+}
+
 async fn read_resp(mut s: TcpStream) -> Resp {
     let mut raw = Vec::new();
-    tokio::time::timeout(Duration::from_secs(120), s.read_to_end(&mut raw))
+    // Windows resets the connection of a server that is restarting; what it
+    // sent before counts, and nothing is status 0.
+    let _ = tokio::time::timeout(Duration::from_secs(120), s.read_to_end(&mut raw))
         .await
-        .expect("a response")
-        .unwrap();
+        .expect("a response");
     let text = String::from_utf8_lossy(&raw).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let mut lines = head.lines();

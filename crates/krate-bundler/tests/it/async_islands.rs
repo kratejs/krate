@@ -324,7 +324,7 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
         .expect("server bundle");
     let script = format!(
         "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
-        cfg.out_dir.join(&bundle.file).to_string_lossy()
+        krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
     );
     let run = std::process::Command::new("node")
         .arg("--input-type=module")

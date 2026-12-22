@@ -13,6 +13,7 @@
 // Usage: node hydrate_check.mjs <dist> <page.html>...
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -99,7 +100,7 @@ for (const page of process.argv.slice(3)) {
   try {
     const entry = html.match(/data-krate-page="\/([^"]+)"/);
     if (!entry) throw new Error("no page module");
-    const mod = await import(path.join(dist, entry[1]));
+    const mod = await import(pathToFileURL(path.join(dist, entry[1])).href);
     await mod.mount();
     for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
   } catch (e) {
