@@ -173,24 +173,21 @@ const path = usePathname();
 
 ### Search state in the URL
 
-`router.replace("?q=tea")` loads the page again, so a search box would lose its
-focus while you type. Keep the text in state and write it to the address bar
-yourself:
+`useSearchParams()` only reads the query. Write it with the router; the page keeps
+its state and the box its focus:
 
 ```tsx
-import { useEffect, useState } from "react";
-import { useSearchParams } from "@krate/runtime";
+import { useRouter, useSearchParams } from "@krate/runtime";
 
-const params = useSearchParams();
-const [q, setQ] = useState("");
-useEffect(() => setQ(params.get("q") ?? ""), [params]);
+const router = useRouter();
+const q = useSearchParams().get("q") ?? "";
 
 function search(text: string) {
-  setQ(text);
-  const url = text ? `?q=${encodeURIComponent(text)}` : location.pathname;
-  history.replaceState(history.state, "", url);
+  router.replace(text ? `?q=${encodeURIComponent(text)}` : "/products/", { scroll: false });
 }
 ```
+
+[Recipes](/docs/guides/recipes/#search-with-its-state-in-the-url) has the whole page.
 
 ## 4. Browser-only code
 

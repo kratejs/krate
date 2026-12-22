@@ -32,6 +32,7 @@ Practical, end-to-end walkthroughs.
 | [Code Highlighting](/docs/guides/code-highlighting/) | Highlight code at build time, request time and in the browser, in light and dark |
 | [CSS Signals Cookbook](/docs/guides/css-signals-cookbook/) | Practical CSS Signals patterns |
 | [CSS Signals Errors](/docs/guides/css-signals-errors/) | Diagnose CSS Signals compiler errors |
+| [Recipes](/docs/guides/recipes/) | Copy working pieces: a list with create, edit and delete, search in the URL, an empty state, a copy button |
 | [Server Actions](/docs/guides/server-actions/) | Run server code from forms and handlers |
 | [Caching and Revalidation](/docs/guides/caching-and-revalidation/) | Cache server data and revalidate ISR pages on demand |
 | [Compile-Time Evaluation](/docs/guides/compile-time-evaluation/) | Fold known values and static lists during the build |
