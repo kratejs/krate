@@ -259,3 +259,69 @@ export default function Page() {
     );
     assert_eq!(rows["errors"], json!([]), "{rows:#}");
 }
+
+/// `{props.children || <X/>}` in every spelling: the fallback shows, in the
+/// server's HTML and after hydration, exactly while there are no children.
+#[test]
+fn a_children_fallback_survives_hydration() {
+    let page = r#"import { createSignal } from '@krate/runtime';
+const count = (o) => Object.keys(o).length;
+function Or(p) { const [n, setN] = createSignal(0); return <button id={p.t} data-t={p.t} onClick={() => setN(n() + 1)}>{p.children || <b>none</b>}{n()}</button>; }
+function Cond({ children, t }) { const [n] = createSignal(0); return <p data-t={t}>{children ? children : <b>none</b>}{n()}</p>; }
+function Nullish({ children, t }) { const [n] = createSignal(0); return <p data-t={t}>{children ?? <b>none</b>}{n()}</p>; }
+function Not({ children, ...rest }) { const [n] = createSignal(0); const empty = !children; return <p data-t={rest.t}>{empty && <b>none</b>}{children}{n()}{count(rest)}</p>; }
+export default function Page() {
+  const [open, setOpen] = createSignal(false);
+  const [name, setName] = createSignal('');
+  return <main>
+    <Or t="or" /><Cond t="cond" /><Nullish t="nullish" /><Not t="not" />
+    <Or t="or1">a</Or><Cond t="cond1"><i>b</i></Cond><Nullish t="nullish1">{0}</Nullish><Not t="not1">d</Not>
+    <Cond t="and">{open() && <i>on</i>}</Cond><Cond t="ternary">{open() ? <i>on</i> : null}</Cond>
+    <Cond t="text">{name()}</Cond><Not t="live">{open() && <i>on</i>}</Not>
+    <button id="toggle" onClick={() => { setOpen(!open()); setName(open() ? 'on' : ''); }}>toggle</button>
+  </main>;
+}
+"#;
+    let Some(v) = run(
+        &[("src/pages/index.tsx", page)],
+        json!([[
+            "/",
+            [
+                ["read"],
+                ["click", "#or"],
+                ["click", "#toggle"],
+                ["read"],
+                ["click", "#toggle"],
+                ["read"]
+            ]
+        ]]),
+    ) else {
+        return;
+    };
+    let page = &v["/"];
+    let want = |or: &str, open: &str| {
+        let live = |s: &str| {
+            if open.is_empty() {
+                format!("none{s}")
+            } else {
+                format!("{open}{s}")
+            }
+        };
+        json!({
+            "or": or, "cond": "none0", "nullish": "none0", "not": "none01",
+            "or1": "a0", "cond1": "b0", "nullish1": "00", "not1": "d01",
+            "and": live("0"), "ternary": live("0"), "text": live("0"), "live": live("01"),
+        })
+    };
+    assert_eq!(
+        page["reads"],
+        json!([
+            want("none0", ""),
+            want("none0", ""),
+            want("none1", "on"),
+            want("none1", "")
+        ]),
+        "{page:#}"
+    );
+    assert_eq!(page["errors"], json!([]), "{page:#}");
+}

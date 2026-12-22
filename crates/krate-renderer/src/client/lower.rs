@@ -1591,7 +1591,38 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
                     walk_mut::walk_expression(self, e);
                 }
             }
-            _ => walk_mut::walk_expression(self, e),
+            _ => {
+                // Children that can change are a region; a test of them is
+                // one of what it renders now.
+                let mut tested = [false; 2];
+                match e {
+                    Expression::LogicalExpression(l) => tested[0] = self.is_children(&l.left),
+                    Expression::ConditionalExpression(c) => tested[0] = self.is_children(&c.test),
+                    Expression::UnaryExpression(u) => tested[0] = self.is_children(&u.argument),
+                    Expression::BinaryExpression(b) => {
+                        tested = [self.is_children(&b.left), self.is_children(&b.right)]
+                    }
+                    _ => {}
+                }
+                walk_mut::walk_expression(self, e);
+                if tested == [false; 2] {
+                    return;
+                }
+                match e {
+                    Expression::LogicalExpression(l) => self.children_value(&mut l.left),
+                    Expression::ConditionalExpression(c) => self.children_value(&mut c.test),
+                    Expression::UnaryExpression(u) => self.children_value(&mut u.argument),
+                    Expression::BinaryExpression(b) => {
+                        if tested[0] {
+                            self.children_value(&mut b.left);
+                        }
+                        if tested[1] {
+                            self.children_value(&mut b.right);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1717,6 +1748,48 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
 }
 
 impl<'a> Lower<'a, '_> {
+    /// Whether `e` reads a component's children: `props.children`,
+    /// `this.props.children` or the destructured prop.
+    pub(super) fn is_children(&self, e: &Expression<'a>) -> bool {
+        match e.without_parentheses() {
+            Expression::Identifier(id) => self
+                .symbol_of(id)
+                .and_then(|s| self.binds.get(&s))
+                .is_some_and(|b| matches!(b, Bind::Prop { key, .. } if key == "children")),
+            Expression::StaticMemberExpression(m) if m.property.name == "children" => {
+                match m.object.without_parentheses() {
+                    Expression::Identifier(id) => self
+                        .symbol_of(id)
+                        .and_then(|s| self.binds.get(&s))
+                        .is_some_and(|b| matches!(b, Bind::Source)),
+                    Expression::StaticMemberExpression(p) => {
+                        p.property.name == "props"
+                            && matches!(p.object, Expression::ThisExpression(_))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Wraps a lowered read of the children in their current value.
+    pub(super) fn children_value(&mut self, e: &mut Expression<'a>) {
+        let read = self.take(e);
+        let f = self.cl("kids");
+        *e = self.g.call(f, vec![read]);
+    }
+
+    /// Lowers the test of a conditional or logical child.
+    pub(super) fn test(&mut self, e: Expression<'a>) -> Expression<'a> {
+        let children = self.is_children(&e);
+        let mut e = self.lowered(e);
+        if children {
+            self.children_value(&mut e);
+        }
+        e
+    }
+
     /// Lowers API calls outside hook positions. Returns false to walk the
     /// call normally.
     fn lower_call(&mut self, e: &mut Expression<'a>) -> bool {

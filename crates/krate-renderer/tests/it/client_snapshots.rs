@@ -436,3 +436,21 @@ export function C() { const here = usePathname() === "/x"; return <p title={useC
         assert!(!code.contains(bad), "{bad:?} is left in {code}");
     }
 }
+
+/// Children that change arrive as a region: a test of them tests what it
+/// renders. Children that are only placed are passed on as they are.
+#[test]
+fn a_test_of_the_children_tests_their_value() {
+    let code = compiled(
+        r#"export function A(p) { return <p>{p.children || <b/>}{!p.children && <i/>}{typeof p.children === "string"}</p>; }
+export function B({ children }) { return <p>{children}</p>; }"#,
+    );
+    for want in [
+        "$$or(() => $$kids(p.children),",
+        "!$$kids(p.children)",
+        "typeof $$kids(p.children) === \"string\"",
+        "$$dyn(() => $props",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+}

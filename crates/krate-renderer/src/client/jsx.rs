@@ -1132,7 +1132,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let left = {
                     let x = l.left.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let right = {
                     let x = l.right.take_in(&self.g);
@@ -1169,7 +1169,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let test = {
                     let x = c.test.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let a = {
                     let x = c.consequent.take_in(&self.g);

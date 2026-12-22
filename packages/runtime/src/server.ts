@@ -145,6 +145,8 @@ interface JSXElement {
   type: string | Function | object | symbol;
   props: Record<string, any>;
   children: JSXNode[];
+  /** Whether `children` holds the one value of the prop, not its array. */
+  single?: boolean;
   /** The element's React key, when it has one (a client island carries it, see clientBoundary). */
   key?: string;
 }
@@ -161,6 +163,7 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
     ? [children]
     : [];
   const el: JSXElement = { type, props: rest, children: childArray };
+  if (children != null && !Array.isArray(children)) el.single = true;
   // The automatic runtime passes the key apart; createElement leaves it in props.
   const k = key ?? rest.key;
   if (k != null) el.key = String(k);
@@ -168,6 +171,14 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
 }
 
 export const jsxs = jsx;
+
+// The props a component is called with. Its children are what React passes:
+// absent when there are none, the value itself when there is one.
+function componentProps(el: JSXElement, children: unknown = el.children): Record<string, any> {
+  const list = children as unknown[];
+  if (Array.isArray(list) && list.length === 0) return { ...el.props };
+  return { ...el.props, children: el.single && Array.isArray(list) ? list[0] : children };
+}
 
 // HTML Rendering
 
@@ -279,7 +290,7 @@ function ServerSlot(allProps: Record<string, any>): JSXNode {
   const kids = childElements(Array.isArray(children) ? children.flat(Infinity) : children == null ? [] : [children]);
   const child = kids.length === 1 ? normalizeNode(kids[0]) : undefined;
   if (!isElement(child)) return kids as JSXNode;
-  return { type: child.type, props: mergeSlotProps(slotProps, child.props), children: child.children };
+  return { ...child, props: mergeSlotProps(slotProps, child.props) };
 }
 
 // toReactElement converts a React element object (made by a package's own
@@ -293,6 +304,7 @@ function normalizeNode(node: unknown): unknown {
   const { children, ref: _ref, ...rest } = node.props ?? {};
   const kids = Array.isArray(children) ? children.flat(Infinity) : children != null ? [children] : [];
   const el: JSXElement = { type: node.type as JSXElement["type"], props: rest, children: kids };
+  if (children != null && !Array.isArray(children)) el.single = true;
   const k = (node as any).key;
   if (k != null) el.key = String(k);
   return el;
@@ -641,12 +653,12 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
   const provided = krateContextOf(fn);
   if (provided) return { out: children, vals: new Map(vals).set(provided as unknown as ForeignContext, props.value) };
   if (fn === Slot) fn = ServerSlot;
-  let callProps: Record<string, any> = { ...props, children };
+  let callProps = componentProps(node);
   if (fn.__krateEagerChildren) {
     const entries = await Promise.all(
       Object.entries(props).map(async ([k, v]) => [k, isJSXValue(v) ? await resolveTree(v, vals) : v] as const),
     );
-    callProps = { ...Object.fromEntries(entries), children: await resolveTree(children, vals) };
+    callProps = componentProps({ ...node, props: Object.fromEntries(entries) }, await resolveTree(children, vals));
   }
   if (isClassComponent(fn)) {
     const instance = new fn(callProps);
@@ -713,7 +725,7 @@ function renderElement(el: JSXElement): string {
     if (provided) return krateWithContexts([[provided, () => props.value]], () => renderNode(children));
     if ((type as unknown) === Slot) return renderElement({ ...el, type: ServerSlot as any });
     if (isClassComponent(type)) {
-      const instance = new (type as any)({ ...props, children });
+      const instance = new (type as any)(componentProps(el));
       try {
         return renderNode(instance.render());
       } catch (error) {
@@ -721,8 +733,8 @@ function renderElement(el: JSXElement): string {
       }
     }
     const result = (type as any).__krateClient
-      ? (type as any)({ ...props, children }, undefined, RENDER_CALL, el.key)
-      : type({ ...props, children });
+      ? (type as any)(componentProps(el), undefined, RENDER_CALL, el.key)
+      : type(componentProps(el));
     if (isThenable(result)) throw asyncInSyncRender(`<${componentName(type)}>`);
     return withProviderValue(type, props, () => renderNode(result));
   }

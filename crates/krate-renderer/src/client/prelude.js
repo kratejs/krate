@@ -324,7 +324,15 @@ function select(pick, build) {
   // The region already skips equal selections. Subscribe it directly so
   // the outer guard disposes its children before they read cleared data.
   // A separate memo queues that disposal a flush pass too late.
-  return region(pick, build);
+  const r = region(pick, build);
+  r.__read = () => build(pick());
+  return r;
+}
+
+/** The value of a `children` prop a component tests: what a region renders. */
+export function kids(v) {
+  while (v && v.__read) v = withVNodes(v.__read);
+  return v;
 }
 
 /** `test ? a : b` */

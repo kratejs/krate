@@ -930,7 +930,8 @@ export function h(
     // component call gets an effect owner, so its React effects run
     // children-before-parents and are cleaned up when its nodes are disposed.
     const p = props || {};
-    if (children.length > 0 || !('children' in p)) p.children = children;
+    // Absent when there are none, as in React: `props.children || fallback`.
+    if (children.length > 0) p.children = children;
     const { value, owner } = krateWithOwner(() => tag(p));
     trackOwner(value, owner);
     return value;
