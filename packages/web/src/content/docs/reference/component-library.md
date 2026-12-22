@@ -48,7 +48,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Slider` | Range slider (only one that passes a handler hydrates) | `label`, `min` (0), `max` (100), `step` (1), `defaultValue` (0) |
 | `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `onValueChange`; NativeSelect: `options` or `<option>` children, `placeholder`, `label` |
 | `Input` | Text input | - |
-| `Textarea` | Multi-line text input | `rows` (3) |
+| `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
 | `Label` | Form label | `disabled`, `required` |
 | `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action` (a URL or a server action), `method` |
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
@@ -259,6 +259,19 @@ const [saving, setSaving] = createSignal(false);
 
 It guards the button, not your server: a form can still be sent twice by other
 means, so keep the handler safe to repeat.
+
+### Growing and counting textareas
+
+```tsx
+<Textarea name="bio" autoGrow rows={2} maxRows={8} showCount maxLength={280} />
+```
+
+`autoGrow` fits the field to its text, from `rows` up to `maxRows`. CSS does it
+(`field-sizing: content`) where the browser can, a script elsewhere; without either
+the field scrolls. `showCount` shows the number of characters, out of `maxLength`
+when it is set. Screen readers get the limit with the field and the room left after
+a pause in typing; `countText={(left, max) => ...}` translates that sentence. Either
+prop hydrates that textarea. A plain `Textarea` stays static.
 
 ## Controlling overlays
 
