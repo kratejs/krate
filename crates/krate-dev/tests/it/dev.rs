@@ -1464,6 +1464,88 @@ async fn a_page_turning_request_time_needs_no_restart() {
     dev.stop().await;
 }
 
+/// Pages that render per request only because of an async layout do not say
+/// so in their source: the first of them starts the renderer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_async_layout_starts_the_renderer() {
+    if !prerequisites() {
+        return;
+    }
+    const LAYOUT: &str = "import { headers } from '@krate/runtime/server';\nexport default async function L({ children }: any) { return <div><p>for {(await headers()).get('host') ? 'you' : 'nobody'}</p>{children}</div>; }\n";
+    const HOME: (&str, &str) = (
+        "src/pages/index.tsx",
+        "export default function Home() { return <h1>home</h1>; }\n",
+    );
+    let page = |text: &str| format!("export default function P() {{ return <h1>{text}</h1>; }}\n");
+    let post =
+        "export default function P({ params }: any) { return <h1>post {params.slug}</h1>; }\n";
+    let listed =
+        format!("export function generateStaticParams() {{ return [{{ slug: 'a' }}]; }}\n{post}");
+    let client = "'use client';\nimport { useState } from 'react';\nexport default function C() { const [n, setN] = useState(0); return <button onClick={() => setN(n + 1)}>count {n}</button>; }\n";
+    let (plain, missing) = (page("plain"), page("nothing here"));
+    let cases: [(&str, &str, &str, u16, &str); 6] = [
+        (
+            "src/pages/app/plain.tsx",
+            &plain,
+            "/app/plain/",
+            200,
+            "plain",
+        ),
+        (
+            "src/pages/app/client.tsx",
+            client,
+            "/app/client/",
+            200,
+            "count ",
+        ),
+        ("src/pages/app/[slug].tsx", post, "/app/b/", 200, "post "),
+        ("src/pages/app/[slug].tsx", &listed, "/app/a/", 200, "post "),
+        ("src/pages/app/[slug].tsx", &listed, "/app/b/", 200, "post "),
+        (
+            "src/pages/app/not-found.tsx",
+            &missing,
+            "/app/none/",
+            404,
+            "nothing here",
+        ),
+    ];
+    for (file, text, url, status, wants) in cases {
+        let dir = project(&[HOME, ("src/pages/app/_layout.tsx", LAYOUT), (file, text)]);
+        let dev = Dev::start(dir.path(), false).await;
+        assert_eq!(dev.get("/").await.status, 200);
+        assert_eq!(dev.state().await["sidecar"], false, "{file}");
+        let r = dev.get(url).await;
+        assert_eq!(r.status, status, "{file} {url}: {}", r.body);
+        assert!(
+            r.body.contains("for you") && r.body.contains(wants),
+            "{file} {url}: {}",
+            r.body
+        );
+        dev.stop().await;
+    }
+
+    // A layout that turns async under an open page.
+    let dir = project(&[
+        HOME,
+        (
+            "src/pages/app/_layout.tsx",
+            "export default function L({ children }: any) { return <div>{children}</div>; }\n",
+        ),
+        ("src/pages/app/plain.tsx", &plain),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let open = dev.get("/app/plain/").await;
+    assert_eq!(open.status, 200);
+    let mut tab = Stream::open(dev.addr, "/app/plain/", &open.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    write(&dev.root, "src/pages/app/_layout.tsx", LAYOUT);
+    tab.until("reload", WAIT).await.expect("a reload");
+    let r = dev.get("/app/plain/").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("for you"), "{}", r.body);
+    dev.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_docs_edit_drops_only_the_pages_it_changes() {
     if !prerequisites() {
