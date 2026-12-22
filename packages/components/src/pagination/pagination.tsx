@@ -19,6 +19,12 @@ export interface PaginationProps {
   className?: string;
 }
 
+/** `hrefPrefix` names pages of the site; "?page=2" is the page itself. */
+function PageLink(props: { page?: boolean; href: string; children?: any; [attr: string]: any }) {
+  const { page, children, ...rest } = props;
+  return page ? <Link prefetch={false} {...rest} href={props.href}>{children}</Link> : <a {...rest}>{children}</a>;
+}
+
 // Pagination highlights the page from the URL query string (`?page=N`),
 // updating on load, browser back/forward, and SPA navigation. The `page` prop
 // is the initial/fallback value.
@@ -112,33 +118,36 @@ export function Pagination(props: PaginationProps) {
 
   return (
     <nav class={className} id={props.id} aria-label="Pagination">
-      <a
+      <PageLink
+        page={!!props.hrefPrefix}
         class={"krate-pagination-link" + (current() <= 1 ? " krate-pagination-disabled" : "")}
         href={hrefFor(prevPage(), others())}
         aria-disabled={current() <= 1 ? "true" : "false"}
       >
         Previous
-      </a>
+      </PageLink>
       <ul class="krate-pagination-list">
         {pages().map((p) => (
           <li key={p}>
-            <a
+            <PageLink
+              page={!!props.hrefPrefix}
               class={"krate-pagination-page" + (p === current() ? " krate-pagination-active" : "")}
               href={hrefFor(p, others())}
               aria-current={p === current() ? "page" : "false"}
             >
               {p}
-            </a>
+            </PageLink>
           </li>
         ))}
       </ul>
-      <a
+      <PageLink
+        page={!!props.hrefPrefix}
         class={"krate-pagination-link" + (current() >= total ? " krate-pagination-disabled" : "")}
         href={hrefFor(nextPage(), others())}
         aria-disabled={current() >= total ? "true" : "false"}
       >
         Next
-      </a>
+      </PageLink>
     </nav>
   );
 }

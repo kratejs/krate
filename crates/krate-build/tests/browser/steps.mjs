@@ -1,6 +1,8 @@
-// steps.mjs <dist> <json>: serves a dist directory and runs a script per
+// steps.mjs <dist> <json> [base]: serves a dist directory (under a base path)
+// and runs a script per
 // page, `[[path, [step, ...]], ...]`. A step is ["click", selector],
 // ["fill", selector, text], ["mark", selector] (a property on the element)
+// (["hover", selector] and ["eval", expression], whose value is recorded)
 // or ["read"], which records the text of every [data-t] element, the value
 // of its fields and whether it is marked. Prints what each page read and
 // its errors; the first reading is the server's HTML with no JavaScript.
@@ -13,9 +15,12 @@ const require = createRequire(new URL('../../../../package.json', import.meta.ur
 const playwright = require('playwright');
 const dist = process.argv[2];
 const pages = JSON.parse(process.argv[3]);
+const prefix = process.argv[4] || '';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (!p.startsWith(prefix + '/')) { res.writeHead(404); res.end(); return; }
+  p = p.slice(prefix.length);
   if (p.endsWith('/')) p += 'index.html';
   const f = path.join(dist, p);
   if (!f.startsWith(dist) || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
@@ -23,7 +28,7 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(f).pipe(res);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+const base = `http://127.0.0.1:${server.address().port}${prefix}`;
 const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch();
 const read = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-t]')].map((e) => [
   e.dataset.t,
@@ -45,6 +50,8 @@ for (const [route, steps] of pages) {
   for (const [step, selector, value] of steps) {
     if (step === 'click') await page.click(selector, { timeout: 5000 });
     else if (step === 'fill') await page.fill(selector, value, { timeout: 5000 });
+    else if (step === 'hover') await page.hover(selector, { timeout: 5000 });
+    else if (step === 'eval') reads.push(await page.evaluate(selector));
     else if (step === 'mark') await page.evaluate((s) => { document.querySelector(s).marked = true; }, selector);
     else { await page.waitForTimeout(50); reads.push(await read(page)); }
   }

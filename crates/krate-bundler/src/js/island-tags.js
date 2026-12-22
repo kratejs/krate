@@ -21,7 +21,8 @@ export function Link(props) {
   }
   if (href) {
     var bp = basePath();
-    out.href = bp && props.basePath !== false && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47 ? bp + href : href;
+    var based = !bp || href === bp || href.indexOf(bp + "/") === 0;
+    out.href = !based && props.basePath !== false && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47 ? bp + href : href;
   }
   var external = props.basePath === false || /^(https?:|mailto:|tel:|#|javascript:)/.test(href) || href.indexOf("//") === 0 || props.target === "_blank" || props.download !== undefined;
   if (external) {

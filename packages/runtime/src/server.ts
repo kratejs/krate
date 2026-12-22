@@ -3,6 +3,7 @@
 
 import { ATTR_ALIASES } from './htmlspec-attributes.js';
 import { withBase } from './base-path.js';
+import { LINK_OPTIONS, linkMarks, linkRoute } from './link.js';
 import { highlight as highlightCode, trimSpace } from './highlight.js';
 import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, getRequestContext, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
@@ -1363,32 +1364,16 @@ function linkActiveKind(href: string, currentPath: string): "" | "exact" | "segm
 // linkAttributes computes the attributes of a <Link> anchor. An empty string
 // stands for a boolean attribute.
 function linkAttributes(props: Record<string, any>): Record<string, string> {
-  const { href = "", prefetch, replace, scroll, basePath: noBase, children: _children, ...rest } = props;
+  const { href = "", children: _children, ...rest } = props;
+  for (const option of LINK_OPTIONS) delete rest[option];
   const attrs: Record<string, string> = {};
-  // basePath={false}: the URL belongs to another app on the host.
-  const outside = noBase === false;
-  if (href) attrs.href = outside ? href : withBase(href);
-
-  const external =
-    outside ||
-    /^(https?:|mailto:|tel:|#|javascript:)/.test(href) ||
-    href.startsWith("//") ||
-    rest.target === "_blank" ||
-    rest.download !== undefined;
-
-  if (external) {
-    attrs["data-krate-external"] = "";
-    if (outside) attrs["data-krate-no-base"] = "";
-  } else {
-    attrs["data-krate-link"] = "";
-    if (prefetch !== false) attrs["data-prefetch"] = "";
-    if (replace) attrs["data-krate-replace"] = "";
-    if (scroll === false) attrs["data-krate-scroll"] = "false";
-    if (href && getRequestContext()) {
-      const active = linkActiveKind(href, normLinkPath(usePathname()));
-      if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
-      if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
-    }
+  const route = props.basePath === false ? href : linkRoute(href);
+  if (href) attrs.href = props.basePath === false ? href : withBase(route);
+  Object.assign(attrs, linkMarks(props));
+  if ("data-krate-link" in attrs && href && getRequestContext()) {
+    const active = linkActiveKind(route, normLinkPath(usePathname()));
+    if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
+    if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
   }
 
   for (const key of ["target", "rel", "title", "id", "aria-label"]) {

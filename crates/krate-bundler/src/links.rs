@@ -5,7 +5,9 @@
 /// The page's anchors with `data-krate-link`, updated for its route (an
 /// empty route, an error page's, matches no link).
 pub fn mark(html: &str, route: &str, base_path: &str) -> String {
-    if !html.contains("data-krate-link") {
+    if !html.contains("data-krate-link")
+        && (base_path.is_empty() || !html.contains("data-krate-external"))
+    {
         return html.to_owned();
     }
     let current = (!route.is_empty()).then(|| norm(route));
@@ -39,7 +41,10 @@ fn has(tag: &str, name: &str) -> bool {
 }
 
 fn mark_tag(tag: &str, current: Option<&str>, route: &str, base: &str) -> String {
-    if !has(tag, "data-krate-link") {
+    let link = has(tag, "data-krate-link");
+    // A download or a link to a new tab: an address of the site too, unless
+    // it is marked as outside.
+    if !link && (!has(tag, "data-krate-external") || has(tag, "data-krate-no-base")) {
         return tag.to_owned();
     }
     let Some(href) = attr(tag, "href") else {
@@ -61,7 +66,9 @@ fn mark_tag(tag: &str, current: Option<&str>, route: &str, base: &str) -> String
             );
         }
     }
-    let Some(current) = current else { return tag };
+    let Some(current) = current.filter(|_| link) else {
+        return tag;
+    };
     let target = norm(&resolved);
     let kind = if target == current {
         Some("exact")
@@ -162,5 +169,16 @@ mod tests {
         assert!(!out.contains("aria-current"), "{out}");
         assert!(!out.contains("data-krate-active"), "{out}");
         assert!(out.contains(r#"href="/site/""#), "{out}");
+    }
+
+    /// Downloads and links to a new tab are addresses of the site.
+    #[test]
+    fn external_links_get_the_base_path_unless_they_opt_out() {
+        let html = r##"<a href="/f.pdf" data-krate-external="" download="">F</a><a href="/other/" data-krate-external="" data-krate-no-base="">O</a><a href="#x" data-krate-external="">X</a><a href="/plain/">P</a>"##;
+        assert_eq!(
+            mark(html, "/f.pdf", "/site"),
+            html.replace("/f.pdf", "/site/f.pdf")
+        );
+        assert_eq!(mark(html, "/f.pdf", ""), html);
     }
 }

@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 /// Builds `files` as a project and runs `steps` on its pages
 /// (tests/browser/steps.mjs). None when KRATE_BROWSER is not set.
 pub fn run(files: &[(&str, &str)], steps: Value) -> Option<Value> {
+    run_under("", files, steps)
+}
+
+/// [`run`] with the site under a base path (`/site`).
+pub fn run_under(base: &str, files: &[(&str, &str)], steps: Value) -> Option<Value> {
     match std::env::var("KRATE_BROWSER").as_deref() {
         Ok("chromium" | "firefox" | "webkit") => {}
         Ok("") | Err(std::env::VarError::NotPresent) => {
@@ -19,10 +24,12 @@ pub fn run(files: &[(&str, &str)], steps: Value) -> Option<Value> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = dir.path();
-    let runtime = root.join("node_modules/@krate/runtime");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    let packages = root.join("node_modules/@krate");
+    std::fs::create_dir_all(&packages).unwrap();
     let repo = krate_diag::paths::canonicalize(here.join("../..")).unwrap();
-    krate_diag::paths::link_dir(repo.join("packages/runtime"), &runtime).unwrap();
+    for name in ["runtime", "components"] {
+        krate_diag::paths::link_dir(repo.join("packages").join(name), packages.join(name)).unwrap();
+    }
     for (rel, text) in files {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -30,6 +37,7 @@ pub fn run(files: &[(&str, &str)], steps: Value) -> Option<Value> {
     }
     let mut cfg = krate_config::Config::default_for(root);
     cfg.minify = true;
+    cfg.base_path = base.into();
     Builder::for_project(root, cfg)
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
@@ -37,6 +45,7 @@ pub fn run(files: &[(&str, &str)], steps: Value) -> Option<Value> {
         .arg(here.join("tests/browser/steps.mjs"))
         .arg(root.join("dist"))
         .arg(steps.to_string())
+        .arg(base)
         .output()
         .expect("node");
     assert!(

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Link, renderToString } from './server';
 import { h } from './dom';
+import { Link as ClientLink } from './builtin-tags';
+import { createSignal } from './signal';
 
 beforeEach(() => {
   (globalThis as any).__KRATE_CFG__ = { basePath: '/app' };
@@ -59,5 +61,56 @@ describe('<Link basePath={false}>', () => {
     } finally {
       delete (globalThis as Record<symbol, unknown>)[key];
     }
+  });
+});
+
+describe('<Link> in the browser', () => {
+  const attrs = (el: Element) =>
+    Object.fromEntries(Array.from(el.attributes, (a) => [a.name, a.value] as const).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const inBrowser = (props: object) => attrs((ClientLink as any)({ ...props, children: 'x' }));
+  const onServer = (props: object) => {
+    const box = document.createElement('div');
+    box.innerHTML = renderToString(Link({ ...props, children: 'x' }));
+    return attrs(box.firstElementChild!);
+  };
+
+  it.each([
+    { href: '/a' },
+    { href: '/app/a' },
+    { href: '/app' },
+    { href: '/apple' },
+    { href: '/a', prefetch: false, replace: true, scroll: false },
+    { href: '/app/a', basePath: false },
+    { href: '#part' },
+    { href: '//cdn.example.com/x' },
+    { href: 'https://example.com' },
+    { href: 'mailto:a@example.com' },
+    { href: '/a.pdf', download: 'a.pdf' },
+    { href: 'relative' },
+    { href: '/a', className: 'c', id: 'i', title: 't' },
+  ])('writes what the server writes: %o', (props) => {
+    expect(inBrowser(props)).toEqual(onServer(props));
+  });
+
+  it('adds the base path once', () => {
+    expect(inBrowser({ href: '/a' }).href).toBe('/app/a');
+    expect(inBrowser({ href: '/app/a' }).href).toBe('/app/a');
+    expect(inBrowser({ href: '/apple' }).href).toBe('/app/apple');
+  });
+
+  it('follows props that change', async () => {
+    const [id, setId] = createSignal(1);
+    const link = (ClientLink as any)({
+      get href() {
+        return `/item/${id()}`;
+      },
+      get className() {
+        return `n${id()}`;
+      },
+    }) as Element;
+    expect([link.getAttribute('href'), link.className]).toEqual(['/app/item/1', 'n1']);
+    setId(2);
+    await Promise.resolve();
+    expect([link.getAttribute('href'), link.className]).toEqual(['/app/item/2', 'n2']);
   });
 });
