@@ -16,6 +16,10 @@ pub async fn constraints(_: &AppHandle) -> usize {
     0
 }
 
+/// Prints when the system says that full screen begins and ends.
+#[cfg(not(target_os = "macos"))]
+pub async fn tell_full_screen(_: &AppHandle) {}
+
 /// The keys of the scenarios are named as in X11. A chord such as
 /// `ctrl+shift+k` has its modifiers first.
 #[cfg(not(target_os = "linux"))]
@@ -416,7 +420,7 @@ mod mac {
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
         CGPreflightPostEventAccess,
     };
-    use objc2_foundation::NSPoint;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, ns_string};
     use tokio::time::sleep;
 
     use super::{APPEAR, AppHandle, chord};
@@ -638,6 +642,34 @@ mod mac {
         for frame in branch.iter().skip(branch.len().saturating_sub(45)) {
             println!("  {frame}");
         }
+    }
+
+    pub async fn tell_full_screen(handle: &AppHandle) {
+        let begun = Instant::now();
+        let watched = handle.call(move |_| {
+            let names = [
+                ns_string!("NSWindowWillEnterFullScreenNotification"),
+                ns_string!("NSWindowDidEnterFullScreenNotification"),
+                ns_string!("NSWindowWillExitFullScreenNotification"),
+                ns_string!("NSWindowDidExitFullScreenNotification"),
+            ];
+            for name in names {
+                let told = block2::RcBlock::new(move |n: std::ptr::NonNull<NSNotification>| {
+                    // SAFETY: the center gives a live notification.
+                    let name = unsafe { n.as_ref() }.name();
+                    println!("  {name} after {} ms", begun.elapsed().as_millis());
+                });
+                let center = NSNotificationCenter::defaultCenter();
+                // SAFETY: the block has the type of the method, and only the
+                // main thread changes windows.
+                let kept = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &told)
+                };
+                // It listens as long as the program runs.
+                std::mem::forget(kept);
+            }
+        });
+        watched.await.expect("running");
     }
 
     pub async fn describe(handle: &AppHandle) -> String {

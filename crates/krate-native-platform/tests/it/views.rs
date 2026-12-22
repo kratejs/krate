@@ -81,6 +81,7 @@ impl Test {
         self.control(w, C::Restore).await;
         self.until(w, "restored", |s| !s.maximized && s.width == 500)
             .await;
+        input::tell_full_screen(&self.app).await;
         self.control(w, C::SetFullscreen(true)).await;
         self.until(w, "full screen", |s| s.fullscreen).await;
         self.control(w, C::SetFullscreen(false)).await;
@@ -226,6 +227,9 @@ impl Test {
             );
             Layout::split(Axis::Vertical, 0.0, fixed, below)
         };
+        let first_one = layout(0.6);
+        let set = self.on_main(move |d| d.set_layout(w, first_one)).await;
+        set.expect("valid");
         let before = input::constraints(&self.app).await;
         let mut medians = Vec::new();
         for _ in 0..3 {

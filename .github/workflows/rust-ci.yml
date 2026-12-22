@@ -267,6 +267,14 @@ jobs:
           launchctl managername
           system_profiler SPDisplaysDataType | head -30
 
+      # The first icon that a program of a new machine asks for takes a minute or
+      # more, and an alert has one.
+      - name: Start the icon service (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        continue-on-error: true
+        run: time osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.iconForFile("/Applications").size.width'
+
       # Everything that needs no window. A failure here says nothing about the
       # windows, so those steps run all the same.
       - name: Run the tests without windows
@@ -308,7 +316,13 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display cargo test -p krate-native-platform --test it
 
-      # The runners come with Go.
+      - name: Set up Go
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache: false
+
       - name: Build a Go host for the shell
         if: ${{ !cancelled() }}
         run: go build -C crates/krate-shell/tests/gohost -o "$PWD/target/gohost.exe" .

@@ -125,6 +125,13 @@ impl Table {
         Some(all.swap_remove(at))
     }
 
+    /// Forgets a download, so that what WebKit still tells of it is not heard.
+    fn refuse(&self, id: u64) -> Option<Rc<Running>> {
+        let mut all = self.all.borrow_mut();
+        let at = all.iter().position(|r| r.now.borrow().id == id)?;
+        Some(all.swap_remove(at))
+    }
+
     fn delegate(&self, mtm: MainThreadMarker) -> Retained<Delegate> {
         let mut delegate = self.delegate.borrow_mut();
         delegate
@@ -202,8 +209,12 @@ fn on_decide(
             let running = core.native.downloads.find(|r| r.now.borrow().id == id);
             let place = place.filter(|p| p.is_absolute());
             let (Some(running), Some(place)) = (running, place) else {
-                // WebKit then tells that it was canceled.
+                // WebKit tells that a file was canceled, but not a blob.
+                let refused = core.native.downloads.refuse(id);
                 done.call((std::ptr::null_mut(),));
+                if let Some(running) = refused {
+                    running.tell(&core, DownloadState::Cancelled, String::new());
+                }
                 return;
             };
             let url = file_url(&place);
