@@ -356,6 +356,30 @@ elsewhere: it goes away.
 `<Toast>` or other host on the page: it creates its own region and ships the toast
 styles itself, so importing `toast` is enough.
 
+### confirm()
+
+Asks a yes or no question from an event handler, with the look of `AlertDialog` and
+no component on the page:
+
+```tsx
+import { confirm } from '@krate/components';
+
+if (await confirm('Discard the draft?')) discard();
+
+const ok = await confirm({
+  title: 'Delete the project?',
+  description: 'This cannot be undone.',
+  confirmLabel: 'Delete',
+  destructive: true,
+});
+```
+
+`cancelLabel` names the other button. Cancel, Escape and the back button answer
+`false`; a click outside does nothing, as for any alert dialog. The focus starts on
+the confirm button, or on Cancel when the question is `destructive`, stays inside,
+and returns to the element that had it. It is a native modal `<dialog>`, so it also
+works on top of an open `Dialog` or `Sheet`. Like `toast()` it is client-only.
+
 ## Not yet included
 
 These larger components are planned and not part of the library yet: Combobox,

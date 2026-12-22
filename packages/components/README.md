@@ -59,6 +59,7 @@ at build time. Importing from the root pulls in `tokens.css`; override
 - Overlays and navigation: `Accordion`, `Collapsible`, `Dialog`, `AlertDialog`,
   `Sheet`, `Popover`, `Tooltip`, `HoverCard`, `DropdownMenu`, `ContextMenu`,
   `MenuBar`, `NavigationMenu`, `Command`, `Toolbar`, `Toast`.
+- Functions for event handlers: `toast()` and `confirm()`.
 
 Each component is also importable on its own through the subpath exports in
 `package.json`, for example `@krate/components/button` or
