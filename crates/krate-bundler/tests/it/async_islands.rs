@@ -10,9 +10,7 @@ use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
@@ -54,9 +52,7 @@ fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
     link_package(
         &root,
         "preact",
-        &krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
     );
     for n in ["react", "react-dom"] {
         link_package(&root, n, &oracle(n));
@@ -515,6 +511,8 @@ fn async_page_islands_hydrate_in_the_browser() {
         &browser,
         serde_json::json!([{ "path": "/", "holdIdle": true, "steps": [
             { "wait": "#react" },
+            // A click before its island is mounted is lost.
+            { "until": "['#inc','#stepper','#react','#layout-toggle'].every((s) => document.querySelector(s).closest('krate-island').__krateHandle)" },
             { "eval": kept, "is": [] },
             { "text": "#title", "is": TITLE },
             // The Krate island: its awaited props, its signal reaching its
