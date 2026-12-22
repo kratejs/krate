@@ -41,7 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs them in rust-suites, on the Intel runners: a job for the
+        # scarce arm64 ones is dropped when none is free, and the release
+        # waits for this workflow.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -64,8 +67,7 @@ jobs:
   # What the unit tests cannot see: a site built, served, edited in krate dev,
   # opened in a browser and deployed (scripts/rust-site-smoke.mjs), and the
   # integration suites of every crate. Linux runs them too, so a failure on
-  # one system only is that system's. macOS uses the Intel runners: the arm64
-  # ones are scarce, and the unit tests above cover them.
+  # one system only is that system's. macOS uses the Intel runners.
   rust-sites:
     name: Rust sites (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
