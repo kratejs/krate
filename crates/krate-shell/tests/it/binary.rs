@@ -173,6 +173,55 @@ fn browser_mode_and_the_control_channel() {
     shell.exits();
 }
 
+/// A worker on Node: messages both ways, and what it may not call.
+#[test]
+fn workers_run_beside_the_app() {
+    let app = app(
+        r#"{"appId":"dev.krate.worker","hostjs":{"bundle":"host.js"},"permissions":["worker"],
+            "workers":[{"name":"job","runtime":"node","entry":"job.mjs","args":["one"]}]}"#,
+    );
+    let runtime = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/native/hostchild/hostchild.mjs"
+    );
+    std::fs::copy(runtime, app.path().join("hostchild.mjs")).expect("the child runtime");
+    let job = r#"import { start } from "./hostchild.mjs";
+const h = globalThis.__krateHost;
+h.register("__worker.message", async (m) => {
+  console.log("got", m.n, process.argv.at(-1), process.env.JOB_MODE, process.env.KRATE_WORKER_ID);
+  await h.call("krate/os.info", []).catch((e) => console.log("os.info:", e.code));
+  await h.call("krate/worker.emit", [m.n + 1]);
+  if (m.n === 2) process.exit(3);
+});
+start();
+"#;
+    std::fs::write(app.path().join("job.mjs"), job).expect("the worker");
+    // Waits while it loads, which must not hold the worker up.
+    let host = r#"const call = globalThis.__krateHost.call;
+(async () => {
+  const id = await call("krate/worker.start", ["job", {args: ["two"], env: {JOB_MODE: "fast"}}]);
+  await call("krate/worker.post", [id, {n: 1}]);
+  await call("krate/worker.post", [id, {n: 2}]).catch((e) => console.log("post failed"));
+  for (;;) {
+    const [w] = await call("krate/worker.list", []);
+    if (w.state === "stopped") { console.log("list", w.id, w.name, w.pid, w.exitCode); break; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+})().catch((e) => console.log("failed: " + e));
+"#;
+    std::fs::write(app.path().join("host.js"), host).expect("bundle");
+    let mut shell = Shell::start(&["--browser", "--dev"], app.path());
+    shell.logs("[worker job] got 1 two fast w1");
+    shell.logs("[worker job] os.info: permission_denied");
+    shell.logs("[worker job] got 2 two fast w1");
+    shell.logs("[host] post failed");
+    shell.logs("[host] list w1 job 0 3");
+    shell.line();
+    assert_eq!(shell.line(), "ready");
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}
+
 #[test]
 fn the_shell_quits_with_the_process_that_drives_it() {
     let app = app(r#"{"appId":"dev.krate.bin"}"#);

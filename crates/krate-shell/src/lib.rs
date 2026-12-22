@@ -17,5 +17,6 @@ pub mod scheme;
 pub mod sdk;
 mod shell;
 pub mod windows;
+mod worker_host;
 
 pub use shell::{Mode, RunOptions, run};

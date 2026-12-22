@@ -211,7 +211,7 @@ the code of its stage.
 | Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | done |
 | Window and view ids are claimed in one step | `krate-shell::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | done (an id is an owned `Claim`; dropping it frees the id and its scope) |
 | A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | done |
-| Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | partial (the rule and its test; the supervisor is open) |
+| Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | done |
 | A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | done |
 | Single-instance socket is not in shared `/tmp` | `sdk::instance` | `TestLongPathAvoidsTheSharedTempDir` | done |
 | Static paths cannot leave the assets | `scheme::assets` | `TestStaticRejectsTraversal` | done |
@@ -289,7 +289,7 @@ system yet.
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | done (`krate-native-platform/tests/it/contents.rs`; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) |
 | media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | done (`krate-native-platform/tests/it/permissions.rs` with devices WebKit makes up; the camera portal against one of the test) | partial (CI; a real camera and the questions of the system need a hand) | partial (CI; the picker for the screen needs a hand) |
 | port | 5 | `sdk/port` | `broker_test` | done | partial (CI) | partial (CI) |
-| worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | open | open | open |
+| worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | done (Node, in `krate-shell/tests/it/binary.rs`; Bun and Deno have not run) | partial (CI) | partial (CI) |
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | open | open | open |
 | automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | open | open | open |
 | extension | 4 | `sdk/extension` | `GUIProcs` | open | open | open |

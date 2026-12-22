@@ -22,7 +22,7 @@ use crate::shell::log;
 const WATCHDOG: Duration = Duration::from_secs(600);
 const GO_READY: Duration = Duration::from_secs(30);
 /// A JavaScript runtime may compile a lot before its host code listens.
-const JS_READY: Duration = Duration::from_secs(60);
+pub(crate) const JS_READY: Duration = Duration::from_secs(60);
 /// Carries the memory profile to a Go host.
 const MEMORY_ENV: &str = "KRATE_MEMORY_PROFILE";
 
@@ -38,15 +38,16 @@ struct Running {
     go: Option<Arc<Child>>,
     /// By their entry.
     children: HashMap<String, Arc<Child>>,
-    /// Set up when the first child starts.
-    private: Option<Private>,
 }
 
 pub struct Hosts {
-    registry: Arc<Registry>,
-    app_dir: PathBuf,
-    dev: bool,
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) app_dir: PathBuf,
+    pub(crate) dev: bool,
     running: Mutex<Running>,
+    /// Set up when the first child starts. Apart from the rest, because host
+    /// code that is still loading may start a worker.
+    private: Mutex<Option<Private>>,
 }
 
 /// Finds a program by name on `PATH`, as a shell would. On Windows that
@@ -87,6 +88,7 @@ impl Hosts {
             app_dir,
             dev,
             running: Mutex::default(),
+            private: Mutex::default(),
         }
     }
 
@@ -156,7 +158,7 @@ impl Hosts {
         )
     }
 
-    fn node_env(&self) -> &'static str {
+    pub(crate) fn node_env(&self) -> &'static str {
         if self.dev {
             "development"
         } else {
@@ -165,23 +167,33 @@ impl Hosts {
     }
 
     /// The socket directory, and the address of the SDK for children.
-    async fn private(&self, running: &mut Running) -> Result<(Arc<RunDir>, String), String> {
-        if running.private.is_none() {
-            let failed = |e| format!("opening the private SDK address: {e}");
-            let dir = RunDir::create().map_err(failed)?;
-            let mut options = scheme::Options::new(self.registry.clone());
-            // Host code is the app itself; no permission applies to it.
-            options.trusted = true;
-            options.dev = self.dev;
-            let handler: Arc<dyn Handler> = Server::new(options);
-            let sdk = sdk_socket(&dir, handler).await.map_err(failed)?;
-            running.private = Some(Private { dir, sdk });
+    async fn private(&self) -> Result<(Arc<RunDir>, String), String> {
+        let mut private = self.private.lock().await;
+        if let Some(p) = &*private {
+            return Ok((p.dir.clone(), p.sdk.endpoint.to_string()));
         }
-        let p = running.private.as_ref().ok_or("no private address")?;
-        Ok((p.dir.clone(), p.sdk.endpoint.to_string()))
+        let failed = |e| format!("opening the private SDK address: {e}");
+        let dir = RunDir::create().map_err(failed)?;
+        let mut options = scheme::Options::new(self.registry.clone());
+        // Host code is the app itself; no permission applies to it.
+        options.trusted = true;
+        options.dev = self.dev;
+        let handler: Arc<dyn Handler> = Server::new(options);
+        let sdk = sdk_socket(&dir, handler).await.map_err(failed)?;
+        let address = sdk.endpoint.to_string();
+        *private = Some(Private {
+            dir: dir.clone(),
+            sdk,
+        });
+        Ok((dir, address))
     }
 
-    fn env(&self, manifest: &Manifest, sdk: String) -> Vec<(String, OsString)> {
+    /// The directory for the sockets of a child.
+    pub(crate) async fn sockets(&self) -> Result<Arc<RunDir>, String> {
+        Ok(self.private().await?.0)
+    }
+
+    pub(crate) fn env(&self, manifest: &Manifest, sdk: String) -> Vec<(String, OsString)> {
         let mut env: Vec<(String, OsString)> = vec![
             ("KRATE_APP_DIR".into(), self.app_dir.clone().into()),
             ("KRATE_APP_ID".into(), manifest.app_id.clone().into()),
@@ -198,7 +210,12 @@ impl Hosts {
         env
     }
 
-    fn child(prefix: &str, any_line: bool, ready: Duration, dir: Arc<RunDir>) -> Arc<Child> {
+    pub(crate) fn child(
+        prefix: &str,
+        any_line: bool,
+        ready: Duration,
+        dir: Arc<RunDir>,
+    ) -> Arc<Child> {
         let options = child::Options {
             prefix: format!("[{prefix}] "),
             ready_any_line: any_line,
@@ -214,7 +231,7 @@ impl Hosts {
             return Ok(());
         };
         let mut running = self.running.lock().await;
-        let (dir, sdk) = self.private(&mut running).await?;
+        let (dir, sdk) = self.private().await?;
         let mut env = self.env(manifest, sdk);
         env.push((MEMORY_ENV.into(), manifest.memory_profile().name().into()));
         let start = Start {
@@ -265,7 +282,7 @@ impl Hosts {
         manifest: &Manifest,
         spec: &HostChildSpec,
     ) -> Result<(), String> {
-        let (dir, sdk) = self.private(running).await?;
+        let (dir, sdk) = self.private().await?;
         let (program, args) = command(&self.app_dir, &spec.runtime, &spec.entry, &spec.command)?;
         let mut env = self.env(manifest, sdk);
         env.push(("NODE_ENV".into(), self.node_env().into()));
@@ -309,12 +326,12 @@ impl Hosts {
         if let Some(js) = running.js.take() {
             js.close();
         }
-        running.private = None;
+        *self.private.lock().await = None;
     }
 }
 
 /// The program and arguments that start a script or an executable of the app.
-fn command(
+pub(crate) fn command(
     base: &Path,
     runtime: &str,
     entry: &str,

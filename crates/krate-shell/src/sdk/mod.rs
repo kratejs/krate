@@ -27,6 +27,7 @@ pub mod shortcut;
 pub mod topic;
 pub mod tray;
 pub mod window;
+pub mod worker;
 
 use std::future::Future;
 

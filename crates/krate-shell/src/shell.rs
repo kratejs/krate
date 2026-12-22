@@ -31,8 +31,10 @@ use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
 use crate::sdk::shortcut::ShortcutArea;
 use crate::sdk::tray::TrayArea;
+use crate::sdk::worker::Workers;
 use crate::sdk::{self};
 use crate::windows::Windows;
+use crate::worker_host::WorkerHost;
 
 /// The identity of a request whose webview the shell cannot place. Its scope
 /// is empty, so it can use nothing.
@@ -63,11 +65,12 @@ pub(crate) struct Shell {
     app: Arc<AppArea>,
     #[cfg_attr(not(windows), allow(dead_code))]
     notify: Arc<NotifyArea>,
+    workers: Arc<Workers<WorkerHost>>,
     pub queries: Queries,
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
     app_dir: PathBuf,
-    hosts: Hosts,
+    hosts: Arc<Hosts>,
     /// More elements for every page.
     scripts: String,
     /// The pages draw a title bar, which their style may tell elsewhere.
@@ -82,15 +85,8 @@ impl Shell {
     fn load(o: &RunOptions) -> Result<Arc<Self>, String> {
         let table: Arc<PermissionTable> = Arc::default();
         let manifest = read_manifest(&o.app_dir, &table)?;
-        for (part, used) in [
-            ("workers", !manifest.workers.is_empty()),
-            ("plugins", !manifest.plugins.is_empty()),
-        ] {
-            if used {
-                log(format_args!(
-                    "app.json has {part}, which this shell does not run yet"
-                ));
-            }
+        if !manifest.plugins.is_empty() {
+            log("app.json has plugins, which this shell does not run");
         }
         let assets = o.app_dir.join(&manifest.assets);
         if !assets.is_dir() {
@@ -107,7 +103,7 @@ impl Shell {
         let windows = Windows::new(permissions.clone());
         let dev = o.dev.then(DevTools::new);
 
-        let (desk, app, notify, areas) = sdk_areas(&manifest, &windows)?;
+        let (sdk, areas) = sdk_areas(&manifest, &windows)?;
         let registry = Arc::new(Registry::new(permissions));
         registry
             .register("sdk", areas)
@@ -128,15 +124,27 @@ impl Shell {
         }
         let chrome = manifest.window.chrome.as_ref();
         let own_bar = o.mode == Mode::Window && chrome.is_some_and(|c| c.needs_script());
+        let hosts = Arc::new(Hosts::new(registry, o.app_dir.clone(), o.dev));
+        let Sdk {
+            desk,
+            app,
+            notify,
+            workers,
+        } = sdk;
+        workers.run_with(WorkerHost {
+            hosts: hosts.clone(),
+            manifest: manifest.clone(),
+        });
         Ok(Arc::new(Self {
             manifest,
             windows,
             desk,
             app,
             notify,
+            workers,
             queries: Queries::default(),
             server: Server::new(options),
-            hosts: Hosts::new(registry, o.app_dir.clone(), o.dev),
+            hosts,
             app_dir: o.app_dir.clone(),
             own_bar,
             scripts: if o.dev {
@@ -163,11 +171,17 @@ impl Shell {
     }
 }
 
-type Sdk = (Arc<Desk>, Arc<AppArea>, Arc<NotifyArea>, Vec<Registration>);
+/// The parts of the SDK that the shell itself needs.
+struct Sdk {
+    desk: Arc<Desk>,
+    app: Arc<AppArea>,
+    notify: Arc<NotifyArea>,
+    workers: Arc<Workers<WorkerHost>>,
+}
 
 /// The SDK of this app. Registered before any host code, which can therefore
 /// not take one of its ids.
-fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
+fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<(Sdk, Vec<Registration>), String> {
     let info = AppInfo {
         id: m.app_id.clone(),
         name: m.product_name.clone(),
@@ -202,8 +216,17 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
-    areas.extend(app::area(&launched, &notify, &tray, &shortcuts));
-    Ok((desk, launched, notify, sdk::all(areas)))
+    let workers = Workers::new(&m.workers, &desk.ports);
+    areas.extend(sdk::worker::area(&workers));
+    let more = workers.declared().then_some("worker").into_iter().collect();
+    areas.extend(app::area(&launched, &notify, &tray, &shortcuts, more));
+    let sdk = Sdk {
+        desk,
+        app: launched,
+        notify,
+        workers,
+    };
+    Ok((sdk, sdk::all(areas)))
 }
 
 fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
@@ -277,7 +300,10 @@ pub fn run(o: RunOptions) -> Result<(), String> {
             Mode::Window => run_windows(&runtime, &shell, &o),
             Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
         });
-        runtime.block_on(shell.hosts.stop());
+        runtime.block_on(async {
+            shell.workers.stop_all().await;
+            shell.hosts.stop().await;
+        });
         ran
     });
     // Blocking work that is still going on does not hold the exit up.
@@ -320,6 +346,7 @@ fn run_browser(
     runtime.block_on(async {
         let browser = Browser::bind(addr).await?;
         (o.out)(&format!("url {}", browser.url));
+        shell.workers.autostart();
         let quit = Arc::new(Notify::new());
         let control = Control::new(shell.clone(), None, o.out.clone(), {
             let quit = quit.clone();
@@ -400,6 +427,10 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     .map_err(|e| e.to_string())?;
     let handle = app.handle();
     shell.desk.attach(handle.clone());
+    {
+        let _in_runtime = runtime.enter();
+        shell.workers.autostart();
+    }
     runtime.spawn({
         let handle = handle.clone();
         async move {

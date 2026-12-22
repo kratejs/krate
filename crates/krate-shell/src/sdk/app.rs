@@ -246,18 +246,23 @@ fn supports(desk: &Desk, capability: &str) -> bool {
         "window:alwaysOnTop" | "window:position" => native && !wayland,
         "window:fullscreen" | "window:frameless" | "window:release" | "dialog" | "menu"
         | "clipboard" | "clipboard:image" | "clipboard:files" | "clipboard:html"
-        | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" | "media" => native,
+        | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" | "media" => {
+            native
+        }
         _ => false,
     }
 }
 
+/// `more` are capabilities that this app has, on whatever system.
 pub fn area(
     app: &Arc<AppArea>,
     notify: &Arc<NotifyArea>,
     tray: &Arc<TrayArea>,
     shortcuts: &Arc<ShortcutArea>,
+    more: Vec<&'static str>,
 ) -> Vec<Registration> {
     let (notify, tray, shortcuts) = (notify.clone(), tray.clone(), shortcuts.clone());
+    let more: Arc<[&str]> = more.into();
     let (quit, relaunch, single, desk, opened) = (
         app.desk.clone(),
         app.clone(),
@@ -286,7 +291,7 @@ pub fn area(
         }),
         func("krate/app.supports", move |_, mut args| {
             let (desk, notify, tray) = (desk.clone(), notify.clone(), tray.clone());
-            let shortcuts = shortcuts.clone();
+            let (shortcuts, more) = (shortcuts.clone(), more.clone());
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
@@ -305,7 +310,7 @@ pub fn area(
                 if capability.starts_with("chrome") {
                     return encode(&super::chrome::supports(&desk, &capability).await);
                 }
-                encode(&supports(&desk, &capability))
+                encode(&(more.contains(&&*capability) || supports(&desk, &capability)))
             }
         }),
         // Host code only: they are not in the table of ids.
