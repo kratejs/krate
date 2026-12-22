@@ -152,7 +152,7 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
         .find('\n')
         .map_or(source.len(), |i| offset + i);
     let line = source[..offset].matches('\n').count() as i64 + 1;
-    let col = source[line_start..offset].chars().count() as i64 + 1;
+    let col = source[line_start..offset].encode_utf16().count() as i64 + 1;
     let mut d = Diagnostic::new(
         path,
         line,
@@ -160,19 +160,42 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
         e.message.to_string(),
         e.help.as_deref().unwrap_or(""),
         &source[line_start..line_end],
-    );
+    )
+    .with_code("KR1001");
     if d.hint.is_empty()
         && let Some(second) = labels.get(1)
     {
         let at = (second.offset() as usize).min(source.len());
         let l = source[..at].matches('\n').count() + 1;
         let c = source[source[..at].rfind('\n').map_or(0, |i| i + 1)..at]
-            .chars()
+            .encode_utf16()
             .count()
             + 1;
-        d.hint = format!("{} ({l}:{c})", second.label().unwrap_or("related"));
+        d.hint = match second.label() {
+            Some("Opened here") => {
+                let end = (at + second.len() as usize).min(source.len());
+                opened_here(source.get(at..end).unwrap_or(""), l, c)
+            }
+            label => format!("{} ({l}:{c})", label.unwrap_or("related")),
+        };
     }
     d
+}
+
+/// The hint for a tag or bracket without its end, from the text the parser
+/// points at: a tag's name, or the bracket.
+fn opened_here(text: &str, line: usize, col: usize) -> String {
+    let (open, close) = match text.chars().next() {
+        Some('<') => ("<>".to_owned(), "</>".to_owned()),
+        Some('(') => ("(".to_owned(), ")".to_owned()),
+        Some('[') => ("[".to_owned(), "]".to_owned()),
+        Some('{') => ("{".to_owned(), "}".to_owned()),
+        Some(c) if c.is_alphabetic() || matches!(c, '_' | '$') => {
+            (format!("<{text}>"), format!("</{text}>"))
+        }
+        _ => return format!("opened here ({line}:{col})"),
+    };
+    format!("{open} was opened here ({line}:{col}); close it with {close}")
 }
 
 /// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
@@ -258,37 +281,37 @@ pub fn compile_module_full(
     imported: &ImportFacts,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     krate_frontend::with_allocator(|alloc| {
-    let source_type = client_source_type(path);
-    let ret = Parser::new(alloc, source, source_type).parse();
-    if ret.diagnostics.has_errors() {
-        return Err(ret
-            .diagnostics
-            .errors()
-            .map(|e| syntax_error(path, source, e))
-            .collect());
-    }
-    let mut program = ret.program;
-    // The TypeScript transform needs evaluated enum members.
-    let scoping = SemanticBuilder::new()
-        .with_enum_eval(true)
-        .build(&program)
-        .semantic
-        .into_scoping();
+        let source_type = client_source_type(path);
+        let ret = Parser::new(alloc, source, source_type).parse();
+        if ret.diagnostics.has_errors() {
+            return Err(ret
+                .diagnostics
+                .errors()
+                .map(|e| syntax_error(path, source, e))
+                .collect());
+        }
+        let mut program = ret.program;
+        // The TypeScript transform needs evaluated enum members.
+        let scoping = SemanticBuilder::new()
+            .with_enum_eval(true)
+            .build(&program)
+            .semantic
+            .into_scoping();
 
-    // TypeScript only: JSX is lowered below.
-    let mut options = TransformOptions::default();
-    options.jsx.jsx_plugin = false;
-    options.jsx.display_name_plugin = false;
-    options.jsx.refresh = None;
-    let tr = Transformer::new(alloc, Path::new(path), &options)
-        .build_with_scoping(scoping, &mut program);
-    if tr.diagnostics.has_errors() {
-        return Err(tr
-            .diagnostics
-            .errors()
-            .map(|e| syntax_error(path, source, e))
-            .collect());
-    }
+        // TypeScript only: JSX is lowered below.
+        let mut options = TransformOptions::default();
+        options.jsx.jsx_plugin = false;
+        options.jsx.display_name_plugin = false;
+        options.jsx.refresh = None;
+        let tr = Transformer::new(alloc, Path::new(path), &options)
+            .build_with_scoping(scoping, &mut program);
+        if tr.diagnostics.has_errors() {
+            return Err(tr
+                .diagnostics
+                .errors()
+                .map(|e| syntax_error(path, source, e))
+                .collect());
+        }
 
     let semantic = SemanticBuilder::new()
         .with_build_nodes(true)
@@ -331,24 +354,33 @@ pub fn compile_module_full(
                 .iter()
                 .chain(inherited.get(&base.span.start).into_iter().flatten())
             {
-                let Some(name) = member.static_name() else {
-                    continue;
-                };
-                if class.body.body.iter().any(|own| {
-                    own.r#static() == member.r#static() && own.static_name().as_ref() == Some(&name)
-                }) {
-                    continue;
+                fns.classes.insert(class.span.start, pure);
+                let mut members = Vec::new();
+                for member in base
+                    .body
+                    .body
+                    .iter()
+                    .chain(inherited.get(&base.span.start).into_iter().flatten())
+                {
+                    let Some(name) = member.static_name() else {
+                        continue;
+                    };
+                    if class.body.body.iter().any(|own| {
+                        own.r#static() == member.r#static()
+                            && own.static_name().as_ref() == Some(&name)
+                    }) {
+                        continue;
+                    }
+                    members.push(member.clone_in_with_semantic_ids(alloc));
                 }
-                members.push(member.clone_in_with_semantic_ids(alloc));
+                inherited.insert(class.span.start, members);
             }
-            inherited.insert(class.span.start, members);
-        }
-        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
-            && node.scope_id() == scope.root_scope_id()
-        {
-            fns.module_elements.insert(el.span.start);
-        }
-        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+            if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+                && node.scope_id() == scope.root_scope_id()
+            {
+                fns.module_elements.insert(el.span.start);
+            }
+            if let oxc_ast::AstKind::JSXElement(el) = node.kind()
             && matches!(el.opening_element.name.get_identifier_name().as_deref(), Some("title" | "meta" | "link"))
             && semantic.nodes().ancestor_kinds(node.id()).any(|ancestor| {
                 matches!(ancestor, oxc_ast::AstKind::JSXElement(parent) if matches!(parent.opening_element.name.get_identifier_name().as_deref(), Some("svg" | "math" | "noscript")))
@@ -356,37 +388,47 @@ pub fn compile_module_full(
         {
             fns.foreign_metadata.insert(el.span.start);
         }
-        let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
-            continue;
-        };
-        let Some(member) = call.callee.as_member_expression() else {
-            continue;
-        };
-        if member.static_property_name().and_then(|n| n.as_str()) != Some("map") {
-            continue;
-        }
-        let [Argument::Identifier(id)] = call.arguments.as_slice() else {
-            continue;
-        };
-        let Some(sym) = id
-            .reference_id
-            .get()
-            .and_then(|r| scope.get_reference(r).symbol_id())
-        else {
-            continue;
-        };
-        if row_functions.contains_key(&sym) {
-            continue;
-        }
-        if scope.symbol_is_mutated(sym) {
-            continue;
-        }
-        let decl = semantic.nodes().kind(scope.symbol_declaration(sym));
-        let callback = match decl {
-            oxc_ast::AstKind::Function(f) if !f.r#async && !f.generator && f.body.is_some() => {
-                let body = f.body.as_ref().expect("body");
-                if !matches!(body.statements.as_slice(), [Statement::ReturnStatement(_)]) {
-                    continue;
+            let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
+                continue;
+            };
+            let Some(member) = call.callee.as_member_expression() else {
+                continue;
+            };
+            if member.static_property_name().and_then(|n| n.as_str()) != Some("map") {
+                continue;
+            }
+            let [Argument::Identifier(id)] = call.arguments.as_slice() else {
+                continue;
+            };
+            let Some(sym) = id
+                .reference_id
+                .get()
+                .and_then(|r| scope.get_reference(r).symbol_id())
+            else {
+                continue;
+            };
+            if row_functions.contains_key(&sym) {
+                continue;
+            }
+            if scope.symbol_is_mutated(sym) {
+                continue;
+            }
+            let decl = semantic.nodes().kind(scope.symbol_declaration(sym));
+            let callback = match decl {
+                oxc_ast::AstKind::Function(f) if !f.r#async && !f.generator && f.body.is_some() => {
+                    let body = f.body.as_ref().expect("body");
+                    if !matches!(body.statements.as_slice(), [Statement::ReturnStatement(_)]) {
+                        continue;
+                    }
+                    Expression::new_arrow_function_expression(
+                        f.span,
+                        false,
+                        None,
+                        f.params.clone_in_with_semantic_ids(alloc),
+                        None,
+                        ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(alloc)),
+                        &build::Gen::new(alloc),
+                    )
                 }
                 Expression::new_arrow_function_expression(
                     f.span,
@@ -451,58 +493,58 @@ pub fn compile_module_full(
     }
     lw.visit_program(&mut program);
 
-    let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();
-    let client: BTreeSet<String> = lw.client.iter().map(|s| (*s).to_owned()).collect();
-    let mut head = Vec::new();
-    if !runtime.is_empty() {
-        let names: Vec<(String, String)> = runtime
-            .iter()
-            .map(|n| (n.clone(), format!("{}{n}", lw.prefix)))
-            .collect();
-        let refs: Vec<(&str, &str)> = names
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        head.push(lw.g.import(RUNTIME_SPECIFIER, &refs));
-    }
-    if !client.is_empty() {
-        let names: Vec<(String, String)> = client
-            .iter()
-            .map(|n| (n.clone(), format!("{}${n}", lw.prefix)))
-            .collect();
-        let refs: Vec<(&str, &str)> = names
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
-    }
-    let icon_names = std::mem::take(&mut lw.icon_names);
-    let lazy_html = std::mem::take(&mut lw.lazy_html);
-    let diagnostics = std::mem::take(&mut lw.diagnostics);
-    let mut body = lw.g.vec_from(head);
-    body.extend(program.body.drain(..));
-    program.body = body;
-    let code = Codegen::new().build(&program).code;
-    let output = Parser::new(alloc, &code, SourceType::mjs()).parse();
-    let mut diagnostics_out = output.diagnostics;
-    if !diagnostics_out.has_errors() {
-        diagnostics_out = SemanticBuilder::new()
-            .with_check_syntax_error(true)
-            .build(&output.program)
-            .diagnostics;
-    }
-    if diagnostics_out.has_errors() {
-        return Err(diagnostics_out.errors().map(invalid_output(path)).collect());
-    }
-    Ok(ClientModule {
-        icon_names,
-        lazy_html,
-        code,
-        runtime,
-        client,
-        diagnostics,
-        globals,
-    })
+        let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();
+        let client: BTreeSet<String> = lw.client.iter().map(|s| (*s).to_owned()).collect();
+        let mut head = Vec::new();
+        if !runtime.is_empty() {
+            let names: Vec<(String, String)> = runtime
+                .iter()
+                .map(|n| (n.clone(), format!("{}{n}", lw.prefix)))
+                .collect();
+            let refs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            head.push(lw.g.import(RUNTIME_SPECIFIER, &refs));
+        }
+        if !client.is_empty() {
+            let names: Vec<(String, String)> = client
+                .iter()
+                .map(|n| (n.clone(), format!("{}${n}", lw.prefix)))
+                .collect();
+            let refs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
+        }
+        let icon_names = std::mem::take(&mut lw.icon_names);
+        let lazy_html = std::mem::take(&mut lw.lazy_html);
+        let diagnostics = std::mem::take(&mut lw.diagnostics);
+        let mut body = lw.g.vec_from(head);
+        body.extend(program.body.drain(..));
+        program.body = body;
+        let code = Codegen::new().build(&program).code;
+        let output = Parser::new(alloc, &code, SourceType::mjs()).parse();
+        let mut diagnostics_out = output.diagnostics;
+        if !diagnostics_out.has_errors() {
+            diagnostics_out = SemanticBuilder::new()
+                .with_check_syntax_error(true)
+                .build(&output.program)
+                .diagnostics;
+        }
+        if diagnostics_out.has_errors() {
+            return Err(diagnostics_out.errors().map(invalid_output(path)).collect());
+        }
+        Ok(ClientModule {
+            icon_names,
+            lazy_html,
+            code,
+            runtime,
+            client,
+            diagnostics,
+            globals,
+        })
     })
 }
 
@@ -517,64 +559,64 @@ pub fn hydration_entry(page_specifier: &str) -> ClientModule {
 /// the same calls take while hydrating, so the markup keeps them.
 pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) -> ClientModule {
     krate_frontend::with_allocator(|alloc| {
-    let g = build::Gen::new(alloc);
-    let page = ImportDeclarationSpecifier::new_import_default_specifier(
-        SPAN,
-        BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
-        &g,
-    );
-    let import_page = Statement::ImportDeclaration(ImportDeclaration::boxed(
-        SPAN,
-        Some(g.vec_from([page])),
-        StringLiteral::new(
+        let g = build::Gen::new(alloc);
+        let page = ImportDeclarationSpecifier::new_import_default_specifier(
             SPAN,
-            oxc_str::JSStr::from_str_in(page_specifier, &g),
-            None,
+            BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
             &g,
-        ),
-        None,
-        None,
-        ImportOrExportKind::Value,
-        &g,
-    ));
-    let ids = ids.filter(|ids| !ids.is_empty());
-    let mut helpers = vec![("hydrateRoot", "$$hydrateRoot")];
-    if ids.is_some() {
-        helpers.push(("krateHydrateIds", "$$krateHydrateIds"));
-    }
-    let import_client = g.import(CLIENT_SPECIFIER, &helpers);
-    let mut call = g.call(
-        g.id("$$hydrateRoot"),
-        vec![g.id("$Page"), g.object(vec![]), g.str("root")],
-    );
-    if let Some(ids) = ids {
-        call = g.call(
-            g.id("$$krateHydrateIds"),
-            vec![
-                g.array(ids.iter().map(|id| g.str(id)).collect()),
-                g.arrow(&[], call),
-            ],
         );
-    }
-    let program = Program::new(
-        SPAN,
-        SourceType::mjs(),
-        "",
-        g.vec(),
-        None,
-        g.vec(),
-        g.vec_from([import_page, import_client, g.expr_stmt(call)]),
-        &g,
-    );
-    ClientModule {
-        icon_names: BTreeSet::new(),
-        lazy_html: BTreeMap::new(),
-        code: Codegen::new().build(&program).code,
-        runtime: BTreeSet::new(),
-        client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
-        diagnostics: Vec::new(),
-        globals: BTreeSet::new(),
-    }
+        let import_page = Statement::ImportDeclaration(ImportDeclaration::boxed(
+            SPAN,
+            Some(g.vec_from([page])),
+            StringLiteral::new(
+                SPAN,
+                oxc_str::JSStr::from_str_in(page_specifier, &g),
+                None,
+                &g,
+            ),
+            None,
+            None,
+            ImportOrExportKind::Value,
+            &g,
+        ));
+        let ids = ids.filter(|ids| !ids.is_empty());
+        let mut helpers = vec![("hydrateRoot", "$$hydrateRoot")];
+        if ids.is_some() {
+            helpers.push(("krateHydrateIds", "$$krateHydrateIds"));
+        }
+        let import_client = g.import(CLIENT_SPECIFIER, &helpers);
+        let mut call = g.call(
+            g.id("$$hydrateRoot"),
+            vec![g.id("$Page"), g.object(vec![]), g.str("root")],
+        );
+        if let Some(ids) = ids {
+            call = g.call(
+                g.id("$$krateHydrateIds"),
+                vec![
+                    g.array(ids.iter().map(|id| g.str(id)).collect()),
+                    g.arrow(&[], call),
+                ],
+            );
+        }
+        let program = Program::new(
+            SPAN,
+            SourceType::mjs(),
+            "",
+            g.vec(),
+            None,
+            g.vec(),
+            g.vec_from([import_page, import_client, g.expr_stmt(call)]),
+            &g,
+        );
+        ClientModule {
+            icon_names: BTreeSet::new(),
+            lazy_html: BTreeMap::new(),
+            code: Codegen::new().build(&program).code,
+            runtime: BTreeSet::new(),
+            client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            diagnostics: Vec::new(),
+            globals: BTreeSet::new(),
+        }
     })
 }
 
@@ -636,6 +678,36 @@ fn invalid_output(path: &str) -> impl Fn(&oxc_diagnostics::OxcDiagnostic) -> Dia
 
 #[cfg(test)]
 mod invalid_output_tests {
+    #[test]
+    fn a_tag_or_bracket_left_open_is_named() {
+        let hint = |src: &str| {
+            let alloc = oxc_allocator::Allocator::default();
+            let ret = oxc_parser::Parser::new(&alloc, src, oxc_span::SourceType::tsx()).parse();
+            let e = ret.diagnostics.errors().next().expect("a syntax error");
+            super::syntax_error("a.tsx", src, e).hint
+        };
+        for (src, expected) in [
+            (
+                "const a = (\n  <h1 id=\"x\">Prices</h2>\n);",
+                "<h1> was opened here (2:4); close it with </h1>",
+            ),
+            (
+                "const a = <Tabs.Item>x</Tabs>;",
+                "<Tabs.Item> was opened here (1:12); close it with </Tabs.Item>",
+            ),
+            (
+                "const a = <>x</p>;",
+                "<> was opened here (1:11); close it with </>",
+            ),
+            (
+                "const a = [1, 2;",
+                "[ was opened here (1:11); close it with ]",
+            ),
+        ] {
+            assert_eq!(hint(src), expected, "{src}");
+        }
+    }
+
     // KR5004 is "controlled form field without onChange"; generated code
     // that does not parse is an internal error with Go's hint instead.
     #[test]

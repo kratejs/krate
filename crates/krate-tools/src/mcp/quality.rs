@@ -81,101 +81,17 @@ fn version_minor(v: &str) -> String {
     format!("{}.{}", parts[0], parts[1])
 }
 
-/// One tsc `--pretty false` diagnostic line:
-/// `file(line,col): error|warning TSnnnn: message`.
+/// One tsc diagnostic line, as the tool reports it.
 fn tsc_line(line: &str) -> Option<TsDiag> {
-    let (head, rest) = line.split_once("): ")?;
-    let open = head.rfind('(')?;
-    let (file, pos) = (&head[..open], &head[open + 1..]);
-    let (l, c) = pos.split_once(',')?;
-    let (sev, rest) = rest.split_once(' ')?;
-    if sev != "error" && sev != "warning" {
-        return None;
-    }
-    let (code, msg) = rest.split_once(": ")?;
-    if !code.starts_with("TS") || !code[2..].bytes().all(|b| b.is_ascii_digit()) || code.len() < 3 {
-        return None;
-    }
+    let d = crate::typecheck::parse_line(line)?;
     Some(TsDiag {
-        file: file.replace('\\', "/"),
-        line: l.parse().ok()?,
-        col: c.parse().ok()?,
-        severity: sev.into(),
-        code: code.into(),
-        message: msg.into(),
+        file: d.file,
+        line: d.line,
+        col: d.col,
+        severity: d.severity,
+        code: d.code,
+        message: d.message,
     })
-}
-
-/// Whether a tsc error comes from a tier decorator the compiler removes
-/// (Go's typecheck.isTierDiagnostic).
-fn is_tier_diagnostic(code: &str, message: &str, line: &str, col: i64) -> bool {
-    let t = line.trim_start_matches([' ', '\t']);
-    let Some(rest) = t.strip_prefix('@') else {
-        return false;
-    };
-    let name_len = rest.bytes().take_while(|b| b.is_ascii_lowercase()).count();
-    let name = &rest[..name_len];
-    if !matches!(
-        name,
-        "server" | "static" | "runtime" | "client" | "host" | "renderer"
-    ) {
-        return false;
-    }
-    let after = &rest[name_len..];
-    if !(after.is_empty() || after.starts_with([' ', '\t']) || after == "\r") {
-        return false;
-    }
-    let start = line.find('@').map_or(0, |i| i + 1) as i64;
-    if col != start && col != start + 1 {
-        return false;
-    }
-    match code {
-        "1206" | "1212" | "1213" | "1214" => true,
-        "2304" => message.contains(&format!("'{name}'")),
-        _ => false,
-    }
-}
-
-/// tsc's output without the tier decorator errors: (kept, dropped).
-fn filter_tsc(output: &str, root: &Path) -> (String, usize) {
-    let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut kept = String::new();
-    let mut dropped = 0;
-    let mut skipping = false;
-    for line in output.split_inclusive('\n') {
-        if line.starts_with(' ') {
-            if !skipping {
-                kept.push_str(line);
-            }
-            continue;
-        }
-        skipping = false;
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some(d) = tsc_line(trimmed).filter(|d| d.severity == "error") {
-            let lines = files.entry(d.file.clone()).or_insert_with(|| {
-                let p = Path::new(&d.file);
-                let abs = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    root.join(p)
-                };
-                std::fs::read_to_string(abs)
-                    .map(|s| s.split('\n').map(str::to_string).collect())
-                    .unwrap_or_default()
-            });
-            let src_line = usize::try_from(d.line - 1)
-                .ok()
-                .and_then(|i| lines.get(i))
-                .map_or("", String::as_str);
-            if is_tier_diagnostic(d.code.trim_start_matches("TS"), &d.message, src_line, d.col) {
-                dropped += 1;
-                skipping = true;
-                continue;
-            }
-        }
-        kept.push_str(line);
-    }
-    (kept, dropped)
 }
 
 /// tsc diagnostics and the lines that are not part of one.
@@ -643,21 +559,11 @@ impl Service {
                 "runs the project's TypeScript compiler",
             ));
         }
-        let mut tsc = None;
-        let mut dir = Some(self.root.as_path());
-        while let Some(d) = dir {
-            let p = d.join("node_modules/typescript/bin/tsc");
-            if p.exists() {
-                tsc = Some(p);
-                break;
-            }
-            dir = d.parent();
-        }
-        let Some(tsc) = tsc else {
+        if crate::typecheck::find_compiler(&self.root).is_none() {
             return error(
                 "typescript is not installed in this project (npm install -D typescript)",
             );
-        };
+        }
         let typed: Vec<krate_build::site::TypedRoute> = self
             .config()
             .ok()
@@ -675,23 +581,12 @@ impl Service {
             return error(format!("generating route types: {e}"));
         }
         self.report_progress(0.0, 1.0, "running tsc");
-        let out = match std::process::Command::new("node")
-            .arg(&tsc)
-            .args(["--noEmit", "--pretty", "false"])
-            .current_dir(&self.root)
-            .output()
-        {
-            Ok(o) => o,
-            Err(e) => return error(format!("running tsc: {e}")),
+        let out = match crate::typecheck::run(&self.root) {
+            Ok(o) => o.output,
+            Err(e) => return error(e.to_string()),
         };
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let (kept, dropped) = filter_tsc(&text, &self.root);
         self.report_progress(1.0, 1.0, "tsc complete");
-        let (mut diags, other) = parse_tsc(&kept);
+        let (mut diags, other) = parse_tsc(&out.text);
         let errors = diags.iter().filter(|d| d.severity == "error").count();
         let warnings = diags.iter().filter(|d| d.severity == "warning").count();
         let f = arg_str(a, "file").replace('\\', "/");
@@ -706,7 +601,7 @@ impl Service {
             ("ok", json!(errors == 0)),
             ("errors", json!(errors)),
             ("warnings", json!(warnings)),
-            ("ignoredTierDiagnostics", json!(dropped)),
+            ("ignoredTierDiagnostics", json!(out.dropped)),
             ("diagnostics", json!(page)),
             ("nextCursor", json!(next)),
             ("other", nil_vec(&other)),

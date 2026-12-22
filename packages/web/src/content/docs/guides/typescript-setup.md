@@ -140,7 +140,8 @@ krate typecheck
 
 Add this after `krate build`. It catches type errors the compiler tolerates
 (Krate strips types rather than validating them). It generates the types, then
-runs your project's `tsc --noEmit` without the errors `tsc` reports for
+runs your project's `tsc --noEmit` (the nearest installed `typescript`, or
+`@typescript/native-preview` where only that is installed) without the errors `tsc` reports for
 [tier decorators](/docs/core-concepts/component-tiers/#tier-decorators). Any other
 error fails it, including a misspelled decorator.
 

@@ -85,7 +85,8 @@ impl Dev {
         opts.debounce = Duration::from_millis(30);
         f(&mut opts);
         let (ready_tx, ready_rx) = oneshot::channel();
-        opts.on_ready = Some(Box::new(move |addr, site| {
+        opts.on_ready = Some(Box::new(move |started, site| {
+            let addr = started.addr;
             let _ = ready_tx.send((addr, site.clone()));
         }));
         let (stop_tx, stop_rx) = oneshot::channel::<()>();

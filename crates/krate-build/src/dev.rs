@@ -996,7 +996,7 @@ impl DevSession {
         if std::env::var_os("KRATE_DEV_TIMINGS").is_some()
             && let Ok(o) = &output
         {
-            eprintln!("  timings {:?} total {:?}", o.timings, t0.elapsed());
+            krate_diag::errln!("  timings {:?} total {:?}", o.timings, t0.elapsed());
         }
         let output = match output {
             Ok(o) => o,
@@ -1070,7 +1070,7 @@ impl DevSession {
             let _ = std::fs::remove_dir_all(&staging);
         }
         if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
-            eprintln!("  publish {:?}", tp.elapsed());
+            krate_diag::errln!("  publish {:?}", tp.elapsed());
         }
         let inputs = recorder.inputs.lock().expect("inputs").clone();
         let mut shared_inputs: BTreeSet<PathBuf> = BTreeSet::new();

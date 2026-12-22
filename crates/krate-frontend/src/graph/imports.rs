@@ -72,6 +72,9 @@ pub struct ImportRecord {
     pub attributes: Vec<(String, String)>,
     pub start: u32,
     pub end: u32,
+    /// Where the specifier's string begins, for messages about it.
+    #[serde(skip)]
+    pub specifier_start: u32,
 }
 
 impl ImportRecord {
@@ -188,6 +191,7 @@ pub(crate) fn static_imports(program: &Program<'_>, path: &str, source: &str) ->
                     attributes: attrs(&d.with_clause),
                     start: d.span.start,
                     end: d.span.end,
+                    specifier_start: d.source.span.start,
                 });
             }
             Statement::ExportAllDeclaration(d) => {
@@ -214,6 +218,7 @@ pub(crate) fn static_imports(program: &Program<'_>, path: &str, source: &str) ->
                     attributes: attrs(&d.with_clause),
                     start: d.span.start,
                     end: d.span.end,
+                    specifier_start: d.source.span.start,
                 });
             }
             Statement::ExportFromDeclaration(d) => {
@@ -238,6 +243,7 @@ pub(crate) fn static_imports(program: &Program<'_>, path: &str, source: &str) ->
                     attributes: attrs(&d.with_clause),
                     start: d.span.start,
                     end: d.span.end,
+                    specifier_start: d.source.span.start,
                 });
             }
             _ => {}
@@ -295,7 +301,13 @@ pub(crate) fn call_imports(program: &Program<'_>) -> Vec<ImportRecord> {
     struct V {
         out: Vec<ImportRecord>,
     }
-    fn rec(kind: ImportKind, spec: &str, template: bool, span: oxc_span::Span) -> ImportRecord {
+    fn rec(
+        kind: ImportKind,
+        spec: &str,
+        template: bool,
+        span: oxc_span::Span,
+        at: oxc_span::Span,
+    ) -> ImportRecord {
         ImportRecord {
             kind,
             specifier: spec.to_string(),
@@ -306,21 +318,25 @@ pub(crate) fn call_imports(program: &Program<'_>) -> Vec<ImportRecord> {
             attributes: Vec::new(),
             start: span.start,
             end: span.end,
+            specifier_start: at.start,
         }
     }
     impl<'a> Visit<'a> for V {
         fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
             match &it.source {
-                Expression::StringLiteral(s) => {
-                    self.out
-                        .push(rec(ImportKind::Dynamic, &jss(s.value), false, it.span))
-                }
+                Expression::StringLiteral(s) => self.out.push(rec(
+                    ImportKind::Dynamic,
+                    &jss(s.value),
+                    false,
+                    it.span,
+                    s.span,
+                )),
                 Expression::TemplateLiteral(t)
                     if t.expressions.is_empty() && t.quasis.len() == 1 =>
                 {
                     if let Some(c) = &t.quasis[0].value.cooked {
                         self.out
-                            .push(rec(ImportKind::Dynamic, &jss(*c), true, it.span));
+                            .push(rec(ImportKind::Dynamic, &jss(*c), true, it.span, t.span));
                     }
                 }
                 _ => {}
@@ -332,8 +348,13 @@ pub(crate) fn call_imports(program: &Program<'_>) -> Vec<ImportRecord> {
                 && id.name == "require"
                 && let Some(Argument::StringLiteral(s)) = it.arguments.first()
             {
-                self.out
-                    .push(rec(ImportKind::Require, &jss(s.value), false, it.span));
+                self.out.push(rec(
+                    ImportKind::Require,
+                    &jss(s.value),
+                    false,
+                    it.span,
+                    s.span,
+                ));
             }
             walk::walk_call_expression(self, it);
         }
@@ -344,6 +365,7 @@ pub(crate) fn call_imports(program: &Program<'_>) -> Vec<ImportRecord> {
                     &jss(m.expression.value),
                     false,
                     it.span,
+                    m.expression.span,
                 );
                 r.type_only = it.import_kind.is_type();
                 r.bindings.push(Binding {

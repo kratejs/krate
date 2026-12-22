@@ -152,7 +152,7 @@ impl Descriptor {
         }
         // serde's message could quote a secret: only the fact is logged.
         let Ok(mut d) = serde_json::from_value::<Descriptor>(v.clone()) else {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] @krate/auth runs in JavaScript only: update it together with Krate"
             );
             return None;

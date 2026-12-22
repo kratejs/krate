@@ -590,9 +590,9 @@ fn register_hosts<'js>(
             Function::new(ctx.clone(), move |line: String| match &hook {
                 Some(h) => h(level, &line),
                 None => match level {
-                    ConsoleLevel::Log => println!("{line}"),
-                    ConsoleLevel::Warn => eprintln!("WARN: {line}"),
-                    ConsoleLevel::Error => eprintln!("ERROR: {line}"),
+                    ConsoleLevel::Log => krate_diag::outln!("{line}"),
+                    ConsoleLevel::Warn => krate_diag::errln!("WARN: {line}"),
+                    ConsoleLevel::Error => krate_diag::errln!("ERROR: {line}"),
                 },
             })?,
         )?;
