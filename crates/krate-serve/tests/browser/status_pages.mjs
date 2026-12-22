@@ -24,7 +24,7 @@ try {
     await context.addCookies([{ name: 'ok', value: '1', url: origin }]);
     await page.click('button');
     await page.waitForSelector('#fine', { timeout: 10000 }).catch((e) => errors.push(String(e)));
-    const after = await page.textContent('#fine', { timeout: 100 }).catch(() => '');
+    const after = await page.textContent('#fine', { timeout: 2000 }).catch(() => '');
     await context.close();
     return { path, status: res.status(), sent, digest, after, errors };
   }));

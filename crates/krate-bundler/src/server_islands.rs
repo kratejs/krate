@@ -1049,6 +1049,18 @@ pub(crate) fn client_entry(
     out.push_str(
         "function inScope(K, s) {\n  const [vals, set] = createSignal(s.vals);\n  s.subs.push(() => set(s.vals));\n  const own = s.vals.map((e) => [e.k, krateContext(e.k)]).filter((e) => e[1]);\n  if (!own.length) return K;\n  return (p) => own.reduce((build, [k, c]) => () => provide(c, () => (vals().find((e) => e.k === k) || {}).v, build), () => el(K, p))();\n}\n",
     );
+    // What an island throws goes to the error page of the segment it is in.
+    let mut hydrate = String::from(
+        "const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();",
+    );
+    if !c.errors.is_empty() {
+        out.push_str(&crate::app::error_imports(c, "mountIsland"));
+        let pages: Vec<String> = (0..c.errors.len()).map(|i| format!("E{i}")).collect();
+        hydrate = format!(
+            "mountIsland(K, host, [{}], (K) => {{\n  {hydrate}\n  }});",
+            pages.join(", ")
+        );
+    }
     let mut table = Vec::new();
     let mut later = Vec::new();
     if let Some(a) = &c.server_islands {
@@ -1068,13 +1080,13 @@ pub(crate) fn client_entry(
     }
     if later.is_empty() {
         out.push_str(&format!(
-            "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
+            "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  {hydrate}\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
             table.join(", ")
         ));
     } else {
         // The server's markup stays in the host until the code is there.
         out.push_str(&format!(
-            "import {{ krateGetOwner, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n    const run = () => hydrateRoot(K, live.props, host);\n    if (cap.i) krateHydrateIds(cap.i, run); else run();\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }});\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
+            "import {{ krateGetOwner, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n  {hydrate}\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }});\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
             table.join(", "),
             later.join(", ")
         ));
@@ -1490,7 +1502,13 @@ pub(crate) fn prerender(
                             cap: None,
                             id_prefix: None,
                             waiting: None,
+                            on_error: false,
                         });
+                    }
+                }
+                for u in std::mem::take(&mut c.islands) {
+                    if u.on_error && !all.iter().any(|o| o.island.id == u.island.id) {
+                        all.push(u);
                     }
                 }
                 c.islands = all;
@@ -1745,6 +1763,7 @@ impl PagePrerender<'_> {
             cap: None,
             id_prefix: None,
             waiting: None,
+            on_error: false,
         });
         let mut inner = None;
         let mut parts: Vec<(String, String)> = Vec::new();
@@ -2031,6 +2050,7 @@ impl PagePrerender<'_> {
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             });
             Some(format!("<!--krate:island:{k}-->"))
         };
@@ -2049,6 +2069,7 @@ impl PagePrerender<'_> {
             Hooks {
                 external: &external,
                 builtin: &builtin,
+                errors: &[],
             },
         );
         self.diagnostics.extend(failed.into_inner());
@@ -2066,6 +2087,7 @@ impl PagePrerender<'_> {
                     cap: None,
                     id_prefix: None,
                     waiting: None,
+                    on_error: false,
                 });
             }
         }

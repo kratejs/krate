@@ -66,6 +66,15 @@ export default function Failed({ error, reset }: { error: Error & { digest?: str
   return <section><h1>part failed</h1><p id="message">{error.message}</p><p>Reference: <i id="digest">{error.digest}</i></p><button id="again" onClick={reset}>Try again</button></section>;
 }
 `;
+// A page that fails in the browser, once below an async layout and once not.
+const LATE = `'use client';
+import { useState } from 'react';
+export default function Late() {
+  const [n, setN] = useState(0);
+  if (n) throw new Error('late failure');
+  return <h1 id="late" onClick={() => setN(1)}>late page</h1>;
+}
+`;
 const files = {
   '../../package.json': '{"name":"smoke-workspace","private":true,"workspaces":["apps/*","packages/*"]}',
   '../../pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
@@ -124,6 +133,8 @@ export default async function Area({ children }: { children: any }) {
   'src/pages/area/broken.tsx': BROKEN,
   'src/pages/area/404.tsx': "export default function None() { return <h1>nothing in this area</h1>; }\n",
   'src/pages/area/error.tsx': ERROR_PAGE,
+  'src/pages/area/late.tsx': LATE,
+  'src/pages/plain/late.tsx': LATE,
   'src/pages/plain/broken.tsx': BROKEN,
   'src/pages/plain/error.tsx': ERROR_PAGE,
   'src/pages/about.tsx': "export default function About() { return <main><h1>about page</h1></main>; }\n",
@@ -327,8 +338,34 @@ async function statusPages(base, p, dev = false) {
 
 const digestIn = (html) => /id="digest"[^>]*>(?:<!--[^>]*-->)?([0-9a-f]{10})</.exec(html)?.[1];
 
+/** error.tsx in place of a page that throws in the browser, until its reset. */
+async function caughtInBrowser(name, base, path) {
+  const what = `${name}: the error page in ${path}`;
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    await page.goto(base + path);
+    const fail = () => page.waitForFunction(() => {
+      document.querySelector('#late')?.click();
+      return document.querySelector('#again');
+    });
+    await fail();
+    const seen = await page.evaluate(() => [document.querySelector('#message').textContent, document.querySelector('#digest').textContent, !document.querySelector('#late')]);
+    check(JSON.stringify(seen) === '["late failure","",true]', `${what} replaces it`, JSON.stringify(seen));
+    await page.evaluate(() => document.querySelector('#again').click());
+    await page.waitForSelector('#late');
+    await fail();
+    check(!errors.length, `${what} goes and comes back`, errors.join('\n'));
+  } catch (e) {
+    check(false, `${what}: ${e.message.split('\n')[0]}`, `${errors.join('\n')}\n${await page.content().catch(() => '')}`.slice(0, 2500));
+  }
+  await page.close();
+}
+
 /** The error pages after hydration, and their "Try again". */
 async function errorPagesInBrowser(name, base) {
+  await Promise.all(['/area/late/', '/plain/late/'].map((path) => caughtInBrowser(name, base, path)));
   await Promise.all([['/area/broken/', false], ['/area/broken/', true], ['/plain/broken/', false]].map(async ([path, nolayout]) => {
     const what = `${name}: the error page of ${path}${nolayout ? ' without its layout' : ''}`;
     const context = await browser.newContext();
@@ -340,7 +377,7 @@ async function errorPagesInBrowser(name, base) {
       const res = await page.goto(base + path);
       await page.waitForFunction(() => document.documentElement.dataset.failed);
       const sent = digestIn(await res.text());
-      const seen = await page.evaluate(() => [document.body.innerText, document.querySelector('#digest').textContent, document.documentElement.dataset.failed, document.querySelector('#message').textContent]);
+      const seen = await page.evaluate(() => [document.getElementById('root').textContent, document.querySelector('#digest').textContent, document.documentElement.dataset.failed, document.querySelector('#message').textContent]);
       check(seen[0].includes('part failed') && seen[0].includes('Try again') && seen[3] && sent && seen[1] === sent && seen[2] === sent, `${what} shows its text and digest`, JSON.stringify([sent, seen]));
       await context.clearCookies();
       await context.addCookies([{ name: 'ok', value: '1', url: base }]);

@@ -1543,6 +1543,11 @@ export function onMount(fn: () => void): void {
 // installs one that holds them while the component sits in hidden content.
 let mountGate: ((component: unknown, run: () => void) => void) | null = null;
 
+/** The installed onMount gate, for one that wraps it (internal, error.tsx boundaries). */
+export function krateMountGate(): ((component: unknown, run: () => void) => void) | null {
+  return mountGate;
+}
+
 /** Installs (or with null removes) the onMount gate (internal, used by effects.ts). */
 export function krateSetMountGate(gate: ((component: unknown, run: () => void) => void) | null): void {
   mountGate = gate;
