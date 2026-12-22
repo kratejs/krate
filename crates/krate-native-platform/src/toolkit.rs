@@ -1191,8 +1191,10 @@ impl<N: Native> Desktop for Core<N> {
         if v.remote.is_some() {
             return Err(no_scripts());
         }
-        let webview = v.webview().ok_or(Error::Closed)?;
-        self.native.query(&webview, expression, answer)
+        // It may still be made. A script waits for it, so the caller asks by one.
+        let missing = || Error::Unsupported("a direct query before the page is there".into());
+        self.native
+            .query(&v.webview().ok_or_else(missing)?, expression, answer)
     }
 
     fn zoom(&self, view: ViewRef) -> Result<f64> {

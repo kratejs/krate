@@ -9,10 +9,10 @@ use std::path::Path;
 
 use krate_native_proto::manifest::MemoryProfile;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, ICoreWebView2, ICoreWebView2_27,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
-    ICoreWebView2ScreenCaptureStartingEventArgs,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY, ICoreWebView2,
+    ICoreWebView2_27, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2ScreenCaptureStartingEventArgs,
 };
 use webview2_com::{PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler};
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, RECT};
@@ -77,6 +77,12 @@ fn on_request(
     let mut wanted = COREWEBVIEW2_PERMISSION_KIND(0);
     // SAFETY: called on the main thread with live arguments.
     unsafe { args.PermissionKind(&raw mut wanted)? };
+    if wanted == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+        // The app decides on each download. A question of the browser would stand
+        // in its window.
+        // SAFETY: as above.
+        return unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW) };
+    }
     let Some(kind) = kind(wanted.0) else {
         return Ok(());
     };

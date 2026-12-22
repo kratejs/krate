@@ -485,6 +485,8 @@ fn a_webview_may_come_late() {
     app.core.native.late.set(true);
     let (w, view) = app.open();
     app.core.eval(view, "early()").expect("kept");
+    let asked = app.core.query(view, "1", Box::new(|_| ()));
+    assert!(matches!(asked, Err(Error::Unsupported(_))), "{asked:?}");
     app.core.navigate(view, "/other").expect("kept");
     app.did(&[]);
     assert_eq!(app.core.view_path(view).as_deref(), Ok("/other"));
