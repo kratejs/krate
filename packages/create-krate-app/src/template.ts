@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { addYarnFiles, renderTemplates, type FileMap } from './files.js';
+import { addYarnFiles, editJson, renderTemplates, type FileMap } from './files.js';
 import type { PackageManager } from './pm.js';
 
 // mcpConfig is the Claude Code `.mcp.json` for a new app. krate is a local
@@ -45,23 +45,32 @@ export function parseTemplateAnswer(answer: string): TemplateName | undefined {
 }
 
 // templateDirs lists the directories that make up a template, in copy order:
-// the shared `base` files first, then the template's own files, which win on
-// conflict.
-export function templateDirs(templatesRoot: string, name: TemplateName): string[] {
-  return [join(templatesRoot, 'base'), join(templatesRoot, name)];
+// the shared `base` files first, then the template's own files and the Tailwind
+// stylesheet, which win on conflict.
+export function templateDirs(templatesRoot: string, name: TemplateName, tailwind = false): string[] {
+  const dirs = [join(templatesRoot, 'base'), join(templatesRoot, name)];
+  return tailwind ? [...dirs, join(templatesRoot, 'tailwind')] : dirs;
 }
 
 export interface ProjectOptions {
   template: TemplateName;
   packageManager: PackageManager;
+  tailwind?: boolean;
   vars: Record<string, string>;
   platform?: NodeJS.Platform;
 }
 
 /** Every file of a new project. */
 export function projectFiles(templatesRoot: string, opts: ProjectOptions): FileMap {
-  const files = renderTemplates(templateDirs(templatesRoot, opts.template), opts.vars, opts.packageManager);
+  const files = renderTemplates(templateDirs(templatesRoot, opts.template, opts.tailwind), opts.vars, opts.packageManager);
   files.set('.mcp.json', mcpConfig(opts.platform ?? process.platform));
+  if (opts.tailwind) {
+    editJson(files, '.vscode/extensions.json', (v) => v.recommendations.push('bradlc.vscode-tailwindcss'));
+    // The CSS checker of VS Code does not know @theme, @utility and @apply.
+    editJson(files, '.vscode/settings.json', (v) => {
+      v['css.lint.unknownAtRules'] = 'ignore';
+    });
+  }
   if (opts.packageManager === 'yarn') addYarnFiles(files);
   return files;
 }

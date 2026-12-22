@@ -58,9 +58,14 @@ npx create-krate-app@latest my-app
 | Flag | Description |
 |------|-------------|
 | `-t`, `--template <react\|krate>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class` |
+| `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
+| `-y`, `--yes` | Ask nothing: take the default of every option not given |
 | `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
 | `--skip-install` (`--no-install`) | Skip dependency installation |
 | `--no-git` | Do not create a git repository |
+
+In a terminal the command asks for what you did not pass. Without a terminal, in
+CI (`CI` is set) and with `--yes` it takes the defaults.
 
 The folder may already hold what a new repository has: `.git`, `README*`,
 `LICENSE*`, `.gitignore`, `.gitattributes`, `.github`, `.vscode`, `.idea` and

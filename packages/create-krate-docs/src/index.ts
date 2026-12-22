@@ -11,7 +11,7 @@ import { projectNames } from './names.js';
 import { addYarnFiles, renderTemplates, writeFiles } from './files.js';
 import { setUpGit } from './git.js';
 import { detectPackageManager, type PackageManager } from './pm.js';
-import { ask } from './prompt.js';
+import { ask, isInteractive } from './prompt.js';
 import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
 import { krateRange } from './version.js';
@@ -144,7 +144,8 @@ async function main(): Promise<void> {
 
   let projectName = parsed.positional[0];
   if (!projectName) {
-    projectName = await promptProjectName();
+    // A name can also be piped in, which needs no terminal.
+    if (isInteractive(input, output) || !input.isTTY) projectName = await promptProjectName();
     if (!projectName) fail('A project name is required. Pass one as an argument, for example `create-krate-docs my-project`.');
   }
 

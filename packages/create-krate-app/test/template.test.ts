@@ -2,10 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { templateDestRel, writeFiles } from '../src/files.js';
 import { detectPackageManager, rewriteCommands, type PackageManager } from '../src/pm.js';
+import { askYesNo, isInteractive } from '../src/prompt.js';
 import { mcpConfig, parseTemplate, parseTemplateAnswer, projectFiles, type TemplateName } from '../src/template.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -172,6 +174,47 @@ describe('copies in create-krate-docs', () => {
   it.each(['escape', 'files', 'git', 'names', 'pm', 'prompt', 'spawn', 'target', 'version'])('%s.ts is the same file', (name) => {
     const other = join(__dirname, '..', '..', 'create-krate-docs', 'src', `${name}.ts`);
     expect(readFileSync(other, 'utf-8')).toBe(readFileSync(join(__dirname, '..', 'src', `${name}.ts`), 'utf-8'));
+  });
+});
+
+describe('tailwind', () => {
+  const css = (dir: string) => readFileSync(join(templatesRoot, dir, 'src/styles/global.css'), 'utf-8');
+
+  it('sets up the theme for either template and changes nothing without the flag', () => {
+    for (const template of ['react', 'krate'] as const) {
+      const files = (tailwind: boolean) => projectFiles(templatesRoot, { template, packageManager: 'npm', vars, tailwind });
+      expect(files(true).get('src/styles/global.css')).toContain('@import "tailwindcss";');
+      expect(files(false).get('src/styles/global.css')).toBe(css('base'));
+      expect([...files(true).keys()].sort()).toEqual([...files(false).keys()].sort());
+      expect(JSON.parse(String(files(true).get('.vscode/extensions.json'))).recommendations).toEqual(['bradlc.vscode-tailwindcss']);
+      expect(String(files(false).get('.vscode/settings.json'))).not.toContain('unknownAtRules');
+    }
+  });
+
+  it('styles the same classes as the plain stylesheet, and defines every variable it reads', () => {
+    const classes = (text: string) => [...new Set(text.match(/^ *\.[a-z][\w-]*/gm)?.map((c) => c.trim()))].sort();
+    expect(classes(css('tailwind'))).toEqual(classes(css('base')));
+    for (const [, name] of css('tailwind').matchAll(/var\((--[\w-]+)\)/g)) expect(css('tailwind')).toContain(`${name}:`);
+  });
+});
+
+describe('questions', () => {
+  it('are off in CI and without a terminal', () => {
+    const tty = { isTTY: true };
+    expect(isInteractive(tty, tty, {})).toBe(true);
+    expect(isInteractive(tty, tty, { CI: 'false' })).toBe(true);
+    expect(isInteractive(tty, tty, { CI: 'true' })).toBe(false);
+    expect(isInteractive({}, tty, {})).toBe(false);
+    expect(isInteractive(tty, {}, {})).toBe(false);
+  });
+
+  it('take yes, no and an empty answer', async () => {
+    const answer = (text: string) => askYesNo('?', Readable.from([text]), new Writable({ write: (_c, _e, done) => done() }));
+    expect(await answer('y\n')).toBe(true);
+    expect(await answer('YES\n')).toBe(true);
+    expect(await answer('n\n')).toBe(false);
+    expect(await answer('\n')).toBe(false);
+    expect(await answer('')).toBe(false);
   });
 });
 

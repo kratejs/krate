@@ -39,8 +39,10 @@ npm run dev
 
 `create-krate-app` scaffolds a complete project: `krate.config.ts`,
 `tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. In a
-terminal it asks which starter to use; pass `--template react|krate` to choose
-without the prompt:
+terminal it asks which starter to use and whether to set up
+[Tailwind CSS](/docs/core-concepts/styling/#tailwind-css); pass
+`--template react|krate` and `--tailwind` or `--no-tailwind` to choose without the
+prompts. The starters:
 
 - `react` (the default) writes components the way you write them in React:
   `useState` from `"react"`, `className`, and `@types/react` for the types.

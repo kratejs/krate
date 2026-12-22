@@ -11,7 +11,7 @@ import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
 import { setUpGit } from './git.js';
 import { detectPackageManager, type PackageManager } from './pm.js';
-import { ask } from './prompt.js';
+import { ask, askYesNo, isInteractive } from './prompt.js';
 import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
 import {
@@ -50,6 +50,8 @@ interface Options {
   skipInstall: boolean;
   git: boolean;
   template: TemplateName;
+  tailwind: boolean;
+  yes: boolean;
 }
 
 const HELP = `
@@ -61,6 +63,9 @@ ${c.bold}Usage${c.reset}
 ${c.bold}Options${c.reset}
   -t, --template <name>   Starter template: react (default) or krate
                           react: React idioms (useState, className); krate: signals (createSignal, class)
+  --tailwind              Set up Tailwind CSS: a theme and base styles
+  --no-tailwind           Plain CSS (the default)
+  -y, --yes               Ask nothing: take the default of every option not given
   --use-npm               Install dependencies with npm
   --use-pnpm              Install dependencies with pnpm
   --use-yarn              Install dependencies with yarn
@@ -127,6 +132,16 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
       case '--template':
         opts.template = templateValue(arg, argv[++i]);
         break;
+      case '--tailwind':
+        opts.tailwind = true;
+        break;
+      case '--no-tailwind':
+        opts.tailwind = false;
+        break;
+      case '-y':
+      case '--yes':
+        opts.yes = true;
+        break;
       case '--skip-install':
       case '--no-install':
         opts.skipInstall = true;
@@ -184,9 +199,12 @@ async function main(): Promise<void> {
   if (parsed.positional.includes('__help__')) return help();
   if (parsed.positional.includes('__version__')) return version();
 
+  const interactive = !parsed.yes && isInteractive(input, output);
+
   let projectName = parsed.positional[0];
   if (!projectName) {
-    projectName = await promptProjectName();
+    // A name can also be piped in, which needs no terminal.
+    if (interactive || !input.isTTY) projectName = await promptProjectName();
     if (!projectName) fail('A project name is required. Pass one as an argument, for example `create-krate-app my-project`.');
   }
 
@@ -205,10 +223,8 @@ async function main(): Promise<void> {
   const early = planTarget(targetDir, new Map());
   if (early.problem) fail(early.problem);
 
-  let template = parsed.template;
-  if (!template) {
-    template = input.isTTY && output.isTTY ? await promptTemplate() : DEFAULT_TEMPLATE;
-  }
+  const template = parsed.template ?? (interactive ? await promptTemplate() : DEFAULT_TEMPLATE);
+  const tailwind = parsed.tailwind ?? (interactive && (await askYesNo(`${c.bold}Use Tailwind CSS?${c.reset}`, input, output)));
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate app in ${c.reset}${targetDir}\n\n`,
@@ -217,6 +233,7 @@ async function main(): Promise<void> {
   const files = projectFiles(templatesRoot, {
     template,
     packageManager,
+    tailwind,
     vars: {
       __PROJECT_NAME__: names.pkg,
       __PROJECT_DISPLAY_NAME__: names.display,
