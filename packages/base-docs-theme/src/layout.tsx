@@ -1,4 +1,4 @@
-import { SidebarNav, TOCNav, Breadcrumbs, PrevNext, SocialLinks } from "./chrome";
+import { SidebarNav, TOCNav, Breadcrumbs, CopyPage, PrevNext, SocialLinks } from "./chrome";
 import { DocsSearch } from "./search";
 import { createSignal, createEffect, onMount, onCleanup } from "@krate/runtime";
 import { initialTheme } from "./colormode";
@@ -94,6 +94,8 @@ interface BaseDocsLayoutProps {
   tocHidden?: boolean;
   tocLabel?: string;
   editUrl?: string;
+  /** URL of the page's Markdown file. */
+  markdownUrl?: string;
   tags?: string[];
   categories?: string[];
   tagLinks?: TaxonomyLink[];
@@ -107,6 +109,7 @@ interface BaseDocsLayoutProps {
   colorMode?: { default?: "light" | "dark" | "system"; prePaint?: boolean; storageKey?: string };
   options?: {
     themeStorageKey?: string;
+    copyPage?: boolean;
     feedback?: { repo: string; discussions?: boolean; label?: string };
   };
 }
@@ -415,7 +418,10 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
 
       <div class="docs-body">
         <main class="docs-main" id="main">
-          <Breadcrumbs items={props.breadcrumbs} />
+          <div class="docs-page-head">
+            <Breadcrumbs items={props.breadcrumbs} />
+            {props.markdownUrl && themeOptions.copyPage !== false && !isHero && <CopyPage url={props.markdownUrl} />}
+          </div>
           {props.titleHTML && (
             <div class="docs-content docs-title" data-pagefind-body dangerouslySetInnerHTML={{ __html: props.titleHTML }} />
           )}
