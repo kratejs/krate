@@ -48,6 +48,8 @@ describe('Avatar', () => {
   });
 });
 
-it('toast comes from its component module too', () => {
-  expect(toast).toBe(fromApi);
+describe('toast', () => {
+  it('comes from its component module too', () => {
+    expect(toast).toBe(fromApi);
+  });
 });
