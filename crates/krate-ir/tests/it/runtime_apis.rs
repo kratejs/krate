@@ -78,6 +78,7 @@ fn a_template_tells_when_it_depends_on_a_param() {
         let route = PageRoute {
             pathname: "/p/__KRATE_PARAMURL_slug__/".into(),
             params: vec![("slug".into(), slug)],
+            prerendered: true,
         };
         krate_ir::compile_page_routed(&ctx, &alloc, &set, entry, &[], None, Some(route))
             .unwrap()
