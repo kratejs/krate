@@ -197,6 +197,14 @@ fn route_of(path: &str) -> String {
     }
 }
 
+/// Whether a manifest route is a status page of a directory (`/x/__404/`).
+fn is_status_page(route: &str) -> bool {
+    matches!(
+        route.trim_end_matches('/').rsplit('/').next(),
+        Some("__401" | "__403" | "__404" | "__500")
+    )
+}
+
 /// A request-time shell in Go's region format, with its runtime holes
 /// (`(id, deferred)`).
 pub fn convert_shell(html: &str) -> (String, Vec<(String, bool)>) {
@@ -648,6 +656,12 @@ pub fn build_server_bundle(
         let path = s(b, "route");
         let route = route_of(&path);
         let Some(p) = by_path.get(&path) else {
+            // A not-found or error page under an async layout has a bundle
+            // too. It is answered from its prerendered file (segmentPages),
+            // as `krate start` does.
+            if is_status_page(&path) {
+                continue;
+            }
             return Err(format!(
                 "the manifest lists a server bundle for {path} but no page (run `krate build` again)"
             ));
@@ -1646,6 +1660,16 @@ mod tests {
             err.contains("Go API routes (src/api/*.go) need the Go runtime and cannot run on node"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn status_pages_are_no_routes_of_the_bundle() {
+        for route in ["/__404/", "/app/__500/", "/app/__403", "/__401"] {
+            assert!(is_status_page(route), "{route}");
+        }
+        for route in ["/", "/app/", "/__404/x/", "/app/__4040/", "/__300/"] {
+            assert!(!is_status_page(route), "{route}");
+        }
     }
 
     #[test]
