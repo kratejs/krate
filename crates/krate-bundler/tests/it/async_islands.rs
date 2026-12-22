@@ -1463,6 +1463,17 @@ fn an_island_the_server_cannot_bundle_leaves_the_others_their_html() {
     assert!(render("/other/").contains(">Fine 0</button>"));
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
 /// Library components in a page rendered per request: the attributes of a
 /// table head and the query of the pagination links are in the HTML, and
 /// initials need no script.
@@ -1474,11 +1485,16 @@ fn library_components_are_complete_in_the_server_html() {
     let (_dir, cfg) = site("async-islands-library");
     let root = &cfg.root;
     std::fs::remove_dir_all(root.join("src/pages")).unwrap();
-    link_package(
-        root,
-        "@krate/components",
-        &repo().join("packages/components"),
+    // A copy, as an install makes it: its modules are below node_modules.
+    copy_dir(
+        &repo().join("packages/components/src"),
+        &root.join("node_modules/@krate/components/src"),
     );
+    std::fs::copy(
+        repo().join("packages/components/package.json"),
+        root.join("node_modules/@krate/components/package.json"),
+    )
+    .unwrap();
     write(
         root,
         "src/pages/list.tsx",
