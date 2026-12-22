@@ -2947,7 +2947,7 @@ fn extracted_server_layout_binds_only_implicit_head() {
             &layout.to_string_lossy(),
             &source,
             &tiers,
-            &|_, _| true,
+            &|module, _| module.ends_with("button.tsx"),
             &|_, _| None,
         );
         assert_eq!(extracted.islands.len(), 1);
