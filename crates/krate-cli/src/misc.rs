@@ -1,6 +1,7 @@
 //! The small commands: `explain`, `clean`, `info`, `doctor` and `init`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -150,6 +151,18 @@ pub fn clean(cli: &Cli) -> ExitCode {
         }
         freed += size;
         removed.push((t, size));
+    }
+    // Cargo's output of a project whose path the linker cannot take.
+    if (cache || all)
+        && let Some(d) = krate_build::rustapi::outside_cache(&root).filter(|d| d.is_dir())
+    {
+        let size = dir_size(&d);
+        if let Err(e) = std::fs::remove_dir_all(&d) {
+            krate_diag::errln!("{C_RED}Clean error:{C_RESET} removing {}: {e}", d.display());
+            return ExitCode::FAILURE;
+        }
+        freed += size;
+        removed.push((d, size));
     }
     if removed.is_empty() {
         krate_diag::outln!("{C_BOLD}{C_GREEN}  Nothing to clean.{C_RESET}");
@@ -485,6 +498,37 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             );
         }
     }
+    let api_rs = krate_build::rustapi::route_files(&root).len();
+    let rust = krate_build::rustapi::cargo_version(&root);
+    match &rust {
+        Ok(v) => {
+            krate_diag::outln!("  {C_GREEN}+ cargo{C_RESET}      available (Rust API routes)");
+            krate_diag::outln!("             {v}");
+        }
+        Err(e) if api_rs > 0 => {
+            problems += 1;
+            krate_diag::outln!(
+                "  {C_RED}x cargo{C_RESET}      {e}; src/api/*.rs needs it (https://rustup.rs)"
+            );
+        }
+        Err(_) => {
+            krate_diag::outln!(
+                "  {C_GRAY}- cargo{C_RESET}      not found (optional; only for src/api/*.rs)"
+            );
+        }
+    }
+    if api_rs > 0 {
+        krate_diag::outln!("  rust api     {api_rs} file(s) under src/api");
+        let has = |d: &Path| d.join("Cargo.toml").is_file();
+        if has(&root) || has(&root.join("src/api")) {
+            krate_diag::outln!("  {C_GREEN}+ Cargo.toml{C_RESET}");
+        } else {
+            krate_diag::outln!(
+                "  {C_YELLOW}! Cargo.toml{C_RESET} none: the routes build, but rust-analyzer and `cargo add` need one"
+            );
+            fixes.push(cargo_toml_fix(&root));
+        }
+    }
     if !node.is_empty() {
         let major: u32 = node
             .trim_start_matches('v')
@@ -640,6 +684,21 @@ fn gitignore_fix(root: &Path, missing: Vec<String>) -> Fix<'_> {
         apply: Box::new(move || {
             append_gitignore(root, &missing).map_err(|e| e.to_string())?;
             Ok(format!("added {names} to .gitignore"))
+        }),
+    }
+}
+
+/// The manifest rust-analyzer finds the Rust API routes through.
+fn cargo_toml_fix(root: &Path) -> Fix<'_> {
+    Fix {
+        name: "Cargo.toml",
+        problem: "write one for the routes in src/api/*.rs".into(),
+        apply: Box::new(move || {
+            // Never over a file that appeared meanwhile.
+            std::fs::File::create_new(root.join("Cargo.toml"))
+                .and_then(|mut f| f.write_all(krate_build::rustapi::STARTER.as_bytes()))
+                .map_err(|e| e.to_string())?;
+            Ok("written; run `krate build`, then `cargo add` works and rust-analyzer finds the routes".into())
         }),
     }
 }
@@ -880,8 +939,12 @@ pub fn inspect(cli: &Cli) -> ExitCode {
             serde_json::Value::Object(m)
         })
         .collect();
+    let api = builder.api_routes();
     if json_out {
         let mut doc = serde_json::json!({ "root": ".", "routes": routes });
+        if !api.is_empty() {
+            doc["api"] = serde_json::to_value(&api).unwrap_or_default();
+        }
         if !segs.is_empty() {
             doc["segments"] = segs.into();
         }
@@ -905,6 +968,18 @@ pub fn inspect(cli: &Cli) -> ExitCode {
             r["route"].as_str().unwrap_or(""),
             r["source"].as_str().unwrap_or("")
         );
+    }
+    if !api.is_empty() {
+        krate_diag::outln!("\n  {} API route(s)\n", api.len());
+        for r in &api {
+            krate_diag::outln!(
+                "  {:<7} {:<44} {} {}",
+                r.language,
+                r.route,
+                r.source,
+                r.methods.join(", ")
+            );
+        }
     }
     if !segs.is_empty() {
         krate_diag::outln!("\n  {} segment page dir(s)\n", segs.len());

@@ -51,7 +51,7 @@ pub fn run(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let features = deploy::server_features(&out);
+    let features = deploy::project_features(root, &out);
     let res = deploy::emit(&target, cfg, root, &out, static_only);
     if target == "gh-pages" {
         for w in deploy::github_pages_warnings(cfg, &out) {

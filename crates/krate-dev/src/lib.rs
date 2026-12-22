@@ -23,6 +23,7 @@ pub mod feed;
 pub mod hub;
 pub mod proxy;
 pub mod qr;
+mod rustapi;
 pub mod sched;
 pub mod site;
 pub mod text_patch;
@@ -306,7 +307,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let go_routes = krate_build::goapi::api_dir(&root, &opts.config)
         .map_or(0, |d| krate_build::goapi::scan_files(&d).len());
-    let api_count = sources.api.len() + go_routes;
+    let rust_routes = krate_build::rustapi::route_files(&root).len();
+    let api_count = sources.api.len() + go_routes + rust_routes;
     let api_files: BTreeSet<PathBuf> = sources
         .api
         .iter()
@@ -417,8 +419,12 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         }
     };
     site.attach(srv.app());
+    // The Rust API routes compile beside the running server, once it has
+    // said that it is there. The first requests know the routes.
+    rustapi::announce(site.inner(), &srv.app());
+    let rust = tokio::spawn(rustapi::compile_changes(site.inner().clone()));
     if !go_errors.is_empty() {
-        site.inner().set_go_errors(go_errors);
+        site.inner().show_api_errors("go", "Go API", &go_errors);
     }
     let addr = srv.local_addr();
     let shown = devlog::display_host(&host);
@@ -451,6 +457,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         };
         f(&started, &site);
     }
+    site.inner().rust.changed();
 
     // An edit to the config between the snapshot and the watch.
     let missed = opts.snapshot.changes(&ConfigSnapshot::capture(&root));
@@ -474,6 +481,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let check_config = opts.check_config.take();
     let pages_dir = session.pages_dir();
     let api_dir = krate_diag::paths::native(root.join("src/api"));
+    let config = opts.config.clone();
     let started_with = opts.snapshot.clone();
     let changes = tokio::spawn(async move {
         let mut broken_settings: Option<String> = None;
@@ -488,6 +496,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 .any(|p| p.extension().is_some_and(|e| e == "go"))
             {
                 inner.go_changed().await;
+            }
+            if batch.rescan || batch.paths.iter().any(|p| inner.rust.reads(&root, p)) {
+                inner.rust.changed();
             }
             // macOS also reports edits made shortly before the watch began:
             // only a file that differs from what the server read counts.
@@ -515,15 +526,24 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 }
             }
             // A new or removed API route or middleware changes the routes
-            // the server was started with.
-            if batch.paths.iter().any(|p| {
-                // Go sources are the Go host's (handled above), not routes
-                // of the JS sidecar.
-                let js = !p.extension().is_some_and(|e| e == "go");
-                (js && p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
-                    || (api_files.contains(p) && !p.exists())
-                    || (is_middleware(&root, p) && p.exists() != api_files.contains(p))
-            }) {
+            // the server was started with. The folder is read again: an event
+            // may name a folder only, or a source of the Go or Rust host.
+            let api_changed = batch.paths.iter().any(|p| p.starts_with(&api_dir)) && {
+                let now = Builder::for_project(&root, config.clone())
+                    .server_routes()
+                    .api;
+                let now: BTreeSet<&PathBuf> = now.iter().map(|(_, f)| f).collect();
+                now != api_files
+                    .iter()
+                    .filter(|f| f.starts_with(&api_dir))
+                    .collect()
+            };
+            if api_changed
+                || batch
+                    .paths
+                    .iter()
+                    .any(|p| is_middleware(&root, p) && p.exists() != api_files.contains(p))
+            {
                 let _ = restart_tx.send("the API routes".into());
                 continue;
             }
@@ -562,8 +582,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         // Open tabs' streams would hold the graceful shutdown.
         hub.close();
     };
-    srv.run(stop).await?;
+    let served = srv.run(stop).await;
     changes.abort();
+    site.inner().rust.stop();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rust).await;
+    served?;
     let r = reason.lock().await.take();
     Ok(match r {
         Some(name) => {

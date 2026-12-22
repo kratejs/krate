@@ -153,11 +153,10 @@ impl Painter {
         let mut s = self.lock();
         if s.drawn {
             s.pending.push_str(text);
-            s.pending.push('\n');
-        } else if stream == Stream::Out {
-            krate_diag::outln!("{text}");
         } else {
-            krate_diag::errln!("{text}");
+            // Not through the console: its text comes here, and waits for
+            // this lock.
+            console::raw(stream, text);
         }
     }
 
@@ -336,3 +335,40 @@ async fn suspend() {
 
 #[cfg(windows)]
 async fn suspend() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painter() -> Arc<Painter> {
+        Arc::new(Painter {
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            style: Style {
+                unicode: true,
+                color: false,
+            },
+        })
+    }
+
+    #[test]
+    fn a_line_before_the_first_frame_does_not_wait_for_itself() {
+        let p = painter();
+        let _lines = console::redirect(move |stream, text| p.print(stream, text));
+        let (done, printed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            krate_diag::errln!("an early line");
+            let _ = done.send(());
+        });
+        assert!(printed.recv_timeout(Duration::from_secs(20)).is_ok());
+    }
+
+    #[test]
+    fn lines_above_the_tree_keep_their_ends() {
+        let p = painter();
+        p.lock().drawn = true;
+        p.print(Stream::Err, "one\n");
+        p.print(Stream::Out, "two\n");
+        assert_eq!(p.lock().pending, "one\ntwo\n");
+    }
+}

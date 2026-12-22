@@ -1,6 +1,6 @@
 ---
 title: API Routes
-description: TypeScript and Go API endpoints under /api.
+description: TypeScript, Go and Rust API endpoints under /api.
 order: 5
 badge:
   text: New
@@ -9,10 +9,11 @@ badge:
 
 # API Routes
 
-API routes live in `src/api/` and can be written in **TypeScript/JavaScript**
-or **Go**. Both compile into the same `/api/*` namespace and can be mixed per
-route. When a `.go` and a `.ts`/`.js` file map to the same `/api` path, the
-compiled Go route takes precedence.
+API routes live in `src/api/` and can be written in **TypeScript/JavaScript**,
+**Go** or [**Rust**](/docs/features/rust-api-routes/). They compile into the same
+`/api/*` namespace and can be mixed per route. When a `.go` and a `.ts`/`.js` file map to the same `/api` path, the
+compiled Go route takes precedence. A `.rs` file at the path of another file is
+an error.
 
 Route mapping follows the page convention:
 
@@ -21,6 +22,7 @@ Route mapping follows the page convention:
 | `src/api/hello.ts` | `/api/hello` |
 | `src/api/users/index.go` | `/api/users` |
 | `src/api/users/[id].go` | `/api/users/{id}` |
+| `src/api/quotes/[id].rs` | `/api/quotes/[id]` |
 
 ## JS/TS routes
 
@@ -419,7 +421,7 @@ that must complete.
 
 Go routes (`src/api/*.go`) are compiled into a dedicated Go sidecar binary
 (`.krate/goapi-server[.exe]`) for maximum performance and true concurrency. The
-main server reaches it over an **AF_UNIX socket** (`.krate/run/goapi.sock`)
+main server reaches it over an **AF_UNIX socket** (in `.krate/run/`)
 rather than a loopback port, so no port is consumed and the hop skips the TCP
 stack; it falls back to a loopback port only if the socket cannot be created.
 

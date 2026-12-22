@@ -187,6 +187,37 @@ fn dockerfile() {
     assert!(emit("docker", &cfg, d.path(), &d.path().join("dist"), false).is_err());
 }
 
+pub(super) fn write_rust_api(root: &Path) {
+    let p = crate::rustapi::manifest_path(root, crate::rustapi::Profile::Release);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, r#"{"binary":"host-1","routes":[]}"#).unwrap();
+}
+
+#[test]
+fn compiled_api_routes_need_a_server_and_their_toolchain() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("dist");
+    std::fs::create_dir_all(out.join(".krate")).unwrap();
+    std::fs::write(out.join(".krate/manifest.json"), r#"{"pages":[]}"#).unwrap();
+    write_rust_api(d.path());
+    let cfg = Config::default_for(d.path());
+    // The output itself has no server features: it must not be published as
+    // a static site that lacks its API.
+    for target in ["gh-pages", "netlify", "node"] {
+        let err = emit(target, &cfg, d.path(), &out, false).unwrap_err();
+        assert!(err.contains("Rust API routes"), "{target}: {err}");
+    }
+    emit("docker", &cfg, d.path(), &out, false).unwrap();
+    let df = std::fs::read_to_string(d.path().join("Dockerfile")).unwrap();
+    assert!(df.contains("COPY --from=rust:1-slim-bookworm"), "{df}");
+    assert!(df.contains("CARGO_HOME=/home/node/.cargo"));
+    assert!(!df.contains("golang"));
+    std::fs::write(crate::goapi::manifest_path(d.path()), "{}").unwrap();
+    emit("docker", &cfg, d.path(), &out, false).unwrap();
+    let df = std::fs::read_to_string(d.path().join("Dockerfile")).unwrap();
+    assert!(df.contains("COPY --from=golang:1.26"), "{df}");
+}
+
 #[test]
 fn trace_includes_in_the_dockerfile() {
     let d = tempfile::tempdir().unwrap();

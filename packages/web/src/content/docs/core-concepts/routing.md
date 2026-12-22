@@ -473,3 +473,4 @@ live in `src/api`.
 | `src/pages/name.json.ts` | Prerendered endpoint: `GET` runs at build time and writes `name.json` |
 | `src/api/*.ts` | JS API routes |
 | `src/api/*.go` | Go API routes |
+| `src/api/*.rs` | [Rust API routes](/docs/features/rust-api-routes/) |

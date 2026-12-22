@@ -11,10 +11,16 @@ const KEYWORDS = new Set(
     'true false as type interface enum package func go defer chan map struct range select'
   ).split(' '),
 );
+// Words that other languages use as names.
+const RUST_KEYWORDS = new Set('fn pub use mod impl trait match mut where crate self loop move dyn'.split(' '));
 
 type Tok = [string, string];
 
-const SCRIPT = new Set(['tsx', 'ts', 'jsx', 'js', 'go', 'mdx']);
+const SCRIPT = new Set(['tsx', 'ts', 'jsx', 'js', 'go', 'rust', 'mdx']);
+
+const TEXT = /^("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)/;
+// A lone quote starts a lifetime ('a), not text.
+const RUST_TEXT = /^("(?:\\.|[^"\\])*"?|'(?:\\.[^']*|[^'\\])')/;
 
 function tokenize(src: string, lang: string): Tok[] {
   const toks: Tok[] = [];
@@ -32,7 +38,7 @@ function tokenize(src: string, lang: string): Tok[] {
     let m: RegExpExecArray | null;
     if ((script || css) && (m = /^(\/\/.*|\/\*.*?(?:\*\/|$))/.exec(rest)) && !(css && rest.startsWith('//'))) {
       push(m[0], 'k5');
-    } else if ((m = /^("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)/.exec(rest))) {
+    } else if ((m = (lang === 'rust' ? RUST_TEXT : TEXT).exec(rest))) {
       push(m[0], 'k3');
     } else if (css && (m = /^#[0-9a-fA-F]{3,8}\b/.exec(rest))) {
       push(m[0], 'k1');
@@ -59,7 +65,7 @@ function tokenize(src: string, lang: string): Tok[] {
       const before = src[i - 1] || '';
       let cls = '';
       if (css) cls = '';
-      else if (KEYWORDS.has(w) && before !== '.') cls = 'k4';
+      else if ((lang === 'rust' && RUST_KEYWORDS.has(w)) || (KEYWORDS.has(w) && before !== '.')) cls = 'k4';
       else if (/^\s*\(/.test(after)) cls = 'k2';
       else if (/^\s*=(?![=>])/.test(after)) cls = prevWord === 'const' || prevWord === 'let' || prevWord === 'var' ? 'k6' : 'k2';
       else if (prevWord === 'const' || prevWord === 'let' || prevWord === 'var' || prevWord === 'function') cls = 'k6';

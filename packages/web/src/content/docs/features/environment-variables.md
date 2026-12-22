@@ -93,8 +93,8 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 
 `.env` values reach `process.env` in every server-side execution context:
 
-- **API routes** - `src/api/*.ts` (embedded QuickJS) and `src/api/*.go` (the
-  Go sidecar subprocess).
+- **API routes** - `src/api/*.ts` (embedded QuickJS), `src/api/*.go` (the
+  Go sidecar subprocess) and `src/api/*.rs` (`std::env::var`).
 - **Plugins** - Go plugin hooks and JS/TS community plugins running in
   QuickJS.
 - **SSR / ISR / streaming pages** - the renderer sidecar subprocess.

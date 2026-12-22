@@ -224,6 +224,7 @@ Time-based ISR keeps its stale-while-revalidate behavior.
 | Node/Bun API route | Queued, then applied before the response is sent. |
 | Embedded (QuickJS) API route | Applied synchronously by the Go host. |
 | Go API route | `krate.RevalidatePath(path, "page"\|"layout")` / `krate.RevalidateTag(tag)` from `goext/krate`; returns after the caches were invalidated. |
+| Rust API route | `krate::revalidate_path(path).await?`, `krate::revalidate_layout(path)`, `krate::revalidate_tag(tag)`; returns after the caches were invalidated. |
 | Other server code under `krate serve` / `krate dev` (a timer, a queue consumer) | Sent immediately; failures are logged. |
 | During a page render | Throws: revalidate after the data changed, from an action or API route. |
 | Anywhere else (a build, a script) | Throws: `KRATE_HOST_URL is not set`. |
@@ -247,7 +248,7 @@ Unknown paths are reported as skipped too.
 `krate serve` and `krate dev` start a loopback-only internal endpoint,
 `POST /__krate/internal/revalidate`, authenticated with a random per-process
 secret. Every server runtime (SSR renderer, Node/Bun API and action sidecar,
-QuickJS routes, Go API routes) receives `KRATE_HOST_URL` and
+QuickJS routes, Go and Rust API routes) receives `KRATE_HOST_URL` and
 `KRATE_INTERNAL_SECRET`. The host resolves paths against the build manifest and
 invalidates the renderer (fanned out to every `ssr.rendererWorkers` worker), the
 Go region cache, the QuickJS data cache and the Node API sidecar's data cache

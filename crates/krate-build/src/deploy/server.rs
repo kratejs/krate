@@ -61,6 +61,13 @@ fn go_api_problem(target: &str) -> String {
     format!("Go API routes (src/api/*.go) need the Go runtime and cannot run on {target}")
 }
 
+/// Rust API routes are a program too.
+fn rust_api_problem(target: &str) -> String {
+    format!(
+        "Rust API routes (src/api/*.rs) are compiled into a program that runs beside the Krate server and cannot run on {target}"
+    )
+}
+
 /// What a project uses that the portable handler cannot run.
 pub fn problems(cfg: &Config, target: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -561,6 +568,9 @@ pub fn build_server_bundle(
     let mut probs = problems(cfg, target);
     if crate::goapi::manifest_path(root).is_file() {
         probs.insert(0, go_api_problem(target));
+    }
+    if super::has_rust_api(root) {
+        probs.insert(0, rust_api_problem(target));
     }
     if !probs.is_empty() {
         return Err(format!(
@@ -1658,6 +1668,22 @@ mod tests {
             .expect("refused");
         assert!(
             err.contains("Go API routes (src/api/*.go) need the Go runtime and cannot run on node"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rust_api_routes_are_refused() {
+        let t = tempfile::tempdir().unwrap();
+        crate::deploy::tests::write_rust_api(t.path());
+        let cfg = Config::default_for(t.path());
+        let err = build_server_bundle(t.path(), &cfg, t.path(), "vercel")
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("Rust API routes (src/api/*.rs)")
+                && err.contains("cannot run on vercel")
+                && err.contains("--target docker"),
             "{err}"
         );
     }

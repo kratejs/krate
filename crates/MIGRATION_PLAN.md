@@ -2008,8 +2008,7 @@ Method:
     route's address; the Go host on Windows uses loopback TCP (untested).
   - Not ported: the dev snapshot for anonymous probes, Go components
     (removed by design), native dev frames.
-  - Lost events still drop every page; a new Go API route (none before)
-    restarts the dev server to start the host.
+  - Lost events still drop every page.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
@@ -2483,6 +2482,110 @@ without the two Go-component pages; the fixture is the standalone
 control's quality-check stage; the MCP case sends the 24 requests of the
 parity script in one session. `check` includes the build (plugins and
 docs included). Every command is faster in Rust.
+
+### Rust API routes (`src/api/*.rs`, new in the Rust version)
+- **Crates:** `krate-build::rustapi` (scan, generate, compile),
+  `krate-serve::apihost` (supervision and proxy, shared with `goapi`),
+  `krate-dev`. The handler crate is `crates/krate-build/src/rustapi/krate`,
+  embedded in the binary and written into the project, never published.
+- **File conventions** are those of the other languages: `index.rs`,
+  `[param]`, `[...rest]`, `[[...rest]]`, nested folders. A file or folder
+  whose name starts with `_` is a helper module, reached as `crate::_db` or
+  `super::_db`. A route file exports one function per method (`GET`, `HEAD`,
+  `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) or `ANY` for the rest. A file
+  that exports none, a private handler, and two files (of any language) that
+  serve one route are build errors. Across languages the more specific
+  pattern wins; HEAD, OPTIONS and 405 with Allow are answered as for Go.
+- **Handlers** take the request or nothing, are async or not (one that is
+  not runs on a blocking thread), and return anything that is a response:
+
+  ```rust
+  // src/api/users/[id].rs
+  use krate::prelude::*;
+  use crate::_state::State;
+
+  pub const MAX_DURATION: u64 = 60;
+
+  pub async fn GET(req: Request) -> Result<Json<User>> {
+      let id: u64 = req.param("id")?;                    // 400 when not a number
+      let user = krate::state::<State>().db.find(id).await?; // 500, logged
+      Ok(Json(user.ok_or(Error::not_found("no such user"))?))
+  }
+
+  pub async fn PUT(mut req: Request) -> Result<Response> {
+      let user: User = req.json().await?;
+      krate::revalidate_path("/users").await?;
+      Ok(Response::json(&user).status(201).header("x-saved", "1"))
+  }
+  ```
+
+  `Response::stream` and `Response::events` run a closure that writes to the
+  client; it is dropped when the client leaves. `src/api/_state.rs` with
+  `pub async fn init() -> krate::Result<State>` makes the shared state, once,
+  before the first request.
+- **Generated files:** `.krate/rust-api/krate` (the handler crate) and
+  `.krate/rust-api/host` (a package with its own `[workspace]`: a library of
+  `mod.rs` files that name the route files by relative `#[path]`, and a
+  two-line `main.rs`). The sources are never copied, so compiler messages,
+  panics and rust-analyzer show the user's files. Dependencies, features,
+  patches and profiles of the project's `Cargo.toml` (`src/api/Cargo.toml`,
+  else the root's) are merged into the host's manifest; the project's
+  `Cargo.lock`, else one embedded in Krate, pins the versions. For
+  rust-analyzer the project's own `Cargo.toml` names the generated library
+  as its `[lib]` path (`krate doctor --fix` writes one).
+- **Process model:** the Go host's. One supervised child on a private Unix
+  socket (loopback TCP elsewhere) that answers only requests with a
+  per-process secret. The server matches the route and passes its number and
+  parameters, so routing exists once; middleware, CORS, body limit, budgets
+  and base path are applied in front. A new host starts before the old one
+  stops, a crashed one is started again with a growing delay, and it exits
+  when its stdin closes, so a killed server leaves no orphan.
+- **Caching:** cargo runs on every build with its target directory in
+  `.krate/cache/rust-api`; its own fingerprints cover `include_str!`, `env!`
+  and path dependencies, which a hash of ours would miss. The executable is
+  copied to `.krate/rust-api/{dev,release}/host-<hash>`, so a running host is
+  never overwritten (Windows refuses that) and `krate dev` never changes what
+  `krate start` runs. `routes.json` beside it names the file.
+- **Dev:** the server is ready at once and compiles in the background;
+  requests to a Rust route wait for the first host, then the last good one
+  serves while a newer one compiles. An edit during a compile stops it and
+  starts over. The files cargo reports as inputs are watched.
+  Compiles, errors and restarts are events of `krate_dev::feed`. A site can
+  take a host's exits and returns as news (`krate_serve::site::HostOutput`), which
+  the dev server prints as events; other servers print a line. `krate build`
+  shows the compile in the progress tree, and says that a first one takes
+  longer where there is no tree.
+- **Types in handlers are `pub`:** rustc checks a handler's signature from the
+  generated module that registers it. Pulling the files in with `include!`
+  would lift that, but breaks `//!` comments and paths in rust-analyzer; the
+  error names the type to change instead.
+- **Size:** the dev profile has line tables only and no debug info for
+  crates. The target directory is emptied once it is over twice its first
+  size plus 512 MiB; `krate clean` removes it. A project with "%" in its
+  path has it in the user's cache folder: LLVM's linker takes each "%" of an
+  output path for a random digit.
+- **Shared with Go routes, and changed for them:** a crashed host is started
+  again (Go left it down), a rebuild swaps hosts without a gap, connections
+  are kept open, the first Go route no longer restarts the dev server, a
+  deploy to a static or serverless target names Go routes instead of
+  publishing without them, and the Dockerfile has Go's toolchain again.
+- **`krate inspect`** has a new `api` list with the routes of every language.
+- **Cost and speed (2026-12-22, 12 cores, shared machine under load 24 to
+  39, so for comparison only):** one JSON route (563 bytes, a query
+  parameter, 20 objects) written alike in each language, behind an optimized
+  `krate-rs start` without LTO; autocannon, three interleaved rounds, medians
+  of two runs. 64 connections: JavaScript 3,275 and 2,582 requests/s, Go
+  10,268 and 12,362, Rust 15,812 and 13,396; p99 47 and 62 ms, 31 and 22 ms,
+  19 and 24 ms. One connection, mean latency: 1.00 and 1.23 ms, 0.63 and
+  0.74 ms, 0.66 and 0.59 ms: Go and Rust are equal within the noise. A first
+  build of that site took 13 s with an empty cargo output, one without
+  changes 0.15 s; the output is 95 MB (release) and the host 1.7 MB.
+- **Checked by:** `krate-build` (`rustapi`, `it rust_api::`), `krate-serve`
+  (`apihost` through `it rust_api::`, which sends the same requests to equal
+  routes in JavaScript, Go and Rust), `krate-dev`
+  (`it dev::rust_api_routes_compile_beside_the_server`), `krate-cli`
+  (`it project_cli::doctor_and_build_help_with_rust_api_routes`) and
+  `scripts/rust-site-smoke.mjs`.
 
 ### Route params in the browser
 

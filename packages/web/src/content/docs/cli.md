@@ -332,7 +332,8 @@ krate dev --port 4000           # fails with an error if 4000 is busy
   `--repl` then reads a letter followed by Enter.
 - Each thing that happens is a line with the local time: a page built on request,
   an edit with the number of pages it concerns and what the browser did
-  (reloaded, styles swapped, text patched), a restart and what caused it. In a
+  (reloaded, styles swapped, text patched), a compile of the Go or Rust API
+  routes, a restart and what caused it. In a
   terminal the same event again changes its line and counts, as in `×5`:
 
   ```text
@@ -341,6 +342,7 @@ krate dev --port 4000           # fails with an error if 4000 is busy
     14:02:52  ↻ src/pages/global.css       1 page, styles swapped      9 ms  ×5
     14:03:20  ⟳ krate.config.ts            server restarted          120 ms
     14:05:02  ✓ /pricing fixed                                        18 ms
+    14:06:31  ↻ Rust API                   restarted, 2 routes         1.4 s
   ```
 
   What your own code prints is shown as it is, between these lines. `--simple`,
@@ -608,7 +610,7 @@ the server as well: `.vercel/output/` (Build Output API v3, with a Node.js
 function), `netlify/functions/krate.mjs` + `netlify/server/krate-server.mjs` + `netlify.toml`, and
 `.krate/deploy/cloudflare/worker.mjs` + `wrangler.jsonc`.
 
-Go API routes, Go components and a custom API sidecar cannot run on the
+Go and Rust API routes, Go components and a custom API sidecar cannot run on the
 serverless targets: `krate deploy` fails naming them (use `--target docker`).
 Static-only hosts (`gh-pages`) fail for projects with server features unless you
 pass `--static-only`, which publishes only the static pages.
@@ -632,6 +634,7 @@ binary are different versions.
 | Installed `@krate/core` is older than the running binary | Runs [`krate upgrade`](#krate-upgrade) to the binary's version. A newer package is not downgraded; use `krate upgrade --global` to update the binary |
 | `.krate` or the output directory is missing from `.gitignore` | Appends the missing entries (only inside a git repository) |
 | The `.krate` build cache was written by an incompatible krate version, or cannot be read | Removes `.krate/cache` |
+| The project has Rust API routes (`src/api/*.rs`) but no `Cargo.toml` | Writes one, so that rust-analyzer finds the routes and `cargo add` works. An existing file is never changed |
 
 Without `--fix`, doctor lists the issues it could fix. A fix that fails makes the
 command exit with status 1.
