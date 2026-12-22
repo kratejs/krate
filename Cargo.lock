@@ -2417,6 +2417,7 @@ dependencies = [
  "futures-util",
  "http",
  "krate-native-proto",
+ "libc",
  "libloading",
  "objc2",
  "objc2-app-kit",

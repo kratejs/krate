@@ -1,6 +1,7 @@
 //! What Windows tells every program about the machine.
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{E_ACCESSDENIED, WAIT_OBJECT_0};
 use windows::Win32::Foundation::{LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
@@ -16,7 +17,8 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{
-    POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    OpenProcess, POWER_REQUEST_CONTEXT_SIMPLE_STRING, PROCESS_SYNCHRONIZE, REASON_CONTEXT,
+    REASON_CONTEXT_0, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -159,6 +161,21 @@ fn is_about_colors(w: WPARAM, l: LPARAM) -> bool {
     // SAFETY: the message carries the name of what changed, or nothing.
     let what = (l.0 != 0).then(|| unsafe { PCWSTR(l.0 as *const u16).to_string() });
     matches!(what, Some(Ok(name)) if name == "ImmersiveColorSet")
+}
+
+/// Whether a process still runs. One that nobody may ask about does.
+pub fn is_running(pid: u32) -> bool {
+    // SAFETY: the handle is this function's own.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(process) => {
+                let ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                !ended
+            }
+            Err(e) => e.code() == E_ACCESSDENIED,
+        }
+    }
 }
 
 /// Asks to hear of the screen lock.

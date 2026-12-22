@@ -3,7 +3,7 @@
 
 mod assets;
 mod call;
-mod panic;
+pub(crate) mod panic;
 mod signals;
 mod stream;
 

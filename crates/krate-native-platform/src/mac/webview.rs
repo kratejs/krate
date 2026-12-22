@@ -115,6 +115,14 @@ define_class!(
 
     // SAFETY: the methods have the types of the protocol.
     unsafe impl WKNavigationDelegate for PageDelegate {
+        /// WebKit does not say why.
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_gone(&self, _: &WKWebView) {
+            let view = *self.ivars();
+            let reason = "crashed";
+            callback((), |core| core.emit(Event::ViewCrashed { view, reason }));
+        }
+
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide(
             &self,

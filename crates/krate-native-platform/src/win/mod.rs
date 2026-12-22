@@ -35,6 +35,7 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 pub use chrome::packaged;
 pub use probe::probe;
+pub use system::is_running;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Ole::OleInitialize;

@@ -22,9 +22,11 @@ use crate::hosts::Hosts;
 use crate::inject::{self, inject};
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
+use crate::reports::{self, Reports};
 use crate::scheme::{self, DirAssets, Server};
 use crate::sdk::app::{self, AppArea, Capabilities};
 use crate::sdk::badge::BadgeArea;
+use crate::sdk::crash::CrashArea;
 use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
@@ -72,6 +74,7 @@ pub(crate) struct Shell {
     notify: Arc<NotifyArea>,
     power: Arc<PowerArea>,
     theme: Arc<ThemeArea>,
+    crash: Arc<CrashArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
     pub queries: Queries,
@@ -132,13 +135,19 @@ impl Shell {
         }
         let chrome = manifest.window.chrome.as_ref();
         let own_bar = o.mode == Mode::Window && chrome.is_some_and(|c| c.needs_script());
-        let hosts = Arc::new(Hosts::new(registry, o.app_dir.clone(), o.dev));
+        let hosts = Arc::new(Hosts::new(
+            registry,
+            o.app_dir.clone(),
+            o.dev,
+            sdk.crash.clone(),
+        ));
         let Sdk {
             desk,
             app,
             notify,
             power,
             theme,
+            crash,
             workers,
             extensions,
         } = sdk;
@@ -154,6 +163,7 @@ impl Shell {
             notify,
             power,
             theme,
+            crash,
             workers,
             extensions,
             queries: Queries::default(),
@@ -192,6 +202,7 @@ struct Sdk {
     notify: Arc<NotifyArea>,
     power: Arc<PowerArea>,
     theme: Arc<ThemeArea>,
+    crash: Arc<CrashArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
 }
@@ -243,6 +254,8 @@ fn sdk_areas(
     areas.extend(sdk::power::area(&power));
     let theme = ThemeArea::new(&desk);
     areas.extend(sdk::theme::area(&theme));
+    let crash = CrashArea::new(&desk, Reports::new(dirs.log.join("crashes"), &info));
+    areas.extend(sdk::crash::area(&crash));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
@@ -277,6 +290,7 @@ fn sdk_areas(
         notify,
         power,
         theme,
+        crash,
         workers,
         extensions,
     };
@@ -346,13 +360,19 @@ pub fn run(o: RunOptions) -> Result<(), String> {
                 Err(e) => log(format_args!("single instance: {e}; starting another copy")),
             }
         }
+        // An app without a place for its logs runs without reports.
+        let _log = shell.crash.reports().watch_process().inspect_err(|e| {
+            log(format_args!("crash reports are off: {e}"));
+        });
         let started = runtime.block_on(async {
             shell.reload_js().await?;
             shell.restart_go().await
         });
-        let ran = started.and_then(|()| match &o.mode {
-            Mode::Window => run_windows(&runtime, &shell, &o),
-            Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
+        let ran = started.and_then(|()| {
+            reports::guard(shell.crash.reports(), || match &o.mode {
+                Mode::Window => run_windows(&runtime, &shell, &o),
+                Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
+            })
         });
         runtime.block_on(async {
             shell.workers.stop_all().await;
@@ -477,6 +497,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let (power, theme) = (shell.power.clone(), shell.theme.clone());
+    let crash = shell.crash.clone();
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -491,6 +512,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
                 Event::DisplaysChanged => desk.displays_changed(desktop),
                 Event::Power(kind) => power.told(*kind),
                 Event::ThemeChanged => theme.changed(),
+                Event::ViewCrashed { view, reason } => crash.view_crashed(*view, reason),
                 _ => {}
             }
             desk.event(&event);

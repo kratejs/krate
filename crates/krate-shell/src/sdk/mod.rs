@@ -10,6 +10,7 @@ pub mod badge;
 pub mod chrome;
 pub mod clipboard;
 pub mod cookies;
+pub mod crash;
 pub mod db;
 pub mod desk;
 pub mod dialog;

@@ -15,7 +15,9 @@ use tokio::sync::Mutex;
 use crate::child::{self, Child, RunDir, SdkSocket, Start, sdk_socket};
 use crate::jshost::{self, JsHost};
 use crate::registry::Registry;
+use crate::reports::DIR_ENV;
 use crate::scheme::{self, Server};
+use crate::sdk::crash::CrashArea;
 use crate::shell::log;
 
 /// How long one synchronous step of host code may take.
@@ -44,6 +46,7 @@ pub struct Hosts {
     pub(crate) registry: Arc<Registry>,
     pub(crate) app_dir: PathBuf,
     pub(crate) dev: bool,
+    crashes: Arc<CrashArea>,
     running: Mutex<Running>,
     /// Set up when the first child starts. Apart from the rest, because host
     /// code that is still loading may start a worker.
@@ -82,11 +85,17 @@ fn merge(listed: &[String], reported: Vec<String>) -> Vec<String> {
 }
 
 impl Hosts {
-    pub fn new(registry: Arc<Registry>, app_dir: PathBuf, dev: bool) -> Self {
+    pub fn new(
+        registry: Arc<Registry>,
+        app_dir: PathBuf,
+        dev: bool,
+        crashes: Arc<CrashArea>,
+    ) -> Self {
         Self {
             registry,
             app_dir,
             dev,
+            crashes,
             running: Mutex::default(),
             private: Mutex::default(),
         }
@@ -203,6 +212,8 @@ impl Hosts {
             ),
             ("KRATE_APP_VERSION".into(), manifest.version.clone().into()),
             (PARENT_ENV.into(), sdk.into()),
+            // Where the runtime of a Go host leaves its last words.
+            (DIR_ENV.into(), self.crashes.reports().dir().into()),
         ];
         if self.dev {
             env.push(("KRATE_DEV".into(), "1".into()));
@@ -244,6 +255,11 @@ impl Hosts {
             .get_or_insert_with(|| Self::child("gohost", false, GO_READY, dir))
             .clone();
         child.start(&start).await?;
+        let (ended, crashes) = (child.clone(), self.crashes.clone());
+        tokio::spawn(async move {
+            ended.exited().await;
+            let _ = tokio::task::spawn_blocking(move || crashes.collect()).await;
+        });
         let exports = child
             .remote()
             .exports(&spec.funcs, &spec.streams, &spec.signals);

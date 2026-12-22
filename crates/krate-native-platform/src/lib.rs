@@ -14,6 +14,7 @@ pub mod dialog;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod download;
 pub mod engine;
+pub mod fatal;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod hit;
@@ -105,7 +106,7 @@ pub use picture::Picture;
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
 pub use system::{SystemInfo, system_info};
 #[cfg(windows)]
-pub use win::allow_foreground;
+pub use win::{allow_foreground, is_running};
 
 /// The origin pages of the app load from.
 pub const ORIGIN: &str = if cfg!(windows) {

@@ -303,15 +303,20 @@ fn set_up(
         let closed = WindowCloseRequestedEventHandler::create(Box::new(closed));
         page.add_WindowCloseRequested(&closed, token)?;
         let failed = move |_, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
-            com(|_| {
+            com(|core| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
                 if let Some(args) = args {
                     args.ProcessFailedKind(&raw mut kind)?;
                 }
-                eprintln!(
-                    "krate: a WebView2 process of view {view} failed, kind {}",
-                    kind.0
-                );
+                // WebView2 replaces the other processes by itself.
+                let reason = match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    | COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => "crashed",
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => "unresponsive",
+                    _ => return Ok(()),
+                };
+                core.emit(Event::ViewCrashed { view, reason });
                 Ok(())
             })
         };

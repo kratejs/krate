@@ -38,7 +38,12 @@ impl Drop for Shell {
 
 impl Shell {
     fn start(args: &[&str], app: &Path) -> Self {
+        Self::start_with(args, app, &[])
+    }
+
+    fn start_with(args: &[&str], app: &Path, env: &[(&str, &Path)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_krate-shell"))
+            .envs(env.iter().copied())
             .args(args)
             .arg(app)
             .stdin(Stdio::piped())
@@ -590,4 +595,56 @@ fn a_click_on_a_notification_reaches_the_page() {
     assert_eq!(ask("await call('krate/notify.close', 'a')"), "ok null");
     assert_eq!(shell.send("quit"), "ok");
     shell.exits();
+}
+
+/// What a signal leaves behind becomes a report when the app runs again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_that_is_killed_by_a_fault_leaves_a_report() {
+    use krate_shell::reports::Reports;
+    use krate_shell::sdk::dirs::AppInfo;
+
+    let app = app(r#"{"appId":"dev.krate.faulttest","productName":"Fault"}"#);
+    let state = tempfile::tempdir().expect("temp dir");
+    let env = [("XDG_STATE_HOME", state.path())];
+    let dir = state.path().join("dev.krate.faulttest/log/crashes");
+    let start = || {
+        let shell = Shell::start_with(&["--dev", "--browser"], app.path(), &env);
+        assert!(shell.line().starts_with("url "));
+        assert_eq!(shell.line(), "ready");
+        shell
+    };
+    let logs = || std::fs::read_dir(&dir).expect("the directory").count();
+
+    let mut shell = start();
+    assert_eq!(logs(), 1, "the place for its last words");
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+    assert_eq!(logs(), 0, "nothing was wrong");
+
+    for (signal, name) in [("SEGV", "SIGSEGV"), ("ABRT", "SIGABRT")] {
+        let mut shell = start();
+        let pid = shell.child.id().to_string();
+        let sent = Command::new("kill").args(["-s", signal, &pid]).status();
+        assert!(sent.expect("kill runs").success());
+        // Twice for a signal that no instruction sends again.
+        let end = Instant::now() + WAIT;
+        let status = loop {
+            if let Some(status) = shell.child.try_wait().expect("waited") {
+                break status;
+            }
+            assert!(Instant::now() < end, "it survived {name}");
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = Command::new("kill").args(["-s", signal, &pid]).status();
+        };
+        assert_eq!(status.code(), None, "a signal ends it: {status}");
+        let info = AppInfo {
+            id: "dev.krate.faulttest".into(),
+            ..AppInfo::default()
+        };
+        let (_, new) = Reports::new(dir.clone(), &info).list();
+        assert_eq!(new.len(), 1, "{name}");
+        assert_eq!(new[0].kind, "fatal");
+        assert!(new[0].reason.starts_with(name), "{}", new[0].reason);
+    }
 }

@@ -13,6 +13,7 @@ mod inject;
 pub mod jshost;
 mod query;
 pub mod registry;
+pub mod reports;
 pub mod scheme;
 pub mod sdk;
 mod shell;

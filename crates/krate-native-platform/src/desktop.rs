@@ -156,6 +156,13 @@ pub enum Event {
     /// The system may be light or dark now, on systems that tell the main
     /// thread.
     ThemeChanged,
+    /// The process that shows a view is gone, or hangs. The view is empty
+    /// until it is loaded again.
+    ViewCrashed {
+        view: ViewRef,
+        /// `crashed`, `killed`, `out-of-memory`, `unresponsive` or `unknown`.
+        reason: &'static str,
+    },
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked {
         view: ViewRef,
@@ -276,6 +283,11 @@ pub trait Desktop {
     /// The layout with the dividers where the user has them.
     fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>>;
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()>;
+    /// Loads the page of a view again, in a new process when it has none.
+    fn reload(&self, view: ViewRef) -> Result<()> {
+        let path = self.view_path(view)?;
+        self.navigate(view, &path)
+    }
     /// Runs JavaScript in a page without waiting for a result.
     fn eval(&self, view: ViewRef, js: &str) -> Result<()>;
 

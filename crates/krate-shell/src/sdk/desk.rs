@@ -40,6 +40,7 @@ pub struct Desk {
     pub ports: Arc<Ports>,
     pub power_events: Arc<Topic>,
     pub screen_events: Arc<Topic>,
+    pub crash_events: Arc<Topic>,
     pub theme_events: Arc<Topic>,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
@@ -104,6 +105,7 @@ impl Desk {
             windows,
             power_events: Topic::new(),
             screen_events: Topic::new(),
+            crash_events: Topic::new(),
             theme_events: Topic::new(),
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
@@ -273,7 +275,8 @@ impl Desk {
             | Event::Reopened
             | Event::DisplaysChanged
             | Event::Power(_)
-            | Event::ThemeChanged => {}
+            | Event::ThemeChanged
+            | Event::ViewCrashed { .. } => {}
         }
     }
 }

@@ -55,7 +55,7 @@ fn install_hook() {
     });
 }
 
-fn describe(payload: &(dyn Any + Send)) -> String {
+pub fn describe(payload: &(dyn Any + Send)) -> String {
     payload
         .downcast_ref::<String>()
         .cloned()

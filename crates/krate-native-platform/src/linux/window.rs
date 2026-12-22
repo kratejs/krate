@@ -246,6 +246,8 @@ impl Gtk {
         connect(widget, "decide-policy", on_policy as *const c_void, id);
         connect(widget, "load-changed", on_load as *const c_void, id);
         connect(widget, "close", on_page_close as *const c_void, id);
+        let gone = on_process_gone as *const c_void;
+        connect(widget, "web-process-terminated", gone, id);
         drops::watch(view);
         context::watch(view);
         chrome::watch(view);
@@ -529,6 +531,18 @@ unsafe extern "C" fn on_state(_: Ptr, event: Ptr, id: Ptr) -> c_int {
 
 /// `window.close()` in a page: a side view goes away, the primary one takes
 /// its window with it.
+unsafe extern "C" fn on_process_gone(_: Ptr, reason: c_int, id: Ptr) {
+    let view = ViewRef(id as usize as u64);
+    // WebKitWebProcessTerminationReason. The last one is a wish of the app.
+    let reason = match reason {
+        0 => "crashed",
+        1 => "out-of-memory",
+        2 => "killed",
+        _ => "unknown",
+    };
+    callback((), |gtk| gtk.emit(Event::ViewCrashed { view, reason }));
+}
+
 unsafe extern "C" fn on_page_close(_: Ptr, id: Ptr) {
     callback((), |gtk| {
         let id = ViewRef(id as usize as u64);
