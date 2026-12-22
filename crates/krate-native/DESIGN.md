@@ -176,16 +176,16 @@ the code of its stage.
 | A request is identified by its webview, never by its header | `krate-shell::scheme` | `scheme/identity_test.go`, `shell/identify_test.go` | partial (the handler and its tests; the shell's mapping from views to windows is open) |
 | A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | done |
 | Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | done |
-| Window and view ids are claimed in one step | `sdk::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | open |
+| Window and view ids are claimed in one step | `krate-shell::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | done (an id is an owned `Claim`; dropping it frees the id and its scope) |
 | A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | partial (the rule and its test; `window.open` is open) |
 | Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | partial (the rule and its test; the supervisor is open) |
-| A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | open |
+| A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | done |
 | Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
 | Static paths cannot leave the assets | `scheme::assets` | `TestStaticRejectsTraversal` | done |
 | `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | open |
-| Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | open |
+| Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | done |
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
-| App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | open |
+| App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: open; Linux done) |
 | Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
 | Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
 | Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
@@ -206,14 +206,14 @@ the code of its stage.
 | Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Streams | `scheme/stream.go` | `scheme/stream_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
-| Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | open |
+| Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | partial (window id and dev script; the drag region script is open) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
-| Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | open |
-| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | open |
-| Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | open |
+| Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | partial (`krate-shell/tests/it/binary.rs`; Go's end-to-end test has not run on it) |
+| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit`, `memory` and `drop` are open) |
+| Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
-| `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | open |
-| Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | open |
+| `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (Linux is written and not tested) |
+| Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | partial (WebKit settings of the profiles) |
 | Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | open |
 | CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | open |
 
@@ -221,14 +221,14 @@ the code of its stage.
 
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| TypeScript host on QuickJS: functions, streams, signals | `hostjs` | `hostjs/*_test.go` | open |
-| Host `fetch`, crypto, timers, Web APIs | `jsruntime` | `jsruntime/webapi_test.go` | open |
-| Host calls the SDK (`__krateHost.call`) | `hostjs/bridge.go` | `bridge_test` | open |
-| Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | open |
-| Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | open |
+| TypeScript host on QuickJS: functions, streams, signals | `hostjs` | `hostjs/*_test.go` | done (`krate-shell/tests/it/jshost.rs`) |
+| Host `fetch`, crypto, timers, Web APIs | `jsruntime` | `jsruntime/webapi_test.go` | partial (works in `krate-shell/tests/it/jshost.rs`; Go's Web API matrix is not ported) |
+| Host calls the SDK (`__krateHost.call`) | `hostjs/bridge.go` | `bridge_test` | done (`krate-shell/tests/it/jshost.rs`) |
+| Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | partial (reload and positions in the bundle are done; a whole error through a source map has no test yet) |
+| Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | partial (written; the test with a real Go program has not run) |
 | Go host under Delve (`--debug-go`) | `shell/godebug.go` | `NativeDebugGoHostRestart` | open |
-| Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | open |
-| SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | open |
+| Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | partial (Node in `krate-shell/tests/it/child.rs`; Bun, Deno and compiled ones have not run) |
+| SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | partial (Unix socket in `krate-shell/tests/it/child.rs`; the TCP form of Windows has not run) |
 | Native plugins | `plugin` | `plugin_test`, `NativePluginGUI` | open |
 
 ### SDK areas (220 ids in `packages/native/sdk/ids.json`)
@@ -271,12 +271,12 @@ the code of its stage.
 
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | open |
-| Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | open |
+| Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
+| Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
 | Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | open |
 | Accessibility names | `platform/*/a11y*` | `WindowIsNamedByItsTitle`, `GUIUIAWindowAndWebview*` | open |
 | Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | open |
-| Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | open |
+| Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | partial (Linux is written and not tested) |
 
 ### `krate native` commands
 

@@ -1,0 +1,352 @@
+//! Loads an app directory and runs it in windows or in a browser.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use krate_native_platform::{
+    App, Desktop, Event, Handler, Options, Request, ResponseFuture, WindowOptions,
+};
+use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
+use krate_native_proto::permission::PermissionTable;
+use krate_native_proto::route::RouteMatcher;
+use tokio::runtime::Runtime;
+use tokio::sync::Notify;
+
+use crate::browser::Browser;
+use crate::control::{Control, read_commands};
+use crate::devtools::DevTools;
+use crate::hosts::Hosts;
+use crate::inject::{self, inject};
+use crate::query::Queries;
+use crate::registry::Registry;
+use crate::scheme::{self, DirAssets, Server};
+use crate::windows::Windows;
+
+/// The identity of a request whose webview the shell cannot place. Its scope
+/// is empty, so it can use nothing.
+const UNKNOWN_VIEW: &str = "?unknown-view";
+const MAIN: &str = "main";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Window,
+    /// Serves on this loopback address instead of opening a window.
+    Browser(String),
+}
+
+pub struct RunOptions {
+    pub app_dir: PathBuf,
+    pub mode: Mode,
+    /// Developer tools, stacks in errors, and commands on stdin.
+    pub dev: bool,
+    /// Receives the lines of the control protocol.
+    pub out: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// A loaded app.
+pub(crate) struct Shell {
+    pub manifest: Manifest,
+    pub windows: Arc<Windows>,
+    pub queries: Queries,
+    pub dev: Option<Arc<DevTools>>,
+    server: Arc<Server>,
+    app_dir: PathBuf,
+    hosts: Hosts,
+    /// More elements for every page.
+    scripts: String,
+}
+
+pub(crate) fn log(message: impl std::fmt::Display) {
+    eprintln!("krate-shell: {message}");
+}
+
+impl Shell {
+    fn load(o: &RunOptions) -> Result<Arc<Self>, String> {
+        let table: Arc<PermissionTable> = Arc::default();
+        let manifest = read_manifest(&o.app_dir, &table)?;
+        for (part, used) in [
+            ("workers", !manifest.workers.is_empty()),
+            ("plugins", !manifest.plugins.is_empty()),
+        ] {
+            if used {
+                log(format_args!(
+                    "app.json has {part}, which this shell does not run yet"
+                ));
+            }
+        }
+        let assets = o.app_dir.join(&manifest.assets);
+        if !assets.is_dir() {
+            return Err(format!(
+                "assets directory {:?} not found in the app",
+                manifest.assets
+            ));
+        }
+        let permissions = manifest.permission_set(&table).map_err(|e| e.to_string())?;
+        let nothing: [&str; 0] = [];
+        permissions
+            .scope(UNKNOWN_VIEW, &nothing)
+            .map_err(|e| e.to_string())?;
+        let windows = Windows::new(permissions.clone());
+        let dev = o.dev.then(DevTools::new);
+
+        let registry = Arc::new(Registry::new(permissions));
+        let mut options = scheme::Options::new(registry.clone());
+        options.assets = Some(Arc::new(DirAssets::new(assets)));
+        options.fallbacks = RouteMatcher::new(
+            manifest
+                .fallbacks
+                .iter()
+                .map(|f| (f.pattern.as_str(), f.file.as_str())),
+        )?;
+        options.dev = o.dev;
+        let views = windows.clone();
+        options.identify = Some(Box::new(move |r| identify(&views, r)));
+        if let Some(dev) = dev.clone() {
+            options.observe = Some(Box::new(move |e| dev.record(e)));
+        }
+        Ok(Arc::new(Self {
+            manifest,
+            windows,
+            queries: Queries::default(),
+            server: Server::new(options),
+            hosts: Hosts::new(registry, o.app_dir.clone(), o.dev),
+            app_dir: o.app_dir.clone(),
+            scripts: if o.dev {
+                inject::DEV_ERRORS.into()
+            } else {
+                String::new()
+            },
+            dev,
+        }))
+    }
+
+    /// Loads the TypeScript host code again. The manifest is read again too,
+    /// because a build may have moved the bundle.
+    pub async fn reload_js(&self) -> Result<(), String> {
+        self.hosts.reload_js(&self.current_manifest()?).await
+    }
+
+    pub async fn restart_go(&self) -> Result<(), String> {
+        self.hosts.restart_go(&self.current_manifest()?).await
+    }
+
+    fn current_manifest(&self) -> Result<Manifest, String> {
+        read_manifest(&self.app_dir, self.windows.permissions().table())
+    }
+}
+
+fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
+    let path = app_dir.join(MANIFEST_FILE);
+    let json = std::fs::read(&path)
+        .map_err(|e| format!("reading the app manifest {}: {e}", path.display()))?;
+    Manifest::parse(&json, &path.display().to_string(), table)
+}
+
+/// The window or view a request came from. The page has no say in it.
+fn identify(windows: &Windows, r: &Request) -> Option<Arc<str>> {
+    let view = r.view?;
+    Some(windows.id_of(view).unwrap_or_else(|| UNKNOWN_VIEW.into()))
+}
+
+impl Handler for Shell {
+    fn handle(self: Arc<Self>, r: Request) -> ResponseFuture {
+        Box::pin(async move {
+            if let Some(dev) = &self.dev {
+                let window = identify(&self.windows, &r).filter(|w| **w != *UNKNOWN_VIEW);
+                if let Some(answer) = self
+                    .queries
+                    .serve(&r)
+                    .or_else(|| dev.serve(&r, window.as_deref()))
+                {
+                    return answer;
+                }
+            }
+            let page = inject::is_page_request(&r);
+            let method = r.method.clone();
+            let response = self.server.clone().handle(r).await;
+            if page {
+                inject(&method, response, &self.scripts).await
+            } else {
+                response
+            }
+        })
+    }
+}
+
+/// Runs an app until it quits. Must be called on the main thread.
+pub fn run(o: RunOptions) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("krate-worker")
+        .enable_all()
+        .build()
+        .map_err(|e| format!("starting the runtime: {e}"))?;
+    let result = Shell::load(&o).and_then(|shell| {
+        let started = runtime.block_on(async {
+            shell.reload_js().await?;
+            shell.restart_go().await
+        });
+        let ran = started.and_then(|()| match &o.mode {
+            Mode::Window => run_windows(&runtime, &shell, &o),
+            Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
+        });
+        runtime.block_on(shell.hosts.stop());
+        ran
+    });
+    // Blocking work that is still going on does not hold the exit up.
+    runtime.shutdown_timeout(Duration::from_millis(200));
+    result
+}
+
+/// Completes when the system asks the process to stop.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn announce(runtime: &tokio::runtime::Handle, control: Control, o_dev: bool) {
+    control.reply("ready");
+    if o_dev {
+        // The end of stdin means that the process that drives us is gone.
+        runtime.spawn(control.serve(read_commands(std::io::stdin())));
+    }
+}
+
+fn run_browser(
+    runtime: &Runtime,
+    shell: &Arc<Shell>,
+    o: &RunOptions,
+    addr: &str,
+) -> Result<(), String> {
+    runtime.block_on(async {
+        let browser = Browser::bind(addr).await?;
+        (o.out)(&format!("url {}", browser.url));
+        let quit = Arc::new(Notify::new());
+        let control = Control::new(shell.clone(), None, o.out.clone(), {
+            let quit = quit.clone();
+            move || quit.notify_one()
+        });
+        announce(&tokio::runtime::Handle::current(), control, o.dev);
+        tokio::select! {
+            () = browser.serve(shell.clone()) => {}
+            () = quit.notified() => {}
+            () = stop_signal() => {}
+        }
+        Ok(())
+    })
+}
+
+/// Adds the parameter that tells a scoped window's page which window it is.
+fn scoped_path(path: &str, id: &str) -> String {
+    let (path, fragment) = match path.split_once('#') {
+        Some((p, f)) => (p, format!("#{f}")),
+        None => (path, String::new()),
+    };
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}__krate_win={id}{fragment}")
+}
+
+fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
+    let spec = &shell.manifest.window;
+    let claim = shell
+        .windows
+        .claim(MAIN)
+        .ok_or("the main window is already open")?;
+    let mut path = spec.path.clone();
+    if let Some(list) = &spec.permissions {
+        claim
+            .scope("", Some(list))
+            .map_err(|e| format!("window.permissions: {e}"))?;
+        path = scoped_path(&path, MAIN);
+    }
+    let size = |n: i64| i32::try_from(n).unwrap_or(i32::MAX);
+    let (window, view) = desktop
+        .open_window(WindowOptions {
+            title: spec.title.clone(),
+            width: size(spec.width),
+            height: size(spec.height),
+            resizable: spec.is_resizable(),
+            path,
+            chrome: spec.chrome.clone().unwrap_or_default(),
+        })
+        .map_err(|e| format!("opening the window: {e}"))?;
+    // Requests of the page arrive on this thread, so none can come before
+    // the view is registered.
+    claim.open_window(window, view);
+    Ok(())
+}
+
+fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
+    let m = &shell.manifest;
+    let windows = shell.windows.clone();
+    let app = App::new(Options {
+        app_id: m.app_id.clone(),
+        handler: shell.clone(),
+        runtime: runtime.handle().clone(),
+        on_event: Box::new(move |_, event| match event {
+            Event::WindowClosed(window) => windows.window_closed(window),
+            Event::NavigationBlocked { url, .. } => {
+                log(format_args!("blocked navigation to {url:?}"));
+            }
+            Event::Loaded { .. } => {}
+        }),
+        debug: o.dev || m.debug,
+        memory: m.memory_profile(),
+        features: m.webview_features(),
+        keep_alive: m.window.keep_alive,
+    })
+    .map_err(|e| e.to_string())?;
+    let handle = app.handle();
+    runtime.spawn({
+        let handle = handle.clone();
+        async move {
+            stop_signal().await;
+            handle.quit();
+        }
+    });
+    let failed: Arc<Mutex<Option<String>>> = Arc::default();
+    let control = Control::new(
+        shell.clone(),
+        Some(handle.clone()),
+        o.out.clone(),
+        move || {
+            handle.quit();
+        },
+    );
+    let (first, failure) = (shell.clone(), failed.clone());
+    let (rt, dev) = (runtime.handle().clone(), o.dev);
+    app.run(move |desktop| match open_main(&first, desktop) {
+        Ok(()) => announce(&rt, control, dev),
+        Err(e) => {
+            *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+            desktop.quit();
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    let failure = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+    failure.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scoped_window_learns_its_id_from_the_url() {
+        assert_eq!(scoped_path("/", "main"), "/?__krate_win=main");
+        assert_eq!(scoped_path("/a?x=1#top", "w2"), "/a?x=1&__krate_win=w2#top");
+    }
+}

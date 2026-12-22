@@ -1,5 +1,19 @@
 //! The Krate Native shell: it serves a built app to webviews on a private
 //! origin and gives its pages and host code access to the desktop.
 
+pub mod browser;
+pub mod child;
+pub mod cli;
+pub mod control;
+mod devtools;
+mod hosts;
+mod http1;
+mod inject;
+pub mod jshost;
+mod query;
 pub mod registry;
 pub mod scheme;
+mod shell;
+pub mod windows;
+
+pub use shell::{Mode, RunOptions, run};

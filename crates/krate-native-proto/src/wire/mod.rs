@@ -54,6 +54,15 @@ impl Payload {
         Self { json, blobs }
     }
 
+    /// A value whose JSON text refers to `blobs` by index. The caller
+    /// guarantees that the text is one valid JSON value.
+    pub fn new(json: impl Into<Bytes>, blobs: Vec<Bytes>) -> Self {
+        Self {
+            json: json.into(),
+            blobs: blobs.into(),
+        }
+    }
+
     /// Encodes a serde value.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self, WireError> {
         let (json, blobs) = ser::to_parts(value)?;
