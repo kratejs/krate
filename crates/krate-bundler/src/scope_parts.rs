@@ -35,7 +35,8 @@ const USE_ID: &str = "$krateCssId";
 
 /// Rewrites the scope roots and parts of a module, or None when it has
 /// none.
-pub fn lower(path: &str, source: &str) -> Option<String> {
+/// `key` is the path class names are made of.
+pub fn lower(path: &str, key: &str, source: &str) -> Option<String> {
     if !source.contains("@krate/runtime")
         || !(source.contains(".trigger(")
             || source.contains(".panel(")
@@ -59,7 +60,7 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
             None => break,
         }
     }
-    if let Some(next) = rewrite_roots(path, &text, source_type) {
+    if let Some(next) = rewrite_roots(key, &text, source_type) {
         text = next;
         changed = true;
     }
@@ -361,7 +362,7 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
 
 /// The descriptor of a scope: its kind, class and the `as` preset's ARIA
 /// surface, as a JavaScript object literal.
-fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> (String, String) {
+fn descriptor(key: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> (String, String) {
     use krate_css::signals::{Kind, preset_role};
     let kind = match factory {
         "createCSSRange" => Kind::Range,
@@ -441,7 +442,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     let role = preset_role(kind, &as_);
     let class = format!(
         "krc{}",
-        &crate::app::content_hash(format!("{path}:{at}").as_bytes())[..8]
+        &crate::app::content_hash(format!("{key}:{at}").as_bytes())[..8]
     );
     let kind_name = match kind {
         Kind::Range => "range",
@@ -514,7 +515,7 @@ fn props_arg(f: &Function<'_>, text: &str) -> String {
 
 /// Wraps each scope factory call in `__krateCssScope` and the returned
 /// markup of the component that makes it in the scope root.
-fn rewrite_roots(path: &str, text: &str, st: SourceType) -> Option<String> {
+fn rewrite_roots(key: &str, text: &str, st: SourceType) -> Option<String> {
     let alloc = Allocator::default();
     let program = parse(&alloc, text, st)?;
     let factories = factory_imports(&program);
@@ -551,7 +552,7 @@ fn rewrite_roots(path: &str, text: &str, st: SourceType) -> Option<String> {
                 else {
                     continue;
                 };
-                let (d, label) = descriptor(path, call.span.start, factory, call);
+                let (d, label) = descriptor(key, call.span.start, factory, call);
                 let label = if label == "__LABEL__" {
                     label_expr(call, text)
                 } else {

@@ -820,6 +820,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
                 .with_sources(cfg.module_source.clone())
                 .with_actions(cfg.actions.clone(), action_runtime(cfg))
+                .with_root(&cfg.root)
                 .with_source_memo(),
         ),
     };

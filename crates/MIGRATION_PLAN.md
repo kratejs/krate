@@ -509,6 +509,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     still uses is KR8009 at the project's import. A page rendered per request
     that does nothing in the browser itself and reaches server code is a
     server component.
+  - Ids and class names are made of paths from the project's directory
+    (`TierAnalyzer::stable_path`), so a copy elsewhere gives the same files.
   - KR8310 is about reads that are in the browser's code or that the static
     render ran, not about the modules a page can reach. Static HTML has such
     a read as undefined, as the browser does.

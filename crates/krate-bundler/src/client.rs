@@ -794,7 +794,9 @@ impl ClientCompiler {
     pub fn read(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
         let source = self.tiers.read_module(path)?;
         let source = match self.is_entry(path) {
-            true => crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source),
+            true => {
+                crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source)
+            }
             false => source,
         };
         Ok(crate::namespaces::name_members(path, &source).unwrap_or(source))
@@ -910,7 +912,7 @@ impl ClientCompiler {
         let source = self.scenes(path, &source).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css, nojs)) =
-            crate::signals::lower_mode(path, &source, self.compat)
+            crate::signals::lower_mode(path, &self.tiers.stable_path(path), &source, self.compat)
         {
             self.signal_css
                 .lock()
@@ -929,7 +931,7 @@ impl ClientCompiler {
         let source = crate::show_if::lower(path, &source).unwrap_or(source);
         let imported = |s: &str| self.resolved_imports(path, s).hooks;
         let source = crate::hook_calls::lower(path, &source, &imported).unwrap_or(source);
-        crate::scope_parts::lower(path, &source).unwrap_or(source)
+        crate::scope_parts::lower(path, &self.tiers.stable_path(path), &source).unwrap_or(source)
     }
 
     /// The renderer boundary components `source` declares or imports
@@ -1861,7 +1863,7 @@ impl ClientCompiler {
             None => text,
         };
         let sheet = if path.ends_with(".module.css") {
-            let (css, mapping) = krate_css::process_module(path, &text);
+            let (css, mapping) = krate_css::process_module(&self.tiers.stable_path(path), &text);
             Stylesheet {
                 path: path.to_owned(),
                 css,

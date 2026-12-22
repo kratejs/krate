@@ -246,7 +246,7 @@ impl Markup<'_> {
 
 #[cfg(test)]
 pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
-    lower_mode(path, source, StyleMode::Modern).map(|(s, css, _)| (s, css))
+    lower_mode(path, path, source, StyleMode::Modern).map(|(s, css, _)| (s, css))
 }
 
 const FACTORIES: &[&str] = &[
@@ -675,7 +675,12 @@ pub fn check(path: &str, source: &str) -> Vec<SignalError> {
 /// and the CSS a page without JavaScript (and without `:has()`) reveals
 /// its panels with (Go's NoJSFallbackCSS; empty in modern mode, whose
 /// stylesheet carries it).
-pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, String, String)> {
+pub fn lower_mode(
+    path: &str,
+    key: &str,
+    source: &str,
+    mode: StyleMode,
+) -> Option<(String, String, String)> {
     if !source.contains("createCSS") {
         return None;
     }
@@ -713,7 +718,7 @@ pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, 
     if constructors.is_empty() {
         return None;
     }
-    let ns = crate::app::content_hash(path.as_bytes());
+    let ns = crate::app::content_hash(key.as_bytes());
     let mut token = format!("$scope{ns}");
     while source.contains(&token) {
         token.push('_');

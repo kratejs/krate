@@ -330,7 +330,7 @@ pub(crate) fn analyze(
         // The page itself has no parent JSX tag to extract. Give it a
         // host so its hooks run in the correct renderer.
         if client_page {
-            let id = crate::islands::island_id(m.path, 0);
+            let id = crate::islands::island_id(&tiers.stable_path(m.path), 0);
             out.client_page = Some(id.clone());
             let module = serde_json::to_string(m.path).unwrap();
             let island = Island {

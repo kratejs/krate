@@ -129,6 +129,8 @@ pub struct TierAnalyzer {
     generated: Option<RwLock<FxHashMap<String, GeneratedSource>>>,
     /// Server action modules and the runtime module their proxies import.
     actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
+    /// The project's directory, which names made of paths leave out.
+    root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for TierAnalyzer {
@@ -143,6 +145,7 @@ impl TierAnalyzer {
             sources: None,
             generated: None,
             actions: None,
+            root: None,
             resolver,
             react_islands,
             packages: RwLock::default(),
@@ -160,6 +163,43 @@ impl TierAnalyzer {
 
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
+    }
+
+    /// Sets the project's directory (see [`Self::stable_path`]).
+    pub fn with_root(mut self, root: &Path) -> Self {
+        self.root = Some(root.to_path_buf());
+        self
+    }
+
+    /// The path of a module from the project's directory, with `/`: what ids
+    /// and class names are made of, so a copy of the project in another
+    /// directory gives the same files.
+    pub fn stable_path(&self, path: &str) -> String {
+        let file = Path::new(path);
+        let real = self
+            .root
+            .as_deref()
+            .and_then(|r| krate_diag::paths::canonicalize(r).ok());
+        for root in self.root.iter().chain(&real) {
+            if let Ok(rel) = file.strip_prefix(root) {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
+        // A workspace package beside the project.
+        let Some(root) = real.or_else(|| self.root.clone()) else {
+            return path.to_owned();
+        };
+        let shared = root
+            .components()
+            .zip(file.components())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if shared == 0 {
+            return path.to_owned();
+        }
+        let up = root.components().count() - shared;
+        let rest: PathBuf = file.components().skip(shared).collect();
+        format!("{}{}", "../".repeat(up), rest.to_string_lossy()).replace('\\', "/")
     }
 
     /// Evicts cached module imports for `paths` and clears derived tier maps
@@ -342,7 +382,10 @@ impl TierAnalyzer {
                 return true;
             }
             // Krate's own packages have entries for both sides.
-            let krate = |t: &str| self.metadata(t).is_some_and(|p| p.name.starts_with("@krate/"));
+            let krate = |t: &str| {
+                self.metadata(t)
+                    .is_some_and(|p| p.name.starts_with("@krate/"))
+            };
             pending.extend(
                 imports
                     .imports

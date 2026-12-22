@@ -1195,9 +1195,12 @@ fn extract_in(
         // expressions (`__e*`). They have different bindings, so give the
         // server variant a distinct island ID.
         let id = if server && (!pieces.is_empty() || !server_exprs.is_empty()) {
-            island_id(&format!("{path}#server-slots"), span.start)
+            island_id(
+                &format!("{}#server-slots", tiers.stable_path(path)),
+                span.start,
+            )
         } else {
-            island_id(path, span.start)
+            island_id(&tiers.stable_path(path), span.start)
         };
         skip.extend(server_exprs.iter().map(|(s, _)| *s));
         let mut refs = FreeRefs {
