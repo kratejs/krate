@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -299,9 +299,25 @@ fn no_web() -> Error {
     Error::Unsupported("a page of the web".into())
 }
 
+/// Two ends of an answer, of which the first one that is used counts.
+fn shared<T: 'static>(answer: Answer<T>) -> (Answer<T>, Answer<T>) {
+    let one = Arc::new(Mutex::new(Some(answer)));
+    let end = |one: Arc<Mutex<Option<Answer<T>>>>| -> Answer<T> {
+        Box::new(move |value| {
+            let answer = one.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(answer) = answer {
+                answer(value);
+            }
+        })
+    };
+    (end(one.clone()), end(one))
+}
+
 fn no_cookies() -> Error {
     Error::Unsupported("the cookies and site data of a web engine".into())
 }
+
+type Waiting<N> = Box<dyn FnOnce(&Core<N>)>;
 
 /// One view: a place in the window's layout, and the webview that fills it.
 pub struct View<N: Native> {
@@ -313,6 +329,8 @@ pub struct View<N: Native> {
     scroll: RefCell<Option<String>>,
     /// Scripts for a page that is not there yet.
     pending: RefCell<Vec<String>>,
+    /// What waits for a webview that is still being made.
+    waiting: RefCell<Vec<Waiting<N>>>,
     loaded: Cell<bool>,
     placed: Cell<Option<Rect>>,
     context: RefCell<Option<ContextPolicy>>,
@@ -402,6 +420,7 @@ impl<N: Native> View<N> {
             }),
             scroll: RefCell::default(),
             pending: RefCell::default(),
+            waiting: RefCell::default(),
             loaded: Cell::new(false),
             placed: Cell::new(None),
             context: RefCell::default(),
@@ -575,6 +594,13 @@ impl<N: Native> Core<N> {
         Ok((w, v, webview))
     }
 
+    /// Whether the webview of a view is still being made. Windows gives a
+    /// window before it.
+    fn is_coming(&self, view: ViewRef) -> Option<Rc<View<N>>> {
+        let (w, v) = self.view(view).ok()?;
+        (w.webviews.get() != Webviews::Gone && v.webview().is_none()).then_some(v)
+    }
+
     /// A zoom key in a window, for the view that has the keyboard or else for
     /// the primary one.
     #[cfg_attr(windows, allow(dead_code))]
@@ -604,6 +630,9 @@ impl<N: Native> Core<N> {
                     self.native.destroy_webview(webview);
                 } else {
                     self.adopt(&w, &v, webview);
+                    for next in v.waiting.take() {
+                        next(self);
+                    }
                 }
             }
             (Err(_), Ok(webview)) => self.native.destroy_webview(webview),
@@ -1230,7 +1259,16 @@ impl<N: Native> Desktop for Core<N> {
         Ok(())
     }
 
-    fn capture(&self, view: ViewRef, _: bool, answer: Answer<Result<Picture>>) -> Result<()> {
+    fn capture(&self, view: ViewRef, whole: bool, answer: Answer<Result<Picture>>) -> Result<()> {
+        if let Some(v) = self.is_coming(view) {
+            let (answer, failed) = shared(answer);
+            v.waiting.borrow_mut().push(Box::new(move |core| {
+                if let Err(e) = core.capture(view, whole, answer) {
+                    failed(Err(e));
+                }
+            }));
+            return Ok(());
+        }
         let made = move |png: Result<Bytes>| answer(png.and_then(Picture::of_png));
         self.native.capture(&self.shown(view)?.2, Box::new(made))
     }
@@ -1242,6 +1280,16 @@ impl<N: Native> Desktop for Core<N> {
         to: &Path,
         answer: Answer<Result<()>>,
     ) -> Result<()> {
+        if let Some(v) = self.is_coming(view) {
+            let (answer, failed) = shared(answer);
+            let (options, to) = (*options, to.to_owned());
+            v.waiting.borrow_mut().push(Box::new(move |core| {
+                if let Err(e) = core.print_pdf(view, &options, &to, answer) {
+                    failed(Err(e));
+                }
+            }));
+            return Ok(());
+        }
         let (w, _, webview) = self.shown(view)?;
         self.native
             .print_pdf(&w.handle, &webview, options, to, answer)

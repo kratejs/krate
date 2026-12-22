@@ -490,8 +490,14 @@ fn a_webview_may_come_late() {
     app.core.navigate(view, "/other").expect("kept");
     app.did(&[]);
     assert_eq!(app.core.view_path(view).as_deref(), Ok("/other"));
+    // So may a picture.
+    let (told, drawn) = std::sync::mpsc::channel();
+    let answer = Box::new(move |p: Result<Picture>| told.send(p.is_ok()).expect("a listener"));
+    app.core.capture(view, false, answer).expect("asked");
+    assert!(drawn.try_recv().is_err());
     app.core.webview_ready(view, Ok(7));
     app.did(&["place 7 0 0 900 600", "load 7 /other"]);
+    assert!(drawn.try_recv().is_ok());
     app.core.page_loaded(view);
     app.core.eval(view, "late()").expect("run");
     app.did(&["run 7 early()", "run 7 late()"]);

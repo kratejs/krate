@@ -1,21 +1,25 @@
 //! Projects that live as long as a test.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use krate_config::Config;
 use krate_diag::Diagnostic;
 use krate_native::Project;
 
 pub struct Files {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    root: PathBuf,
     pub config: Config,
 }
 
 pub fn files(all: &[(&str, &str)]) -> Files {
     let dir = tempfile::Builder::new().prefix("app \u{e9} #1 ").tempdir();
     let dir = dir.expect("a directory");
+    // As a build has it: the temporary directory of macOS is behind a link.
+    let root = krate_diag::paths::canonicalize(dir.path()).expect("the directory");
     let out = Files {
-        dir,
+        _dir: dir,
+        root,
         config: Config {
             pages_dir: "src/pages".into(),
             public_dir: "public".into(),
@@ -30,7 +34,7 @@ pub fn files(all: &[(&str, &str)]) -> Files {
 
 impl Files {
     pub fn root(&self) -> &Path {
-        self.dir.path()
+        &self.root
     }
 
     pub fn write(&self, path: &str, content: impl AsRef<[u8]>) {
