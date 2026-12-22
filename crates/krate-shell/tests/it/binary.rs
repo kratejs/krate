@@ -1,7 +1,7 @@
 //! The real binary, driven as the CLI drives it: commands on stdin, replies
 //! on stdout. Ported from `packages/native/cmd/krate-shell/main_test.go`.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -47,12 +47,19 @@ impl Shell {
     }
 
     fn spawn(command: &mut Command) -> Self {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the shell starts");
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut child = loop {
+            match command.spawn() {
+                // Another test started a program while this one was copied, and
+                // that program still holds the file.
+                Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                started => break started.expect("the shell starts"),
+            }
+        };
         let lines = read_lines(child.stdout.take().expect("piped"));
         let errors = read_lines(child.stderr.take().expect("piped"));
         Self {

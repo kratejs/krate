@@ -13,7 +13,8 @@ use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
+    msg_send, sel,
 };
 use objc2_foundation::{
     NSData, NSError, NSMutableArray, NSMutableURLRequest, NSObject, NSString, NSURL,
@@ -577,6 +578,20 @@ fn apply_proxy(engine: &Engine, proxy: &Proxy) -> Result<()> {
     Ok(())
 }
 
+/// Through text, because the binding for bytes describes its argument in a way
+/// the class does not, and the check of a debug build ends the program there.
+fn uuid(bytes: [u8; 16]) -> Retained<NSUUID> {
+    let mut text = String::with_capacity(36);
+    for (n, b) in bytes.iter().enumerate() {
+        if matches!(n, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{b:02X}"));
+    }
+    NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(&text))
+        .expect("16 bytes make an id")
+}
+
 impl Mac {
     fn engine(&self, store: &Store) -> Result<Rc<Engine>> {
         let p = &store.partition;
@@ -588,7 +603,7 @@ impl Mac {
         // SAFETY: called on the main thread; the method was looked up.
         let data = unsafe {
             if p.persistent && named {
-                let id = NSUUID::from_bytes(data_store_id(&p.name));
+                let id = uuid(data_store_id(&p.name));
                 WKWebsiteDataStore::dataStoreForIdentifier(&id, self.mtm)
             } else if p.persistent && p.name != "default" {
                 return Err(Error::Unsupported(

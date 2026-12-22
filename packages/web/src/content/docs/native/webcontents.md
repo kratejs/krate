@@ -139,16 +139,16 @@ the engine's default.
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Engine | `download-started` and the `WebKitDownload` signals | `WKDownload` (macOS 11.3) | `DownloadStarting` (`ICoreWebView2_4`) |
-| Pages of the app origin | fetched by the shell (see below) | fetched by the shell | the engine downloads them (untested) |
+| Pages of the app origin | fetched by the shell (see below) | fetched by the shell | the engine downloads them |
 
 **The app origin.** WebKit cannot download a page of a custom URL scheme (the
 scheme handler lives in the UI process, the download engine in another), so on
 Linux and macOS a download of a URL on `krate://app` is fetched by the shell
 from your handler directly, through the same code path as any request from that
 view, and reports the same events. Two consequences: the file URL is requested
-once more than the page made it, and the file name comes from the link's
-`download` attribute (looked up in the DOM), then `Content-Disposition`, then
-the last path segment. A link that is not in the DOM when the click happens
+once more than the page made it, and the file name comes from
+`Content-Disposition`, then the link's `download` attribute (looked up in the
+DOM), then the last path segment, which is the order of browsers. A link that is not in the DOM when the click happens
 loses its `download` name. Blob URLs and `https:` downloads use the engine.
 
 ## Cookies and site data

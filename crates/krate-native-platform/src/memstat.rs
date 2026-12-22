@@ -167,7 +167,7 @@ mod os {
 
     unsafe extern "C" {
         fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut c_void) -> i32;
-        fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     }
 
     pub fn sample(pid: u32) -> io::Result<(String, Usage)> {
@@ -178,7 +178,9 @@ mod os {
             footprint: 0,
             rest: [0; 40],
         };
-        let mut name = [0u8; 256];
+        // `PROC_PIDPATHINFO_MAXSIZE`. The name alone would be cut off after
+        // 31 letters.
+        let mut path = [0u8; 4096];
         let pid = pid.cast_signed();
         // SAFETY: the structure is larger than the one of this version, and
         // the buffer has the size given.
@@ -190,16 +192,18 @@ mod os {
                     _ => e,
                 });
             }
-            proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32)
+            proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
         };
-        let name = &name[..usize::try_from(length).unwrap_or(0).min(name.len())];
+        let path = &path[..usize::try_from(length).unwrap_or(0).min(path.len())];
+        let path = String::from_utf8_lossy(path);
+        let name = path.rsplit('/').next().unwrap_or_default();
         let usage = Usage {
             rss: info.resident,
             pss: info.footprint,
             private_dirty: info.footprint,
             ..Usage::default()
         };
-        Ok((String::from_utf8_lossy(name).into_owned(), usage))
+        Ok((name.to_owned(), usage))
     }
 }
 

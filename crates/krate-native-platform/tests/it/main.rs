@@ -535,6 +535,8 @@ fn main() {
     let passed = Arc::new(AtomicBool::new(false));
     let done = passed.clone();
     let told = app.handle();
+    #[cfg(target_os = "macos")]
+    runtime.spawn(input::watch(app.handle()));
     runtime.spawn(async move {
         let run = tokio::spawn(async move {
             let mut ran = 0;

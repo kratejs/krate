@@ -329,9 +329,11 @@ impl Downloads {
         download.total = length.and_then(|v| v.to_str().ok()?.parse().ok());
         let path = download.url.split(['?', '#']).next().unwrap_or_default();
         let last = path.rsplit('/').next().unwrap_or_default();
-        let name = Some(name)
+        // The server has the last word, as in every browser (the standard of
+        // HTML, "getting the suggested filename").
+        let name = sent_name(&response.headers)
+            .or(Some(name))
             .filter(|n| !n.is_empty())
-            .or_else(|| sent_name(&response.headers))
             .or_else(|| percent_decode(last))
             .unwrap_or_default();
         let place = (self.choose)(DownloadRequest {

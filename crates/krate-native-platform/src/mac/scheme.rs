@@ -5,11 +5,12 @@
 //! by a number that is never used again, and every word looks its task up.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
+use http::header::CONTENT_DISPOSITION;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -24,6 +25,7 @@ use objc2_web_kit::{WKURLSchemeHandler, WKURLSchemeTask, WKWebView};
 use tokio::task::AbortHandle;
 
 use super::{Mac, callback};
+use crate::download::is_attachment;
 use crate::toolkit::{Core, Native};
 use crate::{AppHandle, Body, Request, Response, ViewRef, origin};
 
@@ -43,6 +45,9 @@ struct Open {
 pub struct Tasks {
     open: RefCell<HashMap<u64, Open>>,
     next: Cell<u64>,
+    /// The answers that want to be files. WebKit shows the headers only of
+    /// addresses it knows, and so not of this scheme.
+    files: RefCell<HashSet<(ViewRef, String)>>,
 }
 
 impl Tasks {
@@ -70,6 +75,25 @@ impl Tasks {
     /// WebKit does not stop the tasks of a webview that goes away.
     pub fn end_all(&self, view: ViewRef) {
         self.end_where(|o| o.view == view);
+        self.files.borrow_mut().retain(|(v, _)| *v != view);
+    }
+
+    fn note_file(&self, number: u64, headers: &HeaderMap, url: String) {
+        let Some(view) = self.open.borrow().get(&number).map(|o| o.view) else {
+            return;
+        };
+        let sent = headers.get(CONTENT_DISPOSITION);
+        let mut files = self.files.borrow_mut();
+        if sent.is_some_and(|d| is_attachment(&String::from_utf8_lossy(d.as_bytes()))) {
+            files.insert((view, url));
+        } else {
+            files.remove(&(view, url));
+        }
+    }
+
+    /// Whether the last answer for this address is a file and not a page.
+    pub fn is_file(&self, view: ViewRef, url: &str) -> bool {
+        self.files.borrow().contains(&(view, url.to_owned()))
     }
 
     fn get(&self, number: u64) -> Option<Retained<Task>> {
@@ -271,6 +295,11 @@ fn send_head(core: &Core<Mac>, number: u64, status: StatusCode, headers: &Header
         let Some(url) = task.request().URL() else {
             return false;
         };
+        if let Some(url) = url.absoluteString() {
+            core.native
+                .tasks
+                .note_file(number, headers, url.to_string());
+        }
         let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
             NSHTTPURLResponse::alloc(),
             &url,

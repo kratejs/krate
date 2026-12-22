@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
     NSRectFill, NSResponder, NSScreen, NSView, NSVisualEffectView, NSWindow, NSWindowDelegate,
@@ -94,22 +94,22 @@ define_class!(
         // The user has a button for full screen, too.
         #[unsafe(method(windowWillEnterFullScreen:))]
         fn will_enter_full(&self, _: &NSNotification) {
-            self.with_window(|w| w.full.set(Full::Changing(true)));
+            self.with_window(|w| w.full_changes(true));
         }
 
         #[unsafe(method(windowWillExitFullScreen:))]
         fn will_exit_full(&self, _: &NSNotification) {
-            self.with_window(|w| w.full.set(Full::Changing(false)));
+            self.with_window(|w| w.full_changes(false));
         }
 
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn did_enter_full(&self, _: &NSNotification) {
-            self.with_window(|w| w.full_changed(true));
+            self.full_changed(true);
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn did_exit_full(&self, _: &NSNotification) {
-            self.with_window(|w| w.full_changed(false));
+            self.full_changed(false);
         }
 
         #[unsafe(method(windowDidFailToEnterFullScreen:))]
@@ -154,6 +154,21 @@ impl Delegate {
             if let Ok(w) = core.window(self.ivars().0) {
                 f(&w.handle);
             }
+        });
+    }
+
+    fn full_changed(&self, now: bool) {
+        let id = self.ivars().0;
+        self.with_window(|w| {
+            let Some(wanted) = w.full_changed(now) else {
+                return;
+            };
+            // AppKit is not done before this callback returns.
+            Mac::current().handle.post(move |_| {
+                if let Ok(w) = Mac::current().window(id) {
+                    w.handle.set_full(wanted);
+                }
+            });
         });
     }
 }
@@ -414,6 +429,16 @@ impl MacWindow {
     }
 
     pub fn add(&self, web: &WKWebView) {
+        // WebKit takes a window on no screen for one that is covered, and
+        // stops the animation frames of its page.
+        // SAFETY: the private setter takes one BOOL and is only sent where it
+        // exists.
+        unsafe {
+            if self.offscreen && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:))
+            {
+                let () = msg_send![web, _setWindowOcclusionDetectionEnabled: false];
+            }
+        }
         self.content.addSubview(web);
     }
 
@@ -446,13 +471,23 @@ impl MacWindow {
         }
     }
 
-    fn full_changed(&self, now: bool) {
+    /// AppKit starts to change. When the app asked for it, it may have asked
+    /// for more by now.
+    fn full_changes(&self, to: bool) {
+        if let Full::Is(_) = self.full.get() {
+            self.full.set(Full::Changing(to));
+        }
+    }
+
+    /// Tells what is still wanted.
+    fn full_changed(&self, now: bool) -> Option<bool> {
         let before = self.full.replace(Full::Is(now));
         if !now {
             self.place_lights();
         }
-        if let Full::Then(_, wanted) = before {
-            self.set_full(wanted);
+        match before {
+            Full::Then(_, wanted) => Some(wanted),
+            _ => None,
         }
     }
 

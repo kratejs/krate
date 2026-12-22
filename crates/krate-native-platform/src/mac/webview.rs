@@ -341,11 +341,12 @@ fn on_response(
         .downcast_ref::<NSHTTPURLResponse>()
         .and_then(|r| r.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
         .is_some_and(|d| is_attachment(&d.to_string()));
+    let url = response.URL().and_then(|u| u.absoluteString());
+    let url = url.map(|u| u.to_string()).unwrap_or_default();
+    let attached = attached || core.native.tasks.is_file(view, &url);
     if shown && !attached {
         return WKNavigationResponsePolicy::Allow;
     }
-    let url = response.URL().and_then(|u| u.absoluteString());
-    let url = url.map(|u| u.to_string()).unwrap_or_default();
     if origin::route(&url).is_none() {
         return WKNavigationResponsePolicy::Download;
     }
@@ -683,7 +684,9 @@ fn on_menu(core: &std::rc::Rc<Core<Mac>>, web: &Web, menu: &NSMenu, event: &NSEv
                 }
             }
             menu.removeAllItems();
-            let p = web.from_window(event.locationInWindow());
+            // The event of the menu tells no place in newer versions of macOS.
+            let at = web.window().and_then(|w| core.native.press.place_in(&w));
+            let p = web.from_window(at.unwrap_or_else(|| event.locationInWindow()));
             let place = core.place_of(view);
             (click.x, click.y) = (p.x as i32, p.y as i32);
             (click.window_x, click.window_y) = (click.x + place.x, click.y + place.y);

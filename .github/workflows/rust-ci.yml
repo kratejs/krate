@@ -293,7 +293,7 @@ jobs:
         env:
           KRATE_TEST_BUS: "1"
         run: |
-          dbus-run-session -- cargo test -p krate-native-platform --lib linux::
+          dbus-run-session --config-file=crates/krate-native-platform/tests/session-bus.conf -- cargo test -p krate-native-platform --lib linux::
 
       # One process for each scenario, each with its own time limit. What
       # fails prints its last requests and events and the state of its windows.
@@ -304,13 +304,9 @@ jobs:
           KRATE_NATIVE_GUI: "1"
           KRATE_NATIVE_TRACE: "1"
         run: |
-          run() { cargo test -p krate-native-platform --test it; }
-          if [ "$RUNNER_OS" = Linux ]; then
-            export -f run
-            xvfb-run -a bash -c 'openbox --sm-disable & wm=$!; sleep 1; run; status=$?; kill $wm; exit $status'
-          else
-            run
-          fi
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display cargo test -p krate-native-platform --test it
 
       - name: The shell in real windows
         if: ${{ !cancelled() }}
@@ -318,13 +314,9 @@ jobs:
         env:
           KRATE_NATIVE_GUI: "1"
         run: |
-          run() { cargo test -p krate-shell --test it binary:: -- --test-threads=1 --nocapture; }
-          if [ "$RUNNER_OS" = Linux ]; then
-            export -f run
-            xvfb-run -a bash -c 'openbox --sm-disable & wm=$!; sleep 1; run; status=$?; kill $wm; exit $status'
-          else
-            run
-          fi
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display cargo test -p krate-shell --test it binary:: -- --test-threads=1 --nocapture
 
       - name: Take a picture of the screen
         if: ${{ failure() && runner.os != 'Linux' }}

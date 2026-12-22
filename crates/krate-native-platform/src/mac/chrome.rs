@@ -6,10 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadOnly, Message, msg_send, sel};
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSColor, NSEventType,
-    NSSharingServicePicker, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindowButton, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
+    NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSColor, NSSharingServicePicker,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowButton, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTabbingMode,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSMutableArray, NSObjectProtocol, NSRectEdge, NSString, NSURL, NSUserDefaults,
@@ -222,14 +222,12 @@ pub fn set_clear(web: &WKWebView, clear: bool) {
 }
 
 impl Mac {
-    /// Moves a window with the press that is being handled.
+    /// Moves a window with the button that is down.
     pub fn drag(&self, w: &MacWindow) -> Result<()> {
-        let event = self.app.currentEvent();
-        let event = event.ok_or_else(|| Error::failed("no mouse event to drag from"))?;
-        let kind = event.r#type();
-        // Any other event says that the button is up again.
-        if kind == NSEventType::LeftMouseDown || kind == NSEventType::LeftMouseDragged {
-            w.frame.performWindowDragWithEvent(&event);
+        // The page hears of a press in its own process and answers later, when
+        // AppKit has other events in hand. Without a press the button is up.
+        if let Some(press) = self.press.held() {
+            w.frame.performWindowDragWithEvent(&press);
         }
         Ok(())
     }

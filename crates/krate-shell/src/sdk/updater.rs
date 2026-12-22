@@ -44,17 +44,8 @@ pub fn program() -> &'static PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
         let program = std::env::current_exe().unwrap_or_default();
-        program.canonicalize().map_or(program, simple)
+        krate_diag::paths::canonicalize(&program).unwrap_or(program)
     })
-}
-
-/// Without the prefix that Windows puts before a canonical path.
-fn simple(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if cfg!(windows) && !rest.starts_with("UNC\\") => rest.into(),
-        _ => path,
-    }
 }
 
 /// The AppImage this program runs from.

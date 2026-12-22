@@ -53,6 +53,9 @@ pub struct Webview {
     visible: Cell<bool>,
     /// What is behind the window shows through.
     clear: Cell<bool>,
+    /// The server wants a login. The page of its refusal ends to load too, but
+    /// it is not what the user sees.
+    pub login: Cell<bool>,
 }
 
 /// Reads a string property, which the caller of COM has to free.
@@ -234,8 +237,12 @@ fn set_up(
                 if let Some(args) = args {
                     args.WebErrorStatus(&raw mut status)?;
                 }
+                let webview = core.view(view).ok().and_then(|(_, v)| v.webview());
+                let refused = webview.is_some_and(|w| w.login.take())
+                    && status
+                        == COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED;
                 // One that was stopped left the page as it was.
-                if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && !refused {
                     core.page_loaded(view);
                 }
                 Ok(())
@@ -318,6 +325,7 @@ fn set_up(
             streams: RefCell::default(),
             visible: Cell::new(true),
             clear: Cell::new(false),
+            login: Cell::new(false),
         };
         webview.set_memory_target(true, &core.options);
         Ok(Rc::new(webview))

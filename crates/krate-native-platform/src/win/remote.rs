@@ -333,6 +333,9 @@ fn on_login(
         let port = u.port_or_known_default()?;
         Some(format!("{}:{port}", u.host_str()?))
     });
+    if let Some(webview) = core.view(view).ok().and_then(|(_, v)| v.webview()) {
+        webview.login.set(true);
+    }
     let (scheme, realm) = wv2::challenge(&challenge);
     let question = (core.options.judge.login)(LoginRequest {
         view,

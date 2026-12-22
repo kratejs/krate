@@ -52,11 +52,17 @@ impl Test {
         };
         let blob = "URL.createObjectURL(new Blob(['made here']))";
         for (js, name, content) in [
-            (click("'/file'", "from link.txt"), "from link.txt", "served"),
+            (click("'/ctype'", "from link.txt"), "from link.txt", "{}"),
+            // The server has the last word.
+            (
+                click("'/file'", "from link.txt"),
+                "from server.txt",
+                "served",
+            ),
             (click(blob, "made.txt"), "made.txt", "made here"),
             (
                 "location.href = '/file'".into(),
-                "from server.txt",
+                "from server (1).txt",
                 "served",
             ),
             (click(blob, "made.txt"), "made (1).txt", "made here"),

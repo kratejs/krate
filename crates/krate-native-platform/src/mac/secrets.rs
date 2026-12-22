@@ -13,6 +13,10 @@ fn failed(what: &str, e: &security_framework::base::Error) -> Error {
 
 /// Replaces what is there.
 pub fn set(service: &str, key: &str, value: &[u8]) -> Result<()> {
+    // The keychain keeps the old value when the new one is empty.
+    if value.is_empty() {
+        remove(service, key)?;
+    }
     passwords::set_generic_password(service, key, value).map_err(|e| failed("store", &e))
 }
 

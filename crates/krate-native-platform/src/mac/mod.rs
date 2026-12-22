@@ -20,6 +20,7 @@ pub mod media;
 mod menus;
 pub mod notify;
 mod page;
+mod press;
 mod remote;
 mod scheme;
 pub mod secrets;
@@ -96,6 +97,7 @@ pub(crate) struct Mac {
     tasks: Tasks,
     web: remote::Web,
     menus: menus::Menus,
+    press: press::Press,
     /// The share menu, which nobody else holds on to.
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     tray: RefCell<Option<tray::Tray>>,
@@ -293,6 +295,7 @@ impl App {
             app,
             _delegate: delegate,
             pool: webview::process_pool(mtm),
+            press: press::Press::new(),
             extensions: options.extensions.then(engine::Controller::new).flatten(),
             picker: RefCell::default(),
             tasks: Tasks::default(),

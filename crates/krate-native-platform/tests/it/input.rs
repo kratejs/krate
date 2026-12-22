@@ -180,12 +180,39 @@ mod windows_input {
         })
     }
 
+    /// Windows lets a program come to the front only when it had the last
+    /// input, and the console of the test stays there otherwise.
+    fn step_forward(w: isize) -> bool {
+        let w = HWND(w as *mut _);
+        // SAFETY: all of these take any handle.
+        unsafe {
+            let front = GetForegroundWindow();
+            if front == w {
+                return true;
+            }
+            send(&[key(VK_MENU, false), key(VK_MENU, true)]);
+            if !SetForegroundWindow(w).as_bool() {
+                let _ = ShowWindowAsync(front, SW_SHOWMINNOACTIVE);
+            }
+            false
+        }
+    }
+
+    async fn to_front(w: isize) -> bool {
+        for _ in 0..20 {
+            if step_forward(w) {
+                return true;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     pub async fn wait_for(_: &AppHandle, title: &str) {
         let end = Instant::now() + APPEAR;
         loop {
             if let Some(w) = find(title) {
-                // SAFETY: takes any handle.
-                let front = unsafe { SetForegroundWindow(HWND(w as *mut _)) }.as_bool();
+                let front = to_front(w).await;
                 println!("  window {title:?} is there, in front: {front}");
                 break;
             }
@@ -269,17 +296,24 @@ mod windows_input {
     }
 
     pub async fn right_click(_: &AppHandle, title: &str, x: i32, y: i32) {
-        point_at(title, x, y);
-        sleep(Duration::from_millis(100)).await;
+        point_at(title, x, y).await;
         for flags in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
             send(&[mouse(flags, 0, 0)]);
             sleep(Duration::from_millis(50)).await;
         }
     }
 
-    /// Puts the pointer on a place in a window.
-    fn point_at(title: &str, x: i32, y: i32) {
-        let w = HWND(find(title).expect("the window") as *mut _);
+    /// Puts the pointer on a place in a window, which must not be covered.
+    async fn point_at(title: &str, x: i32, y: i32) {
+        let w = find(title).expect("the window");
+        if !to_front(w).await {
+            println!("  window {title:?} does not come to the front");
+        }
+        move_to(HWND(w as *mut _), x, y);
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    fn move_to(w: HWND, x: i32, y: i32) {
         let mut p = POINT { x, y };
         // SAFETY: the point is changed in place.
         unsafe {
@@ -304,8 +338,7 @@ mod windows_input {
 
     /// Presses the left button at a place in a window, and keeps it down.
     pub async fn press(_: &AppHandle, title: &str, x: i32, y: i32) {
-        point_at(title, x, y);
-        sleep(Duration::from_millis(100)).await;
+        point_at(title, x, y).await;
         send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0, 0)]);
     }
 
@@ -548,6 +581,29 @@ mod mac {
     pub async fn release(_: &AppHandle) {
         let (x, y) = *HELD.lock().expect("alive");
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
+    }
+
+    /// Tells once what the main thread does when it does not answer.
+    pub async fn watch(handle: AppHandle) {
+        loop {
+            let answer = handle.call(|_| ());
+            match tokio::time::timeout(Duration::from_secs(8), answer).await {
+                Ok(Ok(())) => sleep(Duration::from_secs(1)).await,
+                Ok(Err(_)) => return,
+                Err(_) => break,
+            }
+        }
+        let id = std::process::id().to_string();
+        let sample = tokio::process::Command::new("/usr/bin/sample")
+            .args([&id, "2", "-mayDie"])
+            .output();
+        let text = sample.await.map(|o| o.stdout).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        println!("--- the main thread is busy");
+        let main = text.lines().skip_while(|l| !l.starts_with("Call graph"));
+        for line in main.take(90) {
+            println!("{line}");
+        }
     }
 
     pub async fn describe(handle: &AppHandle) -> String {

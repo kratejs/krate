@@ -38,6 +38,15 @@ fn io_error(e: &io::Error) -> HostError {
     HostError::new(code, e.to_string())
 }
 
+/// What is wrong with a file that could not be opened. Windows says that access
+/// to a directory is denied.
+fn open_error(path: &str, real: &Path, e: &io::Error) -> HostError {
+    if real.is_dir() {
+        return HostError::new("is_directory", format!("fs: {path:?} is a directory"));
+    }
+    io_error(e)
+}
+
 fn denied(path: &str) -> HostError {
     HostError::new(
         "permission_denied",
@@ -237,7 +246,7 @@ impl Scope {
 
     pub fn read(&self, path: &str) -> HostResult<Vec<u8>> {
         let real = self.check(path)?;
-        let file = std::fs::File::open(real).map_err(|e| io_error(&e))?;
+        let file = std::fs::File::open(&real).map_err(|e| open_error(path, &real, &e))?;
         let meta = file.metadata().map_err(|e| io_error(&e))?;
         if meta.is_dir() {
             return Err(HostError::new(
@@ -259,7 +268,8 @@ impl Scope {
     }
 
     pub fn write(&self, path: &str, data: &[u8]) -> HostResult<()> {
-        std::fs::write(self.check(path)?, data).map_err(|e| io_error(&e))
+        let real = self.check(path)?;
+        std::fs::write(&real, data).map_err(|e| open_error(path, &real, &e))
     }
 
     fn list(&self, path: &str) -> HostResult<Vec<Entry>> {
@@ -564,6 +574,7 @@ mod tests {
         );
         assert_eq!(code(s.read("a/none")), "not_found");
         assert_eq!(code(s.read("a")), "is_directory");
+        assert_eq!(code(s.write("a", b"x")), "is_directory");
         assert_eq!(
             code(s.remove(".", true)),
             "bad_args",

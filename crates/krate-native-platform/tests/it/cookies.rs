@@ -1,5 +1,7 @@
 //! Cookies of other sites, and what the engine keeps for the app.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use krate_native_platform::dialog::Answer;
 use krate_native_platform::site::{Cookie, SameSite, SiteData};
 use krate_native_platform::{Desktop, Error, ORIGIN, Result, ViewRef};
@@ -60,11 +62,14 @@ impl Test {
         self.clear(only(true, false, false)).await;
         assert_eq!(self.jar(SITE).await, Ok(Vec::new()));
 
-        // Whole seconds of the year 2100.
+        // Whole seconds, less than the 400 days that Chromium and WebKit keep a
+        // cookie at most.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let soon = now.expect("after 1970").as_secs() + 300 * 24 * 60 * 60;
         let own = Cookie {
             name: "own".into(),
             value: "a=b c".into(),
-            expires: Some(4_102_444_800_000),
+            expires: Some(soon as i64 * 1000),
             secure: true,
             http_only: true,
             same_site: Some(SameSite::Strict),
