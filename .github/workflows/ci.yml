@@ -99,8 +99,10 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: core-linux-x64
-          - os: macos-latest
-            platform: core-darwin-arm64
+          # The arm64 runners are scarce; the release packs and signs that
+          # package on whichever Mac is free.
+          - os: macos-26-intel
+            platform: core-darwin-x64
           - os: windows-latest
             platform: core-win32-x64
     defaults:

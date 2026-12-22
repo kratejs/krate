@@ -467,7 +467,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let check_config = opts.check_config.take();
     let pages_dir = session.pages_dir();
     let api_dir = krate_diag::paths::native(root.join("src/api"));
+    let started_with = opts.snapshot.clone();
     let changes = tokio::spawn(async move {
+        let mut broken_settings: Option<String> = None;
         while let Some(batch) = rx.recv().await {
             if inner.verbose {
                 krate_diag::outln!("  changed: {:?}", batch.paths);
@@ -480,15 +482,30 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             {
                 inner.go_changed().await;
             }
-            if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
-                if let Some(check) = check_config.clone()
-                    && let Ok(Err(text)) = tokio::task::spawn_blocking(move || check()).await
-                {
-                    inner.settings_failed(&name, &text);
+            // macOS also reports edits made shortly before the watch began:
+            // only a file that differs from what the server read counts.
+            if batch
+                .paths
+                .iter()
+                .any(|p| restart_trigger(&root, p).is_some())
+            {
+                let changed = started_with.changes(&ConfigSnapshot::capture(&root));
+                if let Some(name) = changed.into_iter().next() {
+                    if let Some(check) = check_config.clone()
+                        && let Ok(Err(text)) = tokio::task::spawn_blocking(move || check()).await
+                    {
+                        inner.settings_failed(&name, &text);
+                        broken_settings = Some(name);
+                        continue;
+                    }
+                    let _ = restart_tx.send(name);
                     continue;
                 }
-                let _ = restart_tx.send(name);
-                continue;
+                // A broken edit was undone: the settings are those in use.
+                if let Some(name) = broken_settings.take() {
+                    inner.settings_repaired(&name);
+                    continue;
+                }
             }
             // A new or removed API route or middleware changes the routes
             // the server was started with.

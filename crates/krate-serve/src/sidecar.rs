@@ -30,6 +30,9 @@ use tokio::sync::watch;
 use crate::body::Body;
 
 const SCRIPT: &str = include_str!("sidecar.mjs");
+/// How long a renderer may take to start: Node on a busy Windows machine
+/// needs more than half a minute at times.
+const START_LIMIT: Duration = Duration::from_secs(60);
 const READY: &str = "KRATE_SIDECAR_READY ";
 
 /// The JavaScript runtime that runs the sidecar (`ssr.ssrRuntime`).
@@ -318,7 +321,7 @@ impl Sidecar {
             });
         }
         let mut lines = BufReader::new(stdout).lines();
-        let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        let ready = tokio::time::timeout(START_LIMIT, async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(json) = line.strip_prefix(READY) {
                     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -337,7 +340,10 @@ impl Sidecar {
             }
             Err(_) => {
                 let _ = child.kill().await;
-                return Err("the sidecar did not start within 30 s".into());
+                return Err(format!(
+                    "the sidecar did not start within {} s",
+                    START_LIMIT.as_secs()
+                ));
             }
         };
         // Forward the rest of its output.

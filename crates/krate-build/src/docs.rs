@@ -1268,7 +1268,7 @@ impl DocsSite {
                 "" => "docs".to_owned(),
                 p => format!("docs/{p}"),
             };
-            let file = gen_root.join(format!("{route}.tsx"));
+            let file = krate_diag::paths::native(gen_root.join(format!("{route}.tsx")));
             let src = self.page_module(page, prev, next, &file, cx);
             if std::fs::read_to_string(&file).ok().as_deref() != Some(src.as_str()) {
                 if let Some(dir) = file.parent() {

@@ -1348,7 +1348,7 @@ impl Builder {
                     continue;
                 }
                 route_files.push(RouteFile {
-                    source: PathBuf::from(&g.path),
+                    source: krate_diag::paths::native(&g.path),
                     rel: format!("krate-plugin/{route}"),
                     kind: PageKind::Page,
                     pattern: format!("/{route}"),
@@ -2802,7 +2802,7 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     if let Ok(d) = std::env::var("KRATE_RUNTIME_DIST")
         && !d.is_empty()
     {
-        return Some(PathBuf::from(d));
+        return Some(krate_diag::paths::native(d));
     }
     if let Some(d) = workspace_runtime(root) {
         return Some(d);

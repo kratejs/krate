@@ -98,15 +98,16 @@ const probe = `<script>(() => {
 })();</script>`;
 
 const server = http.createServer((req, res) => {
-  let p = path.join(plan.root, decodeURIComponent(req.url.split("?")[0]));
-  if (p.endsWith("/")) p += "index.html";
+  let url = decodeURIComponent(req.url.split("?")[0]);
+  if (url.endsWith("/")) url += "index.html";
+  const p = path.join(plan.root, url);
   fs.readFile(p, (err, body) => {
     if (err) {
       res.statusCode = 404;
       res.end();
       return;
     }
-    if (p.endsWith("/app.js")) body = body.toString() + "\nwindow.__adopted = window.__kAdoption();";
+    if (url.endsWith("/app.js")) body = body.toString() + "\nwindow.__adopted = window.__kAdoption();";
     if (p.endsWith(".html")) body = body.toString().replace('<script src="./app.js">', probe + '<script src="./app.js">');
     res.setHeader("content-type", p.endsWith(".js") ? "text/javascript" : "text/html");
     res.end(body);

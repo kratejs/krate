@@ -507,7 +507,15 @@ fn a_broken_config_edit_does_not_end_dev() {
             ("still using the previous settings", &mut |_| {
                 write(&root, "krate.config.ts", "export default {};\n")
             }),
-            ("server restarted", &mut |keys| {
+            ("server restarted", &mut |_| {
+                std::thread::sleep(Duration::from_millis(500));
+                write(&root, "krate.config.ts", "export default {\n")
+            }),
+            // Undone: nothing to restart for.
+            ("still using the previous settings", &mut |_| {
+                write(&root, "krate.config.ts", "export default {};\n")
+            }),
+            ("krate.config.ts fixed", &mut |keys| {
                 keys.write_all(b"q").unwrap()
             }),
         ],

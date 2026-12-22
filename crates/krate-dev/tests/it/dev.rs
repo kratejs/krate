@@ -981,8 +981,14 @@ async fn the_overlay_api_answers_like_go() {
     )
     .await;
     assert_eq!(r.status, 202, "{}", r.body);
-    assert!(dev.get("/about/").await.body.contains("<h1>about</h1>"));
-    assert_eq!(dev.builds().await, before + 1);
+    // The action answers before the build starts.
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/about/").await.body.contains("<h1>about</h1>")
+                && dev.builds().await == before + 1
+        })
+        .await
+    );
 
     // A foreign origin is refused.
     let r = get(
