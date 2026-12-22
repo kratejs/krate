@@ -65,7 +65,8 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `AlertDialog` | Confirmation dialog | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `Popover` | Floating popover | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `Sheet` | Edge-anchored dialog/drawer (`Sheet.Trigger`/`Sheet.Content`/`Sheet.Close`/`Sheet.Title`/`Sheet.Description`) | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
-| `Command` | Filterable command list / palette | `items`, `placeholder`, `emptyText`, `label`, `class`, `id`, `onSelect` |
+| `Command` | Filterable command list | `items`, `placeholder`, `emptyText`, `label`, `grouped`, `autoFocus`, `class`, `id`, `onSelect` |
+| `CommandDialog` | Command palette in a modal, opened with Ctrl+K or Cmd+K | `items`, `onSelect`, `placeholder`, `emptyText`, `label`, `shortcut`, `open`, `onOpenChange`, `children`, `class`, `id` |
 | `HoverCard` | Card revealed on hover | `id`, `class`, `className` |
 | `DropdownMenu` | Menu triggered by a button | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `ContextMenu` | Right-click menu | `class`, `className` |
@@ -451,6 +452,31 @@ in the header and footer.
 Set `--krate-sidebar-width` (256px) and `--krate-sidebar-icon-width` (56px) on
 `.krate-sidebar-layout` to change the sizes. `Sidebar.Inset` is a plain element: bring
 your own `<main>`.
+
+## Command palette
+
+```tsx
+<CommandDialog
+  items={[
+    { value: 'home', label: 'Overview', group: 'Pages', href: '/' },
+    { value: 'orders', label: 'Orders', group: 'Pages', href: '/orders', keywords: 'sales' },
+    { value: 'theme', label: 'Switch theme', group: 'Actions' },
+  ]}
+  onSelect={(value) => run(value)}
+>
+  Search
+</CommandDialog>
+```
+
+The children become a button that opens it; without them Ctrl+K and Cmd+K do, or
+`open`. `shortcut` changes the key, `shortcut=""` turns it off. Items with an `href`
+are links: Enter and a click navigate inside the site without a page load, and with
+Ctrl or Cmd they open a new tab. `onSelect` runs for them too. Up, Down, Home and
+End move, typing filters, Escape
+closes, and the focus goes back to where it was. The palette does not open on top of
+another modal.
+
+`Command` alone is the same list in the page; `grouped` gives it the headings.
 
 ## Not yet included
 

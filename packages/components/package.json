@@ -43,6 +43,7 @@
     "./code.css": "./src/code/code.css",
     "./collapsible": "./src/collapsible/collapsible.tsx",
     "./command": "./src/command/command.tsx",
+    "./command-dialog": "./src/command/command-dialog.tsx",
     "./confirm": "./src/alert-dialog/confirm.ts",
     "./context-menu": "./src/context-menu/context-menu.tsx",
     "./dialog": "./src/dialog/dialog.tsx",
