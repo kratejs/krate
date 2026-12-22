@@ -15,6 +15,7 @@ pub mod db;
 pub mod desk;
 pub mod dialog;
 pub mod dirs;
+pub mod dist;
 pub mod downloads;
 pub mod extension;
 pub mod fs;
@@ -36,6 +37,7 @@ pub mod shortcut;
 pub mod theme;
 pub mod topic;
 pub mod tray;
+pub mod updater;
 pub mod window;
 pub mod worker;
 

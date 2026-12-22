@@ -232,7 +232,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_BACKTRACE: "1"
-      CRATES: -p krate-native-proto -p krate-native-platform -p krate-shell
+      CRATES: -p krate-native-proto -p krate-native-platform -p krate-native-update -p krate-shell
     steps:
       - uses: actions/checkout@v4
 

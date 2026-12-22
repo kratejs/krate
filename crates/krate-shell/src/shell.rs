@@ -41,6 +41,7 @@ use crate::sdk::remote::RemoteArea;
 use crate::sdk::shortcut::ShortcutArea;
 use crate::sdk::theme::ThemeArea;
 use crate::sdk::tray::TrayArea;
+use crate::sdk::updater::{self, UpdaterArea};
 use crate::sdk::worker::Workers;
 use crate::sdk::{self};
 use crate::windows::Windows;
@@ -79,6 +80,7 @@ pub(crate) struct Shell {
     theme: Arc<ThemeArea>,
     crash: Arc<CrashArea>,
     remote: Arc<RemoteArea>,
+    updater: Arc<UpdaterArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
     pub queries: Queries,
@@ -153,6 +155,7 @@ impl Shell {
             theme,
             crash,
             remote,
+            updater,
             workers,
             extensions,
         } = sdk;
@@ -170,6 +173,7 @@ impl Shell {
             theme,
             crash,
             remote,
+            updater,
             workers,
             extensions,
             queries: Queries::default(),
@@ -210,6 +214,7 @@ struct Sdk {
     theme: Arc<ThemeArea>,
     crash: Arc<CrashArea>,
     remote: Arc<RemoteArea>,
+    updater: Arc<UpdaterArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
 }
@@ -251,6 +256,8 @@ fn sdk_areas(
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();
     let launched = AppArea::new(desk.clone(), &app::launch_args(), &here);
+    let updater = UpdaterArea::new(m.updater.as_ref(), &info, &dirs, &launched, o.dev);
+    areas.extend(updater::area(&updater));
     let notify = NotifyArea::new(&info);
     areas.extend(notify::area(&notify));
     let tray = TrayArea::new(&info, &desk);
@@ -292,6 +299,7 @@ fn sdk_areas(
         |a| async move { a.available().await },
     );
     has.add("worker", &workers, |a| async move { a.declared() });
+    has.add("updater", &updater, |a| async move { a.available() });
     areas.extend(app::area(&launched, has));
     let sdk = Sdk {
         desk,
@@ -301,6 +309,7 @@ fn sdk_areas(
         theme,
         crash,
         remote,
+        updater,
         workers,
         extensions,
     };
@@ -353,6 +362,7 @@ impl Handler for Shell {
             let method = r.method.clone();
             let response = self.server.clone().handle(r).await;
             if page {
+                self.updater.page_served();
                 inject(&method, response, &self.scripts, self.own_bar).await
             } else {
                 response
@@ -363,6 +373,8 @@ impl Handler for Shell {
 
 /// Runs an app until it quits. Must be called on the main thread.
 pub fn run(o: RunOptions) -> Result<(), String> {
+    // Known before an update can move the program.
+    updater::program();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("krate-worker")
@@ -383,6 +395,11 @@ pub fn run(o: RunOptions) -> Result<(), String> {
                 Err(e) => log(format_args!("single instance: {e}; starting another copy")),
             }
         }
+        // Before anything that a new version could break. A dev run has no
+        // installed files.
+        if !o.dev && shell.updater.boot().is_break() {
+            return Ok(());
+        }
         // An app without a place for its logs runs without reports.
         let _log = shell.crash.reports().watch_process().inspect_err(|e| {
             log(format_args!("crash reports are off: {e}"));
@@ -397,6 +414,9 @@ pub fn run(o: RunOptions) -> Result<(), String> {
                 Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
             })
         });
+        if ran.is_ok() {
+            shell.updater.quits();
+        }
         runtime.block_on(async {
             shell.workers.stop_all().await;
             shell.hosts.stop().await;

@@ -41,13 +41,17 @@ through it and need counterparts in Rust.
 
 | Crate | Kind | Holds | Must not depend on |
 | --- | --- | --- | --- |
-| `krate-native-proto` | lib | Wire codec, protocol error type, `app.json` model and validation, permission table and sets, SDK id table, update feed and signature formats, host transport addresses. No I/O beyond reading a frame. | tokio, any platform crate |
+| `krate-native-proto` | lib | Wire codec, protocol error type, `app.json` model and validation, permission table and sets, SDK id table, host transport addresses. No I/O beyond reading a frame. | tokio, any platform crate |
 | `krate-native-platform` | lib | The `App` and `Window` traits, capability types, pure logic (layout, chrome, remote policy, accelerators) and one module per OS. The only crate with `unsafe`. | the SDK, the JS engine |
+| `krate-native-update` | lib | Updates: feeds, signatures, rollouts, unpacking, patches, replacing the installed files, and bringing them back. | the platform crate, any window |
 | `krate-shell` | lib and `krate-shell` binary | Scheme handler, registry, SDK areas, JS host, host children, workers, dev control, browser mode, updater client, crash reports. | oxc, the compiler crates |
 | `krate-native` | lib used by `krate-cli` | The `krate native` commands: check, init, dev, build, test, profile, package, sign, notarize, keygen, rollout, patch, doctor. | the platform crate |
 
 `krate-native-proto` is what the CLI and the shell share, so a manifest written
-by one and read by the other is one Rust type.
+by one and read by the other is one Rust type. They share `krate-native-update` in the
+same way: the CLI signs and publishes what the shell checks and installs. It is a
+crate of its own because it needs archives and Ed25519, which the format crate does
+not.
 
 `krate-shell` uses `rquickjs` (the version `krate-jseval` pins) and shares its
 polyfill sources, but not the crate itself: `krate-jseval` brings the oxc
@@ -156,7 +160,8 @@ macOS build needs Apple's SDK for the framework stubs, which the Go shell did
 not need, because it looked frameworks up at run time. The cost is that a macOS shell
 cannot be linked on Linux without an SDK. It is accepted because `objc2` gives
 typed, reference-counted Objective-C where Go sends untyped messages, type
-checking still works from any OS (`cargo check --target`), and the release
+checking still works from any OS (`cargo check --target`; the shell needs stand-ins for
+the C compilers of `ring`, SQLite and QuickJS, which may write empty files), and the release
 already builds the macOS packages of `krate` on macOS runners.
 
 **Cross-building an app** gets simpler for users. `krate native build --target`
@@ -193,7 +198,8 @@ shell cannot, so:
 
 `tokio`, `hyper` (sockets and browser mode), `serde`, `serde_json`, `bytes`,
 `rquickjs`, `rusqlite` (bundled SQLite), `ureq` with `rustls` (updates, host
-`fetch`), `ring` (Ed25519, SHA-2), `zip`, `zbus` (Linux), `libloading` (Linux),
+`fetch`), `ring` (Ed25519, SHA-2), `zip` and `tar` (updates), `sha2` (names of partitions
+on macOS and Windows), `zbus` (Linux), `libloading` (Linux),
 `objc2*` (macOS), `windows` and `webview2-com` (Windows).
 
 Not carried over from Go: `esbuild` (only the compiler used it), `purego` and
@@ -220,8 +226,9 @@ the code of its stage.
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
 | App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: CI; Linux done) |
 | Remote views cannot reach the app | `platform::remote`, `sdk::remote`, `Shell::handle` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | partial (mac/win: CI; Linux done: `krate-native-platform/tests/it/remote.rs` tries it from the page, `krate-shell/tests/it/binary.rs` from the app) |
-| Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
-| Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
+| Update files: signature binds app, target, version, hash | `krate-native-update::sign`, `download` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | done (checked after the download and once more before the install; `tests/it/updates.rs`) |
+| Archives and patches cannot write outside the target | `krate-native-update::{archive,patch}` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | done (`tests/it/extract.rs`, `tests/it/from_go.rs`; names with a drive are refused on Windows only) |
+| The record of an update names no other files | `krate-native-update::boot` | none | done (`tests/it/first_start.rs`; pages may write where the record is) |
 | Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | done |
 | `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | done |
 | Product names cannot inject into package files | `krate-native::pkg` | `TestProductNameCannotInjectOrEscape` | open |
@@ -259,7 +266,7 @@ the code of its stage.
 | Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | partial (reload and positions in the bundle are done; a whole error through a source map has no test yet) |
 | Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | done (`krate-shell/tests/it/child.rs`, with a real Go program when `KRATE_TEST_GOHOST` names one) |
 | Go host under Delve (`--debug-go`) | `shell/godebug.go` | `NativeDebugGoHostRestart` | open |
-| Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | partial (Node in `krate-shell/tests/it/child.rs`; Bun, Deno and compiled ones have not run) |
+| Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | partial (Node and Bun in `krate-shell/tests/it/child.rs`; Deno and compiled ones have not run) |
 | SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | partial (Unix socket in `krate-shell/tests/it/child.rs`; the TCP form of Windows has not run) |
 | Native plugins (Go packages) | `plugin` | `plugin_test`, `NativePluginGUI` | dropped (section 6) |
 
@@ -289,7 +296,7 @@ system yet.
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | done (`krate-native-platform/tests/it/contents.rs`; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) |
 | media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | done (`krate-native-platform/tests/it/permissions.rs` with devices WebKit makes up; the camera portal against one of the test) | partial (CI; a real camera and the questions of the system need a hand) | partial (CI; the picker for the screen needs a hand) |
 | port | 5 | `sdk/port` | `broker_test` | done | partial (CI) | partial (CI) |
-| worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | done (Node, in `krate-shell/tests/it/binary.rs`; Bun and Deno have not run) | partial (CI) | partial (CI) |
+| worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | done (Node and Bun, in `krate-shell/tests/it/binary.rs`; Deno has not run) | partial (CI) | partial (CI) |
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | done (`krate-native-platform/tests/it/contents.rs`) | partial (CI) | partial (CI) |
 | automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | done (Go's end-to-end test; WebKitGTK has no DevTools protocol) | partial (CI; Safari's Develop menu needs a hand) | partial (the DevTools protocol has no test there yet) |
 | extension | 4 | `sdk/extension` | `GUIProcs` | done (WebKitGTK has no extensions: `unsupported`) | partial (written, not tested) | partial (written, not tested) |
@@ -300,7 +307,7 @@ system yet.
 | login | 2 | `sdk/login` | `NativeE2ESystemGUI` | done | partial (type-checked; `SMAppService` needs a signed bundle) | partial (type-checked) |
 | theme | 3 | `sdk/theme` | `NativeE2ESystemGUI` | done (a portal of the test) | partial (type-checked) | partial (type-checked) |
 | crash | 5 | `sdk/crash` | `NativeE2ESystemGUI` | done | partial (type-checked) | partial (type-checked) |
-| updater client | 8 | `sdk/updater`, `updater` | `updater_test` and others | open | open | open |
+| updater client | 8 | `sdk/updater`, `updater` | `updater_test` and others | done (`krate-native-update/tests/it`, also with files Go made; `krate-shell/tests/it/binary.rs` with an installed app) | partial (CI has the tests of the crate; no bundle has updated itself there) | partial (CI has the tests of the crate; no installed app has updated itself there) |
 
 ### Platform behaviour without an SDK id
 
@@ -449,6 +456,18 @@ dev tools cannot either. What the page sends goes through one function,
   the host shows later.
 - A rule that adds headers leaves forms alone, whose body a new request would lose.
   New rules count once the engine has compiled them, or not at all.
+- Updates: the program is known from its start. On Linux the system tells where a
+  running program is now, and after an update that is the old version, which a
+  relaunch would start again.
+- A second copy of the app that starts while the first one still shows that a new
+  version runs does nothing. Go takes it for a crash and brings the old version back.
+- What `state.json` says about replaced files counts only when it is about this
+  install. It is in the data directory, where a page with the `fs` permission may write.
+- An update is checked again when it is installed, and always keeps the files before
+  it. Go keeps none when the app has no state directory, which the shell always has.
+- A download asks for the file as it is stored, takes no more than the feed or the
+  server says, and allows no redirect to an address without TLS.
+- `krate/app.relaunch` starts the AppImage and not the program inside.
 - `window.postMessage`, `navigateView` to a place outside the policy, and dropped files
   are refused for a remote view.
 

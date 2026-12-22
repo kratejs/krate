@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krate_native_platform::clipboard::local_paths;
@@ -216,19 +215,30 @@ impl AppArea {
         self.instance.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn relaunch(&self) -> HostResult<()> {
-        let app = self.desk.app()?;
-        let failed = |e: std::io::Error| HostError::internal(format!("starting again: {e}"));
-        let program = std::env::current_exe().map_err(failed)?;
-        // Given up first, or the new process would hand its launch to this
-        // one, which is about to end.
+    /// Lets another process be the one copy of the app. Otherwise it would
+    /// hand its launch to this one, which is about to end.
+    pub fn give_up_place(&self) {
         drop(self.held().take());
-        std::process::Command::new(program)
-            .args(std::env::args_os().skip(1))
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(failed)?;
-        app.quit();
+    }
+
+    /// Starts the installed app, which an update may have replaced.
+    pub fn start_again(&self) -> HostResult<()> {
+        self.desk.app()?;
+        self.give_up_place();
+        krate_native_update::boot::start(&super::updater::installed())
+            .map_err(|e| HostError::internal(format!("starting again: {e}")))
+    }
+
+    pub fn quit(&self) {
+        // Without windows there is nothing to end.
+        if let Ok(app) = self.desk.app() {
+            app.quit();
+        }
+    }
+
+    fn relaunch(&self) -> HostResult<()> {
+        self.start_again()?;
+        self.quit();
         Ok(())
     }
 }

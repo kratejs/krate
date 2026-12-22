@@ -1,0 +1,18 @@
+{
+ "feed": {
+  "version": "1.1.0",
+  "url": "/files/bundle.zip",
+  "signature": "4SKOCvUugw03qaAODEc0WYFcK8tPGOjHbSvL3u0wPUJxZUqCQRrwjAjUsGKg53HXv+VBvnT7FQ+D4y+MXlZ+DA==",
+  "size": 6316,
+  "patches": [
+   {
+    "from": "1.0.0",
+    "url": "/files/bundle.krpatch",
+    "signature": "2CRAtwTuXHCKVtVbfR+qNcYv/3i/ejs2UCrfxPTz2EDvdqsHmbr8quhfBSvAZKeCa/gC3/zx0GwAK+n1jfMrAg==",
+    "size": 1919,
+    "sha512": "63c5b5ab11473a564f01377128baea0b48d6ee25985eae3fa8ca72e83dc80ab43e5fab1d93eeca587cf18f9ac1e6dd42a6d12bff35deefcce29fccd2ab79abb9"
+   }
+  ]
+ },
+ "public": "CILFY3dgq6aAjw+i2UV174S34SHTzCBQmoRT4ddzL2I="
+}

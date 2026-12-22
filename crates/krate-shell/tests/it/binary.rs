@@ -42,10 +42,12 @@ impl Shell {
     }
 
     fn start_with(args: &[&str], app: &Path, env: &[(&str, &Path)]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_krate-shell"))
-            .envs(env.iter().copied())
-            .args(args)
-            .arg(app)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_krate-shell"));
+        Self::spawn(command.envs(env.iter().copied()).args(args).arg(app))
+    }
+
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -181,10 +183,21 @@ fn browser_mode_and_the_control_channel() {
 /// A worker on Node: messages both ways, and what it may not call.
 #[test]
 fn workers_run_beside_the_app() {
-    let app = app(
-        r#"{"appId":"dev.krate.worker","hostjs":{"bundle":"host.js"},"permissions":["worker"],
-            "workers":[{"name":"job","runtime":"node","entry":"job.mjs","args":["one"]}]}"#,
-    );
+    workers("node");
+}
+
+/// Not every machine has it.
+#[test]
+fn workers_run_in_bun() {
+    if Command::new("bun").arg("--version").output().is_ok() {
+        workers("bun");
+    }
+}
+
+fn workers(runtime: &str) {
+    let manifest = r#"{"appId":"dev.krate.worker","hostjs":{"bundle":"host.js"},"permissions":["worker"],
+            "workers":[{"name":"job","runtime":"RUNTIME","entry":"job.mjs","args":["one"]}]}"#;
+    let app = app(&manifest.replace("RUNTIME", runtime));
     let runtime = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../packages/native/hostchild/hostchild.mjs"
@@ -301,7 +314,7 @@ const CALL: &str = r#"window.call = async (fn, ...args) => {
   const back = await (await fetch("/__krate/call", { method: "POST", body })).arrayBuffer();
   const n = new DataView(back).getUint32(0);
   const r = JSON.parse(new TextDecoder().decode(new Uint8Array(back, 4, n)));
-  return r.err ? r.err.code + ": " + r.err.message : r.ok;
+  return r.err ? r.err.code + ": " + r.err.message : r.stream ?? r.ok;
 };"#;
 
 /// An app that draws its own title bar. Ported from
@@ -462,7 +475,6 @@ fn pages_manage_windows_and_views() {
     shell.exits();
 }
 
-/// A second launch hands its files over and stops; the first copy keeps them.
 /// A page of the web has no permission and no part in the dev tools, whatever
 /// the app may do.
 #[test]
@@ -529,6 +541,7 @@ fn a_page_of_the_web_stays_outside() {
     shell.exits();
 }
 
+/// A second launch hands its files over and stops; the first copy keeps them.
 #[test]
 fn a_second_launch_goes_to_the_running_copy() {
     if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
@@ -712,5 +725,217 @@ fn a_shell_that_is_killed_by_a_fault_leaves_a_report() {
         assert_eq!(new.len(), 1, "{name}");
         assert_eq!(new[0].kind, "fatal");
         assert!(new[0].reason.starts_with(name), "{}", new[0].reason);
+    }
+}
+
+/// An installed app that updates itself, from its feed to the first start of
+/// the new version. What the parts do is tested in `krate-native-update`.
+#[cfg(target_os = "linux")]
+mod updates {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use krate_native_update::{Artifact, Feed, Key, this_target};
+
+    use super::*;
+
+    /// A program that tells that it was started.
+    const TELLS: &str = "#!/bin/sh\necho \"$0 $*\" > \"$(dirname \"$0\")/started\"\n";
+
+    struct Installed {
+        id: &'static str,
+        dir: tempfile::TempDir,
+        key: Key,
+    }
+
+    impl Installed {
+        fn new(id: &'static str, url: &str, version: &str) -> Self {
+            let dir = tempfile::Builder::new().prefix("inst \u{e9} ").tempdir();
+            let dir = dir.expect("temp dir");
+            let key = Key::generate().expect("a key");
+            let at = dir.path().join("acme");
+            std::fs::create_dir_all(at.join("app/dist")).expect("directories");
+            std::fs::copy(env!("CARGO_BIN_EXE_krate-shell"), at.join("acme")).expect("copied");
+            let page = "<!doctype html><title>installed</title>";
+            std::fs::write(at.join("app/dist/index.html"), page).expect("page");
+            let manifest = serde_json::json!({
+                "appId": id, "version": version, "debug": true,
+                "permissions": ["updater"], "singleInstance": true,
+                "updater": {"url": url, "publicKey": key.public()},
+            });
+            let manifest = manifest.to_string();
+            std::fs::write(at.join("app/app.json"), manifest).expect("manifest");
+            Self { id, dir, key }
+        }
+
+        fn at(&self, path: &str) -> PathBuf {
+            self.dir.path().join("acme").join(path)
+        }
+
+        fn command(&self) -> Command {
+            let mut command = Command::new(self.at("acme"));
+            for (name, dir) in [("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")] {
+                command.env(name, self.dir.path().join(dir));
+            }
+            command.env("KRATE_UPDATER_ALLOW_HTTP", "1");
+            command.env("KRATE_UPDATER_HEALTH_GRACE_MS", "0");
+            command
+        }
+
+        /// The start of the app once version 1.1.0 was installed over it.
+        fn updated(&self, starts: u32) {
+            let kept = self.at(".krate-prev");
+            std::fs::create_dir(&kept).expect("a directory");
+            script(&kept.join("acme"));
+            let state = serde_json::json!({
+                "phase": "pending", "from": "1.0.0", "to": "1.1.0", "starts": starts,
+                "prev": {"kind": "tree", "target": self.dir.path().join("acme"), "exe": self.at("acme"), "dir": kept,
+                         "placed": ["acme"], "trashed": ["acme"]},
+            });
+            let dir = self.dir.path().join("data").join(self.id).join("updater");
+            std::fs::create_dir_all(&dir).expect("a directory");
+            std::fs::write(dir.join("state.json"), state.to_string()).expect("written");
+        }
+
+        fn state(&self) -> String {
+            let dir = self.dir.path().join("data").join(self.id);
+            std::fs::read_to_string(dir.join("updater/state.json")).expect("a state")
+        }
+    }
+
+    fn script(path: &Path) {
+        std::fs::write(path, TELLS).expect("written");
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).expect("a program");
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < end, "never {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Answers each path with its file.
+    fn serve(listener: std::net::TcpListener, files: Vec<(&'static str, Vec<u8>)>) {
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = [0; 2048];
+                let n = stream.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                let file = files.iter().find(|(p, _)| *p == path);
+                let (status, body) =
+                    file.map_or(("404 Not Found", &[][..]), |(_, b)| ("200 OK", b));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+    }
+
+    #[test]
+    fn a_page_updates_the_app() {
+        if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!("http://{}/feed", listener.local_addr().expect("an address"));
+        let app = Installed::new("dev.krate.updates1", &url, "1.0.0");
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        for (name, body) in [("acme", TELLS), ("app/app.json", "{}")] {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(body.len() as u64);
+            tar.append_data(&mut header, name, body.as_bytes())
+                .expect("an entry");
+        }
+        let file = tar.into_inner().and_then(|gz| gz.finish()).expect("a file");
+        let target = this_target();
+        let of = Artifact {
+            app_id: app.id,
+            target: &target,
+            version: "1.1.0",
+        };
+        let feed = Feed {
+            version: "1.1.0".into(),
+            notes: "news".into(),
+            url: "a.tar.gz".into(),
+            signature: app.key.sign(&of, &*file).expect("signed"),
+            size: file.len() as u64,
+            ..Feed::default()
+        };
+        let feed = serde_json::to_vec(&feed).expect("json");
+        serve(listener, vec![("/feed", feed), ("/a.tar.gz", file)]);
+
+        let mut shell = Shell::spawn(app.command().arg("--dev"));
+        assert_eq!(shell.line(), "ready");
+        let mut ask = |js: &str| {
+            let js = format!("(async () => {{ {CALL} return {js} }})()");
+            let js = serde_json::to_string(&js).expect("a string");
+            shell.send(&format!("query @json {js}"))
+        };
+        assert!(ask("await call('krate/updater.apply')").contains("no_update"));
+        let offer = ask("await call('krate/updater.check')");
+        assert!(
+            offer.contains(r#""version":"1.1.0","notes":"news""#),
+            "{offer}"
+        );
+        assert!(ask("await call('krate/updater.apply')").contains("not_downloaded"));
+        let load =
+            "await (await fetch('/__krate/stream/' + await call('krate/updater.download'))).text()";
+        let told = ask(load);
+        assert!(told.contains("done") && !told.contains("err"), "{told}");
+        assert_eq!(ask("await call('krate/updater.apply')"), "ok null");
+        assert_eq!(ask("await call('krate/updater.relaunch')"), "ok null");
+        shell.exits();
+        // The new program, and not the old one that ran and was moved.
+        until("started", || app.at("started").exists());
+        let started = std::fs::read_to_string(app.at("started")).expect("told");
+        assert_eq!(
+            started.trim(),
+            format!("{} --dev", app.at("acme").display())
+        );
+        assert!(app.state().contains(r#""phase": "pending""#));
+        assert!(app.at(".krate-prev/acme").exists());
+    }
+
+    #[test]
+    fn a_new_version_shows_that_it_starts() {
+        if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+            return;
+        }
+        let app = Installed::new("dev.krate.updates2", "https://updates.invalid/", "1.1.0");
+        app.updated(0);
+        let shell = Shell::spawn(&mut app.command());
+        assert_eq!(shell.line(), "ready");
+        until("confirmed", || !app.at(".krate-prev").exists());
+        assert!(!app.state().contains("pending"), "{}", app.state());
+        drop(shell);
+    }
+
+    /// Needs no window: the old version is back before there would be one.
+    #[test]
+    fn a_version_that_crashed_is_undone() {
+        let app = Installed::new("dev.krate.updates3", "https://updates.invalid/", "1.1.0");
+        app.updated(1);
+        let shell = Shell::spawn(&mut app.command());
+        shell.logs("1.0.0 is back");
+        shell.exits();
+        until("started", || app.at("started").exists());
+        assert_eq!(
+            std::fs::read(app.at("acme")).expect("a file"),
+            TELLS.as_bytes()
+        );
+        assert!(!app.at(".krate-prev").exists() && !app.at(".krate-failed").exists());
+        let state = app.state();
+        assert!(
+            state.contains("rolled_back") && state.contains(r#""failed": "1.1.0""#),
+            "{state}"
+        );
     }
 }

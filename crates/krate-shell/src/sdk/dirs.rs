@@ -142,11 +142,10 @@ pub fn ensure_private(dir: &PathBuf) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn each_system_has_its_places() {
         let vars = |list: &'static [(&'static str, &'static str)]| {

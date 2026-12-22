@@ -8,7 +8,7 @@
 
 mod sourcemap;
 mod vm;
-mod web;
+pub(crate) mod web;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};

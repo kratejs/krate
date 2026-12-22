@@ -97,6 +97,10 @@ async fn next(rx: &mut watch::Receiver<Option<Payload>>) -> String {
 }
 
 fn node(dir: &Path, script: &str) -> Start {
+    run_by("node", dir, script)
+}
+
+fn run_by(program: &str, dir: &Path, script: &str) -> Start {
     let runtime = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../packages/native/hostchild/hostchild.mjs"
@@ -106,7 +110,7 @@ fn node(dir: &Path, script: &str) -> Start {
     let head = "import { start } from \"./hostchild.mjs\";\nconst h = globalThis.__krateHost;\n";
     std::fs::write(&entry, format!("{head}{script}\nstart();\n")).expect("script");
     Start {
-        program: PathBuf::from("node"),
+        program: PathBuf::from(program),
         args: vec![entry.into()],
         ..Start::default()
     }
@@ -130,9 +134,26 @@ h.register("n.exit", () => { setTimeout(() => process.exit(7), 5); });
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_child_lives_and_is_replaced() {
+    lives_and_is_replaced("node").await;
+}
+
+/// Not every machine has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bun_child_lives_and_is_replaced() {
+    if std::process::Command::new("bun")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        lives_and_is_replaced("bun").await;
+    }
+}
+
+async fn lives_and_is_replaced(program: &str) {
     let r = Rig::new(true);
     let tmp = tempfile::tempdir().expect("temp dir");
-    r.child.start(&node(tmp.path(), V1)).await.expect("starts");
+    let start = run_by(program, tmp.path(), V1);
+    r.child.start(&start).await.expect("starts");
     assert!(r.logged("[child] loading host v1"));
     let [funcs, streams, signals] = r.child.remote().list().await.expect("a list");
     assert!(
@@ -206,7 +227,8 @@ async fn a_node_child_lives_and_is_replaced() {
     // A new process: the watcher stays and sees the new value.
     let old = r.child.pid().await;
     r.child
-        .start(&node(
+        .start(&run_by(
+            program,
             tmp.path(),
             &V1.replace("\"v1\"", "\"v2\"")
                 .replace("level = 10", "level = 500"),

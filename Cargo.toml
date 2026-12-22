@@ -20,6 +20,7 @@ members = [
   "crates/krate-native",
   "crates/krate-native-proto",
   "crates/krate-native-platform",
+  "crates/krate-native-update",
   "crates/krate-shell",
   "crates/krate-cli",
 ]
@@ -57,6 +58,7 @@ krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
 krate-native-proto = { path = "crates/krate-native-proto" }
 krate-native-platform = { path = "crates/krate-native-platform" }
+krate-native-update = { path = "crates/krate-native-update" }
 krate-shell = { path = "crates/krate-shell" }
 
 # oxc crates move together; keep every oxc_* on the same version.
