@@ -160,7 +160,101 @@ pub(super) fn helper_path_taken(rep: &Report, stem: &str) -> bool {
         })
 }
 
+// Next accepts project-root /public image imports and jsconfig stylesheet
+// aliases. Both become explicit imports relative to the relocated module.
+// Only rewrite static import declarations naming ordinary files in the tree.
+fn asset_file(root: &str, rel: &str) -> bool {
+    let mut path = std::path::PathBuf::from(root);
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if part.is_empty()
+            || part.starts_with('.')
+            || part == "node_modules"
+            || !part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c))
+        {
+            return false;
+        }
+        path.push(part);
+        let Ok(meta) = path.symlink_metadata() else {
+            return false;
+        };
+        if parts.peek().is_none() {
+            return meta.is_file();
+        }
+        if !meta.is_dir() {
+            return false;
+        }
+    }
+    false
+}
+
+fn asset_imports(rep: &mut Report) {
+    let root = &rep.root;
+    let mut aliases = None;
+    for file in &mut rep.files {
+        if !super::localmodules::is_module_source(&file.target) || file.source.is_empty() {
+            continue;
+        }
+        let mut text = file.text();
+        if !["/public/", ".css", ".scss", ".sass"]
+            .iter()
+            .any(|p| text.contains(p))
+        {
+            continue;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let ty = krate_frontend::parse::source_type_for_path(std::path::Path::new(&file.target));
+        let parsed = oxc_parser::Parser::new(&alloc, &text, ty).parse();
+        if parsed.diagnostics.has_errors() {
+            continue;
+        }
+        let mut edits = Vec::new();
+        for stmt in &parsed.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(spec) = d.source.value.as_str() else {
+                continue;
+            };
+            let ext = fp::ext(spec).to_ascii_lowercase();
+            let path = if spec.starts_with("/public/")
+                && matches!(
+                    ext.as_str(),
+                    ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".avif"
+                ) {
+                spec[1..].to_owned()
+            } else if !spec.starts_with(['.', '/'])
+                && matches!(ext.as_str(), ".css" | ".scss" | ".sass")
+            {
+                let cfg = aliases.get_or_insert_with(|| load_ts_aliases(root));
+                let (paths, outside) = cfg.candidates(spec);
+                if outside || paths.len() != 1 {
+                    continue;
+                }
+                paths[0].clone()
+            } else {
+                continue;
+            };
+            if !asset_file(root, &path) {
+                continue;
+            }
+            let rel = relative_specifier(&fp::dir(&file.target), &path, spec);
+            edits.push((d.source.span, serde_json::to_string(&rel).unwrap()));
+            file.rewrites.push(format!("import {spec} -> {rel}"));
+        }
+        if !edits.is_empty() {
+            for (span, replacement) in edits.into_iter().rev() {
+                text.replace_range(span.start as usize..span.end as usize, &replacement);
+            }
+            file.set_text(text);
+        }
+    }
+}
+
 pub(super) fn adjust(rep: &mut Report) {
+    asset_imports(rep);
     for file in &mut rep.files {
         if file.source.ends_with(".css")
             && file.target != file.source
@@ -366,4 +460,41 @@ fn extract_only_unambiguous_imports_and_keep_existing_files() {
     assert!(rep.files[1].text().contains("./tag.variants"));
     assert!(!rep.files[2].text().contains("./tag.variants"));
     assert!(rep.files[3].text().contains("export const tagVariants"));
+}
+
+#[test]
+fn relocate_only_project_asset_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("jsconfig.json"),
+        r#"{"compilerOptions":{"paths":{"*":["./*"]}}}"#,
+    )
+    .unwrap();
+    for name in ["public/img/hero.png", "styles/theme.scss", "outside.png"] {
+        let p = root.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("public/img"), root.join("public/link")).unwrap();
+    let js = r#"import hero from "/public/img/hero.png";
+import "styles/theme.scss";
+import missing from "/public/missing.png";
+import outside from "/public/../outside.png";
+import link from "/public/link/hero.png";
+const message = 'import hero from "/public/img/hero.png"';
+export default function Page() { return <img src={hero} />; }"#;
+    let mut rep = Report {
+        root: root.to_string_lossy().into_owned(),
+        files: vec![
+            PlannedFile::new(FileKind::Page, "app/page.js", "src/pages/index.js").with_content(js),
+        ],
+        ..Default::default()
+    };
+    asset_imports(&mut rep);
+    let expected = js
+        .replacen("/public/img/hero.png", "../../public/img/hero.png", 1)
+        .replace("styles/theme.scss", "../../styles/theme.scss");
+    assert_eq!(rep.files[0].text(), expected);
 }
