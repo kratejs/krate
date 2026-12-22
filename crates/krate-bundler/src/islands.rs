@@ -1590,14 +1590,17 @@ fn extract_in(
     // the server runtime's built-in tags.
     let mut prelude = String::new();
     if server {
-        let tags = krate_jseval::implicit_jsx_tags(&semantic)
+        // Server bundles give @krate/runtime the `Icon` that has the icons.
+        let (icon, tags): (Vec<_>, Vec<_>) = krate_jseval::implicit_jsx_tags(&semantic)
             .into_iter()
-            .collect::<Vec<_>>();
-        if !tags.is_empty() {
-            prelude = format!(
-                "import {{ {} }} from \"@krate/runtime/server\";\n",
-                tags.join(", ")
-            );
+            .partition(|t| *t == "Icon");
+        for (tags, from) in [(tags, "@krate/runtime/server"), (icon, "@krate/runtime")] {
+            if !tags.is_empty() {
+                prelude.push_str(&format!(
+                    "import {{ {} }} from \"{from}\";\n",
+                    tags.join(", ")
+                ));
+            }
         }
     }
     out.code = Some(format!("{prelude}{ISLAND_IMPORT}{body}"));
@@ -1731,7 +1734,7 @@ fn first_tag_end(s: &str) -> Option<usize> {
     None
 }
 
-fn line_col(source: &str, offset: u32) -> (i64, i64) {
+pub(crate) fn line_col(source: &str, offset: u32) -> (i64, i64) {
     let before = &source[..(offset as usize).min(source.len())];
     let line = before.matches('\n').count() as i64 + 1;
     let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) as i64 + 1;

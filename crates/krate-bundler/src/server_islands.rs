@@ -1191,6 +1191,10 @@ pub(crate) fn prerender(
         Err(_) if slotted => bundle(false),
         r => r,
     };
+    let bundled = bundled.and_then(|mut o| {
+        crate::server_icons::fill(cfg, &group, &mut o, compiler)?;
+        Ok(o)
+    });
     let out = match bundled {
         Ok(o) => o,
         Err(errs) => {

@@ -270,6 +270,16 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// An icon for the server bundle of `pages` (see the `server_icons`
+    /// module): Ok(None) without icons, Err when it does not exist.
+    fn server_icon(
+        &self,
+        _pages: &[&Page],
+        _name: &str,
+    ) -> Result<Option<crate::ServerIcon>, String> {
+        Ok(None)
+    }
+
     /// Take responsibility for a final, minified document in this generation.
     /// Returning false leaves the usual on-disk write in place.
     fn defer_html(&self, _page: &Page, _html: &str) -> bool {

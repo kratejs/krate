@@ -1628,6 +1628,11 @@ Method:
     with only the handlers of its props is one per use (`prop_events.rs`).
     Tests: bundler `async_islands` (`client_components_*`,
     `a_client_page_*`, `only_the_server_tree_*`, `handlers_from_props_*`).
+  - `<Icon>` in server bundles (`crates/krate-bundler/src/
+    server_icons.rs`; Go leaves an empty span): the bundle carries the
+    icons its modules can name, filled in after bundling, with the static
+    render's markup and KR8840 for a name on a tag that does not exist.
+    Test: `icons_in_pages_rendered_by_a_server_bundle`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,

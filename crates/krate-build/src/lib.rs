@@ -2289,6 +2289,27 @@ impl PageHooks for Hooks {
         Some(serde_json::json!([attrs, icon.inner]))
     }
 
+    fn server_icon(
+        &self,
+        pages: &[&Page],
+        name: &str,
+    ) -> Result<Option<krate_bundler::ServerIcon>, String> {
+        let file = (!name.contains(':'))
+            .then(|| self.icons.local_path(name))
+            .flatten();
+        if let (Some(cache), Some(path)) = (&self.cache, &file) {
+            for page in pages {
+                cache.record_builtin_input(page, path);
+            }
+        }
+        let icon = self.icons.resolve(name)?;
+        Ok(Some(krate_bundler::ServerIcon {
+            attrs: icon.base_attrs(),
+            inner: icon.inner.clone(),
+            file,
+        }))
+    }
+
     fn builtin(
         &self,
         page: &Page,

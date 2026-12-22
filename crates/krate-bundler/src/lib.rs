@@ -53,6 +53,7 @@ pub mod scene3d;
 mod scope_names;
 mod scope_parts;
 pub mod server;
+mod server_icons;
 pub mod server_islands;
 mod show_if;
 mod signals;
@@ -70,6 +71,7 @@ pub use bundler::{
     SourceTransform,
 };
 pub use cache::{BuildCache, CachedModule};
+pub use server_icons::ServerIcon;
 pub use rolldown_backend::{RolldownBundler, RolldownThreads};
 pub use sources::{HostProvider, ModuleSource};
 pub use tiers::{Tier, TierAnalyzer};
