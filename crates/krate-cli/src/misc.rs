@@ -709,7 +709,7 @@ pub fn inspect(cli: &Cli) -> ExitCode {
         Ok(r) if r.succeeded() => r,
         Ok(krate_build::BuildReport { diagnostics, .. })
         | Err(krate_build::BuildFailure { diagnostics }) => {
-            krate_diag::err!("{}", krate_diag::format_diagnostics(&diagnostics));
+            crate::cli::report(&project.root, &diagnostics);
             return fail("Build error", "the build failed");
         }
     };

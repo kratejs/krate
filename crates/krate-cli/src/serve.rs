@@ -88,19 +88,19 @@ pub fn run(cli: &Cli) -> ExitCode {
         match project.build(&builder, &krate_build::BuildOptions::default()) {
             Ok(report) if report.succeeded() => {
                 if !report.diagnostics.is_empty() {
-                    krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
+                    crate::cli::report(&project.root, &report.diagnostics);
                 }
                 krate_diag::outln!(
                     "{C_BOLD}{C_GREEN}  Build complete. Starting server...{C_RESET}"
                 );
             }
             Ok(report) => {
-                krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
+                crate::cli::report(&project.root, &report.diagnostics);
                 krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
                 return ExitCode::FAILURE;
             }
             Err(failure) => {
-                krate_diag::errln!("{}", krate_diag::format_diagnostics(&failure.diagnostics));
+                crate::cli::report(&project.root, &failure.diagnostics);
                 krate_diag::errln!(
                     "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
                 );

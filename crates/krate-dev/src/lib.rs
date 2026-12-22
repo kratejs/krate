@@ -220,11 +220,12 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     builder.verbose = opts.verbose;
     let session = Arc::new(
         DevSession::open(builder, out.clone())
-            .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
+            .map_err(|d| krate_diag::report::for_terminal(&root, &d))?,
     );
-    for d in session.scan_diagnostics.read().expect("scan").iter() {
-        krate_diag::errln!("  {C_YELLOW}warning{C_RESET} {}", site::diag_line(d));
-    }
+    krate_diag::err!(
+        "{}",
+        krate_diag::report::for_terminal(&root, &session.scan_diagnostics.read().expect("scan"))
+    );
 
     // Watch before anything is read for a page: every later edit is seen.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<watch::Batch>();
@@ -276,9 +277,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             }
             Ok(Err(d)) => {
                 krate_diag::errln!("  {C_RED}API routes failed to build{C_RESET}");
-                for x in &d {
-                    krate_diag::errln!("    {}", site::diag_line(x));
-                }
+                krate_diag::err!("{}", krate_diag::report::for_terminal(&root, &d));
             }
             Err(e) => return Err(format!("building the API routes: {e}")),
         }
@@ -307,9 +306,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             Ok(Ok(_)) => Vec::new(),
             Ok(Err(d)) => {
                 krate_diag::errln!("  {C_RED}Go API Compilation Error{C_RESET}");
-                for x in &d {
-                    krate_diag::errln!("    {}", site::diag_line(x));
-                }
+                krate_diag::err!("{}", krate_diag::report::for_terminal(&root, &d));
                 d
             }
             Err(e) => return Err(format!("building the Go API routes: {e}")),

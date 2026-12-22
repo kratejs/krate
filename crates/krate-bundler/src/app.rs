@@ -2119,6 +2119,7 @@ fn compile_page_in<'a>(
                     "install the package (it is not in node_modules), or check the spelling of its name"
                 };
                 let d = Diagnostic::error(format!("could not resolve {:?}", r.specifier))
+                    .with_code("KR1002")
                     .with_span(m.path, m.line_of(r.start) as i64, m.col_of(r.start) as i64)
                     .with_hint(hint);
                 // A lazy import that is missing fails when it runs.
@@ -2155,11 +2156,11 @@ fn compile_page_in<'a>(
                 .chars()
                 .count() as i64
                 + 1;
-            diagnostics.push(Diagnostic::error(e.message.clone()).with_span(
-                path.as_str(),
-                line,
-                col,
-            ));
+            diagnostics.push(
+                Diagnostic::error(e.message.clone())
+                    .with_code("KR1001")
+                    .with_span(path.as_str(), line, col),
+            );
         }
     }
     // A page that failed to parse is compiled by the client compiler for
@@ -2397,6 +2398,12 @@ fn compile_page_in<'a>(
                 if krate_frontend::graph::module_info(m.program, m.source, m.path)
                     .exports
                     .has_default => {}
+            Err(krate_ir::CompileError::NoEntry { path }) => diagnostics.push(
+                Diagnostic::error("this page has no default-exported component to render")
+                    .with_code("KR1003")
+                    .with_span(path, 0, 0)
+                    .with_hint("add `export default function Page() { ... }`, or move the file out of the pages directory"),
+            ),
             Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
                 page.source.to_string_lossy(),
                 0,

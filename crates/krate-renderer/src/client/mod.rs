@@ -154,7 +154,8 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
         e.message.to_string(),
         e.help.as_deref().unwrap_or(""),
         &source[line_start..line_end],
-    );
+    )
+    .with_code("KR1001");
     if d.hint.is_empty()
         && let Some(second) = labels.get(1)
     {
@@ -223,94 +224,95 @@ pub fn compile_module_full(
     renderers: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     krate_frontend::with_allocator(|alloc| {
-    let source_type = client_source_type(path);
-    let ret = Parser::new(alloc, source, source_type).parse();
-    if ret.diagnostics.has_errors() {
-        return Err(ret
-            .diagnostics
-            .errors()
-            .map(|e| syntax_error(path, source, e))
-            .collect());
-    }
-    let mut program = ret.program;
-    // The TypeScript transform needs evaluated enum members.
-    let scoping = SemanticBuilder::new()
-        .with_enum_eval(true)
-        .build(&program)
-        .semantic
-        .into_scoping();
+        let source_type = client_source_type(path);
+        let ret = Parser::new(alloc, source, source_type).parse();
+        if ret.diagnostics.has_errors() {
+            return Err(ret
+                .diagnostics
+                .errors()
+                .map(|e| syntax_error(path, source, e))
+                .collect());
+        }
+        let mut program = ret.program;
+        // The TypeScript transform needs evaluated enum members.
+        let scoping = SemanticBuilder::new()
+            .with_enum_eval(true)
+            .build(&program)
+            .semantic
+            .into_scoping();
 
-    // TypeScript only: JSX is lowered below.
-    let mut options = TransformOptions::default();
-    options.jsx.jsx_plugin = false;
-    options.jsx.display_name_plugin = false;
-    options.jsx.refresh = None;
-    let tr = Transformer::new(alloc, Path::new(path), &options)
-        .build_with_scoping(scoping, &mut program);
-    if tr.diagnostics.has_errors() {
-        return Err(tr
-            .diagnostics
-            .errors()
-            .map(|e| syntax_error(path, source, e))
-            .collect());
-    }
+        // TypeScript only: JSX is lowered below.
+        let mut options = TransformOptions::default();
+        options.jsx.jsx_plugin = false;
+        options.jsx.display_name_plugin = false;
+        options.jsx.refresh = None;
+        let tr = Transformer::new(alloc, Path::new(path), &options)
+            .build_with_scoping(scoping, &mut program);
+        if tr.diagnostics.has_errors() {
+            return Err(tr
+                .diagnostics
+                .errors()
+                .map(|e| syntax_error(path, source, e))
+                .collect());
+        }
 
-    let semantic = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&program)
-        .semantic;
-    let globals = global_reads(&program, &semantic);
-    let imports = api::ApiImports::collect(&program);
-    let mut fns = scan::scan(&program, &semantic, &imports);
-    fns.id_sites = krate_ir::ir::id_sites(root, path, &semantic, |e| {
-        imports.api_of(semantic.scoping(), e) == Some(api::Api::UseId)
-    });
-    let mutable = scan::mutable_module_bindings(&semantic);
-    let contexts = scan::context_bindings(&program, &semantic, &imports);
-    let (local_imports, package_imports) = import_bindings(&program);
-    let mut inherited = rustc_hash::FxHashMap::default();
-    let mut row_functions = rustc_hash::FxHashMap::default();
-    let scope = semantic.scoping();
-    for node in semantic.nodes().iter() {
-        if let oxc_ast::AstKind::Class(class) = node.kind()
-            && let Some(Expression::Identifier(id)) = class
-                .heritage
-                .as_ref()
-                .map(|h| h.expression.without_parentheses())
-            && let Some(sym) = id
-                .reference_id
-                .get()
-                .and_then(|r| scope.get_reference(r).symbol_id())
-            && let oxc_ast::AstKind::Class(base) =
-                semantic.nodes().kind(scope.symbol_declaration(sym))
-            && let Some(&pure) = fns.classes.get(&base.span.start)
-        {
-            fns.classes.insert(class.span.start, pure);
-            let mut members = Vec::new();
-            for member in base
-                .body
-                .body
-                .iter()
-                .chain(inherited.get(&base.span.start).into_iter().flatten())
+        let semantic = SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&program)
+            .semantic;
+        let globals = global_reads(&program, &semantic);
+        let imports = api::ApiImports::collect(&program);
+        let mut fns = scan::scan(&program, &semantic, &imports);
+        fns.id_sites = krate_ir::ir::id_sites(root, path, &semantic, |e| {
+            imports.api_of(semantic.scoping(), e) == Some(api::Api::UseId)
+        });
+        let mutable = scan::mutable_module_bindings(&semantic);
+        let contexts = scan::context_bindings(&program, &semantic, &imports);
+        let (local_imports, package_imports) = import_bindings(&program);
+        let mut inherited = rustc_hash::FxHashMap::default();
+        let mut row_functions = rustc_hash::FxHashMap::default();
+        let scope = semantic.scoping();
+        for node in semantic.nodes().iter() {
+            if let oxc_ast::AstKind::Class(class) = node.kind()
+                && let Some(Expression::Identifier(id)) = class
+                    .heritage
+                    .as_ref()
+                    .map(|h| h.expression.without_parentheses())
+                && let Some(sym) = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| scope.get_reference(r).symbol_id())
+                && let oxc_ast::AstKind::Class(base) =
+                    semantic.nodes().kind(scope.symbol_declaration(sym))
+                && let Some(&pure) = fns.classes.get(&base.span.start)
             {
-                let Some(name) = member.static_name() else {
-                    continue;
-                };
-                if class.body.body.iter().any(|own| {
-                    own.r#static() == member.r#static() && own.static_name().as_ref() == Some(&name)
-                }) {
-                    continue;
+                fns.classes.insert(class.span.start, pure);
+                let mut members = Vec::new();
+                for member in base
+                    .body
+                    .body
+                    .iter()
+                    .chain(inherited.get(&base.span.start).into_iter().flatten())
+                {
+                    let Some(name) = member.static_name() else {
+                        continue;
+                    };
+                    if class.body.body.iter().any(|own| {
+                        own.r#static() == member.r#static()
+                            && own.static_name().as_ref() == Some(&name)
+                    }) {
+                        continue;
+                    }
+                    members.push(member.clone_in_with_semantic_ids(alloc));
                 }
-                members.push(member.clone_in_with_semantic_ids(alloc));
+                inherited.insert(class.span.start, members);
             }
-            inherited.insert(class.span.start, members);
-        }
-        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
-            && node.scope_id() == scope.root_scope_id()
-        {
-            fns.module_elements.insert(el.span.start);
-        }
-        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+            if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+                && node.scope_id() == scope.root_scope_id()
+            {
+                fns.module_elements.insert(el.span.start);
+            }
+            if let oxc_ast::AstKind::JSXElement(el) = node.kind()
             && matches!(el.opening_element.name.get_identifier_name().as_deref(), Some("title" | "meta" | "link"))
             && semantic.nodes().ancestor_kinds(node.id()).any(|ancestor| {
                 matches!(ancestor, oxc_ast::AstKind::JSXElement(parent) if matches!(parent.opening_element.name.get_identifier_name().as_deref(), Some("svg" | "math" | "noscript")))
@@ -318,145 +320,145 @@ pub fn compile_module_full(
         {
             fns.foreign_metadata.insert(el.span.start);
         }
-        let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
-            continue;
-        };
-        let Some(member) = call.callee.as_member_expression() else {
-            continue;
-        };
-        if member.static_property_name().and_then(|n| n.as_str()) != Some("map") {
-            continue;
-        }
-        let [Argument::Identifier(id)] = call.arguments.as_slice() else {
-            continue;
-        };
-        let Some(sym) = id
-            .reference_id
-            .get()
-            .and_then(|r| scope.get_reference(r).symbol_id())
-        else {
-            continue;
-        };
-        if row_functions.contains_key(&sym) {
-            continue;
-        }
-        if scope.symbol_is_mutated(sym) {
-            continue;
-        }
-        let decl = semantic.nodes().kind(scope.symbol_declaration(sym));
-        let callback = match decl {
-            oxc_ast::AstKind::Function(f) if !f.r#async && !f.generator && f.body.is_some() => {
-                let body = f.body.as_ref().expect("body");
-                if !matches!(body.statements.as_slice(), [Statement::ReturnStatement(_)]) {
-                    continue;
+            let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
+                continue;
+            };
+            let Some(member) = call.callee.as_member_expression() else {
+                continue;
+            };
+            if member.static_property_name().and_then(|n| n.as_str()) != Some("map") {
+                continue;
+            }
+            let [Argument::Identifier(id)] = call.arguments.as_slice() else {
+                continue;
+            };
+            let Some(sym) = id
+                .reference_id
+                .get()
+                .and_then(|r| scope.get_reference(r).symbol_id())
+            else {
+                continue;
+            };
+            if row_functions.contains_key(&sym) {
+                continue;
+            }
+            if scope.symbol_is_mutated(sym) {
+                continue;
+            }
+            let decl = semantic.nodes().kind(scope.symbol_declaration(sym));
+            let callback = match decl {
+                oxc_ast::AstKind::Function(f) if !f.r#async && !f.generator && f.body.is_some() => {
+                    let body = f.body.as_ref().expect("body");
+                    if !matches!(body.statements.as_slice(), [Statement::ReturnStatement(_)]) {
+                        continue;
+                    }
+                    Expression::new_arrow_function_expression(
+                        f.span,
+                        false,
+                        None,
+                        f.params.clone_in_with_semantic_ids(alloc),
+                        None,
+                        ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(alloc)),
+                        &build::Gen::new(alloc),
+                    )
                 }
-                Expression::new_arrow_function_expression(
-                    f.span,
-                    false,
-                    None,
-                    f.params.clone_in_with_semantic_ids(alloc),
-                    None,
-                    ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(alloc)),
-                    &build::Gen::new(alloc),
-                )
-            }
-            oxc_ast::AstKind::VariableDeclarator(d) => {
-                let Some(e @ Expression::ArrowFunctionExpression(_)) = d.init.as_ref() else {
-                    continue;
-                };
-                e.clone_in_with_semantic_ids(alloc)
-            }
-            _ => continue,
-        };
-        row_functions.insert(sym, callback);
-    }
-    let scoping = semantic.into_scoping();
+                oxc_ast::AstKind::VariableDeclarator(d) => {
+                    let Some(e @ Expression::ArrowFunctionExpression(_)) = d.init.as_ref() else {
+                        continue;
+                    };
+                    e.clone_in_with_semantic_ids(alloc)
+                }
+                _ => continue,
+            };
+            row_functions.insert(sym, callback);
+        }
+        let scoping = semantic.into_scoping();
 
-    let mut lw = lower::Lower::new(
-        build::Gen::new(alloc),
-        &scoping,
-        &imports,
-        &fns,
-        &mutable,
-        &contexts,
-        path,
-        source,
-    );
-    lw.inherited = inherited;
-    lw.row_functions = row_functions;
-    lw.local_imports = local_imports;
-    lw.reactive = scan::reactive_module_bindings(&program);
-    for stmt in &program.body {
-        if let Statement::ImportDeclaration(d) = stmt {
-            for spec in d.specifiers.iter().flatten() {
-                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && reactive_imports.contains(s.local.name.as_str())
-                    && let Some(sym) = s.local.symbol_id.get()
-                {
-                    lw.reactive.insert(sym);
+        let mut lw = lower::Lower::new(
+            build::Gen::new(alloc),
+            &scoping,
+            &imports,
+            &fns,
+            &mutable,
+            &contexts,
+            path,
+            source,
+        );
+        lw.inherited = inherited;
+        lw.row_functions = row_functions;
+        lw.local_imports = local_imports;
+        lw.reactive = scan::reactive_module_bindings(&program);
+        for stmt in &program.body {
+            if let Statement::ImportDeclaration(d) = stmt {
+                for spec in d.specifiers.iter().flatten() {
+                    if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                        && reactive_imports.contains(s.local.name.as_str())
+                        && let Some(sym) = s.local.symbol_id.get()
+                    {
+                        lw.reactive.insert(sym);
+                    }
                 }
             }
         }
-    }
-    lw.package_imports = package_imports;
-    lw.renderers = renderers.clone();
-    if !root.as_os_str().is_empty() {
-        lw.context_site = Some(context_site(root, path));
-    }
-    lw.visit_program(&mut program);
+        lw.package_imports = package_imports;
+        lw.renderers = renderers.clone();
+        if !root.as_os_str().is_empty() {
+            lw.context_site = Some(context_site(root, path));
+        }
+        lw.visit_program(&mut program);
 
-    let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();
-    let client: BTreeSet<String> = lw.client.iter().map(|s| (*s).to_owned()).collect();
-    let mut head = Vec::new();
-    if !runtime.is_empty() {
-        let names: Vec<(String, String)> = runtime
-            .iter()
-            .map(|n| (n.clone(), format!("{}{n}", lw.prefix)))
-            .collect();
-        let refs: Vec<(&str, &str)> = names
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        head.push(lw.g.import(RUNTIME_SPECIFIER, &refs));
-    }
-    if !client.is_empty() {
-        let names: Vec<(String, String)> = client
-            .iter()
-            .map(|n| (n.clone(), format!("{}${n}", lw.prefix)))
-            .collect();
-        let refs: Vec<(&str, &str)> = names
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
-    }
-    let icon_names = std::mem::take(&mut lw.icon_names);
-    let lazy_html = std::mem::take(&mut lw.lazy_html);
-    let diagnostics = std::mem::take(&mut lw.diagnostics);
-    let mut body = lw.g.vec_from(head);
-    body.extend(program.body.drain(..));
-    program.body = body;
-    let code = Codegen::new().build(&program).code;
-    let output = Parser::new(alloc, &code, SourceType::mjs()).parse();
-    let mut diagnostics_out = output.diagnostics;
-    if !diagnostics_out.has_errors() {
-        diagnostics_out = SemanticBuilder::new()
-            .with_check_syntax_error(true)
-            .build(&output.program)
-            .diagnostics;
-    }
-    if diagnostics_out.has_errors() {
-        return Err(diagnostics_out.errors().map(invalid_output(path)).collect());
-    }
-    Ok(ClientModule {
-        icon_names,
-        lazy_html,
-        code,
-        runtime,
-        client,
-        diagnostics,
-        globals,
-    })
+        let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();
+        let client: BTreeSet<String> = lw.client.iter().map(|s| (*s).to_owned()).collect();
+        let mut head = Vec::new();
+        if !runtime.is_empty() {
+            let names: Vec<(String, String)> = runtime
+                .iter()
+                .map(|n| (n.clone(), format!("{}{n}", lw.prefix)))
+                .collect();
+            let refs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            head.push(lw.g.import(RUNTIME_SPECIFIER, &refs));
+        }
+        if !client.is_empty() {
+            let names: Vec<(String, String)> = client
+                .iter()
+                .map(|n| (n.clone(), format!("{}${n}", lw.prefix)))
+                .collect();
+            let refs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
+        }
+        let icon_names = std::mem::take(&mut lw.icon_names);
+        let lazy_html = std::mem::take(&mut lw.lazy_html);
+        let diagnostics = std::mem::take(&mut lw.diagnostics);
+        let mut body = lw.g.vec_from(head);
+        body.extend(program.body.drain(..));
+        program.body = body;
+        let code = Codegen::new().build(&program).code;
+        let output = Parser::new(alloc, &code, SourceType::mjs()).parse();
+        let mut diagnostics_out = output.diagnostics;
+        if !diagnostics_out.has_errors() {
+            diagnostics_out = SemanticBuilder::new()
+                .with_check_syntax_error(true)
+                .build(&output.program)
+                .diagnostics;
+        }
+        if diagnostics_out.has_errors() {
+            return Err(diagnostics_out.errors().map(invalid_output(path)).collect());
+        }
+        Ok(ClientModule {
+            icon_names,
+            lazy_html,
+            code,
+            runtime,
+            client,
+            diagnostics,
+            globals,
+        })
     })
 }
 
@@ -471,64 +473,64 @@ pub fn hydration_entry(page_specifier: &str) -> ClientModule {
 /// the same calls take while hydrating, so the markup keeps them.
 pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) -> ClientModule {
     krate_frontend::with_allocator(|alloc| {
-    let g = build::Gen::new(alloc);
-    let page = ImportDeclarationSpecifier::new_import_default_specifier(
-        SPAN,
-        BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
-        &g,
-    );
-    let import_page = Statement::ImportDeclaration(ImportDeclaration::boxed(
-        SPAN,
-        Some(g.vec_from([page])),
-        StringLiteral::new(
+        let g = build::Gen::new(alloc);
+        let page = ImportDeclarationSpecifier::new_import_default_specifier(
             SPAN,
-            oxc_str::JSStr::from_str_in(page_specifier, &g),
-            None,
+            BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
             &g,
-        ),
-        None,
-        None,
-        ImportOrExportKind::Value,
-        &g,
-    ));
-    let ids = ids.filter(|ids| !ids.is_empty());
-    let mut helpers = vec![("hydrateRoot", "$$hydrateRoot")];
-    if ids.is_some() {
-        helpers.push(("krateHydrateIds", "$$krateHydrateIds"));
-    }
-    let import_client = g.import(CLIENT_SPECIFIER, &helpers);
-    let mut call = g.call(
-        g.id("$$hydrateRoot"),
-        vec![g.id("$Page"), g.object(vec![]), g.str("root")],
-    );
-    if let Some(ids) = ids {
-        call = g.call(
-            g.id("$$krateHydrateIds"),
-            vec![
-                g.array(ids.iter().map(|id| g.str(id)).collect()),
-                g.arrow(&[], call),
-            ],
         );
-    }
-    let program = Program::new(
-        SPAN,
-        SourceType::mjs(),
-        "",
-        g.vec(),
-        None,
-        g.vec(),
-        g.vec_from([import_page, import_client, g.expr_stmt(call)]),
-        &g,
-    );
-    ClientModule {
-        icon_names: BTreeSet::new(),
-        lazy_html: BTreeMap::new(),
-        code: Codegen::new().build(&program).code,
-        runtime: BTreeSet::new(),
-        client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
-        diagnostics: Vec::new(),
-        globals: BTreeSet::new(),
-    }
+        let import_page = Statement::ImportDeclaration(ImportDeclaration::boxed(
+            SPAN,
+            Some(g.vec_from([page])),
+            StringLiteral::new(
+                SPAN,
+                oxc_str::JSStr::from_str_in(page_specifier, &g),
+                None,
+                &g,
+            ),
+            None,
+            None,
+            ImportOrExportKind::Value,
+            &g,
+        ));
+        let ids = ids.filter(|ids| !ids.is_empty());
+        let mut helpers = vec![("hydrateRoot", "$$hydrateRoot")];
+        if ids.is_some() {
+            helpers.push(("krateHydrateIds", "$$krateHydrateIds"));
+        }
+        let import_client = g.import(CLIENT_SPECIFIER, &helpers);
+        let mut call = g.call(
+            g.id("$$hydrateRoot"),
+            vec![g.id("$Page"), g.object(vec![]), g.str("root")],
+        );
+        if let Some(ids) = ids {
+            call = g.call(
+                g.id("$$krateHydrateIds"),
+                vec![
+                    g.array(ids.iter().map(|id| g.str(id)).collect()),
+                    g.arrow(&[], call),
+                ],
+            );
+        }
+        let program = Program::new(
+            SPAN,
+            SourceType::mjs(),
+            "",
+            g.vec(),
+            None,
+            g.vec(),
+            g.vec_from([import_page, import_client, g.expr_stmt(call)]),
+            &g,
+        );
+        ClientModule {
+            icon_names: BTreeSet::new(),
+            lazy_html: BTreeMap::new(),
+            code: Codegen::new().build(&program).code,
+            runtime: BTreeSet::new(),
+            client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            diagnostics: Vec::new(),
+            globals: BTreeSet::new(),
+        }
     })
 }
 

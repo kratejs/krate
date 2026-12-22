@@ -205,8 +205,14 @@ function fixFor(app: KrateDev, i: Issue): FixChange | null {
   return list.find((c) => c.line === i.line) || list[0];
 }
 
+/** The docs entry of the code, as the terminal prints it. */
+export function docsLinkHTML(url: string): string {
+  if (!url.startsWith('https://')) return '';
+  return '<p class="docs"><a class="link" href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(url.slice(8)) + ' \u2197</a></p>';
+}
+
 function buildDetail(app: KrateDev, i: Issue, list: Issue[]): string {
-  const frame = app.frames.get(frameKey(i)) || null;
+  const frame = app.frames.get(frameKey(i)) || i.frame || null;
   const fix = fixFor(app, i);
   let html = '<div class="d-meta">';
   const info = i.code ? app.codes.get(i.code) : undefined;
@@ -244,6 +250,7 @@ function buildDetail(app: KrateDev, i: Issue, list: Issue[]): string {
   html += fileLine(app, i, frame?.file);
   html += codeFrameHTML(frame, i, fix ? 'expected ' + fix.to : '');
   if (i.hint) html += '<div class="hint">' + icon('lightbulb') + '<div>' + richText(i.hint) + '</div></div>';
+  if (i.docs) html += docsLinkHTML(i.docs);
   if (fix) {
     const fixable = list.filter((x) => x.kind === 'build' && x.code).length;
     const src = frame?.lines[fix.line - frame.start] ?? (fix.line === i.line ? i.source : undefined);

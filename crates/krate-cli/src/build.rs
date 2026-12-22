@@ -154,7 +154,7 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
     match result {
         Ok(report) => {
             if !report.diagnostics.is_empty() {
-                krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
+                crate::cli::report(&project.root, &report.diagnostics);
             }
             if flags.profile || std::env::var("KRATE_BUILD_TIMINGS").is_ok_and(|v| !v.is_empty()) {
                 for (stage, t) in &report.timings {
@@ -204,7 +204,7 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
             Some(report)
         }
         Err(failure) => {
-            krate_diag::errln!("{}", krate_diag::format_diagnostics(&failure.diagnostics));
+            crate::cli::report(&project.root, &failure.diagnostics);
             krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
             None
         }

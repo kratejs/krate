@@ -2,7 +2,7 @@
 //! terminal's size and its character set.
 
 use krate_diag::progress::View;
-use unicode_width::UnicodeWidthChar as _;
+use krate_diag::text::{cut, width as width_of};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -140,31 +140,6 @@ fn line(prefix: &str, node: &View, width: usize, style: Style) -> String {
         " ".repeat(gap),
         style.paint(COUNT, &count)
     )
-}
-
-fn width_of(s: &str) -> usize {
-    s.chars().map(|c| c.width().unwrap_or(0)).sum()
-}
-
-/// The text without control characters, cut to `width` columns.
-fn cut(text: &str, width: usize) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-    if width_of(&clean) <= width {
-        return clean;
-    }
-    let dots = ".".repeat(width.min(3));
-    let room = width - dots.len();
-    let mut out = String::new();
-    let mut used = 0;
-    for c in clean.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    out + &dots
 }
 
 #[cfg(test)]

@@ -2402,6 +2402,10 @@ command was compared with Go's for flags, exit codes and output.
   `krate_diag::term` decides once what the terminal can do, and everything
   prints through `krate_diag::console`; a test in krate-diag rejects a direct
   `println!` or a second terminal check in the crates of a build.
+- Every command, the dev server and the overlay show diagnostics through
+  `krate_diag::report`. KR1001 to KR1009 are new (syntax, imports, project
+  setup); the registry is kept in Rust from now on, and a test holds the codes
+  of the last Go release to what they were.
 - On Windows `selfexe.rs` frees the running krate.exe before the package
   manager runs; Go does not, and its upgrade cannot replace itself there.
 - On purpose not as Go: prereleases compare as semver (alpha.10 is newer than

@@ -11,7 +11,7 @@ use crate::cli::{C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, Cli, Project, fail};
 fn generate(project: &Project) -> bool {
     let found = project.builder().generate_types();
     if !found.is_empty() {
-        krate_diag::err!("{}", krate_diag::format_diagnostics(&found));
+        crate::cli::report(&project.root, &found);
     }
     let errors = found
         .iter()

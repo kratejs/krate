@@ -477,13 +477,7 @@ impl Inner {
                     ),
                     false,
                 );
-                for w in &r.built.warnings {
-                    hub.log(
-                        "krate",
-                        &format!("  {C_YELLOW}warning{C_RESET} {}", diag_line(w)),
-                        false,
-                    );
-                }
+                self.report(&r.built.warnings);
             }
             Err(f) => {
                 hub.log(
@@ -491,9 +485,7 @@ impl Inner {
                     &format!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}"),
                     true,
                 );
-                for d in &f.diagnostics {
-                    hub.log("krate", &format!("    {}", diag_line(d)), true);
-                }
+                self.report(&f.diagnostics);
             }
         }
         // The overlay's activity panel: one record per page build.
@@ -683,9 +675,7 @@ impl Inner {
                     }
                 }
                 Err(d) => {
-                    for x in &d {
-                        krate_diag::errln!("    {}", diag_line(x));
-                    }
+                    self.report(&d);
                     self.hub.send(
                         Kind::BuildError,
                         serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
@@ -1276,10 +1266,7 @@ impl Inner {
                     &format!("  {C_RED}Go API Compilation Error{C_RESET}"),
                     true,
                 );
-                for x in &d {
-                    self.hub
-                        .log("krate", &format!("    {}", diag_line(x)), true);
-                }
+                self.report(&d);
                 self.set_go_errors(d);
             }
             Err(_) => {}
@@ -1304,6 +1291,14 @@ impl Inner {
         true
     }
 
+    /// Prints diagnostics, and keeps them for the overlay's log panel.
+    fn report(&self, diags: &[Diagnostic]) {
+        if !diags.is_empty() {
+            let text = krate_diag::report::for_terminal(self.session.root(), diags);
+            self.hub.log("krate", text.trim_end(), true);
+        }
+    }
+
     async fn rebuild_server_routes(self: &Arc<Self>) {
         let session = self.session.clone();
         let res = tokio::task::spawn_blocking(move || session.build_server_routes()).await;
@@ -1324,9 +1319,7 @@ impl Inner {
                     &format!("  {C_RED}failed{C_RESET} API routes"),
                     true,
                 );
-                for x in &d {
-                    krate_diag::errln!("    {}", diag_line(x));
-                }
+                self.report(&d);
                 self.hub.send(
                     Kind::BuildError,
                     serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
@@ -1534,14 +1527,10 @@ impl Inner {
         let session = self.session.clone();
         match tokio::task::spawn_blocking(move || session.write_site_files(&heads)).await {
             Ok(Ok(warnings)) => {
-                for w in warnings {
-                    krate_diag::errln!("  {C_YELLOW}warning{C_RESET} {}", diag_line(&w));
-                }
+                self.report(&warnings);
             }
             Ok(Err(d)) => {
-                for x in d {
-                    krate_diag::errln!("  {C_RED}error{C_RESET} {}", diag_line(&x));
-                }
+                self.report(&d);
             }
             Err(_) => {}
         }
@@ -1583,14 +1572,15 @@ impl Inner {
             "<p>{} did not build. Fix the errors below; this page reloads when it builds.</p><pre style=\"white-space:pre-wrap\">",
             esc(&self.session.rel(&t.route.source))
         ));
-        for d in &f.diagnostics {
-            html.push_str(&esc(&diag_line(d)));
-            if !d.hint.is_empty() {
-                html.push_str("\n  hint: ");
-                html.push_str(&esc(&d.hint));
-            }
-            html.push_str("\n\n");
-        }
+        let text = krate_diag::report::render(
+            &f.diagnostics,
+            krate_diag::report::Style {
+                root: self.session.root(),
+                unicode: true,
+                width: 100,
+            },
+        );
+        html.push_str(&krate_diag::escape::html(&krate_diag::term::plain(&text)));
         html.push_str("</pre>");
         html.push_str(&self.session.bootstrap_tags());
         html.push_str("</body></html>");
@@ -1773,9 +1763,7 @@ impl Inner {
                 }
                 Err(f) => {
                     failed += 1;
-                    for d in &f.diagnostics {
-                        krate_diag::errln!("    {}", diag_line(d));
-                    }
+                    self.report(&f.diagnostics);
                     State::Failed(Arc::new(f))
                 }
             };
@@ -1944,6 +1932,8 @@ fn diag_json(ds: &[Diagnostic], session: &DevSession) -> serde_json::Value {
             } else {
                 session.rel(Path::new(&d.file))
             };
+            let path = session.root().join(&file);
+            let text = std::fs::read_to_string(&path).ok().filter(|_| d.line > 0);
             serde_json::json!({
                 "file": file,
                 "line": d.line,
@@ -1951,6 +1941,10 @@ fn diag_json(ds: &[Diagnostic], session: &DevSession) -> serde_json::Value {
                 "message": d.message,
                 "hint": d.hint,
                 "code": d.code,
+                "source": d.source,
+                "title": krate_diag::lookup(d.code.as_str()).map(|c| c.title),
+                "docs": krate_diag::report::docs_url(d.code.as_str()),
+                "frame": krate_diag::report::frame(d, text.as_deref()),
                 "severity": if d.severity == Severity::Error { "error" } else { "warning" },
             })
         })

@@ -299,9 +299,11 @@ impl Builder {
     pub fn app_config(&self) -> Result<AppConfig, Vec<Diagnostic>> {
         let runtime_dist = runtime_dist(&self.root).ok_or_else(|| {
             vec![
-                Diagnostic::error("@krate/runtime is not installed or not built").with_hint(
-                    "install @krate/runtime, or set KRATE_RUNTIME_DIST to its dist directory",
-                ),
+                Diagnostic::error("@krate/runtime is not installed or not built")
+                    .with_code("KR1004")
+                    .with_hint(
+                        "run your package manager's install; add @krate/runtime to package.json if it is not there",
+                    ),
             ]
         })?;
         let mut cfg = AppConfig::for_project(&self.root, runtime_dist);
@@ -705,10 +707,11 @@ impl Builder {
         }
         let planned = self.plan_pages(&route_files, &app, &mut diagnostics);
         if planned.is_empty() {
-            diagnostics.push(Diagnostic::error(format!(
-                "no pages in {}",
-                pages_dir.display()
-            )));
+            diagnostics.push(
+                Diagnostic::error(format!("no pages in {}", self.rel(&pages_dir)))
+                    .with_code("KR1007")
+                    .with_hint("create src/pages/index.tsx, or set pagesDir in krate.config.ts to the folder that has your pages"),
+            );
             return Err(diagnostics.into());
         }
         timings.push(("routes", t.elapsed()));

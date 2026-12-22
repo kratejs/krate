@@ -3,6 +3,7 @@ import { filterItems, fuzzyMatch, markRanges, routeItems, type RouteInfo } from 
 import { highlightLine, wordAt } from './highlight.js';
 import { commentRanges, componentPath, hydrationOf, hydrationStartOf, readTable, signalsOf, tierCounts, type CompRow } from './inspect.js';
 import { cleanMessage, copyForAI, frameText, isBuildWarning, issueFromDiagnostic, issueFromRuntime, issueFromServer, issueSummary, issuesFromDiagnostics } from './issues.js';
+import { codeFrameHTML, docsLinkHTML } from './modal.js';
 import { budgetHTML, buildDetail, buildHeadline, filterLogs, headChecks, pageIslands } from './panel.js';
 import { DEFAULT_SETTINGS, SETTINGS_KEY, kbd, loadSettings, nearestCorner, saveSettings, shortcutOf } from './settings.js';
 import { applyChange, serverSub } from './modal.js';
@@ -112,6 +113,20 @@ describe('issues', () => {
     expect(withTail.file).toBeUndefined();
     expect(issueSummary([b, { ...b, id: 'x', file: 'src/b.tsx' }])).toBe('2 issues in 2 files');
     expect(cleanMessage('Uncaught (in promise) Error: no', 'Error')).toBe('no');
+  });
+
+  it('takes the frame and docs link the terminal shows', () => {
+    const i = issueFromDiagnostic(
+      { message: 'm', code: 'KR1002', file: 'src/a.tsx', line: 2, col: 1, docs: 'https://krate.js.org/docs/x/#kr1002', frame: { start: 1, lines: ['<b>', 'import y'], line: 2, col: 1, len: 6 } },
+      0,
+      0,
+    );
+    expect(i.frame).toEqual({ file: 'src/a.tsx', lang: 'tsx', start: 1, lines: ['<b>', 'import y'] });
+    expect(codeFrameHTML(i.frame!, i)).toContain('&lt;');
+    expect(codeFrameHTML(i.frame!, i)).not.toContain('<b>');
+    expect(docsLinkHTML(i.docs!)).toContain('>krate.js.org/docs/x/#kr1002');
+    expect(docsLinkHTML('https://a/"><script>')).not.toContain('<script>');
+    expect(docsLinkHTML('javascript:alert(1)')).toBe('');
   });
 
   it('writes copy-for-AI markdown with location, frame, hint and stack', () => {

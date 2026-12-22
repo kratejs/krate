@@ -448,10 +448,15 @@ pub fn load_command(inv: &Invocation) -> Result<Loaded, String> {
             config,
             stderr,
         }),
-        Err(LoadFail::Config(e)) => Err(format!(
-            "{stderr}{C_RED}Config error:{C_RESET} {}\n",
-            format_config_error(&e)
-        )),
+        Err(LoadFail::Config(e)) => Err(match e.diagnostic {
+            Some(d) if d.line > 0 => {
+                let d = d.with_code("KR1005");
+                let root = args.get(1).map_or(".", String::as_str);
+                let root = paths::abs_from(&inv.cwd, root);
+                stderr + &krate_diag::report::for_terminal(std::path::Path::new(&root), &[d])
+            }
+            _ => format!("{stderr}{C_RED}Config error:{C_RESET} {}\n", e.message),
+        }),
         Err(LoadFail::Env(e)) => Err(format!("{stderr}{C_RED}Env error:{C_RESET} {e}\n")),
     }
 }

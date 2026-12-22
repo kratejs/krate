@@ -24,6 +24,13 @@ pub fn fail(label: &str, message: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Prints diagnostics.
+pub fn report(root: &Path, diags: &[krate_diag::Diagnostic]) {
+    if !diags.is_empty() {
+        krate_diag::err!("{}", krate_diag::report::for_terminal(root, diags));
+    }
+}
+
 /// The parsed command line. As in Go, flags may stand anywhere, every
 /// command accepts all of them and an unknown one is an error.
 pub struct Cli {

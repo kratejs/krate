@@ -43,12 +43,12 @@ pub fn run(cli: &Cli) -> ExitCode {
             ) {
                 Ok(r) if r.succeeded() => r,
                 Ok(r) => {
-                    krate_diag::err!("{}", krate_diag::format_diagnostics(&r.diagnostics));
+                    crate::cli::report(&project.root, &r.diagnostics);
                     krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
                     return ExitCode::FAILURE;
                 }
                 Err(f) => {
-                    krate_diag::err!("{}", krate_diag::format_diagnostics(&f.diagnostics));
+                    crate::cli::report(&project.root, &f.diagnostics);
                     krate_diag::errln!(
                         "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
                     );
@@ -60,7 +60,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     if let Some(r) = &report
         && !r.diagnostics.is_empty()
     {
-        krate_diag::err!("{}", krate_diag::format_diagnostics(&r.diagnostics));
+        crate::cli::report(&project.root, &r.diagnostics);
     }
     let mut cfg = match check::site::config(&project.config, &root, true) {
         Ok(c) => c,

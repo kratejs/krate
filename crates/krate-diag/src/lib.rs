@@ -8,7 +8,9 @@ pub mod docs;
 pub mod escape;
 pub mod paths;
 pub mod progress;
+pub mod report;
 pub mod term;
+pub mod text;
 
 use std::error::Error;
 use std::fmt;
@@ -210,6 +212,11 @@ impl Diagnostic {
         } else {
             format!("[{}] ", self.code)
         };
+        // Most messages about a whole file or project have no position.
+        if self.line == 0 && self.col == 0 {
+            let loc = if loc.is_empty() { loc } else { loc + " " };
+            return format!("{loc}{code}{}", self.message);
+        }
         format!("{loc}{}:{}: {code}{}", self.line, self.col, self.message)
     }
 }
