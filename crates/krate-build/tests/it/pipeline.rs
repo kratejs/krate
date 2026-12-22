@@ -2269,29 +2269,37 @@ fn a_build_reports_its_phases() {
     }
     let root = project("progress");
     link_runtime(&root);
-    let done = std::sync::atomic::AtomicBool::new(false);
     let listener = krate_diag::progress::listen();
-    let seen = std::thread::scope(|s| {
-        let sampler = s.spawn(|| {
-            let mut seen = std::collections::BTreeSet::new();
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                for p in krate_diag::progress::snapshot().children {
-                    assert!(p.done <= p.total, "{p:?}");
-                    seen.insert(p.name);
+    let mut seen = std::collections::BTreeSet::new();
+    let phases = ["pages", "client bundle", "compression", "publishing"];
+    // A phase of this small site may pass between two looks at the table.
+    for _ in 0..10 {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        seen.extend(std::thread::scope(|s| {
+            let sampler = s.spawn(|| {
+                let mut seen = std::collections::BTreeSet::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for p in krate_diag::progress::snapshot().children {
+                        assert!(p.done <= p.total, "{p:?}");
+                        seen.insert(p.name);
+                    }
                 }
-            }
-            seen
-        });
-        let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
-            .0
-            .expect("config");
-        let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(report.is_ok());
-        sampler.join().unwrap()
-    });
+                seen
+            });
+            let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+                .0
+                .expect("config");
+            let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(report.is_ok());
+            sampler.join().unwrap()
+        }));
+        if phases.iter().all(|p| seen.contains(*p)) {
+            break;
+        }
+    }
     drop(listener);
-    for phase in ["pages", "client bundle", "compression", "publishing"] {
+    for phase in phases {
         assert!(seen.contains(phase), "{phase} is not in {seen:?}");
     }
 }
