@@ -1,0 +1,16 @@
+[package]
+name = "krate-native-proto"
+description = "Contracts shared by the Krate Native shell and the krate native commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+bytes = "1"
+serde.workspace = true
+serde_json.workspace = true

@@ -2398,6 +2398,10 @@ parity script in one session. `check` includes the build (plugins and
 docs included). Every command is faster in Rust.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
+- **Status:** in progress. The feature table, crate layout and design decisions are in
+  [crates/krate-native/DESIGN.md](krate-native/DESIGN.md), which replaces the
+  outline below where they differ (GTK 3 with WebKitGTK 4.1 loaded at run time;
+  Go host code and native plugins stay supported, as child processes).
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.
 - **Dependencies:**

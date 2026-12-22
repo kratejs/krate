@@ -1,0 +1,325 @@
+# Krate Native in Rust: inventory and design
+
+This document covers the move of Krate Native (desktop apps in the system
+webview) from Go (`packages/native`, `packages/compiler/internal/native`,
+`packages/compiler/internal/build/native*.go`, `packages/compiler/cmd/krate/native*.go`)
+to Rust. The Go shell keeps shipping until every row of the feature table is
+`done`. Build and release scripts must not switch before that.
+
+Status words in the tables:
+
+- `done`: implemented, with tests that ran here (on Linux) and passed.
+- `partial`: some of it works; the note says what is missing or not yet shown.
+- `open`: not started.
+
+A row whose behaviour exists on macOS or Windows is not `done` until CI has run
+it there. Such a row says `partial (mac/win: ...)`.
+
+## 1. What stays as it is
+
+| Contract | Defined by | Consequence |
+| --- | --- | --- |
+| Host call protocol | `packages/native/PROTOCOL.md`, `wire/testdata` | Same frames, endpoints, error codes, stream and signal rules. The golden vectors are shared by Go, TypeScript and Rust. |
+| Page-side SDK | `packages/app` (TypeScript) | Not touched. Same ids, argument shapes and result shapes. |
+| `app.json` | `shell/manifest.go` | Same fields, defaults and refusals. |
+| App directory | `app.json`, `dist/`, `host/` | A directory built by the Go CLI runs in the Rust shell and the other way round. |
+| Go host programs | `gohost` child protocol | Still separate processes started by the shell: socket in `KRATE_GOHOST_SOCKET`, `ready` line, exit on stdin EOF, SDK over `KRATE_GOHOST_PARENT`. |
+| JavaScript host children and workers | `hostchild` | Same as above, plus `/__krate/hostchild/list`. |
+| Native plugins (Go packages) | `plugin`, `krate-plugin.json` | See section 6. |
+| Dev control channel | `krate-shell --dev`, stdin and stdout | Same commands and replies, so the Go and the Rust `krate native dev` can both drive either shell. |
+| Update feed, archives, signatures | `updater`, `krate-update-v1`, `krate-patch-v1` | An app updated by the Go tooling can move to a build made by the Rust tooling. |
+| Crash report files | `crashreport` | Same JSON files and directory, because Go host children write there too. |
+
+The `KRATE_SHELL` variable selects the shell in Go's own end-to-end tests
+(`packages/compiler/internal/build/native_e2e_*_test.go`). They are the
+acceptance suite for the Rust shell: same example apps, same page scripts,
+other binary.
+
+## 2. Crates
+
+| Crate | Kind | Holds | Must not depend on |
+| --- | --- | --- | --- |
+| `krate-native-proto` | lib | Wire codec, protocol error type, `app.json` model and validation, permission table and sets, SDK id table, update feed and signature formats, host transport addresses. No I/O beyond reading a frame. | tokio, any platform crate |
+| `krate-native-platform` | lib | The `App` and `Window` traits, capability types, pure logic (layout, chrome, remote policy, accelerators) and one module per OS. The only crate with `unsafe`. | the SDK, the JS engine |
+| `krate-shell` | lib and `krate-shell` binary | Scheme handler, registry, SDK areas, JS host, host children, workers, dev control, browser mode, updater client, crash reports. | oxc, the compiler crates |
+| `krate-native` | lib used by `krate-cli` | The `krate native` commands: check, init, dev, build, test, profile, package, sign, notarize, keygen, rollout, patch, plugin, doctor. | the platform crate |
+
+`krate-native-proto` is what the CLI and the shell share, so a manifest written
+by one and read by the other is one Rust type.
+
+`krate-shell` uses `rquickjs` (the version `krate-jseval` pins) and shares its
+polyfill sources, but not the crate itself: `krate-jseval` brings the oxc
+parser and transformer for TypeScript, and the shell only runs a bundle that
+the build has already compiled.
+
+## 3. Threads and ownership
+
+```
+main thread        UI loop (GTK, AppKit, Win32). Owns every widget and webview.
+tokio workers (2)  scheme requests, SDK functions, sockets, timers.
+js-host thread     the QuickJS runtime. Owns the VM; nothing else touches it.
+blocking pool      file system, SQLite, HTTP downloads, hashing.
+```
+
+- **UI thread.** Widgets are `!Send` and live in a table owned by the main
+  thread. Other threads hold a `UiThread` handle, which is `Send + Sync` and
+  offers `post(FnOnce)` and `call(FnOnce -> T)`. `call` returns a future and
+  runs in place when it is already on the main thread. Nothing on the main
+  thread waits for a worker.
+- **Requests.** The platform layer turns a webview request into a
+  `Request { method, path, headers, body, view }` and hands it to a
+  `Handler` with a `Responder`. The handler runs as a tokio task. A response
+  body is either complete bytes or a channel of chunks.
+- **Cancellation is dropping.** When a webview aborts a request, its body
+  receiver is dropped. The producer's next send fails, the task ends, and
+  everything it owned is dropped with it: calls, streams and subscriptions. The
+  explicit `/__krate/cancel` endpoint aborts the same tasks. Go carries a
+  context through every call for this.
+- **Backpressure.** Streams use a channel of capacity one, so a producer waits
+  until the webview took the previous frame, as in Go.
+- **JS host.** Commands go to the JS thread over a channel, and results come
+  back over oneshot channels. Timers and completed fetches are messages on the same
+  channel, so the VM needs no lock.
+- **Panics.** A host function that panics becomes an error frame with code
+  `panic` (the task's `JoinError`). Callbacks from C catch panics at the
+  boundary, because unwinding into GTK is undefined behaviour.
+
+## 4. Values on the wire
+
+Go reads and writes frames through a streaming encoder with hand-written code
+for every type. In Rust:
+
+- `Payload { json, blobs }` is one encoded value. The call endpoint splits a
+  batch with `serde_json::value::RawValue`, so arguments and results that are
+  only forwarded (to a Go host, a worker, or back) are never decoded.
+- `serde` derives do the typed work: `Payload::encode(&T)` and
+  `Payload::decode::<T>()`. Binary data is `bytes::Bytes` through a `Blob`
+  newtype and is not copied; dates are a `Date` newtype.
+- `Value` is the dynamic form (used by the JS host and by tests), with `Map`,
+  `Set`, dates and blobs.
+
+## 5. Bindings
+
+| OS | How | Loaded at run time | Linked |
+| --- | --- | --- | --- |
+| Linux | Own FFI tables over `libloading` (`dlopen`) for glib, gobject, gio, libsoup 3, GTK 3, WebKitGTK 4.1, X11. D-Bus through `zbus` (pure Rust). | All of the above. A missing library gives an error that names the package to install, and `--doctor` still runs. | libc only |
+| macOS | `objc2`, `objc2-foundation`, `objc2-app-kit`, `objc2-web-kit`, `block2` | Optional classes and selectors are looked up at run time | AppKit, WebKit and other frameworks that every Mac has |
+| Windows | `windows`, `webview2-com` | The WebView2 runtime itself (installed on the machine) | Import libraries that ship inside the crates; the WebView2 loader is static |
+
+Why WebKitGTK 4.1 with GTK 3 and not GTK 4 with WebKitGTK 6: it is what the Go
+shell runs on, the XEmbed tray and the `GtkPaned` split views need it, and
+distributions that ship 6.0 ship 4.1 too. The plan named GTK 4; staying on GTK 3 keeps
+behaviour equal while the language changes. The FFI table is one struct per
+ABI, so a GTK 4 table can come later.
+
+Why not the `gtk` and `webkit2gtk` crates: they need pkg-config and the
+development packages at build time, and a binary linked to WebKitGTK cannot
+start far enough to say that WebKitGTK is missing.
+
+**Build-time libraries.** Linux and Windows builds need no system libraries. The
+macOS build needs Apple's SDK for the framework stubs, which the Go shell did
+not need, because it looked frameworks up at run time. The cost is that a macOS shell
+cannot be linked on Linux without an SDK. It is accepted because `objc2` gives
+typed, reference-counted Objective-C where Go sends untyped messages, type
+checking still works from any OS (`cargo check --target`), and the release
+already builds the macOS packages of `krate` on macOS runners.
+
+**Cross-building an app** gets simpler for users. `krate native build --target`
+no longer compiles a shell: it takes the prebuilt one from the
+`@krate/core-<platform>` package of the target. Only Go host code is compiled,
+by Go, which cross-compiles.
+
+C code (QuickJS, SQLite) needs a C compiler for the target, as `krate` itself
+already does.
+
+## 6. Go host code, plugins and single-file releases
+
+Go links host code and plugins into the shell process of a release. A Rust
+shell cannot, so:
+
+- **Go host code** always runs as a host child, in dev and in release. The
+  generated child is the one dev builds use today. A Go panic no longer takes the
+  windows down with it.
+- **Plugins** run in the same kind of child. `plugin.Host` moves into the Go child
+  main; the shell receives the plugin's `Meta` and applies the namespace check, the
+  permission gate and the window scopes itself, so a plugin cannot widen them.
+  `Context` keeps its methods. Those that need the platform (`Dialogs`,
+  `Menus`, `Clipboard`, `Tray`, `Notifier`, `WindowControls`) forward over the
+  SDK socket. `Context.App()` and `Context.Window()` cannot return an in-process
+  object any more; what they can still do has to be listed in the plugin docs.
+- **One file per target.** `krate native build --release` appends the zipped app to
+  a copy of the prebuilt shell: after the ELF image on Linux, as a resource on
+  Windows, and as a Mach-O segment on macOS, where data after the image breaks
+  code signing. A host child that the app needs is stored in the archive and written
+  to the app's cache directory on first start, named by its hash and checked
+  before each start.
+
+## 7. Dependencies of the shell
+
+`tokio`, `hyper` (sockets and browser mode), `serde`, `serde_json`, `bytes`,
+`rquickjs`, `rusqlite` (bundled SQLite), `ureq` with `rustls` (updates, host
+`fetch`), `ring` (Ed25519, SHA-2), `zip`, `zbus` (Linux), `libloading` (Linux),
+`objc2*` (macOS), `windows` and `webview2-com` (Windows).
+
+Not carried over from Go: `esbuild` (only the compiler used it), `purego` and
+the hand-written D-Bus client and COM tables.
+
+## 8. Security rules carried over
+
+From `packages/native/SECURITY_REVIEW.md`. Each has a test that is ported before
+the code of its stage.
+
+| Rule | Where in Rust | Go test | Status |
+| --- | --- | --- | --- |
+| A request is identified by its webview, never by its header | `krate-shell::scheme` | `scheme/identity_test.go`, `shell/identify_test.go` | open |
+| A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | open |
+| Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | open |
+| Window and view ids are claimed in one step | `sdk::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | open |
+| A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | open |
+| Worker environments cannot inject code | `sdk::worker` | `TestStartRefusesLoaderAndShellEnv` | open |
+| A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | open |
+| Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
+| Static paths cannot leave the assets | `scheme::files` | `TestStaticRejectsTraversal` | open |
+| `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | open |
+| Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | open |
+| Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | open |
+| App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | open |
+| Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
+| Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
+| Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
+| Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | open |
+| Plugins stay in their namespace | `krate-shell::plugin` | `TestInstallEnforcesNamespace` | open |
+| `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | open |
+| Product names cannot inject into package files | `krate-native::pkg` | `TestProductNameCannotInjectOrEscape` | open |
+
+## 9. Feature table
+
+### Shell core
+
+| Feature | Go source | Go tests | Status |
+| --- | --- | --- | --- |
+| Wire codec, frames, golden vectors | `wire` | `wire/*_test.go` | done (`krate-native-proto/tests/golden.rs`) |
+| `app.json` parsing and validation | `shell/manifest.go` | `shell_test`, `permissions_test`, `icon_test` | open |
+| Static files, SPA fallbacks, 404, CSP | `scheme/static.go`, `shell/match.go` | `scheme/static_test.go` | open |
+| Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | open |
+| Streams | `scheme/stream.go` | `scheme/stream_test.go` | open |
+| Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | open |
+| Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | open |
+| Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
+| Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | open |
+| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | open |
+| Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | open |
+| Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
+| `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | open |
+| Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | open |
+| Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | open |
+| CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | open |
+
+### Host code
+
+| Feature | Go source | Go tests | Status |
+| --- | --- | --- | --- |
+| TypeScript host on QuickJS: functions, streams, signals | `hostjs` | `hostjs/*_test.go` | open |
+| Host `fetch`, crypto, timers, Web APIs | `jsruntime` | `jsruntime/webapi_test.go` | open |
+| Host calls the SDK (`__krateHost.call`) | `hostjs/bridge.go` | `bridge_test` | open |
+| Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | open |
+| Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | open |
+| Go host under Delve (`--debug-go`) | `shell/godebug.go` | `NativeDebugGoHostRestart` | open |
+| Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | open |
+| SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | open |
+| Native plugins | `plugin` | `plugin_test`, `NativePluginGUI` | open |
+
+### SDK areas (220 ids in `packages/native/sdk/ids.json`)
+
+| Area | Ids | Go source | Go tests | Linux | macOS | Windows |
+| --- | --- | --- | --- | --- | --- | --- |
+| permission | 1 | `sdk/permission` | `permission_test` | open | open | open |
+| window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | open | open | open |
+| chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | open | open | open |
+| dialog | 4 | `sdk/dialog` | GUI | open | open | open |
+| menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | open | open | open |
+| clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | open | open | open |
+| fs | 10 | `sdk/fs` | `fs_test` | open | open | open |
+| kv | 4 | `sdk/kv` | `kv_test` | open | open | open |
+| db | 3 | `sdk/db` | `db_test` | open | open | open |
+| os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | open | open | open |
+| notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
+| tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
+| shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
+| app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | open | open | open |
+| downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI` | open | open | open |
+| cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | open | open | open |
+| page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | open | open | open |
+| media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | open | open | open |
+| port | 5 | `sdk/port` | `broker_test` | open | open | open |
+| worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | open | open | open |
+| offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | open | open | open |
+| automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | open | open | open |
+| extension | 4 | `sdk/extension` | `GUIProcs` | open | open | open |
+| remote | 17 | `sdk/remote`, `platform/caps/remote.go` | `remote_test`, `NativeE2ERemoteGUI` | open | open | open |
+| badge and progress | 5 | `sdk/badge` | `NativeE2ESystemGUI` | open | open | open |
+| screen | 5 | `sdk/screen` | `NativeE2ESystemGUI` | open | open | open |
+| power | 6 | `sdk/power` | `NativeE2ESystemGUI` | open | open | open |
+| login | 2 | `sdk/login` | `NativeE2ESystemGUI` | open | open | open |
+| theme | 3 | `sdk/theme` | `NativeE2ESystemGUI` | open | open | open |
+| crash | 5 | `sdk/crash` | `NativeE2ESystemGUI` | open | open | open |
+| updater client | 8 | `sdk/updater`, `updater` | `updater_test` and others | open | open | open |
+
+### Platform behaviour without an SDK id
+
+| Feature | Go source | Go tests | Status |
+| --- | --- | --- | --- |
+| Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | open |
+| Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | open |
+| Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | open |
+| Accessibility names | `platform/*/a11y*` | `WindowIsNamedByItsTitle`, `GUIUIAWindowAndWebview*` | open |
+| Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | open |
+| Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | open |
+
+### `krate native` commands
+
+| Command | Go source | Go tests | Status |
+| --- | --- | --- | --- |
+| `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | open |
+| `init` (`--go`) | `internal/native/scaffold` | `NativeInitThenBuild` | open |
+| `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-go`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | open |
+| `build` (`--out`, `--target`, `--arch`, `--shell`, `--layout`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | open |
+| Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | open |
+| Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | open |
+| Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | open |
+| Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | open |
+| Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | open |
+| Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | open |
+| Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | open |
+| `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | open |
+| App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | open |
+| `test` | `internal/build/nativetest.go` | `RunNativeTestRunsNodeWithEnvironment` | open |
+| `profile` (`--memory`, `--browser`, `--idle`) | `internal/build/nativeprofile.go`, `nativememory.go` | `native_memory_test` | open |
+| `package`: .app, .zip, .dmg, .pkg, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | open |
+| `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | open |
+| `package`: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `internal/native/pkg` | `LinuxTarGzAndDeb`, `FlatpakFinishArgsFollowPermissions` | open |
+| `sign`, `notarize` | `internal/native/pkg` | `SignMacAppDeepSignsInnerFirst` | open |
+| `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
+| `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | open |
+| `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | open |
+
+## 10. Order of work
+
+1. `krate-native-proto` and the scheme handler, with the golden vectors and the
+   security tests of the scheme.
+2. The Linux platform layer with one window, and the `krate-shell` binary with
+   the dev control channel. First measurement against Go.
+3. The JS host, host children and the private SDK socket.
+4. SDK areas in the order of the table above, each with its Linux capability.
+   After each batch, the matching Go end-to-end test runs with `KRATE_SHELL`.
+5. The CLI: `init`, `check`, `build`, `dev`, `test`; then `--release`,
+   packaging, signing and updates; then `doctor`, `profile`, `plugin`.
+6. macOS and Windows layers, and the CI jobs that run the GUI tests there.
+7. Second measurement. Cut-over is a separate decision, taken when no row is
+   open.
+
+## 11. Measurements
+
+Method: `packages/native/BUDGETS.md` (cold start to the first load event,
+fastest of three; memory of the process tree 5 s after load; size of the
+stripped binary). None taken yet.
