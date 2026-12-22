@@ -241,12 +241,12 @@ the code of its stage.
 | Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | done (`krate-shell/src/inject.rs`, `krate-shell/src/chrome.rs`) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
 | Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | done (`krate-shell/tests/it/binary.rs`; Go's end-to-end test in Chromium) |
-| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`memory` is open) |
-| Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
+| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | done (`krate-shell/src/memory.rs`; the processes of WebView2 and WKWebView are only type-checked) |
+| Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page has no test of its own) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
 | `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (written, not tested) |
 | Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | partial (WebKit settings of the profiles) |
-| Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | open |
+| Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | partial (`krate-shell/src/reports.rs`; fatal signals are tested with a real shell on Linux; the exception filter of Windows is only type-checked) |
 | CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | open |
 
 ### Host code
@@ -294,12 +294,12 @@ system yet.
 | automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | done (Go's end-to-end test; WebKitGTK has no DevTools protocol) | partial (CI; Safari's Develop menu needs a hand) | partial (the DevTools protocol has no test there yet) |
 | extension | 4 | `sdk/extension` | `GUIProcs` | done (WebKitGTK has no extensions: `unsupported`) | partial (written, not tested) | partial (written, not tested) |
 | remote | 17 | `sdk/remote`, `platform/caps/remote.go` | `remote_test`, `NativeE2ERemoteGUI` | open | open | open |
-| badge and progress | 5 | `sdk/badge` | `NativeE2ESystemGUI` | open | open | open |
-| screen | 5 | `sdk/screen` | `NativeE2ESystemGUI` | open | open | open |
-| power | 6 | `sdk/power` | `NativeE2ESystemGUI` | open | open | open |
-| login | 2 | `sdk/login` | `NativeE2ESystemGUI` | open | open | open |
-| theme | 3 | `sdk/theme` | `NativeE2ESystemGUI` | open | open | open |
-| crash | 5 | `sdk/crash` | `NativeE2ESystemGUI` | open | open | open |
+| badge and progress | 5 | `sdk/badge` | `NativeE2ESystemGUI` | done (against a launcher of the test) | partial (type-checked; nobody has looked at the dock) | partial (type-checked; nobody has looked at the taskbar) |
+| screen | 5 | `sdk/screen` | `NativeE2ESystemGUI` | done (one display) | partial (CI) | partial (CI) |
+| power | 6 | `sdk/power` | `NativeE2ESystemGUI` | done (services of the test on a private bus; no machine was put to sleep) | partial (type-checked) | partial (type-checked) |
+| login | 2 | `sdk/login` | `NativeE2ESystemGUI` | done | partial (type-checked; `SMAppService` needs a signed bundle) | partial (type-checked) |
+| theme | 3 | `sdk/theme` | `NativeE2ESystemGUI` | done (a portal of the test) | partial (type-checked) | partial (type-checked) |
+| crash | 5 | `sdk/crash` | `NativeE2ESystemGUI` | done | partial (type-checked) | partial (type-checked) |
 | updater client | 8 | `sdk/updater`, `updater` | `updater_test` and others | open | open | open |
 
 ### Platform behaviour without an SDK id
@@ -344,8 +344,9 @@ system yet.
 
 Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
 `NativeE2EFilesGUI`, `NativeE2EPageGUI`, `NativeE2EViewsGUI`, `NativeE2EMediaGUI`,
-`NativeE2EProcsGUI` and `NativeE2EBrowser` (Chromium). These fail because their areas are open: `NativeE2ESystemGUI`
-(badge, screen, power, login, theme, crash) and `NativeE2ERemoteGUI` (remote).
+`NativeE2EProcsGUI`, `NativeE2ESystemGUI` and `NativeE2EBrowser` (Chromium). In
+`NativeE2ESystemGUI` the badge was `unsupported`, because the test display had no
+session bus. `NativeE2ERemoteGUI` fails because its area is open.
 
 ### Differences from Go on purpose
 
@@ -394,6 +395,24 @@ Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
   that lack the public one, so the delegate answers both.
 - The camera, microphone and location frameworks of macOS are loaded when an app
   first asks about them.
+- Positions of displays and windows have the same units, but the size of a window
+  is that of its content. `centerWindow` and `ofWindow` therefore take the outer
+  frame from the system on macOS and Windows.
+- The window of the shell that gets messages on Windows is a hidden top-level one: a
+  message-only window does not hear of displays, power and themes.
+- Windows stays awake through a power request with the reason in it, which any
+  thread can end. Go keeps a thread for `SetThreadExecutionState`.
+- The autostart entry of an AppImage names the image and not the program
+  inside, which is only mounted while the app runs. `Exec` is escaped twice, as the
+  specification asks, or a path with a dollar sign breaks it.
+- A panic that ends the shell is reported at once, with its stack. The Rust runtime
+  leaves no log for other ends, so a handler for fatal signals (an exception filter
+  on Windows) writes the one line that the next start turns into a report. A panic
+  in a host function is an error of the caller, and no crash.
+- In a crash report `goVersion` is empty unless a Go program wrote it, and the log of a
+  dead Go host says `host`, not `shell`.
+- A view whose process crashed is loaded again after the engine's callback has
+  returned.
 
 ## 10. Order of work
 
