@@ -1102,11 +1102,13 @@ fn prune_imports(source: &str, st: SourceType, imports: &[ImportBinding<'_>]) ->
     apply_edits(source, Span::new(0, source.len() as u32), &edits)
 }
 
-/// The specifier an island module imports `source` with: local files by
-/// absolute path (the island module is virtual), packages as written.
+/// The specifier an island module imports `source` with: files by absolute
+/// path (the island module is virtual), also between the files of an
+/// installed package, and packages as written.
 fn import_specifier(importer: &str, source: &str, tiers: &TierAnalyzer) -> String {
+    use krate_frontend::resolve::{in_node_modules, is_bare_specifier};
     match tiers.resolve(importer, source) {
-        Some(p) if !krate_frontend::resolve::in_node_modules(&p) => p,
+        Some(p) if !is_bare_specifier(source) || !in_node_modules(&p) => p,
         _ => source.to_owned(),
     }
 }

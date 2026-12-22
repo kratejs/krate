@@ -392,6 +392,43 @@ export default async function Page() {
     );
 }
 
+/// An installed package is a copy below node_modules, not a link to a folder
+/// outside it as in this workspace: its files import each other all the same.
+#[test]
+fn components_of_an_installed_package_import_each_other() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-installed");
+    let root = &cfg.root;
+    write(
+        root,
+        "node_modules/@krate/kit/package.json",
+        r#"{"name":"@krate/kit","version":"1.0.0","type":"module","exports":{".":"./src/index.ts"}}"#,
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/index.ts",
+        "export * from './button/button';\nexport * from './form/form';\n",
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/button/button.tsx",
+        "export function Button(props: any) { const { onClick, children, ...rest } = props; return <button {...rest} onClick={(e: any) => onClick && onClick(e)}>{children}</button>; }\n",
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/form/form.tsx",
+        "import { Button } from '../button/button';\nexport function Submit(props: any) { return <Button {...props} type=\"submit\" />; }\n",
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        "import { Submit } from '@krate/kit';\nexport default async function Page() {\n  const label = await Promise.resolve('Save it');\n  return <main><Submit title={label}>go</Submit></main>;\n}\n",
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
 #[test]
 fn async_island_builds_are_deterministic() {
     if !ready() {
