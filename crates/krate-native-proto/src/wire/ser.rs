@@ -194,7 +194,13 @@ struct Compound<'a> {
     first: Option<&'static str>,
     /// Closes the wrapper of an enum variant.
     variant: bool,
+    /// It was a number, which has no end.
+    number: bool,
 }
+
+/// How `serde_json` hands over a number of its own when a crate of the program
+/// turns on `arbitrary_precision`: as a struct with this field and its text.
+const NUMBER: &str = "$serde_json::private::Number";
 
 impl<'a> Compound<'a> {
     fn open(out: &'a mut Writer, bracket: char, variant: Option<&str>) -> Self {
@@ -211,6 +217,7 @@ impl<'a> Compound<'a> {
             len: 0,
             first: None,
             variant: variant.is_some(),
+            number: false,
         }
     }
 
@@ -233,6 +240,15 @@ impl<'a> Compound<'a> {
         self.out.json.push(':');
     }
 
+    /// Writes a number in the place of the object that it came as.
+    fn number<T: Serialize + ?Sized>(&mut self, text: &T) -> Result<(), WireError> {
+        let (text, _) = to_parts(text)?;
+        self.out.json.truncate(self.start);
+        self.out.json.push_str(text.trim_matches('"'));
+        self.number = true;
+        Ok(())
+    }
+
     fn end_list(self) {
         self.out.json.push(']');
         if self.variant {
@@ -241,6 +257,9 @@ impl<'a> Compound<'a> {
     }
 
     fn end_object(self) {
+        if self.number {
+            return;
+        }
         self.out.close_object(self.start, self.len, self.first);
         if self.variant {
             self.out.json.push('}');
@@ -426,6 +445,9 @@ macro_rules! structs {
                 key: &'static str,
                 value: &T,
             ) -> Result<(), WireError> {
+                if key == NUMBER {
+                    return self.number(value);
+                }
                 self.key(key);
                 value.serialize(&mut *self.out)
             }

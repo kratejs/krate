@@ -72,7 +72,8 @@ impl Test {
         let heard = async {
             loop {
                 tokio::select! {
-                    id = direct.recv() => return id,
+                    // Closed where every press is an event.
+                    Some(id) = direct.recv() => return Some(id),
                     event = self.events.recv() => match event {
                         Some(Event::Shortcut { id }) => return Some(id),
                         Some(_) => {}

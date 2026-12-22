@@ -30,7 +30,11 @@ impl Test {
 
     /// Waits for the window manager.
     pub async fn until(&self, w: WindowRef, what: &str, wanted: impl Fn(&WindowState) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        // macOS animates full screen, which takes its time without a graphics
+        // card.
+        let long = cfg!(target_os = "macos") && what.contains("full screen");
+        let limit = Duration::from_secs(if long { 40 } else { 10 });
+        let end = Instant::now() + limit;
         loop {
             let state = self.on_main(move |d| d.window_state(w)).await;
             let state = state.expect("a live window");

@@ -75,8 +75,8 @@ impl Test {
             let written = std::fs::read_to_string(&d.path).expect("the file");
             assert_eq!(written, content);
         }
-        // Another address: the name is that of the first link to the file.
-        for href in ["'/file?again'", blob] {
+        // Another address: the page finds the name by the first link to it.
+        for href in ["'/ctype?again'", blob] {
             self.eval(view, &click(href, "refused.txt")).await;
             assert_eq!(self.downloaded(view).await.state, DownloadState::Cancelled);
         }

@@ -43,12 +43,11 @@ fn is_zero(n: &i32) -> bool {
     *n == 0
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Split<V> {
-    #[serde(rename = "direction", default)]
+    #[serde(rename = "direction")]
     pub axis: Axis,
     /// The share of the first half; 0 means one half.
-    #[serde(default)]
     pub ratio: f64,
     /// The left or upper half.
     pub first: Layout<V>,
@@ -56,10 +55,58 @@ pub struct Split<V> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, try_from = "Either<V>")]
+#[serde(bound(deserialize = "V: Deserialize<'de>"))]
 pub enum Layout<V> {
     Split(Box<Split<V>>),
     Pane(Pane<V>),
+}
+
+/// The keys of both forms. An untagged enum would do, but it reads no numbers
+/// where a crate of the same program turns on `arbitrary_precision` of
+/// `serde_json`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(bound(deserialize = "V: Deserialize<'de>"))]
+struct Either<V> {
+    view: Option<V>,
+    #[serde(default)]
+    min_width: i32,
+    #[serde(default)]
+    min_height: i32,
+    #[serde(default)]
+    width: i32,
+    #[serde(default)]
+    height: i32,
+    #[serde(default)]
+    direction: Axis,
+    #[serde(default)]
+    ratio: f64,
+    first: Option<Box<Layout<V>>>,
+    second: Option<Box<Layout<V>>>,
+}
+
+impl<V> TryFrom<Either<V>> for Layout<V> {
+    type Error = &'static str;
+
+    fn try_from(e: Either<V>) -> Result<Self, Self::Error> {
+        match (e.view, e.first, e.second) {
+            (_, Some(first), Some(second)) => Ok(Self::Split(Box::new(Split {
+                axis: e.direction,
+                ratio: e.ratio,
+                first: *first,
+                second: *second,
+            }))),
+            (Some(view), None, None) => Ok(Self::Pane(Pane {
+                view,
+                min_width: e.min_width,
+                min_height: e.min_height,
+                width: e.width,
+                height: e.height,
+            })),
+            _ => Err("a layout has a view, or a first and a second half"),
+        }
+    }
 }
 
 /// Where a new view goes.

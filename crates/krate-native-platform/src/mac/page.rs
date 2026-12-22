@@ -20,9 +20,11 @@ use objc2_web_kit::{WKFindConfiguration, WKFindResult, WKPreferences, WKSnapshot
 use super::webview::Webview;
 use super::window::MacWindow;
 use super::{Mac, callback};
+use crate::AppHandle;
 use crate::dialog::Answer;
+use crate::main_only::MainOnly;
 use crate::page::{FindOptions, PdfOptions, ZoomKey, count_script};
-use crate::toolkit::{Core, Found};
+use crate::toolkit::{Core, Found, Native};
 use crate::{Error, Result};
 
 /// Points in an inch.
@@ -32,6 +34,12 @@ const POINTS: f64 = 72.0;
 struct Waiting {
     answer: Answer<Result<()>>,
     backgrounds: Option<(Retained<WKPreferences>, bool)>,
+}
+
+/// It goes to AppKit and comes back on the thread that printed.
+struct Job {
+    waiting: MainOnly<Waiting>,
+    handle: AppHandle,
 }
 
 define_class!(
@@ -48,12 +56,17 @@ define_class!(
         #[unsafe(method(printOperationDidRun:success:contextInfo:))]
         fn did_run(&self, _: &NSPrintOperation, printed: bool, waiting: *mut c_void) {
             // SAFETY: `print_file` made it, and AppKit calls this once.
-            let waiting = unsafe { Box::from_raw(waiting.cast::<Waiting>()) };
-            if let Some((preferences, before)) = &waiting.backgrounds {
-                print_backgrounds(preferences, *before);
-            }
-            let failed = || Error::failed("the print operation failed");
-            callback((), |_| (waiting.answer)(printed.then_some(()).ok_or_else(failed)));
+            let Job { waiting, handle } = *unsafe { Box::from_raw(waiting.cast::<Job>()) };
+            handle.post(move |_| {
+                let Some(waiting) = waiting.take() else {
+                    return;
+                };
+                if let Some((preferences, before)) = &waiting.backgrounds {
+                    print_backgrounds(preferences, *before);
+                }
+                let failed = || Error::failed("the print operation failed");
+                (waiting.answer)(printed.then_some(()).ok_or_else(failed));
+            });
         }
     }
 );
@@ -226,9 +239,14 @@ impl Webview {
                     (height - m.top - m.bottom) * POINTS,
                 ));
             }
-            let waiting = Box::new(Waiting {
+            let waiting = Waiting {
                 answer,
                 backgrounds: before.map(|b| (preferences, b)),
+            };
+            let handle = Mac::current().handle.clone();
+            let waiting = Box::new(Job {
+                waiting: MainOnly::new(waiting, handle.clone()),
+                handle,
             });
             let delegate = delegate(mtm);
             let delegate: &AnyObject = &delegate;

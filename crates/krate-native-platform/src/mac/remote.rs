@@ -13,8 +13,8 @@ use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
-    AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
-    msg_send, sel,
+    AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+    define_class, msg_send, sel,
 };
 use objc2_foundation::{
     NSData, NSError, NSMutableArray, NSMutableURLRequest, NSObject, NSString, NSURL,
@@ -377,6 +377,17 @@ fn trusting(space: &NSURLProtectionSpace) -> Option<Retained<NSURLCredential>> {
     }
 }
 
+/// WebKit hands out a stand-in that passes every message on to the real
+/// challenge, and has none of its methods. The checks of a debug build look for
+/// them.
+fn real(challenge: &NSURLAuthenticationChallenge) -> Retained<NSURLAuthenticationChallenge> {
+    // SAFETY: every object has this method. What takes the messages of a
+    // challenge is one.
+    let behind: Option<Retained<NSURLAuthenticationChallenge>> =
+        unsafe { msg_send![challenge, forwardingTargetForSelector: sel!(protectionSpace)] };
+    behind.unwrap_or_else(|| challenge.retain())
+}
+
 fn on_challenge(
     core: &Core<Mac>,
     view: ViewRef,
@@ -388,6 +399,7 @@ fn on_challenge(
         finish(&answer, Disposition::CancelAuthenticationChallenge, None);
         return;
     };
+    let challenge = real(challenge);
     let space = challenge.protectionSpace();
     let host = space.host().to_string().to_ascii_lowercase();
     let port = space.port();

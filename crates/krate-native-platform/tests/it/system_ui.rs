@@ -143,6 +143,11 @@ impl Test {
 
         let dir = std::env::temp_dir().join(format!("krate-dialog-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
+        // The dialogs give long names, and the directory for temporary files
+        // may have a short one or be a link.
+        let dir = dir.canonicalize().expect("a path");
+        let dir = dir.to_string_lossy();
+        let dir = PathBuf::from(dir.strip_prefix(r"\\?\").unwrap_or(&dir));
         let file = dir.join("picked file.TXT");
         std::fs::write(&file, "x").expect("a file");
         let open = FileDialog {

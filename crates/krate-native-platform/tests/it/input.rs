@@ -600,9 +600,23 @@ mod mac {
         let text = sample.await.map(|o| o.stdout).unwrap_or_default();
         let text = String::from_utf8_lossy(&text);
         println!("--- the main thread is busy");
-        let main = text.lines().skip_while(|l| !l.starts_with("Call graph"));
-        for line in main.take(90) {
-            println!("{line}");
+        // Only the first branch, whose end says what it waits for.
+        let frames = text.lines().skip_while(|l| !l.starts_with("Call graph"));
+        let frames = frames.skip(2).map(|l| {
+            let plain = l.trim_start_matches([' ', '+', '!', ':', '|']);
+            (l.len() - plain.len(), plain)
+        });
+        let mut depth = 0;
+        let mut branch = Vec::new();
+        for (at, frame) in frames {
+            if at <= depth || frame.is_empty() {
+                break;
+            }
+            depth = at;
+            branch.push(frame.chars().take(130).collect::<String>());
+        }
+        for frame in branch.iter().skip(branch.len().saturating_sub(45)) {
+            println!("  {frame}");
         }
     }
 

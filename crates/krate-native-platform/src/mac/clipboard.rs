@@ -55,7 +55,8 @@ pub fn write(entries: &[Entry]) -> Result<()> {
         let paths = clipboard::local_paths(&String::from_utf8_lossy(&list.data));
         let urls: Vec<_> = paths
             .iter()
-            .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())))
+            // Not `fileURLWithPath`, which takes the accents off their letters.
+            .filter_map(|p| NSURL::URLWithString(&NSString::from_str(&clipboard::file_uri(p))))
             .map(ProtocolObject::<dyn NSPasteboardWriting>::from_retained)
             .collect();
         if !board.writeObjects(&NSArray::from_retained_slice(&urls)) {
