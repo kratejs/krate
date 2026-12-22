@@ -143,7 +143,11 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
         keep_going: flags.keep_going,
         replace_out_dir: flags.replace_out_dir,
         clear_invalid_content: true,
-        measure_html: !flags.no_summary,
+        measure_html: if flags.table {
+            usize::MAX
+        } else {
+            summary::COMPARED_ROUTES
+        },
         trim_heap: Some(crate::trim_heap),
         ..Default::default()
     });
@@ -178,18 +182,13 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
                 }
             }
             print_checks(&report, verbose);
-            if !flags.no_summary {
-                let now = summary::measure(&builder.out_dir(), &report);
-                let last = summary::load(&project.root);
-                print!("{}", summary::table(&now, last.as_ref()));
-                if let Err(e) = summary::save(&project.root, &now)
-                    && verbose
-                {
-                    let _ = writeln!(
-                        stderr,
-                        "  {C_YELLOW}! could not save the build summary:{C_RESET} {e}"
-                    );
-                }
+            if let Err(e) = sizes(project, &builder.out_dir(), &report, flags.table)
+                && verbose
+            {
+                let _ = writeln!(
+                    stderr,
+                    "  {C_YELLOW}! could not save the sizes of this build:{C_RESET} {e}"
+                );
             }
             let pages = report.routes.len();
             if !report.succeeded() {
@@ -201,7 +200,8 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
                 return None;
             }
             println!(
-                "\n{C_BOLD}{C_GREEN}  Done! (built in {:.3}s){C_RESET}",
+                "{C_BOLD}{C_GREEN}  Done! {pages} {} (built in {:.3}s){C_RESET}",
+                if pages == 1 { "page" } else { "pages" },
                 start.elapsed().as_secs_f64()
             );
             Some(report)
@@ -218,8 +218,25 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
     }
 }
 
-/// The in-build quality gates: error findings (warnings too when
-/// verbose), then a one-line tally.
+/// Keeps the sizes of a build for the next one, and prints them with
+/// `--table`.
+fn sizes(project: &Project, out: &Path, report: &BuildReport, print: bool) -> std::io::Result<()> {
+    let root = &project.root;
+    if !print && report.routes.len() > summary::COMPARED_ROUTES {
+        return summary::forget(root);
+    }
+    let now = summary::measure(out, report);
+    if print {
+        println!("{}", summary::table(&now, summary::load(root).as_ref()));
+    }
+    summary::save(root, &now)
+}
+
+/// Budget warnings a build prints; `krate check` lists them all.
+const BUDGET_WARNINGS: usize = 25;
+
+/// The in-build quality gates: errors and what is over budget (every
+/// warning when verbose), then a one-line tally.
 fn print_checks(report: &BuildReport, verbose: bool) {
     use krate_build::check;
     let Some(run) = &report.checks else { return };
@@ -233,14 +250,28 @@ fn print_checks(report: &BuildReport, verbose: bool) {
         }
         return;
     }
+    let mut budget = 0;
     let shown: Vec<check::Finding> = run
         .findings
         .iter()
-        .filter(|f| verbose || f.severity == krate_config::checks::Severity::Error)
+        .filter(|f| {
+            if verbose || f.severity == krate_config::checks::Severity::Error {
+                return true;
+            }
+            let over = f.rule.ends_with("-budget");
+            budget += usize::from(over);
+            over && budget <= BUDGET_WARNINGS
+        })
         .cloned()
         .collect();
     if !shown.is_empty() {
         print!("{}", check::format(&shown, color));
+    }
+    if budget > BUDGET_WARNINGS {
+        println!(
+            "  {C_GRAY}... and {} more over budget; `krate check` lists them{C_RESET}",
+            budget - BUDGET_WARNINGS
+        );
     }
     let (e, w) = check::counts(&run.findings);
     println!(

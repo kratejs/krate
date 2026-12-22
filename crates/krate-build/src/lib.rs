@@ -84,8 +84,9 @@ pub struct BuildOptions {
     /// Match the standalone Go CLI on invalid collections. Live builds
     /// keep serving the previous generation.
     pub clear_invalid_content: bool,
-    /// Measure compressed HTML for the CLI summary while writing it.
-    pub measure_html: bool,
+    /// Measure compressed HTML for the CLI summary while writing it, on
+    /// sites of at most this many pages.
+    pub measure_html: usize,
     /// Returns freed heap memory to the OS. Called between stages, where
     /// a large build has just dropped much of what it held.
     pub trim_heap: Option<fn()>,
@@ -777,6 +778,7 @@ impl Builder {
             };
         let size = batch_size.unwrap_or(planned.len());
         let batched = size < planned.len();
+        let measure_html = planned.len() <= opts.measure_html;
         if batched
             && (page_hooks
                 || opts.keep_going
@@ -813,7 +815,7 @@ impl Builder {
                         compress.brotli.unwrap_or(true),
                         compress.gzip.unwrap_or(true),
                     ],
-                    opts.measure_html,
+                    measure_html,
                 )
                 .map_err(|e| vec![Diagnostic::error(format!("starting page writers: {e}"))])?,
             );
@@ -1172,7 +1174,7 @@ impl Builder {
                 let mut known = queue.flush(
                     dir,
                     files,
-                    opts.measure_html.then_some(&mut html_gzip),
+                    measure_html.then_some(&mut html_gzip),
                     &mut precompress,
                     compress.brotli.unwrap_or(true),
                     compress.gzip.unwrap_or(true),
@@ -1181,7 +1183,7 @@ impl Builder {
                     pipe.finish(
                         dir,
                         files,
-                        opts.measure_html.then_some(&mut html_gzip),
+                        measure_html.then_some(&mut html_gzip),
                         &mut precompress,
                         &mut known,
                     )?;

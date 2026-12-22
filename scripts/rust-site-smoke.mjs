@@ -429,13 +429,15 @@ await section('krate dev, edits', () =>
 
 let first;
 await section('krate build', async () => {
-  await cli(['build']);
+  const plain = await cli(['build']);
+  check(/  Done! \d+ pages \(built in /.test(plain) && !plain.includes('Total gzip'), 'build prints the page count and no size table', plain);
   first = tree(dist);
   const odd = Object.keys(first).filter((f) => /[\\:]|%5c/i.test(f));
   check(Object.keys(first).length > 20 && !odd.length, `the output has ${Object.keys(first).length} files with portable names`, odd.join('\n'));
   const leaks = Object.keys(first).filter((f) => /\.(html|js|css|json|xml)$/.test(f) && !f.startsWith('.krate/') && readFileSync(join(dist, f), 'utf8').includes(windows ? top.split('\\').at(-1) : top));
   check(!leaks.length, 'no published file has a path of this machine', leaks.join('\n'));
-  await cli(['build']);
+  const table = await cli(['build', '--table']);
+  check(table.includes('Total gzip  vs last') && table.includes('total shipped = '), 'build --table compares the sizes with the last build', table);
   const again = tree(dist);
   const differ = [...new Set([...Object.keys(first), ...Object.keys(again)])].filter((f) => !f.startsWith('.krate/') && first[f] !== again[f]);
   check(!differ.length, 'a second build gives the same files', differ.join('\n'));
@@ -556,8 +558,6 @@ if (pkg) {
   await cli(['plugin', 'add', '@smoke/krate-plugin@^1.0.0'], 0, env);
   const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
   check(calls === 'add @krate/runtime@9.9.9\nadd @smoke/krate-plugin@^1.0.0\n', 'upgrade and plugin add run the package manager', calls);
-  put('package.json', files['package.json']);
-  registry.close();
 
   // krate from node_modules replaces its own package. Windows does not let
   // the file of a running program be replaced.
@@ -587,6 +587,8 @@ if (pkg) {
     check(!moved().length, 'the next krate deletes it', moved().join('\n'));
   }
   rmSync(pkg, { recursive: true });
+  put('package.json', files['package.json']);
+  registry.close();
 });
 
 await section('krate deploy --target node', async () => {

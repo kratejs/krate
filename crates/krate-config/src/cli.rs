@@ -28,7 +28,8 @@ pub struct Flags {
     pub profile: bool,
     pub cpu_profile: String,
     pub mem_profile: String,
-    pub no_summary: bool,
+    /// `krate build --table`: print the size of every route.
+    pub table: bool,
     /// `--keep-going` and `--replace-out-dir` (`krate build`).
     pub keep_going: bool,
     pub replace_out_dir: bool,
@@ -94,6 +95,7 @@ const VALUED_FLAGS: &[&str] = &[
 /// Flags of `krate native` (which parses them itself) and flags that do
 /// nothing: accepted everywhere, as in Go.
 const OTHER_FLAGS: &[&str] = &[
+    "--no-summary",
     "--update-package",
     "--release",
     "--list",
@@ -179,7 +181,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--watch" => flags.watch = true,
             "--verbose" => flags.verbose = true,
             "--profile" => flags.profile = true,
-            "--no-summary" => flags.no_summary = true,
+            "--table" => flags.table = true,
             "--keep-going" => flags.keep_going = true,
             "--replace-out-dir" => flags.replace_out_dir = true,
             "--static-only" => flags.static_only = true,

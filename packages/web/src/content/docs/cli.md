@@ -87,7 +87,8 @@ krate build ./my-site
 | `--sourcemap` | Emit source maps for generated JS (also disables the build cache) |
 | `--no-dce` | Disable CSS/JS dead-code elimination |
 | `--precompress` | Write `.br` + `.gz` siblings for compressible assets even if `compress` turns them off (both are on by default) |
-| `--no-summary` | Do not print the per-route size table |
+| `--table` | Print the size of each route and its change since the last build |
+| `--mode <name>` | Set the environment mode (like `KRATE_ENV`); loads `.env.<name>` and is passed to a function-form `defineConfig` |
 
 With `--profile`, the build prints its phases (`build:*`, which add up to the
 total), then each phase's steps under it with the time no step accounts for as
@@ -100,19 +101,25 @@ resource-hint renders), followed by every esbuild call, counted and timed by
 the function that made it. `--cpuprofile <path>` writes a Go CPU profile whose
 samples carry `phase` and `esbuild` labels (`go tool pprof -tags`).
 
-After a successful build, `krate build` prints a table with one row per built
-page: its mode, and the gzipped size of the HTML, of the scripts it loads and of
-the stylesheets it loads. The script column counts the whole load: the scripts the
-page names plus the chunks they import (shared modules, import-mapped packages and
-island chunks), not only the files in the HTML. Mermaid and KaTeX are fetched from a
-CDN on demand and are not counted; a footnote says how many routes can load them. A `vs last` column shows how each route's total changed
-since the previous build (`new` for a route that was not there), and a footer
-lists routes that disappeared and the change in everything shipped, with shared
-files counted once. The previous build's sizes are kept in
-`.krate/build-summary.json`, which `krate clean --all` removes. Sites with more
-than 25 routes show the 25 heaviest. SSR pages with no emitted document appear
-with zero size.
-| `--mode <name>` | Set the environment mode (like `KRATE_ENV`); loads `.env.<name>` and is passed to a function-form `defineConfig` |
+A successful build ends with the number of pages and the time it took:
+
+```text
+  Building /home/me/site -> /home/me/site/dist
+  Done! 5 pages (built in 0.954s)
+```
+
+Warnings are printed before that line, and so is what exceeds a budget of
+[`checks.budget`](/docs/reference/config/). The first 25 budget warnings are
+listed; `krate check` shows all.
+
+`krate build --table` also prints one row per built page, the 25 heaviest first:
+its mode, and the gzipped size of the HTML and of the scripts and stylesheets it
+loads. A `vs last` column shows how each route's total changed since the previous
+build (`new` for a route that was not there). The lines below it name the routes
+that are gone and the change in everything shipped, with shared files counted
+once. Every build keeps its sizes in `.krate/build-summary.json`, so the previous
+build does not need to have printed them; `krate clean --all` removes the file.
+Sites with more than 20,000 pages are not compared.
 
 During the build the compiler:
 
@@ -542,6 +549,12 @@ krate upgrade --dry-run       # show the plan and the commands, change nothing
 krate upgrade --global        # upgrade the globally installed CLI instead
 ```
 
+Without a version it never moves anything back. A project on a release goes to
+`latest`. A project on a prerelease, such as `0.7.0-alpha.3`, follows the dist-tag
+of its channel (`alpha`, `beta`, `rc`) and goes to `latest` once that is newer.
+`--global` goes by the version of the krate you run. Name a version or a tag to
+switch channels or go back: `krate upgrade latest`.
+
 It resolves a dist-tag such as `latest` with the npm registry (the one in
 `npm_config_registry`, else the public registry), prints each package's installed
 version next to the target, and runs your package manager (found from the
@@ -549,13 +562,11 @@ version next to the target, and runs your package manager (found from the
 `bun add`, once for dependencies and once for dev dependencies. In a pnpm
 workspace root it adds `-w`. Packages already at the target are left alone, and so
 are packages of the same repository (`workspace:`, `link:`, `file:`). A project
-Without a version it never moves anything back. A project on a release goes to
-`latest`. A project on a prerelease, such as `0.7.0-alpha.3`, follows the dist-tag
-of its channel (`alpha`, `beta`, `rc`) and goes to `latest` once that is newer.
-`--global` goes by the version of the krate you run. Name a version or a tag to
-switch channels or go back: `krate upgrade latest`.
-
 that declares no `@krate/*` package is pointed to `--global`.
+
+On Windows, where a running program cannot be replaced, the running `krate.exe` is
+first moved to the temporary folder and a copy left in its place. The next krate
+deletes it.
 
 Passing a directory (`krate upgrade ./site`) targets another project. See
 [Upgrading](/docs/guides/upgrading/) for what changes between versions.
@@ -564,10 +575,6 @@ Passing a directory (`krate upgrade ./site`) targets another project. See
 
 Prints a Markdown report to paste into a bug report: the krate version, OS and
 architecture, Go and Node versions, the package manager and its version, the
-On Windows, where a running program cannot be replaced, the running `krate.exe` is
-first moved to the temporary folder and a copy left in its place. The next krate
-deletes it.
-
 installed `@krate/*` package versions, and a short config summary (output mode,
 runtime, directories, base path, plugin names).
 

@@ -631,6 +631,65 @@ fn a_run_is_logged_when_the_config_asks() {
 }
 
 #[test]
+fn a_build_prints_the_sizes_only_when_asked() {
+    let runtime = krate_diag::paths::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/runtime"),
+    )
+    .unwrap();
+    if !runtime.join("dist/krate-features.json").is_file() {
+        assert!(std::env::var_os("KRATE_REQUIRE_E2E").is_none());
+        return;
+    }
+    let page = |n: usize| {
+        format!(
+            "export default function P() {{ return <main>{{Array.from({{ length: {n} }}, (_, i) => (i * 7919) % 10007).join(' ')}}</main>; }}\n"
+        )
+    };
+    let p = Project::new(&[
+        ("src/pages/index.tsx", &page(3000)),
+        (
+            "krate.config.ts",
+            "export default { checks: { a11y: 'off', seo: 'off', budget: { route: 1 } } };\n",
+        ),
+        ("node_modules/@krate/x", ""),
+    ]);
+    krate_diag::paths::link_dir(&runtime, p.root.join("node_modules/@krate/runtime")).unwrap();
+    let build = |args: &[&str]| {
+        let (code, out) = p.krate(&[&["build"], args].concat());
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let quiet = |out: &str| {
+        for no in ["Total gzip", "gzip sizes", "vs last", "total shipped"] {
+            assert!(!out.contains(no), "{no}\n{out}");
+        }
+        // What is over budget is still said.
+        assert!(out.contains("perf/route-budget"), "{out}");
+    };
+    let out = build(&[]);
+    quiet(&out);
+    assert!(out.contains("  Done! 1 page (built in "), "{out}");
+    p.put("src/pages/about.tsx", &page(10));
+    let out = build(&["--table"]);
+    // Compared with a build that printed nothing.
+    for want in [
+        "Total gzip  vs last",
+        "total shipped +",
+        "Done! 2 pages (built in ",
+    ] {
+        assert!(out.contains(want), "{want}\n{out}");
+    }
+    assert!(!out.contains("gzip sizes"), "{out}");
+    let about = out.lines().find(|l| l.contains("/about/ ")).unwrap();
+    assert!(about.ends_with("new"), "{out}");
+    p.put("src/pages/about.tsx", &page(9000));
+    quiet(&build(&["--no-summary"]));
+    let out = build(&["--table"]);
+    let about = out.lines().find(|l| l.contains("/about/ ")).unwrap();
+    assert!(about.ends_with(" ="), "{out}");
+}
+
+#[test]
 fn info_reports_the_config_it_read() {
     let p = Project::new(&[
         HOME,

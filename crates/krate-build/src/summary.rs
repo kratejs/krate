@@ -1,6 +1,7 @@
-//! The route size table printed after a build: gzip sizes of each page's
+//! The route size table of `krate build --table`: gzip sizes of each page's
 //! HTML and of the scripts and stylesheets it loads, and how they changed
-//! since the last build (kept in `.krate/build-summary.json`).
+//! since the last build. Every build keeps its sizes for that, in
+//! `.krate/build-summary.json`, whether it prints them or not.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -104,7 +105,7 @@ pub struct Summary<'a> {
 const ROWS: usize = 25;
 /// Larger sites are not compared with their last build: their summary would
 /// take longer to read and write than the table is worth.
-const COMPARED_ROUTES: usize = 20_000;
+pub const COMPARED_ROUTES: usize = 20_000;
 
 /// Measures the pages of a build.
 pub fn measure<'a>(out: &Path, report: &'a BuildReport) -> Summary<'a> {
@@ -172,12 +173,17 @@ pub fn load(root: &Path) -> Option<Summary<'static>> {
 /// Keeps the summary for the next build.
 pub fn save(root: &Path, summary: &Summary<'_>) -> std::io::Result<()> {
     if summary.routes.len() > COMPARED_ROUTES {
-        return match std::fs::remove_file(path(root)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return forget(root);
     }
     crate::precompress::write_atomic(&path(root), &serde_json::to_vec(summary)?)
+}
+
+/// Removes the last summary, which no longer describes the last build.
+pub fn forget(root: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path(root)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// A size change ("+1.2 kB", "-0.3 kB"), or "=" for one too small to show.
@@ -257,12 +263,10 @@ pub fn table(summary: &Summary<'_>, last: Option<&Summary<'_>>) -> String {
             count - ROWS
         );
     }
-    let _ = writeln!(
-        s,
-        "  {DIM}gzip sizes of each page and the scripts and styles it loads; {} shipped in total (shared files counted once){RESET}",
-        kb(summary.unique_gzip)
-    );
-    let Some(last) = last else { return s };
+    let Some(last) = last else {
+        let _ = writeln!(s, "  {DIM}total shipped {}{RESET}", kb(summary.unique_gzip));
+        return s;
+    };
     let now: HashSet<&str> = summary.routes.iter().map(RouteSize::key).collect();
     let mut gone: Vec<&str> = last
         .routes
@@ -314,7 +318,9 @@ mod tests {
             routes: vec![size("/", 3000), size("/about/", 2000), size("/old/", 10)],
             unique_gzip: 5010,
         };
-        assert!(!table(&first, None).contains("vs last"));
+        let text = table(&first, None);
+        assert!(!text.contains("vs last"), "{text}");
+        assert!(text.contains("total shipped 5.0 kB"), "{text}");
         save(t.path(), &first).unwrap();
         let last = load(t.path()).unwrap();
         assert_eq!(last, first);
