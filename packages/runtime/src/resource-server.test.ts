@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { expect, it } from 'vitest';
+import { expect, test } from 'vitest';
 import { createResource } from './resource';
 
-it('shares nothing between server renders and requests nothing', async () => {
+test('shares nothing between server renders and requests nothing', async () => {
   let calls = 0;
   const render = () => createResource(undefined, async () => ++calls, { key: 'me' });
   const [first, actions] = render();
@@ -14,7 +14,7 @@ it('shares nothing between server renders and requests nothing', async () => {
   expect(calls).toBe(0);
 });
 
-it('renders initial data on the server', () => {
+test('renders initial data on the server', () => {
   const [user] = createResource(undefined, async () => 'x', { key: 'me', initialData: 'server' });
   expect([user(), user.loading, user.state]).toEqual(['server', false, 'ready']);
 });

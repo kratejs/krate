@@ -190,7 +190,7 @@ describe('createResource with a key', () => {
     expect(user.state).toBe('ready');
     // The one nobody read is forgotten.
     const [[idle]] = mount(() => use(['user', 8]));
-    expect(idle()).toBe(undefined);
+    expect(idle()).toBeUndefined();
     await flush();
     seen.length = 0;
     await invalidateResources(['user', 7], { exact: true });

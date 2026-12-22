@@ -56,7 +56,7 @@ describe('renderToStreamAsync', () => {
     expect(await render(jsx(Slow, { options: {} }))).toBe(fallback);
     expect(await render(jsx(Slow, { options: { initialData: 'now' } }))).toBe('<!--k:ks0--><b>now</b><!--/k:ks0-->');
     expect(await render(jsx(Careful, {}))).toBe('<!--k:ks0--><b>busy</b><!--/k:ks0-->');
-    expect((globalThis as { __krateSuspenseHook?: unknown }).__krateSuspenseHook).toBe(undefined);
+    expect((globalThis as { __krateSuspenseHook?: unknown }).__krateSuspenseHook).toBeUndefined();
   });
 
   it('defers slow boundaries with their fallback and inlines ready ones', async () => {
