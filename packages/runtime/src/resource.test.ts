@@ -69,7 +69,7 @@ describe('createResource with a key', () => {
     const { calls, fetcher } = manual();
     const [[a, actions]] = mount(() => createResource(undefined, fetcher, { key: 'todos' }));
     const [[b]] = mount(() => createResource(undefined, fetcher, { key: ['todos'] }));
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
     expect([a.loading, b.loading, b.state]).toEqual([true, true, 'loading']);
     calls[0].ok('list');
     await flush();
@@ -135,12 +135,12 @@ describe('createResource with a key', () => {
     unmountA();
     await vi.advanceTimersByTimeAsync(5000);
     const [, unmountC] = mount(use);
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
     unmountB();
     unmountC();
     await vi.advanceTimersByTimeAsync(999);
     const [, unmountD] = mount(use);
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
     unmountD();
     await vi.advanceTimersByTimeAsync(1001);
     const [[e]] = mount(use);
@@ -168,7 +168,7 @@ describe('createResource with a key', () => {
     await flush();
     expect(calls[0].signal.aborted).toBe(true);
     mount(() => createResource(undefined, fetcher, { key: 'k' }));
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
   });
 
   it('invalidates by key, by prefix and exactly', async () => {
@@ -257,7 +257,7 @@ describe('initialData', () => {
     const [[user, { refetch }]] = mount(() => createResource(id, fetcher, { initialData: 'server' }));
     expect([user(), user.loading, user.state, user.error]).toEqual(['server', false, 'ready', undefined]);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(calls.length).toBe(0);
+    expect(calls).toHaveLength(0);
     refetch();
     await flush();
     expect([calls.length, user(), user.loading]).toEqual([1, 'server', true]);
@@ -273,7 +273,7 @@ describe('initialData', () => {
       const [[r]] = mount(() => createResource(undefined, fetcher, { initialData }));
       expect([r(), r.loading]).toEqual([initialData, false]);
     }
-    expect(calls.length).toBe(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('refreshes in the background when asked to', async () => {
@@ -334,16 +334,16 @@ describe('retry', () => {
     await vi.advanceTimersByTimeAsync(999);
     expect([calls.length, r.loading, r.error]).toEqual([1, true, undefined]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     calls[1].fail(new Error('2'));
     await vi.advanceTimersByTimeAsync(1999);
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
     calls[2].fail(new Error('3'));
     await flush();
     expect([calls.length, r.loading, r.state, (r.error as Error).message]).toEqual([3, false, 'error', '3']);
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(calls.length).toBe(3);
+    expect(calls).toHaveLength(3);
   });
 
   it('takes a random part off the wait and stops at 30 seconds', async () => {
@@ -352,11 +352,11 @@ describe('retry', () => {
     mount(() => createResource(undefined, fetcher, { retry: 20 }));
     calls[0].fail(new Error('x'));
     await vi.advanceTimersByTimeAsync(500);
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     for (let i = 1; i < 12; i++) {
       calls[i].fail(new Error('x'));
       await vi.advanceTimersByTimeAsync(15_000);
-      expect(calls.length).toBe(i + 2);
+      expect(calls).toHaveLength(i + 2);
     }
   });
 
@@ -387,15 +387,15 @@ describe('retry', () => {
     mount(() => createResource(undefined, fetcher, { retry: 5 }));
     calls[0].fail(new Response('', { status: 429, headers: { 'Retry-After': '7' } }));
     await vi.advanceTimersByTimeAsync(6999);
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     const response = new Response('', { headers: { 'Retry-After': 'Tue, 01 Jan 2030 00:00:27 GMT' } });
     calls[1].fail(Object.assign(new Error('busy'), { response }));
     await vi.advanceTimersByTimeAsync(19_999);
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls.length).toBe(3);
+    expect(calls).toHaveLength(3);
   });
 
   it('does not repeat a request the server refused', async () => {
@@ -405,7 +405,7 @@ describe('retry', () => {
     await flush();
     expect(r.state).toBe('error');
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
   });
 
   it('stops for an abort, an unmount and a new source', async () => {
@@ -426,7 +426,7 @@ describe('retry', () => {
     await flush();
     unmount();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(calls.length).toBe(3);
+    expect(calls).toHaveLength(3);
   });
 
   it('refetch does not wait for the next try', async () => {
@@ -436,7 +436,7 @@ describe('retry', () => {
     await flush();
     refetch();
     await flush();
-    expect(calls.length).toBe(2);
+    expect(calls).toHaveLength(2);
     calls[1].ok('x');
     await vi.advanceTimersByTimeAsync(60_000);
     expect([calls.length, r()]).toEqual([2, 'x']);
@@ -600,14 +600,14 @@ describe('optimistic', () => {
       const m: Record<string, ReturnType<typeof add>> = { b: add('b'), c: add('c') };
       expect(r()).toEqual(['a', 'b', 'c']);
       for (const step of [first, second]) {
-        expect(calls.length).toBe(1);
+        expect(calls).toHaveLength(1);
         const [how, name] = step.split(' ');
         m[name][how as 'ok' | 'fail']();
         await flush();
       }
       expect([first, second, r()]).toEqual([first, second, left]);
       // One request, after the last of them.
-      expect(calls.length).toBe(2);
+      expect(calls).toHaveLength(2);
       unmount();
       await flush();
       await invalidateResources();
@@ -671,7 +671,7 @@ describe('optimistic', () => {
     unmount();
     b.ok();
     await flush();
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
     const { fetcher, calls: later } = manual<string[]>();
     const [[r]] = mount(() => createResource(undefined, fetcher, { key: 'list' }));
     expect([r(), r.state, later.length]).toEqual([['a', 'b'], 'refreshing', 1]);
@@ -700,14 +700,14 @@ describe('Suspense', () => {
       const { calls, fetcher } = manual();
       const [[a]] = mount(() => createResource(undefined, fetcher, { key: 'k' }));
       a();
-      expect(suspended.length).toBe(1);
+      expect(suspended).toHaveLength(1);
       expect((suspended[0] as unknown[])[0]).toBe('boundary');
       calls[0].ok('x');
       await (suspended[0] as unknown[])[1];
       expect(a()).toBe('x');
       void invalidateResources('k');
       a();
-      expect(suspended.length).toBe(1);
+      expect(suspended).toHaveLength(1);
     } finally {
       delete g.__krateSuspenseHook;
     }
