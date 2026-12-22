@@ -292,7 +292,8 @@ jobs:
         timeout-minutes: 5
         env:
           KRATE_TEST_BUS: "1"
-        run: dbus-run-session -- cargo test -p krate-native-platform --lib linux::
+        run: |
+          dbus-run-session -- cargo test -p krate-native-platform --lib linux::
 
       # One process for each scenario, each with its own time limit. What
       # fails prints its last requests and events and the state of its windows.
