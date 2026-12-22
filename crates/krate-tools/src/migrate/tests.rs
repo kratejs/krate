@@ -252,14 +252,14 @@ fn replay(name: &str, version: &str) -> (Value, Value) {
         },
     )
     .unwrap();
-    let base_json = serde_json::to_string(&base.to_string_lossy().into_owned()).unwrap();
+    let base_json = serde_json::to_string(&base.to_string_lossy().replace('\\', "/")).unwrap();
     let base_escaped = &base_json[1..base_json.len() - 1];
     let want = serde_json::to_string(&d["report"])
         .unwrap()
         .replace(&go_base, base_escaped);
     let mut want: Value = serde_json::from_str(&want).unwrap();
     if want.get("root").is_some() {
-        want["root"] = Value::String(root.to_string_lossy().into_owned());
+        want["root"] = Value::String(root.to_string_lossy().replace('\\', "/"));
     }
     (want, serde_json::to_value(&rep).unwrap())
 }

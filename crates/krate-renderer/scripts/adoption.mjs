@@ -13,11 +13,12 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const [planPath, outPath] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
-const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { chromium } = createRequire(path.join(repo, "package.json"))("playwright");
 
 const probe = `<script>(() => {

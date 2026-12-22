@@ -88,13 +88,40 @@ struct Rel {
 
 impl Rel {
     fn fix(&self, s: &str) -> String {
-        s.replace(&self.imports, "<IMP>")
-            .replace(&self.base, "<BASE>")
+        let s = s
+            .replace(&self.imports, "<IMP>")
+            .replace(&self.base, "<BASE>");
+        slash_paths(&s)
     }
     fn fix_bytes(&self, s: &[u8]) -> Vec<u8> {
         let s = krate_css::goutil::replace(s, self.imports.as_bytes(), b"<IMP>", None);
-        krate_css::goutil::replace(&s, self.base.as_bytes(), b"<BASE>", None)
+        let s = krate_css::goutil::replace(&s, self.base.as_bytes(), b"<BASE>", None);
+        // Paths written into CSS have "/" on every platform.
+        let slashed = self.imports.replace('\\', "/");
+        let s = krate_css::goutil::replace(&s, slashed.as_bytes(), b"<IMP>", None);
+        match std::str::from_utf8(&s) {
+            Ok(text) => slash_paths(text).into_bytes(),
+            Err(_) => s,
+        }
     }
+}
+
+/// On Windows the paths after a redacted directory have backslashes.
+fn slash_paths(s: &str) -> String {
+    if !cfg!(windows) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_path = false;
+    for (i, c) in s.char_indices() {
+        if s[..i].ends_with("<IMP>") || s[..i].ends_with("<BASE>") {
+            in_path = true;
+        } else if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',') {
+            in_path = false;
+        }
+        out.push(if in_path && c == '\\' { '/' } else { c });
+    }
+    out
 }
 
 fn inline(src: &[u8], base_dir: &str, root: &str, rel: &Rel, plain: bool) -> Value {

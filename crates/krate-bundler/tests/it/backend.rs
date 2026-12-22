@@ -103,6 +103,7 @@ impl SourceTransform for Upper {
 fn transforms_source_files_and_reports_errors() {
     let dir = std::env::temp_dir().join(format!("krate-bundler-backend-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let dir = krate_diag::paths::canonicalize(dir).unwrap();
     let file = dir.join("mod.up.js");
     std::fs::write(&file, "export const v = 'lower';").unwrap();
     std::fs::write(dir.join("bad.fail.js"), "export {}").unwrap();

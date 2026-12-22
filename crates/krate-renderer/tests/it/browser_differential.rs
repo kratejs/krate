@@ -52,12 +52,13 @@ fn repo() -> PathBuf {
 }
 
 fn fixtures_dir(area: &str) -> PathBuf {
-    if area == "review" {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review");
-    }
-    repo()
-        .join("packages/compiler/internal/build/testdata/reactbrowser")
-        .join(area)
+    krate_diag::paths::native(if area == "review" {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review")
+    } else {
+        repo()
+            .join("packages/compiler/internal/build/testdata/reactbrowser")
+            .join(area)
+    })
 }
 
 struct Fixture {

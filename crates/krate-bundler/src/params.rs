@@ -381,7 +381,7 @@ fn script_eval(
             if let Some((_, p)) = host_paths.iter().find(|(s, _)| s == spec) {
                 return Some(p.clone());
             }
-            if spec.starts_with('.') || spec.starts_with('/') {
+            if spec.starts_with('.') || krate_diag::paths::is_path_specifier(spec) {
                 return None;
             }
             // Only aliases into the project; packages resolve as Node does.
@@ -548,7 +548,7 @@ pub(crate) fn batch_script_eval(
             if let Some((_, p)) = host_paths.iter().find(|(s, _)| s == spec) {
                 return Some(p.clone());
             }
-            if spec.starts_with('.') || spec.starts_with('/') {
+            if spec.starts_with('.') || krate_diag::paths::is_path_specifier(spec) {
                 return None;
             }
             let r = resolver

@@ -178,7 +178,11 @@ fn krate_vendor_is_compiled_dependency() {
         r#"{"name":"lib","krate":{"vendor":["dist/"]}}"#,
     );
 
-    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let s = |p: &Path| {
+        krate_diag::paths::native(p)
+            .to_string_lossy()
+            .into_owned()
+    };
     let engine = s(&pkg.join("src/engine/index.ts"));
     assert!(resolve::is_compiled_dependency(&engine));
     assert!(!resolve::is_compiled_dependency(&s(

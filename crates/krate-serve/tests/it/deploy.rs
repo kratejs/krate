@@ -235,7 +235,7 @@ async fn vercel_function_answers_request_time_pages() {
 }
 
 fn url_of(p: &std::path::Path) -> String {
-    format!("file://{}", p.display())
+    krate_diag::paths::file_url(p)
 }
 
 /// Go's serverdeploy for the node target: a package with a native addon

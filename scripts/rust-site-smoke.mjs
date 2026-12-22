@@ -20,7 +20,7 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+  existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -177,7 +177,13 @@ put('src/images/dot.png', PNG);
 const modules = join(dir, 'node_modules');
 mkdirSync(join(modules, '@krate/runtime'), { recursive: true });
 mkdirSync(join(modules, '@smoke'));
-for (const f of ['dist', 'package.json']) cpSync(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f), { recursive: true });
+// Not cpSync: Node's own copy of a directory garbles a non-ASCII target path on Windows.
+function copy(from, to) {
+  if (!statSync(from).isDirectory()) return writeFileSync(to, readFileSync(from));
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) copy(join(from, name), join(to, name));
+}
+for (const f of ['dist', 'package.json']) copy(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f));
 symlinkSync(join(top, 'packages/ui'), join(modules, '@smoke/ui'), 'junction');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -302,8 +308,10 @@ async function pages(base, p) {
   await has(base, '/hello.txt', 'public file', p);
   await has(base, '/with%20space.txt', 'spaced file', p);
   await has(base, '/missing/page/', '', p, 404);
-  for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA']) {
-    const r = await get(base + evil);
+  for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA', '/hello.txt.', '/KRATE~1/manifest.json']) {
+    let r = await get(base + evil);
+    // The slash a page URL ends with is added first.
+    if (r.status === 301) r = await get(new URL(r.headers.get('location'), base + evil).href);
     check(r.status >= 400 && !r.text.includes('smoke-workspace'), `${evil} is refused (${r.status})`, r.text.slice(0, 200));
   }
   await has(base, '/api/health', '"ok":true', p);
@@ -342,7 +350,10 @@ async function inBrowser(base, live) {
   browser ||= await createRequire(join(repo, 'package.json'))('playwright')[name].launch();
   const page = await browser.newPage();
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  // WebKit reports the imports a navigation or reload cancels. A script that
+  // really fails shows as a bad response, or as a counter that does not count.
+  const cancelled = (m) => name === 'webkit' && /Importing a module script failed/.test(m);
+  page.on('pageerror', (e) => cancelled(e.message) || errors.push(e.message));
   page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
   try {
     for (const path of ['/', '/now/']) {
