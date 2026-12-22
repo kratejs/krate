@@ -55,3 +55,4 @@ export * from './overlay/overlay-bridge';
 export * from './toast/toast-api';
 export * from './alert-dialog/confirm';
 export * from './theme-toggle/theme-toggle';
+export * from './sidebar/sidebar';

@@ -66,6 +66,7 @@
     "./select": "./src/select/select.tsx",
     "./separator": "./src/separator/separator.tsx",
     "./sheet": "./src/sheet/sheet.tsx",
+    "./sidebar": "./src/sidebar/sidebar.tsx",
     "./skeleton": "./src/skeleton/skeleton.tsx",
     "./slider": "./src/slider/slider.tsx",
     "./steps": "./src/steps/steps.tsx",

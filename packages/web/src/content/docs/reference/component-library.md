@@ -71,6 +71,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `ContextMenu` | Right-click menu | `class`, `className` |
 | `MenuBar` | Horizontal menu bar | `label`, `class`, `className` |
 | `NavigationMenu` | Navigation menu | `label`, `class`, `className` |
+| `Sidebar` | App sidebar (`Sidebar.Layout`/`Header`/`Content`/`Group`/`Item`/`Footer`/`Trigger`/`Inset`) | Layout: `defaultOpen`, `storageKey`, `sidebarId`, `nonce`; Sidebar: `collapsible` (`icon`, `offcanvas`); Group: `label`, `collapsible`, `defaultOpen`; Item: `href`, `icon`, `badge`, `exact` |
 | `Tooltip` | Hover tooltip | `id`, `class`, `className` |
 | `Toast` | Toast notifications | `variant` |
 
@@ -408,6 +409,48 @@ static site the script text is the same for the same options, so allow it by has
 `themeScript({ storageKey, defaultTheme })` returns the text to hash. When a policy
 blocks the script, or without JavaScript, the page follows the system setting and
 the toggle is hidden.
+
+## App sidebar
+
+```tsx
+<Sidebar.Layout>
+  <Sidebar>
+    <Sidebar.Header>Acme</Sidebar.Header>
+    <Sidebar.Content>
+      <Sidebar.Group label="Shop">
+        <Sidebar.Item href="/" icon={<Icon name="lucide:home" />}>Overview</Sidebar.Item>
+        <Sidebar.Item href="/orders" icon={<Icon name="lucide:box" />} badge={3}>Orders</Sidebar.Item>
+      </Sidebar.Group>
+      <Sidebar.Group label="Settings" collapsible>
+        <Sidebar.Item href="/settings/team">Team</Sidebar.Item>
+      </Sidebar.Group>
+    </Sidebar.Content>
+    <Sidebar.Footer>{/* the signed-in user */}</Sidebar.Footer>
+  </Sidebar>
+  <Sidebar.Inset>
+    <header><Sidebar.Trigger /></header>
+    <main>{props.children}</main>
+  </Sidebar.Inset>
+</Sidebar.Layout>
+```
+
+From 768px wide the sidebar sits beside the page. `Sidebar.Trigger`, or Ctrl+B and
+Cmd+B, shrinks it to its icons (`collapsible="offcanvas"` hides it instead). The
+state is remembered and applied before the first paint; pass `nonce` to the layout
+when your Content-Security-Policy needs one. Below 768px it is a drawer: a native
+popover that opens, closes on Escape and closes on a tap outside without
+JavaScript, and closes when you navigate.
+
+The router marks the item of the current page with `aria-current="page"`. An item is
+highlighted on the pages below it too (`/orders/7` for `/orders`); `exact` turns that
+off. An item without `href` is a button. Text that is out of sight in the icon state
+stays in the accessible name and shows as a tooltip. The parts of the sidebar with
+the class `krate-sidebar-text` are the ones hidden then, so put it on your own text
+in the header and footer.
+
+Set `--krate-sidebar-width` (256px) and `--krate-sidebar-icon-width` (56px) on
+`.krate-sidebar-layout` to change the sizes. `Sidebar.Inset` is a plain element: bring
+your own `<main>`.
 
 ## Not yet included
 
