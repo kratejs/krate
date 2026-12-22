@@ -29,7 +29,7 @@ The `krate` CLI is the single entry point for building and serving Krate sites.
 | `krate info [dir]` | Print a paste-ready environment report for bug reports (`--json`) |
 | `krate explain <code>` | Print the cause, the fix and a docs link for a diagnostic code |
 | `krate config [dir]` | Print the fully resolved configuration (`--schema` for the JSON Schema) |
-| `krate plugin add <pkg>` | Install a plugin and register it in the config |
+| `krate plugin add <pkg>` | Install a JavaScript or TypeScript plugin and print the config that registers it |
 | `krate mcp [dir]` | Start the MCP (Model Context Protocol) server (stdio, or `--http`) |
 | `krate version` | Print the version |
 | `krate help [command]` | Print usage; `krate <command> --help` prints one command's usage |
@@ -81,7 +81,7 @@ krate build ./my-site
 |------|-------------|
 | `--config <path>` | Path to a config file (default `krate.config.ts`). Relative paths resolve against the project directory; a path that does not exist is an error |
 | `--out-dir <path>` | Override the output directory |
-| `--watch` | Rebuild when files change |
+| `--watch` | Build again when files change, the ones of linked workspace packages included. A change of the config, `.env` or `package.json` is read first. After the first build a failure is printed and the last good output stays |
 | `--verbose` | Print diagnostic detail during the build (e.g. reactive validation warnings) |
 | `--profile` | Print where the build spends its time (see below) and disk-cache hits/misses |
 | `--sourcemap` | Emit source maps for generated JS (also disables the build cache) |
@@ -524,7 +524,7 @@ binary are different versions.
 |---------|-----|
 | Installed `@krate/core` is older than the running binary | Runs [`krate upgrade`](#krate-upgrade) to the binary's version. A newer package is not downgraded; use `krate upgrade --global` to update the binary |
 | `.krate` or the output directory is missing from `.gitignore` | Appends the missing entries (only inside a git repository) |
-| The `.krate` page cache was filled by another krate version, or has unreadable entries | Removes `.krate/cache` |
+| The `.krate` build cache was written by an incompatible krate version, or cannot be read | Removes `.krate/cache` |
 
 Without `--fix`, doctor lists the issues it could fix. A fix that fails makes the
 command exit with status 1.
@@ -547,8 +547,9 @@ It resolves a dist-tag such as `latest` with the npm registry (the one in
 version next to the target, and runs your package manager (found from the
 `packageManager` field or the lockfile): `npm install`, `pnpm add`, `yarn add` or
 `bun add`, once for dependencies and once for dev dependencies. In a pnpm
-workspace root it adds `-w`. Packages already at the target are left alone. A
-project that declares no `@krate/*` package is pointed to `--global`.
+workspace root it adds `-w`. Packages already at the target are left alone, and so
+are packages of the same repository (`workspace:`, `link:`, `file:`). A project
+that declares no `@krate/*` package is pointed to `--global`.
 
 Passing a directory (`krate upgrade ./site`) targets another project. See
 [Upgrading](/docs/guides/upgrading/) for what changes between versions.
@@ -568,6 +569,22 @@ krate info --json
 The report holds no environment variables and no config values beyond those
 structural settings, and the home directory is shown as `~`. A config that fails
 to load is reported instead of failing the command.
+
+## `krate plugin add`
+
+Installs a plugin package with the project's package manager and prints the
+import and `plugins` entry to add to `krate.config.ts`, which it does not edit:
+
+```sh
+krate plugin add krate-plugin-rss
+krate plugin add @scope/plugin@^1.2 ./my-site
+```
+
+The name of the plugin's factory in the snippet is a guess from the package
+name; check the plugin's README. Installs are stopped after 30 minutes
+(`KRATE_INSTALL_TIMEOUT`). Go binary plugins (`runtime: "go"`) are not supported:
+the command says so and exits with status 1, and a build whose config lists one
+fails.
 
 ## `krate explain`
 

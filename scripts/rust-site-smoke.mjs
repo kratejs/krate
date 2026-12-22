@@ -23,9 +23,10 @@ import {
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -209,8 +210,8 @@ function run(command, args, env) {
   return p;
 }
 
-async function cli(args, ok = 0) {
-  const p = run(krate, args);
+async function cli(args, ok = 0, env = {}) {
+  const p = run(krate, args, env);
   const late = setTimeout(() => p.child.kill(), 240_000);
   await p.done;
   clearTimeout(late);
@@ -456,6 +457,84 @@ await section('other commands', async () => {
   await cli(['check']);
   await cli(['doctor']);
   await cli(['config']);
+});
+
+await section('krate build --watch', async () => {
+  const p = run(krate, ['build', '--watch']);
+  const page = (rel) => (existsSync(join(dist, rel)) ? readFileSync(join(dist, rel), 'utf8') : '');
+  const waitFor = async (test, what) => {
+    const end = Date.now() + 60_000;
+    while (!test() && p.code === undefined && Date.now() < end) await sleep(100);
+    check(test(), what, p.log);
+  };
+  try {
+    await waitFor(() => p.log.includes('watching for changes'), 'the first build finishes');
+    put('src/lib/greeting.ts', "export const greeting = 'watched';\n");
+    await waitFor(() => page('index.html').includes('watched'), 'an edit is built');
+    put('../shared/name.ts', "export const shared = 'shared watched';\n");
+    await waitFor(() => page('index.html').includes('shared watched'), 'an edit outside the app folder is built');
+    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
+    put('../shared/name.ts', files['../shared/name.ts']);
+    await waitFor(() => page('index.html').includes('hello') && page('index.html').includes('shared code'), 'and the files as they were');
+    await sleep(1500);
+    const builds = p.log.split('  Building ').length;
+    await sleep(1500);
+    check(p.log.split('  Building ').length === builds, 'a build does not start another one', p.log);
+  } finally {
+    p.child.kill();
+    await Promise.race([p.done, sleep(8000)]);
+  }
+});
+
+await section('types, typecheck, upgrade and plugin', async () => {
+  for (const f of ['src/krate-env.d.ts', '.krate/types']) rmSync(join(dir, f), { recursive: true, force: true });
+  await cli(['types']);
+  const routes = readFileSync(join(dir, '.krate/types/routes.d.ts'), 'utf8');
+  check(routes.includes('`/posts/${string}`') && routes.includes('"src/pages/(group)/grouped.tsx"') && !routes.includes('\\'), 'types lists the routes, with "/" in its paths', routes);
+  check(readFileSync(join(dir, 'src/krate-env.d.ts'), 'utf8').includes('"../.krate/types/routes.js"'), 'types writes src/krate-env.d.ts');
+
+  // The TypeScript of this repository, on the declarations and a page that
+  // uses them: the smoke project itself is not written to be type-checked.
+  const typescript = ['typescript', 'typescript7'].map((n) => join(repo, 'node_modules', n)).find(existsSync);
+  if (check(typescript, 'the repository has TypeScript')) {
+    symlinkSync(realpathSync(typescript), join(modules, 'typescript'), 'junction');
+    const config = readFileSync(join(dir, 'tsconfig.json'));
+    put('src/typed.ts', "import type { Route, RouteParams } from '../.krate/types/routes.js';\nexport const about: Route = '/about';\nexport const post: RouteParams['/posts/[slug]'] = { slug: 'first' };\n");
+    put('tsconfig.json', '{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","types":[]},"files":["src/krate-env.d.ts","src/typed.ts"]}');
+    check((await cli(['typecheck'])).includes('No type errors'), 'the declarations type-check');
+    put('src/typed.ts', "import type { Route } from '../.krate/types/routes.js';\nexport const about: Route = '/abuot';\n");
+    const wrong = await cli(['typecheck'], 1);
+    check(/src\/typed\.ts\(2,14\): error TS2322/.test(wrong), 'typecheck reports a link to no page', wrong);
+    writeFileSync(join(dir, 'tsconfig.json'), config);
+    rmSync(join(dir, 'src/typed.ts'));
+  }
+
+  // A package manager as npm installs them (a .cmd file on Windows) and a
+  // registry on this machine.
+  const bin = join(top, 'bin dir');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'fake.cjs'), "require('fs').appendFileSync(process.env.FAKE_PM_LOG, process.argv.slice(2).join(' ') + '\\n');\n");
+  writeFileSync(join(bin, 'yarn'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
+  if (windows) writeFileSync(join(bin, 'yarn.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
+  const log = join(top, 'pm.log');
+  const registry = createHttpServer((req, res) => res.end(JSON.stringify({ version: '9.9.9', url: req.url })));
+  await new Promise((r) => registry.listen(0, '127.0.0.1', r));
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+  const env = {
+    [pathKey]: `${bin}${delimiter}${process.env[pathKey]}`,
+    FAKE_PM_LOG: log,
+    npm_config_registry: `http://127.0.0.1:${registry.address().port}`,
+  };
+  const manifest = files['package.json'].replace('"type"', '"packageManager":"yarn@1.22.22","type"').replace('"dependencies":{', '"dependencies":{"@krate/runtime":"0.1.0",');
+  put('package.json', manifest);
+  const plan = await cli(['upgrade', '--dry-run'], 0, env);
+  check(plan.includes('latest resolves to v9.9.9') && !existsSync(log), 'upgrade --dry-run plans the latest version', plan);
+  await cli(['upgrade'], 0, env);
+  await cli(['plugin', 'add', '@smoke/krate-plugin@^1.0.0'], 0, env);
+  const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+  check(calls === 'add @krate/runtime@9.9.9\nadd @smoke/krate-plugin@^1.0.0\n', 'upgrade and plugin add run the package manager', calls);
+  put('package.json', files['package.json']);
+  registry.close();
 });
 
 await section('krate deploy --target node', async () => {

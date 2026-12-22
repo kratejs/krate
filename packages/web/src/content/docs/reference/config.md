@@ -406,8 +406,8 @@ logs: {
 ```
 
 With `logs.enabled`, `krate dev`, `build`, `serve`, `start`, `check` and `deploy`
-write everything they print to `<dir>/<timestamp>.log` (colors removed, each line
-stamped in UTC) and print the path when they finish. Add the directory to
+write everything they print to `<dir>/<timestamp>.log` (colors removed, the name
+and each line stamped in UTC) and print the path when they finish. Add the directory to
 `.gitignore`; the default `.krate/logs` is already inside `.krate`.
 
 ## Update notifier
