@@ -40,7 +40,7 @@ falling back to the defaults; with no `--config`, a project without a config fil
 uses the defaults), `--out-dir <path>`,
 `--mode <name>` (environment mode, like `KRATE_ENV`; selects `.env.<name>` and is
 passed to a function-form `defineConfig`), `--verbose`, `--precompress`,
-`--sourcemap`, `--no-dce`, `--json`, and `--apply` (for `fix` and `migrate`).
+`--sourcemap`, `--no-dce`, `--simple` (plain output), `--json`, and `--apply` (for `fix` and `migrate`).
 
 ## `krate init`
 
@@ -88,6 +88,7 @@ krate build ./my-site
 | `--no-dce` | Disable CSS/JS dead-code elimination |
 | `--precompress` | Write `.br` + `.gz` siblings for compressible assets even if `compress` turns them off (both are on by default) |
 | `--table` | Print the size of each route and its change since the last build |
+| `--simple` | Plain output, without the progress tree |
 | `--mode <name>` | Set the environment mode (like `KRATE_ENV`); loads `.env.<name>` and is passed to a function-form `defineConfig` |
 
 With `--profile`, the build prints its phases (`build:*`, which add up to the
@@ -107,6 +108,26 @@ A successful build ends with the number of pages and the time it took:
   Building /home/me/site -> /home/me/site/dist
   Done! 5 pages (built in 0.954s)
 ```
+
+While it runs, a terminal shows what is being worked on, with counts where the
+amount is known. The tree goes away when the build ends:
+
+```text
+  [212/318] build
+  ├─ pages [96/143]
+  │  ├─ /docs/cli/
+  │  └─ /docs/features/api-routes/
+  ├─ client bundle
+  └─ images [12/40]
+     └─ hero.png 1280w
+```
+
+`krate deploy`, `check`, `serve` and `inspect` show it too. There is no tree with
+`--simple`, in CI, when the output goes to a file or another program, or on a
+terminal that cannot redraw lines (`TERM=dumb`, an old Windows console, fewer than
+40 columns or 8 rows). Colours are off when the output is not a terminal, and with
+`NO_COLOR`; `FORCE_COLOR=1` keeps them in a pipe. Without a UTF-8 locale the
+branches are drawn with ASCII characters.
 
 Warnings are printed before that line, and so is what exceeds a budget of
 [`checks.budget`](/docs/reference/config/). The first 25 budget warnings are

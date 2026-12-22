@@ -563,6 +563,7 @@ impl Builder {
             .clone()
             .map(|h| Arc::new(plugins::PageRun::new(h)));
 
+        let doing = krate_diag::progress::phase("content", None);
         // Markdown, code highlighting and content collections.
         let images = Arc::new(images::Images::new(
             &self.root,
@@ -666,13 +667,15 @@ impl Builder {
             None => None,
         };
         if let Some(h) = &plugin_host {
+            let _doing = krate_diag::progress::phase("plugins", None);
             self.run_build_hooks(h, &scan.routes, &mut route_files, &mut diagnostics);
         }
+        drop(doing);
         timings.push(("content", t.elapsed()));
         // Go API routes: the Go host is compiled before the pages, as in Go.
         let t = Instant::now();
         match goapi::build(&self.root, &self.config) {
-            Ok(Some(b)) => eprintln!(
+            Ok(Some(b)) => krate_diag::errln!(
                 "  > Go host {} route(s) -> {}",
                 b.routes,
                 self.rel(&b.binary)
@@ -727,6 +730,7 @@ impl Builder {
             krate_bundler::publish::Generation::begin(&app.out_dir, &self.publish_options(opts))?;
         let staging = generation.dir().to_path_buf();
 
+        let doing = krate_diag::progress::phase("public files", None);
         // public/ first: build output of the same name wins.
         let t = Instant::now();
         let (public_files, skipped) = public::copy_public(&self.public_dir(), &staging)
@@ -744,11 +748,14 @@ impl Builder {
             write_plugin_files(&staging, h.take_files())?;
         }
         timings.push(("public", t.elapsed()));
+        drop(doing);
 
         let icons = Arc::new(icons::Icons::new(&self.root));
         // Metadata routes, before the pages: their heads take the images.
         let t = Instant::now();
+        let doing = krate_diag::progress::phase("metadata routes", None);
         let meta = self.metadata_routes(&planned, &app);
+        drop(doing);
         diagnostics.extend(meta.diagnostics);
         write_plugin_files(&staging, meta.files)?;
         if !meta.meta.by_dir.is_empty() {
@@ -1028,6 +1035,7 @@ impl Builder {
         timings.push(("images", t.elapsed()));
 
         let t = Instant::now();
+        let doing = krate_diag::progress::phase("site files", None);
 
         if let Some((site, search_js)) = &docs_site {
             let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
@@ -1088,7 +1096,9 @@ impl Builder {
                 dev_mode: self.dev_mode,
             };
             h.set_staging(Some(staging.clone()));
+            let doing = krate_diag::progress::phase("plugins", None);
             let res = h.after_build(&mut ctx);
+            drop(doing);
             h.set_staging(None);
             if let Err(e) = res {
                 diagnostics.push(Diagnostic::error(format!("AfterBuild: {e}")));
@@ -1101,6 +1111,7 @@ impl Builder {
         };
         write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
+        drop(doing);
         let t = Instant::now();
         let checks_run = if opts.skip_checks {
             None
@@ -1155,6 +1166,7 @@ impl Builder {
         };
         timings.push(("precompress", t.elapsed()));
 
+        let _doing = krate_diag::progress::phase("publishing", None);
         let t = Instant::now();
         // The change report names every file but itself; it is written
         // once the file list is final.
@@ -1808,7 +1820,9 @@ impl Builder {
         // Size planning by source files, not generated routes. Avoid
         // creating a global Rayon pool that outlives the planning pass.
         let planner = std::sync::OnceLock::new();
+        let doing = krate_diag::progress::phase("routes", Some(routes.len()));
         let inspect = |r: &RouteFile| {
+            let _item = doing.item(&r.pattern);
             let info = route_module_info(r);
             // A layout can own generateStaticParams for a child page.
             let params = info
@@ -1832,6 +1846,7 @@ impl Builder {
         } else {
             routes.iter().map(inspect).collect()
         };
+        drop(doing);
         for (r, (info, params)) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {

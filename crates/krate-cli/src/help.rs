@@ -33,6 +33,7 @@ Flags:
   --out-dir <path>  Override output directory
   --watch           Rebuild on file changes (krate build)
   --verbose         Print diagnostic details
+  --simple          Plain output: no progress tree
   --profile         Print per-stage build timings and what the cache reused
   --sourcemap       Emit source maps for generated JS
   --no-dce          Disable CSS/JS dead-code elimination
@@ -54,12 +55,13 @@ Flags:
 pub fn command(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "build" => {
-            "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--watch] [--precompress] [--table] [--keep-going] [--replace-out-dir] [--profile] [--verbose]
+            "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--watch] [--precompress] [--table] [--simple] [--keep-going] [--replace-out-dir] [--profile] [--verbose]
 
 Compile the project to static output.
 --watch builds again when files change; a config change is read first.
 --profile prints the time of each stage, what the build cache reused and what changed in the output.
 --table prints the gzip size of each route and its change since the last build.
+--simple prints plain lines, without the progress tree a terminal shows while the build runs.
 --keep-going publishes the pages that built when others failed (the build still fails).
 The output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).
 Files in the output that no build wrote (.git, CNAME) are kept.

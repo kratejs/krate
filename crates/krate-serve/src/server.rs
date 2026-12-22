@@ -361,7 +361,7 @@ impl Server {
             (None, _) => None,
         };
         if middleware.is_none() && !cfg.auth.protect.is_empty() && !opts.dev {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] auth.protect has rules, but no middleware applies them: export auth.middleware from src/middleware.ts"
             );
         }
@@ -503,7 +503,7 @@ impl Server {
             .await
             .is_err()
         {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] requests still running after {:?}; closing them",
                 self.grace
             );
@@ -565,7 +565,7 @@ fn compile_matcher(v: &serde_json::Value) -> Option<Vec<Pattern>> {
         .map(|m| {
             let p = m.as_str().and_then(Pattern::compile);
             if p.is_none() {
-                eprintln!("  [krate] unsupported middleware matcher {m}: the middleware runs for every path");
+                krate_diag::errln!("  [krate] unsupported middleware matcher {m}: the middleware runs for every path");
             }
             p
         })
@@ -710,7 +710,7 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
                 }
             }
             Ok(HookRequest::Continue) => {}
-            Err(e) => eprintln!("  \x1b[33mServeRequest plugin error:\x1b[0m {e}"),
+            Err(e) => krate_diag::errln!("  \x1b[33mServeRequest plugin error:\x1b[0m {e}"),
         }
     }
     let (res, _original, mut extra) = match preflight {
@@ -739,7 +739,7 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
         res.headers_mut().insert("x-request-id", v);
     }
     if app.log {
-        println!(
+        krate_diag::outln!(
             "  {} {} {} {:.1?}",
             method,
             raw_path,
@@ -873,11 +873,11 @@ async fn serve_response_hook(
     let out = match out {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            krate_diag::errln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
             return hyper::Response::from_parts(parts, Body::full(bytes));
         }
         Err(e) => {
-            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            krate_diag::errln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
             return hyper::Response::from_parts(parts, Body::full(bytes));
         }
     };
@@ -1474,7 +1474,7 @@ async fn proxy_api(
     // A handler still running at its budget is answered 504; dropping the
     // call closes the sidecar connection, which aborts the handler's signal.
     let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {
-        eprintln!(
+        krate_diag::errln!(
             "  [krate] API route exceeded its request budget of {}s (maxDuration or KRATE_API_TIMEOUT_MS): {} {}",
             budget.as_secs_f64(),
             ctx.method,
@@ -1494,7 +1494,7 @@ async fn proxy_api(
             hyper::Response::from_parts(parts, Body::incoming(b))
         }
         Err(e) => {
-            eprintln!("  [krate] API sidecar unavailable: {e}");
+            krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
             let mut r = body::json(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &serde_json::json!({ "error": "Service Unavailable" }),
@@ -1584,7 +1584,7 @@ async fn run_middleware(
     ctx: &mut Ctx,
 ) -> Option<Response> {
     let Some(sc) = app.sidecar.get() else {
-        eprintln!("  [krate] middleware unavailable: sidecar not running");
+        krate_diag::errln!("  [krate] middleware unavailable: sidecar not running");
         return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
     };
     let Some(url) = middleware_url(app, ctx) else {
@@ -1605,18 +1605,18 @@ async fn run_middleware(
     let res = match sc.post_json("/middleware", &body).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("  [krate] middleware unavailable: {e}");
+            krate_diag::errln!("  [krate] middleware unavailable: {e}");
             return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
         }
     };
     let status = res.status();
     let Some(v) = read_json(res.into_body()).await else {
-        eprintln!("  [krate] middleware returned invalid response (HTTP {status})");
+        krate_diag::errln!("  [krate] middleware returned invalid response (HTTP {status})");
         return Some(body::status(StatusCode::INTERNAL_SERVER_ERROR));
     };
     if !status.is_success() || v["error"].is_string() {
         let msg = v["error"].as_str().unwrap_or("middleware failed");
-        eprintln!("  [krate] middleware error (HTTP {status}): {msg}");
+        krate_diag::errln!("  [krate] middleware error (HTTP {status}): {msg}");
         return Some(
             app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
                 .await,
@@ -1695,7 +1695,7 @@ async fn run_middleware(
             Some(r)
         }
         _ => {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] middleware error: {}",
                 v["error"].as_str().unwrap_or("unknown")
             );

@@ -216,8 +216,8 @@ impl GoHost {
     fn line(&self, text: &str, stderr: bool) {
         match &self.0.log {
             Some(f) => f(text, stderr),
-            None if stderr => eprintln!("{text}"),
-            None => println!("{text}"),
+            None if stderr => krate_diag::errln!("{text}"),
+            None => krate_diag::outln!("{text}"),
         }
     }
 
@@ -406,7 +406,7 @@ impl GoHost {
     ) -> Response {
         let addr = self.0.addr.lock().expect("go addr").clone();
         let fail = |e: String| {
-            eprintln!("  Go API proxy error {method} {path_and_query}: {e}");
+            krate_diag::errln!("  Go API proxy error {method} {path_and_query}: {e}");
             let mut r = body::json(
                 StatusCode::BAD_GATEWAY,
                 &serde_json::json!({ "error": "Bad Gateway" }),

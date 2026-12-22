@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-use crate::devlog::strip_ansi;
+use krate_diag::term::plain as strip_ansi;
 
 /// The SSE event names the dev client listens to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,9 +269,9 @@ impl Hub {
     /// (`src` is Go's log source: krate, browser, ...).
     pub fn log(&self, src: &str, text: &str, stderr: bool) {
         if stderr {
-            eprintln!("{text}");
+            krate_diag::errln!("{text}");
         } else {
-            println!("{text}");
+            krate_diag::outln!("{text}");
         }
         crate::devlog::mirror(text);
         let plain = strip_ansi(text);

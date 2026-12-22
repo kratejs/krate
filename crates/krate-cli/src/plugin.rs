@@ -15,12 +15,12 @@ pub fn run(cli: &Cli) -> ExitCode {
     match (cli.args.get(1).map(String::as_str), cli.args.get(2)) {
         (Some("add"), Some(spec)) => add(cli, spec),
         (None | Some("add"), _) => {
-            eprintln!("{C_YELLOW}Usage:{C_RESET} krate plugin add <package> [dir]");
+            krate_diag::errln!("{C_YELLOW}Usage:{C_RESET} krate plugin add <package> [dir]");
             ExitCode::FAILURE
         }
         (Some(other), _) => {
-            eprintln!("{C_RED}Unknown plugin subcommand:{C_RESET} {other}");
-            eprintln!("Available: add");
+            krate_diag::errln!("{C_RED}Unknown plugin subcommand:{C_RESET} {other}");
+            krate_diag::errln!("Available: add");
             ExitCode::FAILURE
         }
     }
@@ -33,7 +33,7 @@ fn add(cli: &Cli, spec: &str) -> ExitCode {
         Err(code) => return code,
     };
     let pm = pkgmgr::detect(&root);
-    println!("{C_BOLD}{C_CYAN}  Installing {spec} with {pm}...{C_RESET}");
+    krate_diag::outln!("{C_BOLD}{C_CYAN}  Installing {spec} with {pm}...{C_RESET}");
     let before = dependencies(&root);
     let args = pkgmgr::add_args(pm, &root, &[spec.to_owned()], false);
     let limit = krate_build::goapi::timeout("KRATE_INSTALL_TIMEOUT", Duration::from_secs(30 * 60));
@@ -48,20 +48,20 @@ fn add(cli: &Cli, spec: &str) -> ExitCode {
         .find(|d| !before.contains(d))
         .unwrap_or_else(|| package_name(spec).to_owned());
     if is_go_plugin(&root.join("node_modules").join(&name)) {
-        eprintln!(
+        krate_diag::errln!(
             "\n{C_RED}  {name} is a Go binary plugin (runtime: \"go\").{C_RESET} This version of Krate does not build or run those, so its hooks would never be called."
         );
-        eprintln!(
+        krate_diag::errln!(
             "  Use a JavaScript or TypeScript plugin instead (see https://krate.js.org/docs/features/plugins/), and remove the package with `{pm} {} {name}`.",
             if pm == "npm" { "uninstall" } else { "remove" }
         );
         return ExitCode::FAILURE;
     }
-    println!(
+    krate_diag::outln!(
         "\n{C_BOLD}{C_GREEN}  Installed.{C_RESET} Add this to {C_CYAN}krate.config.ts{C_RESET}:\n"
     );
-    println!("{}", snippet(&name));
-    println!("\n  Then run {C_CYAN}krate build{C_RESET}.");
+    krate_diag::outln!("{}", snippet(&name));
+    krate_diag::outln!("\n  Then run {C_CYAN}krate build{C_RESET}.");
     ExitCode::SUCCESS
 }
 

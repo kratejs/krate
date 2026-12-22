@@ -757,6 +757,7 @@ pub fn build(root: &Path, cfg: &Config) -> Result<Option<Built>, Vec<Diagnostic>
                 "Go routes require the Go toolchain: go was not found on PATH".into(),
             ));
         }
+        let _doing = krate_diag::progress::phase("Go API routes", None);
         if cfg.go.tidy == Some(true) {
             let (ok, out) = run(
                 &mod_dir,

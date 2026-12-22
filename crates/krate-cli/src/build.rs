@@ -3,7 +3,6 @@
 //! Exit codes as `krate build`: 0 when the site was built and published,
 //! 1 for a config error or a failed build (the previous output is kept).
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -18,7 +17,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         ("--memprofile", &cli.flags.mem_profile),
     ] {
         if !value.is_empty() {
-            eprintln!(
+            krate_diag::errln!(
                 "  {C_YELLOW}! {flag}:{C_RESET} no profile was written; it was a profile of the Go compiler. --profile prints the time of each stage."
             );
         }
@@ -73,7 +72,7 @@ fn watch(cli: &Cli, mut project: Project) -> ExitCode {
         watcher.watch_outside(&inputs);
     };
     follow(&report);
-    println!("  {C_GRAY}watching for changes (Ctrl+C stops){C_RESET}");
+    krate_diag::outln!("  {C_GRAY}watching for changes (Ctrl+C stops){C_RESET}");
     while let Ok(batch) = changes.recv() {
         let out = project.builder().out_dir();
         let mut paths = batch
@@ -85,11 +84,11 @@ fn watch(cli: &Cli, mut project: Project) -> ExitCode {
             continue;
         }
         if let Some(file) = paths.find_map(|p| krate_dev::restart_trigger(&project.root, p)) {
-            println!("\n  {C_YELLOW}{file} changed; reloading configuration...{C_RESET}");
+            krate_diag::outln!("\n  {C_YELLOW}{file} changed; reloading configuration...{C_RESET}");
             match cli.load() {
                 Ok(p) => project = p,
                 Err(_) => {
-                    eprintln!("  still using the previous settings");
+                    krate_diag::errln!("  still using the previous settings");
                     continue;
                 }
             }
@@ -97,7 +96,7 @@ fn watch(cli: &Cli, mut project: Project) -> ExitCode {
         if let Some(report) = build(cli, &project) {
             follow(&report);
             if let Some((added, changed, removed)) = report.changes {
-                println!(
+                krate_diag::outln!(
                     "{C_BOLD}{C_CYAN}  Rebuilt:{C_RESET} {added} file(s) added, {changed} changed, {removed} removed"
                 );
             }
@@ -134,12 +133,12 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
     let verbose = flags.verbose || std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty());
     let start = Instant::now();
     let builder = project.builder();
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}  Building {} -> {}{C_RESET}",
         project.root.display(),
         builder.out_dir().display()
     );
-    let result = builder.build(&BuildOptions {
+    let opts = BuildOptions {
         keep_going: flags.keep_going,
         replace_out_dir: flags.replace_out_dir,
         clear_invalid_content: true,
@@ -150,56 +149,54 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
         },
         trim_heap: Some(crate::trim_heap),
         ..Default::default()
-    });
-    let mut stderr = std::io::stderr().lock();
+    };
+    let result = project.build(&builder, &opts);
     match result {
         Ok(report) => {
             if !report.diagnostics.is_empty() {
-                let _ = write!(
-                    stderr,
-                    "{}",
-                    krate_diag::format_diagnostics(&report.diagnostics)
-                );
+                krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
             }
             if flags.profile || std::env::var("KRATE_BUILD_TIMINGS").is_ok_and(|v| !v.is_empty()) {
                 for (stage, t) in &report.timings {
-                    println!("  {C_GRAY}{stage}: {t:.1?}{C_RESET}");
+                    krate_diag::outln!("  {C_GRAY}{stage}: {t:.1?}{C_RESET}");
                 }
             }
             if flags.profile {
                 match &report.cache {
-                    Some(c) => println!(
+                    Some(c) => krate_diag::outln!(
                         "  build cache: {} hit / {} miss ({} modules, {} bundles reused)",
-                        c.page_hits, c.page_misses, c.module_hits, c.bundle_hits
+                        c.page_hits,
+                        c.page_misses,
+                        c.module_hits,
+                        c.bundle_hits
                     ),
                     None if std::env::var_os("KRATE_STATIC_BATCH_SIZE").is_some() => {
-                        println!("  build cache: off (static batches)")
+                        krate_diag::outln!("  build cache: off (static batches)")
                     }
-                    None => println!("  build cache: off (KRATE_NO_BUILD_CACHE)"),
+                    None => krate_diag::outln!("  build cache: off (KRATE_NO_BUILD_CACHE)"),
                 }
                 if let Some((a, c, r)) = report.changes {
-                    println!("  changes: {a} added, {c} changed, {r} removed");
+                    krate_diag::outln!("  changes: {a} added, {c} changed, {r} removed");
                 }
             }
             print_checks(&report, verbose);
             if let Err(e) = sizes(project, &builder.out_dir(), &report, flags.table)
                 && verbose
             {
-                let _ = writeln!(
-                    stderr,
+                krate_diag::errln!(
                     "  {C_YELLOW}! could not save the sizes of this build:{C_RESET} {e}"
                 );
             }
             let pages = report.routes.len();
             if !report.succeeded() {
-                let _ = writeln!(
-                    stderr,
+                krate_diag::errln!(
                     "{C_RED}Build failed:{C_RESET} {} page(s) failed, {} error(s); the {pages} page(s) that built were published (--keep-going)",
-                    report.failed, report.errors
+                    report.failed,
+                    report.errors
                 );
                 return None;
             }
-            println!(
+            krate_diag::outln!(
                 "{C_BOLD}{C_GREEN}  Done! {pages} {} (built in {:.3}s){C_RESET}",
                 if pages == 1 { "page" } else { "pages" },
                 start.elapsed().as_secs_f64()
@@ -207,12 +204,8 @@ fn build(cli: &Cli, project: &Project) -> Option<BuildReport> {
             Some(report)
         }
         Err(failure) => {
-            let _ = writeln!(
-                stderr,
-                "{}",
-                krate_diag::format_diagnostics(&failure.diagnostics)
-            );
-            let _ = writeln!(stderr, "{C_RED}Build error:{C_RESET} the build failed");
+            krate_diag::errln!("{}", krate_diag::format_diagnostics(&failure.diagnostics));
+            krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
             None
         }
     }
@@ -227,7 +220,7 @@ fn sizes(project: &Project, out: &Path, report: &BuildReport, print: bool) -> st
     }
     let now = summary::measure(out, report);
     if print {
-        println!("{}", summary::table(&now, summary::load(root).as_ref()));
+        krate_diag::outln!("{}", summary::table(&now, summary::load(root).as_ref()));
     }
     summary::save(root, &now)
 }
@@ -243,7 +236,7 @@ fn print_checks(report: &BuildReport, verbose: bool) {
     let color = check::color_enabled();
     if run.findings.is_empty() {
         if verbose {
-            println!(
+            krate_diag::outln!(
                 "  {C_GREEN}+{C_RESET} Quality checks passed ({} pages)",
                 run.pages
             );
@@ -265,16 +258,16 @@ fn print_checks(report: &BuildReport, verbose: bool) {
         .cloned()
         .collect();
     if !shown.is_empty() {
-        print!("{}", check::format(&shown, color));
+        krate_diag::out!("{}", check::format(&shown, color));
     }
     if budget > BUDGET_WARNINGS {
-        println!(
+        krate_diag::outln!(
             "  {C_GRAY}... and {} more over budget; `krate check` lists them{C_RESET}",
             budget - BUDGET_WARNINGS
         );
     }
     let (e, w) = check::counts(&run.findings);
-    println!(
+    krate_diag::outln!(
         "  {C_CYAN}*{C_RESET} Checks: {}",
         check::summary(e, w, color)
     );

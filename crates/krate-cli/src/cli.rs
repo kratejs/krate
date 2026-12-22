@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
 use krate_config::Config;
 use krate_config::cli::{Flags, Invocation, load_command, parse_flags};
@@ -21,21 +20,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Prints `<label>: <message>` and gives the exit code of a failed command.
 pub fn fail(label: &str, message: impl std::fmt::Display) -> ExitCode {
-    eprintln!("{C_RED}{label}:{C_RESET} {message}");
+    krate_diag::errln!("{C_RED}{label}:{C_RESET} {message}");
     ExitCode::FAILURE
-}
-
-/// Whether stdout and stderr were terminals when the process started. A log
-/// puts a pipe in their place, so asking later gives the wrong answer.
-pub fn terminals() -> (bool, bool) {
-    use std::io::IsTerminal as _;
-    static AT_START: OnceLock<(bool, bool)> = OnceLock::new();
-    *AT_START.get_or_init(|| {
-        (
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
-        )
-    })
 }
 
 /// The parsed command line. As in Go, flags may stand anywhere, every
@@ -84,16 +70,17 @@ impl Cli {
     /// Loads the project's config and prints its warnings, or what is wrong.
     pub fn load(&self) -> Result<Project, ExitCode> {
         let loaded = load_command(&self.invocation()).map_err(|msg| {
-            eprint!("{msg}");
+            krate_diag::err!("{msg}");
             ExitCode::FAILURE
         })?;
-        eprint!("{}", loaded.stderr);
+        krate_diag::err!("{}", loaded.stderr);
         crate::notify::start(&loaded.config, self.command(), self.flags.json);
         Ok(Project {
             root: PathBuf::from(&loaded.root),
             config: loaded.config,
             env_mode: self.flags.mode.clone(),
             verbose: self.flags.verbose,
+            simple: self.flags.simple,
         })
     }
 }
@@ -105,6 +92,7 @@ pub struct Project {
     /// `--mode`, which picks the .env files.
     pub env_mode: String,
     pub verbose: bool,
+    pub simple: bool,
 }
 
 impl Project {
@@ -115,11 +103,21 @@ impl Project {
         b
     }
 
+    /// Builds with a progress display on the terminal.
+    pub fn build(
+        &self,
+        builder: &krate_build::Builder,
+        opts: &krate_build::BuildOptions,
+    ) -> Result<krate_build::BuildReport, krate_build::BuildFailure> {
+        let _progress = crate::display::start(self.simple);
+        builder.build(opts)
+    }
+
     /// Copies what the command prints to a file while the result is held,
     /// when the config asks for logs.
     pub fn log(&self, command: &str) -> Log {
         let log = RunLog::start(&self.root, &self.config.logs, command).unwrap_or_else(|e| {
-            eprintln!("  {C_YELLOW}! logs:{C_RESET} {e}");
+            krate_diag::errln!("  {C_YELLOW}! logs:{C_RESET} {e}");
             None
         });
         Log {
@@ -138,7 +136,7 @@ impl Drop for Log {
     fn drop(&mut self) {
         if let Some(log) = self.log.take() {
             let path = log.finish();
-            println!(
+            krate_diag::outln!(
                 "  {C_GRAY}-{C_RESET} log saved to {}",
                 rel_path(&self.root, &path)
             );

@@ -223,7 +223,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
     );
     for d in session.scan_diagnostics.read().expect("scan").iter() {
-        eprintln!("  {C_YELLOW}warning{C_RESET} {}", site::diag_line(d));
+        krate_diag::errln!("  {C_YELLOW}warning{C_RESET} {}", site::diag_line(d));
     }
 
     // Watch before anything is read for a page: every later edit is seen.
@@ -275,9 +275,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 server_inputs = routes.inputs;
             }
             Ok(Err(d)) => {
-                eprintln!("  {C_RED}API routes failed to build{C_RESET}");
+                krate_diag::errln!("  {C_RED}API routes failed to build{C_RESET}");
                 for x in &d {
-                    eprintln!("    {}", site::diag_line(x));
+                    krate_diag::errln!("    {}", site::diag_line(x));
                 }
             }
             Err(e) => return Err(format!("building the API routes: {e}")),
@@ -293,7 +293,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let sidecar =
         !server.api.is_empty() || server.middleware.is_some() || session.any_request_time();
     if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
-        eprintln!(
+        krate_diag::errln!(
             "  startup {:?}, page analysis {:?}",
             t0.elapsed(),
             tp.elapsed()
@@ -306,9 +306,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         match tokio::task::spawn_blocking(move || krate_build::goapi::build(&r, &c)).await {
             Ok(Ok(_)) => Vec::new(),
             Ok(Err(d)) => {
-                eprintln!("  {C_RED}Go API Compilation Error{C_RESET}");
+                krate_diag::errln!("  {C_RED}Go API Compilation Error{C_RESET}");
                 for x in &d {
-                    eprintln!("    {}", site::diag_line(x));
+                    krate_diag::errln!("    {}", site::diag_line(x));
                 }
                 d
             }
@@ -333,10 +333,10 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     );
     site.set_watcher(watcher);
     if opts.eager {
-        println!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
+        krate_diag::outln!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
         let te = Instant::now();
         let (ok, failed) = site.inner().build_eagerly().await;
-        println!(
+        krate_diag::outln!(
             "  built {ok} pages{} in {:.0?}",
             if failed > 0 {
                 format!(", {C_RED}{failed} failed{C_RESET}")
@@ -395,14 +395,14 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     } else {
         host.clone()
     };
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}{C_GREEN}  Krate dev server ready in {:.0?}{C_RESET}\n  Local: http://{shown}:{}{}/",
         t0.elapsed(),
         addr.port(),
         session.base_path()
     );
     if port != opts.port && opts.port != 0 {
-        println!(
+        krate_diag::outln!(
             "  {C_YELLOW}port {} was busy; using {}{C_RESET}",
             opts.port,
             addr.port()
@@ -438,7 +438,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let changes = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             if inner.verbose {
-                println!("  changed: {:?}", batch.paths);
+                krate_diag::outln!("  changed: {:?}", batch.paths);
             }
             // A Go API source: the host is compiled again and restarted.
             if batch
@@ -470,7 +470,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 .iter()
                 .any(|p| is_lockfile(&root, p) || p.starts_with(&runtime_dist))
             {
-                println!("  {C_YELLOW}dependencies changed; every page builds again{C_RESET}");
+                krate_diag::outln!(
+                    "  {C_YELLOW}dependencies changed; every page builds again{C_RESET}"
+                );
                 inner.drop_all().await;
                 continue;
             }
@@ -498,7 +500,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let r = reason.lock().await.take();
     Ok(match r {
         Some(name) => {
-            println!("  {C_YELLOW}{name} changed; restarting...{C_RESET}");
+            krate_diag::outln!("  {C_YELLOW}{name} changed; restarting...{C_RESET}");
             Exit::Restart(name)
         }
         None => Exit::Stopped,

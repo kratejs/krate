@@ -14,12 +14,12 @@ pub fn run(cli: &Cli) -> ExitCode {
     let res = match krate_tools::fix::run(&abs, apply) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{C_RED}Fix error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Fix error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
     if res.changes.is_empty() {
-        println!(
+        krate_diag::outln!(
             "fix: no safe fixes found ({} file(s) skipped as unparseable)",
             res.skipped.len()
         );
@@ -31,22 +31,27 @@ pub fn run(cli: &Cli) -> ExitCode {
         "changes"
     };
     if apply {
-        println!("fix: applied {} {noun}", res.changes.len());
+        krate_diag::outln!("fix: applied {} {noun}", res.changes.len());
     } else {
-        println!("fix: {} safe {noun} (dry run)", res.changes.len());
+        krate_diag::outln!("fix: {} safe {noun} (dry run)", res.changes.len());
     }
     for c in &res.changes {
-        println!(
+        krate_diag::outln!(
             "  {}:{}:{}  {}  {} -> {}",
-            c.file, c.line, c.col, c.code, c.from, c.to
+            c.file,
+            c.line,
+            c.col,
+            c.code,
+            c.from,
+            c.to
         );
     }
     if !apply {
-        println!("Re-run with --apply to write these changes.");
+        krate_diag::outln!("Re-run with --apply to write these changes.");
     }
     if cli.flags.verbose {
         for s in &res.skipped {
-            eprintln!("  skipped {}: {}", s.file, s.reason);
+            krate_diag::errln!("  skipped {}: {}", s.file, s.reason);
         }
     }
     ExitCode::SUCCESS

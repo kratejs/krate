@@ -202,7 +202,9 @@ const freePort = () =>
   });
 
 function run(command, args, env) {
-  const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Nothing here turns colours off: krate has to see that this is a pipe.
+  const { NO_COLOR, FORCE_COLOR, ...inherited } = process.env;
+  const child = spawn(command, args, { cwd, env: { ...inherited, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const p = { child, log: '', code: undefined };
   child.stdout.on('data', (d) => (p.log += d));
   child.stderr.on('data', (d) => (p.log += d));
@@ -222,6 +224,7 @@ async function cli(args, ok = 0, env = {}) {
   await p.done;
   clearTimeout(late);
   check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
+  if (p.log.includes('\x1b')) check(false, `krate ${args.join(' ')} writes no control sequences to a pipe`, JSON.stringify(p.log));
   return p.log;
 }
 
@@ -253,6 +256,7 @@ async function serve(name, command, args, env, visit) {
     const bad = p.log.split('\n').filter((l) => PATH_ERRORS.test(l) && !p.expected?.test(l));
     check(!bad.length, `${name} logs no path or file errors`, bad.join('\n'));
     check(p.code === undefined, `${name} is still running`, p.log);
+    check(!p.log.includes('\x1b'), `${name} writes no control sequences to a pipe`, JSON.stringify(p.log));
   } finally {
     p.child.kill();
     await Promise.race([p.done, sleep(8000)]);

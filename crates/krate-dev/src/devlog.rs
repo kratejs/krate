@@ -115,25 +115,6 @@ pub fn rfc3339_ms(ms: u64) -> String {
     )
 }
 
-/// `text` without terminal control sequences (Go's `devLogANSI`).
-pub fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// Go's `devLogMax`.
 const LOG_MAX: usize = 4 << 20;
 
@@ -178,7 +159,7 @@ impl LogFile {
             self.written = 0;
             let _ = writeln!(self.file, "{} [log truncated]", log_time(now));
         }
-        let text = strip_ansi(text.trim_end_matches('\r'));
+        let text = krate_diag::term::plain(text.trim_end_matches('\r'));
         let line = format!("{} {text}\n", log_time(now));
         if self.file.write_all(line.as_bytes()).is_ok() {
             self.written += line.len();
@@ -198,14 +179,38 @@ fn sink_line(text: &str) {
     }
 }
 
-/// A console line the dev server printed. It reaches the logs here only when
-/// the console itself could not be captured.
-pub(crate) fn mirror(text: &str) {
+/// Lines someone prints. They reach the logs here only while the console
+/// itself is not captured.
+pub fn mirror(text: &str) {
     if CAPTURED.load(Ordering::Relaxed) {
         return;
     }
-    for l in text.split('\n') {
+    for l in text.strip_suffix('\n').unwrap_or(text).split('\n') {
         sink_line(l);
+    }
+}
+
+/// Stops capturing the console until dropped, for someone who writes to the
+/// terminal and gives the logs their lines with [`mirror`].
+pub fn direct() -> Direct {
+    let capture = CAPTURE.lock().expect("console capture").take();
+    if let Some(c) = capture {
+        c.stop();
+    }
+    CAPTURED.store(false, Ordering::Relaxed);
+    Direct(())
+}
+
+#[must_use = "the console is captured again when it is dropped"]
+pub struct Direct(());
+
+impl Drop for Direct {
+    fn drop(&mut self) {
+        if !SINKS.lock().expect("console logs").is_empty() {
+            let mut capture = CAPTURE.lock().expect("console capture");
+            *capture = capture::Capture::start().ok();
+            CAPTURED.store(capture.is_some(), Ordering::Relaxed);
+        }
     }
 }
 
@@ -446,10 +451,11 @@ mod capture {
         use std::io::{PipeWriter, Write};
         use std::os::windows::io::{AsHandle as _, AsRawHandle as _, OwnedHandle};
 
+        use krate_diag::console::Stream;
+        use krate_diag::term::caps;
         use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::System::Console::{
-            GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
-            WriteConsoleW,
+            GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle, WriteConsoleW,
         };
 
         pub struct Console {
@@ -469,10 +475,8 @@ mod capture {
             Terminal(OwnedHandle, Vec<u8>),
         }
 
-        fn output(h: OwnedHandle) -> Output {
-            let mut mode = 0;
-            // SAFETY: `h` is open and `mode` outlives the call.
-            if unsafe { GetConsoleMode(h.as_raw_handle(), &mut mode) } != 0 {
+        fn output(h: OwnedHandle, stream: Stream) -> Output {
+            if caps().of(stream).terminal {
                 Output::Terminal(h, Vec::new())
             } else {
                 Output::File(h.into())
@@ -481,8 +485,14 @@ mod capture {
 
         pub fn outputs() -> std::io::Result<(Output, Output)> {
             Ok((
-                output(std::io::stdout().as_handle().try_clone_to_owned()?),
-                output(std::io::stderr().as_handle().try_clone_to_owned()?),
+                output(
+                    std::io::stdout().as_handle().try_clone_to_owned()?,
+                    Stream::Out,
+                ),
+                output(
+                    std::io::stderr().as_handle().try_clone_to_owned()?,
+                    Stream::Err,
+                ),
             ))
         }
 

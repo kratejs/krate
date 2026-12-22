@@ -55,7 +55,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     let port = match port {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{C_RED}Error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -70,36 +70,38 @@ pub fn run(cli: &Cli) -> ExitCode {
     let out = builder.out_dir();
     if no_build {
         if !has_build_output(&out) {
-            eprintln!(
+            krate_diag::errln!(
                 "{C_RED}Error:{C_RESET} no build output found in {}",
                 out.display()
             );
-            eprintln!(
+            krate_diag::errln!(
                 "  Run `krate build` first, or use `krate serve` to build and serve in one step."
             );
             return ExitCode::FAILURE;
         }
-        println!(
+        krate_diag::outln!(
             "{C_BOLD}{C_CYAN}  Serving existing build in {}...{C_RESET}",
             out.display()
         );
     } else {
-        println!("{C_BOLD}{C_CYAN}  Building for preview...{C_RESET}");
-        match builder.build(&krate_build::BuildOptions::default()) {
+        krate_diag::outln!("{C_BOLD}{C_CYAN}  Building for preview...{C_RESET}");
+        match project.build(&builder, &krate_build::BuildOptions::default()) {
             Ok(report) if report.succeeded() => {
                 if !report.diagnostics.is_empty() {
-                    eprint!("{}", krate_diag::format_diagnostics(&report.diagnostics));
+                    krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
                 }
-                println!("{C_BOLD}{C_GREEN}  Build complete. Starting server...{C_RESET}");
+                krate_diag::outln!(
+                    "{C_BOLD}{C_GREEN}  Build complete. Starting server...{C_RESET}"
+                );
             }
             Ok(report) => {
-                eprint!("{}", krate_diag::format_diagnostics(&report.diagnostics));
-                eprintln!("{C_RED}Build error:{C_RESET} the build failed");
+                krate_diag::err!("{}", krate_diag::format_diagnostics(&report.diagnostics));
+                krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
                 return ExitCode::FAILURE;
             }
             Err(failure) => {
-                eprintln!("{}", krate_diag::format_diagnostics(&failure.diagnostics));
-                eprintln!(
+                krate_diag::errln!("{}", krate_diag::format_diagnostics(&failure.diagnostics));
+                krate_diag::errln!(
                     "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
                 );
                 return ExitCode::FAILURE;
@@ -107,13 +109,14 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
     }
 
+    crate::display::leave_signals();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("{C_RED}Serve error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Serve error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -147,7 +150,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         } else {
             format!("http://{addr}")
         };
-        println!(
+        krate_diag::outln!(
             "{C_BOLD}{C_GREEN}  Krate server ready{C_RESET} at {shown} ({:.0?})",
             start.elapsed()
         );
@@ -156,7 +159,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{C_RED}Serve error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Serve error:{C_RESET} {e}");
             ExitCode::FAILURE
         }
     }
@@ -166,10 +169,10 @@ pub fn run(cli: &Cli) -> ExitCode {
 /// at once.
 async fn shutdown() {
     krate_serve::shutdown_signal().await;
-    println!("\n  Shutting down (press Ctrl+C again to force)...");
+    krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
     tokio::spawn(async {
         krate_serve::shutdown_signal().await;
-        eprintln!("  Forced exit.");
-        std::process::exit(130);
+        krate_diag::errln!("  Forced exit.");
+        crate::display::exit(130);
     });
 }

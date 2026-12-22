@@ -5,3 +5,4 @@
 mod commands_cli;
 mod migrate_cli;
 mod project_cli;
+mod terminal;

@@ -11,14 +11,16 @@ use crate::cli::{C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, Cli, Project, fail};
 fn generate(project: &Project) -> bool {
     let found = project.builder().generate_types();
     if !found.is_empty() {
-        eprint!("{}", krate_diag::format_diagnostics(&found));
+        krate_diag::err!("{}", krate_diag::format_diagnostics(&found));
     }
     let errors = found
         .iter()
         .filter(|d| d.severity == krate_diag::Severity::Error)
         .count();
     if errors > 0 {
-        eprintln!("{C_RED}Type error:{C_RESET} {errors} error(s) in the routes or content");
+        krate_diag::errln!(
+            "{C_RED}Type error:{C_RESET} {errors} error(s) in the routes or content"
+        );
     }
     errors == 0
 }
@@ -28,14 +30,14 @@ pub fn types(cli: &Cli) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}{C_CYAN}  Generating types for {}{C_RESET}",
         project.root.display()
     );
     if !generate(&project) {
         return ExitCode::FAILURE;
     }
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}{C_GREEN}  Types written to {}{C_RESET}",
         project.root.join(".krate").join("types").display()
     );
@@ -52,11 +54,11 @@ pub fn typecheck(cli: &Cli) -> ExitCode {
     }
     match typecheck::run(&project.root) {
         Ok(o) => {
-            print!("{}", o.output.text);
+            krate_diag::out!("{}", o.output.text);
             if !o.ok {
                 return ExitCode::FAILURE;
             }
-            println!("{C_BOLD}{C_GREEN}  No type errors{C_RESET}");
+            krate_diag::outln!("{C_BOLD}{C_GREEN}  No type errors{C_RESET}");
             ExitCode::SUCCESS
         }
         Err(e @ Error::NotInstalled) => {

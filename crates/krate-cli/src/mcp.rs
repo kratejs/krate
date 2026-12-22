@@ -52,9 +52,9 @@ pub fn run(cli: &Cli) -> ExitCode {
         } else {
             format!("{host}:{port}")
         };
-        eprintln!("  MCP HTTP server -> http://{addr}/mcp (POST; GET for SSE)");
+        krate_diag::errln!("  MCP HTTP server -> http://{addr}/mcp (POST; GET for SSE)");
         if let Err(e) = krate_tools::mcp::http::serve(opts, &addr, &token) {
-            eprintln!("{C_RED}MCP HTTP error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}MCP HTTP error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
@@ -63,7 +63,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     match server.serve_stdio() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{C_RED}MCP error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}MCP error:{C_RESET} {e}");
             ExitCode::FAILURE
         }
     }
@@ -76,15 +76,15 @@ fn install(cli: &Cli) -> ExitCode {
     use krate_tools::mcp::install::{self, Options, Status};
     let rest = &cli.args[2..];
     if rest.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{INSTALL_USAGE}");
+        krate_diag::out!("{INSTALL_USAGE}");
         return ExitCode::SUCCESS;
     }
     if rest.len() > 1 {
-        eprintln!(
+        krate_diag::errln!(
             "{C_RED}Error:{C_RESET} unexpected arguments: {}",
             rest[1..].join(" ")
         );
-        eprint!("{INSTALL_USAGE}");
+        krate_diag::err!("{INSTALL_USAGE}");
         return ExitCode::FAILURE;
     }
     let root = match crate::cli::project_dir(rest.first().map_or(".", String::as_str)) {
@@ -106,17 +106,17 @@ fn install(cli: &Cli) -> ExitCode {
         Err(errs) => {
             for e in errs {
                 if e.file.is_empty() {
-                    eprintln!("{C_RED}Error:{C_RESET} {}", e.message);
+                    krate_diag::errln!("{C_RED}Error:{C_RESET} {}", e.message);
                     if !e.hint.is_empty() {
-                        eprintln!("  hint: {}", e.hint);
+                        krate_diag::errln!("  hint: {}", e.hint);
                     }
                 } else {
-                    eprintln!("{}:{}:{}: {}", e.file, e.line, e.col, e.message);
+                    krate_diag::errln!("{}:{}:{}: {}", e.file, e.line, e.col, e.message);
                     if !e.source.is_empty() {
-                        eprintln!("  {}", e.source);
+                        krate_diag::errln!("  {}", e.source);
                     }
                     if !e.hint.is_empty() {
-                        eprintln!("  hint: {}", e.hint);
+                        krate_diag::errln!("  hint: {}", e.hint);
                     }
                 }
             }
@@ -125,7 +125,7 @@ fn install(cli: &Cli) -> ExitCode {
     };
     let dry = opts.dry_run;
     if dry {
-        println!("MCP install (dry run, no files written):");
+        krate_diag::outln!("MCP install (dry run, no files written):");
     }
     let mut would = 0;
     for r in &results {
@@ -133,21 +133,21 @@ fn install(cli: &Cli) -> ExitCode {
         match r.status {
             Status::Created => {
                 would += 1;
-                println!(
+                krate_diag::outln!(
                     "  {C_GREEN}+{C_RESET} {d} ({c}): {}",
                     if dry { "would create" } else { "created" }
                 );
             }
             Status::Updated => {
                 would += 1;
-                println!(
+                krate_diag::outln!(
                     "  {C_GREEN}+{C_RESET} {d} ({c}): {}",
                     if dry { "would update" } else { "updated" }
                 );
             }
             Status::Overwritten => {
                 would += 1;
-                println!(
+                krate_diag::outln!(
                     "  {C_GREEN}+{C_RESET} {d} ({c}): {}",
                     if dry {
                         "would update (replace existing \"krate\" entry)"
@@ -157,23 +157,23 @@ fn install(cli: &Cli) -> ExitCode {
                 );
             }
             Status::Unchanged => {
-                println!("  {C_GRAY}-{C_RESET} {d} ({c}): unchanged (already configured)")
+                krate_diag::outln!("  {C_GRAY}-{C_RESET} {d} ({c}): unchanged (already configured)")
             }
-            Status::Conflict => println!(
+            Status::Conflict => krate_diag::outln!(
                 "  {C_YELLOW}!{C_RESET} {d} ({c}): skipped (existing \"krate\" entry differs; re-run with --force to replace)"
             ),
             Status::Snippet => {
-                println!(
+                krate_diag::outln!(
                     "  {C_YELLOW}!{C_RESET} {d} ({c}): not changed (cannot merge safely); add this by hand:"
                 );
                 for l in r.snippet.trim_end_matches('\n').split('\n') {
-                    println!("      {l}");
+                    krate_diag::outln!("      {l}");
                 }
             }
         }
     }
     if dry && would > 0 {
-        println!("Re-run without --dry-run to write these files.");
+        krate_diag::outln!("Re-run without --dry-run to write these files.");
     }
     ExitCode::SUCCESS
 }

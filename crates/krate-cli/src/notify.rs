@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krate_config::Config;
 
-use crate::cli::{C_RESET, C_YELLOW, VERSION, terminals};
+use crate::cli::{C_RESET, C_YELLOW, VERSION};
 use crate::versions::{self, Published};
 
 const HOUR: u64 = 3600;
@@ -205,7 +205,7 @@ pub fn start(cfg: &Config, command: &str, json: bool) {
     static ONCE: Once = Once::new();
     let on = speaks(command, json)
         && cfg.update_notifier_enabled()
-        && terminals().1
+        && krate_diag::term::caps().err.terminal
         && allowed(|k| std::env::var(k).ok());
     let Some(path) = on.then(state_path).flatten() else {
         return;
@@ -214,7 +214,7 @@ pub fn start(cfg: &Config, command: &str, json: bool) {
     ONCE.call_once(|| {
         let (newer, due) = plan(now(), &read_state(&path), VERSION);
         if let Some(latest) = newer {
-            eprintln!(
+            krate_diag::errln!(
                 "  {C_YELLOW}Update available: krate v{VERSION} -> v{latest}. Run `krate upgrade` to update (silence with updateNotifier: false).{C_RESET}"
             );
         }

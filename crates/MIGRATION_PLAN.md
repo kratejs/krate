@@ -2396,6 +2396,12 @@ command was compared with Go's for flags, exit codes and output.
   `--table` (decided 2026-12-22; Go prints it by default). Sizes are kept
   either way. Budget warnings are listed, not only counted. `--no-summary` is
   accepted and does nothing.
+- Builds show a progress tree on a terminal (`--simple` turns it off).
+  `krate_diag::progress` is a fixed table of atomics the build and the bundler
+  report to, `krate-cli/src/tree.rs` renders a snapshot, `display.rs` draws it.
+  `krate_diag::term` decides once what the terminal can do, and everything
+  prints through `krate_diag::console`; a test in krate-diag rejects a direct
+  `println!` or a second terminal check in the crates of a build.
 - On Windows `selfexe.rs` frees the running krate.exe before the package
   manager runs; Go does not, and its upgrade cannot replace itself there.
 - On purpose not as Go: prereleases compare as semver (alpha.10 is newer than

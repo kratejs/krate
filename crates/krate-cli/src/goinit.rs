@@ -12,14 +12,14 @@ pub fn run(cli: &Cli) -> ExitCode {
     };
     match krate_build::goapi::init_workspace(&project.root) {
         Ok(notes) => {
-            println!(
+            krate_diag::outln!(
                 "{C_BOLD}{C_GREEN}  Go workspace ready for {}{C_RESET}",
                 project.root.display()
             );
             for n in notes {
-                println!("  - {n}");
+                krate_diag::outln!("  - {n}");
             }
-            println!("  Run {C_CYAN}krate doctor{C_RESET} to verify.");
+            krate_diag::outln!("  Run {C_CYAN}krate doctor{C_RESET} to verify.");
             ExitCode::SUCCESS
         }
         Err(e) => fail("Go workspace error", e),

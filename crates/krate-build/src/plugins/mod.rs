@@ -518,7 +518,7 @@ impl PluginHost {
             if self.verbose {
                 let ms = start.elapsed().as_secs_f64() * 1000.0;
                 let tail = if res.is_err() { ", error" } else { "" };
-                eprintln!(
+                krate_diag::errln!(
                     "  \x1b[90m[plugin:{}]\x1b[0m {hook} \x1b[90m({ms:.1}ms{tail})\x1b[0m",
                     m.name
                 );
@@ -763,8 +763,8 @@ fn limits() -> (usize, usize) {
 pub fn stderr_logger(verbose: bool) -> Logger {
     std::sync::Arc::new(move |name, kind, line| match kind {
         LogKind::Verbose if !verbose => {}
-        LogKind::Warn => eprintln!("  \x1b[33m[plugin:{name}]\x1b[0m {line}"),
-        _ => eprintln!("  [plugin:{name}] {line}"),
+        LogKind::Warn => krate_diag::errln!("  \x1b[33m[plugin:{name}]\x1b[0m {line}"),
+        _ => krate_diag::errln!("  [plugin:{name}] {line}"),
     })
 }
 

@@ -36,7 +36,7 @@ fn nearby_codes(code: &str, n: usize) -> Vec<String> {
 /// `krate explain <code> [--json]`.
 pub fn explain(cli: &Cli) -> ExitCode {
     let Some(arg) = cli.args.get(1) else {
-        eprint!("{}", crate::help::command("explain").unwrap_or_default());
+        krate_diag::err!("{}", crate::help::command("explain").unwrap_or_default());
         return ExitCode::FAILURE;
     };
     let fail = |msg: String| fail("Error", msg);
@@ -61,12 +61,12 @@ pub fn explain(cli: &Cli) -> ExitCode {
             "explanation": info.explanation,
             "docsUrl": url,
         });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        krate_diag::outln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
         return ExitCode::SUCCESS;
     }
-    println!("{C_BOLD}{}{C_RESET}  {}\n", info.code, info.title);
-    println!("{}\n", info.explanation.trim());
-    println!("{C_GRAY}Docs:{C_RESET} {url}");
+    krate_diag::outln!("{C_BOLD}{}{C_RESET}  {}\n", info.code, info.title);
+    krate_diag::outln!("{}\n", info.explanation.trim());
+    krate_diag::outln!("{C_GRAY}Docs:{C_RESET} {url}");
     ExitCode::SUCCESS
 }
 
@@ -104,7 +104,7 @@ pub fn clean(cli: &Cli) -> ExitCode {
         Err(code) => return code,
     };
     let root = project.root.clone();
-    println!("{C_BOLD}{C_CYAN}  Cleaning {}{C_RESET}", root.display());
+    krate_diag::outln!("{C_BOLD}{C_CYAN}  Cleaning {}{C_RESET}", root.display());
     let (mut dist, mut cache, all) = (cli.flags.dist, cli.flags.cache, cli.flags.all);
     if !dist && !cache && !all {
         dist = true;
@@ -125,7 +125,7 @@ pub fn clean(cli: &Cli) -> ExitCode {
     let mut freed = 0;
     for t in targets {
         if !within(&root, &t) {
-            eprintln!(
+            krate_diag::errln!(
                 "{C_RED}Clean error:{C_RESET} refusing to clean {}: outside project root {}",
                 t.display(),
                 root.display()
@@ -133,7 +133,7 @@ pub fn clean(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
         if let Some(k) = keep.iter().find(|k| k.starts_with(&t)) {
-            eprintln!(
+            krate_diag::errln!(
                 "{C_RED}Clean error:{C_RESET} refusing to clean {}: it is or contains {}, which holds your sources (check outDir and --out-dir)",
                 t.display(),
                 k.display()
@@ -145,24 +145,24 @@ pub fn clean(cli: &Cli) -> ExitCode {
         }
         let size = dir_size(&t);
         if let Err(e) = std::fs::remove_dir_all(&t) {
-            eprintln!("{C_RED}Clean error:{C_RESET} removing {}: {e}", t.display());
+            krate_diag::errln!("{C_RED}Clean error:{C_RESET} removing {}: {e}", t.display());
             return ExitCode::FAILURE;
         }
         freed += size;
         removed.push((t, size));
     }
     if removed.is_empty() {
-        println!("{C_BOLD}{C_GREEN}  Nothing to clean.{C_RESET}");
+        krate_diag::outln!("{C_BOLD}{C_GREEN}  Nothing to clean.{C_RESET}");
         return ExitCode::SUCCESS;
     }
     for (dir, size) in &removed {
         let rel = rel_path(&root, dir);
-        println!(
+        krate_diag::outln!(
             "  {C_GREEN}+{C_RESET} Removed {rel} {C_GRAY}({}){C_RESET}",
             format_bytes(*size)
         );
     }
-    println!("{C_BOLD}{C_GREEN}  Freed {}{C_RESET}", format_bytes(freed));
+    krate_diag::outln!("{C_BOLD}{C_GREEN}  Freed {}{C_RESET}", format_bytes(freed));
     ExitCode::SUCCESS
 }
 
@@ -286,7 +286,7 @@ pub fn info(cli: &Cli) -> ExitCode {
         }
     }
     if cli.flags.json {
-        println!(
+        krate_diag::outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::Value::Object(rep)).unwrap_or_default()
         );
@@ -299,46 +299,46 @@ pub fn info(cli: &Cli) -> ExitCode {
             .unwrap_or("not found")
             .to_owned()
     };
-    println!("### Krate environment\n");
-    println!("- krate: v{} (rust)", val("krate"));
-    println!("- OS: {}/{}", val("os"), val("arch"));
-    println!("- Node: {}", val("node"));
-    println!(
+    krate_diag::outln!("### Krate environment\n");
+    krate_diag::outln!("- krate: v{} (rust)", val("krate"));
+    krate_diag::outln!("- OS: {}/{}", val("os"), val("arch"));
+    krate_diag::outln!("- Node: {}", val("node"));
+    krate_diag::outln!(
         "- Package manager: {} {}",
         val("packageManager"),
         val("packageManagerVersion")
     );
     if pkgs.is_empty() {
-        println!("- @krate packages: none installed in node_modules");
+        krate_diag::outln!("- @krate packages: none installed in node_modules");
     } else {
-        println!("- @krate packages:");
+        krate_diag::outln!("- @krate packages:");
         for (n, v) in &pkgs {
-            println!("  - {n} {v}");
+            krate_diag::outln!("  - {n} {v}");
         }
     }
-    println!("- Project: {}", val("project"));
+    krate_diag::outln!("- Project: {}", val("project"));
     if let Some(e) = rep.get("configError").and_then(|v| v.as_str()) {
-        println!("- Config: failed to load: {e}");
+        krate_diag::outln!("- Config: failed to load: {e}");
     } else if let Some(c) = rep.get("config") {
-        println!("- Config: {}", c["file"].as_str().unwrap_or(""));
-        println!("  - output: {}", c["output"].as_str().unwrap_or(""));
+        krate_diag::outln!("- Config: {}", c["file"].as_str().unwrap_or(""));
+        krate_diag::outln!("  - output: {}", c["output"].as_str().unwrap_or(""));
         if let Some(r) = c.get("runtime").and_then(|v| v.as_str()) {
-            println!("  - runtime: {r}");
+            krate_diag::outln!("  - runtime: {r}");
         }
-        println!(
+        krate_diag::outln!(
             "  - pagesDir: {}, outDir: {}",
             c["pagesDir"].as_str().unwrap_or(""),
             c["outDir"].as_str().unwrap_or("")
         );
         if let Some(bp) = c.get("basePath").and_then(|v| v.as_str()) {
-            println!("  - basePath: {bp}");
+            krate_diag::outln!("  - basePath: {bp}");
         }
         if let Some(p) = c.get("plugins").and_then(|v| v.as_array()) {
             let names: Vec<&str> = p.iter().filter_map(|x| x.as_str()).collect();
-            println!("  - plugins: {}", names.join(", "));
+            krate_diag::outln!("  - plugins: {}", names.join(", "));
         }
         if c.get("logs").is_some() {
-            println!("  - logs: enabled");
+            krate_diag::outln!("  - logs: enabled");
         }
     }
     ExitCode::SUCCESS
@@ -407,10 +407,10 @@ pub fn doctor(cli: &Cli) -> ExitCode {
         Ok(r) => r,
         Err(code) => return code,
     };
-    println!("{C_BOLD}Krate doctor{C_RESET}\n");
-    println!("  krate        v{VERSION} (rust)");
-    println!("  os/arch      {}/{}", os_name(), go_arch());
-    println!("  project      {}", root.display());
+    krate_diag::outln!("{C_BOLD}Krate doctor{C_RESET}\n");
+    krate_diag::outln!("  krate        v{VERSION} (rust)");
+    krate_diag::outln!("  os/arch      {}/{}", os_name(), go_arch());
+    krate_diag::outln!("  project      {}", root.display());
     let mut problems = 0;
     let mut fixes: Vec<Fix> = Vec::new();
     let loaded = krate_config::cli::load_command(&cli.invocation());
@@ -418,15 +418,15 @@ pub fn doctor(cli: &Cli) -> ExitCode {
     match &loaded {
         Err(e) => {
             problems += 1;
-            println!("  {C_RED}x config{C_RESET}     {}", e.trim());
+            krate_diag::outln!("  {C_RED}x config{C_RESET}     {}", e.trim());
         }
         Ok(l) => {
             crate::notify::start(&l.config, "doctor", cli.flags.json);
             for w in l.stderr.lines().filter(|w| !w.trim().is_empty()) {
-                println!("  {C_YELLOW}! config{C_RESET}     {}", w.trim());
+                krate_diag::outln!("  {C_YELLOW}! config{C_RESET}     {}", w.trim());
             }
             let b = krate_build::Builder::for_project(&root, l.config.clone());
-            println!(
+            krate_diag::outln!(
                 "  {C_GREEN}+ config{C_RESET}     {}",
                 config_file(cli, &root).display()
             );
@@ -435,12 +435,12 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             } else {
                 l.config.output.clone()
             };
-            println!("  output       {out}");
-            println!("  pages        {}", rel_or_dash(&root, &b.pages_dir()));
-            println!("  outDir       {}", rel_or_dash(&root, &b.out_dir()));
+            krate_diag::outln!("  output       {out}");
+            krate_diag::outln!("  pages        {}", rel_or_dash(&root, &b.pages_dir()));
+            krate_diag::outln!("  outDir       {}", rel_or_dash(&root, &b.out_dir()));
             let bp = l.config.base_url_path();
             if !bp.is_empty() {
-                println!("  basePath     {bp}");
+                krate_diag::outln!("  basePath     {bp}");
             }
             if let Ok(rel) = b.out_dir().strip_prefix(&root) {
                 let r = krate_build::check::site_rel(rel);
@@ -452,11 +452,11 @@ pub fn doctor(cli: &Cli) -> ExitCode {
     }
     let node = proc::version("node", "--version");
     if node.is_empty() {
-        println!(
+        krate_diag::outln!(
             "  {C_GRAY}- node{C_RESET}       not found (API/SSR sidecar + generateStaticParams)"
         );
     } else {
-        println!(
+        krate_diag::outln!(
             "  {C_GREEN}+ node{C_RESET}       available (API/SSR sidecar + generateStaticParams)"
         );
     }
@@ -464,21 +464,23 @@ pub fn doctor(cli: &Cli) -> ExitCode {
     // part of krate-rs.
     let go = proc::version("go", "version");
     if go.is_empty() {
-        println!("  {C_GRAY}- go{C_RESET}         not found (optional; only for src/api/*.go)");
+        krate_diag::outln!(
+            "  {C_GRAY}- go{C_RESET}         not found (optional; only for src/api/*.go)"
+        );
     } else {
-        println!("  {C_GREEN}+ go{C_RESET}         available (Go API routes)");
-        println!("             {go}");
+        krate_diag::outln!("  {C_GREEN}+ go{C_RESET}         available (Go API routes)");
+        krate_diag::outln!("             {go}");
     }
     let api_go = count_go_files(&root.join("src/api"));
     if api_go > 0 {
-        println!("  go api       {api_go} file(s) under src/api");
+        krate_diag::outln!("  go api       {api_go} file(s) under src/api");
         if let Some(v) = module_go_version(&root) {
-            println!("  go.mod       go {v}");
+            krate_diag::outln!("  go.mod       go {v}");
         }
         if root.join(".krate/goext/go.mod").is_file() {
-            println!("  {C_GREEN}+ goext{C_RESET}      vendored (.krate/goext)");
+            krate_diag::outln!("  {C_GREEN}+ goext{C_RESET}      vendored (.krate/goext)");
         } else {
-            println!(
+            krate_diag::outln!(
                 "  {C_GRAY}- goext{C_RESET}      not vendored yet (`krate go:init` or the next build writes .krate/goext)"
             );
         }
@@ -491,20 +493,22 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             .and_then(|m| m.parse().ok())
             .unwrap_or(0);
         if major >= 20 {
-            println!("  {C_GREEN}+ node{C_RESET}       {node}");
+            krate_diag::outln!("  {C_GREEN}+ node{C_RESET}       {node}");
         } else {
-            println!("  {C_YELLOW}! node{C_RESET}       {node} (Krate sidecars need Node 20+)");
+            krate_diag::outln!(
+                "  {C_YELLOW}! node{C_RESET}       {node} (Krate sidecars need Node 20+)"
+            );
         }
     }
     match std::fs::read_to_string(root.join("node_modules/@krate/core/package.json")) {
         Ok(t) => {
-            println!("  {C_GREEN}+ deps{C_RESET}       @krate/core present");
+            krate_diag::outln!("  {C_GREEN}+ deps{C_RESET}       @krate/core present");
             let v = serde_json::from_str::<serde_json::Value>(&t)
                 .ok()
                 .and_then(|v| v["version"].as_str().map(str::to_owned))
                 .unwrap_or_default();
             if !v.is_empty() && v != VERSION {
-                println!(
+                krate_diag::outln!(
                     "  {C_YELLOW}! deps{C_RESET}       @krate/core is v{v} but this krate binary is v{VERSION}; reinstall, or run the binary from node_modules/.bin"
                 );
                 // A newer package is not moved back: the binary is what is
@@ -514,7 +518,7 @@ pub fn doctor(cli: &Cli) -> ExitCode {
                 }
             }
         }
-        Err(_) => println!(
+        Err(_) => krate_diag::outln!(
             "  {C_GRAY}- deps{C_RESET}       @krate/core not found (run your package manager install)"
         ),
     }
@@ -522,7 +526,7 @@ pub fn doctor(cli: &Cli) -> ExitCode {
     match std::fs::create_dir_all(&cache) {
         Err(e) => {
             problems += 1;
-            println!(
+            krate_diag::outln!(
                 "  {C_RED}x cache{C_RESET}      cannot create {}: {e}",
                 cache.display()
             );
@@ -532,38 +536,38 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             match std::fs::write(&probe, "ok") {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&probe);
-                    println!(
+                    krate_diag::outln!(
                         "  {C_GREEN}+ cache{C_RESET}      writable ({})",
                         cache.display()
                     );
                 }
                 Err(e) => {
                     problems += 1;
-                    println!("  {C_RED}x cache{C_RESET}      not writable: {e}");
+                    krate_diag::outln!("  {C_RED}x cache{C_RESET}      not writable: {e}");
                 }
             }
         }
     }
     for name in ["tsconfig.json", "krate.state.json"] {
         if root.join(name).exists() {
-            println!("  {C_GREEN}+ {name}{C_RESET}");
+            krate_diag::outln!("  {C_GREEN}+ {name}{C_RESET}");
         } else {
-            println!("  {C_GRAY}- {name}{C_RESET} (none)");
+            krate_diag::outln!("  {C_GRAY}- {name}{C_RESET} (none)");
         }
     }
     let missing = gitignore_missing(&root, &ignore);
     if !missing.is_empty() {
         let names = missing.join(", ");
-        println!("  {C_YELLOW}! gitignore{C_RESET}  {names} not listed in .gitignore");
+        krate_diag::outln!("  {C_YELLOW}! gitignore{C_RESET}  {names} not listed in .gitignore");
         fixes.push(gitignore_fix(&root, missing));
     }
     if let Some(why) = krate_build::cache::stale(&root) {
-        println!("  {C_YELLOW}! cache{C_RESET}      stale: {why}");
+        krate_diag::outln!("  {C_YELLOW}! cache{C_RESET}      stale: {why}");
         fixes.push(cache_fix(&root, &why));
     }
     problems += run_fixes(fixes, cli.flags.fix);
     if problems > 0 {
-        eprintln!("\n{C_RED}Doctor found {problems} problem(s).{C_RESET}");
+        krate_diag::errln!("\n{C_RED}Doctor found {problems} problem(s).{C_RESET}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -581,28 +585,28 @@ struct Fix<'a> {
 fn run_fixes(fixes: Vec<Fix>, apply: bool) -> usize {
     if fixes.is_empty() {
         if apply {
-            println!("\n  Nothing to fix.");
+            krate_diag::outln!("\n  Nothing to fix.");
         }
         return 0;
     }
     if !apply {
-        println!(
+        krate_diag::outln!(
             "\n  {} issue(s) can be fixed automatically; run `krate doctor --fix`:",
             fixes.len()
         );
         for f in &fixes {
-            println!("    - {}: {}", f.name, f.problem);
+            krate_diag::outln!("    - {}: {}", f.name, f.problem);
         }
         return 0;
     }
-    println!("\n  Fixing {} issue(s):", fixes.len());
+    krate_diag::outln!("\n  Fixing {} issue(s):", fixes.len());
     let mut failed = 0;
     for f in fixes {
         match (f.apply)() {
-            Ok(done) => println!("    {C_GREEN}+{C_RESET} {}: {done}", f.name),
+            Ok(done) => krate_diag::outln!("    {C_GREEN}+{C_RESET} {}: {done}", f.name),
             Err(e) => {
                 failed += 1;
-                println!("    {C_RED}x{C_RESET} {}: {e}", f.name);
+                krate_diag::outln!("    {C_RED}x{C_RESET} {}: {e}", f.name);
             }
         }
     }
@@ -683,9 +687,11 @@ fn module_go_version(root: &Path) -> Option<String> {
 
 /// `krate init`: provided by the @krate/core npm wrapper (create-krate-app).
 pub fn init(cmd: &str) -> ExitCode {
-    eprintln!("{C_YELLOW}`krate {cmd}` is provided by the @krate/core npm wrapper.{C_RESET}");
-    eprintln!("Run `npx create-krate-app@latest <dir>` or install @krate/core.");
-    print!("{}", crate::help::command("init").unwrap_or_default());
+    krate_diag::errln!(
+        "{C_YELLOW}`krate {cmd}` is provided by the @krate/core npm wrapper.{C_RESET}"
+    );
+    krate_diag::errln!("Run `npx create-krate-app@latest <dir>` or install @krate/core.");
+    krate_diag::out!("{}", crate::help::command("init").unwrap_or_default());
     ExitCode::FAILURE
 }
 
@@ -699,11 +705,11 @@ pub fn inspect(cli: &Cli) -> ExitCode {
     };
     let root = project.root.clone();
     let builder = project.builder();
-    let report = match builder.build(&krate_build::BuildOptions::default()) {
+    let report = match project.build(&builder, &krate_build::BuildOptions::default()) {
         Ok(r) if r.succeeded() => r,
         Ok(krate_build::BuildReport { diagnostics, .. })
         | Err(krate_build::BuildFailure { diagnostics }) => {
-            eprint!("{}", krate_diag::format_diagnostics(&diagnostics));
+            krate_diag::err!("{}", krate_diag::format_diagnostics(&diagnostics));
             return fail("Build error", "the build failed");
         }
     };
@@ -882,18 +888,18 @@ pub fn inspect(cli: &Cli) -> ExitCode {
         if !files.is_empty() {
             doc["files"] = serde_json::to_value(&files).unwrap_or_default();
         }
-        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        krate_diag::outln!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
         return ExitCode::SUCCESS;
     }
-    println!("{C_BOLD}{C_CYAN}  {}{C_RESET}", root.display());
-    println!("  {} route(s)\n", routes.len());
+    krate_diag::outln!("{C_BOLD}{C_CYAN}  {}{C_RESET}", root.display());
+    krate_diag::outln!("  {} route(s)\n", routes.len());
     for r in &routes {
         let unbuilt = if r["built"] == false {
             " (unbuilt)"
         } else {
             ""
         };
-        println!(
+        krate_diag::outln!(
             "  {:<7} {:<44} {}{unbuilt}",
             r["mode"].as_str().unwrap_or(""),
             r["route"].as_str().unwrap_or(""),
@@ -901,14 +907,14 @@ pub fn inspect(cli: &Cli) -> ExitCode {
         );
     }
     if !segs.is_empty() {
-        println!("\n  {} segment page dir(s)\n", segs.len());
+        krate_diag::outln!("\n  {} segment page dir(s)\n", segs.len());
         for (dir, pages) in &segments {
             for (k, src) in pages {
                 let label = match *k {
                     "notFound" => "not-found",
                     other => other,
                 };
-                println!("  {label} {dir:<36} {src}");
+                krate_diag::outln!("  {label} {dir:<36} {src}");
             }
         }
     }

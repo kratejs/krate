@@ -6,6 +6,7 @@ mod cli;
 mod configcmd;
 mod deploy;
 mod dev;
+mod display;
 mod fix;
 mod goinit;
 mod help;
@@ -18,6 +19,7 @@ mod plugin;
 mod proc;
 mod selfexe;
 mod serve;
+mod tree;
 mod types;
 mod upgrade;
 mod versions;
@@ -63,18 +65,24 @@ fn trim_heap() {}
 
 fn main() -> ExitCode {
     tune_allocator();
-    cli::terminals();
-    selfexe::sweep();
     let argv: Vec<String> = env::args().skip(1).collect();
+    krate_diag::term::init(argv.iter().any(|a| a == "--simple"));
+    let code = start(argv);
+    krate_diag::term::restore();
+    code
+}
+
+fn start(argv: Vec<String>) -> ExitCode {
+    selfexe::sweep();
     // `krate native` has flags of its own.
     if argv.first().is_some_and(|c| c == "native") {
-        eprintln!("krate-rs: subcommand `native` is scheduled in a later feat/rust stage");
+        krate_diag::errln!("krate-rs: subcommand `native` is scheduled in a later feat/rust stage");
         return ExitCode::FAILURE;
     }
     let cli = match Cli::parse(argv) {
         Ok(c) => c,
         Err(msg) => {
-            eprint!("{msg}");
+            krate_diag::err!("{msg}");
             return ExitCode::FAILURE;
         }
     };
@@ -91,21 +99,21 @@ fn run(cli: &Cli) -> ExitCode {
         && !(cmd == "mcp" && cli.dir() == "install")
         && let Some(text) = help::command(cmd)
     {
-        print!("{text}");
+        krate_diag::out!("{text}");
         return ExitCode::SUCCESS;
     }
     match cmd {
         "" => {
-            eprint!("{}", help::USAGE);
+            krate_diag::err!("{}", help::USAGE);
             ExitCode::FAILURE
         }
         "version" | "--version" | "-v" => {
-            println!("krate v{VERSION} (rust)");
+            krate_diag::outln!("krate v{VERSION} (rust)");
             ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {
             let topic = cli.args.get(1).and_then(|c| help::command(c));
-            print!("{}", topic.unwrap_or(help::USAGE));
+            krate_diag::out!("{}", topic.unwrap_or(help::USAGE));
             ExitCode::SUCCESS
         }
         "build" => build::run(cli),
@@ -129,8 +137,8 @@ fn run(cli: &Cli) -> ExitCode {
         "config" => configcmd::run(cli),
         "serve" | "preview" | "start" => serve::run(cli),
         other => {
-            eprintln!("{C_RED}Unknown command:{C_RESET} {other}");
-            eprintln!("Run {C_CYAN}krate help{C_RESET} for usage.");
+            krate_diag::errln!("{C_RED}Unknown command:{C_RESET} {other}");
+            krate_diag::errln!("Run {C_CYAN}krate help{C_RESET} for usage.");
             ExitCode::FAILURE
         }
     }

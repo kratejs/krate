@@ -28,6 +28,8 @@ pub struct Flags {
     pub profile: bool,
     pub cpu_profile: String,
     pub mem_profile: String,
+    /// Plain output: no progress tree, no redrawn lines, no keys.
+    pub simple: bool,
     /// `krate build --table`: print the size of every route.
     pub table: bool,
     /// `--keep-going` and `--replace-out-dir` (`krate build`).
@@ -181,6 +183,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--watch" => flags.watch = true,
             "--verbose" => flags.verbose = true,
             "--profile" => flags.profile = true,
+            "--simple" => flags.simple = true,
             "--table" => flags.table = true,
             "--keep-going" => flags.keep_going = true,
             "--replace-out-dir" => flags.replace_out_dir = true,

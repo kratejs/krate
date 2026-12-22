@@ -684,7 +684,7 @@ impl Inner {
                 }
                 Err(d) => {
                     for x in &d {
-                        eprintln!("    {}", diag_line(x));
+                        krate_diag::errln!("    {}", diag_line(x));
                     }
                     self.hub.send(
                         Kind::BuildError,
@@ -1325,7 +1325,7 @@ impl Inner {
                     true,
                 );
                 for x in &d {
-                    eprintln!("    {}", diag_line(x));
+                    krate_diag::errln!("    {}", diag_line(x));
                 }
                 self.hub.send(
                     Kind::BuildError,
@@ -1394,7 +1394,7 @@ impl Inner {
                     return Some(response);
                 }
                 Err(e) => {
-                    eprintln!("static GET {path}: {e}");
+                    krate_diag::errln!("static GET {path}: {e}");
                     return Some(body::text(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "static GET build failed",
@@ -1512,7 +1512,7 @@ impl Inner {
             let session = self.session.clone();
             if let Ok(Err(e)) = tokio::task::spawn_blocking(move || session.pagefind(&files)).await
             {
-                eprintln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
+                krate_diag::errln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
             }
             *self.pagefind.lock().expect("pagefind") = true;
         }
@@ -1535,12 +1535,12 @@ impl Inner {
         match tokio::task::spawn_blocking(move || session.write_site_files(&heads)).await {
             Ok(Ok(warnings)) => {
                 for w in warnings {
-                    eprintln!("  {C_YELLOW}warning{C_RESET} {}", diag_line(&w));
+                    krate_diag::errln!("  {C_YELLOW}warning{C_RESET} {}", diag_line(&w));
                 }
             }
             Ok(Err(d)) => {
                 for x in d {
-                    eprintln!("  {C_RED}error{C_RESET} {}", diag_line(&x));
+                    krate_diag::errln!("  {C_RED}error{C_RESET} {}", diag_line(&x));
                 }
             }
             Err(_) => {}
@@ -1707,7 +1707,7 @@ impl Inner {
             }
             drop(e);
             built_count += batch_len;
-            println!(
+            krate_diag::outln!(
                 "  warmed {ok}/{batch_len} pages ({built_count}/{total}) in {:.1?}",
                 t0.elapsed()
             );
@@ -1739,7 +1739,7 @@ impl Inner {
                 })
                 .collect();
             if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
-                eprintln!(
+                krate_diag::errln!(
                     "  eager: plan {:?}, build {:?}, digests {:?}",
                     t1 - t0,
                     t2 - t1,
@@ -1774,7 +1774,7 @@ impl Inner {
                 Err(f) => {
                     failed += 1;
                     for d in &f.diagnostics {
-                        eprintln!("    {}", diag_line(d));
+                        krate_diag::errln!("    {}", diag_line(d));
                     }
                     State::Failed(Arc::new(f))
                 }
@@ -2123,8 +2123,8 @@ impl Site for DevSite {
         Some(Arc::new(move |text: &str, stderr: bool| {
             match hub.upgrade() {
                 Some(h) => h.log(&src, text, stderr),
-                None if stderr => eprintln!("{text}"),
-                None => println!("{text}"),
+                None if stderr => krate_diag::errln!("{text}"),
+                None => krate_diag::outln!("{text}"),
             }
         }))
     }

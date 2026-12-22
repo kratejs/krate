@@ -3,9 +3,12 @@
 //! Port of `packages/compiler/internal/diag` and `internal/escape`.
 
 mod codes_table;
+pub mod console;
 pub mod docs;
 pub mod escape;
 pub mod paths;
+pub mod progress;
+pub mod term;
 
 use std::error::Error;
 use std::fmt;

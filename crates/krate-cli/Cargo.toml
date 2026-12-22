@@ -30,8 +30,13 @@ krate-native.workspace = true
 krate-serve.workspace = true
 krate-tools.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+portable-pty = "0.9"
 tempfile = "3"
 serde_json.workspace = true

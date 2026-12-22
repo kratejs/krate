@@ -20,32 +20,32 @@ pub fn run(cli: &Cli) -> ExitCode {
         .cloned()
         .unwrap_or_else(|| "netlify".into());
     if let Err(e) = deploy::check_target(&target) {
-        eprintln!("{C_RED}Deploy error:{C_RESET} {e}");
+        krate_diag::errln!("{C_RED}Deploy error:{C_RESET} {e}");
         return ExitCode::FAILURE;
     }
     project.config.deploy.target.clone_from(&target);
     let (root, cfg) = (&project.root, &project.config);
     let builder = project.builder();
     let out = builder.out_dir();
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}{C_CYAN}  Building {} -> {}{C_RESET}",
         root.display(),
         out.display()
     );
-    match builder.build(&BuildOptions::default()) {
+    match project.build(&builder, &BuildOptions::default()) {
         Ok(r) if r.succeeded() => {
             if !r.diagnostics.is_empty() {
-                eprint!("{}", krate_diag::format_diagnostics(&r.diagnostics));
+                krate_diag::err!("{}", krate_diag::format_diagnostics(&r.diagnostics));
             }
         }
         Ok(r) => {
-            eprint!("{}", krate_diag::format_diagnostics(&r.diagnostics));
-            eprintln!("{C_RED}Build error:{C_RESET} the build failed");
+            krate_diag::err!("{}", krate_diag::format_diagnostics(&r.diagnostics));
+            krate_diag::errln!("{C_RED}Build error:{C_RESET} the build failed");
             return ExitCode::FAILURE;
         }
         Err(f) => {
-            eprint!("{}", krate_diag::format_diagnostics(&f.diagnostics));
-            eprintln!(
+            krate_diag::err!("{}", krate_diag::format_diagnostics(&f.diagnostics));
+            krate_diag::errln!(
                 "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
             );
             return ExitCode::FAILURE;
@@ -55,33 +55,33 @@ pub fn run(cli: &Cli) -> ExitCode {
     let res = deploy::emit(&target, cfg, root, &out, static_only);
     if target == "gh-pages" {
         for w in deploy::github_pages_warnings(cfg, &out) {
-            eprintln!("{C_YELLOW}! warning:{C_RESET} {w}");
+            krate_diag::errln!("{C_YELLOW}! warning:{C_RESET} {w}");
         }
     }
     let files = match res {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("{C_RED}Deploy error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Deploy error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
     if static_only && !features.is_empty() {
-        eprintln!(
+        krate_diag::errln!(
             "{C_YELLOW}! --static-only:{C_RESET} publishing static pages only; {} will not run on {target}",
             features.join(", ")
         );
     }
-    println!(
+    krate_diag::outln!(
         "{C_BOLD}{C_GREEN}  {target} adapter ready{C_RESET} ({} file(s))",
         files.len()
     );
     for f in &files {
         if let Ok(rel) = f.strip_prefix(root) {
-            println!("    {C_GRAY}{}{C_RESET}", krate_build::check::site_rel(rel));
+            krate_diag::outln!("    {C_GRAY}{}{C_RESET}", krate_build::check::site_rel(rel));
         }
     }
     if target == "node" {
-        println!(
+        krate_diag::outln!(
             "    run it with {C_CYAN}node {}/.krate/server/server.mjs{C_RESET} (the portable Node server), or {C_CYAN}krate start{C_RESET} (the Rust server)",
             out.strip_prefix(root)
                 .map_or_else(|_| out.display().to_string(), krate_build::check::site_rel)

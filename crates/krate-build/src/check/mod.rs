@@ -225,9 +225,11 @@ pub fn run(cfg: &CheckConfig, pages: &mut [Page]) -> Result<Vec<Finding>, String
     }
     // A parsed document is not Send: each page is parsed on the worker
     // that checks it, which also reads its title and description.
+    let doing = krate_diag::progress::phase("checks", Some(pages.len()));
     let per_page: Vec<(Vec<Finding>, Meta)> = pages
         .par_iter()
         .map(|p| {
+            let _item = doing.item(&p.route);
             let d = Doc::parse(&p.html);
             (page_findings(cfg, p, &d), (d.title(), d.description()))
         })
@@ -400,9 +402,7 @@ pub fn failing(fs: &[Finding], fail_on: Severity) -> bool {
 /// Whether the report is colored: not with NO_COLOR, KRATE_NO_COLOR or
 /// TERM=dumb.
 pub fn color_enabled() -> bool {
-    let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
-    !(set("NO_COLOR") || set("KRATE_NO_COLOR"))
-        && !std::env::var("TERM").is_ok_and(|t| t.eq_ignore_ascii_case("dumb"))
+    krate_diag::term::caps().out.color
 }
 
 struct Style(bool);

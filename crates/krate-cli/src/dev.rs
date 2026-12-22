@@ -42,7 +42,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("{C_RED}Error:{C_RESET} {e}");
+            krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -57,8 +57,8 @@ pub fn run(cli: &Cli) -> ExitCode {
                 match line.trim() {
                     "r" => restart.notify_one(),
                     "o" => open_browser(&url.lock().expect("url")),
-                    "c" => print!("\x1b[2J\x1b[H"),
-                    "h" => println!("  r restart, o open the browser, c clear, h help"),
+                    "c" => krate_diag::out!("\x1b[2J\x1b[H"),
+                    "h" => krate_diag::outln!("  r restart, o open the browser, c clear, h help"),
                     _ => {}
                 }
             }
@@ -90,9 +90,11 @@ pub fn run(cli: &Cli) -> ExitCode {
             .unwrap_or("127.0.0.1")
             .to_owned();
         if first {
-            println!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
+            krate_diag::outln!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
         } else {
-            println!("{C_BOLD}{C_CYAN}  Restarting dev server with the new settings...{C_RESET}");
+            krate_diag::outln!(
+                "{C_BOLD}{C_CYAN}  Restarting dev server with the new settings...{C_RESET}"
+            );
         }
         let mut opts = DevOptions::new(project.root.clone(), project.config.clone());
         opts.snapshot = snapshot;
@@ -127,11 +129,11 @@ pub fn run(cli: &Cli) -> ExitCode {
             tokio::select! {
                 _ = krate_serve::shutdown_signal() => {
                     stopping2.store(true, Ordering::SeqCst);
-                    println!("\n  Shutting down (press Ctrl+C again to force)...");
+                    krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
                     tokio::spawn(async {
                         krate_serve::shutdown_signal().await;
-                        eprintln!("  Forced exit.");
-                        std::process::exit(130);
+                        krate_diag::errln!("  Forced exit.");
+                        crate::display::exit(130);
                     });
                 }
                 _ = restart.notified() => {}
@@ -139,10 +141,10 @@ pub fn run(cli: &Cli) -> ExitCode {
         };
         match rt.block_on(krate_dev::run(opts, shutdown)) {
             Ok(Exit::Stopped) if stopping.load(Ordering::SeqCst) => return ExitCode::SUCCESS,
-            Ok(Exit::Stopped) => println!("  {C_YELLOW}restarting (r){C_RESET}"),
+            Ok(Exit::Stopped) => krate_diag::outln!("  {C_YELLOW}restarting (r){C_RESET}"),
             Ok(Exit::Restart(_)) => {}
             Err(e) => {
-                eprintln!("{C_RED}Error:{C_RESET} {e}");
+                krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
                 return ExitCode::FAILURE;
             }
         }
@@ -242,30 +244,31 @@ fn print_network(bind_host: &str, port: u16, show_qr: bool) {
             bind_host.trim().trim_matches(['[', ']']),
             "" | "0.0.0.0" | "::"
         ) {
-            println!(
+            krate_diag::outln!(
                 "  {C_GRAY}network{C_RESET}    {C_GRAY}not exposed; set devServer.host to \"0.0.0.0\" (or run with --host 0.0.0.0) to test on a phone{C_RESET}"
             );
         }
         return;
     };
     for u in &urls {
-        println!("  {C_GREEN}network{C_RESET}    -> {C_CYAN}{u}{C_RESET}");
+        krate_diag::outln!("  {C_GREEN}network{C_RESET}    -> {C_CYAN}{u}{C_RESET}");
     }
     if !show_qr {
-        println!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
+        krate_diag::outln!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
         return;
     }
-    if !crate::cli::terminals().0 {
+    let caps = krate_diag::term::caps().out;
+    if !(caps.terminal && caps.color && caps.unicode) {
         return;
     }
     let Some(m) = krate_dev::qr::encode(first) else {
         return;
     };
-    println!();
+    krate_diag::outln!();
     for line in krate_dev::qr::ansi_lines(&m) {
-        println!("    {line}");
+        krate_diag::outln!("    {line}");
     }
-    println!();
+    krate_diag::outln!();
 }
 
 #[cfg(test)]
