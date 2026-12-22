@@ -1,0 +1,302 @@
+//! Server options ported from Go's serve_hardening.go and the API sidecar:
+//! `cors`, `server.trustProxy` (X-Forwarded-* as the server observed them),
+//! API `maxDuration` budgets (504 at the deadline, the handler aborted) and
+//! the early hints of request-time pages.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use crate::common::*;
+use hyper::{Method, StatusCode};
+
+const META_PAGE: &str = r#"export const dynamic = "force-dynamic";
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  return { title: "Post " + slug, description: "About " + slug, openGraph: { title: "OG " + slug } };
+}
+
+export default async function Post({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  return <h1 id="t">{slug}</h1>;
+}
+"#;
+
+fn fixture() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-options");
+        let _ = std::fs::remove_dir_all(&root);
+        write(&root, "package.json", r#"{"name":"options-fixture","private":true,"type":"module"}"#);
+        write(
+            &root,
+            "src/api/echo.ts",
+            r#"export function GET(req: Request) {
+  const h = (n: string) => req.headers.get(n);
+  return Response.json({ for: h("x-forwarded-for"), proto: h("x-forwarded-proto"), host: h("x-forwarded-host"), real: h("x-real-ip") });
+}
+"#,
+        );
+        write(
+            &root,
+            "src/api/slow.ts",
+            r#"export const maxDuration = 1;
+let aborted = 0;
+export async function GET(req: Request) {
+  req.signal.addEventListener("abort", () => { aborted++; });
+  await new Promise((r) => setTimeout(r, 3000));
+  return Response.json({ late: true });
+}
+export function POST() {
+  return Response.json({ aborted });
+}
+"#,
+        );
+        write(
+            &root,
+            "src/pages/dyn.tsx",
+            "import \"./dyn.css\";\nexport const dynamic = \"force-dynamic\";\nexport default function Dyn() {\n  return <p class=\"d\">dynamic</p>;\n}\n",
+        );
+        write(&root, "src/pages/dyn.css", ".d { color: red; }\n");
+        write(
+            &root,
+            "src/pages/isr.tsx",
+            "export const revalidate = 60;\nexport default function Isr() {\n  return <p id=\"t\">{String(Date.now())}</p>;\n}\n",
+        );
+        write(
+            &root,
+            "src/api/reval.ts",
+            "import { revalidatePath } from \"@krate/runtime/cache\";\nexport function POST() {\n  revalidatePath(\"/isr\");\n  return Response.json({ ok: true });\n}\n",
+        );
+        write(&root, "src/api/pid.ts", "export async function GET() {\n  await new Promise((r) => setTimeout(r, 200));\n  return Response.json({ pid: process.pid });\n}\n");
+        write(
+            &root,
+            "src/pages/m/[slug].tsx",
+            META_PAGE,
+        );
+        let dst = root.join("node_modules/@krate/runtime");
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
+        let report = krate_build::Builder::for_project(&root, config(&root))
+            .build(&krate_build::BuildOptions::default())
+            .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+        assert!(report.succeeded(), "{:?}", report.diagnostics);
+        root
+    })
+}
+
+fn json(r: &Res) -> serde_json::Value {
+    serde_json::from_slice(&r.body).unwrap_or_else(|_| panic!("not JSON: {}", r.text()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cors_answers_preflights_and_marks_responses() {
+    if !prerequisites() {
+        return;
+    }
+    let srv = Running::start_with(fixture(), |c| {
+        c.cors.enabled = true;
+        c.cors.origins = vec!["https://app.test".into()];
+        c.cors.credentials = true;
+        c.cors.max_age = 600;
+    })
+    .await;
+    let pre = request(
+        Method::OPTIONS,
+        &srv.url("/api/echo"),
+        &[
+            ("origin", "https://app.test"),
+            ("access-control-request-method", "PUT"),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(pre.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        pre.header("access-control-allow-origin"),
+        "https://app.test"
+    );
+    assert_eq!(pre.header("access-control-allow-credentials"), "true");
+    assert_eq!(pre.header("access-control-max-age"), "600");
+    assert_eq!(
+        pre.header("access-control-allow-methods"),
+        "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    );
+    let vary: Vec<&str> = pre
+        .headers
+        .get_all("vary")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert!(vary.contains(&"Origin"), "{vary:?}");
+    let other = get(&srv.url("/api/echo"), &[("origin", "https://evil.test")]).await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(other.header("access-control-allow-origin"), "");
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forwarded_headers_follow_trust_proxy() {
+    if !prerequisites() {
+        return;
+    }
+    let spoof = [
+        ("x-forwarded-for", "1.2.3.4"),
+        ("x-forwarded-proto", "https"),
+        ("x-real-ip", "1.2.3.4"),
+    ];
+    let srv = Running::start(fixture()).await;
+    let v = json(&get(&srv.url("/api/echo"), &spoof).await);
+    assert_eq!(v["for"], "127.0.0.1", "{v}");
+    assert_eq!(v["proto"], "http");
+    assert_eq!(v["host"], srv.addr.to_string());
+    assert!(v["real"].is_null());
+    srv.stop().await;
+    let srv = Running::start_with(fixture(), |c| c.server.trust_proxy = true).await;
+    let v = json(&get(&srv.url("/api/echo"), &spoof).await);
+    assert_eq!(v["for"], "1.2.3.4, 127.0.0.1", "{v}");
+    assert_eq!(v["proto"], "https");
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_routes_answer_504_at_their_max_duration() {
+    if !prerequisites() {
+        return;
+    }
+    let srv = Running::start(fixture()).await;
+    let start = Instant::now();
+    let r = get(&srv.url("/api/slow"), &[]).await;
+    let took = start.elapsed();
+    assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
+    assert_eq!(json(&r)["error"], "Gateway Timeout");
+    assert_eq!(r.header("cache-control"), "no-store");
+    assert!(
+        took >= Duration::from_millis(950) && took < Duration::from_millis(2500),
+        "{took:?}"
+    );
+    // The handler saw its request aborted.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
+    assert_eq!(v["aborted"], 1, "{v}");
+    srv.stop().await;
+}
+
+#[test]
+fn early_hints_list_the_shell_preloads() {
+    if !prerequisites() {
+        return;
+    }
+    let shell = std::fs::read_to_string(fixture().join("dist/dyn/index.html")).unwrap();
+    let hints = krate_serve::shell::early_hints(&shell);
+    assert!(!hints.is_empty(), "{shell}");
+    for h in &hints {
+        assert!(
+            h.starts_with("</") && h.contains("; rel=preload; as="),
+            "{h}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn generate_metadata_runs_per_request() {
+    if !prerequisites() {
+        return;
+    }
+    let srv = Running::start(fixture()).await;
+    for slug in ["hello", "other"] {
+        let r = get(&srv.url(&format!("/m/{slug}/")), &[]).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let html = r.text();
+        let head = &html[..html.find("</head>").unwrap()];
+        assert_eq!(head.matches("<title>").count(), 1, "{head}");
+        assert!(
+            head.contains(&format!("<title>Post {slug}</title>")),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("content=\"About {slug}\"")),
+            "{head}"
+        );
+        assert!(head.contains(&format!("content=\"OG {slug}\"")), "{head}");
+    }
+    srv.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sidecar_clusters_for_its_worker_settings() {
+    if !prerequisites() {
+        return;
+    }
+    let srv =
+        std::sync::Arc::new(Running::start_with(fixture(), |c| c.ssr.renderer_workers = 2).await);
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let srv = srv.clone();
+        tasks.push(tokio::spawn(async move {
+            json(&get(&srv.url("/api/pid"), &[]).await)
+        }));
+    }
+    let mut pids = std::collections::BTreeSet::new();
+    for t in tasks {
+        pids.insert(t.await.unwrap()["pid"].as_u64().unwrap());
+    }
+    assert_eq!(pids.len(), 2, "{pids:?}");
+    // Pages render too.
+    assert_eq!(get(&srv.url("/m/x/"), &[]).await.status, StatusCode::OK);
+    std::sync::Arc::into_inner(srv).unwrap().stop().await;
+}
+
+/// Two instances share a Redis cache: a revalidation on one reaches the
+/// other through the invalidation channel. Needs a Redis at
+/// KRATE_TEST_REDIS_URL (e.g. a local container).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revalidations_reach_other_instances_through_redis() {
+    let Ok(url) = std::env::var("KRATE_TEST_REDIS_URL") else {
+        eprintln!("skipped: set KRATE_TEST_REDIS_URL=redis://127.0.0.1:<port>");
+        return;
+    };
+    if !prerequisites() {
+        return;
+    }
+    let shared = |c: &mut krate_config::Config| {
+        c.cache.adapter = "redis".into();
+        c.cache.url = url.clone();
+        c.cache.prefix = format!("krate-test-{}:", std::process::id());
+    };
+    let a = Running::start_with(fixture(), shared).await;
+    let b = Running::start_with(fixture(), shared).await;
+    // Subscriptions start with the servers.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for s in [&a, &b] {
+        assert_eq!(
+            get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
+            "MISS"
+        );
+        assert_eq!(
+            get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
+            "HIT"
+        );
+    }
+    let r = request(Method::POST, &a.url("/api/reval"), &[], "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        get(&a.url("/isr/"), &[]).await.header("x-krate-cache"),
+        "MISS"
+    );
+    let mut seen = String::new();
+    for _ in 0..20 {
+        seen = get(&b.url("/isr/"), &[])
+            .await
+            .header("x-krate-cache")
+            .to_owned();
+        if seen == "MISS" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, "MISS", "the other instance kept its cached page");
+    a.stop().await;
+    b.stop().await;
+}

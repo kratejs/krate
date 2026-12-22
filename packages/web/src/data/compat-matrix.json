@@ -737,9 +737,9 @@
       "islands": "supported",
       "ssr": "n/a",
       "target": "10.20 through current",
-      "summary": "The island build warns below 10.20. The conformance jobs exercise the minimum, an intermediate version, and the workspace version.",
+      "summary": "The island build warns below 10.20. CI runs compiled-package and client islands in Chromium on the minimum, an intermediate version, and the workspace version.",
       "tests": [
-        "ci:preact-conformance"
+        "ci:rust-preact"
       ],
       "roadmap": false
     },
@@ -753,7 +753,7 @@
       "summary": "124 source-component fixtures (React 18 corpus plus the React 19 reference app) run in real React 19 and in Krate in Chromium, Firefox, and WebKit; DOM, form state, focus, and effect/lifecycle/ref ordering are compared after every step. Known divergences are tracked with a severity, and KRATE_REACT_EXIT=1 fails while P0/P1 entries remain.",
       "tests": [
         "TestReactBrowserDifferential",
-        "ci:browser-conformance"
+        "ci:rust-browser"
       ],
       "roadmap": true,
       "knownLimits": [
@@ -1695,7 +1695,7 @@
       "summary": "krate native sign and notarize drive codesign and notarytool on macOS, signtool or osslsigncode for Windows, and gpg for Linux packages, and rebuild the archives around the signed payload. CI signs for real with throwaway keys (gpg on Linux, a self-signed identity in a temporary keychain and an ad hoc signature on macOS, a self-signed code-signing certificate on Windows) and verifies with gpg --verify, codesign --verify --deep --strict, signtool verify /pa and Get-AuthenticodeSignature.",
       "tests": [
         "TestSignMacAppDeepSignsInnerFirst",
-        "ci:native-smoke-sign"
+        "fixture:scripts/native-smoke.mjs"
       ],
       "knownLimits": [
         "Unit tests replace the signing tools with stand-ins (command lines, ordering and secret redaction). The CI native job also signs for real with throwaway certificates (scripts/native-smoke.mjs): macOS ad hoc and with a self-signed identity in a temporary keychain (codesign --verify --deep --strict), Windows with a self-signed Authenticode certificate (signtool verify /pa), Linux packages with a generated gpg key (gpg --verify, and a tampered copy must fail). Ad hoc signing and the Windows test certificate ran green on macos-latest and windows-latest; the temporary-keychain identity, signtool verify /pa and the gpg step are new and their first CI run is pending.",

@@ -7,7 +7,7 @@
 //! their tabs reload; the others are dropped and build on their next
 //! request.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -151,6 +151,8 @@ pub struct Inner {
     /// Changed files by sequence, for builds that were running.
     changes: Mutex<Vec<(u64, BTreeSet<PathBuf>)>>,
     pub stats: Stats,
+    /// The HTML files page builds wrote (entry keys).
+    written: Mutex<HashSet<String>>,
     /// Site files written for the current state (sitemap, feeds).
     site_files: Mutex<bool>,
     /// Bumped when site files go stale: a write that started before keeps
@@ -203,6 +205,7 @@ impl DevSite {
             seq: AtomicU64::new(0),
             changes: Mutex::default(),
             stats: Stats::default(),
+            written: Mutex::default(),
             site_files: Mutex::new(false),
             site_seq: AtomicU64::new(0),
             pagefind: Mutex::new(false),
@@ -379,6 +382,7 @@ impl Inner {
     fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
         let t0 = Instant::now();
         let source_before = script_digest(&target.route.source);
+        self.note_written([target.as_ref()]);
         let result = self.session.build(target);
         self.stats.builds.fetch_add(1, Ordering::Relaxed);
         let outcome: Outcome = match result {
@@ -1466,10 +1470,20 @@ impl Inner {
         }
     }
 
+    fn note_written<'a>(&self, targets: impl IntoIterator<Item = &'a Target>) {
+        let mut written = self.written.lock().expect("written pages");
+        written.extend(targets.into_iter().map(|t| t.key.clone()));
+    }
+
     /// Removes what an earlier build wrote for a path no page serves now
     /// (its source was deleted or renamed): the file server would answer
-    /// with it.
+    /// with it. Files a plugin wrote stay.
     fn drop_page_file(&self, path: &str) {
+        let key = format!("{}/index.html", path.trim_matches('/'));
+        let key = key.trim_start_matches('/');
+        if !self.written.lock().expect("written pages").remove(key) {
+            return;
+        }
         let url = format!("/{}", path.trim_matches('/'));
         if let Some(dir) = krate_serve::files::safe_join(&self.out, &url).filter(|d| d.is_dir()) {
             for name in ["index.html", "index.html.gz", "index.html.br"] {
@@ -1648,6 +1662,7 @@ impl Inner {
             }
             let t0 = Instant::now();
             let batch_len = pending.len();
+            self.note_written(&pending);
             let session = self.session.clone();
             let (built_targets, results, digests) = tokio::task::spawn_blocking(move || {
                 let results = session.build_set(&pending);
@@ -1751,6 +1766,7 @@ impl Inner {
         })
         .await
         .expect("eager build");
+        self.note_written(&targets);
         let (mut ok, mut failed) = (0, 0);
         let mut e = self.entries.lock().expect("entries");
         for (t, r) in targets.into_iter().zip(results) {

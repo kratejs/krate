@@ -72,8 +72,11 @@ Test suites of note:
 
 ## CI/CD
 
-- `.github/workflows/ci.yml` - 3 platforms (Ubuntu, Windows, macOS); build,
-  vet, test, build the examples project.
+- `.github/workflows/ci.yml` - docs, version and release checks, type-check and
+  Vitest, and the install smoke tests on Ubuntu, Windows, macOS and Alpine.
+- `.github/workflows/rust-ci.yml` - the Rust compiler's tests and a real site
+  built, served, edited and deployed on Ubuntu, Windows and macOS, plus the
+  browser, Node and Preact versions. The Go compiler's tests no longer run in CI.
 - `.github/workflows/release.yml` - builds per-platform binary packages via
   `scripts/build-platform-packages.mjs` and publishes them to npm on a `v*`
   tag.
