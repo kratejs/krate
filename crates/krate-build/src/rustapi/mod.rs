@@ -232,6 +232,8 @@ impl Plan {
 
 /// Removes what a build left when the project has no Rust routes any more.
 pub fn remove_output(root: &Path, profile: Profile) {
+    // First: Windows keeps the executable of a host that still runs.
+    let _ = std::fs::remove_file(manifest_path(root, profile));
     let _ = std::fs::remove_dir_all(output_dir(root, profile));
 }
 

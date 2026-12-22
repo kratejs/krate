@@ -2478,6 +2478,16 @@ docs included). Every command is faster in Rust.
   deploy to a static or serverless target names Go routes instead of
   publishing without them, and the Dockerfile has Go's toolchain again.
 - **`krate inspect`** has a new `api` list with the routes of every language.
+- **Cost and speed (2026-12-22, 12 cores, shared machine under load 24 to
+  39, so for comparison only):** one JSON route (563 bytes, a query
+  parameter, 20 objects) written alike in each language, behind an optimized
+  `krate-rs start` without LTO; autocannon, three interleaved rounds, medians
+  of two runs. 64 connections: JavaScript 3,275 and 2,582 requests/s, Go
+  10,268 and 12,362, Rust 15,812 and 13,396; p99 47 and 62 ms, 31 and 22 ms,
+  19 and 24 ms. One connection, mean latency: 1.00 and 1.23 ms, 0.63 and
+  0.74 ms, 0.66 and 0.59 ms: Go and Rust are equal within the noise. A first
+  build of that site took 13 s with an empty cargo output, one without
+  changes 0.15 s; the output is 95 MB (release) and the host 1.7 MB.
 - **Checked by:** `krate-build` (`rustapi`, `it rust_api::`), `krate-serve`
   (`apihost` through `it rust_api::`, which sends the same requests to equal
   routes in JavaScript, Go and Rust), `krate-dev`
