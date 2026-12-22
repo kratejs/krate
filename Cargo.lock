@@ -2034,6 +2034,7 @@ dependencies = [
  "tokio",
  "ureq",
  "webp",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2135,6 +2136,7 @@ dependencies = [
  "flate2",
  "http-body-util",
  "hyper",
+ "hyper-util",
  "krate-build",
  "krate-bundler",
  "krate-config",
@@ -2144,10 +2146,12 @@ dependencies = [
  "notify",
  "rayon",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -5337,6 +5341,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]

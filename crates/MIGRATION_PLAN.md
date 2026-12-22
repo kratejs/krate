@@ -2420,6 +2420,15 @@ entry's dispose removes it when the router replaces the page. The server's
 render context has the pattern as `route`, next to the request's own `url`.
 Layouts get `params` as well (Go gives them none).
 
+### Dev proxy (`devServer.proxy`)
+
+`krate-dev/src/proxy.rs`, behind the dev site's `intercept`, so the
+production server has none of it. As in Go: whole-segment prefixes, longest
+first, the path kept below the target's, the browser's Host kept. Beyond Go:
+a rule that cannot be used is reported instead of skipped in silence, a 502
+says which target failed, and a path that climbs out of its prefix (also
+encoded) is a 400.
+
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.
