@@ -70,6 +70,7 @@ impl krate_serve::ServeHooks for PluginServeHooks {
 }
 
 const C_RED: &str = "\x1b[31m";
+const C_YELLOW: &str = "\x1b[33m";
 const C_RESET: &str = "\x1b[0m";
 
 /// Called once the server listens.
@@ -342,7 +343,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
     let (proxy, problems) = proxy::Proxy::new(&opts.config);
     for p in problems {
-        eprintln!("  {C_YELLOW}warning{C_RESET} {p}; the rule is ignored");
+        krate_diag::errln!("  {C_YELLOW}warning{C_RESET} {p}; the rule is ignored");
     }
     let site = DevSite::new(
         session.clone(),

@@ -227,7 +227,7 @@ async fn forward(rule: &Rule, req: Request<Incoming>, max_body: u64) -> Response
     match try_forward(rule, req, max_body).await {
         Ok(r) => r,
         Err(why) => {
-            eprintln!("  \x1b[33mProxy:\x1b[0m {place} -> {}: {why}", rule.target);
+            krate_diag::errln!("  \x1b[33mProxy:\x1b[0m {place} -> {}: {why}", rule.target);
             let mut r = body::text(
                 StatusCode::BAD_GATEWAY,
                 &format!(
