@@ -211,6 +211,7 @@ fn sdk_areas(
     let db = Database::of_app(&dirs);
     let mut areas = sdk::permission::area(windows.permissions().clone());
     areas.extend(sdk::os::area(&info, &dirs));
+    areas.extend(sdk::login::area(&info));
     areas.extend(sdk::fs::area(&desk.files));
     areas.extend(sdk::db::area(&db));
     areas.extend(sdk::kv::area(&db));

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
+pub use chrome::packaged;
 pub use probe::probe;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};

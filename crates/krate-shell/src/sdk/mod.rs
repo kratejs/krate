@@ -19,6 +19,7 @@ pub mod extension;
 pub mod fs;
 pub mod instance;
 pub mod kv;
+pub mod login;
 pub mod media;
 pub mod menu;
 pub mod notify;

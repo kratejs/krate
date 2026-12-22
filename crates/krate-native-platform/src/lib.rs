@@ -28,6 +28,7 @@ mod image;
 #[allow(dead_code)]
 mod keys;
 pub mod layout;
+pub mod login;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod macclip;

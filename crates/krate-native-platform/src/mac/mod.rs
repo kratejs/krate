@@ -15,6 +15,7 @@ mod clipboard;
 mod dialogs;
 mod downloads;
 mod engine;
+pub mod login;
 pub mod media;
 mod menus;
 pub mod notify;
