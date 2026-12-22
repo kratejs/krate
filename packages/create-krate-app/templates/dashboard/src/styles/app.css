@@ -112,6 +112,11 @@ summary:focus-visible {
   font-size: 0.8rem;
 }
 
+/* A page that could not be rendered does not know who is signed in. */
+.initial:empty {
+  visibility: hidden;
+}
+
 .profile {
   font-size: 0.875rem;
 }

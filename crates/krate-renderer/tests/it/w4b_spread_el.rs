@@ -65,7 +65,9 @@ fn a_form_action_in_a_spread_is_bound_and_not_called() {
     let prelude = include_str!("../../src/client/prelude.js");
     let apply = prelude.split("function applySpread(").nth(1).unwrap();
     let apply = apply.split("\n}\n").next().unwrap();
-    let bind = apply.find("bindSpreadAction(el, view, key)").expect("bound");
+    let bind = apply
+        .find("bindSpreadAction(el, view, key)")
+        .expect("bound");
     assert!(bind < apply.find("value()").unwrap(), "{apply}");
 }
 
@@ -85,5 +87,9 @@ export function Note() {
         "export function Note() { return <textarea defaultValue=\"a\" onInput={() => {}} />; }",
     )
     .expect("compile");
-    assert!(!fixed.code.contains("defaultValue: () =>"), "{}", fixed.code);
+    assert!(
+        !fixed.code.contains("defaultValue: () =>"),
+        "{}",
+        fixed.code
+    );
 }

@@ -161,11 +161,12 @@ function checkEveryPackage(work, tarballs, version, isRust) {
 
 // Signs in to the dashboard as a person without JavaScript does: the server
 // renders the pages, runs the actions and writes the data file.
-async function checkDashboard(app, binary) {
+async function checkDashboard(app, command) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const env = Object.fromEntries(readFileSync(join(app, '.env'), 'utf8').split(/\r?\n/).filter((l) => /^[A-Z]/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-  const server = spawn(binary, ['start', '--port', String(port)], { cwd: app, env: { ...process.env, AUTH_URL: base }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = dotenv(app);
+  const [program, args, vars] = command(String(port));
+  const server = spawn(program, args, { cwd: app, env: { ...process.env, ...vars, AUTH_URL: base }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => (log += chunk));
   const cookies = new Map();
@@ -189,14 +190,16 @@ async function checkDashboard(app, binary) {
         await new Promise((done) => setTimeout(done, 200));
       }
     }
-    const out = await get('/dashboard');
+    const out = await get('/dashboard/');
     if (out.status < 300 || out.status >= 400) fail(`the dashboard answered ${out.status} without a session`);
     const refused = await signIn('wrong');
     if (!refused.location.includes('error=CredentialsSignin')) fail(`a wrong password led to ${refused.status} ${refused.location}`);
     const done = await signIn(env.ADMIN_PASSWORD);
     if (!done.location.includes('/dashboard')) fail(`signing in led to ${done.status} ${done.location}\n${done.text.slice(0, 500)}`);
-    const list = await get('/dashboard/customers?q=opal');
+    const list = await get('/dashboard/customers/?q=opal');
     if (list.status !== 200 || !list.text.includes('Opal Eyewear') || list.text.includes('Alder Labs')) fail(`the customers page answered ${list.status}:\n${list.text.slice(-2000)}`);
+    const missing = await get('/dashboard/customers/nobody/');
+    if (missing.status !== 404 || !missing.text.includes('Customer not found')) fail(`an unknown customer answered ${missing.status}`);
     if (!existsSync(join(app, 'data', 'customers.json'))) fail('the dashboard wrote no data/customers.json');
   } catch (err) {
     fail(`app-dashboard: ${err.message}\n${log.slice(-3000)}`);
@@ -205,6 +208,12 @@ async function checkDashboard(app, binary) {
     server.kill();
     await gone;
   }
+}
+
+/** The variables of the project's .env. */
+function dotenv(app) {
+  const lines = readFileSync(join(app, '.env'), 'utf8').split(/\r?\n/).filter((line) => /^[A-Z]/.test(line));
+  return Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 }
 
 function freePort() {
@@ -331,7 +340,11 @@ async function main() {
       run('npx', ['--no', 'krate', 'build'], app);
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
       if (options.includes('--with')) run('npm', ['test'], app);
-      if (template === 'app-dashboard') await checkDashboard(app, binary);
+      if (template === 'app-dashboard') {
+        await checkDashboard(app, (port) => [binary, ['start', '--port', port], {}]);
+        run('npx', ['--no', 'krate', 'deploy', '--target', 'node'], app);
+        await checkDashboard(app, (port) => [process.execPath, [join('dist', '.krate', 'server', 'server.mjs')], { ...dotenv(app), PORT: port }]);
+      }
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
     const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);
