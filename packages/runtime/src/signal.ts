@@ -697,6 +697,10 @@ export type CSSVars<T extends string | number> = Record<string, Partial<Record<T
 export interface CSSPrimitiveOptions<T extends string | number> extends CSSARIAOptions {
   vars?: CSSVars<T>;
   options?: readonly T[];
+  /** Submits the chosen option under this name in the surrounding form. */
+  name?: string;
+  /** Options that cannot be chosen. */
+  disabled?: readonly T[];
 }
 
 /**

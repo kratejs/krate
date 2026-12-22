@@ -43,7 +43,7 @@ pub use api::{Api, is_api_source, is_hook_name, is_runtime_api_source};
 pub use hook_exports::{HookExport, HookExports, hook_exports};
 pub use live::{Live, live_exports, mentions_live};
 pub use scan::{ReactiveExports, reactive_exports};
-pub use state::created_by;
+pub use state::{context_named, created_by};
 
 /// The specifier compiled modules import the runtime from.
 pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
@@ -231,7 +231,8 @@ pub fn compile_module_in(
 /// [`compile_module_in`] knowing which local names this module imports
 /// are module-level signal or memo getters of other modules (see
 /// [`reactive_exports`]), so reading one renders reactively, or functions
-/// that create state ([`created_by`]), which a component calls once.
+/// that create state ([`created_by`]), which a component calls once, or
+/// contexts ([`context_named`]).
 pub fn compile_module_with(
     root: &Path,
     path: &str,
@@ -327,7 +328,17 @@ pub fn compile_module_full(
         imported.reactive.contains(&created_by(name))
     });
     let mutable = scan::mutable_module_bindings(&semantic);
-    let contexts = scan::context_bindings(&program, &semantic, &imports);
+    let mut contexts = scan::context_bindings(&program, &semantic, &imports);
+    let scope = semantic.scoping();
+    contexts.extend(scope.iter_bindings_in(scope.root_scope_id()).filter(|&s| {
+        scope
+            .symbol_flags(s)
+            .contains(oxc_syntax::symbol::SymbolFlags::Import)
+            && imported
+                .reactive
+                .contains(&context_named(scope.symbol_name(s)))
+    }));
+    let plain = scan::plain_bindings(&semantic, &imports);
     let hook_imports = hook_bindings(&program, imported.resolved.as_ref());
     let mut inherited = rustc_hash::FxHashMap::default();
     let mut row_functions = rustc_hash::FxHashMap::default();
@@ -446,6 +457,7 @@ pub fn compile_module_full(
         source,
     );
     lw.creators = creators;
+    lw.plain = plain;
     lw.inherited = inherited;
     lw.row_functions = row_functions;
     lw.reactive = scan::reactive_module_bindings(&program);

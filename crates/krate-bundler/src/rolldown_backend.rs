@@ -15,7 +15,7 @@
 //! caller's jobs wait for.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -191,7 +191,48 @@ fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Di
     })
 }
 
+/// Bundles a request. A browser bundle is made again without what the pass
+/// before showed to be server code ([`ServerCode`]); a Node built-in that is
+/// still in it is used by code of the browser.
 async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+    if req.platform != Platform::Browser {
+        return generate_once(req, None).await;
+    }
+    let mut code = Arc::new(ServerCode::default());
+    let read = |id: &str| match req.virtual_modules.get(id) {
+        Some(code) => Some(code.clone()),
+        None => std::fs::read_to_string(id).ok(),
+    };
+    loop {
+        let out = generate_once(req, Some(code.clone())).await?;
+        if let Some(next) = code.next() {
+            code = Arc::new(next);
+            continue;
+        }
+        let errors = code.builtin_errors(read);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let env_reads = std::mem::take(&mut code.found.lock().expect("server code").env_reads);
+        if env_reads.values().all(BTreeSet::is_empty) {
+            return Ok(out);
+        }
+        let plain = Arc::new(ServerCode {
+            plain: true,
+            server: code.server.clone(),
+            kept: code.kept.clone(),
+            ..Default::default()
+        });
+        let mut out = generate_once(req, Some(plain)).await?;
+        out.env_reads = env_reads;
+        return Ok(out);
+    }
+}
+
+async fn generate_once(
+    req: &BundleRequest,
+    browser: Option<Arc<ServerCode>>,
+) -> Result<BundleOutput, Vec<Diagnostic>> {
     // KRATE_BUNDLE_DUMP=<dir> writes every request's virtual modules there.
     if let Ok(dir) = std::env::var("KRATE_BUNDLE_DUMP")
         && !dir.is_empty()
@@ -214,6 +255,8 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
     let errors: Arc<std::sync::Mutex<Vec<Diagnostic>>> = Arc::default();
     let plugin = KratePlugin {
         errors: errors.clone(),
+        browser: browser.clone(),
+        define: req.define.clone(),
         virtual_modules: req
             .virtual_modules
             .iter()
@@ -333,14 +376,39 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
     let _ = bundler.close().await;
 
     let mut files = Vec::new();
-    let mut watch = std::collections::BTreeSet::new();
+    let mut watch = BTreeSet::new();
+    let mut published = BTreeSet::new();
+    let env_modules = browser
+        .as_ref()
+        .map(|b| b.found.lock().expect("server code").env.clone())
+        .unwrap_or_default();
+    let mut builtins = BTreeSet::new();
+    let mut env_reads: BTreeMap<String, BTreeSet<String>> = Default::default();
     for o in out.assets {
         match o {
             Output::Chunk(c) => {
+                for (id, module) in c.modules.keys.iter().zip(&c.modules.values) {
+                    if crate::node_builtins::importer(id.as_str()).is_some()
+                        && module.code().is_some_and(|c| c.contains("Object("))
+                    {
+                        builtins.insert(id.to_string());
+                    }
+                    if env_modules.contains(id.as_str())
+                        && let Some(code) = module.code()
+                    {
+                        let names = crate::defines::shipped_env_reads(&code);
+                        let path = split_ctx(id.as_str()).0;
+                        env_reads.entry(path.to_owned()).or_default().extend(names);
+                    }
+                }
                 let modules: Vec<String> = c.module_ids.iter().map(|m| m.to_string()).collect();
                 for m in &modules {
                     if std::path::Path::new(m).is_absolute() {
-                        watch.insert(m.clone());
+                        let file = krate_frontend::resolve::file_of_module(m);
+                        if file != m {
+                            published.insert(m.clone());
+                        }
+                        watch.insert(file.to_owned());
                     }
                 }
                 let kind = if c.is_entry {
@@ -380,6 +448,11 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    if let Some(b) = &browser {
+        let mut found = b.found.lock().expect("server code");
+        found.builtins = builtins;
+        found.env_reads = std::mem::take(&mut env_reads);
+    }
     // Directives the bundle cannot keep ("use client" in packages) and
     // tsconfig JSX settings the build overrides on purpose are not news.
     let warnings = out
@@ -397,6 +470,8 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
     Ok(BundleOutput {
         files,
         watch_files: watch.into_iter().collect(),
+        data_modules: published.into_iter().collect(),
+        env_reads,
         warnings,
     })
 }
@@ -597,6 +672,108 @@ struct KratePlugin {
     contexts: Option<Arc<dyn crate::bundler::ImportContexts>>,
     external: Vec<String>,
     served: Vec<(std::path::PathBuf, String)>,
+    define: Vec<(String, String)>,
+    /// Set for a browser bundle.
+    browser: Option<Arc<ServerCode>>,
+}
+
+/// The server code a browser bundle meets. A module of the project that
+/// reads private variables or needs Node is there because a barrel or a page
+/// also names it: the browser gets what client code uses of it, and what it
+/// does when it loads (it opens a database, say) is no reason to keep it.
+#[derive(Default)]
+struct ServerCode {
+    /// Reads of the environment have their final values: the pass before
+    /// said which are in the bundle.
+    plain: bool,
+    /// Modules without side effects, from the pass before.
+    server: BTreeSet<String>,
+    /// Modules some code imports for what they do (`import "./init"`).
+    kept: BTreeSet<String>,
+    found: std::sync::Mutex<Found>,
+}
+
+/// What one pass learns.
+#[derive(Default)]
+struct Found {
+    loaded: BTreeSet<String>,
+    /// Modules that read the environment, and what is read in the bundle.
+    env: BTreeSet<String>,
+    env_reads: BTreeMap<String, BTreeSet<String>>,
+    /// Those of them taken to have no side effects.
+    inert: BTreeSet<String>,
+    /// The modules of `inert` that are imported for what they do.
+    effects: BTreeSet<String>,
+    /// The importers of each module, and the modules that export something.
+    importers: BTreeMap<String, BTreeSet<String>>,
+    exports: BTreeSet<String>,
+    /// The Node built-ins in the bundle (see [`crate::node_builtins`]).
+    builtins: BTreeSet<String>,
+}
+
+impl ServerCode {
+    /// The next pass, when this one says the bundle can do better.
+    fn next(&self) -> Option<ServerCode> {
+        let found = self.found.lock().expect("server code");
+        let mut kept = self.kept.clone();
+        kept.extend(found.effects.iter().cloned());
+        // The modules of the project behind a built-in: through the packages
+        // that import it.
+        let mut server = self.server.clone();
+        let mut pending: Vec<&str> = found
+            .builtins
+            .iter()
+            .filter_map(|id| crate::node_builtins::importer(id))
+            .collect();
+        let mut seen: BTreeSet<&str> = pending.iter().copied().collect();
+        while let Some(module) = pending.pop() {
+            if !krate_frontend::resolve::in_node_modules(module) {
+                if found.exports.contains(module) && !kept.contains(module) {
+                    server.insert(module.to_owned());
+                }
+                continue;
+            }
+            for importer in found.importers.get(module).into_iter().flatten() {
+                if seen.insert(importer) {
+                    pending.push(importer);
+                }
+            }
+        }
+        (server != self.server || kept != self.kept).then(|| ServerCode {
+            server,
+            kept,
+            ..Default::default()
+        })
+    }
+
+    /// The error for each Node built-in the bundle uses, at the import of the
+    /// project that leads to it.
+    fn builtin_errors(&self, read: impl Fn(&str) -> Option<String>) -> Vec<Diagnostic> {
+        let found = self.found.lock().expect("server code");
+        let mut errors = Vec::new();
+        for id in &found.builtins {
+            let Some(importer) = crate::node_builtins::importer(id) else {
+                continue;
+            };
+            // The shortest way back to a module of the project.
+            let mut queue = std::collections::VecDeque::from([importer]);
+            let mut seen = BTreeSet::from([importer]);
+            let mut project = None;
+            while let Some(module) = queue.pop_front() {
+                if !krate_frontend::resolve::in_node_modules(module) && read(module).is_some() {
+                    project = Some(module);
+                    break;
+                }
+                for next in found.importers.get(module).into_iter().flatten() {
+                    if seen.insert(next) {
+                        queue.push_back(next);
+                    }
+                }
+            }
+            errors.extend(crate::node_builtins::error(id, project, &read));
+        }
+        errors
+    }
 }
 
 /// The query that tags a module id with its import context.
@@ -665,6 +842,41 @@ impl KratePlugin {
         })
     }
 
+    /// The module of a `?raw` or `?url` import: its file's path with the
+    /// query. It never depends on the import context, and is bundled where
+    /// the file's package stays external.
+    async fn resolve_data(
+        &self,
+        ctx: &PluginContext,
+        spec: &str,
+        importer: Option<&str>,
+    ) -> HookResolveIdReturn {
+        let Some((file, _)) = krate_frontend::resolve::data_query(spec) else {
+            return Ok(None);
+        };
+        let query = &spec[file.len()..];
+        if let (Some(hook), Some(importer)) = (&self.resolve_hook, importer)
+            && std::path::Path::new(importer).is_absolute()
+            && let Some(path) = hook.resolve(importer, file)
+        {
+            return Ok(Some(HookResolveIdOutput::from_id(
+                format!("{path}{query}").as_str(),
+            )));
+        }
+        let opts = rolldown::plugin::PluginContextResolveOptions {
+            skip_self: true,
+            ..Default::default()
+        };
+        let from = importer.unwrap_or(&self.importer).to_owned();
+        Ok(match ctx.resolve(file, Some(&from), Some(opts)).await? {
+            Ok(r) if !r.external.is_external() => Some(HookResolveIdOutput::from_id(
+                format!("{}{query}", r.id).as_str(),
+            )),
+            // Rolldown reports what does not resolve.
+            _ => None,
+        })
+    }
+
     fn record_transform_errors(&self, path: &str, diags: Vec<Diagnostic>) -> anyhow::Error {
         let msg: Vec<String> = diags
             .iter()
@@ -680,6 +892,29 @@ impl KratePlugin {
             errors.push(d);
         }
         anyhow::anyhow!(msg.join("\n"))
+    }
+
+    /// The code of a browser module when it reads the environment.
+    fn server_code(&self, id: &str, path: &str, code: &str) -> Option<crate::defines::Blanked> {
+        let browser = self.browser.as_ref()?;
+        if krate_frontend::resolve::in_node_modules(path) || !crate::tiers::is_script(path) {
+            return None;
+        }
+        let blanked = crate::defines::blank_env(path, code, &self.define, !browser.plain)?;
+        let mut found = browser.found.lock().expect("server code");
+        found.env.insert(id.to_owned());
+        if blanked.exports && !browser.kept.contains(path) {
+            found.inert.insert(path.to_owned());
+        }
+        Some(blanked)
+    }
+
+    /// The source of a module as written, for a diagnostic or its imports.
+    fn written(&self, id: &str) -> Option<String> {
+        match self.virtual_modules.get(id) {
+            Some(code) => Some(code.to_string()),
+            None => std::fs::read_to_string(id).ok(),
+        }
     }
 
     fn is_external(&self, spec: &str) -> bool {
@@ -705,7 +940,58 @@ impl Plugin for KratePlugin {
     }
 
     fn register_hook_usage(&self) -> HookUsage {
-        HookUsage::ResolveId | HookUsage::Load
+        HookUsage::ResolveId | HookUsage::Load | HookUsage::BuildEnd
+    }
+
+    /// Records the module graph of a browser bundle for [`ServerCode::next`].
+    async fn build_end(
+        &self,
+        ctx: &PluginContext,
+        _args: Option<&rolldown::plugin::HookBuildEndArgs<'_>>,
+    ) -> rolldown::plugin::HookNoopReturn {
+        let Some(browser) = &self.browser else {
+            return Ok(());
+        };
+        let (inert, loaded) = {
+            let mut found = browser.found.lock().expect("server code");
+            (found.inert.clone(), std::mem::take(&mut found.loaded))
+        };
+        let mut effects = BTreeSet::new();
+        let mut importers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut exports = BTreeSet::new();
+        for id in loaded {
+            let Some(info) = ctx.get_module_info(&id) else {
+                continue;
+            };
+            let path = split_ctx(&id).0;
+            if !info.exports.is_empty() {
+                exports.insert(path.to_owned());
+            }
+            let mut near_inert = false;
+            for target in info.imported_ids.iter() {
+                let target = split_ctx(target.as_str()).0;
+                near_inert |= inert.contains(target);
+                importers
+                    .entry(target.to_owned())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+            if near_inert && let Some(code) = &info.code {
+                for spec in crate::node_builtins::effect_imports(path, code) {
+                    if let Ok(Ok(r)) = ctx.resolve(&spec, Some(&id), None).await {
+                        let target = split_ctx(r.id.as_str()).0;
+                        if inert.contains(target) {
+                            effects.insert(target.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = browser.found.lock().expect("server code");
+        found.effects = effects;
+        found.importers = importers;
+        found.exports = exports;
+        Ok(())
     }
 
     async fn resolve_id(
@@ -720,6 +1006,9 @@ impl Plugin for KratePlugin {
             }
             None => (None, None),
         };
+        if krate_frontend::resolve::data_query(args.specifier).is_some() {
+            return self.resolve_data(ctx, args.specifier, importer_path).await;
+        }
         let context: Option<String> = match (&self.contexts, tagged, args.importer) {
             (_, Some(c), _) => Some(c.to_owned()),
             (Some(cx), None, Some(i)) => cx.context_of_virtual(i),
@@ -762,6 +1051,28 @@ impl Plugin for KratePlugin {
         }
         if self.platform == Platform::Node && krate_frontend::resolve::is_node_builtin(spec) {
             return Ok(Some(external(spec)));
+        }
+        if self.browser.is_some()
+            && krate_frontend::resolve::is_node_builtin(spec)
+            && args.kind == rolldown_common::ImportKind::Import
+            && !self.is_external(spec)
+            && let Some(importer) = importer_path
+        {
+            // A package of that name (`buffer`, `events`) or the importing
+            // package's browser field wins.
+            let opts = rolldown::plugin::PluginContextResolveOptions {
+                import_kind: args.kind,
+                skip_self: true,
+                ..Default::default()
+            };
+            return Ok(match ctx.resolve(spec, Some(importer), Some(opts)).await? {
+                Ok(r) if !r.external.is_external() => {
+                    Some(HookResolveIdOutput::from_resolved_id(r))
+                }
+                _ => Some(HookResolveIdOutput::from_id(
+                    crate::node_builtins::id(spec, importer).as_str(),
+                )),
+            });
         }
         if std::path::Path::new(spec).is_absolute() && aliased.is_some() {
             return Ok(Some(self.tag(context.as_deref(), spec.to_owned())));
@@ -874,10 +1185,22 @@ impl Plugin for KratePlugin {
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        if let Some(browser) = &self.browser {
+            let mut found = browser.found.lock().expect("server code");
+            found.loaded.insert(args.id.to_owned());
+        }
         if args.id == "\0krate:empty-marker" {
             return Ok(Some(HookLoadOutput {
                 code: ArcStr::from("export {};\n"),
                 module_type: Some(ModuleType::Js),
+                ..Default::default()
+            }));
+        }
+        if let Some(code) = crate::node_builtins::module(args.id, |m| self.written(m)) {
+            return Ok(Some(HookLoadOutput {
+                code: code.into(),
+                module_type: Some(ModuleType::Js),
+                side_effects: Some(rolldown_common::side_effects::HookSideEffects::False),
                 ..Default::default()
             }));
         }
@@ -902,14 +1225,25 @@ impl Plugin for KratePlugin {
             }));
         }
         let (path, tagged) = split_ctx(args.id);
+        let data = krate_frontend::resolve::data_query(path);
         let Some(t) = &self.transform else {
+            if let Some((file, krate_frontend::resolve::DataQuery::Raw)) = data
+                && let Ok(bytes) = std::fs::read(file)
+            {
+                let text = serde_json::to_string(&String::from_utf8_lossy(&bytes))?;
+                return Ok(Some(HookLoadOutput {
+                    code: format!("export default {text};\n").into(),
+                    module_type: Some(ModuleType::Js),
+                    ..Default::default()
+                }));
+            }
             return Ok(tagged.and_then(|_| load_file(path)));
         };
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
         }
-        // Binary asset transforms only inspect the path, not file contents.
-        if is_binary_asset_ext(path) {
+        // The transform reads imported files itself.
+        if data.is_some() || is_binary_asset_ext(path) {
             return match t.transform(path, "") {
                 None => Ok(None),
                 Some(Ok(code)) => Ok(Some(HookLoadOutput {
@@ -927,22 +1261,39 @@ impl Plugin for KratePlugin {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
         };
-        match t.transform(path, &source) {
-            None => Ok(tagged.map(|_| HookLoadOutput {
-                code: source.into(),
+        let transformed = t.transform(path, &source);
+        let blanked = match &transformed {
+            Some(Err(_)) => None,
+            Some(Ok(code)) => self.server_code(args.id, path, code),
+            None => self.server_code(args.id, path, &source),
+        };
+        let inert = self.browser.as_ref().is_some_and(|b| {
+            b.server.contains(path)
+                || (blanked.as_ref().is_some_and(|b| b.exports) && !b.kept.contains(path))
+        });
+        let no_effects = inert.then_some(rolldown_common::side_effects::HookSideEffects::False);
+        match transformed {
+            None if blanked.is_some() || tagged.is_some() || inert => Ok(Some(HookLoadOutput {
+                code: blanked.map_or(source, |b| b.code).into(),
                 module_type: Some(source_type_of(path).unwrap_or(ModuleType::Json)),
+                side_effects: no_effects,
                 ..Default::default()
             })),
+            None => Ok(None),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {
-                code: code.into(),
+                code: match &blanked {
+                    Some(b) => b.code.as_str().into(),
+                    None => code.into(),
+                },
                 // A transformed source file keeps its syntax (TypeScript,
                 // JSX); stylesheets and assets become JavaScript.
                 module_type: Some(source_type_of(path).unwrap_or(ModuleType::Js)),
                 // A stylesheet stays in the module graph (and so in the
                 // chunk's module list) even when nothing reads its exports.
-                side_effects: path
-                    .ends_with(".css")
-                    .then_some(rolldown_common::side_effects::HookSideEffects::NoTreeshake),
+                side_effects: match path.ends_with(".css") {
+                    true => Some(rolldown_common::side_effects::HookSideEffects::NoTreeshake),
+                    false => no_effects,
+                },
                 ..Default::default()
             })),
             Some(Err(diags)) => Err(self.record_transform_errors(path, diags)),

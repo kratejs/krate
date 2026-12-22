@@ -157,7 +157,17 @@ pub fn scan(pages_dir: &Path) -> Scan {
             continue;
         }
         if (ext == "ts" || ext == "js") && !has_default_export(&f) {
-            continue;
+            if reexports_default(&f) {
+                if ext == "ts" {
+                    out.skipped.push((
+                        f.clone(),
+                        "a page that exports the component of another module is a .tsx file",
+                    ));
+                    continue;
+                }
+            } else {
+                continue;
+            }
         }
         let rel = match rel_full.rsplit_once('.') {
             Some((r, _)) => r.to_owned(),
@@ -300,6 +310,22 @@ fn has_default_export(path: &Path) -> bool {
         return false;
     };
     src.contains("export default") || src.contains("as default")
+}
+
+/// Whether a file exports the default export of another module as its own:
+/// `export { default } from "./Home"`.
+fn reexports_default(path: &Path) -> bool {
+    let src = std::fs::read_to_string(path).unwrap_or_default();
+    src.match_indices("export").any(|(i, word)| {
+        src[i + word.len()..]
+            .trim_start()
+            .strip_prefix('{')
+            .and_then(|rest| rest.split_once('}'))
+            .is_some_and(|(names, rest)| {
+                rest.trim_start().starts_with("from")
+                    && names.split(',').any(|n| n.trim() == "default")
+            })
+    })
 }
 
 /// The params of one page of a dynamic route.

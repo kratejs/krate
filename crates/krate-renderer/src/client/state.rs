@@ -167,7 +167,12 @@ pub fn created_by(name: &str) -> String {
     format!("{name}()")
 }
 
-/// Adds the exported functions of `program` that create state, and the ones
+/// How a context is named among them: `<Ctx>`.
+pub fn context_named(name: &str) -> String {
+    format!("<{name}>")
+}
+
+/// Adds the exported contexts and functions of `program` that create state, and the ones
 /// that do if a function they import does.
 pub(super) fn exports(program: &Program<'_>, out: &mut super::scan::ReactiveExports) {
     // Everything that creates state is imported.
@@ -219,6 +224,12 @@ pub(super) fn exports(program: &Program<'_>, out: &mut super::scan::ReactiveExpo
     }
     if exported.is_empty() {
         return;
+    }
+    let contexts = super::scan::context_bindings(program, &semantic, &imports);
+    for (sym, name) in &exported {
+        if contexts.contains(sym) {
+            out.names.insert(context_named(name));
+        }
     }
     let own = Creators::collect(&semantic, &imports, |_| false);
     exported.retain(|(sym, name)| {

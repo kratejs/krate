@@ -1873,6 +1873,92 @@ fn after_build_reads_the_staged_output() {
     );
 }
 
+/// KR8011 names an attribute the HTML lacks, as it names content.
+#[test]
+fn attributes_without_a_build_time_value_warn() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("attr-warn");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { createSignal } from '@krate/runtime';\nexport default function P() {\n  const [n, set] = createSignal(0);\n  return <main onClick={() => set(n() + 1)}>\n    <a href={location.origin + '/x'} class={n() ? 'on' : 'off'}>x</a>\n    {location.host}\n  </main>;\n}\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let found: Vec<String> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8011")
+        .map(|d| format!("{}:{} {}", d.line, d.col, d.message.split(':').next().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "5:14 the `href` attribute is missing from the page's HTML",
+            "6:6 `location.host` is missing from the page's HTML",
+        ]
+    );
+}
+
+/// KR8310 is about what the browser and the static HTML get, not about the
+/// modules a page can reach: server code behind barrels that a layout and
+/// client components share is quiet, a read that ships or that the static
+/// render runs is reported.
+#[test]
+fn env_reads_of_server_code_are_quiet() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("env-server");
+    link_runtime(&root);
+    for (file, text) in [
+        ("src/db/index.ts", "const connect = (o: any) => ({ o, rows: () => ['r'], add(v: any) { return v; } });\nexport const db = connect({ url: process.env.DATABASE_URL ?? 'file:local.db', token: process.env.DATABASE_TOKEN });\n"),
+        ("src/server/config.ts", "export const APP = 'App';\nexport const config = { secret: process.env.AUTH_SECRET };\nexport function need(name: string) { return process.env[name]; }\n"),
+        ("src/server/session.ts", "import { config } from './config';\nimport { db } from '../db';\nexport async function session() { return { ok: !!config.secret, rows: db.rows() }; }\n"),
+        ("src/auth/index.ts", "export * from '../server/session';\nexport * from '../server/config';\nexport { role } from './roles';\n"),
+        ("src/auth/roles.ts", "export const role = (r: string) => r.toUpperCase();\n"),
+        ("src/lib/index.ts", "export * from '../auth';\nexport { db } from '../db';\n"),
+        ("src/ui/Button.tsx", "import { createSignal } from '@krate/runtime';\nimport { role } from '../auth';\nexport function Button() { const [n, set] = createSignal(0); return <button onClick={() => set(n() + 1)}>{role('x')}{n()}</button>; }\n"),
+        ("src/pages/_layout.tsx", "import { APP, role } from '../lib';\nexport default function Layout({ children }: any) { return <div><nav>{APP}{role('a')}</nav>{children}</div>; }\n"),
+        ("src/pages/index.tsx", "import { Button } from '../ui/Button';\nexport default function P() { return <main><Button/></main>; }\n"),
+        ("src/pages/notes.tsx", "import { db } from '../lib';\nexport const dynamic = 'force-dynamic';\nasync function add(form: FormData) { 'use server'; db.add([form.get('t'), process.env.MAIL_KEY]); }\nexport default async function P() { return <main>{db.rows().join()}<form action={add}><input name=\"t\"/></form></main>; }\n"),
+        ("src/pages/account.tsx", "import { session } from '../auth';\nimport { Button } from '../ui/Button';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main>{String((await session()).ok)}<Button/></main>; }\n"),
+    ] {
+        write(&root, file, text);
+    }
+    let reads = || {
+        let report = builder(&root)
+            .build(&BuildOptions::default())
+            .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+        let mut found: Vec<String> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_str() == "KR8310")
+            .map(|d| d.env_name.clone())
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(reads(), [""; 0]);
+    // The same modules when their reads do ship or are in the HTML.
+    write(&root, "src/lib/send.ts", "export async function send() { return fetch('/x', { headers: { k: process.env.LEAK_HANDLER ?? '' } }); }\n");
+    write(&root, "src/pages/leak.tsx", "import { send } from '../lib/send';\nimport { config } from '../auth';\nconst site = process.env.LEAK_HTML;\nexport default function P() { return <main onClick={() => send()}>{`${site || ''}/logo.png`}<b onClick={() => alert(config.secret)}>x</b></main>; }\n");
+    write(&root, "src/pages/live.tsx", "export const dynamic = 'force-dynamic';\nexport default function P() { return <main onClick={() => alert(process.env.LEAK_LIVE)}>x</main>; }\n");
+    assert_eq!(
+        reads(),
+        ["AUTH_SECRET", "LEAK_HANDLER", "LEAK_HTML", "LEAK_LIVE"]
+    );
+    // The static HTML has the read as undefined.
+    let html = std::fs::read_to_string(root.join("dist/leak/index.html")).unwrap();
+    assert!(html.contains(">/logo.png<"), "{html}");
+}
+
 /// KR8310: environment reads the defines leave in client or static code
 /// read as undefined, so the build warns, with Go's hint for a twin name
 /// that is set. Build-time exports and server components are quiet.

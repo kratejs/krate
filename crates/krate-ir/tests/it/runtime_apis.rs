@@ -46,6 +46,7 @@ fn router_hooks_read_the_page_route() {
     let route = PageRoute {
         pathname: "/docs/intro/".into(),
         params: vec![("slug".into(), RouteParam::One("intro".into()))],
+        ..Default::default()
     };
     let (out, _) = routed(NAV, Some(route));
     assert_eq!(
@@ -130,6 +131,7 @@ fn catch_all_params_are_lists() {
             "path".into(),
             RouteParam::Many(vec!["a".into(), "b".into()]),
         )],
+        ..Default::default()
     };
     let (out, _) = routed(
         "import { useParams } from '@krate/runtime';\nexport default function P() { const p = useParams(); return <p>{p.path.join('/')}</p>; }",

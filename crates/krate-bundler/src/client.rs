@@ -287,12 +287,14 @@ pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
         })
 }
 
-/// Whether a resolved import is an asset file.
+/// Whether a resolved import is a constant of the build: an asset file (its
+/// URL), or any file imported with `?raw` or `?url`.
 pub fn is_asset(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    krate_frontend::resolve::data_query(path).is_some()
+        || Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// The URL of an asset: `/assets/<name>-<hash>.<ext>`, the hash of its
@@ -791,7 +793,19 @@ impl ClientCompiler {
 
     /// The source of a module (see [`TierAnalyzer::read_module`]).
     pub fn read(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        self.tiers.read_module(path)
+        let source = self.tiers.read_module(path)?;
+        let source = match self.is_entry(path) {
+            true => {
+                crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source)
+            }
+            false => source,
+        };
+        Ok(crate::namespaces::name_members(path, &source).unwrap_or(source))
+    }
+
+    /// Whether a module is a page or a layout.
+    fn is_entry(&self, path: &str) -> bool {
+        self.entries.contains(path)
     }
 
     /// The tier a project module runs on: entries always on Krate.
@@ -899,7 +913,7 @@ impl ClientCompiler {
         let source = self.scenes(path, &source).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css, nojs)) =
-            crate::signals::lower_mode(path, &source, self.compat)
+            crate::signals::lower_mode(path, &self.tiers.stable_path(path), &source, self.compat)
         {
             self.signal_css
                 .lock()
@@ -918,7 +932,7 @@ impl ClientCompiler {
         let source = crate::show_if::lower(path, &source).unwrap_or(source);
         let imported = |s: &str| self.resolved_imports(path, s).hooks;
         let source = crate::hook_calls::lower(path, &source, &imported).unwrap_or(source);
-        crate::scope_parts::lower(path, &source).unwrap_or(source)
+        crate::scope_parts::lower(path, &self.tiers.stable_path(path), &source).unwrap_or(source)
     }
 
     /// The renderer boundary components `source` declares or imports
@@ -1159,8 +1173,9 @@ impl ClientCompiler {
     }
 
     /// The local names `source` imports that are module-level signal or
-    /// memo getters of the project modules they come from, and as `name()`
-    /// the functions that create state (see `client::created_by`).
+    /// memo getters of the project modules they come from, as `name()` the
+    /// functions that create state (see `client::created_by`) and as
+    /// `<name>` contexts (`client::context_named`).
     fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
         use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
         let mut out = BTreeSet::new();
@@ -1193,8 +1208,10 @@ impl ClientCompiler {
                 if exports.contains(imported.as_str()) {
                     out.insert(local.to_owned());
                 }
-                if exports.contains(&client::created_by(imported.as_str())) {
-                    out.insert(client::created_by(local));
+                for mark in [client::created_by, client::context_named] {
+                    if exports.contains(&mark(imported.as_str())) {
+                        out.insert(mark(local));
+                    }
                 }
             }
         }
@@ -1237,8 +1254,10 @@ impl ClientCompiler {
                     None => names.extend(inner.iter().cloned()),
                     Some(pairs) => {
                         for (imported, exported) in pairs {
-                            if inner.contains(&client::created_by(&imported)) {
-                                names.insert(client::created_by(&exported));
+                            for mark in [client::created_by, client::context_named] {
+                                if inner.contains(&mark(&imported)) {
+                                    names.insert(mark(&exported));
+                                }
                             }
                             if inner.contains(&imported) {
                                 names.insert(exported);
@@ -1689,15 +1708,41 @@ impl ClientCompiler {
             .clone()
     }
 
-    /// The module an asset import becomes: its URL as the default export.
-    /// The file is read once; its URL is the hash of those bytes, and they
-    /// are what the build publishes.
+    /// The module an asset import becomes: its URL as the default export, or
+    /// the text of a `?raw` import. The file of a URL is read once; its URL is
+    /// the hash of those bytes, and they are what the build publishes.
     pub fn asset_module(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        let url = self.asset(path)?;
+        use krate_frontend::resolve::{DataQuery, data_query};
+        let value = match data_query(path) {
+            Some((file, DataQuery::Raw)) => {
+                let bytes = self.asset_bytes(file)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Some((file, DataQuery::Url)) => self.asset(file)?,
+            None => self.asset(path)?,
+        };
         Ok(format!(
             "export default {};\n",
-            serde_json::to_string(&url).unwrap_or_default()
+            serde_json::to_string(&value).unwrap_or_default()
         ))
+    }
+
+    /// The content of an imported file, when the project may publish it.
+    fn asset_bytes(&self, path: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        let roots = self.asset_roots.get_or_init(AssetRoots::default);
+        roots
+            .check(path)
+            .and_then(|real| std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}")))
+            .map_err(|msg| {
+                let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
+                    "keep imported files inside the project, or install them as a package",
+                );
+                self.asset_errors
+                    .lock()
+                    .expect("asset errors")
+                    .push(d.clone());
+                vec![d]
+            })
     }
 
     /// The published URL of an asset file (under the base path), read and
@@ -1707,23 +1752,7 @@ impl ClientCompiler {
         let asset = match existing {
             Some(a) => a,
             None => {
-                let roots = self.asset_roots.get_or_init(AssetRoots::default);
-                let loaded = roots.check(path).and_then(|real| {
-                    std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}"))
-                });
-                let bytes = match loaded {
-                    Ok(b) => b,
-                    Err(msg) => {
-                        let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
-                            "keep imported files inside the project, or install them as a package",
-                        );
-                        self.asset_errors
-                            .lock()
-                            .expect("asset errors")
-                            .push(d.clone());
-                        return Err(vec![d]);
-                    }
-                };
+                let bytes = self.asset_bytes(path)?;
                 let asset = Asset {
                     url: asset_url(path, &bytes),
                     bytes: bytes.into(),
@@ -1835,7 +1864,7 @@ impl ClientCompiler {
             None => text,
         };
         let sheet = if path.ends_with(".module.css") {
-            let (css, mapping) = krate_css::process_module(path, &text);
+            let (css, mapping) = krate_css::process_module(&self.tiers.stable_path(path), &text);
             Stylesheet {
                 path: path.to_owned(),
                 css,
@@ -2413,14 +2442,18 @@ impl SourceTransform for KrateTransform {
         if !self.compiler.compiles(path) {
             return None;
         }
-        // A Markdown module is compiled from its page module.
-        let markdown;
-        let source = if crate::sources::is_markdown(path) {
-            markdown = match self.compiler.read(path) {
+        // What the build reads for the module: a Markdown file's page
+        // module, the component a page names, named runtime imports.
+        let read;
+        let source = if crate::sources::is_markdown(path)
+            || self.compiler.is_entry(path)
+            || source.contains("* as ")
+        {
+            read = match self.compiler.read(path) {
                 Ok(s) => s,
                 Err(d) => return Some(Err(d)),
             };
-            markdown.as_str()
+            read.as_str()
         } else {
             source
         };

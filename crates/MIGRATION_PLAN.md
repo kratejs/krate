@@ -472,6 +472,49 @@ intact and serve as the live compatibility oracle throughout the migration.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
     bundling and moved to Stage 6.
 
+- **Output fixes (2026-12-22):** the rules that were wrong, each with
+  browser tests in `krate-build/tests/it/client_state.rs` (Chromium,
+  Firefox, WebKit) unless named otherwise.
+  - A call that creates state (`createSignal`, project functions built on
+    it, `client/state.rs`) runs once per mount, whatever its arguments read.
+  - A hook call inside an expression is lifted into a declaration
+    (`client/hook_values.rs`, `krate-bundler/tests/it/hook_values_browser.rs`).
+  - `children` is absent when there are none and the value itself when there
+    is one, in the browser and per request; a test of changing children
+    tests what they render.
+  - Patterns read any key, nested defaults and rests (`PathSeg`).
+  - `<X.Provider>`, `<X.Consumer>` and `X.use()` belong to a context by what
+    X is. A module exports its contexts as `<Name>` among the reactive names.
+  - krate-eval trusts an object constant when nothing writes to it before
+    the first render ends. Handlers, refs, effects and timers run later, and
+    a write to an object its writer has just made, or a part given to a
+    component, changes nothing else (`interp/lazy.rs`).
+  - `PageIr::left_out` lists content with no value at build time that waits
+    for the browser; the build reports it (KR8011).
+    `left_out_attrs` is the same for attributes.
+  - `?raw` and `?url` imports are modules of their own (the file's path with
+    the query, `resolve::data_query`), constants in pages, islands, Node
+    bundles and dev; JSON has its keys as named exports
+    (`krate-bundler/tests/it/assets.rs`).
+  - A page or layout that exports the component of another module is read as
+    one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
+    an async component or a class keeps its tier
+    (`krate-build/tests/it/entries.rs`).
+  - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
+    named import (`krate-bundler/src/namespaces.rs`).
+  - Server code in the browser bundle: a module that reads private variables
+    or leads to a Node built-in has no side effects there, so a barrel that
+    names it does not ship it (`rolldown_backend.rs`, `ServerCode`; a second
+    pass runs only for a site that has such code). A built-in the bundle
+    still uses is KR8009 at the project's import. A page rendered per request
+    that does nothing in the browser itself and reaches server code is a
+    server component.
+  - Ids and class names are made of paths from the project's directory
+    (`TierAnalyzer::stable_path`), so a copy elsewhere gives the same files.
+  - KR8310 is about reads that are in the browser's code or that the static
+    render ran, not about the modules a page can reach. Static HTML has such
+    a read as undefined, as the browser does.
+
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,
   `krate-renderer`; `krate-build` and `krate-rs build` call it until

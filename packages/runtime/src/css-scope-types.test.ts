@@ -16,6 +16,13 @@ describe('CSS scope helper types', () => {
     expect(tab.is('b')).toBe(false);
   });
 
+  it('takes a form name and options that cannot be chosen', () => {
+    const [plan] = createCSSChoice('free', { options: ['free', 'pro'], name: 'plan', disabled: ['pro'] });
+    expect(plan()).toBe('free');
+    // @ts-expect-error not one of the options
+    createCSSChoice('free', { options: ['free', 'pro'], disabled: [3] });
+  });
+
   it('CSSFlagsScope exposes is', () => {
     const f = createCSSFlags(['bold', 'italic']);
     const bold: boolean = f.is('bold');
