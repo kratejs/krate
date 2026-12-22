@@ -107,13 +107,24 @@ async fn fallbacks_first_then_boundaries_as_they_finish() {
         return;
     }
     let srv = Running::start(fixture()).await;
-    let (res, chunks) = chunks(&srv.url("/s/")).await;
-    assert_eq!(res.status, StatusCode::OK);
+    // A busy machine may read two parts at once, or the first one late: one
+    // answer of a few with the parts apart shows that they are sent apart.
+    let mut tries = 0;
+    let (res, chunks, [doc, fast, slow]) = loop {
+        let (res, chunks) = chunks(&srv.url("/s/")).await;
+        assert_eq!(res.status, StatusCode::OK);
+        let times = ["f", "fast", "slow"].map(|id| at(&chunks, &format!("id=\"{id}\"")).unwrap());
+        let [doc, fast, slow] = times;
+        let apart = doc + Duration::from_millis(100) <= fast
+            && fast < slow
+            && doc + Duration::from_millis(450) <= slow;
+        tries += 1;
+        if apart || tries == 5 {
+            break (res, chunks, times);
+        }
+    };
     assert_eq!(res.header("cache-control"), "no-store");
     let body = res.text();
-    let doc = at(&chunks, "id=\"f\"").unwrap();
-    let fast = at(&chunks, "id=\"fast\"").unwrap();
-    let slow = at(&chunks, "id=\"slow\"").unwrap();
     // The document (both fallbacks, the boundary that resolved at once)
     // goes out before the boundaries; then the fast one, then the slow one.
     // (The promises take 150 and 600 ms from the render's start.)

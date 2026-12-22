@@ -594,6 +594,7 @@ export default function Page() { return <ThemeProvider><View /></ThemeProvider>;
                 ["read"],
                 class,
                 ["size", 500, 600],
+                ["until", "document.querySelector('[data-t=media]').textContent === 'slim '"],
                 ["read"],
             ]
         ]]),

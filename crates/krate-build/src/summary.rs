@@ -220,10 +220,13 @@ pub fn table(summary: &Summary<'_>, last: Option<&Summary<'_>>) -> String {
     rows.sort_unstable_by(order);
     let before: Option<HashMap<&str, usize>> =
         last.map(|l| l.routes.iter().map(|r| (r.key(), r.total())).collect());
+    // As wide as the longest route shown; one too long for that is cut.
+    let wide = rows.iter().map(|(_, r)| r.route.chars().count()).max();
+    let wide = wide.unwrap_or(0).clamp(27, 44) + 1;
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "\n\x1b[1m  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}{}{RESET}",
+        "\n\x1b[1m  {:<wide$} {:<10} {:>10} {:>10} {:>10} {:>11}{}{RESET}",
         "Route",
         "Mode",
         "HTML",
@@ -235,8 +238,8 @@ pub fn table(summary: &Summary<'_>, last: Option<&Summary<'_>>) -> String {
     for (_, r) in &rows {
         let _ = write!(
             s,
-            "  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}",
-            r.route,
+            "  {:<wide$} {:<10} {:>10} {:>10} {:>10} {:>11}",
+            krate_diag::text::cut(&r.route, wide - 1),
             r.mode,
             kb(r.gzip_html),
             kb(r.gzip_js),
