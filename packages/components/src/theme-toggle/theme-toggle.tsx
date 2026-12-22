@@ -44,11 +44,15 @@ export function ThemeToggle(props: ThemeToggleProps) {
   const name = useId();
   const title = label || 'Theme';
   const names = { light: (labels && labels.light) || 'Light', dark: (labels && labels.dark) || 'Dark', system: (labels && labels.system) || 'System' };
-  const [choice, setChoice] = createSignal<Theme>(defaultTheme || 'system');
+  const [current, setCurrent] = createSignal<Theme | null>(null);
   const [status, setStatus] = createSignal('');
 
+  function choice(): Theme {
+    return current() || defaultTheme || 'system';
+  }
+
   onMount(() => {
-    const sync = () => setChoice(getTheme());
+    const sync = () => setCurrent(getTheme());
     sync();
     window.addEventListener(THEME_EVENT, sync);
     onCleanup(() => window.removeEventListener(THEME_EVENT, sync));
