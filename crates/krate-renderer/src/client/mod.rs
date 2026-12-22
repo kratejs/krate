@@ -17,6 +17,7 @@
 mod api;
 mod build;
 mod class;
+mod hook_exports;
 mod hooks;
 mod jsx;
 mod live;
@@ -35,9 +36,9 @@ use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{SPAN, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
-use rustc_hash::FxHashSet;
 
-pub use api::{Api, is_api_source};
+pub use api::{Api, is_api_source, is_hook_name, is_runtime_api_source};
+pub use hook_exports::{HookExport, HookExports, hook_exports};
 pub use live::{Live, live_exports, mentions_live};
 pub use scan::{ReactiveExports, reactive_exports};
 
@@ -210,14 +211,35 @@ pub fn compile_module_with(
     source: &str,
     reactive_imports: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
-    compile_module_full(
-        root,
-        path,
-        source,
-        reactive_imports,
-        &BTreeMap::new(),
-        &BTreeSet::new(),
-    )
+    let imports = ImportFacts {
+        reactive: reactive_imports.clone(),
+        ..Default::default()
+    };
+    compile_module_full(root, path, source, &imports)
+}
+
+/// What the bundler knows about a module's imports.
+#[derive(Clone, Debug, Default)]
+pub struct ImportFacts {
+    /// Local names of module-level signal and memo getters.
+    pub reactive: BTreeSet<String>,
+    /// Local names that are or hold live values (see [`live_exports`]).
+    pub live: BTreeMap<String, Live>,
+    /// Local names of renderer boundary components, declared or imported.
+    pub renderers: BTreeSet<String>,
+    /// What the specifiers resolve to; None: decided by their text.
+    pub resolved: Option<ResolvedImports>,
+}
+
+/// The imports that are compiled as this module is, by what they resolve
+/// to: an alias can name project source, and a package can ship source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedImports {
+    /// The specifiers of modules compiled here.
+    pub source: BTreeSet<String>,
+    /// The names that are custom hooks compiled here (`useCart`, `ns.useCart`
+    /// for a namespace import), with the arguments they need.
+    pub hooks: BTreeMap<String, usize>,
 }
 
 /// [`compile_module_with`] also knowing which local names it imports are
@@ -229,9 +251,7 @@ pub fn compile_module_full(
     root: &Path,
     path: &str,
     source: &str,
-    reactive_imports: &BTreeSet<String>,
-    live_imports: &BTreeMap<String, Live>,
-    renderers: &BTreeSet<String>,
+    imported: &ImportFacts,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     krate_frontend::with_allocator(|alloc| {
     let source_type = client_source_type(path);
@@ -278,7 +298,7 @@ pub fn compile_module_full(
     });
     let mutable = scan::mutable_module_bindings(&semantic);
     let contexts = scan::context_bindings(&program, &semantic, &imports);
-    let (local_imports, package_imports) = import_bindings(&program);
+    let hook_imports = hook_bindings(&program, imported.resolved.as_ref());
     let mut inherited = rustc_hash::FxHashMap::default();
     let mut row_functions = rustc_hash::FxHashMap::default();
     let scope = semantic.scoping();
@@ -382,7 +402,7 @@ pub fn compile_module_full(
         row_functions.insert(sym, callback);
     }
     let scoping = semantic.into_scoping();
-    let live = live::LiveValues::scan(&program, &scoping, live_imports);
+    let live = live::LiveValues::scan(&program, &scoping, imported);
 
     let mut lw = lower::Lower::new(
         build::Gen::new(alloc),
@@ -396,13 +416,12 @@ pub fn compile_module_full(
     );
     lw.inherited = inherited;
     lw.row_functions = row_functions;
-    lw.local_imports = local_imports;
     lw.reactive = scan::reactive_module_bindings(&program);
     for stmt in &program.body {
         if let Statement::ImportDeclaration(d) = stmt {
             for spec in d.specifiers.iter().flatten() {
                 if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && (reactive_imports.contains(s.local.name.as_str())
+                    && (imported.reactive.contains(s.local.name.as_str())
                         // Reads the route's signal.
                         || (s.imported.name() == "krateCurrentRoute"
                             && d.source.value == "@krate/runtime"))
@@ -417,8 +436,8 @@ pub fn compile_module_full(
         lw.binds.insert(sym, lower::Bind::Source);
     }
     lw.live = live;
-    lw.package_imports = package_imports;
-    lw.renderers = renderers.clone();
+    lw.hook_imports = hook_imports;
+    lw.renderers = imported.renderers.clone();
     if !root.as_os_str().is_empty() {
         lw.context_site = Some(context_site(root, path));
     }
@@ -551,33 +570,49 @@ pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) ->
     })
 }
 
-/// Bindings imported from relative paths (modules compiled the same way)
-/// and from packages.
-fn import_bindings(
-    program: &Program<'_>,
-) -> (
-    FxHashSet<oxc_syntax::symbol::SymbolId>,
-    FxHashSet<oxc_syntax::symbol::SymbolId>,
-) {
-    let mut local = FxHashSet::default();
-    let mut package = FxHashSet::default();
+/// The custom hooks a module imports and the arguments they need: by local
+/// binding, and by member name for namespace imports.
+#[derive(Debug, Default)]
+pub(crate) struct HookImports {
+    pub named: rustc_hash::FxHashMap<oxc_syntax::symbol::SymbolId, usize>,
+    pub members: rustc_hash::FxHashMap<oxc_syntax::symbol::SymbolId, BTreeMap<String, usize>>,
+}
+
+fn hook_bindings(program: &Program<'_>, resolved: Option<&ResolvedImports>) -> HookImports {
+    let mut out = HookImports::default();
     for s in &program.body {
         let Statement::ImportDeclaration(d) = s else {
             continue;
         };
-        let src = d.source.value.as_str().unwrap_or("");
-        let is_local = krate_diag::paths::is_path_specifier(src);
         for spec in d.specifiers.iter().flatten() {
-            if let Some(sym) = spec.local().symbol_id.get() {
-                if is_local {
-                    local.insert(sym);
-                } else {
-                    package.insert(sym);
+            let local = spec.local();
+            let Some(sym) = local.symbol_id.get() else {
+                continue;
+            };
+            let name = local.name.as_str();
+            let Some(resolved) = resolved else {
+                let src = d.source.value.as_str().unwrap_or("");
+                if is_hook_name(name) && krate_diag::paths::is_path_specifier(src) {
+                    out.named.insert(sym, 0);
                 }
+                continue;
+            };
+            if let ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) = spec {
+                let prefix = format!("{name}.");
+                let members: BTreeMap<String, usize> = resolved
+                    .hooks
+                    .iter()
+                    .filter_map(|(n, args)| Some((n.strip_prefix(&prefix)?.to_owned(), *args)))
+                    .collect();
+                if !members.is_empty() {
+                    out.members.insert(sym, members);
+                }
+            } else if let Some(args) = resolved.hooks.get(name) {
+                out.named.insert(sym, *args);
             }
         }
     }
-    (local, package)
+    out
 }
 
 /// The error for client code the compiler generated but cannot parse: an

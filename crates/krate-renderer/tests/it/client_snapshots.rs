@@ -259,9 +259,10 @@ export default function Scene() {
         Path::new(""),
         "page.tsx",
         src,
-        &Default::default(),
-        &Default::default(),
-        &renderers,
+        &krate_renderer::client::ImportFacts {
+            renderers,
+            ..Default::default()
+        },
     )
     .expect("compile");
     let code = m.code.replace(['\n', '\t'], "");

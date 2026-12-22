@@ -126,12 +126,11 @@ pub struct LiveValues {
 }
 
 impl LiveValues {
-    /// Scans a module. `imported` has the live values it imports from
-    /// other project modules, by local name.
+    /// Scans a module.
     pub fn scan(
         program: &Program<'_>,
         scoping: &Scoping,
-        imported: &BTreeMap<String, Live>,
+        imported: &super::ImportFacts,
     ) -> LiveValues {
         let mut out = LiveValues::default();
         for stmt in &program.body {
@@ -139,13 +138,15 @@ impl LiveValues {
                 continue;
             };
             let source = d.source.value.as_str().unwrap_or("");
-            let package = !source.starts_with(['.', '/', '#', '@', '~'])
-                || source.starts_with('@') && !source.starts_with("@/");
+            let package = !match &imported.resolved {
+                Some(r) => r.source.contains(source),
+                None => krate_diag::paths::is_path_specifier(source),
+            };
             for spec in d.specifiers.iter().flatten() {
                 let local = spec.local();
                 let live = match spec {
-                    _ if imported.contains_key(local.name.as_str()) => {
-                        imported.get(local.name.as_str()).cloned()
+                    _ if imported.live.contains_key(local.name.as_str()) => {
+                        imported.live.get(local.name.as_str()).cloned()
                     }
                     ImportDeclarationSpecifier::ImportSpecifier(s) if is_api_source(source) => {
                         known(source, s.imported.name().as_str())
@@ -532,11 +533,11 @@ impl<'a> Visit<'a> for Pass<'_> {
 }
 
 /// The live values a module exports, by name (`default` for the default
-/// export), and its re-exports, to be followed by the caller.
+/// export), without its re-exports.
 pub fn live_exports(
     path: &str,
     source: &str,
-    imported: &BTreeMap<String, Live>,
+    imported: &super::ImportFacts,
 ) -> BTreeMap<String, Live> {
     let mut out = BTreeMap::new();
     krate_frontend::with_allocator(|alloc| {
