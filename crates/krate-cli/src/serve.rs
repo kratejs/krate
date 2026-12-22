@@ -117,7 +117,9 @@ pub fn run(argv: &[String]) -> ExitCode {
         .unwrap_or_else(|| loaded.config.server.host.trim().to_owned());
 
     let start = Instant::now();
-    let builder = krate_build::Builder::for_project(&loaded.root, loaded.config.clone());
+    let env_mode = Some(loaded.flags.mode.clone());
+    let mut builder = krate_build::Builder::for_project(&loaded.root, loaded.config.clone());
+    builder.env_mode = env_mode.clone();
     let out = builder.out_dir();
     if no_build {
         if !has_build_output(&out) {
@@ -188,6 +190,7 @@ pub fn run(argv: &[String]) -> ExitCode {
                 dev: false,
                 hooks,
                 image_renderer: Some(image_renderer),
+                env_mode,
             },
             site,
         )

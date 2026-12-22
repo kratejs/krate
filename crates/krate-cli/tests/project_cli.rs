@@ -11,9 +11,8 @@ fn write(root: &Path, rel: &str, body: &str) {
 }
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -107,8 +106,7 @@ fn inspect_prints_the_site_graph() {
     );
     let link = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &link).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &link).unwrap();
     let (code, out) = krate(root, &["inspect", "--json"]);
     assert_eq!(code, 0, "{out}");
     let doc: serde_json::Value = serde_json::from_str(&out[out.find('{').unwrap()..]).unwrap();
@@ -209,7 +207,6 @@ fn doctor_reports_go_api_routes() {
     assert!(!out.contains("components"), "{out}");
 }
 
-#[cfg(unix)]
 #[test]
 fn static_batches_match_single_build_and_never_publish_partial_pages() {
     let runtime = repo().join("packages/runtime");
@@ -219,7 +216,7 @@ fn static_batches_match_single_build_and_never_publish_partial_pages() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
-    std::os::unix::fs::symlink(runtime, root.join("node_modules/@krate/runtime")).unwrap();
+    krate_diag::paths::link_dir(runtime, root.join("node_modules/@krate/runtime")).unwrap();
     write(
         root,
         "src/pages/index.tsx",

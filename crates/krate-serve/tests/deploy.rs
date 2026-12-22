@@ -311,8 +311,7 @@ export function GET() {
     );
     let runtime = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &runtime).unwrap();
     let mut cfg = config(&root);
     cfg.output_file_tracing_includes = krate_config::gotype::GoMap(Some(
         [("/api/native".to_owned(), vec!["./data/**/*".to_owned()])].into(),
@@ -392,8 +391,7 @@ export default function Page() {
     );
     let runtime = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &runtime).unwrap();
     let cfg = config(&root);
     let report = krate_build::Builder::for_project(&root, cfg.clone())
         .build(&krate_build::BuildOptions::default())

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 fn fixture_root() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/resolve");
-    std::fs::canonicalize(p).unwrap()
+    krate_diag::paths::canonicalize(p).unwrap()
 }
 
 fn symlinks_available(root: &Path) -> bool {

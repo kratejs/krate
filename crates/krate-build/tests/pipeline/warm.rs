@@ -37,7 +37,6 @@ fn warm_build(
     verify(root, warm);
 }
 
-#[cfg(unix)]
 #[test]
 fn inserted_route_keeps_cached_island_markup_distinct() {
     fn page(root: &Path, label: &str) {
@@ -53,7 +52,7 @@ export default function Page() {{ return <Badge label="{label}" />; }}"#
     }
     warm_build(
         |root| {
-            std::os::unix::fs::symlink(
+            krate_diag::paths::link_dir(
                 repo().join("examples/node_modules/preact"),
                 root.join("node_modules/preact"),
             )
@@ -156,13 +155,12 @@ export default async function Page(){return <Counter>{createMemo(() => 'label')(
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn transitive_tier_change_matches_clean_build() {
     warm_build(
         |root| {
             for name in ["react", "react-dom"] {
-                std::os::unix::fs::symlink(
+                krate_diag::paths::link_dir(
                     repo().join("packages/react-oracle/node_modules").join(name),
                     root.join("node_modules").join(name),
                 )
@@ -331,15 +329,14 @@ fn newly_available_markdown_image_invalidates_its_page() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_symlinked_project_root_has_one_module_identity() {
     let dir = tempfile::tempdir().unwrap();
     let physical = dir.path().join("physical");
     let alias = dir.path().join("alias");
     std::fs::create_dir(&physical).unwrap();
-    std::os::unix::fs::symlink(&physical, &alias).unwrap();
-    assert_eq!(builder(&alias).root, physical.canonicalize().unwrap());
+    krate_diag::paths::link_dir(&physical, &alias).unwrap();
+    assert_eq!(builder(&alias).root, krate_diag::paths::canonicalize(&physical).unwrap());
 }
 
 #[test]

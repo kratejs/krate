@@ -165,6 +165,8 @@ pub struct Inner {
     rt: tokio::runtime::Handle,
     /// Asks the dev server to restart (a page needs the sidecar).
     pub restart: tokio::sync::watch::Sender<bool>,
+    /// The file watcher, for the files pages read outside the project.
+    watcher: OnceLock<crate::watch::Watcher>,
 }
 
 /// The dev server's site. Cloning shares the state.
@@ -207,6 +209,7 @@ impl DevSite {
             started_at: crate::hub::now_ms(),
             rt: tokio::runtime::Handle::current(),
             restart: tokio::sync::watch::channel(false).0,
+            watcher: OnceLock::new(),
             session,
             hub,
         }))
@@ -215,6 +218,13 @@ impl DevSite {
     /// Ties the site to the server's state (its ISR cache).
     pub fn attach(&self, app: &Arc<App>) {
         let _ = self.0.app.set(Arc::downgrade(app));
+    }
+
+    /// Hands the site the file watcher (it stops with the site).
+    pub fn set_watcher(&self, watcher: crate::watch::Watcher) {
+        let inputs = self.0.server_inputs.lock().expect("server inputs").clone();
+        watcher.watch_outside(&inputs);
+        let _ = self.0.watcher.set(watcher);
     }
 
     pub fn inner(&self) -> &Arc<Inner> {
@@ -251,6 +261,16 @@ fn is_site_file(path: &str) -> bool {
             | "/llms-full.txt"
     ) || path.starts_with("/docs/data/")
         || path.starts_with("/docs/search/")
+        || is_metadata_file(path)
+}
+
+/// What the metadata files of a pages directory (robots.ts, sitemap.ts,
+/// manifest.ts, opengraph-image.tsx) are served as.
+fn is_metadata_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    matches!(name, "sitemap.xml" | "robots.txt" | "manifest.webmanifest")
+        || name.starts_with("opengraph-image")
+        || name.starts_with("twitter-image")
 }
 
 impl Inner {
@@ -346,6 +366,12 @@ impl Inner {
         }
     }
 
+    fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
+        if let Some(w) = self.watcher.get() {
+            w.watch_outside(inputs);
+        }
+    }
+
     /// Runs on a build slot.
     fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
         let t0 = Instant::now();
@@ -372,6 +398,10 @@ impl Inner {
                 Err(Arc::new(f))
             }
         };
+        self.watch_outside(match &outcome {
+            Ok(r) => &r.built.inputs,
+            Err(f) => &f.inputs,
+        });
         self.log_build(target, &outcome, t0.elapsed());
         let (dirty, flight) = {
             let mut e = self.entries.lock().expect("entries");
@@ -1275,6 +1305,7 @@ impl Inner {
         let res = tokio::task::spawn_blocking(move || session.build_server_routes()).await;
         match res {
             Ok(Ok(routes)) => {
+                self.watch_outside(&routes.inputs);
                 *self.server_inputs.lock().expect("server inputs") = routes.inputs;
                 self.hub.log(
                     "krate",
@@ -1392,6 +1423,7 @@ impl Inner {
             Resolution::Page(t) => *t,
             Resolution::NotFound | Resolution::None => {
                 self.remember(path, None);
+                self.drop_page_file(path);
                 self.ensure_status(404, path).await;
                 return None;
             }
@@ -1415,6 +1447,18 @@ impl Inner {
                 None
             }
             Err(f) => Some(self.error_page(&target, &f, req.method)),
+        }
+    }
+
+    /// Removes what an earlier build wrote for a path no page serves now
+    /// (its source was deleted or renamed): the file server would answer
+    /// with it.
+    fn drop_page_file(&self, path: &str) {
+        let url = format!("/{}", path.trim_matches('/'));
+        if let Some(dir) = krate_serve::files::safe_join(&self.out, &url).filter(|d| d.is_dir()) {
+            for name in ["index.html", "index.html.gz", "index.html.br"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
         }
     }
 
@@ -1622,6 +1666,7 @@ impl Inner {
                             .iter()
                             .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                             .collect();
+                        self.watch_outside(&built.inputs);
                         let page = request_time_page(&self.out, &built);
                         State::Ready(Arc::new(Ready {
                             built,
@@ -1701,6 +1746,7 @@ impl Inner {
                         .iter()
                         .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                         .collect();
+                    self.watch_outside(&built.inputs);
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,

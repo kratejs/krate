@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use krate_build::{BuildOptions, Builder};
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -25,8 +24,7 @@ fn project() -> Option<tempfile::TempDir> {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let runtime = dir.path().join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &runtime).unwrap();
     Some(dir)
 }
 

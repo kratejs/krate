@@ -190,6 +190,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         opts.eager = eager;
         opts.warm = warm;
         opts.verbose = verbose;
+        opts.env_mode = Some(loaded.flags.mode.clone());
         if out_flag.is_some() {
             opts.out_dir = Some(
                 krate_build::Builder::for_project(&loaded.root, loaded.config.clone()).out_dir(),

@@ -8,9 +8,8 @@ use krate_bundler::{AppConfig, AppOutput, RolldownBundler, build_app};
 use krate_diag::Diagnostic;
 
 pub fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .expect("repo root")
 }
 
@@ -57,8 +56,7 @@ pub fn write(root: &Path, rel: &str, text: &str) {
 pub fn link_package(root: &Path, name: &str, target: &Path) {
     let dst = root.join("node_modules").join(name);
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, &dst).expect("symlink");
+    krate_diag::paths::link_dir(target, &dst).expect("symlink");
 }
 
 pub fn config(root: &Path) -> AppConfig {

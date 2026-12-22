@@ -13,7 +13,7 @@ fn write_file(path: &Path, content: &str) {
 
 fn temp_root() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    let real = std::fs::canonicalize(dir.path()).unwrap();
+    let real = krate_diag::paths::canonicalize(dir.path()).unwrap();
     let s = real.to_string_lossy().into_owned();
     (dir, s)
 }
@@ -101,7 +101,6 @@ fn node_module_unscoped() {
     assert_eq!(got, want);
 }
 
-#[cfg(unix)]
 #[test]
 fn workspace_symlink_resolves_to_real_source_path() {
     let (_t, root) = temp_root();
@@ -113,9 +112,9 @@ fn workspace_symlink_resolves_to_real_source_path() {
     write_file(&ws.join("src/index.tsx"), "export const x = 1");
     let app = Path::new(&root).join("apps/web");
     std::fs::create_dir_all(app.join("node_modules")).unwrap();
-    std::os::unix::fs::symlink(&ws, app.join("node_modules/ui")).unwrap();
+    krate_diag::paths::link_dir(&ws, app.join("node_modules/ui")).unwrap();
     let got = resolve::node_module(&app.to_string_lossy(), "ui");
-    let want = std::fs::canonicalize(ws.join("src/index.tsx")).unwrap();
+    let want = krate_diag::paths::canonicalize(ws.join("src/index.tsx")).unwrap();
     assert_eq!(got, want.to_string_lossy());
     assert!(!resolve::is_compiled_dependency(&got));
 }

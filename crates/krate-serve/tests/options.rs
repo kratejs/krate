@@ -79,8 +79,7 @@ export function POST() {
         );
         let dst = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+        krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
         let report = krate_build::Builder::for_project(&root, config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));

@@ -1049,7 +1049,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
             "export default function About() { return <main>about</main>; }\n",
         ),
     ]);
-    let root = dir.path().canonicalize().unwrap();
+    let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
     let dev = Dev::start_with(&root, |o| {
         let opts = krate_config::LoadOptions {
             command: "dev".into(),
@@ -1324,12 +1324,9 @@ async fn the_route_panel_lists_islands_and_budgets() {
             "export default function Plain() { return <main><h1>plain</h1></main>; }\n",
         ),
     ]);
-    let preact = repo()
-        .join("examples/node_modules/preact")
-        .canonicalize()
-        .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&preact, dir.path().join("node_modules/preact")).unwrap();
+    let preact =
+        krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap();
+    krate_diag::paths::link_dir(&preact, dir.path().join("node_modules/preact")).unwrap();
     // The harness config is built in code; give it the budget.
     let n = krate_config::gotype::Any::Number;
     let budget: std::collections::BTreeMap<String, krate_config::gotype::Any> = [
@@ -1618,6 +1615,71 @@ async fn go_api_routes_run_in_a_go_host() {
             get(dev.addr, "/api/users/7", &[]).await.body == "GET 7"
         })
         .await
+    );
+    dev.stop().await;
+}
+
+/// What the platform smoke test (scripts/rust-site-smoke.mjs) found: code
+/// outside the project is watched, a deleted page is gone, robots.ts is
+/// served, and server code gets .env values and any letter in a path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_code_removed_pages_env_files_and_any_letter() {
+    if !prerequisites() {
+        return;
+    }
+    let top = tempfile::tempdir().unwrap();
+    let inner = project(&[]);
+    let root = top.path().join("Jos\u{e9} 100%/app");
+    std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+    std::fs::rename(inner.path(), &root).unwrap();
+    for (rel, text) in [
+        ("../shared/name.ts", "export const name = 'first';\n"),
+        (".env", "SMOKE_SECRET=from-file\n"),
+        (
+            "src/pages/index.tsx",
+            "import { name } from '../../../shared/name';\nexport default function Home() { return <h1>{name}</h1>; }\n",
+        ),
+        (
+            "src/pages/old.tsx",
+            "export default function Old() { return <h1>old page</h1>; }\n",
+        ),
+        (
+            "src/pages/robots.ts",
+            "export default function robots() { return { rules: { userAgent: '*', allow: '/ok' } }; }\n",
+        ),
+        (
+            "src/api/items/[id].ts",
+            "export async function GET(_r: Request, { params }: any) { const { id } = await params; return Response.json({ id, secret: process.env.SMOKE_SECRET }); }\n",
+        ),
+    ] {
+        write(&root, rel, text);
+    }
+    let dev = Dev::start(&root, false).await;
+    let r = dev.get("/api/items/%C3%A9%20%25").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"id\":\"\u{e9} %\""), "{}", r.body);
+    assert!(r.body.contains("from-file"), "{}", r.body);
+    let r = dev.get("/robots.txt").await;
+    assert!(r.body.contains("Allow: /ok"), "{} {}", r.status, r.body);
+
+    assert!(dev.get("/").await.body.contains("first"));
+    write(
+        &root,
+        "../shared/name.ts",
+        "export const name = 'second';\n",
+    );
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/").await.body.contains("second")
+        })
+        .await,
+        "an edit outside the project reaches the page"
+    );
+    assert!(dev.get("/old/").await.body.contains("old page"));
+    std::fs::remove_file(root.join("src/pages/old.tsx")).unwrap();
+    assert!(
+        eventually(WAIT, || async { dev.get("/old/").await.status == 404 }).await,
+        "a deleted page is gone"
     );
     dev.stop().await;
 }

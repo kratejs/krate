@@ -1,24 +1,31 @@
 #!/usr/bin/env node
 /**
- * Builds and serves a small site with the Rust compiler, for the platforms
- * whose CI runs only unit tests: paths, the Node sidecar and the bundler
- * behave differently on Windows.
+ * Builds, serves, edits and deploys a site with the Rust compiler, the way
+ * a project on this platform would: paths, links, line endings, file locks
+ * and child processes differ between Windows, macOS and Linux, and unit
+ * tests build no site.
  *
  *   node scripts/rust-site-smoke.mjs target/debug/krate-rs
  *
- * Runs `krate build`, `krate start` and `krate dev` (before the first build
- * and after an edit) and requests a static page, its scripts, a page
- * rendered per request, an API route and a server action. The project's
- * folder has a space in its name and shares code with a folder beside it;
- * on Windows its files end lines with CRLF and the drive letter of the
- * working directory is in lower case, as some terminals pass it. Needs a
- * built packages/runtime.
+ * The project is an app in a workspace. Its path has a space, a non-ASCII
+ * letter, "#" and "%"; it imports a folder beside it by a tsconfig path and
+ * a workspace package linked into node_modules. On Windows its files have
+ * CRLF line ends and the working directory has a lower-case drive letter,
+ * as some terminals pass it.
+ *
+ * Every check runs, and all failures are listed at the end. Needs a built
+ * packages/runtime. KRATE_BROWSER=chromium (or firefox, webkit) also opens
+ * the pages in that browser. KRATE_SMOKE_KEEP=1 keeps the project.
  */
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,32 +39,150 @@ if (!existsSync(join(repo, 'packages/runtime/dist/index.js'))) {
   process.exit(2);
 }
 
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const counter = `import { createSignal } from '@krate/runtime';
+import { greeting } from '@/lib/greeting';
+import styles from './Counter.module.css';
+export function Counter() {
+  const [n, setN] = createSignal(0);
+  return <button id="count" class={styles.count} onClick={() => setN(n() + 1)}>{greeting} {n()}</button>;
+}
+`;
 const files = {
-  'package.json': '{"name":"smoke","private":true,"type":"module"}',
-  'tsconfig.json': '{"compilerOptions":{"jsx":"preserve","baseUrl":".","paths":{"@/*":["./src/*"],"@shared/*":["../shared/*"]}}}',
+  '../../package.json': '{"name":"smoke-workspace","private":true,"workspaces":["apps/*","packages/*"]}',
+  '../../pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n  - 'packages/*'\n",
   '../shared/name.ts': "export const shared = 'shared code';\n",
+  '../../packages/ui/package.json': '{"name":"@smoke/ui","version":"1.0.0","type":"module","exports":{".":"./src/index.tsx","./ui.css":"./src/ui.css"}}',
+  '../../packages/ui/src/index.tsx': "export { Badge } from './badge';\n",
+  '../../packages/ui/src/badge.tsx': "export function Badge({ text }: { text: string }) { return <span class=\"badge\">{text}</span>; }\n",
+  '../../packages/ui/src/ui.css': "@import './colors.css';\n.badge { padding: 1px; }\n",
+  '../../packages/ui/src/colors.css': '.badge { color: rgb(1, 2, 3); }\n',
+  'package.json': '{"name":"smoke","private":true,"type":"module","dependencies":{"@smoke/ui":"workspace:*"}}',
+  'tsconfig.json': `{
+  // Comments and trailing commas are allowed here.
+  "compilerOptions": {
+    "jsx": "preserve",
+    "baseUrl": ".",
+    "paths": { "@/*": ["./src/*"], "@shared/*": ["../shared/*"], },
+  },
+}
+`,
+  'krate.config.ts': `import { siteName } from './config/site';
+export default { site: { url: 'https://example.com', name: siteName }, compress: { gzip: true } };
+`,
+  'config/site.ts': "export const siteName = 'Smoke Site';\n",
+  '.env': 'KRATE_PUBLIC_LABEL=from env\nSECRET_NAME="server only"\n',
+  'public/hello.txt': 'public file\n',
+  'public/with space.txt': 'spaced file\n',
+  'src/styles/global.css': "@import '@smoke/ui/ui.css';\nbody { margin: 0; background: url('../images/dot.png'); }\n",
   'src/lib/greeting.ts': "export const greeting = 'hello';\n",
-  'src/components/Counter.tsx':
-    "import { createSignal } from '@krate/runtime';\nimport { greeting } from '@/lib/greeting';\nexport function Counter() {\n  const [n, setN] = createSignal(0);\n  return <button id=\"count\" onClick={() => setN(n() + 1)}>{greeting} {n()}</button>;\n}\n",
-  'src/pages/index.tsx':
-    "import { Counter } from '../components/Counter';\nimport { shared } from '@shared/name';\nexport default function Home() { return <main><h1>static page</h1><p>{shared}</p><Counter /></main>; }\n",
-  'src/pages/now.tsx':
-    "import { Counter } from '../components/Counter';\nexport const dynamic = 'force-dynamic';\nexport default async function Now() {\n  const id = await Promise.resolve('note-7');\n  async function save() { 'use server'; return { saved: id }; }\n  return <main><h1>request page</h1><Counter /><form action={save}><button>Save</button></form></main>;\n}\n",
+  'src/components/Counter.module.css': '.count { color: rgb(9, 8, 7); }\n',
+  'src/components/Counter.tsx': counter,
+  'src/middleware.ts': `export default function middleware(req: Request) {
+  if (new URL(req.url).pathname.startsWith('/old')) return Response.redirect(new URL('/about/', req.url), 307);
+}
+export const config = { matcher: ['/old/:path*'] };
+`,
+  'src/pages/_layout.tsx': `import '@/styles/global.css';
+export default function Layout({ children }: { children: any }) {
+  return <><nav><Link href="/about/">About</Link></nav>{children}</>;
+}
+`,
+  'src/pages/index.tsx': `import { Counter } from '../components/Counter';
+import { shared } from '@shared/name';
+import { Badge } from '@smoke/ui';
+import dot from '../images/dot.png';
+export const metadata = { title: 'Home page' };
+export default function Home() {
+  return <main><h1>static page</h1><p>{shared}</p><p>{import.meta.env.KRATE_PUBLIC_LABEL}</p><Badge text="workspace badge" /><img id="dot" src={typeof dot === 'string' ? dot : dot.src} alt="" /><Counter /></main>;
+}
+`,
+  'src/pages/about.tsx': "export default function About() { return <main><h1>about page</h1></main>; }\n",
+  'src/pages/guide/intro.md': '---\ntitle: Intro guide\n---\n\n# Intro guide\n\nSome **bold** text.\n\n```ts\nconst answer = 42;\n```\n',
+  'src/pages/posts/[slug].tsx': `import fs from 'node:fs';
+import path from 'node:path';
+export function generateStaticParams() {
+  return fs.readdirSync(path.join(process.cwd(), 'posts')).map((f) => ({ slug: f.replace(/\\.txt$/, '') }));
+}
+export default async function Post({ params }: any) {
+  const { slug } = await params;
+  const text = fs.readFileSync(path.join(process.cwd(), 'posts', slug + '.txt'), 'utf8').trim();
+  return <article><h1>post {slug}</h1><p>{text}</p></article>;
+}
+`,
+  'posts/first.txt': 'first text\n',
+  'posts/second.txt': 'second text\n',
+  'src/pages/files/[...path].tsx': `export const dynamic = 'force-dynamic';
+export default async function Files({ params }: any) { const { path } = await params; return <main><h1>files {path}</h1></main>; }
+`,
+  'src/pages/(group)/grouped.tsx': "export default function Grouped() { return <main><h1>grouped page</h1></main>; }\n",
+  'src/pages/now.tsx': `import { Counter } from '../components/Counter';
+import { save } from '../actions/save';
+export const dynamic = 'force-dynamic';
+export default async function Now() {
+  const id = await Promise.resolve('note-7');
+  async function keep() { 'use server'; return { saved: id, secret: typeof process.env.SECRET_NAME }; }
+  return <main><h1>request page</h1><Counter /><form id="inline" action={keep}><button>Keep</button></form><form id="module" action={save}><input name="name" value="ada" /><button>Save</button></form></main>;
+}
+`,
+  'src/actions/save.ts': "'use server';\nexport async function save(form: FormData) { return { name: String(form.get('name')) }; }\n",
+  'src/pages/stream.tsx': `import { Suspense } from '@krate/runtime';
+export const dynamic = 'force-dynamic';
+async function Late() { await new Promise((r) => setTimeout(r, 20)); return <p>late part</p>; }
+export default function Stream() { return <main><h1>stream page</h1><Suspense fallback={<p>waiting</p>}><Late /></Suspense></main>; }
+`,
+  'src/pages/robots.ts': "export default function robots() { return { rules: { userAgent: '*', allow: '/' } }; }\n",
+  'src/pages/sitemap.ts': "export default function sitemap() { return [{ url: 'https://example.com/' }]; }\n",
   'src/api/health.ts': "export function GET() { return Response.json({ ok: true }); }\n",
+  'src/api/items/[id].ts': `import { shared } from '@shared/name';
+export async function GET(_req: Request, { params }: any) { const { id } = await params; return Response.json({ id, shared }); }
+export async function POST(req: Request) { return Response.json(await req.json(), { status: 201 }); }
+`,
 };
 
 const windows = process.platform === 'win32';
-const top = mkdtempSync(join(realpathSync.native(tmpdir()), 'krate smoke '));
-const dir = join(top, 'app');
+const top = mkdtempSync(join(realpathSync.native(tmpdir()), 'krate smoké #1 50% '));
+const dir = join(top, 'apps', 'web');
 const cwd = windows ? dir[0].toLowerCase() + dir.slice(1) : dir;
-const put = (rel, text) => {
-  mkdirSync(dirname(join(dir, rel)), { recursive: true });
-  writeFileSync(join(dir, rel), windows ? text.replaceAll('\n', '\r\n') : text);
-};
+// Saved as editors do: a new file renamed over the old one.
+function put(rel, text) {
+  const file = join(dir, rel);
+  mkdirSync(dirname(file), { recursive: true });
+  if (typeof text === 'string' && windows) text = text.replaceAll('\n', '\r\n');
+  if (!existsSync(file)) return writeFileSync(file, text);
+  writeFileSync(`${file}.tmp`, text);
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(`${file}.tmp`, file);
+    } catch (e) {
+      if (i > 20) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
 for (const [rel, text] of Object.entries(files)) put(rel, text);
-const runtime = join(dir, 'node_modules/@krate/runtime');
-mkdirSync(runtime, { recursive: true });
-for (const f of ['dist', 'package.json']) cpSync(join(repo, 'packages/runtime', f), join(runtime, f), { recursive: true });
+put('src/images/dot.png', PNG);
+const modules = join(dir, 'node_modules');
+mkdirSync(join(modules, '@krate/runtime'), { recursive: true });
+mkdirSync(join(modules, '@smoke'));
+for (const f of ['dist', 'package.json']) cpSync(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f), { recursive: true });
+symlinkSync(join(top, 'packages/ui'), join(modules, '@smoke/ui'), 'junction');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const failures = [];
+function check(ok, what, detail = '') {
+  console.log(`  ${ok ? 'ok' : 'FAILED'}: ${what}`);
+  if (!ok) failures.push(`${what}${detail ? `\n${String(detail).trim().split('\n').slice(-25).map((l) => `      ${l.slice(0, 300)}`).join('\n')}` : ''}`);
+  return ok;
+}
+async function section(name, run) {
+  console.log(name);
+  try {
+    await run();
+  } catch (e) {
+    check(false, `${name}: ${e.message.split('\n')[0]}`, e.message.split('\n').slice(1).join('\n') || e.stack);
+  }
+}
 
 const freePort = () =>
   new Promise((done, fail) => {
@@ -69,98 +194,301 @@ const freePort = () =>
     });
   });
 
-function run(args) {
-  const child = spawn(krate, args, { cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+function run(command, args, env) {
+  const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const p = { child, log: '', code: undefined };
   child.stdout.on('data', (d) => (p.log += d));
   child.stderr.on('data', (d) => (p.log += d));
-  p.done = new Promise((r) => child.on('close', (code) => r((p.code = code))));
+  p.done = new Promise((r) => {
+    child.on('error', (e) => {
+      p.log += e.message;
+      r((p.code = -1));
+    });
+    child.on('close', (code) => r((p.code = code ?? -1)));
+  });
   return p;
 }
 
-function check(ok, what, p) {
-  if (ok) return console.log(`  ok: ${what}`);
-  throw new Error(`${what}\n--- output\n${p ? p.log : ''}`);
+async function cli(args, ok = 0) {
+  const p = run(krate, args);
+  const late = setTimeout(() => p.child.kill(), 240_000);
+  await p.done;
+  clearTimeout(late);
+  check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
+  return p.log;
 }
 
 async function get(url, init) {
-  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
-  return { status: r.status, text: await r.text() };
+  const r = await fetch(url, { redirect: 'manual', ...init, signal: AbortSignal.timeout(60_000) });
+  return { status: r.status, text: await r.text(), headers: r.headers };
 }
 
-async function serve(command, visit) {
+// What a path that lost its form on the way to a tool looks like.
+const PATH_ERRORS = /\\\\\?\\|sidecar exited|[Cc]ould not resolve|Cannot resolve|Cannot find (?:module|package)|ERR_[A-Z_]+|ENOENT|EPERM|EBUSY|EISDIR|panicked/;
+
+async function serve(name, command, args, env, visit) {
   const port = await freePort();
-  const p = run([command, '--port', String(port)]);
+  const p = run(command, args(port), env(port));
   const base = `http://localhost:${port}`;
   try {
-    const end = Date.now() + 60_000;
+    const end = Date.now() + 90_000;
     for (;;) {
-      if (p.code !== undefined) throw new Error(`krate ${command} exited with ${p.code}\n${p.log}`);
-      if (Date.now() > end) throw new Error(`krate ${command} did not answer\n${p.log}`);
+      if (p.code !== undefined) throw new Error(`${name} exited with ${p.code}\n${p.log}`);
+      if (Date.now() > end) throw new Error(`${name} did not answer\n${p.log}`);
       try {
-        await get(`${base}/api/health`);
+        await get(`${base}/hello.txt`);
         break;
       } catch {
-        await new Promise((r) => setTimeout(r, 200));
+        await sleep(200);
       }
     }
     await visit(base, p);
-    check(!/\\\\\?\\|sidecar exited|Could not resolve|Cannot resolve/.test(p.log), `krate ${command} logs no path errors`, p);
+    const bad = p.log.split('\n').filter((l) => PATH_ERRORS.test(l) && !p.expected?.test(l));
+    check(!bad.length, `${name} logs no path or file errors`, bad.join('\n'));
+    check(p.code === undefined, `${name} is still running`, p.log);
   } finally {
     p.child.kill();
-    await Promise.race([p.done, new Promise((r) => setTimeout(r, 5000))]);
+    await Promise.race([p.done, sleep(8000)]);
   }
+}
+
+const krateServe = (command, visit) => serve(`krate ${command}`, krate, (port) => [command, '--port', String(port)], () => ({}), visit);
+
+async function has(base, path, texts, p, status = 200) {
+  const r = await get(base + path);
+  const missing = [].concat(texts).filter((t) => !r.text.includes(t));
+  check(r.status === status && !missing.length, `${path} answers ${status} (${r.status})${missing.length ? `, without ${JSON.stringify(missing)}` : ''}`, `${r.text.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 800)}\n${p.log}`);
+  return r;
 }
 
 async function pages(base, p) {
-  const home = await get(`${base}/`);
-  check(home.status === 200 && home.text.includes('static page') && home.text.includes('hello') && home.text.includes('shared code'), `/ answers 200 (${home.status})`, p);
-  const scripts = [...home.text.matchAll(/(?:src|href|data-krate-page)="(\/[^"]+\.js)"/g)].map((m) => m[1]);
-  check(scripts.length > 0, 'the page has scripts', p);
-  for (const s of new Set(scripts)) {
-    const r = await get(base + s);
-    check(r.status === 200 && !r.text.includes('\\\\?\\'), `${s} is served`, p);
+  const home = await has(base, '/', ['static page', 'hello', 'shared code', 'workspace badge', 'from env', '<title>Home page'], p);
+  const urls = new Set([...home.text.matchAll(/(?:src|href|data-krate-page)="(\/[^"]+\.(?:js|css|png))"/g)].map((m) => m[1]));
+  check([...urls].some((u) => u.endsWith('.js')) && [...urls].some((u) => u.endsWith('.png')), 'the page links scripts and its image', [...urls].join('\n'));
+  let css = [...home.text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+  const broken = [];
+  for (const u of urls) {
+    const r = await get(base + u);
+    if (r.status !== 200 || r.text.includes('\\\\?\\') || r.text.includes('file:///')) broken.push(`${r.status} ${u}`);
+    if (u.endsWith('.css')) css += r.text;
   }
-  const health = await get(`${base}/api/health`);
-  check(health.status === 200 && JSON.parse(health.text).ok === true, 'the API route answers', p);
-  const now = await get(`${base}/now`);
-  check(now.status === 200 && now.text.includes('request page'), `/now renders per request (${now.status})`, p);
-  const action = now.text.match(/action="([^"]+)"/)?.[1].replaceAll('&amp;', '&');
-  check(action, 'the server action has a URL', p);
-  const saved = await get(new URL(action, base), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-krate-action': 'fetch', accept: 'application/json', origin: base },
-    body: '{"args":[]}',
-  });
-  check(saved.text.includes('"saved":"note-7"'), `the server action runs (${saved.status})`, p);
+  check(!broken.length, `the ${urls.size} files the page links are served`, broken.join('\n'));
+  const flat = css.replace(/\s+/g, '');
+  check(/rgb\(1,2,3\)|#010203/.test(flat), 'the workspace package stylesheet and its @import are included', css.slice(0, 1500));
+  check(/rgb\(9,8,7\)|#090807/.test(flat), 'the CSS module is included', css.slice(0, 1500));
+  const image = flat.match(/url\(["']?([^"')]+\.png)/)?.[1];
+  check(image && (image.startsWith('data:') || (await get(new URL(image, `${base}/assets/x.css`))).status === 200), `the stylesheet's image is served (${image})`, css.slice(0, 1500));
+  await has(base, '/about/', 'about page', p);
+  await has(base, '/guide/intro/', ['Intro guide', '<strong>bold</strong>', 'answer'], p);
+  await has(base, '/posts/first/', ['post first', 'first text'], p);
+  await has(base, '/posts/second/', ['post second', 'second text'], p);
+  await has(base, '/grouped/', 'grouped page', p);
+  await has(base, '/files/a/b%20c/', 'files a/b c', p);
+  await has(base, '/stream/', ['stream page', 'late part'], p);
+  await has(base, '/robots.txt', 'Allow: /', p);
+  await has(base, '/sitemap.xml', 'https://example.com/', p);
+  await has(base, '/hello.txt', 'public file', p);
+  await has(base, '/with%20space.txt', 'spaced file', p);
+  await has(base, '/missing/page/', '', p, 404);
+  for (const evil of ['/..%5c..%5cpackage.json', '/%2e%2e/%2e%2e/package.json', '/C:/Windows/win.ini', '/.krate/manifest.json', '/hello.txt::$DATA']) {
+    const r = await get(base + evil);
+    check(r.status >= 400 && !r.text.includes('smoke-workspace'), `${evil} is refused (${r.status})`, r.text.slice(0, 200));
+  }
+  await has(base, '/api/health', '"ok":true', p);
+  await has(base, '/api/items/42', ['"id":"42"', 'shared code'], p);
+  await has(base, '/api/items/%C3%A9%20%25', '"id":"é %"', p);
+  const posted = await get(`${base}/api/items/1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":[1]}' });
+  check(posted.status === 201 && posted.text === '{"a":[1]}', `an API route reads a body (${posted.status})`, posted.text);
+  const moved = await get(`${base}/old/link`);
+  check(moved.status === 307 && /\/about\/$/.test(moved.headers.get('location') || ''), `middleware redirects (${moved.status} ${moved.headers.get('location')})`, p.log);
+  const now = await has(base, '/now/', 'request page', p);
+  const action = (id) => now.text.match(new RegExp(`<form[^>]*id="${id}"[^>]*>`))?.[0].match(/action="([^"]+)"/)?.[1].replaceAll('&amp;', '&');
+  const headers = { 'x-krate-action': 'fetch', accept: 'application/json', origin: base };
+  if (check(action('inline') && action('module'), 'the server actions have URLs', now.text.slice(0, 2000))) {
+    const kept = await get(new URL(action('inline'), base), { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{"args":[]}' });
+    check(kept.text.includes('"saved":"note-7"') && kept.text.includes('"secret":"string"'), `an inline server action runs (${kept.status})`, `${kept.text}\n${p.log}`);
+    const form = new FormData();
+    form.set('name', 'ada');
+    const saved = await get(new URL(action('module'), base), { method: 'POST', headers, body: form });
+    check(saved.text.includes('ada'), `a server action reads a form (${saved.status})`, `${saved.text}\n${p.log}`);
+  }
+  const many = await Promise.all(Array.from({ length: 24 }, (_, i) => get(`${base}${['/', '/now/', '/api/health', '/stream/'][i % 4]}`)));
+  check(many.every((r) => r.status === 200), 'requests in parallel all answer', many.map((r) => r.status).join(' '));
 }
 
-let failed = false;
-try {
-  console.log('krate dev');
-  await serve('dev', async (base, p) => {
-    await pages(base, p);
-    put('src/lib/greeting.ts', "export const greeting = 'edited';\n");
-    const end = Date.now() + 30_000;
-    let home;
-    do {
-      await new Promise((r) => setTimeout(r, 250));
-      home = await get(`${base}/`);
-    } while (!home.text.includes('edited') && Date.now() < end);
-    check(home.text.includes('edited'), 'an edit reaches the page', p);
-    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
-  });
-  console.log('krate build');
-  const build = run(['build']);
-  check((await build.done) === 0, 'krate build succeeds', build);
-  console.log('krate start');
-  await serve('start', pages);
-} catch (e) {
-  failed = true;
-  console.error(`rust-site-smoke: ${e.message}`);
-} finally {
+let browser;
+async function inBrowser(base, live) {
+  const name = (process.env.KRATE_BROWSER || '').split(',')[0].trim();
+  if (!name) return;
+  browser ||= await createRequire(join(repo, 'package.json'))('playwright')[name].launch();
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
   try {
-    rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  } catch {}
+    for (const path of ['/', '/now/']) {
+      await page.goto(base + path);
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#count');
+        b?.click();
+        return b && !b.textContent.endsWith(' 0');
+      });
+      check(true, `${name}: the counter on ${path} works`);
+    }
+    await page.goto(`${base}/`);
+    await page.click('nav a');
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'about page');
+    check(true, `${name}: a link navigates`);
+    if (live) {
+      put('src/pages/about.tsx', files['src/pages/about.tsx'].replace('about page', 'about edited'));
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'about edited');
+      check(true, `${name}: an open page follows an edit`);
+      put('src/pages/about.tsx', files['src/pages/about.tsx']);
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'about page');
+    }
+  } catch (e) {
+    check(false, `${name}: ${e.message.split('\n')[0]}`, `${page.url()}\n${await page.content().catch(() => '')}`.slice(0, 1500));
+  }
+  check(!errors.length, `${name}: no page errors`, [...new Set(errors)].join('\n'));
+  await page.close();
 }
-process.exit(failed ? 1 : 0);
+
+async function until(base, path, test, what, p) {
+  const end = Date.now() + 30_000;
+  let r;
+  do {
+    r = await get(base + path).catch((e) => ({ status: 0, text: e.message }));
+    if (test(r)) return check(true, what);
+    await sleep(200);
+  } while (Date.now() < end);
+  return check(false, `${what} (${r.status})`, `${r.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 500)}\n${p.log}`);
+}
+
+function tree(root) {
+  const out = {};
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const f = join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else out[relative(root, f).replaceAll('\\', '/')] = statSync(f).size;
+    }
+  };
+  walk(root);
+  return out;
+}
+
+const dist = join(dir, 'dist');
+await section('krate dev, before any build', () =>
+  krateServe('dev', async (base, p) => {
+    await pages(base, p);
+    await inBrowser(base, true);
+  }));
+
+await section('krate dev, edits', () =>
+  krateServe('dev', async (base, p) => {
+    p.expected = /broken|nowhere|gone/;
+    await has(base, '/', 'hello', p);
+    put('src/lib/greeting.ts', "export const greeting = 'edited';\n");
+    await until(base, '/', (r) => r.text.includes('edited'), 'an edit of an imported module reaches the page', p);
+    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
+    put('../shared/name.ts', "export const shared = 'shared edited';\n");
+    await until(base, '/', (r) => r.text.includes('shared edited'), 'an edit outside the app folder reaches the page', p);
+    put('../shared/name.ts', files['../shared/name.ts']);
+    put('../../packages/ui/src/badge.tsx', files['../../packages/ui/src/badge.tsx'].replace('{text}<', '{text}!<'));
+    await until(base, '/', (r) => r.text.includes('workspace badge!'), 'an edit of the linked package reaches the page', p);
+    put('../../packages/ui/src/badge.tsx', files['../../packages/ui/src/badge.tsx']);
+    put('src/pages/fresh.tsx', "export default function Fresh() { return <h1>fresh page</h1>; }\n");
+    await until(base, '/fresh/', (r) => r.status === 200 && r.text.includes('fresh page'), 'a new page is served', p);
+    rmSync(join(dir, 'src/pages/fresh.tsx'));
+    await until(base, '/fresh/', (r) => r.status === 404, 'a removed page is gone', p);
+    put('src/pages/about.tsx', "import { broken } from './nowhere';\nexport default function About() { return <h1>{broken}</h1>; }\n");
+    await until(base, '/about/', (r) => r.status === 500 && r.text.includes('nowhere'), 'a broken page shows its error', p);
+    put('src/pages/about.tsx', files['src/pages/about.tsx']);
+    await until(base, '/about/', (r) => r.status === 200 && r.text.includes('about page'), 'the repaired page is served', p);
+    put('src/api/health.ts', "export function GET() { return Response.json({ ok: 'edited' }); }\n");
+    await until(base, '/api/health', (r) => r.text.includes('edited'), 'an API route follows an edit', p);
+    put('src/api/health.ts', files['src/api/health.ts']);
+    put('src/pages/guide/intro.md', files['src/pages/guide/intro.md'].replaceAll('Intro guide', 'Edited guide'));
+    await until(base, '/guide/intro/', (r) => r.text.includes('Edited guide'), 'a Markdown page follows an edit', p);
+    put('src/pages/guide/intro.md', files['src/pages/guide/intro.md']);
+    for (let i = 0; i < 15; i++) {
+      put('src/lib/greeting.ts', `export const greeting = 'save-${i}';\n`);
+      await sleep(25);
+    }
+    await until(base, '/', (r) => r.text.includes('save-14'), 'the last of many quick saves is served', p);
+    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
+    await until(base, '/', (r) => r.text.includes('hello'), 'and the file as it was again', p);
+  }));
+
+let first;
+await section('krate build', async () => {
+  await cli(['build']);
+  first = tree(dist);
+  const odd = Object.keys(first).filter((f) => /[\\:]|%5c/i.test(f));
+  check(Object.keys(first).length > 20 && !odd.length, `the output has ${Object.keys(first).length} files with portable names`, odd.join('\n'));
+  const leaks = Object.keys(first).filter((f) => /\.(html|js|css|json|xml)$/.test(f) && !f.startsWith('.krate/') && readFileSync(join(dist, f), 'utf8').includes(windows ? top.split('\\').at(-1) : top));
+  check(!leaks.length, 'no published file has a path of this machine', leaks.join('\n'));
+  await cli(['build']);
+  const again = tree(dist);
+  const differ = [...new Set([...Object.keys(first), ...Object.keys(again)])].filter((f) => !f.startsWith('.krate/') && first[f] !== again[f]);
+  check(!differ.length, 'a second build gives the same files', differ.join('\n'));
+});
+
+await section('krate start', () =>
+  krateServe('start', async (base, p) => {
+    await pages(base, p);
+    await inBrowser(base, false);
+    // The server has files of dist open while a build replaces it, as does
+    // an editor or a virus scanner.
+    const held = openSync(join(dist, 'index.html'), 'r');
+    put('src/lib/greeting.ts', "export const greeting = 'rebuilt';\n");
+    await cli(['build']);
+    closeSync(held);
+    check(readFileSync(join(dist, 'index.html'), 'utf8').includes('rebuilt'), 'a build while the site is served replaces it');
+    put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
+    await cli(['build']);
+  }));
+
+await section('other commands', async () => {
+  const site = JSON.parse((await cli(['inspect', '--json'])).replace(/^[^{]*/, ''));
+  const text = JSON.stringify(site);
+  check(text.includes('/posts/first') && !/\\\\/.test(text), 'inspect lists the routes, with "/" in its paths', text.slice(0, 1500));
+  await cli(['check']);
+  await cli(['doctor']);
+  await cli(['config']);
+});
+
+await section('krate deploy --target node', async () => {
+  await cli(['deploy', '--target', 'node']);
+  const server = Object.keys(tree(dir)).find((f) => !f.startsWith('node_modules') && f.endsWith('server/server.mjs'));
+  if (!check(server, 'deploy writes server.mjs', Object.keys(tree(dir)).filter((f) => f.endsWith('.mjs')).join('\n'))) return;
+  await serve('server.mjs', process.execPath, () => [join(dir, server)], (port) => ({ PORT: String(port), HOST: '127.0.0.1', KRATE_ACTION_SECRET: 'smoke-secret-0123456789' }), async (base, p) => {
+    await has(base, '/', ['static page', 'hello'], p);
+    await has(base, '/posts/second/', 'second text', p);
+    await has(base, '/now/', 'request page', p);
+    await has(base, '/stream/', 'late part', p);
+    await has(base, '/api/items/42', ['"id":"42"', 'shared code'], p);
+    await has(base, '/with%20space.txt', 'spaced file', p);
+    await has(base, '/missing/page/', '', p, 404);
+  });
+});
+
+await section('krate clean', async () => {
+  await cli(['clean']);
+  check(!existsSync(dist), 'clean removes the output');
+  await cli(['build']);
+});
+
+await browser?.close();
+if (process.env.KRATE_SMOKE_KEEP !== '1') {
+  try {
+    rmSync(top, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  } catch (e) {
+    check(false, `nothing keeps the project's files open: ${e.message}`);
+  }
+} else console.log(`kept ${top}`);
+if (failures.length) {
+  console.error(`\n${failures.length} failed on ${process.platform} ${process.arch}:\n`);
+  for (const f of failures) console.error(`  - ${f}\n`);
+}
+process.exit(failures.length ? 1 : 0);

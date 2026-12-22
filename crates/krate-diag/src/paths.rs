@@ -56,6 +56,30 @@ pub fn is_path_specifier(spec: &str) -> bool {
             && matches!(b[2], b'/' | b'\\'))
 }
 
+/// Links the directory `link` to `target` as a package manager does: a
+/// symbolic link, or on Windows without that privilege a junction. For the
+/// test projects of every crate.
+#[doc(hidden)]
+pub fn link_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    let (target, link) = (target.as_ref(), link.as_ref());
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        let target = canonicalize(target)?;
+        std::os::windows::fs::symlink_dir(&target, link).or_else(|e| {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(&target)
+                .output()?;
+            if made.status.success() { Ok(()) } else { Err(e) }
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    return Err(io::ErrorKind::Unsupported.into());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

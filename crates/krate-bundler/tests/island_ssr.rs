@@ -11,9 +11,8 @@ use std::time::{Duration, Instant};
 use common::*;
 
 fn preact() -> PathBuf {
-    repo()
-        .join("examples/node_modules/preact")
-        .canonicalize()
+    krate_diag::paths::canonicalize(repo()
+        .join("examples/node_modules/preact"))
         .expect("preact in examples/node_modules (pnpm install)")
 }
 

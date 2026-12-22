@@ -86,8 +86,7 @@ export default async function Project({{ params }}: any) {{
 fn link_runtime(root: &Path) {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
 }
 
 fn build(name: &str) -> PathBuf {
@@ -307,11 +306,9 @@ export function Card({ id }: { id: string }) {
         "import { Card } from '../components/Card';\nexport default async function P() { return <main><Card id=\"a\" /></main>; }\n",
     );
     link_runtime(&root);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        repo()
-            .join("examples/node_modules/preact")
-            .canonicalize()
+    krate_diag::paths::link_dir(
+        krate_diag::paths::canonicalize(repo()
+            .join("examples/node_modules/preact"))
             .unwrap(),
         root.join("node_modules/preact"),
     )

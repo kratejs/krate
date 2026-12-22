@@ -14,9 +14,8 @@ use krate_frontend::resolve::{Resolver, fpath};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -418,7 +417,7 @@ fn walk_matches_go_golden() {
     let golden = load("golden-walk-fixture.json");
     let root = repo_root();
     let base = root.to_string_lossy().into_owned();
-    let project = fixtures().join("walk").canonicalize().unwrap();
+    let project = krate_diag::paths::canonicalize(fixtures().join("walk")).unwrap();
     let got = walk_all(&project.to_string_lossy(), &project.join("entries"), &base);
     assert_eq!(got.len(), golden.len());
     for (k, want) in &golden {

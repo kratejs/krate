@@ -149,11 +149,10 @@ export default function P() {{
         link_package(
             &root,
             name,
-            &repo()
+            &krate_diag::paths::canonicalize(repo()
                 .join(base)
                 .join("node_modules")
-                .join(name)
-                .canonicalize()
+                .join(name))
                 .unwrap(),
         );
     }

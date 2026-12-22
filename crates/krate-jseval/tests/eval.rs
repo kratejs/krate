@@ -81,7 +81,7 @@ fn import_meta_dirname_and_filename() {
         d.path(),
         "import { here } from './sub/helper';\nglobalThis.__krateEvalResult = { here };",
     );
-    let sub = std::fs::canonicalize(d.path().join("sub")).unwrap();
+    let sub = krate_diag::paths::canonicalize(d.path().join("sub")).unwrap();
     let file = sub.join("helper.ts");
     assert_eq!(v["here"]["dir"], sub.to_string_lossy().as_ref());
     assert_eq!(v["here"]["file"], file.to_string_lossy().as_ref());
@@ -274,7 +274,7 @@ export default {
 "#,
     );
     let v = eval_config(
-        &std::fs::canonicalize(d.path()).unwrap(),
+        &krate_diag::paths::canonicalize(d.path()).unwrap(),
         "krate.config.ts",
         HashMap::new(),
     )

@@ -66,8 +66,7 @@ async fn plugin_serve_hooks_answer_rewrite_and_rewrite_responses() {
     project(&root);
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
     let mut cfg = config(&root);
     cfg.plugins = vec![krate_config::PluginConfig {
         name: "serve-fixture".into(),
@@ -93,6 +92,7 @@ async fn plugin_serve_hooks_answer_rewrite_and_rewrite_responses() {
             dev: false,
             hooks: Some(hooks),
             image_renderer: None,
+            env_mode: None,
         },
         site,
     )

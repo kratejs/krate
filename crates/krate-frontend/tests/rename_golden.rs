@@ -14,9 +14,8 @@ use oxc_ast_visit::Visit;
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 

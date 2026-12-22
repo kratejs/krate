@@ -49,8 +49,7 @@ async fn hybrid_pages_get_modern_and_legacy_siblings() {
     );
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
     let mut cfg = config(&root);
     cfg.compat.mode = "hybrid".into();
     cfg.compat.user_agent = true;

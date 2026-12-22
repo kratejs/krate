@@ -17,8 +17,7 @@ fn project(root: &Path) {
     );
     let runtime = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &runtime).unwrap();
     write(
         root,
         "src/data/rows.json",

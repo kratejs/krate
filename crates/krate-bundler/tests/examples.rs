@@ -57,8 +57,7 @@ fn examples_hydrate_in_chromium() {
     }
     let root = project("examples");
     copy_dir(&examples, &root);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(examples.join("node_modules"), root.join("node_modules"))
+    krate_diag::paths::link_dir(examples.join("node_modules"), root.join("node_modules"))
         .expect("link node_modules");
     let builder = {
         let opts = krate_config::LoadOptions {

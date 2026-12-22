@@ -1391,6 +1391,13 @@ impl DevSession {
                     template: t.template,
                 })
                 .collect();
+            // robots.ts, sitemap.ts, manifest.ts and image files. Those of
+            // dynamic pages need the build's param sets.
+            if !crate::metaroutes::find(&self.base.pages_dir).is_empty() {
+                let meta = b.metadata_routes(&[], &self.base);
+                diagnostics.extend(meta.diagnostics);
+                crate::write_plugin_files(&staging, meta.files)?;
+            }
             let public = crate::public::list_public(&b.public_dir());
             b.write_site_files(
                 &staging,

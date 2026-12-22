@@ -71,7 +71,40 @@ impl Recent {
 
 /// A running watcher; dropping it stops watching.
 pub struct Watcher {
-    _inner: Arc<Mutex<notify::RecommendedWatcher>>,
+    inner: Arc<Mutex<notify::RecommendedWatcher>>,
+    root: PathBuf,
+    outside: Mutex<BTreeSet<PathBuf>>,
+}
+
+impl Watcher {
+    /// Watches the directories of files a page read outside the project: a
+    /// folder beside the app, a workspace package linked into node_modules.
+    /// Installed packages are not watched (a lockfile change covers them).
+    pub fn watch_outside<'a>(&self, files: impl IntoIterator<Item = &'a PathBuf>) {
+        let mut dirs = BTreeSet::new();
+        for f in files {
+            if f.starts_with(&self.root) || f.components().any(|c| c.as_os_str() == "node_modules")
+            {
+                continue;
+            }
+            if let Some(d) = f.parent().filter(|d| d.is_absolute()) {
+                dirs.insert(d);
+            }
+        }
+        let mut known = self.outside.lock().expect("outside directories");
+        for d in dirs {
+            if !known.contains(d)
+                && self
+                    .inner
+                    .lock()
+                    .expect("watcher")
+                    .watch(d, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                known.insert(d.to_path_buf());
+            }
+        }
+    }
 }
 
 enum Raw {
@@ -95,6 +128,7 @@ pub fn start(
 ) -> notify::Result<Watcher> {
     let (tx, rx) = mpsc::channel::<Raw>();
     let root = root.to_path_buf();
+    let project = root.clone();
     let handler = {
         let tx = tx.clone();
         move |res: notify::Result<notify::Event>| {
@@ -207,7 +241,11 @@ pub fn start(
             }
         })
         .expect("watch thread");
-    Ok(Watcher { _inner: watcher })
+    Ok(Watcher {
+        inner: watcher,
+        root: project,
+        outside: Mutex::default(),
+    })
 }
 
 #[cfg(test)]

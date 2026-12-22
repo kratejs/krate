@@ -104,8 +104,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
         let p = base.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let t = target.as_str().unwrap().replace(&go_base, &base_s);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(t, &p).unwrap();
+        krate_diag::paths::link_dir(t, &p).unwrap();
     }
     // Go found a Krate checkout only where it recorded one; elsewhere the
     // replay points at a path that has none, so the test binary's own

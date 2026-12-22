@@ -75,14 +75,13 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-live-islands");
     let _ = std::fs::remove_dir_all(&root);
     project(&root);
-    #[cfg(unix)]
     for (name, target) in [
         ("@krate/runtime", repo().join("packages/runtime")),
         ("preact", repo().join("examples/node_modules/preact")),
     ] {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(target.canonicalize().unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
         .build(&krate_build::BuildOptions::default())
@@ -211,12 +210,11 @@ export default function Home() {
   return <button id="count" onClick={() => setN(n + 1)}>{n}</button>;
 }"#,
     );
-    #[cfg(unix)]
     {
         let link = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(
-            repo().join("packages/runtime").canonicalize().unwrap(),
+        krate_diag::paths::link_dir(
+            krate_diag::paths::canonicalize(repo().join("packages/runtime")).unwrap(),
             link,
         )
         .unwrap();
@@ -299,7 +297,6 @@ async fn kept_providers_take_new_server_children() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-slotswap");
     let _ = std::fs::remove_dir_all(&root);
     copy_fixture("slotswap", &root);
-    #[cfg(unix)]
     {
         let oracle = repo().join("packages/react-oracle/node_modules");
         link_packages(
@@ -591,7 +588,6 @@ async fn router_swaps_keep_mounted_islands() {
         r#"{"name":"fake-canvas","version":"1.0.0","main":"index.js","dependencies":{"react-reconciler":"^0.33.0"},"peerDependencies":{"react":"^19.0.0"}}"#,
     );
     write(&root, "node_modules/fake-canvas/index.js", FAKE_CANVAS);
-    #[cfg(unix)]
     {
         let oracle = repo().join("packages/react-oracle/node_modules");
         for (name, target) in [
@@ -604,7 +600,7 @@ async fn router_swaps_keep_mounted_islands() {
         ] {
             let link = root.join("node_modules").join(name);
             std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(target.canonicalize().unwrap(), link).unwrap();
+            krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
         }
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
@@ -689,12 +685,11 @@ async fn router_swaps_keep_mounted_islands() {
 }
 
 /// Links the packages a fixture's islands use from the workspace.
-#[cfg(unix)]
 fn link_packages(root: &Path, links: &[(&str, std::path::PathBuf)]) {
     for (name, target) in links {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(target.canonicalize().unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
     }
 }
 
@@ -751,7 +746,6 @@ async fn islands_mount_their_server_children_in_place() {
     let font = repo().join("packages/base-docs-theme/src/fonts/jetbrains-mono.woff2");
     std::fs::create_dir_all(root.join("public/fonts")).unwrap();
     std::fs::copy(font, root.join("public/fonts/fx.woff2")).unwrap();
-    #[cfg(unix)]
     link_packages(
         &root,
         &[
@@ -798,7 +792,6 @@ async fn islands_see_the_context_of_a_layout_provider() {
         r#"{"name":"fake-canvas","version":"1.0.0","main":"index.js","dependencies":{"react-reconciler":"^0.33.0"},"peerDependencies":{"react":"^19.0.0"}}"#,
     );
     write(&root, "node_modules/fake-canvas/index.js", FAKE_CANVAS);
-    #[cfg(unix)]
     {
         let oracle = repo().join("packages/react-oracle/node_modules");
         link_packages(

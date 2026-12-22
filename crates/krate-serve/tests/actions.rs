@@ -163,13 +163,10 @@ fn fixture() -> &'static Path {
         write_react_fixtures(&root);
         let dst = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            repo()
-                .join("examples/node_modules/preact")
-                .canonicalize()
+        krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
+        krate_diag::paths::link_dir(
+            krate_diag::paths::canonicalize(repo()
+                .join("examples/node_modules/preact"))
                 .unwrap(),
             root.join("node_modules/preact"),
         )

@@ -61,23 +61,153 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace --lib
 
-      # The unit tests build no site: this is what covers paths, the bundler
-      # and the Node sidecar on Windows and macOS.
+  # What the unit tests cannot see: a site built, served, edited in krate dev,
+  # opened in a browser and deployed (scripts/rust-site-smoke.mjs), and the
+  # integration suites of every crate. Linux runs them too, so a failure on
+  # one system only is that system's. macOS uses the Intel runners: the arm64
+  # ones are scarce, and the unit tests above cover them.
+  rust-sites:
+    name: Rust sites (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest, browser: chromium }
+          - { name: Windows, os: windows-latest, browser: chromium }
+          - { name: macOS, os: macos-26-intel, browser: webkit }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Line tables are enough for a backtrace; full debug info fills the disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      KRATE_BIN: target/debug/krate-rs${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Enable pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 11.9.0
           run_install: false
 
-      - name: Build the runtime
-        shell: bash
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm --filter @krate/runtime build
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
 
-      - name: Build and serve a site
-        shell: bash
-        run: node scripts/rust-site-smoke.mjs "target/debug/krate-rs${{ runner.os == 'Windows' && '.exe' || '' }}"
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Sync framework docs
+        run: node scripts/sync-krate-docs.mjs
+
+      - name: Install ${{ matrix.browser }}
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Build krate-rs CLI
+        run: cargo build -p krate-cli
+
+      - name: Build, serve, edit and deploy a site
+        run: node scripts/rust-site-smoke.mjs "$KRATE_BIN"
+        env:
+          KRATE_BROWSER: ${{ matrix.browser }}
+
+      # The docs site has over 140 pages, workspace packages and 3D scenes.
+      - name: Build the docs site
+        if: ${{ !cancelled() }}
+        run: '"$KRATE_BIN" build packages/web'
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
+  rust-suites:
+    name: Rust suites (${{ matrix.name }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [Linux, Windows, macOS]
+        part: [compiler, sites]
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-26-intel }
+          - part: compiler
+            crates: -p krate-config -p krate-css -p krate-diag -p krate-eval -p krate-frontend -p krate-highlight -p krate-ir -p krate-jseval -p krate-markdown -p krate-renderer -p krate-tools
+          - part: sites
+            crates: -p krate-build -p krate-bundler -p krate-cli -p krate-dev -p krate-serve
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      KRATE_REQUIRE_E2E: "1"
+      KRATE_BROWSER: chromium
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.part }}
+
+      # Go API routes are compiled by the project's own Go.
+      - name: Set up Go
+        if: matrix.part == 'sites'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache: false
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Sync framework docs
+        run: node scripts/sync-krate-docs.mjs
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the integration suites
+        run: cargo test ${{ matrix.crates }} --tests --no-fail-fast
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
 
   rust-integration:
     name: Rust integration & site builds

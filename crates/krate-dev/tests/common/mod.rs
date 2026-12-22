@@ -11,10 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 pub fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 /// Whether a built runtime and node are there; panics under
@@ -60,8 +57,7 @@ pub fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
     }
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+    krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
     dir
 }
 
@@ -79,7 +75,7 @@ impl Dev {
     }
 
     pub async fn start_with(root: &Path, f: impl FnOnce(&mut krate_dev::DevOptions)) -> Dev {
-        let root = root.canonicalize().unwrap();
+        let root = krate_diag::paths::canonicalize(&root).unwrap();
         let mut cfg = krate_config::Config::default_for(&root);
         cfg.minify = false;
         let mut opts = krate_dev::DevOptions::new(root.clone(), cfg);

@@ -16,9 +16,8 @@ use krate_serve::{BuiltSite, ServeOptions, Server};
 use tokio::sync::oneshot;
 
 pub fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -51,8 +50,7 @@ pub fn write(root: &Path, rel: &str, text: &str) {
 fn link_runtime(root: &Path) {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    let _ = std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst);
+    let _ = krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst);
 }
 
 pub fn config(root: &Path) -> krate_config::Config {
@@ -322,6 +320,7 @@ impl Running {
                 dev: false,
                 hooks: None,
                 image_renderer: None,
+                env_mode: None,
             },
             site,
         )

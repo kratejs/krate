@@ -84,9 +84,8 @@ fn project(name: &str, auth: &str, middleware: &str) -> Option<PathBuf> {
     );
     let modules = root.join("node_modules/@krate");
     std::fs::create_dir_all(&modules).unwrap();
-    #[cfg(unix)]
     for p in ["runtime", "auth"] {
-        std::os::unix::fs::symlink(repo().join("packages").join(p), modules.join(p)).unwrap();
+        krate_diag::paths::link_dir(repo().join("packages").join(p), modules.join(p)).unwrap();
     }
     write(&root, "src/auth.ts", auth);
     write(&root, "src/middleware.ts", middleware);

@@ -157,6 +157,21 @@ pub fn random_secret() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Text for a header the sidecar reads (its `headerText`): a path or a
+/// route param may have any letter, a header only ASCII.
+pub(crate) fn header_text(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if (b' '..=b'~').contains(&b) && b != b'%' {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 impl Sidecar {
     /// Writes the script and starts the supervisor (on the current tokio
     /// runtime).
@@ -517,5 +532,14 @@ impl Frames {
                 None => self.done = true,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn header_text_is_ascii_and_reversible() {
+        let text = super::header_text("C:\\Users\\Jos\u{e9}\\100% #1");
+        assert_eq!(text, "C:\\Users\\Jos%C3%A9\\100%25 #1");
     }
 }

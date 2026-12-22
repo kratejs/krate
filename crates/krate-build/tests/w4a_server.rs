@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use krate_build::{BuildOptions, Builder};
 use std::path::Path;
 
@@ -18,7 +17,7 @@ fn site() -> Option<tempfile::TempDir> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
-    std::os::unix::fs::symlink(runtime, root.join("node_modules/@krate/runtime")).unwrap();
+    krate_diag::paths::link_dir(runtime, root.join("node_modules/@krate/runtime")).unwrap();
     write(
         root,
         "tsconfig.json",
@@ -141,7 +140,7 @@ fn package_hooks_require_a_client_boundary() {
     let Some(dir) = site() else { return };
     let root = dir.path();
     let preact = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/node_modules/preact");
-    std::os::unix::fs::symlink(preact, root.join("node_modules/preact")).unwrap();
+    krate_diag::paths::link_dir(preact, root.join("node_modules/preact")).unwrap();
     write(
         root,
         "node_modules/swr/package.json",
@@ -201,12 +200,12 @@ fn preact_island_renders_motion_elements() {
     let Some(dir) = site() else { return };
     let root = dir.path();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::os::unix::fs::symlink(
+    krate_diag::paths::link_dir(
         repo.join("examples/node_modules/preact"),
         root.join("node_modules/preact"),
     )
     .unwrap();
-    std::os::unix::fs::symlink(
+    krate_diag::paths::link_dir(
         repo.join("packages/motion"),
         root.join("node_modules/@krate/motion"),
     )
@@ -419,7 +418,7 @@ fn awaited_props_and_shared_tsx_keep_their_render_context() {
     let Some(dir) = site() else { return };
     let root = dir.path();
     let preact = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/node_modules/preact");
-    std::os::unix::fs::symlink(preact, root.join("node_modules/preact")).unwrap();
+    krate_diag::paths::link_dir(preact, root.join("node_modules/preact")).unwrap();
     write(
         root,
         "node_modules/ui/package.json",
@@ -517,7 +516,7 @@ fn async_prerender_islands_receive_each_generated_path() {
     let Some(dir) = site() else { return };
     let root = dir.path();
     let preact = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/node_modules/preact");
-    std::os::unix::fs::symlink(preact, root.join("node_modules/preact")).unwrap();
+    krate_diag::paths::link_dir(preact, root.join("node_modules/preact")).unwrap();
     write(
         root,
         "src/pages/docs/[slug].tsx",

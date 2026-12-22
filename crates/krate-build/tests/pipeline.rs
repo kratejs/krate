@@ -10,9 +10,8 @@ use krate_build::{BuildOptions, Builder};
 mod warm;
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -119,8 +118,7 @@ fn builder(root: &Path) -> Builder {
 fn link_runtime(root: &Path) {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    let _ = std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst);
+    let _ = krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst);
 }
 
 /// Every file of a tree with its bytes, sorted.
@@ -1269,7 +1267,6 @@ fn async_layouts_build() {
 /// A stylesheet of a workspace package (linked into node_modules from
 /// outside the project, as pnpm does) has its relative `@import`s
 /// inlined, whether a page imports it or another stylesheet does.
-#[cfg(unix)]
 #[test]
 fn workspace_package_stylesheets_inline_their_imports() {
     if !runtime_built() {
@@ -1300,7 +1297,7 @@ fn workspace_package_stylesheets_inline_their_imports() {
         "css/parts/buttons.css",
         ".fx-btn { padding: 4px; }\n",
     );
-    std::os::unix::fs::symlink(&theme, root.join("node_modules/fx-theme")).unwrap();
+    krate_diag::paths::link_dir(&theme, root.join("node_modules/fx-theme")).unwrap();
     write(
         &root,
         "src/styles/global.css",
@@ -1916,15 +1913,14 @@ fn an_older_runtime_release_builds() {
     }
     // Outside the repository, so the workspace runtime is not found first.
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = krate_diag::paths::canonicalize(tmp.path()).unwrap();
     for f in ["src/pages/_layout.tsx", "src/pages/index.tsx"] {
         let src = project("old-runtime-src").join(f);
         write(&root, f, &std::fs::read_to_string(src).unwrap());
     }
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&old, &dst).unwrap();
+    krate_diag::paths::link_dir(&old, &dst).unwrap();
     write(
         &root,
         "src/pages/ctx.tsx",
@@ -1932,7 +1928,7 @@ fn an_older_runtime_release_builds() {
     );
     assert_eq!(
         krate_build::runtime_dist(&root).unwrap(),
-        old.join("dist").canonicalize().unwrap()
+        krate_diag::paths::canonicalize(old.join("dist")).unwrap()
     );
     builder(&root)
         .build(&BuildOptions::default())

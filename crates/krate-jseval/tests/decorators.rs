@@ -279,7 +279,7 @@ fn broken_nested_tsconfig_is_a_module_error() {
         "import { v } from './lib/helper';\nexport default { v };\n",
     );
     let err = eval_config(d.path()).unwrap_err();
-    let ts = std::fs::canonicalize(ts).unwrap();
+    let ts = krate_diag::paths::canonicalize(ts).unwrap();
     assert!(
         err.module_messages()
             .iter()

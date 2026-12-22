@@ -20,9 +20,8 @@ use std::process::Command;
 use krate_build::{BuildOptions, Builder};
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.."))
         .unwrap()
 }
 
@@ -141,12 +140,10 @@ fn examples_build_and_hydrate_in_chromium() {
     // The copied go.mod resolves the local compiler via ../packages/compiler.
     let fixture = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = fixture.path().join("examples");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(repo().join("packages"), fixture.path().join("packages"))
+    krate_diag::paths::link_dir(repo().join("packages"), fixture.path().join("packages"))
         .expect("link workspace packages");
     copy_dir(&examples, &root);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(examples.join("node_modules"), root.join("node_modules"))
+    krate_diag::paths::link_dir(examples.join("node_modules"), root.join("node_modules"))
         .expect("link node_modules");
     let opts = krate_config::LoadOptions {
         command: "build".into(),

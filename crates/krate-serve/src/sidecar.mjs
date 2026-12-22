@@ -498,10 +498,13 @@ function nodeHelpers(req, res, params, url) {
   };
 }
 
+// The server percent-encodes paths and params: headers carry ASCII only.
+const headerText = (v) => decodeURIComponent(String(v || ''));
+
 async function handleAPI(req, res) {
-  const bundle = req.headers['x-krate-api-bundle'];
-  const params = JSON.parse(req.headers['x-krate-api-params'] || '{}');
-  const url = new URL(req.headers['x-krate-url'] || req.url, 'http://localhost');
+  const bundle = headerText(req.headers['x-krate-api-bundle']);
+  const params = JSON.parse(headerText(req.headers['x-krate-api-params']) || '{}');
+  const url = new URL(headerText(req.headers['x-krate-url']) || req.url, 'http://localhost');
   const mod = await load(bundle);
   const method = req.method.toUpperCase();
   const exported = METHODS.filter((m) => typeof mod[m] === 'function');
@@ -1042,9 +1045,9 @@ async function runAction(req, dir, urlPath, search) {
 }
 
 async function handleAction(req, res) {
-  const dir = path.resolve(String(req.headers['x-krate-action-dir'] || ''));
-  const urlPath = String(req.headers['x-krate-action-path'] || '');
-  const url = new URL(String(req.headers['x-krate-url'] || urlPath), 'http://localhost');
+  const dir = path.resolve(headerText(req.headers['x-krate-action-dir']));
+  const urlPath = headerText(req.headers['x-krate-action-path']);
+  const url = new URL(headerText(req.headers['x-krate-url']) || urlPath, 'http://localhost');
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const headers = new Headers();

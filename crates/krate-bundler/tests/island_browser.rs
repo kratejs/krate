@@ -29,9 +29,8 @@ fn site(name: &str, files: &[(&str, &str)]) -> Option<(AppConfig, String, tempfi
     link_package(
         root,
         "preact",
-        &repo()
-            .join("examples/node_modules/preact")
-            .canonicalize()
+        &krate_diag::paths::canonicalize(repo()
+            .join("examples/node_modules/preact"))
             .unwrap(),
     );
     react::real_react(&root);

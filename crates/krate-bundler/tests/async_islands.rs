@@ -11,10 +11,9 @@ use common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    repo()
+    krate_diag::paths::canonicalize(repo()
         .join("packages/react-oracle/node_modules")
-        .join(name)
-        .canonicalize()
+        .join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
@@ -56,9 +55,8 @@ fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
     link_package(
         &root,
         "preact",
-        &repo()
-            .join("examples/node_modules/preact")
-            .canonicalize()
+        &krate_diag::paths::canonicalize(repo()
+            .join("examples/node_modules/preact"))
             .unwrap(),
     );
     for n in ["react", "react-dom"] {

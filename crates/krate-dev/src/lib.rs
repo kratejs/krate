@@ -99,6 +99,8 @@ pub struct DevOptions {
     pub limits: Limits,
     /// Called with the server's address once it listens.
     pub on_ready: Option<OnReady>,
+    /// `--mode`: which .env files apply.
+    pub env_mode: Option<String>,
 }
 
 impl DevOptions {
@@ -117,6 +119,7 @@ impl DevOptions {
             debounce: Duration::from_millis(75),
             limits: Limits::default(),
             on_ready: None,
+            env_mode: None,
         }
     }
 }
@@ -213,6 +216,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let mut builder = Builder::for_project(&root, opts.config.clone());
     builder.dev_mode = true;
+    builder.env_mode = opts.env_mode.clone();
     let session = Arc::new(
         DevSession::open(builder, out.clone())
             .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
@@ -233,7 +237,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     ignore.push(prod_out);
     let runtime_dist = krate_diag::paths::canonicalize(session.runtime_dist())
         .unwrap_or_else(|_| session.runtime_dist().to_path_buf());
-    let _watcher = watch::start(
+    let watcher = watch::start(
         &root,
         std::slice::from_ref(&runtime_dist),
         ignore,
@@ -326,6 +330,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             verbose: opts.verbose,
         },
     );
+    site.set_watcher(watcher);
     if opts.eager {
         println!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
         let te = Instant::now();
@@ -364,6 +369,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             dev: true,
             hooks: hooks.clone(),
             image_renderer: Some(image_renderer.clone()),
+            env_mode: opts.env_mode.clone(),
         };
         match Server::bind(o, Arc::new(site.clone())).await {
             Ok(s) => break s,
