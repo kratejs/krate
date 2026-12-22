@@ -12,8 +12,10 @@ use krate_build::Builder;
 use krate_build::rustapi::{self, CompileError, Plan, Profile};
 use krate_diag::Diagnostic;
 use krate_serve::rustapi::RouteSpec;
+use krate_serve::server::App;
 use tokio::sync::Notify;
 
+use crate::feed::{Event, Mark, count};
 use crate::site::{Inner, diag_line};
 
 const KEY: &str = "rust";
@@ -60,10 +62,20 @@ fn specs(plan: &Plan) -> Vec<RouteSpec> {
         .collect()
 }
 
+/// Names the routes to the server before their host is compiled.
+pub(crate) fn announce(site: &Inner, app: &App) {
+    let builder = Builder::for_project(site.session.root(), site.session.config().clone());
+    if let Ok(Some(plan)) = builder.rust_api_plan() {
+        app.rust.compiling(specs(&plan));
+    }
+}
+
 /// Runs until [`Compiler::stop`].
 pub(crate) async fn compile_changes(site: Arc<Inner>) {
     let compiler = &site.rust;
     let mut running: Option<PathBuf> = None;
+    // Whether the last compile failed.
+    let mut broken = false;
     loop {
         compiler.kick.notified().await;
         if compiler.stopped.load(Ordering::SeqCst) {
@@ -81,9 +93,17 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
             Ok(Ok(Some(p))) => p,
             Ok(Ok(None)) => {
                 site.hub.clear_server_error(KEY);
-                if running.take().is_some() || host.active() {
+                let was_broken = std::mem::take(&mut broken);
+                if running.take().is_some() || host.active() || was_broken {
                     host.stop().await;
-                    site.hub.log("krate", "  Rust API routes removed", false);
+                    site.hub.event(
+                        Event::new(Mark::Change, LABEL, "removed"),
+                        "  Rust API routes removed",
+                    );
+                    if was_broken {
+                        // Open tabs show the error until then.
+                        site.hub.reload(None, false);
+                    }
                 } else {
                     host.unchanged();
                 }
@@ -91,21 +111,22 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
                 continue;
             }
             Ok(Err(d)) => {
+                broken = true;
                 failed(&site, host, &d, started);
                 continue;
             }
             Err(_) => continue,
         };
         host.compiling(specs(&plan));
-        site.hub.log(
-            "krate",
-            if rustapi::is_first_build(site.session.root()) {
-                "  Compiling the Rust API routes and their crates (once; later edits are quick)..."
-            } else {
-                "  Compiling the Rust API routes..."
-            },
-            false,
-        );
+        if rustapi::is_first_build(site.session.root(), Profile::Dev) {
+            // It takes a while: later edits do not.
+            site.hub.event(
+                Event::new(Mark::Note, LABEL, "compiling crates, once"),
+                "  Compiling the Rust API routes and their crates (once; later edits are quick)...",
+            );
+        } else {
+            site.hub.quiet("  Compiling the Rust API routes...");
+        }
         let cancel = compiler.cancel.clone();
         let built = tokio::task::spawn_blocking(move || {
             rustapi::compile(&plan, Profile::Dev, Some(&cancel))
@@ -116,40 +137,61 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
             // The newer edit has kicked the loop.
             Ok(Err(CompileError::Cancelled)) => continue,
             Ok(Err(CompileError::Failed(d))) => {
+                broken = true;
                 failed(&site, host, &d, started);
                 continue;
             }
             Err(e) => {
+                broken = true;
                 failed(&site, host, &[Diagnostic::error(e.to_string())], started);
                 continue;
             }
         };
         site.watch_outside(&built.inputs);
         *compiler.inputs.lock().expect("rust inputs") = built.inputs;
-        site.report(&built.warnings);
         let first = running.is_none();
         if running.as_ref() == Some(&built.binary) && host.active() {
             host.unchanged();
             site.hub.clear_server_error(KEY);
+            if std::mem::take(&mut broken) {
+                site.hub.event(
+                    Event::new(Mark::Done, format!("{LABEL} fixed"), "").took(started.elapsed()),
+                    "  Rust API routes compile again",
+                );
+                site.hub.reload(None, false);
+            }
+            site.report(&built.warnings);
             continue;
         }
         match host.restart().await {
             Ok(n) => {
                 running = Some(built.binary);
                 site.hub.clear_server_error(KEY);
-                site.hub.log(
-                    "krate",
+                let routes = count(n, "route");
+                let fixed = std::mem::take(&mut broken);
+                let event = match (fixed, first) {
+                    (true, _) => Event::new(Mark::Done, format!("{LABEL} fixed"), routes),
+                    (false, true) => Event::new(Mark::Done, LABEL, routes),
+                    (false, false) => {
+                        Event::new(Mark::Change, LABEL, format!("restarted, {routes}"))
+                    }
+                };
+                site.hub.event(
+                    event.took(started.elapsed()),
                     &format!(
                         "  * Rust API host started ({n} routes, {:.1?})",
                         started.elapsed()
                     ),
-                    false,
                 );
-                if !first {
+                site.report(&built.warnings);
+                if !first || fixed {
                     site.hub.reload(None, false);
                 }
             }
-            Err(e) => failed(&site, host, &[Diagnostic::error(e)], started),
+            Err(e) => {
+                broken = true;
+                failed(&site, host, &[Diagnostic::error(e)], started);
+            }
         }
     }
 }

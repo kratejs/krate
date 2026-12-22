@@ -523,8 +523,13 @@ pub fn cargo_version(root: &Path) -> Result<String, String> {
 }
 
 /// Whether the next compile starts from nothing (a minute, not a second).
-pub fn is_first_build(root: &Path) -> bool {
-    !target_dir(root).0.is_dir()
+/// Each profile compiles the crates for itself.
+pub fn is_first_build(root: &Path, profile: Profile) -> bool {
+    let dir = match profile {
+        Profile::Dev => "debug",
+        Profile::Release => "release",
+    };
+    !target_dir(root).0.join(dir).is_dir()
 }
 
 /// The target directory, and whether other projects use it too.

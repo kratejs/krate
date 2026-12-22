@@ -604,7 +604,10 @@ impl Builder {
             rustapi::remove_output(&self.root, Profile::Release);
             return Ok(Vec::new());
         };
-        if rustapi::is_first_build(&self.root) {
+        let doing = krate_diag::progress::phase("Rust API routes", None);
+        let first = rustapi::is_first_build(&self.root, Profile::Release);
+        let _crates = first.then(|| doing.item("compiling their crates (later builds reuse them)"));
+        if first && !krate_diag::progress::shown() {
             krate_diag::errln!(
                 "  > compiling the Rust API routes and their crates (later builds reuse them)"
             );

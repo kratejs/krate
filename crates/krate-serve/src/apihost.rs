@@ -23,7 +23,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::body::Body;
-use crate::sidecar::LogSink;
+use crate::site::{HostNews, HostOutput};
 
 /// Where a host listens.
 #[derive(Clone, Debug)]
@@ -89,7 +89,7 @@ struct Inner<T> {
     /// The start of its socket files' names.
     socket: &'static str,
     root: PathBuf,
-    log: Option<LogSink>,
+    output: HostOutput,
     shared: watch::Sender<Shared<T>>,
     /// Stops the keeper of the current host.
     keeper: tokio::sync::Mutex<Option<oneshot::Sender<oneshot::Sender<()>>>>,
@@ -117,13 +117,13 @@ impl<T: Send + Sync + 'static> Process<T> {
         label: &'static str,
         socket: &'static str,
         root: &Path,
-        log: Option<LogSink>,
+        output: HostOutput,
     ) -> Process<T> {
         Process(Arc::new(Inner {
             label,
             socket,
             root: krate_diag::paths::strip_verbatim(root.to_path_buf()),
-            log,
+            output,
             shared: watch::channel(Shared {
                 owner: 0,
                 state: State::Idle,
@@ -135,7 +135,7 @@ impl<T: Send + Sync + 'static> Process<T> {
     }
 
     pub fn line(&self, text: &str, stderr: bool) {
-        match &self.0.log {
+        match &self.0.output.log {
             Some(f) => f(text, stderr),
             None if stderr => krate_diag::errln!("{text}"),
             None => krate_diag::outln!("{text}"),
@@ -265,8 +265,17 @@ impl<T: Send + Sync + 'static> Process<T> {
                 };
                 r.endpoint.remove_socket();
                 let why = status.map_or_else(|e| e.to_string(), |s| s.to_string());
+                match &self.0.output.news {
+                    Some(tell) => tell(HostNews::Exited(why.clone())),
+                    None => self.line(
+                        &format!(
+                            "  [krate] the {} host exited ({why}); restarting",
+                            self.0.label
+                        ),
+                        true,
+                    ),
+                }
                 let why = format!("the {} host exited ({why})", self.0.label);
-                self.line(&format!("  [krate] {why}; restarting"), true);
                 self.set(owner, State::Down(r.endpoint.routes.clone(), why));
                 if started.elapsed() > Duration::from_secs(30) {
                     delay = FIRST;
@@ -282,6 +291,9 @@ impl<T: Send + Sync + 'static> Process<T> {
                     Ok(r) => {
                         self.set(owner, State::Ready(r.endpoint.clone()));
                         running = Some(r);
+                        if let Some(tell) = &self.0.output.news {
+                            tell(HostNews::Back);
+                        }
                     }
                     Err(e) if e != said => {
                         self.line(&format!("  [krate] {e}; trying again"), true);

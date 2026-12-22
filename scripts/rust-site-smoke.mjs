@@ -473,6 +473,7 @@ await section('krate dev, edits', () =>
     const events = p.log.split(/\r?\n/).filter((l) => /^ {2}\d\d:\d\d:\d\d {2}\S /.test(l));
     const lines = events.join('\n');
     check(/ \/ +ssg +\d/.test(lines) && lines.includes('/about fixed') && lines.includes('greeting.ts'), 'dev prints a line for each page and edit', p.log);
+    check(/ Rust API +\d+ routes? /.test(lines) && / Rust API +restarted, 2 routes /.test(lines) && / Rust API +failed /.test(lines) && / Rust API fixed +1 route /.test(lines), 'and for each compile of the Rust API routes', p.log);
     check(!/\S {2}(?:x|\u00D7)\d+$/m.test(lines) && !p.log.includes('press o'), 'without a terminal there are no counts and no keys', p.log);
   }));
 

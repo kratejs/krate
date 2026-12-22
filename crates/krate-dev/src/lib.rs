@@ -305,7 +305,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let go_routes = krate_build::goapi::api_dir(&root, &opts.config)
         .map_or(0, |d| krate_build::goapi::scan_files(&d).len());
-    let api_count = sources.api.len() + go_routes;
+    let rust_routes = krate_build::rustapi::route_files(&root).len();
+    let api_count = sources.api.len() + go_routes + rust_routes;
     let api_files: BTreeSet<PathBuf> = sources
         .api
         .iter()
@@ -411,9 +412,10 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         }
     };
     site.attach(srv.app());
-    // The Rust API routes compile beside the running server.
+    // The Rust API routes compile beside the running server, once it has
+    // said that it is there. The first requests know the routes.
+    rustapi::announce(site.inner(), &srv.app());
     let rust = tokio::spawn(rustapi::compile_changes(site.inner().clone()));
-    site.inner().rust.changed();
     if !go_errors.is_empty() {
         site.inner().show_api_errors("go", "Go API", &go_errors);
     }
@@ -448,6 +450,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         };
         f(&started, &site);
     }
+    site.inner().rust.changed();
 
     // An edit to the config between the snapshot and the watch.
     let missed = opts.snapshot.changes(&ConfigSnapshot::capture(&root));

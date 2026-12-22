@@ -21,8 +21,10 @@ use krate_diag::{Diagnostic, Severity};
 use krate_serve::body::{self, Body, Response};
 use krate_serve::server::App;
 use krate_serve::shell::Shell;
+use krate_serve::sidecar::LogSink;
 use krate_serve::site::{
-    BoxFuture, Intercept, Mode, Page, Params, Prepare, Resolved, RoutePattern, ServerParts, Site,
+    BoxFuture, HostNews, HostOutput, Intercept, Mode, Page, Params, Prepare, Resolved,
+    RoutePattern, ServerParts, Site,
 };
 use tokio::sync::watch;
 
@@ -1377,24 +1379,26 @@ impl Inner {
         let Some(app) = self.app() else {
             return false;
         };
-        let hub = self.hub.clone();
-        match target {
-            "go" if app.go.active() => {
-                tokio::spawn(async move {
-                    if let Err(e) = app.go.restart().await {
-                        hub.log("go", &format!("  ! Go API: {e}"), true);
-                    }
-                });
-            }
-            "rust" if app.rust.active() => {
-                tokio::spawn(async move {
-                    if let Err(e) = app.rust.restart().await {
-                        hub.log("rust", &format!("  ! Rust API: {e}"), true);
-                    }
-                });
-            }
+        let (go, label) = match target {
+            "go" if app.go.active() => (true, "Go API"),
+            "rust" if app.rust.active() => (false, "Rust API"),
             _ => return false,
-        }
+        };
+        let (hub, src) = (self.hub.clone(), target.to_owned());
+        tokio::spawn(async move {
+            let done = if go {
+                app.go.restart().await
+            } else {
+                app.rust.restart().await
+            };
+            match done {
+                Ok(_) => hub.event(
+                    Event::new(Mark::Restart, label, "restarted from the overlay"),
+                    &format!("  * {label} host restarted from the overlay"),
+                ),
+                Err(e) => hub.log(&src, &format!("  ! {label}: {e}"), true),
+            }
+        });
         true
     }
 
@@ -2131,6 +2135,31 @@ where
     out
 }
 
+/// Console lines of a server process, by its log source.
+fn log_of(hub: &Arc<Hub>, src: &str) -> LogSink {
+    let hub = Arc::downgrade(hub);
+    let src = src.to_owned();
+    Arc::new(move |text: &str, stderr: bool| match hub.upgrade() {
+        Some(h) => h.log(&src, text, stderr),
+        None if stderr => krate_diag::errln!("{text}"),
+        None => krate_diag::outln!("{text}"),
+    })
+}
+
+/// An API host exited by itself, or is back.
+fn host_news(hub: &Hub, label: &str, news: HostNews) {
+    match news {
+        HostNews::Exited(how) => hub.event(
+            Event::new(Mark::Failed, label, format!("exited, {how}")),
+            &format!("  [krate] the {label} host exited ({how}); restarting"),
+        ),
+        HostNews::Back => hub.event(
+            Event::new(Mark::Restart, label, "restarted"),
+            &format!("  * {label} host restarted"),
+        ),
+    }
+}
+
 impl Site for DevSite {
     fn out_dir(&self) -> &Path {
         &self.0.out
@@ -2261,20 +2290,25 @@ impl Site for DevSite {
 
     /// The sidecar's lines reach the overlay's log panel as `ssr` (Go's
     /// attachSidecarOutput); the terminal and dev log get them as before.
-    fn sidecar_log(&self) -> Option<krate_serve::sidecar::LogSink> {
-        self.sidecar_log_for("ssr")
+    fn sidecar_log(&self) -> Option<LogSink> {
+        Some(log_of(&self.0.hub, "ssr"))
     }
 
-    fn sidecar_log_for(&self, src: &str) -> Option<krate_serve::sidecar::LogSink> {
+    fn api_host_output(&self, language: &str) -> HostOutput {
+        let label = if language == "go" {
+            "Go API"
+        } else {
+            "Rust API"
+        };
         let hub = Arc::downgrade(&self.0.hub);
-        let src = src.to_owned();
-        Some(Arc::new(move |text: &str, stderr: bool| {
-            match hub.upgrade() {
-                Some(h) => h.log(&src, text, stderr),
-                None if stderr => krate_diag::errln!("{text}"),
-                None => krate_diag::outln!("{text}"),
-            }
-        }))
+        HostOutput {
+            log: Some(log_of(&self.0.hub, language)),
+            news: Some(Arc::new(move |news| {
+                if let Some(h) = hub.upgrade() {
+                    host_news(&h, label, news);
+                }
+            })),
+        }
     }
 
     fn intercept(&self, req: Request<hyper::body::Incoming>) -> Intercept {

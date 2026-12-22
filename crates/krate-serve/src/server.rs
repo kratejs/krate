@@ -345,12 +345,12 @@ impl Server {
             .map(|c| c.env.clone())
             .unwrap_or_default();
         let (go, rust) = tokio::join!(
-            crate::goapi::GoHost::start(&opts.root, host_env.clone(), site.sidecar_log_for("go")),
+            crate::goapi::GoHost::start(&opts.root, host_env.clone(), site.api_host_output("go")),
             crate::rustapi::RustHost::start(
                 &opts.root,
                 opts.dev,
                 host_env,
-                site.sidecar_log_for("rust")
+                site.api_host_output("rust")
             ),
         );
         let sidecar = std::sync::OnceLock::new();

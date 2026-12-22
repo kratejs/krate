@@ -261,7 +261,7 @@ fn doctor_and_build_help_with_rust_api_routes() {
     let (code, out) = krate(root, &["build"]);
     assert_eq!(code, 1);
     assert!(
-        out.contains("a.rs:1:10: the handler GET is private"),
+        out.contains("the handler GET is private\n") && out.contains("a.rs:1:10\n"),
         "{out}"
     );
 }

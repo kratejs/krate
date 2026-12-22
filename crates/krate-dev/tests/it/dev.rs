@@ -1647,7 +1647,10 @@ async fn rust_api_routes_compile_beside_the_server() {
             "src/pages/index.tsx",
             "export default function Home() { return <main><h1>home</h1></main>; }\n",
         ),
-        ("src/api/old.ts", "export function GET() { return new Response('js'); }\n"),
+        (
+            "src/api/old.ts",
+            "export function GET() { return new Response('js'); }\n",
+        ),
     ]);
     let dev = Dev::start(dir.path(), false).await;
     let missing = get(dev.addr, "/api/hello", &[]).await;
@@ -1657,7 +1660,10 @@ async fn rust_api_routes_compile_beside_the_server() {
     write(&dev.root, "src/api/hello.rs", &route("v1"));
     assert!(
         eventually(WAIT, || async {
-            dev.get("/__krate/dev/routes").await.body.contains("/api/hello")
+            dev.get("/__krate/dev/routes")
+                .await
+                .body
+                .contains("/api/hello")
         })
         .await
     );
@@ -1686,17 +1692,26 @@ async fn rust_api_routes_compile_beside_the_server() {
         "src/api/hello.rs",
         "pub async fn GET() -> &'static str {\n    let n: u32 = \"x\";\n    \"v4\"\n}\n",
     );
-    write(&dev.root, "src/api/users/[id].rs", "pub async fn ANY(r: krate::Request) -> krate::Result<String> {\n    Ok(format!(\"{} {}\", r.method(), r.param::<u32>(\"id\")?))\n}\n");
+    write(
+        &dev.root,
+        "src/api/users/[id].rs",
+        "pub async fn ANY(r: krate::Request) -> krate::Result<String> {\n    Ok(format!(\"{} {}\", r.method(), r.param::<u32>(\"id\")?))\n}\n",
+    );
     assert!(
         eventually(LONG, || async {
-            dev.state().await["serverErrors"].to_string().contains("mismatched types")
+            dev.state().await["serverErrors"]
+                .to_string()
+                .contains("mismatched types")
         })
         .await
     );
     let errors = dev.state().await["serverErrors"].clone();
     assert_eq!(errors[0]["source"], "Rust API");
     let detail = errors[0]["detail"].as_str().unwrap().replace('\\', "/");
-    assert!(detail.contains("src/api/hello.rs:2:18: mismatched types"), "{detail}");
+    assert!(
+        detail.contains("src/api/hello.rs:2:18: mismatched types"),
+        "{detail}"
+    );
     assert!(text("/api/hello").await.contains("v3"));
     let r = get(dev.addr, "/api/users/7", &[]).await;
     assert_eq!(r.status, 500, "{}", r.body);
@@ -1705,14 +1720,21 @@ async fn rust_api_routes_compile_beside_the_server() {
     // The next save recovers.
     write(&dev.root, "src/api/hello.rs", &route("v5"));
     assert!(eventually(LONG, || async { text("/api/hello").await.contains("v5") }).await);
-    assert_eq!(dev.state().await["serverErrors"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        dev.state().await["serverErrors"].as_array().map(Vec::len),
+        Some(0)
+    );
     assert_eq!(post(dev.addr, "/api/users/7", &[], "").await.body, "POST 7");
     let r = get(dev.addr, "/api/users/x", &[]).await;
     assert_eq!(r.status, 400, "{}", r.body);
 
     // A file a route includes counts as its source.
     write(&dev.root, "notes/note.txt", "one");
-    write(&dev.root, "src/api/note.rs", "pub fn GET() -> &'static str { include_str!(\"../../notes/note.txt\") }\n");
+    write(
+        &dev.root,
+        "src/api/note.rs",
+        "pub fn GET() -> &'static str { include_str!(\"../../notes/note.txt\") }\n",
+    );
     assert!(eventually(LONG, || async { text("/api/note").await == "one" }).await);
     write(&dev.root, "notes/note.txt", "two");
     assert!(eventually(LONG, || async { text("/api/note").await == "two" }).await);
@@ -1727,20 +1749,79 @@ async fn rust_api_routes_compile_beside_the_server() {
     assert_eq!(r.status, 202, "{}", r.body);
     assert_eq!(text("/api/users/8").await, "GET 8");
 
+    // A host that exits is back by itself. The log has a line for each event.
+    write(
+        &dev.root,
+        "src/api/exit.rs",
+        "pub fn GET() -> &'static str {\n    if true { std::process::exit(3) }\n    \"\"\n}\n",
+    );
+    assert!(
+        eventually(LONG, || async {
+            get(dev.addr, "/api/exit", &[]).await.status != 404
+        })
+        .await
+    );
+    let log = || async {
+        let logs = dev.get("/__krate/dev/logs?since=0").await.body;
+        let logs: serde_json::Value = serde_json::from_str(&logs).unwrap();
+        let lines = logs["lines"].as_array().unwrap().iter();
+        let lines: Vec<String> = lines
+            .map(|l| l["text"].as_str().unwrap().replace('\\', "/"))
+            .collect();
+        lines.join("\n")
+    };
+    assert!(
+        eventually(WAIT, || async {
+            log().await.contains("Rust API host restarted\n")
+                || log().await.ends_with("Rust API host restarted")
+        })
+        .await,
+        "{}",
+        log().await
+    );
+    assert_eq!(text("/api/users/9").await, "GET 9");
+    let log = log().await;
+    for line in [
+        "Compiling the Rust API routes",
+        "* Rust API host started (1 routes, ",
+        "Rust API Compilation Error",
+        "src/api/hello.rs:2:18",
+        "* Rust API host restarted from the overlay",
+        "[krate] the Rust API host exited (exit",
+    ] {
+        assert!(log.contains(line), "no {line:?} in {log}");
+    }
+
     // Two files for one route are refused; removing every route stops the
     // host.
     write(&dev.root, "src/api/note/index.rs", "pub fn GET() {}\n");
     assert!(
         eventually(LONG, || async {
-            dev.state().await["serverErrors"].to_string().contains("both serve /api/note")
+            dev.state().await["serverErrors"]
+                .to_string()
+                .contains("both serve /api/note")
         })
         .await
     );
-    for f in ["hello.rs", "note.rs", "note/index.rs", "users/[id].rs"] {
+    for f in [
+        "exit.rs",
+        "hello.rs",
+        "note.rs",
+        "note/index.rs",
+        "users/[id].rs",
+    ] {
         std::fs::remove_file(dev.root.join("src/api").join(f)).unwrap();
     }
-    assert!(eventually(LONG, || async { get(dev.addr, "/api/hello", &[]).await.status == 404 }).await);
-    assert!(!dev.task.as_ref().unwrap().is_finished(), "the server restarted");
+    assert!(
+        eventually(LONG, || async {
+            get(dev.addr, "/api/hello", &[]).await.status == 404
+        })
+        .await
+    );
+    assert!(
+        !dev.task.as_ref().unwrap().is_finished(),
+        "the server restarted"
+    );
     dev.stop().await;
 }
 

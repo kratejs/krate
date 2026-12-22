@@ -333,8 +333,9 @@ get a fresh page.
   first compile includes the crates and takes from ten seconds to a few
   minutes; later edits take a second or two. Requests wait for the first
   compile. After an edit, the last version that compiled serves until the new
-  one runs. Compiler errors are in the terminal and the overlay, with file and
-  line.
+  one runs. Each compile is a line in the terminal, with what came of it and
+  how long it took, and so is a program that exits and is started again.
+  Compiler errors are in the terminal and the overlay, with file and line.
 - `krate build` compiles with optimizations. `krate start` and `krate serve` run
   the program and start it again if it exits.
 - cargo's output is in `.krate/cache/rust-api`, a few hundred megabytes for a

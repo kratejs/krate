@@ -15,7 +15,7 @@ use hyper::{Request, StatusCode};
 
 use crate::apihost::{Addr, Launch, Process, Ready, free_port, hop_by_hop};
 use crate::body::{self, Body, Response};
-use crate::sidecar::LogSink;
+use crate::site::HostOutput;
 
 /// One manifest route: an empty method handles every method.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -140,10 +140,10 @@ pub struct GoHost {
 
 impl GoHost {
     /// The host for `root`, started when its manifest exists.
-    pub async fn start(root: &Path, env: Vec<(String, String)>, log: Option<LogSink>) -> GoHost {
+    pub async fn start(root: &Path, env: Vec<(String, String)>, output: HostOutput) -> GoHost {
         let dir = root.to_path_buf();
         let host = GoHost {
-            process: Process::new("Go API", "goapi", root, log),
+            process: Process::new("Go API", "goapi", root, output),
             prepare: Arc::new(move || {
                 let routes = load(&dir).unwrap_or_default();
                 if routes.is_empty() {

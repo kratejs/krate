@@ -17,8 +17,7 @@ use hyper::Method;
 use tokio::sync::watch;
 
 use crate::apihost::{Addr, Endpoint, Launch, Process, Ready};
-use crate::sidecar::LogSink;
-use crate::site::{Params, RoutePattern};
+use crate::site::{HostOutput, Params, RoutePattern};
 
 pub(crate) const SECRET_HEADER: &str = "x-krate-host-secret";
 pub(crate) const ROUTE_HEADER: &str = "x-krate-host-route";
@@ -154,7 +153,7 @@ impl RustHost {
         root: &Path,
         dev: bool,
         mut env: Vec<(String, String)>,
-        log: Option<LogSink>,
+        output: HostOutput,
     ) -> RustHost {
         let dir = output_dir(root, dev);
         let secret = crate::sidecar::random_secret();
@@ -165,7 +164,7 @@ impl RustHost {
         ));
         let from = dir.clone();
         let host = RustHost {
-            process: Process::new("Rust API", "rustapi", root, log),
+            process: Process::new("Rust API", "rustapi", root, output),
             prepare: Arc::new(move || {
                 let path = from.join("routes.json");
                 let text =
@@ -375,7 +374,7 @@ mod tests {
     #[tokio::test]
     async fn requests_wait_for_the_compiler() {
         let t = tempfile::tempdir().unwrap();
-        let h = RustHost::start(t.path(), true, Vec::new(), None).await;
+        let h = RustHost::start(t.path(), true, Vec::new(), HostOutput::default()).await;
         assert!(h.find("/api/a").is_none());
         h.compiling(vec![spec("/api/a", &["GET"])]);
         assert!(h.find("/api/a").is_some());

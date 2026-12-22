@@ -2550,6 +2550,11 @@ docs included). Every command is faster in Rust.
   requests to a Rust route wait for the first host, then the last good one
   serves while a newer one compiles. An edit during a compile stops it and
   starts over. The files cargo reports as inputs are watched.
+  Compiles, errors and restarts are events of `krate_dev::feed`. A site can
+  take a host's exits and returns as news (`krate_serve::site::HostOutput`), which
+  the dev server prints as events; other servers print a line. `krate build`
+  shows the compile in the progress tree, and says that a first one takes
+  longer where there is no tree.
 - **Types in handlers are `pub`:** rustc checks a handler's signature from the
   generated module that registers it. Pulling the files in with `include!`
   would lift that, but breaks `//!` comments and paths in rust-analyzer; the

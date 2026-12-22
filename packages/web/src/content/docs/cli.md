@@ -332,7 +332,8 @@ krate dev --port 4000           # fails with an error if 4000 is busy
   `--repl` then reads a letter followed by Enter.
 - Each thing that happens is a line with the local time: a page built on request,
   an edit with the number of pages it concerns and what the browser did
-  (reloaded, styles swapped, text patched), a restart and what caused it. In a
+  (reloaded, styles swapped, text patched), a compile of the Go or Rust API
+  routes, a restart and what caused it. In a
   terminal the same event again changes its line and counts, as in `×5`:
 
   ```text
@@ -341,6 +342,7 @@ krate dev --port 4000           # fails with an error if 4000 is busy
     14:02:52  ↻ src/pages/global.css       1 page, styles swapped      9 ms  ×5
     14:03:20  ⟳ krate.config.ts            server restarted          120 ms
     14:05:02  ✓ /pricing fixed                                        18 ms
+    14:06:31  ↻ Rust API                   restarted, 2 routes         1.4 s
   ```
 
   What your own code prints is shown as it is, between these lines. `--simple`,
