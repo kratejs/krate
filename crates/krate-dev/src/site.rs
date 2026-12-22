@@ -2222,7 +2222,7 @@ impl Site for DevSite {
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
         if let Some(key) = self.0.key_for(path) {
             let page = match self.0.ready(&key) {
-                Some(r) => r.page.clone(),
+                Some(r) => Some(r.page.clone()?),
                 None => {
                     let all = self.0.built_pages.lock().expect("built pages");
                     all.get(&key).cloned()

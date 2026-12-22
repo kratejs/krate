@@ -3,7 +3,7 @@
 //! the output directory). The dev server (Stage 10) implements [`Site`]
 //! over pages it compiles on demand, and reuses everything else.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -362,6 +362,8 @@ struct ManifestBundle {
 pub struct BuiltSite {
     out: PathBuf,
     pages: Vec<Arc<Page>>,
+    /// The paths of pages without a request-time render, slashes trimmed.
+    prerendered: HashSet<String>,
     templates: Vec<(RoutePattern, PathBuf)>,
     closed: Vec<RoutePattern>,
     status: Vec<Status>,
@@ -397,6 +399,7 @@ impl BuiltSite {
             .map(|b| (b.route.as_str(), b.file.as_str()))
             .collect();
         let mut pages = Vec::new();
+        let mut prerendered = HashSet::new();
         let mut templates = Vec::new();
         for (p, template) in manifest
             .pages
@@ -418,7 +421,9 @@ impl BuiltSite {
                     shell: out.join(&p.file),
                 })),
                 _ if template => templates.push((pattern, out.join(&p.file))),
-                _ => {}
+                _ => {
+                    prerendered.insert(p.path.trim_matches('/').to_owned());
+                }
             }
         }
         pages.sort_by_cached_key(|p| p.pattern.key());
@@ -478,6 +483,7 @@ impl BuiltSite {
                 .collect(),
             out,
             pages,
+            prerendered,
             templates,
             status,
             shells: Mutex::new(HashMap::new()),
@@ -491,9 +497,24 @@ impl Site for BuiltSite {
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        self.pages
+        let (page, params) = self
+            .pages
             .iter()
-            .find_map(|p| Some((p.clone(), p.pattern.matches(path)?)))
+            .find_map(|p| Some((p, p.pattern.matches(path)?)))?;
+        // A prerendered page with a more specific route answers instead.
+        if page.pattern.is_dynamic() {
+            let rank = page.pattern.rank();
+            if self.prerendered.contains(path.trim_matches('/'))
+                || self
+                    .templates
+                    .iter()
+                    .take_while(|(p, _)| p.rank() < rank)
+                    .any(|(p, _)| p.matches(path).is_some())
+            {
+                return None;
+            }
+        }
+        Some((page.clone(), params))
     }
 
     fn shell(&self, page: &Page) -> std::io::Result<Arc<Shell>> {
@@ -695,6 +716,36 @@ mod tests {
                 .copied();
             assert_eq!(a, b, "{url}");
         }
+    }
+
+    #[test]
+    fn a_more_specific_prerendered_page_beats_a_request_time_route() {
+        let dir = std::env::temp_dir().join(format!("krate-serve-order-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".krate")).unwrap();
+        std::fs::write(
+            dir.join(".krate/manifest.json"),
+            r#"{"pages":[{"path":"/","file":"index.html","mode":"ssg"},
+                {"path":"/blog/a/","file":"blog/a/index.html","mode":"ssg"}],
+              "templates":[{"path":"/[[...path]]/","file":"all.html","mode":"ssr"},
+                {"path":"/users/[id]/","file":"users.html","mode":"ssg"},
+                {"path":"/users/[id]/edit/","file":"edit.html","mode":"ssr"},
+                {"path":"/docs/[...rest]/","file":"docs.html","mode":"ssg"},
+                {"path":"/docs/[slug]/","file":"doc.html","mode":"ssr"}],
+              "serverBundles":[{"route":"/[[...path]]/","file":"all.mjs"},
+                {"route":"/users/[id]/edit/","file":"edit.mjs"},
+                {"route":"/docs/[slug]/","file":"doc.mjs"}]}"#,
+        )
+        .unwrap();
+        let site = BuiltSite::open(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let page = |path: &str| site.page(path).map(|(p, _)| p.route.clone());
+        for path in ["/", "/blog/a/", "/blog/a", "/users/1/", "/docs/a/b/"] {
+            assert_eq!(page(path), None, "{path}");
+        }
+        assert_eq!(page("/blog/b/").as_deref(), Some("/[[...path]]/"));
+        assert_eq!(page("/users/").as_deref(), Some("/[[...path]]/"));
+        assert_eq!(page("/users/1/edit/").as_deref(), Some("/users/[id]/edit/"));
+        assert_eq!(page("/docs/a/").as_deref(), Some("/docs/[slug]/"));
     }
 
     #[test]
