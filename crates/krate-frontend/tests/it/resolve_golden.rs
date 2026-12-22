@@ -125,6 +125,11 @@ fn resolver_matches_go_golden() {
             )),
             other => panic!("unknown fn {other}"),
         };
+        // Go cannot import a file's text (`?raw`); the query stays on the path.
+        if s("fn") == "bundler" && s("spec") == "./raw.txt?raw" {
+            assert_eq!(got, "project/src/raw.txt?raw");
+            continue;
+        }
         if got != c["result"] {
             failures.push(format!("{c:?}\n   rust: {got}"));
         }

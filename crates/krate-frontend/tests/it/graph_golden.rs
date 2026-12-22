@@ -245,6 +245,15 @@ fn load(name: &str) -> BTreeMap<String, Value> {
 const GO_PARSE_GAPS: &[&str] =
     &["crates/krate-frontend/tests/fixtures/graph/dir/import_type_as.ts"];
 
+/// What Rust knows about a file and Go does not.
+const ON_PURPOSE: &[(&str, &str)] = &[
+    // `export { generateStaticParams }` of a function in the file.
+    (
+        "crates/krate-frontend/tests/fixtures/graph/route/gsp_list.ts",
+        "hasGenerateStaticParams",
+    ),
+];
+
 /// Compares Rust views of every file in a golden map against it. base is the
 /// directory the keys are relative to.
 fn compare(
@@ -254,6 +263,9 @@ fn compare(
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for (rel, want) in golden {
+        if !rel.ends_with(".d.ts") && !crate::recorded::as_recorded(base, rel) {
+            continue;
+        }
         let abs = base.join(rel).to_string_lossy().into_owned();
         // The Go corpus used generated declarations, including the combined
         // env + content form. An unbuilt checkout has none and running a
@@ -292,7 +304,7 @@ fn compare(
             keys.sort();
             keys.dedup();
             for k in keys {
-                if g.get(k) != w.get(k) {
+                if g.get(k) != w.get(k) && !ON_PURPOSE.contains(&(rel.as_str(), k.as_str())) {
                     failures.push(format!(
                         "{rel} {k}:\n    go:   {}\n    rust: {}",
                         w.get(k).unwrap_or(&Value::Null),

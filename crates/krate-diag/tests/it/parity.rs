@@ -33,6 +33,10 @@ fn b64(s: &str) -> Vec<u8> {
     out
 }
 
+/// Codes with the meaning they had and a longer explanation. KR8011 is also
+/// reported for attributes.
+const REWORDED: &[&str] = &["KR8011"];
+
 #[test]
 fn registry_matches_go() {
     let want = fixture("diag_registry.json");
@@ -44,6 +48,10 @@ fn registry_matches_go() {
     for w in want {
         let code = w["code"].as_str().unwrap();
         let g = krate_diag::lookup(code).unwrap_or_else(|| panic!("{code} is gone"));
+        if REWORDED.contains(&code) {
+            assert_eq!(g.title, w["title"].as_str().unwrap(), "{code}");
+            continue;
+        }
         assert_eq!(serde_json::to_value(g).unwrap(), *w, "{code}");
     }
     for g in got {

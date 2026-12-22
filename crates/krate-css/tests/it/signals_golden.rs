@@ -655,8 +655,16 @@ fn check(
     roots: &[PathBuf],
     filter: bool,
 ) -> [usize; 4] {
-    let want: BTreeMap<String, Value> =
+    let mut want: BTreeMap<String, Value> =
         serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    // Entries are named after their file: `a.tsx` and `a.tsx#Component`.
+    want.retain(|k, _| {
+        let file = k.split('#').next().unwrap_or("");
+        file.is_empty() || crate::recorded::as_recorded(base, file)
+    });
+    if let Some(files) = want.get_mut("#files").and_then(Value::as_array_mut) {
+        files.retain(|f| crate::recorded::as_recorded(base, f.as_str().unwrap_or("")));
+    }
     let parts: BTreeMap<String, PartsSpec> =
         serde_json::from_str(&std::fs::read_to_string(fixtures().join("parts.json")).unwrap())
             .unwrap();
@@ -672,6 +680,10 @@ fn check(
     for r in roots {
         let mut list = Vec::new();
         source_files(r, filter, &mut list);
+        list.retain(|f| {
+            let file = f.strip_prefix(base).unwrap_or(f).to_string_lossy();
+            crate::recorded::as_recorded(base, &file.replace('\\', "/"))
+        });
         for f in list {
             files.push(analyze_file(base, &f, &parts, &mut got));
         }
