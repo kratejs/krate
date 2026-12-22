@@ -237,3 +237,149 @@ fn a_window_shows_the_app() {
     assert_eq!(shell.send("quit"), "ok");
     shell.exits();
 }
+
+/// Calls the SDK from a page the way the page's own client does.
+const CALL: &str = r#"window.call = async (fn, ...args) => {
+  const json = new TextEncoder().encode(JSON.stringify({ calls: [{ id: 1, fn, args }] }));
+  const body = new Uint8Array(json.length + 6);
+  new DataView(body.buffer).setUint32(0, json.length);
+  body.set(json, 4);
+  const back = await (await fetch("/__krate/call", { method: "POST", body })).arrayBuffer();
+  const n = new DataView(back).getUint32(0);
+  const r = JSON.parse(new TextDecoder().decode(new Uint8Array(back, 4, n)));
+  return r.err ? r.err.code + ": " + r.err.message : r.ok;
+};"#;
+
+/// Pages open and drive windows through the SDK.
+#[test]
+fn pages_manage_windows_and_views() {
+    if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+        eprintln!("skipped: set KRATE_NATIVE_GUI=1 to open real windows");
+        return;
+    }
+    let app = app(
+        r#"{"appId":"dev.krate.bin","permissions":["kv","window","dialog","menu","clipboard","clipboard:read"]}"#,
+    );
+    let mut shell = Shell::start(&["--dev"], app.path());
+    assert_eq!(shell.line(), "ready");
+    let mut ask = |command: &str, js: &str| {
+        let js = serde_json::to_string(js).expect("a string");
+        shell.send(&format!("{command} @json {js}"))
+    };
+    let with_call = |js: &str| format!("(async () => {{ {CALL} return {js} }})()");
+    let opened = ask(
+        "query",
+        &with_call(
+            "await call('krate/window.open', { title: 'second', width: 500, height: 300, permissions: ['kv'] })",
+        ),
+    );
+    assert_eq!(opened, r#"ok "w1""#);
+    let refused = ask("query-in w1", &with_call("await call('krate/window.list')"));
+    assert!(refused.starts_with("ok \"permission"), "{refused}");
+    let in_main = |js: &str| with_call(js);
+    for (js, want) in [
+        ("await call('krate/window.list')", r#"["main","w1"]"#),
+        (
+            "await call('krate/window.addView', '', { id: 'side', side: 'left', size: 0.25 })",
+            r#""side""#,
+        ),
+        (
+            "(await call('krate/window.views', 'main')).map(v => [v.id, v.window, v.primary])",
+            r#"[["main","main",true],["side","main",false]]"#,
+        ),
+        (
+            "(await call('krate/window.layout', 'main')).first.view",
+            r#""side""#,
+        ),
+        (
+            "await call('krate/window.addView', '', { id: 'w1' })",
+            r#""already_exists: the id \"w1\" is already in use by a window or view""#,
+        ),
+        (
+            "await call('krate/window.setLayout', 'main', { view: 'main' })",
+            r#""bad_args: setLayout: layout: view side is missing from the layout""#,
+        ),
+        (
+            "(await call('krate/window.setTitle', 'w1', 'renamed'), (await call('krate/window.state', 'w1')).title)",
+            r#""renamed""#,
+        ),
+        ("await call('krate/window.removeView', 'side')", "null"),
+        (
+            "await call('krate/window.close', 'w9')",
+            r#""not_found: no window \"w9\"""#,
+        ),
+        (
+            "(await call('krate/clipboard.writeText', 'copied'), await call('krate/clipboard.readText'))",
+            r#""copied""#,
+        ),
+        (
+            "await call('krate/menu.setApp', [{ label: 'File', submenu: [{ id: 'q', label: 'Quit' }] }])",
+            "null",
+        ),
+        ("await call('krate/window.close', 'w1')", "null"),
+    ] {
+        assert_eq!(
+            ask("query-in main", &in_main(js)),
+            format!("ok {want}"),
+            "{js}"
+        );
+    }
+    assert_eq!(
+        shell.send("views"),
+        r#"ok [{"id":"main","window":"main","primary":true}]"#
+    );
+    assert_eq!(shell.send(r#"emit menu {"id":"q"}"#), "ok");
+    assert!(shell.send("emit menu {}").starts_with("error menu event"));
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}
+
+/// A second launch hands its files over and stops; the first copy keeps them.
+#[test]
+fn a_second_launch_goes_to_the_running_copy() {
+    if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+        eprintln!("skipped: set KRATE_NATIVE_GUI=1 to open real windows");
+        return;
+    }
+    let id = format!("dev.krate.single{}", std::process::id());
+    let app = app(&format!(
+        r#"{{"appId":"{id}","singleInstance":true,"permissions":["app","fs"]}}"#
+    ));
+    let file = app.path().join("opened.txt");
+    std::fs::write(&file, "from outside").expect("a file");
+    let mut first = Shell::start(&["--dev"], app.path());
+    assert_eq!(first.line(), "ready");
+    let second = Command::new(env!("CARGO_BIN_EXE_krate-shell"))
+        .args(["--dev".as_ref(), app.path().as_os_str(), file.as_os_str()])
+        .stdin(Stdio::piped())
+        .output()
+        .expect("the second launch");
+    let text = String::from_utf8_lossy(&second.stderr);
+    assert!(second.status.success(), "{text}");
+    assert!(second.stdout.is_empty(), "it opened a window of its own");
+    let name = serde_json::to_string(&file.to_string_lossy()).expect("a string");
+    for (js, want) in [
+        (
+            "await call('krate/app.openedFiles')".to_owned(),
+            format!("[{name}]"),
+        ),
+        // Handed over by the user, so the app may read it.
+        (
+            format!("await call('krate/fs.readText', {name})"),
+            "\"from outside\"".to_owned(),
+        ),
+        (
+            "await call('krate/app.supports', 'window:release')".to_owned(),
+            "true".to_owned(),
+        ),
+    ] {
+        let js = serde_json::to_string(&format!("(async () => {{ {CALL} return {js} }})()"));
+        let js = js.expect("a string");
+        assert_eq!(
+            first.send(&format!("query @json {js}")),
+            format!("ok {want}")
+        );
+    }
+    assert_eq!(first.send("quit"), "ok");
+    first.exits();
+}

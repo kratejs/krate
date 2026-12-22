@@ -8,7 +8,7 @@ use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, ResponseFuture, WindowOptions,
 };
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
-use krate_native_proto::permission::{PermissionSet, PermissionTable};
+use krate_native_proto::permission::PermissionTable;
 use krate_native_proto::route::RouteMatcher;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
@@ -21,7 +21,9 @@ use crate::inject::{self, inject};
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
 use crate::scheme::{self, DirAssets, Server};
+use crate::sdk::app::{self, AppArea};
 use crate::sdk::db::Database;
+use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
 use crate::sdk::fs::Scope;
 use crate::sdk::{self};
@@ -52,6 +54,8 @@ pub struct RunOptions {
 pub(crate) struct Shell {
     pub manifest: Manifest,
     pub windows: Arc<Windows>,
+    pub desk: Arc<Desk>,
+    app: Arc<AppArea>,
     pub queries: Queries,
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
@@ -94,9 +98,10 @@ impl Shell {
         let windows = Windows::new(permissions.clone());
         let dev = o.dev.then(DevTools::new);
 
-        let registry = Arc::new(Registry::new(permissions.clone()));
+        let (desk, app, areas) = sdk_areas(&manifest, &windows)?;
+        let registry = Arc::new(Registry::new(permissions));
         registry
-            .register("sdk", sdk_areas(&manifest, &permissions)?)
+            .register("sdk", areas)
             .map_err(|e| format!("registering the SDK: {e}"))?;
         let mut options = scheme::Options::new(registry.clone());
         options.assets = Some(Arc::new(DirAssets::new(assets)));
@@ -115,6 +120,8 @@ impl Shell {
         Ok(Arc::new(Self {
             manifest,
             windows,
+            desk,
+            app,
             queries: Queries::default(),
             server: Server::new(options),
             hosts: Hosts::new(registry, o.app_dir.clone(), o.dev),
@@ -145,21 +152,32 @@ impl Shell {
 
 /// The SDK of this app. Registered before any host code, which can therefore
 /// not take one of its ids.
-fn sdk_areas(m: &Manifest, permissions: &PermissionSet) -> Result<Vec<Registration>, String> {
-    let app = AppInfo {
+fn sdk_areas(
+    m: &Manifest,
+    windows: &Arc<Windows>,
+) -> Result<(Arc<Desk>, Arc<AppArea>, Vec<Registration>), String> {
+    let info = AppInfo {
         id: m.app_id.clone(),
         name: m.product_name.clone(),
         version: m.version.clone(),
     };
-    let dirs = Arc::new(AppDirs::find(&app.id)?);
+    let dirs = Arc::new(AppDirs::find(&info.id)?);
     let files = Scope::of_app(&dirs).map_err(|e| format!("the app's directories: {e}"))?;
+    let desk = Desk::new(windows.clone(), Arc::new(files));
     let db = Database::of_app(&dirs);
-    let mut areas = sdk::permission::area(permissions.clone());
-    areas.extend(sdk::os::area(&app, &dirs));
-    areas.extend(sdk::fs::area(&Arc::new(files)));
+    let mut areas = sdk::permission::area(windows.permissions().clone());
+    areas.extend(sdk::os::area(&info, &dirs));
+    areas.extend(sdk::fs::area(&desk.files));
     areas.extend(sdk::db::area(&db));
     areas.extend(sdk::kv::area(&db));
-    Ok(sdk::all(areas))
+    areas.extend(sdk::window::area(&desk));
+    areas.extend(sdk::dialog::area(&desk));
+    areas.extend(sdk::menu::area(&desk));
+    areas.extend(sdk::clipboard::area(&desk));
+    let here = std::env::current_dir().unwrap_or_default();
+    let launched = AppArea::new(desk.clone(), &app::launch_args(), &here);
+    areas.extend(app::area(&launched));
+    Ok((desk, launched, sdk::all(areas)))
 }
 
 fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
@@ -209,6 +227,14 @@ pub fn run(o: RunOptions) -> Result<(), String> {
         .build()
         .map_err(|e| format!("starting the runtime: {e}"))?;
     let result = Shell::load(&o).and_then(|shell| {
+        if shell.manifest.single_instance && o.mode == Mode::Window {
+            match runtime.block_on(shell.app.single(&shell.manifest.app_id)) {
+                Ok(true) => {}
+                // The running copy has the launch and shows itself.
+                Ok(false) => return Ok(()),
+                Err(e) => log(format_args!("single instance: {e}; starting another copy")),
+            }
+        }
         let started = runtime.block_on(async {
             shell.reload_js().await?;
             shell.restart_go().await
@@ -276,7 +302,7 @@ fn run_browser(
 }
 
 /// Adds the parameter that tells a scoped window's page which window it is.
-fn scoped_path(path: &str, id: &str) -> String {
+pub(crate) fn scoped_path(path: &str, id: &str) -> String {
     let (path, fragment) = match path.split_once('#') {
         Some((p, f)) => (p, format!("#{f}")),
         None => (path, String::new()),
@@ -317,17 +343,16 @@ fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
 
 fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
     let m = &shell.manifest;
-    let windows = shell.windows.clone();
+    let desk = shell.desk.clone();
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
         runtime: runtime.handle().clone(),
-        on_event: Box::new(move |_, event| match event {
-            Event::WindowClosed(window) => windows.window_closed(window),
-            Event::NavigationBlocked { url, .. } => {
+        on_event: Box::new(move |_, event| {
+            if let Event::NavigationBlocked { url, .. } = &event {
                 log(format_args!("blocked navigation to {url:?}"));
             }
-            Event::Loaded { .. } => {}
+            desk.event(&event);
         }),
         debug: o.dev || m.debug,
         memory: m.memory_profile(),
@@ -336,6 +361,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     })
     .map_err(|e| e.to_string())?;
     let handle = app.handle();
+    shell.desk.attach(handle.clone());
     runtime.spawn({
         let handle = handle.clone();
         async move {

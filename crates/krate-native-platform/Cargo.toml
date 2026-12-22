@@ -20,6 +20,7 @@ bytes = "1"
 http = "1"
 krate-native-proto.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -31,8 +32,7 @@ rustix = { version = "1", features = ["pipe", "fs", "thread", "process"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
 
 [dev-dependencies]
-serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
 
 # Real windows need the main thread, which the test harness keeps for itself.
 [[test]]

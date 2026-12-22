@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
+use std::time::Duration;
 
 use krate_native_proto::manifest::MemoryProfile;
 
@@ -74,6 +75,34 @@ fn apply_pressure(profile: MemoryProfile) {
 
 thread_local! {
     static DISK_CACHE: Cell<Option<PathBuf>> = const { Cell::new(None) };
+}
+
+thread_local! {
+    static TRIMMING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Gives free memory back to the system in a moment, when the handlers of
+/// the pages and WebKit's own cleaning up have run.
+pub fn trim_soon() {
+    if TRIMMING.replace(true) {
+        return;
+    }
+    super::after(Duration::from_millis(400), || {
+        TRIMMING.set(false);
+        trim();
+    });
+}
+
+/// GTK, WebKit's libraries, QuickJS and this program share the heap of the C
+/// library. Only glibc's keeps freed memory until it is asked.
+fn trim() {
+    // SAFETY: malloc_trim takes a number and may be called at any time.
+    unsafe {
+        let program = libloading::os::unix::Library::this();
+        if let Ok(f) = program.get::<unsafe extern "C" fn(usize) -> c_int>(b"malloc_trim\0") {
+            f(0);
+        }
+    }
 }
 
 /// Removes the throwaway disk cache.

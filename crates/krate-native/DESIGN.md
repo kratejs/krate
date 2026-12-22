@@ -173,14 +173,14 @@ the code of its stage.
 
 | Rule | Where in Rust | Go test | Status |
 | --- | --- | --- | --- |
-| A request is identified by its webview, never by its header | `krate-shell::scheme` | `scheme/identity_test.go`, `shell/identify_test.go` | partial (the handler and its tests; the shell's mapping from views to windows is open) |
+| A request is identified by its webview, never by its header | `krate-shell::scheme`, `shell::identify` | `scheme/identity_test.go`, `shell/identify_test.go` | done (a scoped window that calls more than its scope is refused in a real window, `krate-shell/tests/it/binary.rs`) |
 | A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | done |
 | Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | done |
 | Window and view ids are claimed in one step | `krate-shell::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | done (an id is an owned `Claim`; dropping it frees the id and its scope) |
-| A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | partial (the rule and its test; `window.open` is open) |
+| A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | done |
 | Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | partial (the rule and its test; the supervisor is open) |
 | A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | done |
-| Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
+| Single-instance socket is not in shared `/tmp` | `sdk::instance` | `TestLongPathAvoidsTheSharedTempDir` | done |
 | Static paths cannot leave the assets | `scheme::assets` | `TestStaticRejectsTraversal` | done |
 | `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | partial (the junction case runs on Windows only) |
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | done |
@@ -209,7 +209,7 @@ the code of its stage.
 | Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | partial (window id and dev script; the drag region script is open) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
 | Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | partial (`krate-shell/tests/it/binary.rs`; Go's end-to-end test has not run on it) |
-| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit`, `memory` and `drop` are open) |
+| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit` knows menus only; `memory` is open) |
 | Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
 | `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (Linux is written and not tested) |
@@ -239,11 +239,11 @@ system yet.
 | Area | Ids | Go source | Go tests | Linux | macOS | Windows |
 | --- | --- | --- | --- | --- | --- | --- |
 | permission | 1 | `sdk/permission` | `permission_test` | done | partial (CI) | partial (CI) |
-| window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | open | open | open |
+| window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | partial (dropping files with the pointer has not been tried) | open | open |
 | chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | open | open | open |
-| dialog | 4 | `sdk/dialog` | GUI | open | open | open |
-| menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | open | open | open |
-| clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | open | open | open |
+| dialog | 4 | `sdk/dialog` | GUI | done | open | open |
+| menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | done | open | open |
+| clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | done | open | open |
 | fs | 10 | `sdk/fs` | `fs_test` | done | partial (CI) | partial (CI) |
 | kv | 4 | `sdk/kv` | `kv_test` | done | partial (CI) | partial (CI) |
 | db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
@@ -251,7 +251,7 @@ system yet.
 | notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
-| app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | open | open | open |
+| app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | open | open |
 | downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI` | open | open | open |
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | open | open | open |
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | open | open | open |
@@ -276,7 +276,7 @@ system yet.
 | --- | --- | --- | --- |
 | Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
 | Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
-| Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | open |
+| Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it/views.rs`) |
 | Accessibility names | `platform/*/a11y*` | `WindowIsNamedByItsTitle`, `GUIUIAWindowAndWebview*` | open |
 | Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | open |
 | Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | partial (Linux is written and not tested) |
@@ -307,6 +307,22 @@ system yet.
 | `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
 | `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | open |
 | `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | open |
+
+### Differences from Go on purpose
+
+- Clipboard reads and dialogs never run a nested main loop: they are requests
+  whose answer completes a future.
+- An image on the clipboard is offered in every format GTK can write on the
+  machine, from one PNG.
+- Adding a view to a hidden window does not show the window.
+- A divider dragged to an edge stays there. Go refuses that last position.
+- `setLayout` names views in its errors by the ids of the page.
+- A single-instance app holds a file lock next to its socket, so two copies
+  that start at once cannot both win. On Windows it is a named pipe. An app that
+  starts itself again gives the place up first.
+- When every private place for the socket is too long there is no fallback to
+  the shared temporary directory; the app starts without the lock.
+- Policies for context menus belong to their window or view and go with it.
 
 ## 10. Order of work
 

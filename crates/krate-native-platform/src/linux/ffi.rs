@@ -13,6 +13,8 @@ pub type SourceFn = unsafe extern "C" fn(Ptr) -> c_int;
 pub type Notify = unsafe extern "C" fn(Ptr);
 pub type Callback = unsafe extern "C" fn();
 pub type HeaderFn = unsafe extern "C" fn(Str, Str, Ptr);
+/// `GAsyncReadyCallback`.
+pub type ReadyFn = unsafe extern "C" fn(Ptr, Ptr, Ptr);
 pub type SchemeFn = unsafe extern "C" fn(Ptr, Ptr);
 
 pub const NULL: Ptr = std::ptr::null_mut();
@@ -38,18 +40,38 @@ pub fn open(library: &'static str, package: &'static str) -> Result<Library, Mis
     })
 }
 
+/// `GSList`, and the start of `GList`.
+#[repr(C)]
+pub struct List {
+    pub data: Ptr,
+    pub next: *mut List,
+}
+
+/// `GtkTargetEntry`.
+#[repr(C)]
+pub struct TargetEntry {
+    pub target: Str,
+    pub flags: c_uint,
+    pub info: c_uint,
+}
+
+pub type ClipGetFn = unsafe extern "C" fn(Ptr, Ptr, c_uint, Ptr);
+pub type ClipClearFn = unsafe extern "C" fn(Ptr, Ptr);
+pub type ClipTextFn = unsafe extern "C" fn(Ptr, Str, Ptr);
+pub type ClipTargetsFn = unsafe extern "C" fn(Ptr, *mut Ptr, c_int, Ptr);
+
 /// Declares the functions taken from one library. Those after `optional` may
 /// be absent in an older version.
 macro_rules! library {
     ($name:ident, $library:literal, $package:literal {
         $(fn $f:ident($($a:ty),*) $(-> $r:ty)?;)*
-        $(variadic fn $vf:ident($va:ty) -> $vr:ty;)*
+        $(variadic fn $vf:ident($($va:ty),*) -> $vr:ty;)*
     } optional {
         $(fn $of:ident($($oa:ty),*) $(-> $or:ty)?;)*
     }) => {
         pub struct $name {
             $(pub $f: unsafe extern "C" fn($($a),*) $(-> $r)?,)*
-            $(pub $vf: unsafe extern "C" fn($va, ...) -> $vr,)*
+            $(pub $vf: unsafe extern "C" fn($($va,)* ...) -> $vr,)*
             $(pub $of: Option<unsafe extern "C" fn($($oa),*) $(-> $or)?>,)*
         }
 
@@ -95,6 +117,12 @@ library!(GLib, "libglib-2.0.so.0", "libglib2.0-0" {
     fn g_set_application_name(Str);
     fn g_bytes_new_with_free_func(*const c_void, usize, Notify, Ptr) -> Ptr;
     fn g_bytes_unref(Ptr);
+    fn g_timeout_add_full(c_int, c_uint, SourceFn, Ptr, Option<Notify>) -> c_uint;
+    fn g_free(Ptr);
+    fn g_strfreev(*mut Str);
+    fn g_slist_free(Ptr);
+    fn g_bytes_new(*const c_void, usize) -> Ptr;
+    fn g_variant_new_boolean(c_int) -> Ptr;
 } optional {});
 
 library!(GObject, "libgobject-2.0.so.0", "libglib2.0-0" {
@@ -108,6 +136,10 @@ library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
     fn g_input_stream_close(Ptr, Ptr, *mut Ptr) -> c_int;
     fn g_unix_input_stream_new(c_int, c_int) -> Ptr;
     fn g_memory_input_stream_new_from_bytes(Ptr) -> Ptr;
+    fn g_simple_action_new(Str, Ptr) -> Ptr;
+    fn g_simple_action_new_stateful(Str, Ptr, Ptr) -> Ptr;
+    fn g_simple_action_set_enabled(Ptr, c_int);
+    fn g_action_activate(Ptr, Ptr);
 } optional {});
 
 library!(Soup, "libsoup-3.0.so.0", "libsoup-3.0-0" {
@@ -131,6 +163,116 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_widget_show_all(Ptr);
     fn gtk_widget_destroy(Ptr);
     fn gtk_widget_set_size_request(Ptr, c_int, c_int);
+    fn gtk_widget_show(Ptr);
+    fn gtk_widget_hide(Ptr);
+    fn gtk_widget_get_visible(Ptr) -> c_int;
+    fn gtk_widget_get_window(Ptr) -> Ptr;
+    fn gtk_widget_get_parent(Ptr) -> Ptr;
+    fn gtk_widget_get_allocated_width(Ptr) -> c_int;
+    fn gtk_widget_get_allocated_height(Ptr) -> c_int;
+    fn gtk_widget_grab_focus(Ptr);
+    fn gtk_container_remove(Ptr, Ptr);
+    fn gtk_container_check_resize(Ptr);
+    fn gtk_paned_new(c_int) -> Ptr;
+    fn gtk_paned_pack1(Ptr, Ptr, c_int, c_int);
+    fn gtk_paned_pack2(Ptr, Ptr, c_int, c_int);
+    fn gtk_paned_set_position(Ptr, c_int);
+    fn gtk_scrolled_window_new(Ptr, Ptr) -> Ptr;
+    fn gtk_scrolled_window_set_policy(Ptr, c_int, c_int);
+    fn gtk_window_move(Ptr, c_int, c_int);
+    fn gtk_window_set_keep_above(Ptr, c_int);
+    fn gtk_window_fullscreen(Ptr);
+    fn gtk_window_unfullscreen(Ptr);
+    fn gtk_window_set_decorated(Ptr, c_int);
+    fn gtk_window_get_decorated(Ptr) -> c_int;
+    fn gtk_window_iconify(Ptr);
+    fn gtk_window_deiconify(Ptr);
+    fn gtk_window_maximize(Ptr);
+    fn gtk_window_unmaximize(Ptr);
+    fn gtk_window_present(Ptr);
+    fn gtk_window_is_active(Ptr) -> c_int;
+    fn gtk_window_get_title(Ptr) -> Str;
+    fn gtk_window_get_position(Ptr, *mut c_int, *mut c_int);
+    fn gtk_window_get_size(Ptr, *mut c_int, *mut c_int);
+    fn gtk_selection_data_get_uris(Ptr) -> *mut Str;
+    fn gtk_drag_get_data(Ptr, Ptr, Ptr, c_uint);
+    fn gtk_widget_set_sensitive(Ptr, c_int);
+    fn gtk_widget_translate_coordinates(Ptr, Ptr, c_int, c_int, *mut c_int, *mut c_int) -> c_int;
+    fn gtk_widget_add_accelerator(Ptr, Str, Ptr, c_uint, c_uint, c_int);
+    fn gtk_box_reorder_child(Ptr, Ptr, c_int);
+    fn gtk_window_set_modal(Ptr, c_int);
+    fn gtk_window_add_accel_group(Ptr, Ptr);
+    fn gtk_window_remove_accel_group(Ptr, Ptr);
+    fn gtk_accel_group_new() -> Ptr;
+    fn gtk_accelerator_parse(Str, *mut c_uint, *mut c_uint);
+    fn gtk_menu_new() -> Ptr;
+    fn gtk_menu_bar_new() -> Ptr;
+    fn gtk_menu_shell_append(Ptr, Ptr);
+    fn gtk_menu_attach_to_widget(Ptr, Ptr, Option<Notify>);
+    fn gtk_menu_popup_at_rect(Ptr, Ptr, *const c_void, c_int, c_int, Ptr);
+    fn gtk_separator_menu_item_new() -> Ptr;
+    fn gtk_menu_item_new_with_mnemonic(Str) -> Ptr;
+    fn gtk_menu_item_set_submenu(Ptr, Ptr);
+    fn gtk_check_menu_item_new_with_mnemonic(Str) -> Ptr;
+    fn gtk_check_menu_item_set_active(Ptr, c_int);
+    fn gtk_check_menu_item_get_active(Ptr) -> c_int;
+    fn gtk_radio_menu_item_new_with_mnemonic(Ptr, Str) -> Ptr;
+    fn gtk_radio_menu_item_get_group(Ptr) -> Ptr;
+    fn gtk_file_chooser_native_new(Str, Ptr, c_int, Str, Str) -> Ptr;
+    fn gtk_native_dialog_set_modal(Ptr, c_int);
+    fn gtk_native_dialog_show(Ptr);
+    fn gtk_native_dialog_destroy(Ptr);
+    fn gtk_file_chooser_set_select_multiple(Ptr, c_int);
+    fn gtk_file_chooser_set_current_folder(Ptr, Str) -> c_int;
+    fn gtk_file_chooser_set_current_name(Ptr, Str);
+    fn gtk_file_chooser_set_do_overwrite_confirmation(Ptr, c_int);
+    fn gtk_file_chooser_set_show_hidden(Ptr, c_int);
+    fn gtk_file_chooser_add_filter(Ptr, Ptr);
+    fn gtk_file_chooser_get_filenames(Ptr) -> Ptr;
+    fn gtk_file_filter_new() -> Ptr;
+    fn gtk_file_filter_set_name(Ptr, Str);
+    fn gtk_file_filter_add_pattern(Ptr, Str);
+    fn gtk_dialog_add_button(Ptr, Str, c_int) -> Ptr;
+    fn gtk_dialog_set_default_response(Ptr, c_int);
+    fn gtk_clipboard_get(Ptr) -> Ptr;
+    fn gtk_clipboard_clear(Ptr);
+    fn gtk_clipboard_set_with_data(Ptr, *const TargetEntry, c_uint, ClipGetFn, ClipClearFn, Ptr) -> c_int;
+    fn gtk_clipboard_request_contents(Ptr, Ptr, ReadyFn, Ptr);
+    fn gtk_clipboard_request_text(Ptr, ClipTextFn, Ptr);
+    fn gtk_clipboard_request_image(Ptr, ReadyFn, Ptr);
+    fn gtk_clipboard_request_targets(Ptr, ClipTargetsFn, Ptr);
+    fn gtk_selection_data_get_target(Ptr) -> Ptr;
+    fn gtk_target_list_new(*const TargetEntry, c_uint) -> Ptr;
+    fn gtk_target_list_unref(Ptr);
+    fn gtk_target_list_add_image_targets(Ptr, c_uint, c_int);
+    fn gtk_target_table_new_from_list(Ptr, *mut c_int) -> *mut TargetEntry;
+    fn gtk_target_table_free(*mut TargetEntry, c_int);
+    fn gtk_selection_data_get_data(Ptr) -> *const u8;
+    fn gtk_selection_data_get_length(Ptr) -> c_int;
+    fn gtk_selection_data_set(Ptr, Ptr, c_int, *const u8, c_int);
+    fn gtk_selection_data_set_text(Ptr, Str, c_int) -> c_int;
+    fn gtk_selection_data_set_pixbuf(Ptr, Ptr) -> c_int;
+    variadic fn gtk_message_dialog_new(Ptr, c_int, c_int, c_int, Str) -> Ptr;
+    variadic fn gtk_message_dialog_format_secondary_text(Ptr, Str) -> ();
+} optional {});
+
+library!(Gdk, "libgdk-3.so.0", "libgtk-3-0" {
+    fn gdk_window_get_state(Ptr) -> c_int;
+    fn gdk_atom_intern(Str, c_int) -> Ptr;
+    fn gdk_atom_name(Ptr) -> Ptr;
+    fn gdk_display_get_default() -> Ptr;
+    fn gdk_display_get_default_seat(Ptr) -> Ptr;
+    fn gdk_seat_get_pointer(Ptr) -> Ptr;
+    fn gdk_window_get_device_position(Ptr, Ptr, *mut c_int, *mut c_int, *mut c_int) -> Ptr;
+} optional {});
+
+library!(Pixbuf, "libgdk_pixbuf-2.0.so.0", "libgdk-pixbuf-2.0-0" {
+    fn gdk_pixbuf_new_from_stream(Ptr, Ptr, *mut Ptr) -> Ptr;
+    fn gdk_pixbuf_save_to_bufferv(Ptr, *mut *mut u8, *mut usize, Str, *mut Str, *mut Str, *mut Ptr) -> c_int;
+} optional {});
+
+library!(Jsc, "libjavascriptcoregtk-4.1.so.0", "libjavascriptcoregtk-4.1-0" {
+    fn jsc_value_to_string(Ptr) -> Ptr;
 } optional {});
 
 library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
@@ -158,12 +300,30 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_view_load_uri(Ptr, Str);
     fn webkit_web_view_get_uri(Ptr) -> Str;
     fn webkit_web_view_get_settings(Ptr) -> Ptr;
-    fn webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, Ptr, Ptr);
+    fn webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
     fn webkit_settings_set_enable_developer_extras(Ptr, c_int);
     fn webkit_navigation_policy_decision_get_navigation_action(Ptr) -> Ptr;
     fn webkit_navigation_action_get_request(Ptr) -> Ptr;
     fn webkit_uri_request_get_uri(Ptr) -> Str;
     fn webkit_policy_decision_ignore(Ptr);
+    fn webkit_context_menu_new() -> Ptr;
+    fn webkit_context_menu_append(Ptr, Ptr);
+    fn webkit_context_menu_get_items(Ptr) -> Ptr;
+    fn webkit_context_menu_item_get_stock_action(Ptr) -> c_int;
+    fn webkit_context_menu_item_get_title(Ptr) -> Str;
+    fn webkit_context_menu_item_get_gaction(Ptr) -> Ptr;
+    fn webkit_context_menu_item_new_separator() -> Ptr;
+    fn webkit_context_menu_item_new_from_gaction(Ptr, Str, Ptr) -> Ptr;
+    fn webkit_context_menu_item_new_with_submenu(Str, Ptr) -> Ptr;
+    fn webkit_hit_test_result_get_context(Ptr) -> c_uint;
+    fn webkit_hit_test_result_get_link_uri(Ptr) -> Str;
+    fn webkit_hit_test_result_get_image_uri(Ptr) -> Str;
+    fn webkit_hit_test_result_get_media_uri(Ptr) -> Str;
+    fn webkit_web_view_execute_editing_command(Ptr, Str);
+    fn webkit_web_view_execute_editing_command_with_argument(Ptr, Str, Str);
+    fn webkit_web_view_get_inspector(Ptr) -> Ptr;
+    fn webkit_web_inspector_show(Ptr);
     variadic fn webkit_website_data_manager_new(Str) -> Ptr;
 } optional {
     fn webkit_memory_pressure_settings_new() -> Ptr;
@@ -196,7 +356,10 @@ pub struct Api {
     pub gobject: GObject,
     pub gio: Gio,
     pub soup: Soup,
+    pub gdk: Gdk,
     pub gtk: Gtk,
+    pub pixbuf: Pixbuf,
+    pub jsc: Jsc,
     pub webkit: WebKit,
 }
 
@@ -207,7 +370,10 @@ impl Api {
             gobject: GObject::load()?,
             gio: Gio::load()?,
             soup: Soup::load()?,
+            gdk: Gdk::load()?,
             gtk: Gtk::load()?,
+            pixbuf: Pixbuf::load()?,
+            jsc: Jsc::load()?,
             webkit: WebKit::load()?,
         })
     }

@@ -5,26 +5,41 @@
 //! `destroy` before it returns), so no `RefCell` is borrowed across a call
 //! into C.
 
+mod clipboard;
+mod context;
+mod dialogs;
+mod drops;
 mod ffi;
 mod memory;
+mod menus;
+mod panes;
+mod park;
 mod probe;
 mod scheme;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use bytes::Bytes;
 pub use probe::probe;
 
 use self::ffi::{Api, NULL, Ptr, cstr};
 use self::window::{View, Window};
+use crate::clipboard::Entry;
 use crate::desktop::{Job, Post};
-use crate::{AppHandle, Desktop, Error, Event, Options, Result, ViewRef, WindowOptions, WindowRef};
+use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::layout::Layout;
+use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::{
+    AppHandle, Desktop, Error, Event, Options, Result, ViewEventKind, ViewOptions, ViewRef,
+    WindowCommand, WindowOptions, WindowRef, WindowState,
+};
 
 /// `webkit_web_view_evaluate_javascript` and the request body came with it.
 const MIN_WEBKIT: (u32, u32) = (2, 40);
@@ -58,6 +73,12 @@ pub(crate) struct Gtk {
     windows: RefCell<BTreeMap<WindowRef, Rc<Window>>>,
     next_window: Cell<u64>,
     next_view: Cell<u64>,
+    next_pane: Cell<u64>,
+    next_round: Cell<u64>,
+    app_menu: RefCell<Vec<MenuItem>>,
+    context_policy: RefCell<ContextPolicy>,
+    /// The engine's item that learns the misspelled word clicked last.
+    learn: RefCell<Option<Owned>>,
     running: Cell<bool>,
     handle: AppHandle,
 }
@@ -143,6 +164,11 @@ impl App {
             windows: RefCell::default(),
             next_window: Cell::new(1),
             next_view: Cell::new(1),
+            next_pane: Cell::new(1),
+            next_round: Cell::new(1),
+            app_menu: RefCell::default(),
+            context_policy: RefCell::default(),
+            learn: RefCell::default(),
             running: Cell::new(false),
             handle: AppHandle::new(queue),
         });
@@ -191,17 +217,102 @@ impl Gtk {
             .ok_or(Error::Closed)
     }
 
-    fn find_view(&self, wanted: impl Fn(&View) -> bool) -> Option<(Rc<Window>, View)> {
-        self.windows
-            .borrow()
-            .values()
-            .find(|w| wanted(&w.view))
-            .map(|w| (w.clone(), w.view.clone()))
+    fn find_view(&self, wanted: impl Fn(&View) -> bool) -> Option<(Rc<Window>, Rc<View>)> {
+        self.windows.borrow().values().find_map(|w| {
+            let views = w.views.borrow();
+            let view = views.iter().find(|v| wanted(v))?;
+            Some((w.clone(), view.clone()))
+        })
     }
 
-    fn view(&self, view: ViewRef) -> Result<(Rc<Window>, View)> {
+    fn view(&self, view: ViewRef) -> Result<(Rc<Window>, Rc<View>)> {
         self.find_view(|v| v.id == view).ok_or(Error::Closed)
     }
+
+    /// The view, if it has a webview.
+    fn live_view(&self, view: ViewRef) -> Result<Rc<View>> {
+        let (_, view) = self.view(view)?;
+        if view.widget().is_null() {
+            return Err(Error::failed("the window is released; show it first"));
+        }
+        Ok(view)
+    }
+}
+
+type Evaluated = Box<dyn FnOnce(String)>;
+
+/// Runs JavaScript in a webview. `answer` gets what it evaluates to as text,
+/// or the empty string when it failed.
+fn ask(view: Ptr, js: &str, answer: Option<Evaluated>) {
+    // A script is far smaller than the address space.
+    let len = js.len().cast_signed();
+    let (ready, data): (Option<ffi::ReadyFn>, Ptr) = match answer {
+        Some(answer) => (Some(on_answer), Box::into_raw(Box::new(answer)).cast()),
+        None => (None, NULL),
+    };
+    // SAFETY: the view is alive; WebKit copies the script, whose length is
+    // given, and calls `on_answer` once.
+    unsafe {
+        (api().webkit.webkit_web_view_evaluate_javascript)(
+            view,
+            js.as_ptr().cast(),
+            len,
+            std::ptr::null(),
+            std::ptr::null(),
+            NULL,
+            ready,
+            data,
+        );
+    }
+}
+
+unsafe extern "C" fn on_answer(view: Ptr, result: Ptr, answer: Ptr) {
+    // SAFETY: `ask` made it, and WebKit calls this once.
+    let answer = unsafe { Box::from_raw(answer.cast::<Evaluated>()) };
+    let mut error = NULL;
+    // SAFETY: these are the arguments of the callback; what they return is
+    // ours to free.
+    let text = unsafe {
+        let value =
+            (api().webkit.webkit_web_view_evaluate_javascript_finish)(view, result, &raw mut error);
+        if !error.is_null() {
+            (api().glib.g_error_free)(error);
+        }
+        Owned::new(value).map_or_else(String::new, |value| {
+            let s = (api().jsc.jsc_value_to_string)(value.0);
+            let out = ffi::text(s.cast());
+            (api().glib.g_free)(s);
+            out
+        })
+    };
+    callback((), |_| answer(text));
+}
+
+type Later = Option<Box<dyn FnOnce()>>;
+
+/// Runs `job` on the main thread after a while.
+fn after(delay: std::time::Duration, job: impl FnOnce() + 'static) {
+    unsafe extern "C" fn run(job: Ptr) -> c_int {
+        // SAFETY: the source owns the box until `done`.
+        let job = unsafe { (*job.cast::<Later>()).take() };
+        if let Some(job) = job {
+            callback((), |_| job());
+        }
+        0
+    }
+    unsafe extern "C" fn done(job: Ptr) {
+        // SAFETY: GLib calls this once, when the source goes away.
+        drop(unsafe { Box::from_raw(job.cast::<Later>()) });
+    }
+    let job: Box<Later> = Box::new(Some(Box::new(job)));
+    let ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the box lives until `done`.
+    unsafe { (api().glib.g_timeout_add_full)(0, ms, run, Box::into_raw(job).cast(), Some(done)) };
+}
+
+/// The next number of a counter.
+fn next(counter: &Cell<u64>) -> u64 {
+    counter.replace(counter.get() + 1)
 }
 
 impl Desktop for Gtk {
@@ -209,23 +320,42 @@ impl Desktop for Gtk {
         self.new_window(options)
     }
 
-    fn close_window(&self, window: WindowRef) -> Result<()> {
-        let w = self.window(window)?;
-        // SAFETY: the window is in the table, so its widget is alive.
-        unsafe { (api().gtk.gtk_widget_destroy)(w.widget) };
+    fn control(&self, window: WindowRef, command: WindowCommand) -> Result<()> {
+        self.command(window, command)
+    }
+
+    fn window_state(&self, window: WindowRef) -> Result<WindowState> {
+        Ok(self.window(window)?.state())
+    }
+
+    fn add_view(&self, window: WindowRef, options: ViewOptions) -> Result<ViewRef> {
+        self.new_pane(window, options)
+    }
+
+    fn remove_view(&self, view: ViewRef) -> Result<()> {
+        self.drop_pane(view, ViewEventKind::Removed)
+    }
+
+    fn focus_view(&self, view: ViewRef) -> Result<()> {
+        let widget = self.live_view(view)?.widget();
+        // SAFETY: the view is alive.
+        unsafe { (api().gtk.gtk_widget_grab_focus)(widget) };
         Ok(())
     }
 
-    fn set_title(&self, window: WindowRef, title: &str) -> Result<()> {
-        let w = self.window(window)?;
-        // SAFETY: as above; GTK copies the string.
-        unsafe { (api().gtk.gtk_window_set_title)(w.widget, cstr(title).as_ptr()) };
-        Ok(())
+    fn view_path(&self, view: ViewRef) -> Result<String> {
+        Ok(self.view(view)?.1.route())
     }
 
-    fn set_size(&self, window: WindowRef, width: i32, height: i32) -> Result<()> {
-        self.window(window)?.resize(width, height);
-        Ok(())
+    fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()> {
+        self.new_layout(window, layout)
+    }
+
+    fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>> {
+        let w = self.window(window)?;
+        w.read_ratios();
+        let layout = w.layout.borrow().clone();
+        Ok(layout)
     }
 
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()> {
@@ -234,23 +364,63 @@ impl Desktop for Gtk {
     }
 
     fn eval(&self, view: ViewRef, js: &str) -> Result<()> {
-        let (_, view) = self.view(view)?;
-        // The length is given, so the script may hold anything.
-        let len = isize::try_from(js.len()).map_err(|_| Error::failed("the script is too long"))?;
-        // SAFETY: the view is alive; WebKit copies the script.
-        unsafe {
-            (api().webkit.webkit_web_view_evaluate_javascript)(
-                view.widget,
-                js.as_ptr().cast(),
-                len,
-                std::ptr::null(),
-                std::ptr::null(),
-                NULL,
-                NULL,
-                NULL,
-            );
-        }
+        self.live_view(view)?.run(js);
         Ok(())
+    }
+
+    fn file_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: FileDialog,
+        answer: Answer<Chosen>,
+    ) -> Result<()> {
+        self.show_file_dialog(parent, &dialog, answer)
+    }
+
+    fn message_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: MessageDialog,
+        answer: Answer<Pressed>,
+    ) -> Result<()> {
+        self.show_message(parent, &dialog, answer);
+        Ok(())
+    }
+
+    fn set_app_menu(&self, items: Vec<MenuItem>) -> Result<()> {
+        self.change_app_menu(items);
+        Ok(())
+    }
+
+    fn popup_menu(
+        &self,
+        window: WindowRef,
+        items: Vec<MenuItem>,
+        at: Option<(i32, i32)>,
+    ) -> Result<()> {
+        self.popup(window, &items, at)
+    }
+
+    fn set_context_menu(&self, of: ContextOf, policy: ContextPolicy) -> Result<()> {
+        self.change_context(of, policy)
+    }
+
+    fn page_command(&self, window: WindowRef, command: PageCommand) -> Result<()> {
+        self.run_in_page(window, &command)
+    }
+
+    fn read_clipboard(&self, format: &str, answer: Answer<Option<Bytes>>) -> Result<()> {
+        clipboard::read(format, answer);
+        Ok(())
+    }
+
+    fn clipboard_formats(&self, answer: Answer<Vec<String>>) -> Result<()> {
+        clipboard::formats(answer);
+        Ok(())
+    }
+
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
+        clipboard::write(entries)
     }
 
     fn quit(&self) {
@@ -267,7 +437,8 @@ struct Owned(Ptr);
 impl Owned {
     /// Takes over a reference.
     fn new(p: Ptr) -> Option<Self> {
-        (!p.is_null()).then_some(Self(p))
+        // Not then_some, which would make one of a null pointer and drop it.
+        (!p.is_null()).then(|| Self(p))
     }
 
     /// Adds a reference to a borrowed object.
@@ -332,6 +503,27 @@ impl<T> Drop for MainOnly<T> {
         }
         let home = Homebound(value);
         self.handle.post(move |_| drop(home));
+    }
+}
+
+/// Connects a handler whose data is a box. The connection owns the box and
+/// frees it when the object goes away, so the handler may only borrow it.
+fn connect_boxed<T>(object: Ptr, signal: &CStr, handler: *const c_void, data: T) {
+    unsafe extern "C" fn free<T>(data: Ptr, _closure: Ptr) {
+        // SAFETY: GObject calls this once, for the box made below.
+        drop(unsafe { Box::from_raw(data.cast::<T>()) });
+    }
+    // SAFETY: as in connect; the handlers cast the data back to a T.
+    unsafe {
+        let handler = std::mem::transmute::<*const c_void, ffi::Callback>(handler);
+        (api().gobject.g_signal_connect_data)(
+            object,
+            signal.as_ptr(),
+            handler,
+            Box::into_raw(Box::new(data)).cast(),
+            free::<T> as *mut c_void,
+            0,
+        );
     }
 }
 

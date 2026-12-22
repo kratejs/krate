@@ -5,10 +5,15 @@
 //! [`AppHandle`] and sends closures there, so no widget ever leaves the thread
 //! that owns it.
 
+pub mod clipboard;
 mod desktop;
+pub mod dialog;
 pub mod layout;
+pub mod menu;
 pub mod probe;
 mod request;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod restore;
 mod system;
 
 #[cfg(target_os = "linux")]
@@ -22,7 +27,8 @@ mod missing;
 use missing as os;
 
 pub use desktop::{
-    AppHandle, Desktop, Error, Event, Options, Result, Stopped, WindowOptions, WindowRef,
+    AppHandle, Desktop, Error, Event, Options, Result, Stopped, ViewEventKind, ViewOptions,
+    WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
 pub use system::{SystemInfo, system_info};

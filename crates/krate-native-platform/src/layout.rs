@@ -139,7 +139,13 @@ fn round(f: f64) -> i32 {
 
 /// Divides `total` between two halves with a divider in between. The minimum
 /// sizes hold while there is room; without it they set the proportion.
-fn divide(total: i32, divider: i32, ratio: f64, min_first: i32, min_second: i32) -> (i32, i32) {
+pub(crate) fn divide(
+    total: i32,
+    divider: i32,
+    ratio: f64,
+    min_first: i32,
+    min_second: i32,
+) -> (i32, i32) {
     let room = total - divider;
     if room <= 0 {
         return (0, 0);

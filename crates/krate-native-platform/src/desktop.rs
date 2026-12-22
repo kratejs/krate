@@ -1,10 +1,17 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
+use bytes::Bytes;
 use krate_native_proto::manifest::{ChromeSpec, Features, MemoryProfile};
+use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::clipboard::Entry;
+use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::layout::{Layout, Placement};
+use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::{Handler, ViewRef};
 
 /// Names one window of this process. The platform never reuses one.
@@ -41,23 +48,68 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowEventKind {
+    /// The user wants to close a window that prevents it.
+    CloseRequested,
+    Closed,
+    Focus,
+    Blur,
+    /// The window gave its webviews up.
+    Released,
+    /// It has them again.
+    Restored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViewEventKind {
+    /// Never sent by the platform: who adds a view tells of it, once the view
+    /// has a name.
+    Added,
+    /// Taken out with [`Desktop::remove_view`].
+    Removed,
+    /// A page finished loading.
+    Navigated,
+    /// Closed by its page or with its window.
+    Closed,
+}
+
 /// What the platform tells the app. Delivered on the main thread, so the
 /// receiver must not block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    WindowClosed(WindowRef),
-    /// A page finished loading.
-    Loaded {
+    Window {
         window: WindowRef,
+        kind: WindowEventKind,
+    },
+    /// The events of a window's views come before that it closed.
+    View {
         view: ViewRef,
-        /// The route, without the origin.
+        kind: ViewEventKind,
+        /// The route, without the origin, of a page that was loaded.
         path: String,
     },
-    /// A page tried to leave the app origin and was stopped.
-    NavigationBlocked {
+    /// Files dropped on a view, at a position in it.
+    FilesDropped {
         view: ViewRef,
-        url: String,
+        paths: Vec<PathBuf>,
+        x: i32,
+        y: i32,
     },
+    /// A menu item was clicked.
+    Menu {
+        id: String,
+        /// The window of the menu.
+        window: Option<WindowRef>,
+        /// The new state of a check or radio item.
+        checked: bool,
+    },
+    /// A right click in a view whose context menu is up to the app.
+    ContextMenu { view: ViewRef, click: ContextClick },
+    /// A page tried to leave the app origin and was stopped.
+    NavigationBlocked { view: ViewRef, url: String },
 }
 
 pub struct Options {
@@ -86,16 +138,116 @@ pub struct WindowOptions {
     pub chrome: ChromeSpec,
 }
 
+#[derive(Debug, Clone)]
+pub struct ViewOptions {
+    /// The route to open.
+    pub path: String,
+    /// The view whose space it shares.
+    pub beside: ViewRef,
+    pub at: Placement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub fullscreen: bool,
+    pub always_on_top: bool,
+    pub decorated: bool,
+    pub visible: bool,
+    pub focused: bool,
+    pub title: String,
+}
+
+/// What a window can be told to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowCommand {
+    /// Closes the window even when it prevents closing.
+    Close,
+    SetTitle(String),
+    SetSize(i32, i32),
+    SetPosition(i32, i32),
+    SetAlwaysOnTop(bool),
+    SetFullscreen(bool),
+    SetDecorated(bool),
+    /// Turns the close button into [`WindowEventKind::CloseRequested`].
+    SetPreventClose(bool),
+    Minimize,
+    Maximize,
+    /// Undoes minimize, maximize and fullscreen.
+    Restore,
+    /// Raises the window and gives it the keyboard.
+    Focus,
+    Show,
+    Hide,
+    /// Hides the window and frees its webviews. `Show` and `Focus` bring the
+    /// pages back where they were.
+    Release,
+}
+
 /// The desktop as the main thread sees it.
 pub trait Desktop {
     /// Opens a window with one webview on the app origin.
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)>;
-    fn close_window(&self, window: WindowRef) -> Result<()>;
-    fn set_title(&self, window: WindowRef, title: &str) -> Result<()>;
-    fn set_size(&self, window: WindowRef, width: i32, height: i32) -> Result<()>;
+    fn control(&self, window: WindowRef, command: WindowCommand) -> Result<()>;
+    fn window_state(&self, window: WindowRef) -> Result<WindowState>;
+    /// Splits the space of a view to show another one.
+    fn add_view(&self, window: WindowRef, options: ViewOptions) -> Result<ViewRef>;
+    /// Any view but the first of a window.
+    fn remove_view(&self, view: ViewRef) -> Result<()>;
+    fn focus_view(&self, view: ViewRef) -> Result<()>;
+    /// The route a view shows.
+    fn view_path(&self, view: ViewRef) -> Result<String>;
+    /// Rearranges a window. The layout names each of its views once.
+    fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()>;
+    /// The layout with the dividers where the user has them.
+    fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>>;
     fn navigate(&self, view: ViewRef, path: &str) -> Result<()>;
     /// Runs JavaScript in a page without waiting for a result.
     fn eval(&self, view: ViewRef, js: &str) -> Result<()>;
+
+    /// Shows a dialog that chooses files. The answer comes when the user
+    /// gives it.
+    fn file_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: FileDialog,
+        answer: Answer<Chosen>,
+    ) -> Result<()>;
+    fn message_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: MessageDialog,
+        answer: Answer<Pressed>,
+    ) -> Result<()>;
+
+    /// Gives every window, open or not yet, this menu bar.
+    fn set_app_menu(&self, items: Vec<MenuItem>) -> Result<()>;
+    /// Shows a menu at a position in a window, or at the pointer.
+    fn popup_menu(
+        &self,
+        window: WindowRef,
+        items: Vec<MenuItem>,
+        at: Option<(i32, i32)>,
+    ) -> Result<()>;
+    fn set_context_menu(&self, of: ContextOf, policy: ContextPolicy) -> Result<()>;
+    /// Runs a command in the view of a window that showed the last context
+    /// menu, or in its first one.
+    fn page_command(&self, window: WindowRef, command: PageCommand) -> Result<()>;
+
+    /// Reads one format; see [`crate::clipboard`]. The program that owns the
+    /// clipboard may take its time to answer.
+    fn read_clipboard(&self, format: &str, answer: Answer<Option<Bytes>>) -> Result<()>;
+    fn clipboard_formats(&self, answer: Answer<Vec<String>>) -> Result<()>;
+    /// Replaces the clipboard with all of these formats at once; none empties
+    /// it.
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()>;
+
     /// Ends the event loop.
     fn quit(&self);
 }

@@ -4,13 +4,20 @@
 //! `krate_native_proto::ids`, which also names its permission. An area is a
 //! module that returns its [`Registration`]s.
 
+pub mod app;
+pub mod clipboard;
 pub mod db;
+pub mod desk;
+pub mod dialog;
 pub mod dirs;
 pub mod fs;
+pub mod instance;
 pub mod kv;
+pub mod menu;
 pub mod os;
 pub mod permission;
 pub mod topic;
+pub mod window;
 
 use std::future::Future;
 

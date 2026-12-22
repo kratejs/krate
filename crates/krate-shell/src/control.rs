@@ -1,6 +1,7 @@
 //! The dev control channel: commands on stdin, one reply line for each.
 
 use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use krate_native_platform::{AppHandle, ViewRef};
@@ -138,7 +139,25 @@ impl Control {
                 let dev = self.shell.dev.as_ref().ok_or("hmr needs dev mode")?;
                 dev.publish(given("a JSON message")?).map(done)
             }
-            "emit" | "memory" | "drop" => Err(format!("{name} is not supported here")),
+            "drop" => {
+                // Separated by the unit separator, which no path has.
+                let paths: Vec<PathBuf> = given("file paths")?
+                    .split('\u{1f}')
+                    .map(PathBuf::from)
+                    .collect();
+                let main = self.shell.desk.window("").map_err(|e| e.message)?;
+                self.shell.desk.dropped(&main, &paths, 0, 0);
+                Ok(String::new())
+            }
+            "emit" => {
+                let (area, payload) = arg.trim().split_once(' ').unwrap_or((arg.trim(), ""));
+                match area {
+                    "" => Err("emit needs an area and a JSON payload".into()),
+                    "menu" => self.shell.desk.inject_menu(payload).map(done),
+                    other => Err(format!("emit: no events of {other:?} here")),
+                }
+            }
+            "memory" => Err(format!("{name} is not supported here")),
             _ => Err(format!("unknown command {name:?}")),
         }
     }

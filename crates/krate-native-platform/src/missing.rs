@@ -1,6 +1,7 @@
 //! Systems whose layer is not written yet: everything but the types.
 
-use crate::{AppHandle, Error, Options, Result, probe};
+use crate::probe::{Info, info};
+use crate::{AppHandle, Error, Options, Result};
 
 pub struct App(AppHandle);
 
@@ -18,6 +19,6 @@ impl App {
     }
 }
 
-pub fn probe() -> probe::Info {
-    probe::info()
+pub fn probe() -> Info {
+    info()
 }

@@ -67,7 +67,7 @@ unsafe extern "C" fn on_request(request: Ptr, _: Ptr) {
         let method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
         let mut r = Request::new(method, target);
         r.headers = headers;
-        r.view = gtk.find_view(|v| v.widget == view).map(|(_, v)| v.id);
+        r.view = gtk.find_view(|v| v.widget() == view).map(|(_, v)| v.id);
         r.quiet_flush = Some(QUIET_FLUSH);
         let pending = Pending {
             request: owned,

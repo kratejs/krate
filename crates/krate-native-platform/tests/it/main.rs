@@ -1,19 +1,22 @@
 //! Real windows. Runs only with `KRATE_NATIVE_GUI=1`, because it needs a
 //! display and the system webview. Ported from `platform/linux/gui_test.go`.
 
+mod system_ui;
+mod views;
+
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use krate_native_platform::{
     App, AppHandle, Body, Event, Handler, ORIGIN, Options, Request, Response, ResponseFuture,
-    ViewRef, WindowOptions, WindowRef,
+    ViewEventKind, ViewRef, WindowCommand, WindowEventKind, WindowOptions, WindowRef,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Notify, mpsc};
 use tokio::time::timeout;
 
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>t</title></head><body>caf&eacute;<script>
@@ -31,12 +34,13 @@ const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>t<
   await step("stream", async () => {
     const rd = (await fetch("/stream")).body.getReader();
     const dec = new TextDecoder();
-    rep.arrivals = []; rep.text = "";
+    rep.reads = 0; rep.text = "";
     for (;;) {
       const {done, value} = await rd.read();
       if (done) break;
-      rep.arrivals.push(Date.now());
+      rep.reads++;
       rep.text += dec.decode(value);
+      await fetch("/read", {method: "POST"});
     }
   });
   await step("big", async () => {
@@ -77,14 +81,7 @@ const STRESS: &str = r#"(async () => {
 struct Site {
     reports: mpsc::UnboundedSender<(Option<ViewRef>, Value)>,
     aborted: mpsc::UnboundedSender<()>,
-    stream_ended: Arc<Mutex<u128>>,
-}
-
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
+    chunk_read: Notify,
 }
 
 impl Handler for Site {
@@ -106,19 +103,24 @@ impl Handler for Site {
                 }
                 "/stream" => {
                     let (tx, rx) = mpsc::channel(1);
-                    let ended = self.stream_ended.clone();
+                    let site = self.clone();
                     tokio::spawn(async move {
                         for i in 0..5 {
-                            *ended.lock().await = now_ms();
                             if tx.send(Bytes::from(format!("chunk-{i};"))).await.is_err() {
                                 return;
                             }
-                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            // The next chunk waits until the page has read
+                            // this one, which a buffered body never lets it.
+                            site.chunk_read.notified().await;
                         }
                     });
                     let mut out = Response::text(StatusCode::OK, "");
                     out.body = Body::Stream(rx);
                     out
+                }
+                "/read" => {
+                    self.chunk_read.notify_one();
+                    Response::new(StatusCode::NO_CONTENT)
                 }
                 "/hang" => {
                     let (tx, rx) = mpsc::channel(1);
@@ -155,7 +157,6 @@ struct Test {
     events: mpsc::UnboundedReceiver<Event>,
     reports: mpsc::UnboundedReceiver<(Option<ViewRef>, Value)>,
     aborted: mpsc::UnboundedReceiver<()>,
-    stream_ended: Arc<Mutex<u128>>,
 }
 
 async fn soon<T>(what: &str, f: impl Future<Output = Option<T>>) -> T {
@@ -181,14 +182,17 @@ impl Test {
             .await
             .expect("running")
             .expect("a window");
-        let (window, view) = ids;
-        let want = Event::Loaded {
-            window,
-            view,
-            path: path.into(),
-        };
-        self.wait(&want).await;
+        self.loaded(ids.1, path).await;
         ids
+    }
+
+    async fn loaded(&mut self, view: ViewRef, path: &str) {
+        self.wait(&Event::View {
+            view,
+            kind: ViewEventKind::Navigated,
+            path: path.into(),
+        })
+        .await;
     }
 
     async fn wait(&mut self, want: &Event) {
@@ -210,12 +214,23 @@ impl Test {
     }
 
     async fn close(&mut self, window: WindowRef) {
+        // This app stays without a window, so closing the last one releases
+        // it, and closing it again closes it.
         self.app
-            .call(move |d| d.close_window(window))
+            .call(move |d| {
+                d.control(window, WindowCommand::Close)?;
+                let _ = d.control(window, WindowCommand::Close);
+                krate_native_platform::Result::Ok(())
+            })
             .await
             .expect("running")
             .expect("a live window");
-        self.wait(&Event::WindowClosed(window)).await;
+        self.closed(window).await;
+    }
+
+    async fn closed(&mut self, window: WindowRef) {
+        let kind = WindowEventKind::Closed;
+        self.wait(&Event::Window { window, kind }).await;
     }
 
     async fn report(&mut self, from: ViewRef) -> Value {
@@ -247,22 +262,7 @@ impl Test {
         ] {
             assert_eq!(r[key], want, "{key}: {r}");
         }
-        let arrivals: Vec<u64> = r["arrivals"]
-            .as_array()
-            .expect("times")
-            .iter()
-            .filter_map(Value::as_u64)
-            .collect();
-        assert!(
-            arrivals.len() >= 3,
-            "the stream came in {} reads",
-            arrivals.len()
-        );
-        let last_write = *self.stream_ended.lock().await;
-        assert!(
-            u128::from(arrivals[0]) < last_write,
-            "the first chunk waited for the last one"
-        );
+        assert_eq!(r["reads"], 5, "each chunk came by itself");
         self.close(window).await;
     }
 
@@ -308,20 +308,15 @@ impl Test {
                 .await;
             assert_eq!(self.report(view).await, 1);
         }
-        self.app
-            .call(move |d| d.set_title(w1, "new \0title").and(d.set_size(w1, 500, 400)))
-            .await
-            .expect("running")
-            .expect("alive");
-        self.close(w1).await;
+        self.eval(v1, "window.close()").await;
+        self.closed(w1).await;
         let gone = self
             .app
-            .call(move |d| d.set_title(w1, "x"))
+            .call(move |d| d.control(w1, WindowCommand::Show))
             .await
             .expect("running");
-        assert!(gone.is_err(), "a closed window takes no title");
-        self.eval(v2, "window.close()").await;
-        self.wait(&Event::WindowClosed(w2)).await;
+        assert!(gone.is_err(), "a closed window takes no commands");
+        self.close(w2).await;
     }
 
     async fn stress(&mut self) {
@@ -346,13 +341,12 @@ fn main() {
     let (event_tx, events) = mpsc::unbounded_channel();
     let (reports_tx, reports) = mpsc::unbounded_channel();
     let (aborted_tx, aborted) = mpsc::unbounded_channel();
-    let stream_ended = Arc::new(Mutex::new(0));
     let app = App::new(Options {
         app_id: "dev.krate.guitest".into(),
         handler: Arc::new(Site {
             reports: reports_tx,
             aborted: aborted_tx,
-            stream_ended: stream_ended.clone(),
+            chunk_read: Notify::new(),
         }),
         runtime: runtime.handle().clone(),
         on_event: Box::new(move |_, e| drop(event_tx.send(e))),
@@ -367,23 +361,41 @@ fn main() {
         events,
         reports,
         aborted,
-        stream_ended,
     };
     let handle = app.handle();
     let passed = Arc::new(AtomicBool::new(false));
     let done = passed.clone();
     runtime.spawn(async move {
         let run = tokio::spawn(async move {
-            test.page(started).await;
-            println!("test page ... ok");
-            test.navigation_lock().await;
-            println!("test navigation_lock ... ok");
-            test.abort().await;
-            println!("test abort ... ok");
-            test.two_windows().await;
-            println!("test two_windows ... ok");
-            test.stress().await;
-            println!("test stress ... ok");
+            // Arguments choose scenarios by name.
+            let only: Vec<String> = std::env::args().skip(1).collect();
+            let mut ran = 0;
+            macro_rules! run {
+                ($($name:ident $(($arg:expr))?),* $(,)?) => {$(
+                    let name = stringify!($name);
+                    if only.is_empty() || only.iter().any(|o| o == name) {
+                        let begun = Instant::now();
+                        test.$name($($arg)?).await;
+                        println!("test {name} ({} ms) ... ok", begun.elapsed().as_millis());
+                        ran += 1;
+                    }
+                )*};
+            }
+            run!(
+                page(started),
+                navigation_lock,
+                abort,
+                two_windows,
+                stress,
+                controls,
+                views,
+                release_and_restore,
+                clipboard,
+                dialogs,
+                menus,
+                context_menus,
+            );
+            assert!(ran > 0, "no scenario is called {only:?}");
         });
         done.store(run.await.is_ok(), Ordering::SeqCst);
         handle.quit();
@@ -396,5 +408,5 @@ fn main() {
         println!("test result: FAILED");
         std::process::exit(1);
     }
-    println!("test result: ok. 5 passed");
+    println!("test result: ok.");
 }
