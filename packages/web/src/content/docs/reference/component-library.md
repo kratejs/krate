@@ -22,7 +22,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `CardGrid` | Responsive grid of cards | `class`, `className`, `id` |
 | `LinkCard` | Card that renders as a link | `title`, `href`, `icon`, `class`, `className`, `id` |
 | `LinkButton` | Button that renders as a link | `href`, `variant`, `size`, `icon`, `iconPosition`, `class`, `className`, `id` |
-| `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `asChild`, and every `<button>` attribute |
+| `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `loading`, `asChild`, and every `<button>` attribute |
 | `Badge` | Small status/label pill (variants + sizes) | `variant`, `size`, `class`, `className`, `id` |
 | `Code` | Code block with highlighting that follows light and dark, also for text that changes at run time ([guide](/docs/guides/code-highlighting/)) | `lang`, `title`, `showCopy`, `highlight` |
 | `Aside` | Callout / aside box | `type`, `title`, `icon`, `class`, `className` |
@@ -236,6 +236,29 @@ that changes. A form that posts to a server route needs none of them:
   <Form.Submit>Order</Form.Submit>
 </Form>
 ```
+
+### Loading buttons
+
+`loading` puts a spinner over the label and makes the button ignore clicks and
+submits, Enter in a field included. The button keeps its size, its focus and its
+accessible name, and is marked `aria-busy` and `aria-disabled`.
+
+```tsx
+const [saving, setSaving] = createSignal(false);
+
+<Form onSubmit={async (e) => {
+  e.preventDefault();
+  setSaving(true);
+  await save(new FormData(e.currentTarget));
+  setSaving(false);
+}}>
+  <Form.Input name="title" />
+  <Form.Submit loading={saving()}>Save</Form.Submit>
+</Form>
+```
+
+It guards the button, not your server: a form can still be sent twice by other
+means, so keep the handler safe to repeat.
 
 ## Controlling overlays
 
