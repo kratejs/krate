@@ -375,6 +375,19 @@ pub struct HostOptions {
     pub env: Vec<(String, String)>,
 }
 
+/// Whether a plugin module describes a plugin compiled from Go: its factory
+/// gives `runtime: "go"`, or it uses `defineGoPlugin`.
+pub fn describes_go_plugin(source: &str) -> bool {
+    let code: String = source
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if matches!(c, '\'' | '`') { '"' } else { c })
+        .collect();
+    ["runtime:\"go\"", "\"runtime\":\"go\"", "defineGoPlugin("]
+        .iter()
+        .any(|m| code.contains(m))
+}
+
 impl PluginHost {
     /// The host of the config's module plugins, or None when there are
     /// none. Each module is loaded once to learn its hooks; a module that
@@ -412,10 +425,20 @@ impl PluginHost {
         let pool = pool::Pool::new(modules, &opts.root, opts.env.clone(), logger);
         let mut hooks = Vec::new();
         for (i, m) in pool.modules().iter().enumerate() {
-            hooks.push(
-                pool.hook_names(i)
-                    .map_err(|e| format!("community plugin {:?}: {e}", m.name))?,
-            );
+            let names = pool
+                .hook_names(i)
+                .map_err(|e| format!("community plugin {:?}: {e}", m.name))?;
+            // Its hooks are in a program this host does not run: the site
+            // would be built without them and nobody would know.
+            if names.is_empty()
+                && std::fs::read_to_string(&m.entry).is_ok_and(|s| describes_go_plugin(&s))
+            {
+                return Err(format!(
+                    "plugin {:?} is a Go binary plugin (runtime: \"go\"), which this version of Krate does not run; use a JavaScript or TypeScript plugin instead",
+                    m.name
+                ));
+            }
+            hooks.push(names);
         }
         Ok(Some(PluginHost {
             pool,

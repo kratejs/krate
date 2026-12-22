@@ -494,6 +494,38 @@ pub fn identity(root: &Path, runtime_dist: &Path, config: &krate_config::Config)
     h.finalize().to_hex().to_string()
 }
 
+/// Why the project's build cache should be cleared: another compiler wrote
+/// it, or its index cannot be read. None when it is usable or missing. A
+/// build with such a cache works (it starts over), but what the other
+/// compiler left takes up space.
+pub fn stale(root: &Path) -> Option<String> {
+    let dir = root.join(".krate/cache/build");
+    #[derive(Deserialize)]
+    struct Stamp {
+        krate: String,
+    }
+    if let Ok(data) = std::fs::read(dir.join("stamp.json"))
+        && let Ok(stamp) = serde_json::from_slice::<Stamp>(&data)
+    {
+        return Some(format!(
+            "it holds entries of krate v{} written in Go",
+            stamp.krate
+        ));
+    }
+    #[derive(Deserialize)]
+    struct Head {
+        version: u32,
+    }
+    match serde_json::from_slice::<Head>(&std::fs::read(dir.join("index.json")).ok()?) {
+        Ok(h) if h.version == VERSION => None,
+        Ok(h) => Some(format!(
+            "cache format {}, this version uses {VERSION}",
+            h.version
+        )),
+        Err(_) => Some("its index cannot be read".into()),
+    }
+}
+
 /// Whether the cache is turned off (`KRATE_NO_BUILD_CACHE` set to a
 /// value).
 pub fn disabled() -> bool {
@@ -503,6 +535,30 @@ pub fn disabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_of_another_compiler_is_stale() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join(".krate/cache/build");
+        assert_eq!(stale(t.path()), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(stale(t.path()), None);
+        let index = |text: &str| std::fs::write(dir.join("index.json"), text).unwrap();
+        index(
+            &serde_json::to_string(&Index {
+                version: VERSION,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        assert_eq!(stale(t.path()), None);
+        index(r#"{"version":1,"compiler":""}"#);
+        assert!(stale(t.path()).unwrap().contains("cache format 1"));
+        index("{");
+        assert!(stale(t.path()).unwrap().contains("cannot be read"));
+        std::fs::write(dir.join("stamp.json"), r#"{"krate":"0.5.0","schema":"9"}"#).unwrap();
+        assert!(stale(t.path()).unwrap().contains("v0.5.0"));
+    }
 
     #[test]
     fn sweeps_abandoned_packs_across_identity_changes() {

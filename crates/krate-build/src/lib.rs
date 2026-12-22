@@ -189,6 +189,8 @@ pub struct Builder {
     /// The `--mode` the .env files are selected by (KRATE_ENV); the
     /// environment's KRATE_ENV or NODE_ENV, or the build's mode, when None.
     pub env_mode: Option<String>,
+    /// Also print what plugins log for debugging (`KRATE_VERBOSE` does too).
+    pub verbose: bool,
 }
 
 impl Builder {
@@ -205,6 +207,7 @@ impl Builder {
             root,
             dev_mode: false,
             env_mode: None,
+            verbose: false,
         }
     }
 
@@ -1273,7 +1276,8 @@ impl Builder {
         if !env.iter().any(|(k, v)| k == "NODE_ENV" && !v.is_empty()) {
             env.push(("NODE_ENV".into(), "production".into()));
         }
-        let verbose = std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
+        let verbose =
+            self.verbose || std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
         plugins::PluginHost::new(
             &self.config.plugins,
             plugins::HostOptions {
@@ -1701,6 +1705,44 @@ impl Builder {
             write("llms-full.txt", &full)?;
         }
         Ok(())
+    }
+
+    /// Writes the type declarations a build writes, without building (`krate
+    /// types`): the routes found on disk, a dynamic one by its pattern, and
+    /// the content collections, which are validated. Plugins do not run, so
+    /// pages they generate are left out. Returns what was found wrong; the
+    /// declarations are written whatever the content holds.
+    pub fn generate_types(&self) -> Vec<Diagnostic> {
+        let scan = routes::scan(&self.pages_dir());
+        let mut diagnostics = scan.diagnostics;
+        let typed: Vec<site::TypedRoute> = scan
+            .routes
+            .iter()
+            .filter(|r| !matches!(r.kind, PageKind::Status(_)))
+            .map(|r| site::TypedRoute {
+                pattern: r.pattern.clone(),
+                source: self.rel(&r.source),
+                mode: "ssg".into(),
+            })
+            .collect();
+        let collections = content::collections(&self.config);
+        if !collections.is_empty() {
+            let env = markdown::MarkdownEnv::new(
+                &self.config,
+                &self.root,
+                Arc::new(krate_highlight::Registry::new()),
+                None,
+            );
+            let (content, found) = content::Content::load(&self.root, &collections, &env);
+            diagnostics.extend(found);
+            if let Err(e) = self.write_content_types(&content) {
+                diagnostics.extend(e.diagnostics);
+            }
+        }
+        if let Err(e) = write_route_types(&self.root, &typed, !collections.is_empty()) {
+            diagnostics.push(Diagnostic::error(e.to_string()));
+        }
+        diagnostics
     }
 
     /// `.krate/types/content.d.ts` and the ambient `krate/content`

@@ -217,6 +217,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let mut builder = Builder::for_project(&root, opts.config.clone());
     builder.dev_mode = true;
     builder.env_mode = opts.env_mode.clone();
+    builder.verbose = opts.verbose;
     let session = Arc::new(
         DevSession::open(builder, out.clone())
             .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
