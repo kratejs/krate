@@ -397,6 +397,49 @@ pub(crate) fn portable_segment(p: &str) -> bool {
     !device
 }
 
+/// The path of a page's files for a URL path. `krate dev` renders URLs no one
+/// listed, whose segments may not be file names on Windows: those have the
+/// characters in question percent-encoded, on every system.
+pub fn storable_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // A segment that looks encoded is encoded too, so no two URLs share a file.
+    let encoded = |s: &str| {
+        s.as_bytes()
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
+    };
+    let kept = |s: &str| s.is_empty() || (portable_segment(s) && !encoded(s));
+    if path.split('/').all(kept) {
+        return path.into();
+    }
+    let segments: Vec<String> = path
+        .split('/')
+        .map(|s| {
+            if kept(s) {
+                return s.to_owned();
+            }
+            let mut out = String::with_capacity(s.len() + 8);
+            for (i, c) in s.char_indices() {
+                let end = i + c.len_utf8() == s.len();
+                let device = i == 0 && !portable_segment(s) && portable_segment(&format!("_{s}"));
+                if c.is_control()
+                    || matches!(c, '%' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    || (end && matches!(c, '.' | ' '))
+                    || device
+                {
+                    let mut utf8 = [0; 4];
+                    for b in c.encode_utf8(&mut utf8).bytes() {
+                        out.push_str(&format!("%{b:02X}"));
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        })
+        .collect();
+    segments.join("/").into()
+}
+
 fn param_text(v: &serde_json::Value) -> Result<String, String> {
     match v {
         serde_json::Value::String(s) => Ok(s.clone()),
@@ -581,5 +624,25 @@ mod tests {
                 .message
                 .contains("are both the page for /about")
         );
+    }
+
+    #[test]
+    fn urls_have_files_on_every_system() {
+        for same in ["/", "/blog/a", "/caf\u{e9} 50%/[slug]", "/a/"] {
+            assert_eq!(storable_path(same), same);
+        }
+        for (url, file) in [
+            ("/a\"<", "/a%22%3C"),
+            ("/a%22", "/a%2522"),
+            ("/con/x", "/%63on/x"),
+            ("/NUL.txt", "/%4EUL.txt"),
+            ("/a./b ", "/a%2E/b%20"),
+            ("/\u{1}?", "/%01%3F"),
+            ("/c:/..", "/c%3A/.%2E"),
+        ] {
+            let stored = storable_path(url);
+            assert_eq!(stored, file);
+            assert!(stored.split('/').skip(1).all(portable_segment), "{stored}");
+        }
     }
 }

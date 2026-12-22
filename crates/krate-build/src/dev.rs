@@ -758,7 +758,7 @@ impl DevSession {
                 slug: slug_of(&r.rel, if dynamic && !template { path } else { "" }),
                 source: r.source.clone(),
                 layouts: r.layouts.clone(),
-                html_file: r.html_file(&page_path),
+                html_file: r.html_file(&crate::routes::storable_path(&page_path)),
                 props,
                 pattern: dynamic.then(|| r.pattern.clone()),
             },
