@@ -2927,3 +2927,36 @@ mod tests {
         assert_eq!(at("Box"), (barrel.clone(), "Box".into()));
     }
 }
+
+#[test]
+fn extracted_server_layout_binds_only_implicit_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("button.tsx"),
+        "export default function Button(){return <button/>}",
+    )
+    .unwrap();
+    let layout = root.join("_layout.tsx");
+    let tiers = TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+    for (binding, implicit) in [("", true), ("function Head(){return null}", false)] {
+        let source = format!(
+            "import Button from './button'; {binding} export default function Layout() {{ return <><Head/><Button/></>; }}"
+        );
+        let extracted = extract_with(
+            &layout.to_string_lossy(),
+            &source,
+            &tiers,
+            &|_, _| true,
+            &|_, _| None,
+        );
+        assert_eq!(extracted.islands.len(), 1);
+        assert_eq!(
+            extracted
+                .code
+                .unwrap()
+                .contains("import { Head } from \"@krate/runtime/server\""),
+            implicit
+        );
+    }
+}
