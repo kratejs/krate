@@ -10,6 +10,7 @@ mod clipboard;
 mod context;
 mod dialogs;
 mod downloads;
+pub mod media;
 mod menus;
 pub mod notify;
 mod page;

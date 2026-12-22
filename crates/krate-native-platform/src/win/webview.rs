@@ -274,6 +274,7 @@ fn set_up(
         }
 
         super::downloads::watch(&page, view)?;
+        super::media::watch(&page, view)?;
 
         let loaded = move |_, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
             com(|core| {

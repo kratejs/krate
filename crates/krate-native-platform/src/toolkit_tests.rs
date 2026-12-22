@@ -334,6 +334,7 @@ fn app(keep_alive: bool) -> App {
             EVENTS.with(|all| all.borrow_mut().push(text));
         }),
         choose_download: Arc::new(|_| Box::pin(async { None })),
+        decide_permission: Arc::new(|_| Box::pin(async { false })),
         debug: false,
         memory: Default::default(),
         features: Default::default(),

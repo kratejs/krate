@@ -7,7 +7,7 @@ use super::drops::{self, Drag};
 use super::ffi::{NULL, Ptr, cstr, text};
 use super::page::{self, PageControls};
 use super::panes::Paned;
-use super::{Gtk, Owned, api, ask, callback, connect, context, memory, next};
+use super::{Gtk, Owned, api, ask, callback, connect, context, media, memory, next};
 use crate::chrome::{Feature, Look, TitleBar};
 use crate::layout::Layout;
 use crate::menu::ContextPolicy;
@@ -250,6 +250,7 @@ impl Gtk {
         context::watch(view);
         chrome::watch(view);
         page::watch(view);
+        media::watch(view);
     }
 
     fn new_view(&self) -> Result<Rc<View>> {

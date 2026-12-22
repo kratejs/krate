@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use super::downloads::Downloads;
 use super::fs::Scope;
+use super::media::Media;
 use super::shortcut::Handles;
 use super::topic::Topic;
 use crate::windows::{ViewInfo, Windows};
@@ -34,6 +35,7 @@ pub struct Desk {
     pub download_events: Arc<Topic>,
     pub find_events: Arc<Topic>,
     pub downloads: Downloads,
+    pub media: Media,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
 }
@@ -78,10 +80,9 @@ pub fn platform_error(e: Error) -> HostError {
 }
 
 impl Desk {
-    pub fn new(windows: Arc<Windows>, files: Arc<Scope>) -> Arc<Self> {
+    pub fn new(windows: Arc<Windows>, files: Arc<Scope>, media: Media) -> Arc<Self> {
         Arc::new(Self {
             app: OnceLock::new(),
-            windows,
             files,
             window_events: Topic::new(),
             view_events: Topic::new(),
@@ -93,6 +94,8 @@ impl Desk {
             download_events: Topic::new(),
             find_events: Topic::new(),
             downloads: Downloads::default(),
+            media,
+            windows,
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
         })
@@ -180,6 +183,11 @@ impl Desk {
         });
     }
 
+    /// Drops what a window or view had that is gone.
+    fn gone(&self, id: &str) {
+        self.media.forget(id);
+    }
+
     /// Takes the platform's events, on the main thread. Pages hear of a view
     /// or window that closed before its id becomes free again.
     pub fn event(&self, event: &Event) {
@@ -193,6 +201,9 @@ impl Desk {
                     });
                 }
                 if *kind == WindowEventKind::Closed {
+                    for v in views.iter().filter(|v| v.on == *window) {
+                        self.gone(&v.id);
+                    }
                     self.windows.window_closed(*window);
                 }
             }
@@ -206,6 +217,9 @@ impl Desk {
                     });
                 }
                 if matches!(kind, ViewEventKind::Removed | ViewEventKind::Closed) {
+                    if let Some(v) = views.iter().find(|v| v.view == *view) {
+                        self.gone(&v.id);
+                    }
                     self.windows.view_closed(*view);
                 }
             }

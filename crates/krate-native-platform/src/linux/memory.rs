@@ -182,6 +182,30 @@ pub fn new_context(options: &Options) -> Result<Ptr> {
     }
 }
 
+/// Lets pages capture when they do. A test has made-up devices.
+fn allow_capture(options: &Options, settings: Ptr) {
+    let w = &api().webkit;
+    let mock = std::env::var_os("KRATE_NATIVE_MOCK_CAPTURE").is_some_and(|v| !v.is_empty());
+    if !mock && !options.features.webrtc {
+        return;
+    }
+    let mock = w
+        .webkit_settings_set_enable_mock_capture_devices
+        .filter(|_| mock);
+    for set in [
+        w.webkit_settings_set_enable_media,
+        w.webkit_settings_set_enable_media_stream,
+        w.webkit_settings_set_enable_webrtc,
+        mock,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        // SAFETY: the settings of a live view.
+        unsafe { set(settings, 1) };
+    }
+}
+
 /// Sets up the engine features of one webview.
 pub fn apply_settings(options: &Options, view: Ptr) {
     let w = &api().webkit;
@@ -195,6 +219,7 @@ pub fn apply_settings(options: &Options, view: Ptr) {
         (w.webkit_settings_set_enable_developer_extras)(settings, c_int::from(options.debug));
     }
     if options.memory == MemoryProfile::Performance {
+        allow_capture(options, settings);
         return;
     }
     let f = &options.features;
@@ -220,4 +245,5 @@ pub fn apply_settings(options: &Options, view: Ptr) {
             unsafe { set(settings, c_int::from(on)) };
         }
     }
+    allow_capture(options, settings);
 }

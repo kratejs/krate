@@ -17,6 +17,7 @@ use crate::download::{ChooseDownload, Download};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindEvent, FindOptions, PdfOptions};
+use crate::permission::DecidePermission;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::{TrayEvent, TrayIcon};
@@ -159,6 +160,8 @@ pub struct Options {
     pub on_event: Box<dyn Fn(&dyn Desktop, Event)>,
     /// Finds the place for a file a page downloads.
     pub choose_download: ChooseDownload,
+    /// Decides whether a page may use the camera and the like.
+    pub decide_permission: DecidePermission,
     /// Turns the webview's developer tools on.
     pub debug: bool,
     pub memory: MemoryProfile,

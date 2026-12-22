@@ -38,6 +38,11 @@ impl Topic {
         }
     }
 
+    /// How many listen now.
+    pub fn listeners(&self) -> usize {
+        self.live.receiver_count()
+    }
+
     /// Publishes an event that may come before any page can listen, such as
     /// the click that started the app. The next listener gets it.
     pub fn publish_kept<T: Serialize + ?Sized>(&self, event: &T) {

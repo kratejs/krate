@@ -136,6 +136,7 @@ library!(GObject, "libgobject-2.0.so.0", "libglib2.0-0" {
     fn g_signal_connect_data(Ptr, Str, Callback, Ptr, Ptr, c_int) -> u64;
     fn g_object_ref(Ptr) -> Ptr;
     fn g_object_unref(Ptr);
+    fn g_type_check_instance_is_a(Ptr, usize) -> c_int;
 } optional {});
 
 library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
@@ -420,8 +421,19 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_view_execute_editing_command_with_argument(Ptr, Str, Str);
     fn webkit_web_view_get_inspector(Ptr) -> Ptr;
     fn webkit_web_inspector_show(Ptr);
+    fn webkit_permission_request_allow(Ptr);
+    fn webkit_permission_request_deny(Ptr);
+    fn webkit_user_media_permission_request_get_type() -> usize;
+    fn webkit_geolocation_permission_request_get_type() -> usize;
+    fn webkit_notification_permission_request_get_type() -> usize;
+    fn webkit_device_info_permission_request_get_type() -> usize;
+    fn webkit_user_media_permission_is_for_audio_device(Ptr) -> c_int;
+    fn webkit_user_media_permission_is_for_video_device(Ptr) -> c_int;
+    fn webkit_user_media_permission_is_for_display_device(Ptr) -> c_int;
     variadic fn webkit_website_data_manager_new(Str) -> Ptr;
 } optional {
+    fn webkit_clipboard_permission_request_get_type() -> usize;
+    fn webkit_settings_set_enable_mock_capture_devices(Ptr, c_int);
     fn webkit_cookie_manager_get_all_cookies(Ptr, Ptr, Option<ReadyFn>, Ptr);
     fn webkit_cookie_manager_get_all_cookies_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
     fn webkit_memory_pressure_settings_new() -> Ptr;

@@ -11,6 +11,7 @@ mod cookies;
 mod downloads;
 mod everywhere;
 mod input;
+mod permissions;
 mod system_ui;
 mod views;
 
@@ -26,6 +27,7 @@ use krate_native_platform::{
     App, AppHandle, Body, Event, Handler, ORIGIN, Options, Request, Response, ResponseFuture,
     ViewEventKind, ViewRef, WindowCommand, WindowEventKind, WindowOptions, WindowRef,
 };
+use krate_native_proto::manifest::Features;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::timeout;
@@ -407,7 +409,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 18] = [
+const SCENARIOS: [&str; 19] = [
     "page",
     "navigation_lock",
     "abort",
@@ -426,6 +428,7 @@ const SCENARIOS: [&str; 18] = [
     "downloads",
     "cookies",
     "contents",
+    "permissions",
 ];
 
 /// Runs every scenario in a process of its own.
@@ -475,6 +478,10 @@ fn main() {
     if only.is_empty() {
         run_all();
     }
+    let permissions = only.iter().any(|o| o == "permissions");
+    if permissions {
+        permissions::made_up_devices();
+    }
     #[cfg(windows)]
     input::start();
     let started = *STARTED.get_or_init(Instant::now);
@@ -499,9 +506,13 @@ fn main() {
             drop(event_tx.send(e));
         }),
         choose_download: downloads::chooser(),
+        decide_permission: permissions::decider(),
         debug: true,
         memory: Default::default(),
-        features: Default::default(),
+        features: Features {
+            webrtc: permissions,
+            ..Features::default()
+        },
         keep_alive: true,
         agent: false,
     })
@@ -550,6 +561,7 @@ fn main() {
                 downloads,
                 cookies,
                 contents,
+                permissions,
             );
             assert!(ran > 0, "no scenario is called {only:?}");
         });

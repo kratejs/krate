@@ -17,16 +17,18 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKDownload, WKFrameInfo, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKOpenPanelParameters, WKProcessPool, WKUIDelegate, WKWebView,
-    WKWebViewConfiguration,
+    WKNavigationResponsePolicy, WKOpenPanelParameters, WKProcessPool, WKSecurityOrigin,
+    WKUIDelegate, WKWebView, WKWebViewConfiguration,
 };
 
 use super::scheme::SchemeHandler;
 use super::window::native_rect;
-use super::{Mac, callback, downloads};
+use super::{Mac, callback, downloads, media};
 use crate::download::is_attachment;
 use crate::layout::Rect;
 use crate::menu::{ContextClick, ContextMode, PageCommand};
+use crate::permission::Kind;
+use crate::permission::mac::{DENY, GRANT, SCREEN_DENY, SCREEN_PROMPT, capture_kinds};
 use crate::toolkit::{Core, Evaluated, Native};
 use crate::{Error, Event, Options, Result, ViewRef, hit, origin};
 use krate_native_proto::manifest::MemoryProfile;
@@ -199,12 +201,81 @@ define_class!(
             }
         }
     }
+
+    // WebKit asks for the screen, and older ones for the location, with
+    // methods that are not in the protocol. All of them take the decision as
+    // a number.
+    impl PageDelegate {
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn wants_capture(
+            &self,
+            _: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            capture: isize,
+            decision: &DynBlock<dyn Fn(isize)>,
+        ) {
+            self.wants(origin, capture_kinds(capture), [GRANT, DENY], decision);
+        }
+
+        #[unsafe(method(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:))]
+        fn wants_screen(
+            &self,
+            _: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            _audio: bool,
+            decision: &DynBlock<dyn Fn(isize)>,
+        ) {
+            let answers = [SCREEN_PROMPT, SCREEN_DENY];
+            self.wants(origin, vec![Kind::Screen], answers, decision);
+        }
+
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn wants_location(
+            &self,
+            _: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            decision: &DynBlock<dyn Fn(isize)>,
+        ) {
+            self.wants(origin, vec![Kind::Location], [GRANT, DENY], decision);
+        }
+
+        #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn wants_location_early(
+            &self,
+            _: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            decision: &DynBlock<dyn Fn(isize)>,
+        ) {
+            self.wants(origin, vec![Kind::Location], [GRANT, DENY], decision);
+        }
+    }
 );
 
 impl PageDelegate {
     fn new(mtm: MainThreadMarker, view: ViewRef) -> Retained<Self> {
         // SAFETY: the initializer of NSObject.
         unsafe { msg_send![super(Self::alloc(mtm).set_ivars(view)), init] }
+    }
+
+    fn wants(
+        &self,
+        origin: &WKSecurityOrigin,
+        kinds: Vec<Kind>,
+        answers: [isize; 2],
+        decision: &DynBlock<dyn Fn(isize)>,
+    ) {
+        let asked = callback(false, |core| {
+            media::asked(core, *self.ivars(), origin, kinds, answers, decision);
+            true
+        });
+        // WebKit insists on an answer.
+        if !asked {
+            decision.call((answers[1],));
+        }
     }
 
     fn failed(&self, error: &NSError) {
@@ -365,6 +436,10 @@ fn configure(
             let key = NSString::from_str("developerExtrasEnabled");
             preferences.setValue_forKey(Some(&yes), &key);
         }
+        let mock = std::env::var_os("KRATE_NATIVE_MOCK_CAPTURE").is_some_and(|v| !v.is_empty());
+        if mock && preferences.respondsToSelector(sel!(_setMockCaptureDevicesEnabled:)) {
+            let () = msg_send![&*preferences, _setMockCaptureDevicesEnabled: true];
+        }
         if o.memory == MemoryProfile::Performance {
             return config;
         }
@@ -381,7 +456,7 @@ fn configure(
         }
         switch_off!(!o.features.webgl, _setWebGLEnabled:);
         switch_off!(!o.features.webaudio, _setWebAudioEnabled:);
-        switch_off!(!o.features.webrtc, _setMediaDevicesEnabled:);
+        switch_off!(!o.features.webrtc && !mock, _setMediaDevicesEnabled:);
         switch_off!(true, _setUsesPageCache:);
         config
     }

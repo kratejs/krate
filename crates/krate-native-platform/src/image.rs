@@ -50,7 +50,8 @@ impl Image {
     }
 
     /// The pixels of cairo: words of alpha, red, green and blue, the colors
-    /// multiplied by alpha. An `opaque` one does not set alpha.
+    /// multiplied by alpha. An `opaque` one does not set alpha. Those of GDI
+    /// are the same.
     #[cfg(target_endian = "little")]
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn from_cairo(data: &[u8], width: usize, stride: usize, opaque: bool) -> Self {
@@ -88,6 +89,47 @@ impl Image {
         writer.write_image_data(&self.rgba).map_err(bad)?;
         writer.finish().map_err(bad)?;
         Ok(out)
+    }
+
+    /// At most `width` pixels wide, in the same proportions. Each pixel is the
+    /// average of those it stands for.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn shrink(self, width: u32) -> Self {
+        if width == 0 || self.width <= width {
+            return self;
+        }
+        let (from_w, from_h) = (self.width as usize, self.height as usize);
+        let to_w = width as usize;
+        let to_h = (from_h * to_w / from_w).max(1);
+        let span = |n: usize, from: usize, to: usize| {
+            let start = n * from / to;
+            start..((n + 1) * from / to).max(start + 1)
+        };
+        let mut rgba = Vec::with_capacity(to_w * to_h * 4);
+        for y in 0..to_h {
+            for x in 0..to_w {
+                // The colors count as much as they can be seen.
+                let (mut sum, mut alpha, mut count) = ([0u64; 3], 0u64, 0u64);
+                for row in span(y, from_h, to_h) {
+                    for column in span(x, from_w, to_w) {
+                        let at = (row * from_w + column) * 4;
+                        let a = u64::from(self.rgba[at + 3]);
+                        for (s, c) in sum.iter_mut().zip(&self.rgba[at..at + 3]) {
+                            *s += u64::from(*c) * a;
+                        }
+                        alpha += a;
+                        count += 1;
+                    }
+                }
+                rgba.extend(sum.map(|s| (s / alpha.max(1)) as u8));
+                rgba.push((alpha / count) as u8);
+            }
+        }
+        Self {
+            width,
+            height: to_h as u32,
+            rgba,
+        }
     }
 
     pub fn pixels(&self) -> impl Iterator<Item = [u8; 4]> {
@@ -138,6 +180,30 @@ pub(crate) mod tests {
         writer.write_image_data(data).expect("pixels");
         drop(writer);
         out
+    }
+
+    #[test]
+    fn a_picture_shrinks_to_averages() {
+        let picture = Image {
+            width: 4,
+            height: 2,
+            rgba: [
+                [100, 0, 0, 255],
+                [200, 0, 0, 255],
+                [9, 9, 9, 0],
+                [50, 60, 70, 255],
+                [100, 0, 0, 255],
+                [200, 0, 0, 255],
+                [9, 9, 9, 0],
+                [50, 60, 70, 255],
+            ]
+            .concat(),
+        };
+        let small = picture.clone().shrink(2);
+        assert_eq!((small.width, small.height), (2, 1));
+        assert_eq!(small.rgba, [150, 0, 0, 255, 50, 60, 70, 127]);
+        assert_eq!(picture.clone().shrink(4), picture);
+        assert_eq!(picture.clone().shrink(1).height, 1);
     }
 
     #[test]

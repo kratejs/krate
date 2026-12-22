@@ -27,6 +27,7 @@ use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
 use crate::sdk::fs::Scope;
+use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
 use crate::sdk::shortcut::ShortcutArea;
 use crate::sdk::tray::TrayArea;
@@ -174,7 +175,9 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     };
     let dirs = Arc::new(AppDirs::find(&info.id)?);
     let files = Scope::of_app(&dirs).map_err(|e| format!("the app's directories: {e}"))?;
-    let desk = Desk::new(windows.clone(), Arc::new(files));
+    let decisions = dirs.data.join("permissions.json");
+    let media = Media::new(&info.name, m.media.as_ref(), Some(decisions));
+    let desk = Desk::new(windows.clone(), Arc::new(files), media);
     let db = Database::of_app(&dirs);
     let mut areas = sdk::permission::area(windows.permissions().clone());
     areas.extend(sdk::os::area(&info, &dirs));
@@ -187,6 +190,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     areas.extend(sdk::cookies::area(&desk));
     areas.extend(sdk::downloads::area(&desk));
     areas.extend(sdk::page::area(&desk));
+    areas.extend(sdk::media::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();
@@ -378,6 +382,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         handler: shell.clone(),
         runtime: runtime.handle().clone(),
         choose_download: shell.desk.chooser(),
+        decide_permission: shell.desk.permission_decider(),
         on_event: Box::new(move |_, event| {
             if let Event::NavigationBlocked { url, .. } = &event {
                 log(format_args!("blocked navigation to {url:?}"));

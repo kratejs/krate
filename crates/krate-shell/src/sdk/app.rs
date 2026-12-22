@@ -246,7 +246,7 @@ fn supports(desk: &Desk, capability: &str) -> bool {
         "window:alwaysOnTop" | "window:position" => native && !wayland,
         "window:fullscreen" | "window:frameless" | "window:release" | "dialog" | "menu"
         | "clipboard" | "clipboard:image" | "clipboard:files" | "clipboard:html"
-        | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" => native,
+        | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" | "media" => native,
         _ => false,
     }
 }

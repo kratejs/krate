@@ -16,7 +16,7 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
-bytes = "1"
+bytes = { version = "1", features = ["serde"] }
 http = "1"
 krate-native-proto.workspace = true
 png = "0.18"
@@ -145,6 +145,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKNavigationResponse",
     "WKPreferences",
     "WKProcessPool",
+    "WKSecurityOrigin",
     "WKSnapshotConfiguration",
     "WKUIDelegate",
     "WKOpenPanelParameters",
@@ -170,6 +171,7 @@ windows = { version = "0.62", features = [
     "Win32_Security_Credentials",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_Packaging_Appx",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",

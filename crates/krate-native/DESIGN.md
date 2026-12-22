@@ -222,7 +222,7 @@ the code of its stage.
 | Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
 | Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
 | Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
-| Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | open |
+| Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | done |
 | `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | done |
 | Product names cannot inject into package files | `krate-native::pkg` | `TestProductNameCannotInjectOrEscape` | open |
 
@@ -287,7 +287,7 @@ system yet.
 | downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI`, `schemedl_test` | done (`krate-native-platform/tests/it/downloads.rs`) | partial (CI) | partial (CI) |
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | done (`krate-native-platform/tests/it/cookies.rs`) | partial (CI) | partial (CI) |
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | done (`krate-native-platform/tests/it/contents.rs`; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) |
-| media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | open | open | open |
+| media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | done (`krate-native-platform/tests/it/permissions.rs` with devices WebKit makes up; the camera portal against one of the test) | partial (CI; a real camera and the questions of the system need a hand) | partial (CI; the picker for the screen needs a hand) |
 | port | 5 | `sdk/port` | `broker_test` | open | open | open |
 | worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | open | open | open |
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | open | open | open |
@@ -383,6 +383,10 @@ system yet.
   session bind its shortcuts only once. Go binds again in the first one.
 - On Windows a click on a notification reaches the running app over a named pipe
   and not as a window message, so it works in the same way as a second launch.
+- macOS: WebKit asks for the location with a private method in the versions
+  that lack the public one, so the delegate answers both.
+- The camera, microphone and location frameworks of macOS are loaded when an app
+  first asks about them.
 
 ## 10. Order of work
 

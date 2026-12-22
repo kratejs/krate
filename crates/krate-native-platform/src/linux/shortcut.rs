@@ -501,12 +501,12 @@ impl Shortcuts {
 
 #[cfg(test)]
 mod tests {
+    use super::portal::fake::respond;
     use super::*;
     use std::sync::Arc;
     use tokio::sync::mpsc;
     use zbus::message::Header;
     use zbus::object_server::SignalEmitter;
-    use zbus::zvariant::OwnedValue;
 
     fn keys(text: &str) -> Shortcut {
         Shortcut::parse(text).expect("keys")
@@ -532,28 +532,7 @@ mod tests {
     /// A portal whose user allows everything but the name "no".
     struct Fake(mpsc::UnboundedSender<String>);
 
-    type Given = HashMap<String, OwnedValue>;
-
-    async fn respond(
-        bus: &Connection,
-        to: &Header<'_>,
-        options: &Given,
-        code: u32,
-        results: Given,
-    ) {
-        let text = |v: &OwnedValue| String::try_from(v.try_clone().expect("a copy")).expect("text");
-        let sender = to
-            .sender()
-            .expect("a sender")
-            .trim_start_matches(':')
-            .replace('.', "_");
-        let token = text(&options["handle_token"]);
-        let path = format!("{}/request/{sender}/{token}", portal::PATH);
-        let interface = "org.freedesktop.portal.Request";
-        let body = (code, results);
-        let sent = bus.emit_signal(None::<&str>, path, interface, "Response", &body);
-        sent.await.expect("sent");
-    }
+    type Given = portal::Answer;
 
     #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
     impl Fake {

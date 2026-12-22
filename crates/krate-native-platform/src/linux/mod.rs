@@ -14,6 +14,7 @@ mod downloads;
 mod drops;
 mod ffi;
 mod later;
+pub mod media;
 mod memory;
 mod menus;
 pub mod notify;
