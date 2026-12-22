@@ -84,9 +84,18 @@ impl<'a> Gen<'a> {
         Expression::new_call_expression(SPAN, callee, None, args, false, self)
     }
 
+    /// `object.name`, or `object["name"]` when the name is no identifier.
     pub fn member(&self, object: Expression<'a>, name: &str) -> Expression<'a> {
+        if !is_identifier_name(name) {
+            return self.computed(object, self.str(name));
+        }
         let prop = IdentifierName::new(SPAN, self.ident(name), self);
         Expression::new_static_member_expression(SPAN, object, prop, false, self)
+    }
+
+    /// `object[key]`
+    pub fn computed(&self, object: Expression<'a>, key: Expression<'a>) -> Expression<'a> {
+        Expression::new_computed_member_expression(SPAN, object, key, false, self)
     }
 
     pub fn index(&self, object: Expression<'a>, i: f64) -> Expression<'a> {

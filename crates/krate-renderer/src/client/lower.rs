@@ -58,14 +58,22 @@ pub(crate) enum Bind<'a> {
     Rest {
         base: Ident<'a>,
         path: Vec<PathSeg<'a>>,
-        omit: Vec<Ident<'a>>,
+        /// The keys the pattern takes, as expressions.
+        omit: Vec<&'a Expression<'a>>,
     },
 }
 
+/// A step from a destructured value to a name in its pattern.
 #[derive(Clone, Debug)]
 pub(crate) enum PathSeg<'a> {
     Key(Ident<'a>),
+    /// `[key]: x`
+    Computed(&'a Expression<'a>),
     Index(u32),
+    /// `...rest` of an array pattern, from this index.
+    From(u32),
+    /// `x = default`
+    Default(&'a Expression<'a>),
 }
 
 /// A render function being lowered.
@@ -324,14 +332,8 @@ impl<'a, 's> Lower<'a, 's> {
                 }
             }
             Bind::Member { base, path } => {
-                let mut e = g.call(g.id(base.as_str()), vec![]);
-                for seg in path {
-                    e = match seg {
-                        PathSeg::Key(k) => g.member(e, k.as_str()),
-                        PathSeg::Index(i) => g.index(e, f64::from(*i)),
-                    };
-                }
-                e
+                let (base, path) = (*base, path.clone());
+                self.read_path(base, &path)
             }
             Bind::GetterDefault { base, default } => {
                 let read = g.call(g.id(base.as_str()), vec![]);
@@ -341,18 +343,57 @@ impl<'a, 's> Lower<'a, 's> {
                 self.g.call(f, vec![read, thunk])
             }
             Bind::Rest { base, path, omit } => {
-                let mut e = g.call(g.id(base.as_str()), vec![]);
-                for seg in path {
-                    e = match seg {
-                        PathSeg::Key(k) => g.member(e, k.as_str()),
-                        PathSeg::Index(i) => g.index(e, f64::from(*i)),
-                    };
-                }
-                let omit = g.array(omit.iter().map(|k| g.str(k.as_str())).collect());
+                let (base, path) = (*base, path.clone());
+                let omit = g.array(omit.iter().map(|k| self.clone_expr(k)).collect());
+                let e = self.read_path(base, &path);
                 let f = self.cl("rest");
                 self.g.call(f, vec![e, omit])
             }
         })
+    }
+
+    /// `base()` and the steps of a pattern after it.
+    fn read_path(&mut self, base: Ident<'a>, path: &[PathSeg<'a>]) -> Expression<'a> {
+        let mut e = self.g.call(self.g.id(base.as_str()), vec![]);
+        for seg in path {
+            e = match seg {
+                PathSeg::Key(k) => self.g.member(e, k.as_str()),
+                PathSeg::Computed(k) => self.g.computed(e, self.clone_expr(k)),
+                PathSeg::Index(i) => self.g.index(e, f64::from(*i)),
+                PathSeg::From(i) => {
+                    let slice = self.g.member(e, "slice");
+                    self.g.call(slice, vec![self.g.num(f64::from(*i))])
+                }
+                PathSeg::Default(d) => {
+                    let default = self.thunk(self.clone_expr(d));
+                    let f = self.cl("dflt");
+                    self.g.call(f, vec![e, default])
+                }
+            };
+        }
+        e
+    }
+
+    /// A lowered copy of an expression in a pattern (a default, a computed
+    /// key), which every read of the name repeats.
+    fn pattern_expr(&mut self, e: &Expression<'a>) -> &'a Expression<'a> {
+        let e = self.clone_expr(e);
+        let e = self.lowered(e);
+        self.alloc().alloc(e)
+    }
+
+    /// The step a property of an object pattern takes, and its key for
+    /// `...rest`.
+    fn pattern_key(&mut self, key: &PropertyKey<'a>) -> (PathSeg<'a>, &'a Expression<'a>) {
+        if let Some(name) = key.static_name()
+            && let Some(name) = name.as_str()
+        {
+            let name = self.g.ident(name);
+            let omit = self.g.str(name.as_str());
+            return (PathSeg::Key(name), self.alloc().alloc(omit));
+        }
+        let key = self.pattern_expr(key.to_expression());
+        (PathSeg::Computed(key), key)
     }
 
     // Dynamic analysis.
@@ -410,17 +451,10 @@ impl<'a, 's> Lower<'a, 's> {
             BindingPattern::ObjectPattern(o) => {
                 let mut taken = Vec::new();
                 for p in &o.properties {
-                    let Some(name) = p
-                        .key
-                        .static_name()
-                        .and_then(|n| n.as_str().map(str::to_owned))
-                    else {
-                        continue;
-                    };
-                    let key = self.g.ident(&name);
+                    let (step, key) = self.pattern_key(&p.key);
                     taken.push(key);
                     let mut sub = path.clone();
-                    sub.push(PathSeg::Key(key));
+                    sub.push(step);
                     self.bind_pattern_from(&p.value, base, sub);
                 }
                 if let Some(rest) = &o.rest
@@ -446,8 +480,18 @@ impl<'a, 's> Lower<'a, 's> {
                     sub.push(PathSeg::Index(i as u32));
                     self.bind_pattern_from(el, base, sub);
                 }
+                if let Some(rest) = &a.rest {
+                    let mut sub = path;
+                    sub.push(PathSeg::From(a.elements.len() as u32));
+                    self.bind_pattern_from(&rest.argument, base, sub);
+                }
             }
-            BindingPattern::AssignmentPattern(ap) => self.bind_pattern_from(&ap.left, base, path),
+            BindingPattern::AssignmentPattern(ap) => {
+                let default = self.pattern_expr(&ap.right);
+                let mut path = path;
+                path.push(PathSeg::Default(default));
+                self.bind_pattern_from(&ap.left, base, path);
+            }
         }
     }
 
@@ -863,21 +907,14 @@ impl<'a, 's> Lower<'a, 's> {
             BindingPattern::ObjectPattern(o) => {
                 let mut taken = Vec::new();
                 for p in &o.properties {
-                    let Some(name) = p
-                        .key
-                        .static_name()
-                        .and_then(|n| n.as_str().map(str::to_owned))
-                    else {
-                        continue;
-                    };
-                    let key = self.g.ident(&name);
-                    taken.push(key);
+                    let (step, omit) = self.pattern_key(&p.key);
+                    taken.push(omit);
                     let (target, default) = match &p.value {
                         BindingPattern::AssignmentPattern(ap) => (&ap.left, Some(&ap.right)),
                         other => (other, None),
                     };
-                    match target {
-                        BindingPattern::BindingIdentifier(id) => {
+                    match (target, &step) {
+                        (BindingPattern::BindingIdentifier(id), &PathSeg::Key(key)) => {
                             if let Some(sym) = id.symbol_id.get() {
                                 let default = default.map(|d| {
                                     let d = self.clone_expr(d);
@@ -887,9 +924,24 @@ impl<'a, 's> Lower<'a, 's> {
                             }
                         }
                         _ => {
-                            // A nested pattern: bind it to a getter of the prop.
-                            let base = self.fresh("p");
-                            let read = self.g.member(self.g.id(obj.as_str()), key.as_str());
+                            // A nested pattern or a computed key: bind it to
+                            // a getter of the prop.
+                            let base = match target {
+                                BindingPattern::BindingIdentifier(id) => id.name,
+                                _ => self.fresh("p"),
+                            };
+                            let object = self.g.id(obj.as_str());
+                            let mut read = match &step {
+                                PathSeg::Key(key) => self.g.member(object, key.as_str()),
+                                _ => self.g.computed(object, self.clone_expr(omit)),
+                            };
+                            if let Some(d) = default {
+                                let d = self.clone_expr(d);
+                                let d = self.lowered(d);
+                                let d = self.thunk(d);
+                                let f = self.cl("dflt");
+                                read = self.g.call(f, vec![read, d]);
+                            }
                             let thunk = self.thunk(read);
                             out.push(self.g.const_decl(base.as_str(), thunk));
                             self.bind_pattern_from(target, base, Vec::new());
@@ -901,7 +953,7 @@ impl<'a, 's> Lower<'a, 's> {
                 {
                     let omit = self
                         .g
-                        .array(taken.iter().map(|k| self.g.str(k.as_str())).collect());
+                        .array(taken.iter().map(|k| self.clone_expr(k)).collect());
                     let f = self.cl("rest");
                     let init = self.g.call(f, vec![self.g.id(obj.as_str()), omit]);
                     out.push(self.g.const_decl(id.name.as_str(), init));

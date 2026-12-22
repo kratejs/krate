@@ -454,3 +454,17 @@ export function B({ children }) { return <p>{children}</p>; }"#,
         assert!(code.contains(want), "missing {want:?} in {code}");
     }
 }
+
+#[test]
+fn a_quoted_prop_is_read_by_its_quoted_name() {
+    let code = compiled(
+        r#"export function A(props) { const { "aria-label": label, "x-y": { z = 1, ...r } = {}, ...rest } = props; return <p aria-label={label} title={z} {...rest}>{r.a}</p>; }"#,
+    );
+    for want in [
+        "props[\"aria-label\"]",
+        "$$dflt(props[\"x-y\"], () => ({}))",
+        "[\"aria-label\", \"x-y\"]",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+}

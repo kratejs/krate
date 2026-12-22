@@ -325,3 +325,68 @@ export default function Page() {
     );
     assert_eq!(page["errors"], json!([]), "{page:#}");
 }
+
+/// Destructuring props, hook results and list rows: quoted names, renames,
+/// defaults at every level, computed keys and rests.
+#[test]
+fn destructuring_reads_what_javascript_reads() {
+    let page = r#"import { createSignal } from '@krate/runtime';
+import { useState } from 'react';
+const KEY = 'data-kind';
+const keys = (o) => Object.keys(o).join() || '-';
+function Quoted(props) {
+  const { "aria-describedby": by, "data-x": x = 'dx', n: count = 7, ...rest } = props;
+  const [v, setV] = createSignal('v');
+  return <button id="quoted" data-t="quoted" aria-describedby={by} onClick={() => setV(v() + '!')}>{v()} {by} {x} {count} {keys(rest)}</button>;
+}
+function Nested({ style: { color = 'red', "line-height": lh = 1, ...others } = {}, list: [first = 'f', ...more] = [], [KEY]: kind = 'k', ...rest }) {
+  const [v] = useState(0);
+  return <p data-t={rest.t}>{color} {lh} {keys(others)} {first} {more.length} {kind} {keys(rest)} {v}</p>;
+}
+function useBox(start) {
+  const [n, setN] = useState(start);
+  return { "box-size": n, pos: { x: n }, add: () => setN(n + 1) };
+}
+function Hook() {
+  const { "box-size": size, pos: { x, y = 'y' }, gone: { z = 'z' } = {}, add, ...rest } = useBox(1);
+  return <button id="hook" data-t="hook" onClick={add}>{size} {x} {y} {z} {keys(rest)}</button>;
+}
+export default function Page() {
+  const [by, setBy] = createSignal('one');
+  const [rows, setRows] = createSignal([{ id: 1, "a-b": 'q' }, { id: 2 }]);
+  return <main>
+    <Quoted aria-describedby={by()} title="t" /><Nested t="n1" />
+    <Nested t="n2" style={{ color: by(), "line-height": 2, top: 1 }} list={['a', by(), 'c']} data-kind={by()} />
+    <Hook />
+    <ul data-t="rows">{rows().map(({ id, "a-b": ab = 'none', ...rest }) => <li key={id}>{id}{ab}{keys(rest)};</li>)}</ul>
+    <button id="change" onClick={() => { setBy('two'); setRows([{ id: 2, "a-b": 'w', more: 1 }]); }}>change</button>
+  </main>;
+}
+"#;
+    let Some(v) = run(
+        &[("src/pages/index.tsx", page)],
+        json!([[
+            "/",
+            [
+                ["read"],
+                ["click", "#quoted"],
+                ["click", "#hook"],
+                ["click", "#change"],
+                ["read"]
+            ]
+        ]]),
+    ) else {
+        return;
+    };
+    let page = &v["/"];
+    let first = json!({
+        "quoted": "v one dx 7 title", "n1": "red 1 - f 0 k t 0", "n2": "one 2 top a 2 one t 0",
+        "hook": "1 1 y z -", "rows": "1q-;2none-;",
+    });
+    let last = json!({
+        "quoted": "v! two dx 7 title", "n1": "red 1 - f 0 k t 0", "n2": "two 2 top a 2 two t 0",
+        "hook": "2 2 y z -", "rows": "2wmore;",
+    });
+    assert_eq!(page["reads"], json!([first, first, last]), "{page:#}");
+    assert_eq!(page["errors"], json!([]), "{page:#}");
+}
