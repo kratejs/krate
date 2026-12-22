@@ -1228,7 +1228,7 @@ impl ClientCompiler {
         }
         let mut names = BTreeSet::new();
         if depth < 8
-            && krate_ir::modules::is_source_path(path)
+            && (krate_ir::modules::is_source_path(path) || path.ends_with(".go"))
             && let Ok(source) = self.read(path)
         {
             let found = krate_renderer::client::reactive_exports(path, &source);

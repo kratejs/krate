@@ -432,6 +432,15 @@ pub fn reactive_module_bindings(program: &Program<'_>) -> FxHashSet<SymbolId> {
         .collect()
 }
 
+/// A signal of the host code of an app, as the module that stands for the host
+/// code has it: `const Count = __krateSig("src/lib/tasks.Count")`.
+fn is_host_signal(init: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = init else {
+        return false;
+    };
+    matches!(&call.callee, Expression::Identifier(id) if id.name == "__krateSig")
+}
+
 /// The module-level reactive getters: name and symbol.
 fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option<SymbolId>)> {
     let mut out = Vec::new();
@@ -446,7 +455,9 @@ fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option
         };
         for d in &decl.declarations {
             let Some(init) = &d.init else { continue };
-            let id = match (reactive_init(program, init), &d.id) {
+            let made = reactive_init(program, init);
+            let made = made.or_else(|| is_host_signal(init).then_some(false));
+            let id = match (made, &d.id) {
                 (Some(true), BindingPattern::ArrayPattern(a)) => match a.elements.first() {
                     Some(ArrayPatternElement::BindingIdentifier(id)) => id,
                     _ => continue,

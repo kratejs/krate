@@ -234,7 +234,11 @@ pub struct Native {
 pub trait HostChanges: Send + Sync {
     /// Brings the host code up to date and gives the files that are changes
     /// for the UI, or what is wrong. Runs on a thread that may block.
-    fn changed(&self, batch: &watch::Batch, hub: &hub::Hub) -> Result<BTreeSet<PathBuf>, Vec<krate_diag::Diagnostic>>;
+    fn changed(
+        &self,
+        batch: &watch::Batch,
+        hub: &hub::Hub,
+    ) -> Result<BTreeSet<PathBuf>, Vec<krate_diag::Diagnostic>>;
 }
 
 /// The error of host code in the tabs.

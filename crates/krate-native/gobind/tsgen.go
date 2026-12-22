@@ -230,7 +230,7 @@ func stub(items []*hostItem) string {
 		switch it.kind {
 		case itemSignal:
 			used["signal"] = true
-			fmt.Fprintf(&body, "export const %s = __sig(%s);\n", it.name, id)
+			fmt.Fprintf(&body, "export const %s = __krateSig(%s);\n", it.name, id)
 		default:
 			fn := "call"
 			if it.kind == itemStream {
@@ -263,7 +263,7 @@ func stub(items []*hostItem) string {
 	}
 	b.WriteString("import { " + strings.Join(imp, ", ") + " } from \"@krate/app\";\n\n")
 	if used["signal"] {
-		b.WriteString("const __sig = (name) => {\n  let s;\n  const get = () => (s ??= __signal(name));\n  const f = () => get()();\n  f.subscribe = (fn) => get().subscribe(fn);\n  return f;\n};\n\n")
+		b.WriteString("const __krateSig = (name) => {\n  let s;\n  const get = () => (s ??= __signal(name));\n  const f = () => get()();\n  f.subscribe = (fn) => get().subscribe(fn);\n  return f;\n};\n\n")
 	}
 	b.WriteString(body.String())
 	return b.String()

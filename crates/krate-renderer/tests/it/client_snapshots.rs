@@ -186,6 +186,13 @@ fn module_level_signals_and_memos_render_reactively() {
 }
 
 #[test]
+fn signals_of_host_code_are_reactive() {
+    let src = "export const Count = __krateSig(\"a.Count\");\nexport const Add = (a) => __call(\"a.Add\", [a]);\n";
+    let e = krate_renderer::client::reactive_exports("tasks.go", src);
+    assert_eq!(e.names.into_iter().collect::<Vec<_>>(), ["Count"]);
+}
+
+#[test]
 fn reactive_exports_follow_declarations_and_lists() {
     let src = "import { createSignal, createMemo } from '@krate/runtime';\nimport { other } from './other';\nexport const [items, setItems] = createSignal([]);\nconst total = createMemo(() => items().length);\nexport { total as size, other };\nexport { deep } from './deep';\nexport * from './all';\nexport function plain() { return 1; }\n";
     let e = krate_renderer::client::reactive_exports("store.ts", src);

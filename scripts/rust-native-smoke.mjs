@@ -13,7 +13,7 @@
  * app.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -94,6 +94,12 @@ function build() {
   check(manifest.strictPermissions && manifest.productName === 'My App', 'app.json', JSON.stringify(manifest));
   check(existsSync(file('dist-native/app/dist/index.html')) && existsSync(file('dist-native/app/host/host.js')), 'the UI and the host bundle');
   check(!read('dist-native/app/dist/index.html').includes('This ran in the host'), 'no host code in the page');
+  // A signal of the host is followed, and not read once.
+  if (go) {
+    const scripts = readdirSync(file('dist-native/app/dist/assets')).filter((n) => n.endsWith('.js'));
+    const code = scripts.map((n) => read(`dist-native/app/dist/assets/${n}`)).join('\n');
+    check(/[`'"]Tasks: [`'"],/.test(code) && !/[`'"]Tasks: [`'"],\s*[\w$]+\(\)/.test(code), 'a page that follows a signal', /.{80}Tasks: .{60}/s.exec(code)?.[0]);
+  }
   if (go) check(existsSync(file(`dist-native/app/${manifest.gohost.binary}`)), 'the Go host');
   check(/run it with: dist-native[\\/]/.test(built.out), 'a program to start', built.out);
 }
