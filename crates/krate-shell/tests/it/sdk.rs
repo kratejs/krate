@@ -41,6 +41,7 @@ fn app(permissions: &[&str]) -> App {
     areas.extend(sdk::fs::area(&scope));
     areas.extend(sdk::db::area(&db));
     areas.extend(sdk::kv::area(&db));
+    areas.extend(sdk::notify::area(&sdk::notify::NotifyArea::new(&info)));
     let registry = Arc::new(Registry::new(set));
     registry
         .register("sdk", sdk::all(areas))
@@ -88,7 +89,8 @@ impl App {
         let frame = Frame::parse(Bytes::from(answer)).expect("one frame");
         for (name, value) in frame.members().expect("members") {
             match name.as_str() {
-                "ok" => return Ok(value),
+                // A stream answers with its name.
+                "ok" | "stream" => return Ok(value),
                 "err" => {
                     let v = value.to_value().expect("an error");
                     let text = |k| {
@@ -191,8 +193,19 @@ async fn a_scope_narrows_one_window() {
 
 #[tokio::test]
 async fn arguments_are_checked() {
-    let a = app(&["fs", "kv", "os:info"]);
+    let a = app(&["fs", "kv", "os:info", "notify"]);
     for (id, args, says) in [
+        (
+            "krate/notify.send",
+            r#"[{"body":"b"}]"#,
+            "title is required",
+        ),
+        (
+            "krate/notify.send",
+            r#"[{"title":"t","actions":[{"label":"Open"}]}]"#,
+            "notification action needs an id",
+        ),
+        ("krate/notify.close", "[]", "missing argument 0 (id)"),
         ("krate/fs.readFile", "[]", "missing argument 0 (path)"),
         ("krate/fs.readFile", "[5]", "argument 0 (path)"),
         ("krate/fs.readFile", r#"["a","b"]"#, "too many arguments"),

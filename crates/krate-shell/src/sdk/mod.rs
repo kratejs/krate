@@ -15,6 +15,7 @@ pub mod fs;
 pub mod instance;
 pub mod kv;
 pub mod menu;
+pub mod notify;
 pub mod os;
 pub mod permission;
 pub mod topic;

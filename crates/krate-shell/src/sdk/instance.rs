@@ -138,6 +138,26 @@ pub async fn acquire(
     )))
 }
 
+/// Hands `launch` to a copy that listens with [`share`]. False when there is
+/// none.
+#[cfg(windows)]
+pub async fn pass_on(dir: Option<PathBuf>, id: &str, launch: &Launch) -> io::Result<bool> {
+    match os::Address::of(dir, id)?.connect().await? {
+        Some(stream) => hand_over(stream, launch).await.map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Listens next to other copies of the app, any one of which gets a launch.
+#[cfg(windows)]
+pub fn share(dir: Option<PathBuf>, id: &str, on_launch: OnLaunch) -> io::Result<Instance> {
+    let address = os::Address::of(dir, id)?;
+    Ok(Instance {
+        task: address.share(on_launch)?,
+        _address: address,
+    })
+}
+
 #[cfg(unix)]
 mod os {
     use super::{Duration, JoinHandle, OnLaunch, PathBuf, hash, io, serve, timeout};
@@ -269,7 +289,9 @@ mod os {
     use super::{Duration, JoinHandle, OnLaunch, PathBuf, hash, io, receive};
     use std::fmt;
 
-    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, ServerOptions};
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
 
     /// Every instance of the pipe is taken for the moment.
     const PIPE_BUSY: i32 = 231;
@@ -310,11 +332,17 @@ mod os {
             let first = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&self.0);
-            let Ok(mut server) = first else {
-                return Ok(None);
-            };
+            Ok(first.ok().map(|server| self.serve(server, on_launch)))
+        }
+
+        pub fn share(&self, on_launch: OnLaunch) -> io::Result<JoinHandle<()>> {
+            let server = ServerOptions::new().create(&self.0)?;
+            Ok(self.serve(server, on_launch))
+        }
+
+        fn serve(&self, mut server: NamedPipeServer, on_launch: OnLaunch) -> JoinHandle<()> {
             let name = self.0.clone();
-            Ok(Some(tokio::spawn(async move {
+            tokio::spawn(async move {
                 loop {
                     let connected = server.connect().await;
                     // The next one is there before this one is handed on, so
@@ -330,7 +358,7 @@ mod os {
                         tokio::spawn(receive(taken, on_launch.clone()));
                     }
                 }
-            })))
+            })
         }
     }
 }
@@ -394,6 +422,27 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(rx.recv().await, Some(launch("x")));
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn copies_share_an_address() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let place = || Some(dir.path().to_path_buf());
+        let id = "dev.krate.shared";
+        let click = launch("click");
+        assert!(!pass_on(place(), id, &click).await.expect("no error"));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let on: OnLaunch = Arc::new(move |l| drop(tx.send(l)));
+        let one = share(place(), id, on.clone()).expect("the first");
+        let _two = share(place(), id, on).expect("the second");
+        for _ in 0..3 {
+            assert!(pass_on(place(), id, &click).await.expect("no error"));
+            assert_eq!(rx.recv().await, Some(click.clone()));
+        }
+        drop(one);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(pass_on(place(), id, &click).await.expect("the other one"));
     }
 
     #[cfg(unix)]

@@ -63,6 +63,7 @@ pub fn platform_error(e: Error) -> HostError {
     match e {
         Error::Unsupported(what) => HostError::unsupported(format!("{what} is not supported here")),
         Error::Closed => HostError::not_found("the window or view is gone"),
+        Error::Denied(message) => HostError::new("permission_denied", message),
         Error::Failed(message) => HostError::internal(message),
     }
 }

@@ -23,6 +23,7 @@ mod macclip;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod main_only;
 pub mod menu;
+pub mod notify;
 mod origin;
 pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
@@ -48,6 +49,9 @@ mod winclip;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod winlook;
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
+mod wintoast;
 #[cfg(any(windows, test))]
 #[cfg_attr(test, allow(dead_code))]
 mod wv2;
@@ -78,6 +82,8 @@ pub use desktop::{
 };
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
 pub use system::{SystemInfo, system_info};
+#[cfg(windows)]
+pub use win::allow_foreground;
 
 /// The origin pages of the app load from.
 pub const ORIGIN: &str = if cfg!(windows) {

@@ -13,6 +13,7 @@ mod chrome;
 mod clipboard;
 mod dialogs;
 mod menus;
+pub mod notify;
 mod scheme;
 pub mod secrets;
 mod webview;

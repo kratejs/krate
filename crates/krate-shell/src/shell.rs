@@ -27,6 +27,7 @@ use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
 use crate::sdk::fs::Scope;
+use crate::sdk::notify::{self, NotifyArea};
 use crate::sdk::{self};
 use crate::windows::Windows;
 
@@ -57,6 +58,8 @@ pub(crate) struct Shell {
     pub windows: Arc<Windows>,
     pub desk: Arc<Desk>,
     app: Arc<AppArea>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    notify: Arc<NotifyArea>,
     pub queries: Queries,
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
@@ -101,7 +104,7 @@ impl Shell {
         let windows = Windows::new(permissions.clone());
         let dev = o.dev.then(DevTools::new);
 
-        let (desk, app, areas) = sdk_areas(&manifest, &windows)?;
+        let (desk, app, notify, areas) = sdk_areas(&manifest, &windows)?;
         let registry = Arc::new(Registry::new(permissions));
         registry
             .register("sdk", areas)
@@ -127,6 +130,7 @@ impl Shell {
             windows,
             desk,
             app,
+            notify,
             queries: Queries::default(),
             server: Server::new(options),
             hosts: Hosts::new(registry, o.app_dir.clone(), o.dev),
@@ -156,12 +160,11 @@ impl Shell {
     }
 }
 
+type Sdk = (Arc<Desk>, Arc<AppArea>, Arc<NotifyArea>, Vec<Registration>);
+
 /// The SDK of this app. Registered before any host code, which can therefore
 /// not take one of its ids.
-fn sdk_areas(
-    m: &Manifest,
-    windows: &Arc<Windows>,
-) -> Result<(Arc<Desk>, Arc<AppArea>, Vec<Registration>), String> {
+fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     let info = AppInfo {
         id: m.app_id.clone(),
         name: m.product_name.clone(),
@@ -183,8 +186,10 @@ fn sdk_areas(
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();
     let launched = AppArea::new(desk.clone(), &app::launch_args(), &here);
-    areas.extend(app::area(&launched));
-    Ok((desk, launched, sdk::all(areas)))
+    let notify = NotifyArea::new(&info);
+    areas.extend(notify::area(&notify));
+    areas.extend(app::area(&launched, &notify));
+    Ok((desk, launched, notify, sdk::all(areas)))
 }
 
 fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
@@ -237,6 +242,11 @@ pub fn run(o: RunOptions) -> Result<(), String> {
         .build()
         .map_err(|e| format!("starting the runtime: {e}"))?;
     let result = Shell::load(&o).and_then(|shell| {
+        #[cfg(windows)]
+        if o.mode == Mode::Window && runtime.block_on(shell.notify.clicked(&shell.app)) {
+            // The running copy has the click.
+            return Ok(());
+        }
         if shell.manifest.single_instance && o.mode == Mode::Window {
             match runtime.block_on(shell.app.single(&shell.manifest.app_id)) {
                 Ok(true) => {}

@@ -28,6 +28,8 @@ pub enum Error {
     Unsupported(String),
     /// The window or view is gone.
     Closed,
+    /// The user does not allow it. The message says how to change that.
+    Denied(String),
     Failed(String),
 }
 
@@ -44,7 +46,7 @@ impl fmt::Display for Error {
         match self {
             Self::Unsupported(what) => write!(f, "{what} is not supported here"),
             Self::Closed => f.write_str("the window is closed"),
-            Self::Failed(message) => f.write_str(message),
+            Self::Denied(message) | Self::Failed(message) => f.write_str(message),
         }
     }
 }

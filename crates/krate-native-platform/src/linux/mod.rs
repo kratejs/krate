@@ -14,6 +14,7 @@ mod drops;
 mod ffi;
 mod memory;
 mod menus;
+pub mod notify;
 mod panes;
 mod park;
 mod probe;

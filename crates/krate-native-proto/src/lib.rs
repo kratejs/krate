@@ -9,6 +9,7 @@ pub mod ids;
 pub mod manifest;
 pub mod permission;
 pub mod route;
+pub mod toast;
 pub mod transport;
 pub mod wire;
 pub mod worker;

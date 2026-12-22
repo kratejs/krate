@@ -10,6 +10,7 @@ mod clipboard;
 mod context;
 mod dialogs;
 mod menus;
+pub mod notify;
 mod probe;
 pub mod secrets;
 mod webview;
@@ -31,8 +32,9 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyWindow, DispatchMessageW, GetMessageW, HICON, LR_DEFAULTCOLOR,
-    MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, TranslateMessage,
+    ASFW_ANY, AllowSetForegroundWindow, CreateIconFromResourceEx, DestroyWindow, DispatchMessageW,
+    GetMessageW, HICON, LR_DEFAULTCOLOR, MSG, PostMessageW, PostQuitMessage,
+    RegisterWindowMessageW, TranslateMessage,
 };
 use windows::core::{HSTRING, w};
 
@@ -99,6 +101,14 @@ impl From<windows::core::Error> for Error {
     fn from(e: windows::core::Error) -> Self {
         Self::Failed(format!("{} (0x{:08x})", e.message(), e.code().0))
     }
+}
+
+/// Lets the running copy of the app, which this process is about to tell of a
+/// click, come to the front. Only the process the user started may do that.
+pub fn allow_foreground() {
+    // SAFETY: no preconditions. A refusal means that the window only blinks
+    // in the taskbar.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 /// Text for Windows, which ends at the first NUL.

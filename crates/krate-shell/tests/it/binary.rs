@@ -451,3 +451,88 @@ fn a_second_launch_goes_to_the_running_copy() {
     assert_eq!(first.send("quit"), "ok");
     first.exits();
 }
+
+/// Windows runs the program again for a click on a notification: the running
+/// copy takes the click, and without one it waits for the page.
+#[cfg(windows)]
+#[test]
+fn a_click_on_a_notification_reaches_the_page() {
+    use krate_native_proto::toast::{Click, scheme};
+    if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
+        eprintln!("skipped: set KRATE_NATIVE_GUI=1 to open real windows");
+        return;
+    }
+    let id = format!("dev.krate.toast{}", std::process::id());
+    let app = app(&format!(
+        r#"{{"appId":"{id}","permissions":["app","notify"]}}"#
+    ));
+    let start = |note: &str, action: &str| {
+        let click = Click {
+            id: note.into(),
+            action: action.into(),
+        };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_krate-shell"));
+        command
+            .args(["--dev".as_ref(), app.path().as_os_str()])
+            .arg(click.uri(&scheme(&id)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let mut child = start("mail 1", "").spawn().expect("the shell starts");
+    let mut shell = Shell {
+        stdin: child.stdin.take(),
+        lines: read_lines(child.stdout.take().expect("piped")),
+        errors: read_lines(child.stderr.take().expect("piped")),
+        child,
+    };
+    assert_eq!(shell.line(), "ready");
+    let mut ask = |js: &str| {
+        let js = serde_json::to_string(&format!("(async () => {{ {CALL} return {js} }})()"));
+        shell.send(&format!("query-in main @json {}", js.expect("a string")))
+    };
+    // `call` gives no stream back, so this asks for one itself.
+    let listen = r#"await (async () => {
+      const json = new TextEncoder().encode('{"calls":[{"id":1,"fn":"krate/notify.events","args":[]}]}');
+      const body = new Uint8Array(json.length + 6);
+      new DataView(body.buffer).setUint32(0, json.length);
+      body.set(json, 4);
+      const text = await (await fetch('/__krate/call', { method: 'POST', body })).text();
+      const id = /"stream":"(\w+)"/.exec(text)[1];
+      const reader = (await fetch('/__krate/stream/' + id)).body.getReader();
+      window.heard = '';
+      (async () => {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return;
+          window.heard += new TextDecoder().decode(value);
+        }
+      })();
+      return 1;
+    })()"#;
+    assert_eq!(ask(listen), "ok 1");
+    let hears = |text: &str| {
+        format!(
+            "await (async () => {{ for (let i = 0; i < 200 && !heard.includes('{text}'); i++) \
+             await new Promise(r => setTimeout(r, 50)); return heard.includes('{text}'); }})()"
+        )
+    };
+    let first = r#""id":"mail 1","action":"","closed":false"#;
+    assert_eq!(ask(&hears(first)), "ok true", "the click that started it");
+    let second = start("mail 2", "open").output().expect("the second launch");
+    assert!(second.status.success());
+    assert!(second.stdout.is_empty(), "it opened a window of its own");
+    let other = r#""id":"mail 2","action":"open","closed":false"#;
+    assert_eq!(ask(&hears(other)), "ok true", "handed over");
+
+    assert_eq!(ask("await call('krate/app.supports', 'notify')"), "ok true");
+    let send = "await call('krate/notify.send', { id: 'a', title: 'T', actions: [{ id: 'x' }] })";
+    let sent = ask(send);
+    eprintln!("sending a notification: {sent}");
+    // The settings of the machine may forbid it.
+    assert!(sent == "ok null" || sent.contains("turned off"), "{sent}");
+    assert_eq!(ask("await call('krate/notify.close', 'a')"), "ok null");
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}

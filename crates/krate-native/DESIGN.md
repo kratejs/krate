@@ -280,7 +280,7 @@ system yet.
 | kv | 4 | `sdk/kv` | `kv_test` | done | partial (CI) | partial (CI) |
 | db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
 | os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | done | partial (CI) | partial (CI) |
-| notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
+| notify | 3 | `sdk/notify` | `RealDunst*` | done (against a service of the test; the portal too) | partial (CI cannot allow notifications, so sending needs a hand) | partial (CI) |
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
 | app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | partial (CI) | partial (CI) |
@@ -377,6 +377,10 @@ system yet.
 - WebView2 finds the drag regions of the style in every window, so that a title
   bar that changes later needs no reload.
 - `share` answers before the menu is shown, because the menu runs a loop.
+- A click on a notification that starts the app on macOS reaches the page: the
+  shell listens before the app has launched, not from the first notification on.
+- On Windows a click on a notification reaches the running app over a named pipe
+  and not as a window message, so it works in the same way as a second launch.
 
 ## 10. Order of work
 

@@ -78,6 +78,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "block2",
     "objc2-core-foundation",
     "NSArray",
+    "NSBundle",
     "NSData",
     "NSDictionary",
     "NSError",
@@ -88,6 +89,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSNotification",
     "NSObject",
     "NSProcessInfo",
+    "NSSet",
     "NSStream",
     "NSString",
     "NSThread",
@@ -97,6 +99,21 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURLResponse",
     "NSUserDefaults",
     "NSValue",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "UNError",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
 ] }
 security-framework = { version = "3", default-features = false }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
@@ -121,6 +138,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Globalization",

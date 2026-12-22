@@ -68,14 +68,19 @@ pub fn system_is_dark() -> bool {
     read == ERROR_SUCCESS && light == 0
 }
 
-/// Gives the process the name its jump list belongs to. An app from a package
-/// has one already.
-pub fn name_process(app_id: &str) {
+/// Whether the app was installed as a package, which gives it an identity.
+pub fn packaged() -> bool {
     let mut length = 0;
     // SAFETY: only asks for the length. The error is that there is no
     // package; with one the buffer is too small.
-    let packaged = unsafe { GetCurrentPackageFullName(&raw mut length, None) };
-    if packaged == windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE {
+    let answer = unsafe { GetCurrentPackageFullName(&raw mut length, None) };
+    answer != windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE
+}
+
+/// Gives the process the name its jump list belongs to. An app from a package
+/// has one already.
+pub fn name_process(app_id: &str) {
+    if !packaged() {
         let id = wide(&winlook::user_model_id(app_id));
         // SAFETY: the string is copied.
         let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&id) };
