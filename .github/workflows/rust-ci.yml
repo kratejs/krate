@@ -308,12 +308,23 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display cargo test -p krate-native-platform --test it
 
+      # The runners come with Go.
+      - name: Build a Go host for the shell
+        if: ${{ !cancelled() }}
+        run: go build -C crates/krate-shell/tests/gohost -o "$PWD/target/gohost.exe" .
+
+      - name: Go host code beside the shell
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: KRATE_TEST_GOHOST="$PWD/target/gohost.exe" cargo test -p krate-shell --test it child::a_go_child
+
       - name: The shell in real windows
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         env:
           KRATE_NATIVE_GUI: "1"
         run: |
+          export KRATE_TEST_GOHOST="$PWD/target/gohost.exe"
           display=
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display cargo test -p krate-shell --test it binary:: -- --test-threads=1 --nocapture

@@ -946,3 +946,30 @@ mod updates {
         );
     }
 }
+
+/// Go host code uses the SDK over a socket. `KRATE_TEST_GOHOST` names the
+/// program of `tests/gohost`.
+#[test]
+fn a_go_host_takes_a_picture() {
+    let gui = std::env::var("KRATE_NATIVE_GUI").as_deref() == Ok("1");
+    let (true, Some(program)) = (gui, std::env::var_os("KRATE_TEST_GOHOST")) else {
+        eprintln!("skipped: needs KRATE_NATIVE_GUI=1 and a Go host in KRATE_TEST_GOHOST");
+        return;
+    };
+    let app = app(
+        r#"{"appId":"dev.krate.gohost","gohost":{"binary":"gohost.exe","funcs":["t.Picture"],"streams":[],"signals":[]}}"#,
+    );
+    std::fs::copy(program, app.path().join("gohost.exe")).expect("the host");
+    let page = "<!doctype html><title>blue</title><body style='margin:0;height:100vh;background:#0000ff'></body>";
+    std::fs::write(app.path().join("dist/index.html"), page).expect("the page");
+    let mut shell = Shell::start(&["--dev"], app.path());
+    assert_eq!(shell.line(), "ready");
+    let js = format!("(async () => {{ {CALL} return await call('t.Picture') }})()");
+    let js = serde_json::to_string(&js).expect("a string");
+    assert_eq!(
+        shell.send(&format!("query @json {js}")),
+        "ok \"png true 0 0 3\""
+    );
+    assert_eq!(shell.send("quit"), "ok");
+    shell.exits();
+}

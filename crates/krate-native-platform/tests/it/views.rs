@@ -9,7 +9,7 @@ use krate_native_platform::{
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
-use crate::Test;
+use crate::{Test, input};
 
 const TALL: &str = "document.body.style.height = '5000px'; scrollTo(0, 700); sessionStorage.setItem('__krate_win', 'w7'); fetch('/report', {method: 'POST', body: '1'})";
 const WHERE: &str = "fetch('/report', {method: 'POST', body: JSON.stringify([location.pathname + location.search, scrollY])})";
@@ -171,6 +171,7 @@ impl Test {
             panic!("the window is split")
         };
         assert!((0.29..0.34).contains(&split.ratio), "{}", split.ratio);
+        self.many_layouts(w, [first, side, third]).await;
         let refused = self
             .on_main(move |d| d.set_layout(w, Layout::pane(first)))
             .await;
@@ -206,6 +207,43 @@ impl Test {
         assert_eq!(self.layout(w).await, alone);
         self.size(first, "innerWidth", 640).await;
         self.close(w).await;
+    }
+
+    /// A layout replaces the one before it. Nothing of that stays behind and
+    /// makes the next one slower, as constraints on a webview would.
+    async fn many_layouts(&mut self, w: WindowRef, [first, side, third]: [ViewRef; 3]) {
+        let layout = |ratio: f64| {
+            let fixed = Layout::Pane(Pane {
+                height: 40,
+                ..Pane::new(side)
+            });
+            let below = Layout::split(
+                Axis::Vertical,
+                ratio,
+                Layout::pane(first),
+                Layout::pane(third),
+            );
+            Layout::split(Axis::Vertical, 0.0, fixed, below)
+        };
+        let before = input::constraints(&self.app).await;
+        let mut medians = Vec::new();
+        for _ in 0..3 {
+            let mut took = Vec::new();
+            for n in 0..200 {
+                let next = layout(if n % 2 == 0 { 0.4 } else { 0.6 });
+                let begun = Instant::now();
+                let set = self.on_main(move |d| d.set_layout(w, next)).await;
+                set.expect("valid");
+                took.push(begun.elapsed());
+            }
+            took.sort_unstable();
+            medians.push(took[took.len() / 2]);
+        }
+        println!("  a layout takes {medians:?}");
+        assert_eq!(input::constraints(&self.app).await, before);
+        let limit = medians[0] * 3 + Duration::from_millis(3);
+        assert!(medians[2] < limit, "each layout is slower: {medians:?}");
+        self.size(side, "innerHeight", 40).await;
     }
 
     /// Waits until a page measures itself as `want` pixels.

@@ -10,6 +10,12 @@ pub use mac::*;
 #[cfg(windows)]
 pub use windows_input::*;
 
+/// How many constraints of the system hold the views of all windows.
+#[cfg(not(target_os = "macos"))]
+pub async fn constraints(_: &AppHandle) -> usize {
+    0
+}
+
 /// The keys of the scenarios are named as in X11. A chord such as
 /// `ctrl+shift+k` has its modifiers first.
 #[cfg(not(target_os = "linux"))]
@@ -404,7 +410,7 @@ mod mac {
 
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
-    use objc2_app_kit::{NSApplication, NSWindow};
+    use objc2_app_kit::{NSApplication, NSView, NSWindow};
     use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::{
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
@@ -581,6 +587,20 @@ mod mac {
     pub async fn release(_: &AppHandle) {
         let (x, y) = *HELD.lock().expect("alive");
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
+    }
+
+    /// How many constraints hold the views of all windows.
+    pub async fn constraints(handle: &AppHandle) -> usize {
+        fn below(view: &NSView) -> usize {
+            let own = view.constraints().len();
+            own + view.subviews().iter().map(|v| below(&v)).sum::<usize>()
+        }
+        let count = handle.call(|_| {
+            let windows = app().windows();
+            let views = windows.iter().filter_map(|w| w.contentView());
+            views.map(|v| below(&v)).sum()
+        });
+        count.await.expect("running")
     }
 
     /// Tells once what the main thread does when it does not answer.
