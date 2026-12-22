@@ -39,6 +39,7 @@ mod origin;
 pub mod page;
 pub mod permission;
 mod picture;
+pub mod power;
 pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;

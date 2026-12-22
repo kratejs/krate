@@ -78,6 +78,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSView",
     "NSVisualEffectView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = [
     "std",
@@ -94,6 +95,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSData",
     "NSDate",
     "NSDictionary",
+    "NSDistributedNotificationCenter",
     "NSError",
     "NSEnumerator",
     "NSGeometry",
@@ -181,7 +183,9 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

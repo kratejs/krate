@@ -23,6 +23,7 @@ mod page;
 mod panes;
 mod park;
 mod portal;
+pub mod power;
 mod probe;
 mod scheme;
 mod screen;

@@ -31,6 +31,7 @@ use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::page::{FindOptions, PdfOptions, STOP_FIND, Search, ZoomKey};
+use crate::power::{Awake, Sample};
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
@@ -210,6 +211,12 @@ pub(crate) trait Native: Sized + 'static {
     fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()>;
     fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
+    fn power(&self) -> Result<Sample> {
+        Err(Error::Unsupported("power information".into()))
+    }
+    fn stay_awake(&self, _reason: &str, _display: bool) -> Result<Awake> {
+        Err(Error::Unsupported("keeping the machine awake".into()))
+    }
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn change_badge(&self, _: &BadgeChange) -> Result<()> {
@@ -1291,6 +1298,14 @@ impl<N: Native> Desktop for Core<N> {
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
         self.native.set_tray(icon.as_ref())
+    }
+
+    fn power(&self) -> Result<Sample> {
+        self.native.power()
+    }
+
+    fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
+        self.native.stay_awake(reason, display)
     }
 
     fn change_badge(&self, change: BadgeChange) -> Result<()> {

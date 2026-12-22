@@ -1,12 +1,138 @@
 //! What macOS knows about the machine.
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSScreen;
-use objc2_foundation::{NSNumber, NSRect, ns_string};
+use std::ffi::c_void;
 
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{
+    NSScreen, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+};
+use objc2_foundation::{NSDistributedNotificationCenter, NSNumber, NSRect, NSString, ns_string};
+
+use super::{AppDelegate, callback};
 use crate::layout::Rect;
+use crate::power::{Awake, PowerEvent, Sample};
 use crate::screen::{Display, primary_first};
-use crate::{Error, Result};
+use crate::{Error, Event, Result};
+
+/// `kCGAnyInputEventType`.
+const ANY_INPUT: u32 = u32::MAX;
+/// `kCGEventSourceStateCombinedSessionState`.
+const SESSION: i32 = 0;
+/// `kIOPMAssertionLevelOn`.
+const ON: u32 = 255;
+
+// A CFString is an NSString.
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+    fn IOPSGetProvidingPowerSourceType(info: *const c_void) -> *const NSString;
+    fn IOPMAssertionCreateWithName(
+        kind: &NSString,
+        level: u32,
+        name: &NSString,
+        id: *mut u32,
+    ) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const c_void);
+}
+
+fn on_battery() -> bool {
+    // SAFETY: the second call returns a constant of the system or null; the
+    // first one an object that is this function's own.
+    unsafe {
+        let info = IOPSCopyPowerSourcesInfo();
+        if info.is_null() {
+            return false;
+        }
+        let source = IOPSGetProvidingPowerSourceType(info).as_ref();
+        let battery = source.is_some_and(|s| s.to_string() == "Battery Power");
+        CFRelease(info);
+        battery
+    }
+}
+
+pub fn power(locked: bool) -> Sample {
+    // SAFETY: asks for a number.
+    let idle = unsafe { CGEventSourceSecondsSinceLastEventType(SESSION, ANY_INPUT) };
+    Sample {
+        on_battery: on_battery(),
+        idle: Some(idle),
+        locked,
+    }
+}
+
+struct Assertion(u32);
+
+impl Drop for Assertion {
+    fn drop(&mut self) {
+        // SAFETY: the number is one the system gave.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
+
+pub fn stay_awake(reason: &str, display: bool) -> Result<Awake> {
+    let reason = NSString::from_str(reason);
+    let assert = |kind| {
+        let mut id = 0;
+        // SAFETY: the strings live during the call.
+        let answer = unsafe { IOPMAssertionCreateWithName(kind, ON, &reason, &raw mut id) };
+        if answer == 0 {
+            return Ok(Assertion(id));
+        }
+        Err(Error::failed(format!(
+            "macOS did not promise to stay awake (0x{answer:x})"
+        )))
+    };
+    let mut all = vec![assert(ns_string!("PreventUserIdleSystemSleep"))?];
+    if display {
+        all.push(assert(ns_string!("PreventUserIdleDisplaySleep"))?);
+    }
+    Ok(Awake(Box::new(all)))
+}
+
+pub fn power_event(event: PowerEvent) {
+    callback((), |core| {
+        match event {
+            PowerEvent::Lock => core.native.locked.set(true),
+            PowerEvent::Unlock => core.native.locked.set(false),
+            _ => {}
+        }
+        core.emit(Event::Power(event));
+    });
+}
+
+/// Lets the delegate, which lives as long as the app, hear of the machine.
+pub fn watch(delegate: &AppDelegate) {
+    let delegate: &AnyObject = delegate.as_ref();
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let everybody = NSDistributedNotificationCenter::defaultCenter();
+    // SAFETY: the delegate has these methods, each of which takes a
+    // notification.
+    unsafe {
+        for (name, method) in [
+            (NSWorkspaceWillSleepNotification, sel!(krateSleep:)),
+            (NSWorkspaceDidWakeNotification, sel!(krateWake:)),
+        ] {
+            workspace.addObserver_selector_name_object(delegate, method, Some(name), None);
+        }
+        for (name, method) in [
+            (ns_string!("com.apple.screenIsLocked"), sel!(krateLock:)),
+            (ns_string!("com.apple.screenIsUnlocked"), sel!(krateUnlock:)),
+        ] {
+            everybody.addObserver_selector_name_object(delegate, method, Some(name), None);
+        }
+    }
+}
 
 fn read(screen: &NSScreen, number: usize, main_height: f64) -> Display {
     // AppKit counts from the bottom of the main screen.

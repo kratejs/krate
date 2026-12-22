@@ -58,6 +58,7 @@ use crate::engine::{Endpoint, Extensions};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, ZoomKey};
+use crate::power::{Awake, PowerEvent, Sample};
 use crate::probe::{Display as ProbedDisplay, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
 use crate::screen::Display;
@@ -92,6 +93,7 @@ pub(crate) struct Mac {
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     tray: RefCell<Option<tray::Tray>>,
     tile: badge::Tile,
+    locked: Cell<bool>,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
     extensions: Option<engine::Controller>,
@@ -202,6 +204,26 @@ define_class!(
     }
 
     impl AppDelegate {
+        #[unsafe(method(krateSleep:))]
+        fn sleep(&self, _: &NSNotification) {
+            system::power_event(PowerEvent::Suspend);
+        }
+
+        #[unsafe(method(krateWake:))]
+        fn wake(&self, _: &NSNotification) {
+            system::power_event(PowerEvent::Resume);
+        }
+
+        #[unsafe(method(krateLock:))]
+        fn lock(&self, _: &NSNotification) {
+            system::power_event(PowerEvent::Lock);
+        }
+
+        #[unsafe(method(krateUnlock:))]
+        fn unlock(&self, _: &NSNotification) {
+            system::power_event(PowerEvent::Unlock);
+        }
+
         #[unsafe(method(krateQuit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             callback((), |core| core.native.quit());
@@ -252,6 +274,7 @@ impl App {
         });
         let delegate = AppDelegate::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        system::watch(&delegate);
         let native = Mac {
             mtm,
             menus: menus::Menus::new(mtm, &app, &delegate),
@@ -263,6 +286,7 @@ impl App {
             tasks: Tasks::default(),
             tray: RefCell::default(),
             tile: badge::Tile::default(),
+            locked: Cell::new(false),
             shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
             running: Cell::new(false),
@@ -637,6 +661,14 @@ impl Native for Mac {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn power(&self) -> Result<Sample> {
+        Ok(system::power(self.locked.get()))
+    }
+
+    fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
+        system::stay_awake(reason, display)
     }
 
     fn change_badge(&self, change: &BadgeChange) -> Result<()> {

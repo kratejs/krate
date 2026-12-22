@@ -38,6 +38,7 @@ pub struct Desk {
     pub downloads: Downloads,
     pub media: Media,
     pub ports: Arc<Ports>,
+    pub power_events: Arc<Topic>,
     pub screen_events: Arc<Topic>,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
@@ -100,6 +101,7 @@ impl Desk {
             media,
             ports: Ports::new(windows.clone()),
             windows,
+            power_events: Topic::new(),
             screen_events: Topic::new(),
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
@@ -267,7 +269,8 @@ impl Desk {
             Event::NavigationBlocked { .. }
             | Event::Opened { .. }
             | Event::Reopened
-            | Event::DisplaysChanged => {}
+            | Event::DisplaysChanged
+            | Event::Power(_) => {}
         }
     }
 }

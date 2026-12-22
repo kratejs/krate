@@ -20,6 +20,7 @@ use crate::layout::{Layout, Placement, Rect};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindEvent, FindOptions, PdfOptions};
 use crate::permission::DecidePermission;
+use crate::power::{Awake, PowerEvent, Sample};
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
@@ -149,6 +150,8 @@ pub enum Event {
     },
     /// A display came, went or changed.
     DisplaysChanged,
+    /// Sleep or the screen lock, on systems that tell the main thread.
+    Power(PowerEvent),
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked {
         view: ViewRef,
@@ -379,6 +382,14 @@ pub trait Desktop {
     /// Removes the cookies of this name that are sent to an address.
     fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
+    /// See [`crate::power::Power`].
+    fn power(&self) -> Result<Sample> {
+        Err(Error::Unsupported("power information".into()))
+    }
+    fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
+        let _ = (reason, display);
+        Err(Error::Unsupported("keeping the machine awake".into()))
+    }
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;
         Err(Feature::Dock.missing())

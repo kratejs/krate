@@ -1,16 +1,33 @@
 //! What Windows tells every program about the machine.
 
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Foundation::{LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
     HDC, HMONITOR, MONITORINFOEXW,
 };
+use windows::Win32::System::Power::{
+    GetSystemPowerStatus, POWER_REQUEST_TYPE, PowerCreateRequest, PowerRequestDisplayRequired,
+    PowerRequestSystemRequired, PowerSetRequest, SYSTEM_POWER_STATUS,
+};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
+use windows::Win32::System::Threading::{
+    POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::{MONITORINFOF_PRIMARY, WM_DISPLAYCHANGE};
-use windows::core::{BOOL, PCWSTR};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MONITORINFOF_PRIMARY, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use super::callback;
+use super::{Win, callback, wide};
 use crate::layout::Rect;
+use crate::power::{Awake, PowerEvent, Sample, messages};
 use crate::screen::{Display, primary_first};
 use crate::{Error, Event, Result};
 
@@ -71,11 +88,98 @@ pub fn displays() -> Result<Vec<Display>> {
     Ok(primary_first(all))
 }
 
+/// Keeps the machine awake while the process has it open.
+struct Request(HANDLE);
+
+// SAFETY: any thread may use and close the handle.
+unsafe impl Send for Request {}
+// SAFETY: it is only closed, by its owner.
+unsafe impl Sync for Request {}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own. Closing it ends what was
+        // asked with it.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub fn stay_awake(reason: &str, display: bool) -> Result<Awake> {
+    // Windows shows it in `powercfg /requests`.
+    let reason = wide(reason);
+    let context = REASON_CONTEXT {
+        Version: POWER_REQUEST_CONTEXT_VERSION,
+        Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+        Reason: REASON_CONTEXT_0 {
+            SimpleReasonString: PWSTR(reason.as_ptr().cast_mut()),
+        },
+    };
+    let set = |handle, what: POWER_REQUEST_TYPE| {
+        // SAFETY: the handle is open.
+        unsafe { PowerSetRequest(handle, what) }
+    };
+    // SAFETY: the reason lives during the call, which copies it.
+    let request = Request(unsafe { PowerCreateRequest(&raw const context) }?);
+    set(request.0, PowerRequestSystemRequired)?;
+    if display {
+        set(request.0, PowerRequestDisplayRequired)?;
+    }
+    Ok(Awake(Box::new(request)))
+}
+
+/// Asks to hear of the screen lock.
+pub fn watch(window: HWND) {
+    // SAFETY: the window is this process' own.
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) } {
+        eprintln!("krate: the screen lock is not told: {e}");
+    }
+}
+
+impl Win {
+    pub fn read_power(&self) -> Sample {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        let mut input = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            ..LASTINPUTINFO::default()
+        };
+        // SAFETY: the structures are written; the second has its size.
+        let (known, idle) = unsafe {
+            let known = GetSystemPowerStatus(&raw mut status).is_ok();
+            let idle = GetLastInputInfo(&raw mut input)
+                .as_bool()
+                .then(|| messages::idle(GetTickCount(), input.dwTime));
+            (known, idle)
+        };
+        Sample {
+            on_battery: known && status.ACLineStatus == 0,
+            idle,
+            locked: self.locked.get(),
+        }
+    }
+}
+
 /// A message to all windows, which the message window gets too. `None` leaves
 /// it to Windows.
-pub fn message(message: u32, _: WPARAM, _: LPARAM) -> Option<LRESULT> {
+pub fn message(message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
     match message {
         WM_DISPLAYCHANGE => callback((), |core| core.emit(Event::DisplaysChanged)),
+        WM_POWERBROADCAST => {
+            callback((), |core| {
+                let asleep = &core.native.asleep;
+                if let Some(event) = messages::broadcast(w.0, asleep.get()) {
+                    asleep.set(event == PowerEvent::Suspend);
+                    core.emit(Event::Power(event));
+                }
+            });
+            // Windows may do what it asks about.
+            return Some(LRESULT(1));
+        }
+        WM_WTSSESSION_CHANGE => callback((), |core| {
+            if let Some(event) = messages::session(w.0) {
+                core.native.locked.set(event == PowerEvent::Lock);
+                core.emit(Event::Power(event));
+            }
+        }),
         _ => return None,
     }
     Some(LRESULT(0))

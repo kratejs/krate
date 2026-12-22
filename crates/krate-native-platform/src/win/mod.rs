@@ -57,6 +57,7 @@ use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, find_script};
+use crate::power::{Awake, Sample};
 use crate::queue::Queue;
 use crate::screen::Display;
 use crate::shortcut::Shortcut;
@@ -91,6 +92,9 @@ pub(crate) struct Win {
     data: PathBuf,
     tray: tray::Tray,
     badge: badge::Shown,
+    /// The machine is about to sleep, or did.
+    asleep: Cell<bool>,
+    locked: Cell<bool>,
     failed: RefCell<Option<Error>>,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
@@ -211,6 +215,8 @@ impl App {
             regions: Cell::new(false),
             tray: tray::Tray::default(),
             badge: badge::Shown::default(),
+            asleep: Cell::new(false),
+            locked: Cell::new(false),
             failed: RefCell::default(),
             shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
@@ -219,6 +225,7 @@ impl App {
         };
         let core = Core::new(native, options, AppHandle::new(queue));
         CORE.with(|c| c.set(core.clone()).ok());
+        system::watch(HWND(MESSAGES.load(Ordering::Acquire) as *mut _));
         Ok(Self(core))
     }
 
@@ -497,6 +504,14 @@ impl Native for Win {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn power(&self) -> Result<Sample> {
+        Ok(self.read_power())
+    }
+
+    fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
+        system::stay_awake(reason, display)
     }
 
     fn change_badge(&self, change: &BadgeChange) -> Result<()> {

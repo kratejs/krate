@@ -32,6 +32,7 @@ use crate::sdk::extension::ExtensionArea;
 use crate::sdk::fs::Scope;
 use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
+use crate::sdk::power::PowerArea;
 use crate::sdk::shortcut::ShortcutArea;
 use crate::sdk::tray::TrayArea;
 use crate::sdk::worker::Workers;
@@ -68,6 +69,7 @@ pub(crate) struct Shell {
     app: Arc<AppArea>,
     #[cfg_attr(not(windows), allow(dead_code))]
     notify: Arc<NotifyArea>,
+    power: Arc<PowerArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
     pub queries: Queries,
@@ -133,6 +135,7 @@ impl Shell {
             desk,
             app,
             notify,
+            power,
             workers,
             extensions,
         } = sdk;
@@ -146,6 +149,7 @@ impl Shell {
             desk,
             app,
             notify,
+            power,
             workers,
             extensions,
             queries: Queries::default(),
@@ -182,6 +186,7 @@ struct Sdk {
     desk: Arc<Desk>,
     app: Arc<AppArea>,
     notify: Arc<NotifyArea>,
+    power: Arc<PowerArea>,
     workers: Arc<Workers<WorkerHost>>,
     extensions: Arc<ExtensionArea>,
 }
@@ -228,6 +233,8 @@ fn sdk_areas(
     areas.extend(sdk::tray::area(&tray));
     let badge = BadgeArea::new(&info.id, &desk);
     areas.extend(sdk::badge::area(&badge));
+    let power = PowerArea::new(&info.id, &desk);
+    areas.extend(sdk::power::area(&power));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
@@ -241,6 +248,7 @@ fn sdk_areas(
         a.notifier.available().await
     });
     has.add("tray", &tray, |a| async move { a.available().await });
+    has.add("power", &power, |a| async move { a.available() });
     has.add("badge", &badge, |a| async move { a.available().await });
     has.add(
         "shortcut",
@@ -258,6 +266,7 @@ fn sdk_areas(
         desk,
         app: launched,
         notify,
+        power,
         workers,
         extensions,
     };
@@ -454,6 +463,7 @@ fn remote_port(m: &Manifest, on: bool) -> Option<u16> {
 fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
+    let power = shell.power.clone();
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -466,6 +476,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
                     log(format_args!("blocked navigation to {url:?}"));
                 }
                 Event::DisplaysChanged => desk.displays_changed(desktop),
+                Event::Power(kind) => power.told(*kind),
                 _ => {}
             }
             desk.event(&event);

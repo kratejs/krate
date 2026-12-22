@@ -1,15 +1,17 @@
 //! Events for whoever listens: windows, menus, the tray and so on.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
 use serde::Serialize;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::access;
-use crate::registry::Registration;
+use crate::registry::{Emitter, Registration};
 
 /// A listener this far behind loses the oldest events.
 const QUEUE: usize = 256;
@@ -67,31 +69,34 @@ impl Topic {
         (std::mem::take(&mut *waiting), self.live.subscribe())
     }
 
+    /// Sends every event from now on until the listener is gone.
+    pub fn follow(&self, out: Emitter) -> impl Future<Output = HostResult<()>> + Send + use<> {
+        let (kept, mut live) = self.listen();
+        async move {
+            for event in kept {
+                out.send(event).await?;
+            }
+            loop {
+                match live.recv().await {
+                    Ok(event) => out.send(event).await?,
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                }
+            }
+        }
+    }
+
     /// The stream a page opens with `id`.
     pub fn stream(self: &Arc<Self>, id: &'static str) -> Registration {
         let topic = self.clone();
-        Registration::stream(id, access(id), move |_, _, out| {
-            let (kept, mut live) = topic.listen();
-            async move {
-                for event in kept {
-                    out.send(event).await?;
-                }
-                loop {
-                    match live.recv().await {
-                        Ok(event) => out.send(event).await?,
-                        Err(RecvError::Lagged(_)) => {}
-                        Err(RecvError::Closed) => return Ok(()),
-                    }
-                }
-            }
-        })
+        Registration::stream(id, access(id), move |_, _, out| topic.follow(out))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::{Ctx, Emitter, Export};
+    use crate::registry::{Ctx, Export};
     use tokio::sync::mpsc;
 
     fn open(topic: &Arc<Topic>) -> mpsc::Receiver<Payload> {
