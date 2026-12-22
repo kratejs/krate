@@ -1,0 +1,124 @@
+name: Platform packages
+
+# Builds the Rust `krate` compiler and the Go `krate-shell` binary of some
+# platform packages on one runner, for release.yml and release-macos.yml. The
+# packages are tarred so executable bits survive artifact upload.
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: The artifact is platform-<name>
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      rust_targets:
+        description: Comma separated
+        type: string
+        required: true
+      packages:
+        description: Space separated pairs of a package and its Rust target
+        type: string
+        required: true
+      ext:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ${{ inputs.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      npm_config_frozen_lockfile: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl toolchain
+        if: inputs.name == 'linux-x64-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ inputs.name }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache-dependency-path: packages/*/go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Sync package versions
+        run: node scripts/set-version.mjs "${GITHUB_REF_NAME#v}"
+
+      # set-version.mjs above rewrites the workspace versions, so the lockfile
+      # no longer matches by design.
+      - name: Install JS dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
+
+      - name: Sync framework docs
+        run: pnpm sync:docs
+
+      - name: Build Rust krate compiler
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          targets=()
+          for p in $PACKAGES; do targets+=(--target "${p#*=}"); done
+          cargo build --release "${targets[@]}" -p krate-cli
+
+      - name: Generate and pack the platform packages
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          EXT: ${{ inputs.ext }}
+        run: |
+          mkdir -p tarballs
+          for p in $PACKAGES; do
+            pkg="${p%%=*}"
+            KRATE_ONLY_PLATFORM="$pkg" \
+              KRATE_COMPILER_BIN="target/${p#*=}/release/krate-rs$EXT" \
+              node scripts/build-platform-packages.mjs
+            tar -C dist-platform -czf "tarballs/$pkg.tgz" "$pkg"
+          done
+          ls -l tarballs
+
+      # Apple silicon runs signed code only: the linker signs ad hoc, and the
+      # strip after it must not have broken that.
+      - name: Check the signatures of the arm64 macOS binaries
+        if: runner.os == 'macOS'
+        run: |
+          for f in dist-platform/core-darwin-arm64/bin/*; do codesign --verify --strict "$f"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: platform-${{ inputs.name }}
+          path: tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 7

@@ -63,130 +63,81 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           KRATE_CI_WORKFLOW: rust-ci.yml
 
-  # Builds the Rust `krate` compiler and the Go `krate-shell` binary of every
-  # platform package. Both macOS packages come from one Apple silicon runner
-  # and both Windows packages from one x64 runner (each cross-compiles the
-  # other architecture): those runners are the scarce ones. The packages are
-  # tarred so executable bits survive artifact upload.
+  # One x64 runner builds both Windows packages (it cross-compiles arm64).
   platforms:
     name: Platform packages (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      npm_config_frozen_lockfile: "false"
     strategy:
       fail-fast: false
       matrix:
-        # `packages` pairs each package with its Rust target.
         include:
           - name: linux-x64
             runner: ubuntu-latest
             rust_targets: x86_64-unknown-linux-gnu
             packages: core-linux-x64=x86_64-unknown-linux-gnu
-            ext: ""
           - name: linux-x64-musl
             runner: ubuntu-latest
             rust_targets: x86_64-unknown-linux-musl
             packages: core-linux-x64-musl=x86_64-unknown-linux-musl
-            ext: ""
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             rust_targets: aarch64-unknown-linux-gnu
             packages: core-linux-arm64=aarch64-unknown-linux-gnu
-            ext: ""
-          - name: macos
-            runner: macos-latest
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            packages: core-darwin-arm64=aarch64-apple-darwin core-darwin-x64=x86_64-apple-darwin
-            ext: ""
           - name: windows
             runner: windows-latest
             rust_targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
             packages: core-win32-x64=x86_64-pc-windows-msvc core-win32-arm64=aarch64-pc-windows-msvc
             ext: ".exe"
+    uses: ./.github/workflows/platform-packages.yml
+    with:
+      name: ${{ matrix.name }}
+      runner: ${{ matrix.runner }}
+      rust_targets: ${{ matrix.rust_targets }}
+      packages: ${{ matrix.packages }}
+      ext: ${{ matrix.ext || '' }}
+
+  # macOS runners are scarce, so release-macos.yml builds both macOS packages
+  # on an Intel and an Apple silicon runner at once. This takes the packages
+  # of whichever finishes first and cancels the other.
+  macos:
+    name: Platform packages (macos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    permissions:
+      contents: read
+      # Reads the other run's artifact, re-queues and cancels that run.
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install musl toolchain
-        if: matrix.name == 'linux-x64-musl'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.name }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/compiler/go.mod
-          cache-dependency-path: packages/*/go.sum
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Enable pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-          run_install: false
-
-      - name: Sync package versions
-        run: node scripts/set-version.mjs "${GITHUB_REF_NAME#v}"
-
-      # set-version.mjs above rewrites the workspace versions, so the lockfile
-      # no longer matches by design.
-      - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile
-
-      - name: Build JS packages
-        run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
-
-      - name: Sync framework docs
-        run: pnpm sync:docs
-
-      - name: Build Rust krate compiler
+      - name: Wait for the first macOS build
+        id: build
+        run: node scripts/release-macos.mjs
         env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          PACKAGES: ${{ matrix.packages }}
-        run: |
-          targets=()
-          for p in $PACKAGES; do targets+=(--target "${p#*=}"); done
-          cargo build --release "${targets[@]}" -p krate-cli
+          GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Generate and pack the platform packages
-        env:
-          PACKAGES: ${{ matrix.packages }}
-          EXT: ${{ matrix.ext }}
-        run: |
-          mkdir -p tarballs
-          for p in $PACKAGES; do
-            pkg="${p%%=*}"
-            KRATE_ONLY_PLATFORM="$pkg" \
-              KRATE_COMPILER_BIN="target/${p#*=}/release/krate-rs$EXT" \
-              node scripts/build-platform-packages.mjs
-            tar -C dist-platform -czf "tarballs/$pkg.tgz" "$pkg"
-          done
-          ls -l tarballs
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          run-id: ${{ steps.build.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: tarballs
 
       - uses: actions/upload-artifact@v4
         with:
-          name: platform-${{ matrix.name }}
+          name: platform-macos
           path: tarballs/*.tgz
           if-no-files-found: error
           retention-days: 7
 
+      - name: Cancel the other macOS build
+        run: gh run cancel "$RUN_ID" -R "$GITHUB_REPOSITORY" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.build.outputs.run_id }}
+
   publish:
     name: Publish
-    needs: [preflight, ci-gate, platforms]
+    needs: [preflight, ci-gate, platforms, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

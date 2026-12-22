@@ -1,0 +1,32 @@
+name: Release macOS builds
+
+# Both macOS packages, built on an Intel and an Apple silicon runner at the
+# same time. release.yml uses the first that finishes and cancels this run, so
+# a cancelled run here is normal. It is a run of its own because GitHub can
+# cancel a run, not one job.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS packages (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: arm64
+            runner: macos-latest
+          - host: x64
+            runner: macos-26-intel
+    uses: ./.github/workflows/platform-packages.yml
+    with:
+      name: macos-${{ matrix.host }}
+      runner: ${{ matrix.runner }}
+      rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+      packages: core-darwin-arm64=aarch64-apple-darwin core-darwin-x64=x86_64-apple-darwin

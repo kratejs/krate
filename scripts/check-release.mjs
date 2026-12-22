@@ -203,6 +203,10 @@ if (!ci.includes("release-scripts.test.mjs")) fail("CI does not run the release 
 if (!release.includes("scripts/release-ci-gate.mjs")) fail("release workflow is not gated on a passed CI run (scripts/release-ci-gate.mjs)");
 if (!/needs:\s*\[[^\]]*\bci-gate\b[^\]]*\]/.test(release.slice(release.indexOf("  publish:")))) fail("the release publish job does not need ci-gate");
 if (!ci.includes("release-ci-gate.test.mjs")) fail("CI does not run the release CI gate tests");
+// The macOS packages come from whichever of two runners finishes first.
+if (!release.includes("scripts/release-macos.mjs")) fail("release workflow does not wait for the macOS packages (scripts/release-macos.mjs)");
+if (!/needs:\s*\[[^\]]*\bmacos\b[^\]]*\]/.test(release.slice(release.indexOf("  publish:")))) fail("the release publish job does not need macos");
+if (!ci.includes("release-macos.test.mjs")) fail("CI does not run the macOS release tests");
 // krate native build --release resolves packages/native at the compiler's
 // version by the tag packages/native/v<version> (RELEASE.md, "Native module tags").
 if (!release.includes("scripts/go-module-tag.mjs packages/native")) fail("release workflow does not tag the native Go module (scripts/go-module-tag.mjs packages/native)");
