@@ -199,8 +199,7 @@ impl Builder {
 
     pub fn for_project(root: impl Into<PathBuf>, config: Config) -> Self {
         let root = root.into();
-        #[cfg(unix)]
-        let root = root.canonicalize().unwrap_or(root);
+        let root = krate_diag::paths::canonicalize(&root).unwrap_or(root);
         Self {
             config,
             root,
@@ -2661,7 +2660,7 @@ pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
         .current_dir(root)
         .output();
     let Ok(log) = log else { return out };
-    let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root_real = krate_diag::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for (date, files) in parse_git_log(&log.stdout) {
         for f in files {
             let abs = top.join(f);
@@ -2744,7 +2743,7 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     while let Some(d) = dir {
         let dist = d.join("node_modules/@krate/runtime/dist");
         if dist.join("krate-features.json").is_file() {
-            return dist.canonicalize().ok();
+            return krate_diag::paths::canonicalize(&dist).ok();
         }
         dir = d.parent();
     }
@@ -2784,7 +2783,7 @@ fn workspace_runtime(root: &Path) -> Option<PathBuf> {
                         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                         .is_some_and(|v| v["name"] == "@krate/runtime");
                     if is_runtime && c.join("dist/krate-features.json").is_file() {
-                        return c.join("dist").canonicalize().ok();
+                        return krate_diag::paths::canonicalize(c.join("dist")).ok();
                     }
                 }
             }
@@ -2817,7 +2816,7 @@ mod tests {
         std::fs::write(installed.join("krate-features.json"), "{}").unwrap();
         assert_eq!(
             workspace_runtime(&ws.join("site")),
-            Some(rt.join("dist").canonicalize().unwrap())
+            Some(krate_diag::paths::canonicalize(rt.join("dist")).unwrap())
         );
         // Outside a workspace the installed package is used.
         let lone = tempfile::tempdir().unwrap();

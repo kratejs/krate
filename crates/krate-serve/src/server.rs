@@ -258,7 +258,7 @@ impl Server {
                 // is in this server's output, wherever that is.
                 (
                     "KRATE_ACTION_DIR".to_owned(),
-                    crate::sidecar::strip_verbatim(site.out_dir().join(".krate/actions"))
+                    krate_diag::paths::strip_verbatim(site.out_dir().join(".krate/actions"))
                         .to_string_lossy()
                         .into_owned(),
                 ),

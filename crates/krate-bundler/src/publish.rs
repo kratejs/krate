@@ -547,7 +547,7 @@ fn resolve(p: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut cur = abs.as_path();
     loop {
-        if let Ok(real) = std::fs::canonicalize(cur) {
+        if let Ok(real) = krate_diag::paths::canonicalize(cur) {
             let mut out = real;
             for c in rest.iter().rev() {
                 out.push(c);

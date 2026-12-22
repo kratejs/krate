@@ -296,7 +296,7 @@ pub fn rel(basepath: &str, targpath: &str) -> Result<String, String> {
 /// winsymlink=0, set in packages/compiler/go.mod) and the `\\?\` prefix that
 /// canonicalize adds is removed.
 pub fn eval_symlinks(p: &str) -> Result<String, String> {
-    let real = std::fs::canonicalize(p).map_err(|e| e.to_string())?;
+    let real = krate_diag::paths::canonicalize(p).map_err(|e| e.to_string())?;
     let s = real.to_string_lossy().into_owned();
     #[cfg(windows)]
     {

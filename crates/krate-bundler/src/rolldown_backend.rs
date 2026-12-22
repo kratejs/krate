@@ -16,35 +16,12 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-
-fn strip_verbatim_str(s: &str) -> Cow<'_, str> {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return Cow::Owned(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        return Cow::Borrowed(rest);
-    }
-    Cow::Borrowed(s)
-}
-
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = p.to_str() {
-            match strip_verbatim_str(s) {
-                Cow::Owned(owned) => return PathBuf::from(owned),
-                Cow::Borrowed(b) if b.len() != s.len() => return PathBuf::from(b),
-                Cow::Borrowed(_) => {}
-            }
-        }
-    }
-    p
-}
 
 use arcstr::ArcStr;
 use krate_diag::Diagnostic;
+use krate_diag::paths::{canonicalize, strip_verbatim, strip_verbatim_str};
 use rolldown::plugin::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
     HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
@@ -250,8 +227,11 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
             .served
             .iter()
             .flat_map(|(dir, url)| {
-                let real = strip_verbatim(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
-                [(strip_verbatim(dir.clone()), url.clone()), (real, url.clone())]
+                let real = strip_verbatim(canonicalize(&dir).unwrap_or_else(|_| dir.clone()));
+                [
+                    (strip_verbatim(dir.clone()), url.clone()),
+                    (real, url.clone()),
+                ]
             })
             .collect(),
         alias: {
@@ -474,7 +454,7 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
         } else {
             cwd.join(p)
         };
-        std::fs::canonicalize(&p).unwrap_or(p)
+        krate_diag::paths::canonicalize(&p).unwrap_or(p)
     };
     let mut out = Diagnostic::error(message.clone());
     match d.kind() {

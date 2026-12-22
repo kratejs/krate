@@ -138,7 +138,7 @@ impl Trace {
         let Some(src) = resolve_package_dir(name, from) else {
             return false;
         };
-        let Ok(real) = std::fs::canonicalize(&src) else {
+        let Ok(real) = krate_diag::paths::canonicalize(&src) else {
             return false;
         };
         let dest = nm.join(name);
@@ -243,7 +243,7 @@ fn expand_glob(root: &Path, glob: &str) -> Result<Vec<String>, String> {
     let mut visited = BTreeSet::new();
     while let Some((dir_rel, nm)) = stack.pop() {
         let abs = root.join(&dir_rel);
-        let Ok(real) = std::fs::canonicalize(&abs) else {
+        let Ok(real) = krate_diag::paths::canonicalize(&abs) else {
             continue;
         };
         if !visited.insert(real) {

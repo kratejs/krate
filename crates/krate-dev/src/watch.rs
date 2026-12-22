@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn edits_arrive_debounced_and_ignored_dirs_stay_quiet() {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
+        let root = krate_diag::paths::canonicalize(t.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         let (tx, rx) = mpsc::channel();

@@ -537,7 +537,7 @@ fn server_request_in(
                 if let Some(source) = req.virtual_modules.remove(path) {
                     // Rolldown resolves symlinked workspace roots before
                     // looking up the tagged module.
-                    if let Ok(real) = std::fs::canonicalize(path)
+                    if let Ok(real) = krate_diag::paths::canonicalize(path)
                         && real != Path::new(path)
                     {
                         req.virtual_modules.insert(

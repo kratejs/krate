@@ -436,7 +436,7 @@ impl ActionRegistry {
         let mut errors = Vec::new();
         for m in modules {
             let abs = m.abs.to_string_lossy().into_owned();
-            let real = std::fs::canonicalize(&m.abs)
+            let real = krate_diag::paths::canonicalize(&m.abs)
                 .ok()
                 .map(|r| r.to_string_lossy().into_owned());
             if !m.inline {

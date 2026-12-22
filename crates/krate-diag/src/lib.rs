@@ -5,6 +5,7 @@
 mod codes_table;
 pub mod docs;
 pub mod escape;
+pub mod paths;
 
 use std::error::Error;
 use std::fmt;

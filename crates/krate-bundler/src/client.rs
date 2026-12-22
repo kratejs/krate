@@ -343,13 +343,15 @@ impl AssetRoots {
     pub fn for_project(root: &Path) -> Self {
         let mut roots = Vec::new();
         let mut installed = Vec::new();
-        let real_root = std::fs::canonicalize(root).ok();
+        let real_root = krate_diag::paths::canonicalize(root).ok();
         if let Some(r) = &real_root {
             roots.push(r.clone());
             installed.push(r.clone());
         }
         let top = workspace_root(root);
-        if let Some(w) = top.as_deref().and_then(|w| std::fs::canonicalize(w).ok())
+        if let Some(w) = top
+            .as_deref()
+            .and_then(|w| krate_diag::paths::canonicalize(w).ok())
             && !installed.contains(&w)
         {
             installed.push(w);
@@ -370,7 +372,7 @@ impl AssetRoots {
                 }
             }
             for l in links {
-                if let Ok(t) = std::fs::canonicalize(&l)
+                if let Ok(t) = krate_diag::paths::canonicalize(&l)
                     && !in_node_modules(&t.to_string_lossy())
                     && !roots.contains(&t)
                 {
@@ -387,7 +389,8 @@ impl AssetRoots {
 
     /// The canonical path of an asset that may be published, or why not.
     pub fn check(&self, path: &str) -> Result<std::path::PathBuf, String> {
-        let real = std::fs::canonicalize(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let real = krate_diag::paths::canonicalize(path)
+            .map_err(|e| format!("cannot read {path}: {e}"))?;
         let s = real.to_string_lossy();
         let installed = in_node_modules(&s) && self.installed.iter().any(|r| real.starts_with(r));
         if installed || self.roots.iter().any(|r| real.starts_with(r)) {
@@ -1634,7 +1637,7 @@ fn linked_package_roots(root: &Path) -> Vec<String> {
                 continue;
             }
             if e.file_type().is_ok_and(|t| t.is_symlink())
-                && let Ok(real) = std::fs::canonicalize(&path)
+                && let Ok(real) = krate_diag::paths::canonicalize(&path)
                 && !real.starts_with(root)
             {
                 out.push(real.to_string_lossy().into_owned());
@@ -1666,7 +1669,8 @@ pub(crate) fn resolve_css_specifier(
         return None;
     }
     let (pkg, sub) = (parts[..n].join("/"), parts[n..].join("/"));
-    let mut dir = Some(std::fs::canonicalize(from_dir).unwrap_or_else(|_| from_dir.into()));
+    let mut dir =
+        Some(krate_diag::paths::canonicalize(from_dir).unwrap_or_else(|_| from_dir.into()));
     while let Some(d) = dir {
         let pkg_dir = d.join("node_modules").join(&pkg);
         if pkg_dir.is_dir() {
@@ -1708,7 +1712,7 @@ impl ClientCompiler {
                 && is_asset(target)
             {
                 let f = dir.join(target);
-                let f = std::fs::canonicalize(&f).unwrap_or(f);
+                let f = krate_diag::paths::canonicalize(&f).unwrap_or(f);
                 if f.exists() && roots.check(&f.to_string_lossy()).is_err() {
                     self.style_warnings.lock().expect("style warnings").push(
                         Diagnostic::error(format!(
@@ -1749,7 +1753,7 @@ impl ClientCompiler {
             let published = local
                 .then(|| {
                     let file = dir.join(target);
-                    let file = std::fs::canonicalize(&file).unwrap_or(file);
+                    let file = krate_diag::paths::canonicalize(&file).unwrap_or(file);
                     let file = file.to_string_lossy();
                     // A file outside the project stays as written (with a
                     // warning, see relative_urls_of).
@@ -2280,7 +2284,7 @@ mod tests {
     #[test]
     fn assets_come_from_the_project_and_its_workspace_only() {
         let t = tempfile::tempdir().unwrap();
-        let base = t.path().canonicalize().unwrap();
+        let base = krate_diag::paths::canonicalize(t.path()).unwrap();
         let outside = base.join("node_modules/pkg/evil.png");
         write(&outside);
         let ws = base.join("ws");

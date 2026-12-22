@@ -368,7 +368,9 @@ fn resolve_package_entry(pkg_dir: &Path, pkg: &str, sub: &str) -> Result<Option<
             pkg_dir.join(&entry).display()
         )
     })?;
-    Ok(Some(std::fs::canonicalize(&resolved).unwrap_or(resolved)))
+    Ok(Some(
+        krate_diag::paths::canonicalize(&resolved).unwrap_or(resolved),
+    ))
 }
 
 /// Go's exportsEntry: the entry for a subpath from package.json `exports`.

@@ -138,7 +138,7 @@ pub(crate) fn spec_or_latest(specs: Option<&KrateSpecs>, name: &str) -> String {
 }
 
 fn eval_symlinks(p: &str) -> Option<String> {
-    std::fs::canonicalize(p)
+    krate_diag::paths::canonicalize(p)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }

@@ -192,32 +192,11 @@ impl ConfigSnapshot {
     }
 }
 
-/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) that
-/// `std::fs::canonicalize` adds, which breaks Node.js and Rolldown path
-/// resolution on Windows.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = p.to_str() {
-            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    p
-}
-
 /// Runs the dev server until `shutdown` resolves or a restart is needed.
 pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
     let t0 = Instant::now();
-    let root = strip_verbatim(
-        opts.root
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", opts.root.display()))?,
-    );
+    let root = krate_diag::paths::canonicalize(&opts.root)
+        .map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let out = opts
         .out_dir
         .clone()
@@ -252,12 +231,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     ];
     let prod_out = Builder::for_project(&root, opts.config.clone()).out_dir();
     ignore.push(prod_out);
-    let runtime_dist = strip_verbatim(
-        session
-            .runtime_dist()
-            .canonicalize()
-            .unwrap_or_else(|_| session.runtime_dist().to_path_buf()),
-    );
+    let runtime_dist = krate_diag::paths::canonicalize(session.runtime_dist())
+        .unwrap_or_else(|_| session.runtime_dist().to_path_buf());
     let _watcher = watch::start(
         &root,
         std::slice::from_ref(&runtime_dist),

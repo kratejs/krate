@@ -377,8 +377,10 @@ impl Service {
             self.root.join(&clean)
         };
         // A symlink must not lead out of the project.
-        if let (Ok(real_root), Some(real)) = (std::fs::canonicalize(&self.root), deepest_real(&abs))
-            && !real.starts_with(&real_root)
+        if let (Ok(real_root), Some(real)) = (
+            krate_diag::paths::canonicalize(&self.root),
+            deepest_real(&abs),
+        ) && !real.starts_with(&real_root)
         {
             return Err(format!("invalid path (outside the project): {target}"));
         }
@@ -1224,7 +1226,7 @@ fn deepest_real(p: &Path) -> Option<PathBuf> {
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut probe = p.to_path_buf();
     loop {
-        if let Ok(real) = std::fs::canonicalize(&probe) {
+        if let Ok(real) = krate_diag::paths::canonicalize(&probe) {
             let mut out = real;
             for part in rest.iter().rev() {
                 out.push(part);

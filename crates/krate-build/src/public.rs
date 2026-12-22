@@ -10,7 +10,7 @@ use rayon::prelude::*;
 /// is published, and only the public directory's own files belong in it.
 /// Returns the relative paths copied, sorted, and the skipped files.
 pub fn copy_public(public: &Path, out: &Path) -> io::Result<(Vec<String>, Vec<PathBuf>)> {
-    let Ok(root) = std::fs::canonicalize(public) else {
+    let Ok(root) = krate_diag::paths::canonicalize(public) else {
         return Ok((Vec::new(), Vec::new()));
     };
     let mut files = Vec::new();
@@ -19,7 +19,7 @@ pub fn copy_public(public: &Path, out: &Path) -> io::Result<(Vec<String>, Vec<Pa
     let mut skipped = Vec::new();
     let mut copy = Vec::new();
     for (rel, path) in files {
-        match std::fs::canonicalize(&path) {
+        match krate_diag::paths::canonicalize(&path) {
             Ok(real) if real.starts_with(&root) => copy.push((rel, real)),
             _ => skipped.push(path),
         }
@@ -37,7 +37,7 @@ pub fn copy_public(public: &Path, out: &Path) -> io::Result<(Vec<String>, Vec<Pa
 
 /// The relative paths of the public directory's files, sorted.
 pub fn list_public(public: &Path) -> Vec<String> {
-    let Ok(root) = std::fs::canonicalize(public) else {
+    let Ok(root) = krate_diag::paths::canonicalize(public) else {
         return Vec::new();
     };
     let mut files = Vec::new();
@@ -65,7 +65,7 @@ fn collect(
         let e = e?;
         let path = e.path();
         if path.is_dir() {
-            if std::fs::canonicalize(&path).is_ok_and(|r| r.starts_with(root)) {
+            if krate_diag::paths::canonicalize(&path).is_ok_and(|r| r.starts_with(root)) {
                 collect(root, &path, depth + 1, out)?;
             }
         } else if path.is_file() {

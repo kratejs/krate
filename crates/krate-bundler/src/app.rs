@@ -675,7 +675,7 @@ impl SourceLoader for KrateLoader<'_> {
                 return None;
             }
             // Match the client resolver's module identity for scoped CSS.
-            std::fs::canonicalize(path)
+            krate_diag::paths::canonicalize(path)
                 .ok()?
                 .to_string_lossy()
                 .into_owned()
@@ -1043,7 +1043,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         // react-reconciler outside the React context: a package pulled it
         // into a Preact island.
         if let Some(m) = out.files.iter().flat_map(|f| f.modules.iter()).find(|m| {
-            m.contains("/node_modules/react-reconciler/")
+            m.replace('\\', "/")
+                        .contains("/node_modules/react-reconciler/")
                 && !m.contains("?krate-ctx=react")
                 && tiers.reaches_react(m)
         }) {
@@ -1694,9 +1695,7 @@ fn bundle_lean(
         }
     }
     used.par_extend(codes.into_par_iter().flat_map_iter(lean::used_by));
-    let dist = cfg
-        .runtime_dist
-        .canonicalize()
+    let dist = krate_diag::paths::canonicalize(&cfg.runtime_dist)
         .unwrap_or(cfg.runtime_dist.clone());
     for _ in 0..lean::ALL.len() {
         let left: BTreeSet<lean::Feature> = lean::ALL
@@ -2433,7 +2432,7 @@ fn compile_page_in<'a>(
     // rendered per request only `"client"` modules reach the browser.
     for (i, m) in set.modules().iter().enumerate() {
         let cls = component_class(m.path, m.source);
-        if m.path.contains("/node_modules/")
+        if in_node_modules(m.path)
             || !matches!(cls, "client" | "static")
             || ((server_only || request_time || server_islands.is_some())
                 && (cls != "client" || !reached.modules.contains(&i)))
@@ -2689,7 +2688,7 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
                     let Some(target) = tiers.resolve(path, &r.specifier) else {
                         continue;
                     };
-                    let real = std::fs::canonicalize(&target)
+                    let real = krate_diag::paths::canonicalize(&target)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or(target);
                     if (in_node_modules(&real)
@@ -3106,9 +3105,7 @@ const ISLAND_TAGS: &str = "krate:island-tags";
 /// The virtual modules behind ISLAND_RUNTIME; empty for a runtime without
 /// its React-model navigation hooks.
 pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
-    let dist = cfg
-        .runtime_dist
-        .canonicalize()
+    let dist = krate_diag::paths::canonicalize(&cfg.runtime_dist)
         .unwrap_or(cfg.runtime_dist.clone());
     let nav = dist.join("navigation-react.js");
     if !nav.is_file() {

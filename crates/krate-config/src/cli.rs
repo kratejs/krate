@@ -184,9 +184,8 @@ fn load_config(
     let root = paths::abs_from(&inv.cwd, arg);
     check_project_dir(&root).map_err(|e| LoadFail::Config(ConfigError::msg(e)))?;
     // Match the physical module identities returned by the resolver before
-    // resolving config paths. Windows canonical paths use a verbatim prefix.
-    #[cfg(unix)]
-    let root = std::fs::canonicalize(&root)
+    // resolving config paths.
+    let root = krate_diag::paths::canonicalize(&root)
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or(root);

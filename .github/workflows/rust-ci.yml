@@ -61,6 +61,24 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace --lib
 
+      # The unit tests build no site: this is what covers paths, the bundler
+      # and the Node sidecar on Windows and macOS.
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Build the runtime
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @krate/runtime build
+
+      - name: Build and serve a site
+        shell: bash
+        run: node scripts/rust-site-smoke.mjs "target/debug/krate-rs${{ runner.os == 'Windows' && '.exe' || '' }}"
+
   rust-integration:
     name: Rust integration & site builds
     runs-on: ubuntu-latest

@@ -388,7 +388,7 @@ fn script_eval(
             let r = resolver
                 .as_ref()?
                 .try_resolve(&importer.to_string_lossy(), spec)?;
-            (!r.contains("/node_modules/")).then(|| r.into())
+            (!krate_frontend::resolve::in_node_modules(&r)).then(|| r.into())
         });
     krate_jseval::eval(&krate_jseval::Options {
         source,
@@ -554,7 +554,7 @@ pub(crate) fn batch_script_eval(
             let r = resolver
                 .as_ref()?
                 .try_resolve(&importer.to_string_lossy(), spec)?;
-            (!r.contains("/node_modules/")).then(|| r.into())
+            (!krate_frontend::resolve::in_node_modules(&r)).then(|| r.into())
         });
     let val = krate_jseval::eval(&krate_jseval::Options {
         source: imports_js,

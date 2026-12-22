@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+krate-diag.workspace = true
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
 oxc_codegen = "0.163"

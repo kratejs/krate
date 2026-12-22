@@ -1829,7 +1829,7 @@ mod tests {
     #[test]
     fn names_are_followed_through_barrels() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
         let file = |name: &str, text: &str| {
             let p = root.join(name);
             std::fs::write(&p, text).unwrap();

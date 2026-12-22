@@ -342,7 +342,7 @@ impl Policy {
         if self.root.is_empty() || rel.is_empty() {
             return String::new();
         }
-        let Ok(root_real) = std::fs::canonicalize(&self.root) else {
+        let Ok(root_real) = krate_diag::paths::canonicalize(&self.root) else {
             return String::new();
         };
         let abs = root_real.join(normalize(rel));
@@ -365,7 +365,7 @@ fn eval_deepest(p: &Path) -> Option<std::path::PathBuf> {
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut probe = p.to_path_buf();
     loop {
-        if let Ok(real) = std::fs::canonicalize(&probe) {
+        if let Ok(real) = krate_diag::paths::canonicalize(&probe) {
             let mut out = real;
             for part in rest.iter().rev() {
                 out.push(part);
