@@ -52,7 +52,7 @@ at build time. Importing from the root pulls in `tokens.css`; override
 
 - Layout and content: `Card`, `CardGrid`, `LinkCard`, `LinkButton`, `Button`,
   `Badge`, `Code`, `Aside`, `Alert`, `FileTree`, `Steps`, `Tabs`, `Table`,
-  `Breadcrumb`, `Pagination`, `Skeleton`, `Separator`, `ScrollArea`, `Avatar`.
+  `Breadcrumb`, `Pagination`, `ThemeToggle`, `Skeleton`, `Separator`, `ScrollArea`, `Avatar`.
 - Form controls: `Input`, `Textarea`, `Label`, `Form`, `Checkbox`, `RadioGroup`,
   `Switch`, `Slider`, `Select`, `OTPField`, `PasswordToggleField`, `Toggle`,
   `ToggleGroup`.

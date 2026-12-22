@@ -73,6 +73,7 @@
     "./table": "./src/table/table.tsx",
     "./tabs": "./src/tabs/tabs.tsx",
     "./textarea": "./src/textarea/textarea.tsx",
+    "./theme-toggle": "./src/theme-toggle/theme-toggle.tsx",
     "./toast": "./src/toast/toast.tsx",
     "./toggle": "./src/toggle/toggle.tsx",
     "./toggle-group": "./src/toggle-group/toggle-group.tsx",

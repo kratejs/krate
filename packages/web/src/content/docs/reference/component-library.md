@@ -85,6 +85,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `ScrollArea` | Styled scroll container | `orientation`, `maxHeight`, `label`, `class`, `className`, `id` |
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
+| `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
 
 ## Zero-JS compound components
 
@@ -379,6 +380,34 @@ const ok = await confirm({
 the confirm button, or on Cancel when the question is `destructive`, stays inside,
 and returns to the element that had it. It is a native modal `<dialog>`, so it also
 works on top of an open `Dialog` or `Sheet`. Like `toast()` it is client-only.
+
+## Theme toggle
+
+```tsx
+<ThemeToggle />
+<ThemeToggle variant="button" />
+```
+
+`segmented` shows light, dark and system side by side as a radio group; `button` is
+one button that goes to the next. The choice is kept in `localStorage`, and other
+tabs and the system setting are followed while the page is open.
+
+The component adds a small inline script to the `<head>` that sets two attributes
+on `<html>` before the first paint, so there is no flash of the other theme:
+
+- `data-theme` is `light` or `dark`, never `system`. The component tokens follow it;
+  so can your CSS and a Tailwind `dark` variant.
+- `data-theme-choice` is `light`, `dark` or `system`.
+
+Render `<ThemeScript />` on pages that have no toggle but should follow the choice,
+with the same `storageKey` and `defaultTheme`. From code, `getTheme()` and
+`setTheme('dark')` read and change it.
+
+**Content-Security-Policy.** Pass `nonce` when pages are rendered per request. On a
+static site the script text is the same for the same options, so allow it by hash:
+`themeScript({ storageKey, defaultTheme })` returns the text to hash. When a policy
+blocks the script, or without JavaScript, the page follows the system setting and
+the toggle is hidden.
 
 ## Not yet included
 
