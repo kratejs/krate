@@ -1158,8 +1158,9 @@ impl ClientCompiler {
     }
 
     /// The local names `source` imports that are module-level signal or
-    /// memo getters of the project modules they come from, and as `name()`
-    /// the functions that create state (see `client::created_by`).
+    /// memo getters of the project modules they come from, as `name()` the
+    /// functions that create state (see `client::created_by`) and as
+    /// `<name>` contexts (`client::context_named`).
     fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
         use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
         let mut out = BTreeSet::new();
@@ -1192,8 +1193,10 @@ impl ClientCompiler {
                 if exports.contains(imported.as_str()) {
                     out.insert(local.to_owned());
                 }
-                if exports.contains(&client::created_by(imported.as_str())) {
-                    out.insert(client::created_by(local));
+                for mark in [client::created_by, client::context_named] {
+                    if exports.contains(&mark(imported.as_str())) {
+                        out.insert(mark(local));
+                    }
                 }
             }
         }
@@ -1236,8 +1239,10 @@ impl ClientCompiler {
                     None => names.extend(inner.iter().cloned()),
                     Some(pairs) => {
                         for (imported, exported) in pairs {
-                            if inner.contains(&client::created_by(&imported)) {
-                                names.insert(client::created_by(&exported));
+                            for mark in [client::created_by, client::context_named] {
+                                if inner.contains(&mark(&imported)) {
+                                    names.insert(mark(&exported));
+                                }
                             }
                             if inner.contains(&imported) {
                                 names.insert(exported);

@@ -399,3 +399,59 @@ export default function Page() {
     assert_eq!(page["reads"], json!([first, first, last]), "{page:#}");
     assert_eq!(page["errors"], json!([]), "{page:#}");
 }
+
+/// `<X.Provider>` is a context's provider only when X is a context, declared
+/// here, imported or passed around; else it is the component of that name.
+#[test]
+fn a_provider_is_what_its_object_makes_it() {
+    let page = r#"import { createSignal, createContext } from '@krate/runtime';
+import { useContext, createContext as reactContext } from 'react';
+import { Theme, Tabs, store } from '../parts';
+import * as parts from '../parts';
+const Here = reactContext('none');
+function Menu(p) { return <div class="menu">{p.children}</div>; }
+Menu.Provider = Menu;
+Menu.Consumer = (p) => <i class="reader">{p.children}</i>;
+const all = { Theme, Menu };
+function Read() { const here = useContext(Here); const theme = Theme.use(); const s = store.use(); return <b>{here} {theme} {s}</b>; }
+function Any({ of: X, value, children }) { return <X.Provider value={value}>{children}</X.Provider>; }
+export default function Page() {
+  const [n, setN] = createSignal(0);
+  return <main>
+    <section data-t="known"><Here.Provider value={'h' + n()}><Theme.Provider value={'t' + n()}><Read /></Theme.Provider></Here.Provider></section>
+    <section data-t="menu" id="menu"><Menu.Provider><button id="add" onClick={() => setN(n() + 1)}>{n()}</button></Menu.Provider></section>
+    <section data-t="tabs"><Tabs.Provider label="l"><u>{n()}</u></Tabs.Provider></section>
+    <section data-t="deep"><all.Theme.Provider value={'d' + n()}><Read /></all.Theme.Provider><all.Menu.Consumer>c</all.Menu.Consumer></section>
+    <section data-t="space"><parts.Theme.Provider value={'s' + n()}><parts.Theme.Consumer>{(v) => <em>{v}</em>}</parts.Theme.Consumer></parts.Theme.Provider></section>
+    <section data-t="prop"><Any of={Theme} value={'p' + n()}><Read /></Any><Any of={Menu}><s>{n()}</s></Any></section>
+    <p data-t="wrappers">{'x'}<span ref={(e) => { if (e) e.textContent = String(document.querySelectorAll('.menu, .tabs, .reader').length); }}>4</span></p>
+  </main>;
+}
+"#;
+    let parts = r#"import { createContext } from '@krate/runtime';
+export const Theme = createContext('light');
+export function Tabs(p) { return <nav class="tabs" title={p.label}>{p.children}</nav>; }
+Tabs.Provider = Tabs;
+export const store = { use: () => 'store' };
+"#;
+    let Some(v) = run(
+        &[("src/pages/index.tsx", page), ("src/parts.tsx", parts)],
+        json!([["/", [["read"], ["click", "#add"], ["read"]]]]),
+    ) else {
+        return;
+    };
+    let page = &v["/"];
+    let want = |n: u32| {
+        json!({
+            "known": format!("h{n} t{n} store"), "menu": n.to_string(), "tabs": n.to_string(),
+            "deep": format!("none d{n} storec"), "space": format!("s{n}"),
+            "prop": format!("none p{n} store{n}"), "wrappers": "x4",
+        })
+    };
+    assert_eq!(
+        page["reads"],
+        json!([want(0), want(0), want(1)]),
+        "{page:#}"
+    );
+    assert_eq!(page["errors"], json!([]), "{page:#}");
+}

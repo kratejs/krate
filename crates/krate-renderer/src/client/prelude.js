@@ -884,6 +884,24 @@ export function consumer(ctx, render) {
   return dyn(() => (typeof render === 'function' ? render(get()) : null));
 }
 
+// `<X.Provider>` and `X.use()` where the compiler cannot know X: a context,
+// or a component or store with a part of that name.
+const isContext = (x) => !!x && /context/.test(String(x.$$typeof));
+
+export function provider(x, props) {
+  return isContext(x) ? provide(x, () => props.value, () => props.children) : el(x.Provider, props);
+}
+
+export function consumerPart(x, props) {
+  return isContext(x) ? consumer(x, props.children) : el(x.Consumer, props);
+}
+
+export function contextUse(x, method) {
+  if (isContext(x)) return useContext(x);
+  const v = x[method]();
+  return () => v;
+}
+
 // Ids, in React's client format.
 
 let ids = 0;

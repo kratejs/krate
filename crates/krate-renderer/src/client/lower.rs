@@ -97,6 +97,8 @@ pub(crate) struct Lower<'a, 's> {
     pub fns: &'s RenderFns,
     pub mutable: &'s FxHashSet<SymbolId>,
     pub contexts: &'s FxHashSet<SymbolId>,
+    /// Module-level functions, classes and objects: never a context.
+    pub plain: FxHashSet<SymbolId>,
     pub binds: FxHashMap<SymbolId, Bind<'a>>,
     pub frames: Vec<Frame<'a>>,
     /// IDs allocated once in the current render body's setup, and the
@@ -196,6 +198,7 @@ impl<'a, 's> Lower<'a, 's> {
             fns,
             mutable,
             contexts,
+            plain: FxHashSet::default(),
             binds: FxHashMap::default(),
             frames: Vec::new(),
             nested_ids: None,
@@ -1796,6 +1799,19 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
 }
 
 impl<'a> Lower<'a, '_> {
+    /// Whether a binding is a context: None when only its value tells (it
+    /// is imported from a package, a prop, the result of a call).
+    pub(super) fn context_of(&self, sym: Option<SymbolId>) -> Option<bool> {
+        let sym = sym?;
+        if self.contexts.contains(&sym) {
+            Some(true)
+        } else if self.plain.contains(&sym) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// Whether `e` reads a component's children: `props.children`,
     /// `this.props.children` or the destructured prop.
     pub(super) fn is_children(&self, e: &Expression<'a>) -> bool {

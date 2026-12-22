@@ -149,26 +149,24 @@ impl<'a> Lower<'a, '_> {
         };
         // `Ctx.useContext()` / `Ctx.use()` of a Krate context: the owner
         // based lookup that `<Ctx.Provider>` provides to, as useContext.
-        if call.arguments.is_empty()
+        if let Some(known) = self.context_use(call)
             && let Expression::StaticMemberExpression(m) = call.callee.without_parentheses()
             && let Expression::Identifier(obj) = m.object.without_parentheses()
-            && (m.property.name == "useContext"
-                || (m.property.name == "use"
-                    && self.symbol_of(obj).is_some_and(|s| {
-                        self.contexts.contains(&s)
-                            || self
-                                .scoping
-                                .symbol_flags(s)
-                                .contains(oxc_syntax::symbol::SymbolFlags::Import)
-                    })))
         {
+            let method = m.property.name;
             let ctx = Expression::Identifier(oxc_allocator::CloneIn::clone_in_with_semantic_ids(
                 obj,
                 self.alloc(),
             ));
             let ctx = self.lowered(ctx);
-            let f = self.cl("useContext");
-            let live = self.g.call(f, vec![ctx]);
+            let live = if known {
+                let f = self.cl("useContext");
+                self.g.call(f, vec![ctx])
+            } else {
+                // Perhaps another object's method of that name.
+                let f = self.cl("contextUse");
+                self.g.call(f, vec![ctx, self.g.str(method.as_str())])
+            };
             return Some(match id {
                 BindingPattern::BindingIdentifier(_) => {
                     self.note_getter(id);
