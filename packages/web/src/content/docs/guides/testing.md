@@ -79,6 +79,40 @@ describe("signals", () => {
 });
 ```
 
+## Components that use the router
+
+`mockRouter` from `@krate/runtime/testing` gives `usePathname()`, `useParams()`,
+`useSearchParams()`, `useSelectedLayoutSegment()` and `useRouter()` a route, and
+records navigation instead of loading a page. It needs a DOM environment.
+
+```ts
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { useParams, useRouter } from "@krate/runtime";
+import { mockRouter, type MockRouter } from "@krate/runtime/testing";
+
+let router: MockRouter;
+beforeEach(() => {
+  router = mockRouter({ route: "/blog/[slug]", params: { slug: "hello" } });
+});
+afterEach(() => router.restore());
+
+it("goes to the next post", () => {
+  useRouter().push("/blog/next");
+  expect(router.calls).toEqual([{ method: "push", href: "/blog/next" }]);
+});
+```
+
+| Option or member | Meaning |
+|---|---|
+| `route`, `params` | The route pattern and the values of its dynamic segments; the URL is built from them |
+| `url` | The URL to start at (`"/list?page=2"`). Pass `route` too when the code reads `useParams()` |
+| `calls` | Every `push`, `replace`, `prefetch`, `back`, `forward` and `refresh`, and clicks on same-origin links, in order |
+| `navigate(url, route?)` | Moves to a URL as a finished navigation would |
+| `restore()` | Puts the real router and the previous URL back |
+
+`push` and `replace` also move to the new URL, so the hooks see it.
+
 ## Linting
 
 `@krate/eslint-plugin` finds mistakes that type checking misses, such as reading

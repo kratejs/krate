@@ -7,7 +7,9 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { KrateRequest } from "./after.js";
+import { krateResetNavigation } from "./navigation.js";
 import { attachCookies } from "./request-extras.js";
+import { krateRouter, type NavigateOptions, type NavigationState } from "./router.js";
 
 export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
 
@@ -151,4 +153,110 @@ export async function runAction<T>(
   (globalThis as Record<symbol, unknown>)[ACTION_STORE] = als as Store;
   const result = await als.run(context, async () => action());
   return { result, setCookies };
+}
+
+export interface MockRouterOptions {
+  /** The current URL ("/blog/hello?tab=1"). Built from `route` and `params` when omitted. */
+  url?: string;
+  /** The route pattern ("/blog/[slug]"), which gives useParams() its names. */
+  route?: string;
+  /** Values for the dynamic segments of `route`, used to build the URL. */
+  params?: Record<string, string | string[]>;
+}
+
+export type RouterCall =
+  | { method: "push" | "replace" | "prefetch"; href: string; options?: NavigateOptions }
+  | { method: "back" | "forward" | "refresh" };
+
+export interface MockRouter {
+  /** What the code under test asked the router to do, in order. */
+  calls: RouterCall[];
+  /** Changes the URL (and route pattern) as a finished navigation would. */
+  navigate(url: string, route?: string): void;
+  /** Removes the mock and puts the previous URL back. */
+  restore(): void;
+}
+
+const LIVE_ROUTER = Symbol.for("krate.router");
+
+function fillRoute(route: string, params: Record<string, string | string[]>): string {
+  const segments = route.split("/").flatMap((segment) => {
+    const match = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segment);
+    if (!match) return [segment];
+    const value = params[match[3]!];
+    if (value === undefined || value.length === 0) {
+      if (match[1]) return [];
+      throw new Error(`mockRouter: the route ${route} needs params.${match[3]}`);
+    }
+    return [value].flat().map(encodeURIComponent);
+  });
+  return segments.join("/") || "/";
+}
+
+/**
+ * Replaces the router for a component test: usePathname(), useSearchParams(),
+ * useParams() and useSelectedLayoutSegment() read the URL you give, and
+ * useRouter(), navigate() and <Link> calls are recorded instead of loading a
+ * page. push() and replace() also move to the new URL. Needs a DOM environment
+ * such as happy-dom.
+ */
+export function mockRouter(options: MockRouterOptions = {}): MockRouter {
+  if (typeof window === "undefined") {
+    throw new Error("mockRouter needs a DOM: set `environment: \"happy-dom\"` in vitest.config.ts or add `// @vitest-environment happy-dom` to the test file");
+  }
+  const start = options.url ?? (options.route ? fillRoute(options.route, options.params ?? {}) : "/");
+  const globals = globalThis as unknown as Record<PropertyKey, unknown>;
+  const before = { live: globals[LIVE_ROUTER], route: globals.__KRATE_ROUTE__, url: location.href, back: krateRouter.back, forward: krateRouter.forward };
+  const listeners = new Set<(state: NavigationState) => void>();
+  const calls: RouterCall[] = [];
+  const getState = (): NavigationState => ({ url: location.href, pathname: location.pathname, search: location.search, hash: location.hash, status: "idle" });
+  const move = (url: string, route?: string) => {
+    if (route !== undefined) globals.__KRATE_ROUTE__ = route;
+    history.replaceState(null, "", new URL(url, location.href));
+    for (const listener of Array.from(listeners)) listener(getState());
+  };
+  const visit = (method: "push" | "replace") => async (href: string, navigateOptions?: NavigateOptions) => {
+    calls.push({ method, href, ...(navigateOptions && { options: navigateOptions }) });
+    if (new URL(href, location.href).origin === location.origin) move(href);
+  };
+  const record = (method: "back" | "forward" | "refresh") => () => void calls.push({ method });
+  globals[LIVE_ROUTER] = {
+    push: visit("push"),
+    replace: visit("replace"),
+    refresh: async () => void calls.push({ method: "refresh" }),
+    prefetch: async (href: string) => void calls.push({ method: "prefetch", href }),
+    subscribe: (listener: (state: NavigationState) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getState,
+    invalidate: () => {},
+  };
+  krateRouter.back = record("back");
+  krateRouter.forward = record("forward");
+  const onClick = (event: MouseEvent) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as Element | null)?.closest?.("a[href]");
+    if (!link || (link.getAttribute("target") ?? "_self") !== "_self") return;
+    const href = link.getAttribute("href")!;
+    if (new URL(href, location.href).origin !== location.origin) return;
+    event.preventDefault();
+    void visit("push")(href);
+  };
+  document.addEventListener("click", onClick);
+  krateResetNavigation();
+  move(start, options.route ?? "");
+  return {
+    calls,
+    navigate: move,
+    restore() {
+      document.removeEventListener("click", onClick);
+      krateRouter.back = before.back;
+      krateRouter.forward = before.forward;
+      globals[LIVE_ROUTER] = before.live;
+      globals.__KRATE_ROUTE__ = before.route;
+      history.replaceState(null, "", before.url);
+      krateResetNavigation();
+    },
+  };
 }
