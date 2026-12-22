@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use http::Method;
 use krate_native_platform::engine::DEFAULT_PORT;
 use krate_native_platform::{
-    App, Desktop, Event, Handler, Options, Request, ResponseFuture, WindowOptions,
+    App, Desktop, Event, Handler, Options, Request, Response, ResponseFuture, WindowOptions,
 };
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
 use krate_native_proto::permission::PermissionTable;
@@ -20,6 +21,7 @@ use crate::control::{Control, read_commands};
 use crate::devtools::DevTools;
 use crate::hosts::Hosts;
 use crate::inject::{self, inject};
+use crate::memory;
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
 use crate::reports::{self, Reports};
@@ -81,7 +83,7 @@ pub(crate) struct Shell {
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
     app_dir: PathBuf,
-    hosts: Arc<Hosts>,
+    pub hosts: Arc<Hosts>,
     /// More elements for every page.
     scripts: String,
     /// The pages draw a title bar, which their style may tell elsewhere.
@@ -314,6 +316,13 @@ impl Handler for Shell {
     fn handle(self: Arc<Self>, r: Request) -> ResponseFuture {
         Box::pin(async move {
             if let Some(dev) = &self.dev {
+                if r.path() == memory::PATH {
+                    return if r.method == Method::GET {
+                        self.serve_memory().await
+                    } else {
+                        Response::wrong_method("GET")
+                    };
+                }
                 let window = identify(&self.windows, &r).filter(|w| **w != *UNKNOWN_VIEW);
                 if let Some(answer) = self
                     .queries

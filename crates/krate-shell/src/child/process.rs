@@ -113,6 +113,11 @@ impl Child {
         })
     }
 
+    /// What its lines in the log begin with.
+    pub fn name(&self) -> &str {
+        self.options.prefix.trim().trim_matches(['[', ']'])
+    }
+
     pub fn remote(&self) -> &Arc<Remote> {
         &self.remote
     }

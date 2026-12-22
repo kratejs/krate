@@ -57,6 +57,7 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::engine::{Endpoint, Extensions};
 use crate::layout::Rect;
+use crate::memstat::WebProcess;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, ZoomKey};
 use crate::power::{Awake, PowerEvent, Sample};
@@ -613,6 +614,10 @@ impl Native for Mac {
     }
 
     /// Safari finds the pages by itself.
+    fn web_processes(&self, webviews: &[Rc<Webview>]) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+        system::web_processes(webviews.iter().map(|w| &**w.web))
+    }
+
     fn endpoint(&self, options: &Options) -> Option<Endpoint> {
         (options.remote_port.is_some() && options.debug).then(|| Endpoint {
             kind: "safari",

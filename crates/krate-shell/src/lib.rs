@@ -11,6 +11,7 @@ mod hosts;
 mod http1;
 mod inject;
 pub mod jshost;
+mod memory;
 mod query;
 pub mod registry;
 pub mod reports;

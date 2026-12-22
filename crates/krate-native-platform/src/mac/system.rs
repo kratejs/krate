@@ -2,8 +2,9 @@
 
 use std::ffi::c_void;
 
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, sel};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSScreen,
     NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
@@ -12,9 +13,11 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNumber, NSRect, NSString, NSUserDefaults, ns_string,
 };
+use objc2_web_kit::WKWebView;
 
 use super::{AppDelegate, callback};
 use crate::layout::Rect;
+use crate::memstat::WebProcess;
 use crate::power::{Awake, PowerEvent, Sample};
 use crate::screen::{Display, primary_first};
 use crate::theme::{Appearance, Source};
@@ -224,4 +227,58 @@ pub fn displays(mtm: MainThreadMarker) -> Result<Vec<Display>> {
         return Err(Error::failed("macOS knows no screens"));
     }
     Ok(primary_first(all))
+}
+
+/// The number of a process that an object of WebKit tells under a private
+/// name.
+fn process_of(object: &AnyObject, name: Sel) -> Option<u32> {
+    // SAFETY: the method, where there is one, takes nothing and returns a
+    // pid_t.
+    let pid: i32 = unsafe {
+        let has: bool = msg_send![object, respondsToSelector: name];
+        if !has {
+            return None;
+        }
+        objc2::runtime::MessageReceiver::send_message(object, name, ())
+    };
+    u32::try_from(pid).ok().filter(|p| *p > 0)
+}
+
+pub fn web_processes<'a>(
+    webviews: impl Iterator<Item = &'a WKWebView>,
+) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+    let mut all = Vec::new();
+    let mut unknown = false;
+    for webview in webviews {
+        // SAFETY: called on the main thread.
+        let configuration = unsafe { webview.configuration() };
+        // SAFETY: as above. Older systems have it at the pool.
+        let owners: [Retained<AnyObject>; 2] = unsafe {
+            [
+                Retained::cast_unchecked(configuration.websiteDataStore()),
+                Retained::cast_unchecked(configuration.processPool()),
+            ]
+        };
+        let network = sel!(_networkProcessIdentifier);
+        let found = [
+            (
+                process_of(webview, sel!(_webProcessIdentifier)),
+                WebProcess::Web,
+            ),
+            (
+                process_of(webview, sel!(_gpuProcessIdentifier)),
+                WebProcess::Gpu,
+            ),
+            (
+                owners.iter().find_map(|o| process_of(o, network)),
+                WebProcess::Network,
+            ),
+        ];
+        unknown |= found.iter().any(|(pid, _)| pid.is_none());
+        for (pid, kind) in found {
+            all.extend(pid.map(|p| (p, kind)));
+        }
+    }
+    let note = "this macOS does not tell all processes of WebKit";
+    (all, unknown.then(|| note.to_owned()).into_iter().collect())
 }

@@ -28,6 +28,7 @@ use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::Downloads;
 use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::{Axis, Divider, Layout, Rect};
+use crate::memstat::WebProcess;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::page::{FindOptions, PdfOptions, STOP_FIND, Search, ZoomKey};
@@ -138,6 +139,10 @@ pub(crate) trait Native: Sized + 'static {
         answer: Answer<Result<()>>,
     ) -> Result<()>;
     fn print(&self, window: &Self::Window, webview: &Self::Webview) -> Result<()>;
+    /// The processes behind webviews, and what keeps some of them unknown.
+    fn web_processes(&self, _: &[Self::Webview]) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
     fn endpoint(&self, _: &Options) -> Option<Endpoint> {
         None
     }
@@ -1268,6 +1273,12 @@ impl<N: Native> Desktop for Core<N> {
     fn unregister_shortcut(&self, name: &str) -> Result<()> {
         self.native.give_shortcut(name);
         Ok(())
+    }
+
+    fn web_processes(&self) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+        let windows = self.window_ids().into_iter();
+        let all: Vec<_> = windows.flat_map(|id| self.webviews(id)).collect();
+        self.native.web_processes(&all)
     }
 
     fn endpoint(&self) -> Option<Endpoint> {

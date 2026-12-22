@@ -35,6 +35,7 @@ pub mod login;
 mod macclip;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod main_only;
+pub mod memstat;
 pub mod menu;
 pub mod notify;
 mod origin;
@@ -45,8 +46,8 @@ pub mod power;
 pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;
-mod request;
 pub mod remote;
+mod request;
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)

@@ -57,6 +57,7 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::Rect;
+use crate::memstat::WebProcess;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, find_script};
 use crate::power::{Awake, Sample};
@@ -534,6 +535,14 @@ impl Native for Win {
 
     fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {
         self.jump_list(tasks)
+    }
+
+    fn web_processes(&self, _: &[Rc<Webview>]) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+        // Of all webviews at once.
+        match self.processes() {
+            Ok(all) => (all, Vec::new()),
+            Err(e) => (Vec::new(), vec![format!("the processes of WebView2: {e}")]),
+        }
     }
 
     fn endpoint(&self, options: &Options) -> Option<Endpoint> {

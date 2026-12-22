@@ -17,6 +17,7 @@ use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::{ChooseDownload, Download};
 use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::{Layout, Placement, Rect};
+use crate::memstat::WebProcess;
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindEvent, FindOptions, PdfOptions};
 use crate::permission::DecidePermission;
@@ -418,6 +419,8 @@ pub trait Desktop {
         Err(Feature::Dock.missing())
     }
 
+    /// The processes of the engine, and what keeps some of them unknown.
+    fn web_processes(&self) -> (Vec<(u32, WebProcess)>, Vec<String>);
     /// Where remote tools can attach, if the options ask for it.
     fn endpoint(&self) -> Option<Endpoint> {
         None

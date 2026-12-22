@@ -55,6 +55,7 @@ use crate::download::Downloads;
 use crate::engine::Endpoint;
 use crate::layout::{Layout, Rect};
 use crate::main_only::MainOnly;
+use crate::memstat::{WebProcess, webkit_processes};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
@@ -456,6 +457,10 @@ impl Desktop for Gtk {
         answer: Answer<Result<()>>,
     ) -> Result<()> {
         self.print_file(view, options, to, answer)
+    }
+
+    fn web_processes(&self) -> (Vec<(u32, WebProcess)>, Vec<String>) {
+        (webkit_processes(), Vec::new())
     }
 
     fn endpoint(&self) -> Option<Endpoint> {

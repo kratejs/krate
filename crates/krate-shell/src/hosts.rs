@@ -329,6 +329,23 @@ impl Hosts {
         self.register(&format!("hostchild:{}", spec.entry), exports)
     }
 
+    /// The processes of host code that run, with what they are.
+    pub async fn processes(&self) -> Vec<(u32, String)> {
+        let running = self.running.lock().await;
+        let mut all = Vec::new();
+        if let Some(go) = &running.go
+            && let Some(pid) = go.pid().await
+        {
+            all.push((pid, "gohost".to_owned()));
+        }
+        for child in running.children.values() {
+            if let Some(pid) = child.pid().await {
+                all.push((pid, format!("hostchild:{}", child.name())));
+            }
+        }
+        all
+    }
+
     /// Ends all host code.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;

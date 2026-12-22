@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_GPU, COREWEBVIEW2_PROCESS_KIND_RENDERER,
     ICoreWebView2_13, ICoreWebView2BrowserExtension, ICoreWebView2BrowserExtensionList,
     ICoreWebView2DevToolsProtocolEventReceivedEventArgs,
-    ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Profile7,
+    ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Environment8, ICoreWebView2Profile7,
 };
 use webview2_com::{
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
@@ -20,6 +21,7 @@ use super::webview::{Webview, text};
 use super::{Win, com, wide};
 use crate::dialog::Answer;
 use crate::engine::{DevTools, Extension, Extensions};
+use crate::memstat::WebProcess;
 use crate::toolkit::Native;
 use crate::{Error, Result, ViewRef};
 
@@ -35,6 +37,36 @@ fn webview(view: ViewRef) -> Result<std::rc::Rc<Webview>> {
     let (_, view) = Win::current().view(view)?;
     let opening = || Error::failed("the window has no webview now");
     view.webview().ok_or_else(opening)
+}
+
+impl Win {
+    pub fn processes(&self) -> Result<Vec<(u32, WebProcess)>> {
+        let environment = self.environment.borrow().clone();
+        let environment = environment.ok_or_else(|| Error::failed("WebView2 has not started"))?;
+        let mut all = Vec::new();
+        // SAFETY: called on the thread of the environment; the numbers are
+        // written.
+        unsafe {
+            let list = environment
+                .cast::<ICoreWebView2Environment8>()?
+                .GetProcessInfos()?;
+            let mut count = 0;
+            list.Count(&raw mut count)?;
+            for n in 0..count {
+                let info = list.GetValueAtIndex(n)?;
+                let (mut pid, mut kind) = (0, COREWEBVIEW2_PROCESS_KIND::default());
+                info.ProcessId(&raw mut pid)?;
+                info.Kind(&raw mut kind)?;
+                let kind = match kind {
+                    COREWEBVIEW2_PROCESS_KIND_RENDERER => WebProcess::Web,
+                    COREWEBVIEW2_PROCESS_KIND_GPU => WebProcess::Gpu,
+                    _ => WebProcess::Other,
+                };
+                all.push((pid.cast_unsigned(), kind));
+            }
+        }
+        Ok(all)
+    }
 }
 
 impl DevTools for Win {

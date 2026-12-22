@@ -159,7 +159,10 @@ impl Control {
                     other => Err(format!("emit: no events of {other:?} here")),
                 }
             }
-            "memory" => Err(format!("{name} is not supported here")),
+            "memory" => {
+                let report = self.shell.memory(self.app.as_ref()).await?;
+                serde_json::to_string(&report).map_err(|e| e.to_string())
+            }
             _ => Err(format!("unknown command {name:?}")),
         }
     }
