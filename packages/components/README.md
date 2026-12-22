@@ -6,7 +6,7 @@ Krate apps and docs sites; it is also what the default docs theme builds on.
 
 Interactive components (tabs, accordion, dialog, popover, and similar) are
 built on Krate's compiler-erased CSS signals, so they add no page JavaScript.
-A few (for example `Select`, `Command`, `Tooltip`) use runtime signals or event
+A few (for example `Select`, `MultiSelect`, `Command`, `Tooltip`) use runtime signals or event
 handlers and hydrate on the page.
 
 ## Install
@@ -51,14 +51,14 @@ at build time. Importing from the root pulls in `tokens.css`; override
 ## What is included
 
 - Layout and content: `Sidebar`, `Card`, `CardGrid`, `LinkCard`, `LinkButton`, `Button`,
-  `Badge`, `Code`, `Aside`, `Alert`, `FileTree`, `Steps`, `Tabs`, `Table`,
+  `Badge`, `Code`, `Aside`, `Alert`, `FileTree`, `Steps`, `Tabs`, `Table`, `VirtualList`,
   `Breadcrumb`, `Pagination`, `ThemeToggle`, `Skeleton`, `Separator`, `ScrollArea`, `Avatar`.
 - Form controls: `Input`, `Textarea`, `Label`, `Form`, `Checkbox`, `RadioGroup`,
-  `Switch`, `Slider`, `Select`, `OTPField`, `PasswordToggleField`, `Toggle`,
+  `Switch`, `Slider`, `Select`, `NumberField`, `FileUpload`, `OTPField`, `PasswordToggleField`, `Toggle`,
   `ToggleGroup`.
 - Overlays and navigation: `Accordion`, `Collapsible`, `Dialog`, `AlertDialog`,
   `Sheet`, `Popover`, `Tooltip`, `HoverCard`, `DropdownMenu`, `ContextMenu`,
-  `MenuBar`, `NavigationMenu`, `Command`, `Toolbar`, `Toast`.
+  `MenuBar`, `NavigationMenu`, `Command`, `CommandDialog`, `Toolbar`, `Toast`.
 - Functions for event handlers: `toast()` and `confirm()`.
 
 Each component is also importable on its own through the subpath exports in

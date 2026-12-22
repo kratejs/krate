@@ -16,10 +16,17 @@ export function TextareaField(props: TextareaProps) {
   const max = Number(props.maxLength || props.maxlength || 0);
   const say = countText || leftText;
   const lengthOf = (v: unknown) => (v === undefined || v === null ? 0 : String(v).length);
-  const [count, setCount] = createSignal(lengthOf(props.value !== undefined ? props.value : props.defaultValue));
+  // Null until the user acts: a signal that starts from a prop would start
+  // again whenever a prop changes.
+  const [typed, setTyped] = createSignal<number | null>(null);
   const [status, setStatus] = createSignal("");
   let root: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function count(): number {
+    const n = typed();
+    return n === null ? lengthOf(props.value !== undefined ? props.value : props.defaultValue) : n;
+  }
 
   function field(): HTMLTextAreaElement | null {
     return root ? root.querySelector("textarea") : null;
@@ -29,7 +36,7 @@ export function TextareaField(props: TextareaProps) {
   function sync() {
     const el = field();
     if (!el) return;
-    setCount(el.value.length);
+    setTyped(el.value.length);
     if (!autoGrow || CSS.supports("field-sizing", "content")) return;
     el.style.height = "auto";
     el.style.height = el.scrollHeight + el.offsetHeight - el.clientHeight + "px";

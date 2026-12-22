@@ -2,9 +2,12 @@ import './form.css';
 import { createContext } from '@krate/runtime';
 import { Button, type ButtonProps } from '../button/button';
 import { Input, type InputProps } from '../input/input';
+import { FormErrorSummary } from './error-summary';
 import { Textarea, type TextareaProps } from '../textarea/textarea';
 import type { NativeDivProps, NativeFormProps } from '../native';
 
+export { FormErrorSummary } from './error-summary';
+export type { FormError, FormErrors, FormErrorSummaryProps } from './error-summary';
 
 // What a Form.Field tells the control inside it, so the description and error
 // are announced with the control and an error marks it invalid.
@@ -117,9 +120,11 @@ export interface Form {
   Input: typeof FormInput;
   Textarea: typeof FormTextarea;
   Submit: typeof FormSubmit;
+  ErrorSummary: typeof FormErrorSummary;
 }
 
 Form.Field = FormField;
 Form.Input = FormInput;
 Form.Textarea = FormTextarea;
 Form.Submit = FormSubmit;
+Form.ErrorSummary = FormErrorSummary;

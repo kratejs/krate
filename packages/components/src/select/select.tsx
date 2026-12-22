@@ -37,6 +37,11 @@ export function Select(props: SelectProps) {
   const generatedId = useId();
   const uid = id || 'krate-select-' + generatedId;
   const options = optionList || [];
+  function value(): string {
+    const own = picked();
+    return own === null ? defaultValue || '' : own;
+  }
+
   function labelOf(v: string): string {
     for (var i = 0; i < options.length; i++) {
       if (options[i].value === v) return options[i].label || options[i].value;
@@ -45,8 +50,9 @@ export function Select(props: SelectProps) {
   }
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
-  const [value, setValue] = createSignal(defaultValue || '');
-  const [text, setText] = createSignal(labelOf(defaultValue || ''));
+  // Null until the user acts: a signal that starts from a prop would start
+  // again whenever a prop changes.
+  const [picked, setPicked] = createSignal<string | null>(null);
   const [active, setActive] = createSignal(-1);
   let root: HTMLElement | null = null;
 
@@ -120,8 +126,7 @@ export function Select(props: SelectProps) {
   function choose(o: SelectOption) {
     if (o.disabled) return;
     const before = value();
-    setValue(o.value);
-    setText(o.label || o.value);
+    setPicked(o.value);
     closeList(true);
     if (o.value === before) return;
     if (onValueChange) onValueChange(o.value);
@@ -210,7 +215,7 @@ export function Select(props: SelectProps) {
         onClick={function () { if (open()) { closeList(false); } else { openList(); } }}
         onKeyDown={onTriggerKeyDown}
       >
-        <span class="krate-select-value">{text() || placeholder || 'Select...'}</span>
+        <span class="krate-select-value">{labelOf(value()) || placeholder || 'Select...'}</span>
         <span class="krate-select-icon" aria-hidden="true">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="m6 9 6 6 6-6" />

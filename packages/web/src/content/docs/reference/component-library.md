@@ -47,10 +47,13 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Switch` | Toggle switch | `label` |
 | `Slider` | Range slider (only one that passes a handler hydrates) | `label`, `min` (0), `max` (100), `step` (1), `defaultValue` (0) |
 | `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `onValueChange`; NativeSelect: `options` or `<option>` children, `placeholder`, `label` |
+| `MultiSelect` | Searchable select for several values, shown as removable tags | `options`, `defaultValue`, `name`, `label`, `placeholder`, `max`, `onValueChange`, `texts` |
 | `Input` | Text input | - |
 | `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
 | `Label` | Form label | `disabled`, `required` |
-| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action` (a URL or a server action), `method` |
+| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`/`Form.ErrorSummary`) | `action` (a URL or a server action), `method` |
+| `FileUpload` | File input with a drop area, previews and checks | `label`, `description`, `maxSize`, `maxFiles`, `onFilesChange`, `onReject`, `progress`, `texts` |
+| `NumberField` | Number input with step buttons and locale formatting | `value`, `defaultValue`, `min`, `max`, `step`, `locale`, `formatOptions`, `label`, `onValueChange`, `decreaseLabel`, `increaseLabel` |
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
@@ -65,7 +68,8 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `AlertDialog` | Confirmation dialog | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `Popover` | Floating popover | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `Sheet` | Edge-anchored dialog/drawer (`Sheet.Trigger`/`Sheet.Content`/`Sheet.Close`/`Sheet.Title`/`Sheet.Description`) | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
-| `Command` | Filterable command list / palette | `items`, `placeholder`, `emptyText`, `label`, `class`, `id`, `onSelect` |
+| `Command` | Filterable command list | `items`, `placeholder`, `emptyText`, `label`, `grouped`, `autoFocus`, `class`, `id`, `onSelect` |
+| `CommandDialog` | Command palette in a modal, opened with Ctrl+K or Cmd+K | `items`, `onSelect`, `placeholder`, `emptyText`, `label`, `shortcut`, `open`, `onOpenChange`, `children`, `class`, `id` |
 | `HoverCard` | Card revealed on hover | `id`, `class`, `className` |
 | `DropdownMenu` | Menu triggered by a button | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
 | `ContextMenu` | Right-click menu | `class`, `className` |
@@ -84,6 +88,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Separator` | Horizontal/vertical divider | `orientation`, `decorative`, `style`, `class`, `className`, `id` |
 | `AspectRatio` | Fixed aspect-ratio box | `ratio`, `class`, `className`, `id` |
 | `ScrollArea` | Styled scroll container | `orientation`, `maxHeight`, `label`, `class`, `className`, `id` |
+| `VirtualList` | Scrolling list for thousands of rows | `items`, `itemKey`, `children`, `label`, `height`, `estimateHeight`, `overscan`, `onReady` |
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
 | `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
@@ -151,6 +156,8 @@ same components are fully keyboard operable:
 | `RadioGroup` | One tab stop; the arrow keys move and choose (native radios) | group `role=radiogroup`, named by `label`; `aria-required` with `required` |
 | `Switch`, `Checkbox` | Space toggles (a native checkbox) | `role=switch` on the Switch input, named by `label`; both submit under `name`/`value` |
 | `Select` | Enter, Space or the arrows on the button open it and focus the search field; Up/Down/Home/End move the active option, Enter chooses, Escape closes and returns to the button, Tab closes | button `role=combobox`; search field `role=combobox` with `aria-activedescendant`; options `role=option` |
+| `MultiSelect` | Typing or Up/Down open the list; Up/Down move, Enter adds or removes, Escape closes, Tab leaves. Backspace in an empty field removes the last tag; Left at the start of the field moves to the tags, where Left/Right/Home/End move and Delete, Backspace, Enter or Space remove | field `role=combobox` with `aria-activedescendant`; list `role=listbox` with `aria-multiselectable`; tags are a named list; changes are announced |
+| `NumberField` | Up/Down one step, Page Up/Page Down ten, Home/End to `min`/`max`; Enter settles the value and submits the form | `role=spinbutton` with `aria-valuenow`, `aria-valuetext`, `aria-valuemin`, `aria-valuemax` |
 | `Command` | Up/Down/Home/End move the active option (kept in view), Enter chooses (ignored while an IME is composing) | input `role=combobox`, `aria-expanded` follows the results, `aria-activedescendant` |
 | `ContextMenu` | The trigger is focusable; the ContextMenu key or Shift+F10 opens the menu on its first item; Up/Down/Home/End move, Enter/Space choose, Escape closes and returns to the trigger | panel `role=menu`; items `role=menuitem`, `aria-disabled` for disabled ones |
 | `Tooltip`, `HoverCard` | Shown on focus and hover; Escape hides them; the pointer can move onto the tip. `asChild` on the trigger describes a real button or link without a second tab stop | trigger `aria-describedby` the content (`role=tooltip`; `role=group` for the card) |
@@ -274,6 +281,107 @@ the field scrolls. `showCount` shows the number of characters, out of `maxLength
 when it is set. Screen readers get the limit with the field and the room left after
 a pause in typing; `countText={(left, max) => ...}` translates that sentence. Either
 prop hydrates that textarea. A plain `Textarea` stays static.
+
+### Form error summary
+
+`Form.ErrorSummary` lists what is wrong at the top of a form. Each entry is a link
+that moves to its field, and the summary takes the focus after a failed submit, so
+keyboard and screen reader users start where the problems are.
+
+```tsx
+const [state, action] = useActionState(signUp, { errors: null });
+
+<Form action={action} method="post">
+  <Form.ErrorSummary errors={state.errors} />
+  <Form.Field label="Email" error={state.errors?.email}>
+    <Form.Input id="email" name="email" type="email" required />
+  </Form.Field>
+  <Form.Submit>Sign up</Form.Submit>
+</Form>
+```
+
+`errors` is a list of `{ field, message }` or an object with a message, or several,
+per field. `field` is the field's `id` or `name`. Give fields an `id` equal to their
+name and the links work without JavaScript as well.
+
+It also shows what the browser itself finds (`required`, `type="email"`, `pattern`)
+in place of the bubble on the first field, and marks those fields `aria-invalid`
+until they are right. `native={false}` leaves that to the browser. `title` changes
+the heading.
+
+### File upload
+
+```tsx
+<Form action="/api/files" method="post" enctype="multipart/form-data">
+  <FileUpload
+    name="photos"
+    multiple
+    accept="image/*"
+    maxSize={5 * 1024 * 1024}
+    maxFiles={4}
+    description="Up to 4 images of 5 MB"
+  />
+  <Form.Submit>Upload</Form.Submit>
+</Form>
+```
+
+A native file input covers the drop area, so choosing, dropping and posting the form
+work before the script loads and without it. With it, a second choice adds to the
+first, each file has a preview and a remove button, and files that break `accept`,
+`maxSize` or `maxFiles` are left out with a message. The input always holds exactly
+the files on the list, so a plain form post sends those. These checks help the
+visitor; check type and size on the server too.
+
+To upload yourself, take the files from `onFilesChange(files)` and show how far they
+are with `progress`. It returns a percentage for a bar, or anything else to show:
+
+```tsx
+<FileUpload multiple onFilesChange={setFiles} progress={(file) => done()[file.name]} />
+```
+
+`onReject(rejected)` gets the files that were left out with a `reason` (`type`,
+`size` or `count`), and `texts` translates the texts.
+
+### Multi-select
+
+```tsx
+<Label htmlFor="tags">Tags</Label>
+<MultiSelect
+  id="tags"
+  name="tags"
+  options={[{ value: 'ui', label: 'UI' }, { value: 'api', label: 'API' }]}
+  defaultValue={['ui']}
+  max={5}
+  required
+  onValueChange={(values) => setTags(values)}
+/>
+```
+
+Each chosen value is posted as its own `tags` entry, so the server reads them with
+`formData.getAll('tags')`. `max` limits the number, `required` asks for at least one,
+and `texts` translates what is shown and announced. Choosing needs JavaScript; for a
+form that must work without it, use checkboxes.
+
+### Number field
+
+```tsx
+<NumberField
+  name="price"
+  label="Price"
+  defaultValue={1234.5}
+  min={0}
+  step={0.5}
+  locale="de-DE"
+  formatOptions={{ style: 'currency', currency: 'EUR' }}
+/>
+```
+
+The field shows `1.234,50 €` and reads what is typed in the same way; the form gets
+the plain `1234.5`. A value outside `min` and `max` moves to the nearest limit when
+the field is left, and text that is no number gives way to the last value. The
+language is the page's `lang` unless `locale` is set. Steps count from `min`, and
+holding a button repeats. Until the script runs, and without it, it is a native
+number input.
 
 ## Controlling overlays
 
@@ -451,6 +559,68 @@ in the header and footer.
 Set `--krate-sidebar-width` (256px) and `--krate-sidebar-icon-width` (56px) on
 `.krate-sidebar-layout` to change the sizes. `Sidebar.Inset` is a plain element: bring
 your own `<main>`.
+
+## Command palette
+
+```tsx
+<CommandDialog
+  items={[
+    { value: 'home', label: 'Overview', group: 'Pages', href: '/' },
+    { value: 'orders', label: 'Orders', group: 'Pages', href: '/orders', keywords: 'sales' },
+    { value: 'theme', label: 'Switch theme', group: 'Actions' },
+  ]}
+  onSelect={(value) => run(value)}
+>
+  Search
+</CommandDialog>
+```
+
+The children become a button that opens it; without them Ctrl+K and Cmd+K do, or
+`open`. `shortcut` changes the key, `shortcut=""` turns it off. Items with an `href`
+are links: Enter and a click navigate inside the site without a page load, and with
+Ctrl or Cmd they open a new tab. `onSelect` runs for them too. Up, Down, Home and
+End move, typing filters, Escape
+closes, and the focus goes back to where it was. The palette does not open on top of
+another modal.
+
+`Command` alone is the same list in the page; `grouped` gives it the headings.
+
+## Virtual list
+
+```tsx
+<VirtualList items={orders()} itemKey={(o) => o.id} label="Orders" height={480} estimateHeight={56}>
+  {(order) => <OrderRow order={order} />}
+</VirtualList>
+```
+
+Only the rows in view are in the page, plus `overscan` (6) on each side. Rows may
+differ in height: `estimateHeight` stands in until a row has been measured, and what
+is in view stays in place while the rows above it are. When `items` changes, rows
+keep their state and height by `itemKey`. `onReady({ scrollToIndex })` gives a function
+that scrolls to a row, with `start`, `center` or `end`.
+
+The list is a tab stop that scrolls with the arrow keys, Page Up, Page Down, Home and
+End. It is a named list whose rows say their place in the whole (`aria-posinset`,
+`aria-setsize`), and a row with the focus stays in the page when it scrolls out of
+view. The first rows are in the server's HTML.
+
+What is not in the page cannot be found, so know the limits before you use it:
+
+- Find in page, printing and search engines see only the rows in view. Offer a search
+  of your own next to the list.
+- A screen reader's list of links or headings holds only those rows. Moving through
+  the list row by row works, as new rows come in while it scrolls.
+- Text selection ends at the edge of the rendered rows.
+
+Up to a thousand rows or so, plain rows with this CSS render quickly too and have none
+of these limits:
+
+```css
+.row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+```
 
 ## Not yet included
 
