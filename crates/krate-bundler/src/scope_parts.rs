@@ -372,6 +372,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     };
     let mut as_ = String::new();
     let mut label = "undefined".to_owned();
+    let (mut name, mut disabled) = (String::new(), Vec::new());
     let (mut min, mut max, mut step) = ("0".to_owned(), "10".to_owned(), "1".to_owned());
     if let Some(Expression::ObjectExpression(o)) = call
         .arguments
@@ -390,6 +391,26 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
                         }
                     }
                     "label" => label = "__LABEL__".into(),
+                    "name" => {
+                        if let Expression::StringLiteral(s) = p.value.without_parentheses() {
+                            name = s.value.as_str().unwrap_or_default().to_owned();
+                        }
+                    }
+                    "disabled" => {
+                        if let Expression::ArrayExpression(a) = p.value.without_parentheses() {
+                            disabled = a
+                                .elements
+                                .iter()
+                                .filter_map(|e| match e.as_expression()?.without_parentheses() {
+                                    Expression::StringLiteral(s) => {
+                                        Some(s.value.as_str()?.to_owned())
+                                    }
+                                    Expression::NumericLiteral(n) => Some(n.value.to_string()),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                    }
                     k @ ("min" | "max" | "step") => {
                         let v = match p.value.without_parentheses() {
                             Expression::NumericLiteral(n) => n.value.to_string(),
@@ -434,7 +455,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     } else {
         Vec::new()
     };
-    let d = json!({
+    let mut d = json!({
         "o": options,
         "k": kind_name,
         "c": class,
@@ -449,6 +470,12 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
         "nr": role.needs_runtime(),
         "i": initial,
     });
+    if !name.is_empty() {
+        d["n"] = json!(name);
+    }
+    if !disabled.is_empty() {
+        d["d"] = json!(disabled);
+    }
     (d.to_string(), label)
 }
 
@@ -611,6 +638,7 @@ pub fn stylesheet(uses: &[krate_ir::CssScopeUse]) -> (String, bool) {
             };
             let mut s = parts_scope(kind, &u.class, &u.as_, &u.label, &u.initial, &u.options);
             s.live_text = u.live;
+            s.disabled = u.disabled.clone();
             Rc::new(s)
         })
         .collect();

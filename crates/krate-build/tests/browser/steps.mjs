@@ -1,6 +1,7 @@
 // steps.mjs <dist> <json> [base]: serves a dist directory (under a base path)
 // and runs a script per
 // page, `[[path, [step, ...]], ...]`. A step is ["click", selector],
+// ["click-force", selector] (a click by script),
 // ["fill", selector, text], ["mark", selector] (a property on the element)
 // (["hover", selector] and ["eval", expression], whose value is recorded)
 // or ["read"], which records the text of every [data-t] element, the value
@@ -49,6 +50,8 @@ for (const [route, steps] of pages) {
   await page.waitForLoadState('networkidle');
   for (const [step, selector, value] of steps) {
     if (step === 'click') await page.click(selector, { timeout: 5000 });
+    // As a script or an assistive tool does: also what takes no pointer.
+    else if (step === 'click-force') await page.evaluate((q) => document.querySelector(q).click(), selector);
     else if (step === 'fill') await page.fill(selector, value, { timeout: 5000 });
     else if (step === 'hover') await page.hover(selector, { timeout: 5000 });
     else if (step === 'eval') reads.push(await page.evaluate(selector));

@@ -1600,7 +1600,9 @@ export function cssScope(scope, d, token, props, label) {
   const radioId = (o) => tok + '-r-' + cssToken(o);
   const checkId = (o) => (k === 'toggle' ? tok + '-c' : tok + '-c-' + cssToken(o));
   const panelId = (o) => tok + '-p-' + cssToken(o);
+  const off = (o) => !!d.d && d.d.includes(o);
   const hidden = (a) => {
+    if (d.n) a.name = d.n;
     if (d.tr) {
       a['aria-hidden'] = 'true';
       a.tabindex = '-1';
@@ -1644,6 +1646,7 @@ export function cssScope(scope, d, token, props, label) {
       a = hidden({ type: 'checkbox', class: 'krc-h ' + c + '-c-' + cssToken(o), name: checkId(o), id: checkId(o), value: o });
       if (flags.includes(o)) a.checked = true;
     }
+    if (off(o)) a.disabled = true;
     return a;
   };
   scope.$radio = (v) => input(v, false);
@@ -1653,6 +1656,7 @@ export function cssScope(scope, d, token, props, label) {
     if (o === undefined) return null;
     if (alt && (k !== 'group' || o === '')) return null;
     const a = { for: alt ? radioId('') : choice ? radioId(o) : checkId(o) };
+    if (!alt && off(o)) a['aria-disabled'] = 'true';
     if (d.tr) {
       a['data-ka'] = alt ? 'a' : 't';
       a.role = d.tr;

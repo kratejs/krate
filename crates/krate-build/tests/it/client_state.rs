@@ -455,3 +455,73 @@ export const store = { use: () => 'store' };
     );
     assert_eq!(page["errors"], json!([]), "{page:#}");
 }
+
+/// `name` and `disabled` of a CSS choice: the choice is part of the form
+/// under that name, and a disabled option cannot be picked. The same in one
+/// component and in parts that share a scope.
+#[test]
+fn a_css_choice_submits_its_name_and_keeps_options_disabled() {
+    let plan = r#"import { createCSSChoice, createScope } from '@krate/runtime';
+export function Plan() {
+  const [plan, setPlan] = createCSSChoice('free', { options: ['free', 'pro', 'team'], name: 'plan', disabled: ['team'] });
+  return <div>
+    <button type="button" id="p-free" onClick={() => setPlan('free')}>free</button>
+    <button type="button" id="p-pro" onClick={() => setPlan('pro')}>pro</button>
+    <button type="button" id="p-team" onClick={() => setPlan('team')}>team</button>
+    <p showIf={plan() === 'pro'}>pro plan</p>
+  </div>;
+}
+const Ctx = createScope<string>();
+export function Size(props) {
+  const size = createCSSChoice<string>('s', { name: 'size', disabled: ['l'] });
+  return <Ctx.Provider value={size}><div>{props.children}</div></Ctx.Provider>;
+}
+export function SizeOption(props) {
+  const size = Ctx.use();
+  return <button type="button" id={'s-' + props.value} {...size.trigger(props.value)}>{props.value}</button>;
+}
+"#;
+    let page = r#"import { useState } from 'react';
+import { Plan, Size, SizeOption } from '../plan';
+export default function Page() {
+  const [sent, setSent] = useState('nothing');
+  return <main><form id="form"><Plan /><Size><SizeOption value="s" /><SizeOption value="m" /><SizeOption value="l" /></Size></form>
+    <button id="send" onClick={() => setSent(new URLSearchParams(new FormData(document.getElementById('form'))).toString())}>send</button>
+    <p data-t="sent">{sent}</p></main>;
+}
+"#;
+    let click = |id: &str| json!(["click-force", id]);
+    let Some(v) = run(
+        &[("src/pages/index.tsx", page), ("src/plan.tsx", plan)],
+        json!([[
+            "/",
+            [
+                ["click", "#send"],
+                ["read"],
+                click("#p-pro"),
+                click("#s-m"),
+                ["click", "#send"],
+                ["read"],
+                click("#p-team"),
+                click("#s-l"),
+                ["click", "#send"],
+                ["read"],
+            ]
+        ]]),
+    ) else {
+        return;
+    };
+    let page = &v["/"];
+    let sent = |s: &str| json!({ "sent": s });
+    assert_eq!(
+        page["reads"],
+        json!([
+            sent("nothing"),
+            sent("plan=free&size=s"),
+            sent("plan=pro&size=m"),
+            sent("plan=pro&size=m"),
+        ]),
+        "{page:#}"
+    );
+    assert_eq!(page["errors"], json!([]), "{page:#}");
+}
