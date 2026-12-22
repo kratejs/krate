@@ -1143,7 +1143,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                             cfg, &compiled, bundler, &tiers, &compiler,
                         )
                     });
-            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers, &compiler);
+                    let preact =
+                        crate::ssr::render_islands(cfg, &compiled, bundler, &tiers, &compiler);
                     (
                         preact,
                         react.join().expect("the React island render panicked"),
@@ -2602,12 +2603,12 @@ fn compile_page_in<'a>(
         for (module, names) in &env_reads {
             if !in_node_modules(module)
                 && let Ok(written) = compiler.read(module)
-        {
+            {
                 let defines = compiler.env_defines();
-        diagnostics.extend(crate::defines::unexposed_env_reads(
+                diagnostics.extend(crate::defines::unexposed_env_reads(
                     module, &written, defines, names,
-        ));
-    }
+                ));
+            }
         }
     }
     // Record AST metadata export flags from the already-parsed ModuleSet so
