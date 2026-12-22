@@ -158,8 +158,23 @@ turns that off with a language service plugin in `tsconfig.json`:
 ```
 
 For an existing project, install `@krate/ts-plugin` as a dev dependency and add
-the entry above. In VS Code, run **TypeScript: Select TypeScript Version** and
-choose the workspace version, since plugins load from your project.
+the entry above. VS Code looks for plugins next to the TypeScript version it
+runs, so tell it where your project keeps them in `.vscode/settings.json`:
+
+```json
+{
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true,
+  "js/ts.tsserver.pluginPaths": ["."]
+}
+```
+
+The scaffold ships this file, with the older `typescript.*` names of the same
+settings for editors that do not know these yet. `pluginPaths` is relative to the
+folder you open: in a monorepo, name the app (`["./apps/web"]`). VS Code asks
+once whether to use the workspace's TypeScript version; the plugin loads either
+way. The native TypeScript server (the TypeScript Go extension, or TypeScript 7)
+loads no plugins and underlines the decorators.
 
 Plugins only run in editors, which is why the command line uses `krate typecheck`
 instead of `tsc`.

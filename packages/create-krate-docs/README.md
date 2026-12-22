@@ -73,6 +73,7 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
   pages)
 - `src/styles/site.css` - styles for the site chrome around the docs
 - `public/` - favicon, `robots.txt` and the Inter and JetBrains Mono fonts
+- `.vscode/` - `settings.json` loads the TypeScript plugin that knows `@server` and the other tier decorators, and offers the workspace's TypeScript; `extensions.json` lists the extensions that fit
 - `.env.example` - the variables the site reads; copy it to `.env`, which git ignores
 - `README.md` - with the commands of the package manager you chose
 - `AGENTS.md` - guidance for AI agents and contributors working in the site

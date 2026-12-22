@@ -74,6 +74,7 @@ A ready-to-run Krate project:
 - `src/krate-react.d.ts` - (`react` template) bridges `@types/react` and Krate's JSX types so `npm run typecheck` passes
 - `src/styles/global.css` - global styles, imported by the layout
 - `public/` - static assets (favicon, `robots.txt`)
+- `.vscode/` - `settings.json` loads the TypeScript plugin that knows `@server` and the other tier decorators, and offers the workspace's TypeScript; `extensions.json` lists the extensions that fit
 - `.env.example` - the variables the app reads; copy it to `.env`, which git ignores
 - `README.md` - with the commands of the package manager you chose
 - `AGENTS.md` - guidance for AI agents and contributors working in the app
