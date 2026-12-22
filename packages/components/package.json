@@ -48,6 +48,7 @@
     "./context-menu": "./src/context-menu/context-menu.tsx",
     "./dialog": "./src/dialog/dialog.tsx",
     "./dropdown-menu": "./src/dropdown-menu/dropdown-menu.tsx",
+    "./empty-state": "./src/empty-state/empty-state.tsx",
     "./file-tree": "./src/file-tree/file-tree.tsx",
     "./file-upload": "./src/file-upload/file-upload.tsx",
     "./form": "./src/form/form.tsx",

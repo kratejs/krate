@@ -34,6 +34,7 @@ export default defineConfig({
   },
   test: {
     environment: 'happy-dom',
+    setupFiles: ['test/jsx-globals.ts'],
     include: ['test/**/*.test.{ts,tsx}'],
   },
 });

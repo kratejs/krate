@@ -92,6 +92,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
 | `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
+| `EmptyState` | What a list shows when it has nothing: icon, title, text and an action | `icon`, `title`, `description`, `action`, `id`, `class`, `className` |
 
 ## Zero-JS compound components
 
@@ -620,6 +621,17 @@ of these limits:
   content-visibility: auto;
   contain-intrinsic-size: auto 56px;
 }
+```
+
+## Empty state
+
+```tsx
+<EmptyState
+  icon="lucide:inbox"
+  title="No messages"
+  description="New messages show up here."
+  action={<LinkButton href="/new">Write one</LinkButton>}
+/>
 ```
 
 ## Not yet included
