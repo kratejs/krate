@@ -1,7 +1,13 @@
 //! `krate native <command>`: desktop apps from a project.
 
+mod build;
+mod dev;
+mod init;
+mod test;
+
 use std::process::ExitCode;
 
+use krate_native::capability::Needs;
 use krate_native::{HostModule, Project, lean, placement, target};
 
 use crate::cli::{C_BOLD, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, report};
@@ -11,13 +17,37 @@ const USAGE: &str = "Usage: krate native <command> [dir] [flags]
 Build desktop apps from a Krate project (experimental).
 
 Commands:
-  check      Check host code placement and native target restrictions
+  check      Check host code placement, permissions and native target restrictions
+  init       Create a native app in a directory (--go adds Go host code)
+  dev        Run the app with hot reload (--browser serves it on a loopback port)
+  build      Build the app directory (dist-native/app) that the shell runs, and with the shell
+             of this machine a runnable dist-native/<os>-<arch>/<name> with app/ next to it
+  test       Build the app and run its *.native.test.ts files against the real shell
+
+Build flags:
+  --out <dir>      Output directory (default dist-native); the app is <dir>/app
+  --target <o/a>   Platform of the Go host and the shell, for example linux/arm64
+  --shell <path>   Shell binary (default: $KRATE_SHELL, or the krate-shell next to the krate executable)
+
+Dev flags:
+  --browser        No window: print a tokenized http://127.0.0.1 URL instead
+  --port <n>       Port of --browser (default: any free port)
+  --debug-host     Start the node, bun and deno host children with --inspect (ports from 9229)
+  --debug-go       Run the Go host under Delve (dlv), listening for a debugger
+  --debug-addr <a> Where Delve listens (default 127.0.0.1:2345, or a free port when that is taken)
+  --debug-config vscode   Write how VS Code attaches to .vscode/launch.json
+  --eager, --warm  Build every page at the start, or while idle (default: when a window opens it)
+
+Test flags (krate native test [dir] [patterns...]):
+  patterns         Test files, directories, globs (tests/**/*.native.test.ts) or parts of paths (default: every *.native.test.ts)
+  --grep <re>      Run only the tests whose name matches
+  --workers <n>    Test files run at once (default 1: tests open real windows)
+  --list           Print the test files and stop
 ";
 
 /// The commands that only the Go version has so far.
-const LATER: [&str; 13] = [
-    "init", "dev", "build", "test", "profile", "package", "sign", "notarize", "keygen", "rollout",
-    "patch", "doctor", "plugin",
+const LATER: [&str; 9] = [
+    "profile", "package", "sign", "notarize", "keygen", "rollout", "patch", "doctor", "plugin",
 ];
 
 /// Takes the arguments after `native`.
@@ -35,6 +65,10 @@ pub fn run(argv: Vec<String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         "check" => check(&cli),
+        "build" => build::run(&cli),
+        "dev" => dev::run(&cli),
+        "test" => test::run(&cli),
+        "init" => init::run(&cli),
         "" => {
             krate_diag::err!("{USAGE}");
             ExitCode::FAILURE
@@ -83,6 +117,16 @@ fn check(cli: &Cli) -> ExitCode {
         ));
     }
     summary(&placed.modules);
+    let allowed = loaded.config.native.as_ref().map(|n| &n.permissions[..]);
+    let allowed = allowed.unwrap_or_default();
+    let needs = Needs::of(&project, &placed);
+    krate_diag::outln!("\ncapabilities");
+    for line in needs.report(allowed).lines() {
+        krate_diag::outln!("  {line}");
+    }
+    let refused = needs.refused(allowed);
+    report(root, &refused);
+    errors.extend(refused);
     if errors.is_empty() {
         krate_diag::outln!("\n{C_BOLD}{C_GREEN}  + Native check passed.{C_RESET}");
         ExitCode::SUCCESS

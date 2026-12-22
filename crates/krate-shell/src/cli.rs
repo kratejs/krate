@@ -11,15 +11,17 @@ use krate_diag::paths::canonicalize;
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
 use serde::Serialize;
 
+use crate::scheme::Upstream;
 use crate::shell::{Backends, Mode, RunOptions, log, run};
 
 const USAGE: &str =
-    "usage: krate-shell [--browser] [--addr 127.0.0.1:0] [--dev] [appDir] [files and URLs...]
+    "usage: krate-shell [--browser] [--addr 127.0.0.1:0] [--dev] [--pages <url>] [appDir] [files and URLs...]
        krate-shell --doctor
 
   --browser   serve on a loopback port behind a session token instead of opening a window
   --addr      browser-mode listen address (default 127.0.0.1:0)
   --dev       developer tools, stack traces, and control commands on stdin
+  --pages     with --dev, the dev server that builds the pages of the app
   --doctor    print a JSON report of the system webview and display, then exit
 ";
 
@@ -28,6 +30,7 @@ struct Args {
     browser: bool,
     addr: String,
     dev: bool,
+    pages: Option<Upstream>,
     doctor: bool,
     /// The app directory, when the first argument is one.
     app: Option<PathBuf>,
@@ -40,6 +43,7 @@ fn parse(args: &[OsString]) -> Result<Option<Args>, String> {
         browser: false,
         addr: "127.0.0.1:0".into(),
         dev: false,
+        pages: None,
         doctor: false,
         app: None,
     };
@@ -74,9 +78,17 @@ fn parse(args: &[OsString]) -> Result<Option<Args>, String> {
                 let next = || args.next().map(|a| a.to_string_lossy().into_owned());
                 out.addr = value.or_else(next).ok_or("--addr needs a value")?;
             }
+            "pages" => {
+                let next = || args.next().map(|a| a.to_string_lossy().into_owned());
+                let url = value.or_else(next).ok_or("--pages needs a value")?;
+                out.pages = Some(Upstream::parse(&url)?);
+            }
             "h" | "help" => return Ok(None),
             _ => return Err(format!("unknown flag --{name}")),
         }
+    }
+    if out.pages.is_some() && !out.dev {
+        return Err("--pages needs --dev".into());
     }
     Ok(Some(out))
 }
@@ -192,6 +204,7 @@ pub fn main(args: Vec<OsString>, backends: Backends) -> ExitCode {
             Mode::Window
         },
         dev: args.dev,
+        pages: args.pages,
         out: Arc::new(print_line),
         backends,
     });
@@ -266,7 +279,7 @@ mod tests {
             (a.dev, a.browser, a.doctor, a.addr.as_str()),
             (true, true, false, "127.0.0.1:81")
         );
-        assert_eq!(a.app, Some(dir));
+        assert_eq!(a.app.as_ref(), Some(&dir));
         let a = run(&["-psn_0_1", "--addr", "x", "notes.txt"])
             .expect("valid")
             .expect("not help");
@@ -275,6 +288,13 @@ mod tests {
             ("x", None),
             "a file is for the app to open"
         );
+        let pages = run(&["--dev", "--pages", "http://127.0.0.1:3000/", path]);
+        let pages = pages.expect("valid").expect("not help").pages;
+        assert_eq!(pages, Upstream::parse("127.0.0.1:3000").ok());
+        for bad in ["http://192.168.0.2:3000", "http://127.0.0.1", "https://a.b"] {
+            assert!(run(&["--dev", "--pages", bad]).is_err(), "{bad}");
+        }
+        assert!(run(&["--pages", "http://127.0.0.1:3000"]).is_err());
         assert!(!run(&["--", "--dev"]).expect("valid").expect("not help").dev);
         assert_eq!(run(&["--help"]), Ok(None));
         assert!(

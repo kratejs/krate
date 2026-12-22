@@ -6,6 +6,7 @@ pub mod child;
 mod chrome;
 pub mod cli;
 pub mod control;
+mod delve;
 mod devtools;
 mod hosts;
 mod http1;

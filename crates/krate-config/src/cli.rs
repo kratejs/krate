@@ -65,6 +65,31 @@ pub struct Flags {
     /// `krate dev --eager` and `--warm`.
     pub eager: bool,
     pub warm: bool,
+    pub native: NativeFlags,
+}
+
+/// The flags that only `krate native` has a use for.
+#[derive(Debug, Default, Clone)]
+pub struct NativeFlags {
+    /// `--out`, the directory of the output.
+    pub out: String,
+    pub shell: String,
+    pub layout: String,
+    pub release: bool,
+    /// `init --go`.
+    pub go: bool,
+    pub browser: bool,
+    pub debug_go: bool,
+    pub debug_addr: String,
+    pub debug_config: String,
+    pub debug_host: bool,
+    pub grep: String,
+    pub workers: String,
+    pub list: bool,
+    pub memory: bool,
+    pub idle: String,
+    pub scriptc: bool,
+    pub scriptc_fail_on: String,
 }
 
 /// Flags that take a value (`--flag value` or `--flag=value`), as in Go.
@@ -94,20 +119,8 @@ const VALUED_FLAGS: &[&str] = &[
     "--debug-config",
 ];
 
-/// Flags of `krate native` (which parses them itself) and flags that do
-/// nothing: accepted everywhere, as in Go.
-const OTHER_FLAGS: &[&str] = &[
-    "--no-summary",
-    "--update-package",
-    "--release",
-    "--list",
-    "--browser",
-    "--go",
-    "--debug-go",
-    "--debug-host",
-    "--memory",
-    "--scriptc",
-];
+/// Flags that do nothing: accepted everywhere, as in Go.
+const OTHER_FLAGS: &[&str] = &["--no-summary", "--update-package"];
 
 /// A `--port` or `PORT` value (Go's parsePortValue).
 pub fn parse_port(source: &str, v: &str) -> Result<u16, String> {
@@ -169,6 +182,20 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--memprofile" => flags.mem_profile = val,
                 "--host" => flags.host = val,
                 "--port" => flags.port = Some(parse_port("--port", &val).map_err(fail)?),
+                "--out" => flags.native.out = val,
+                "--shell" => flags.native.shell = val,
+                "--layout" if val == "shell" || val == "executable" => flags.native.layout = val,
+                "--layout" => {
+                    return Err(fail(format!(
+                        "--layout must be shell or executable, got {val:?}"
+                    )));
+                }
+                "--debug-addr" => flags.native.debug_addr = val,
+                "--debug-config" => flags.native.debug_config = val,
+                "--grep" => flags.native.grep = val,
+                "--workers" => flags.native.workers = val,
+                "--idle" => flags.native.idle = val,
+                "--scriptc-fail-on" => flags.native.scriptc_fail_on = val,
                 _ => {}
             }
             i += 1;
@@ -204,6 +231,14 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--repl" => flags.repl = true,
             "--eager" => flags.eager = true,
             "--warm" => flags.warm = true,
+            "--release" => flags.native.release = true,
+            "--go" => flags.native.go = true,
+            "--browser" => flags.native.browser = true,
+            "--debug-go" => flags.native.debug_go = true,
+            "--debug-host" => flags.native.debug_host = true,
+            "--list" => flags.native.list = true,
+            "--memory" => flags.native.memory = true,
+            "--scriptc" => flags.native.scriptc = true,
             "--global" | "-g" => flags.global = true,
             "--help" | "-h" | "--version" | "-v" => rest.push(a.clone()),
             s if OTHER_FLAGS.contains(&s) => {}

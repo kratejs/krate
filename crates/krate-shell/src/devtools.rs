@@ -43,6 +43,9 @@ fn is_zero(n: &i64) -> bool {
     *n == 0
 }
 
+/// The news of the build.
+pub const HMR: &str = "/__krate/hmr";
+
 pub struct DevTools {
     hmr: broadcast::Sender<Bytes>,
     /// The build error on show, for windows that open after it.
@@ -59,7 +62,7 @@ fn stream(rx: mpsc::Receiver<Bytes>) -> Response {
     r
 }
 
-fn hmr_frame(json: impl Into<Bytes>) -> Bytes {
+pub(crate) fn hmr_frame(json: impl Into<Bytes>) -> Bytes {
     Frame::with_key("hmr", &Payload::from_json(json)).encode()
 }
 
@@ -129,7 +132,7 @@ impl DevTools {
     pub fn serve(self: &Arc<Self>, r: &Request, window: Option<&str>) -> Option<Response> {
         let (method, answer): (_, fn(&Arc<Self>, &Request, Option<&str>) -> Response) =
             match r.path() {
-                "/__krate/hmr" => (Method::GET, |d, _, _| d.serve_hmr()),
+                HMR => (Method::GET, |d, _, _| d.serve_hmr()),
                 "/__krate/dev/events" => (Method::GET, |d, r, _| d.serve_events(r)),
                 "/__krate/dev/client-error" => (Method::POST, |_, r, w| client_error(r, w)),
                 _ => return None,

@@ -1,0 +1,145 @@
+//! `krate native build [dir]`.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use krate_native::app::{self, App, Build, Lookup, Target, shell};
+
+use crate::cli::{C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail, rel_path, report};
+
+pub fn run(cli: &Cli) -> ExitCode {
+    let flags = &cli.flags.native;
+    if flags.release {
+        return fail(
+            "Error",
+            "krate native build --release is not part of this version yet",
+        );
+    }
+    if flags.layout == "executable" {
+        return fail(
+            "Error",
+            "--layout executable is not part of this version yet: the app runs in the shell, with a process for its Go host",
+        );
+    }
+    let Some(target) = Target::parse(&cli.flags.target) else {
+        let error = app::unknown_target(&cli.flags.target);
+        report(Path::new("."), &[error]);
+        return ExitCode::FAILURE;
+    };
+    let mut project = match cli.load() {
+        Ok(project) => project,
+        Err(code) => return code,
+    };
+    let _log = project.log("native build");
+    if project.env_mode.is_empty() {
+        project.env_mode = "production".into();
+    }
+    let root = project.builder().root;
+    let options = Build {
+        target,
+        verbose: cli.flags.verbose,
+        ..Build::new(&root, &flags.out)
+    };
+    // A path that somebody gave is wrong before a long build and not after it.
+    let shell = Lookup::of_process(&flags.shell).find(&options.target);
+    if let (Err(why), false) = (&shell, flags.shell.is_empty() || flags.shell == "auto") {
+        return fail("Error", why);
+    }
+    krate_diag::outln!(
+        "{C_BOLD}{C_CYAN}  Building native app {} -> {}{C_RESET}",
+        root.display(),
+        rel_path(&root, &options.out)
+    );
+    let start = Instant::now();
+    let built = {
+        let _progress = crate::display::start(project.simple);
+        app::build(project.builder(), &options)
+    };
+    let app = match built {
+        Ok(app) => app,
+        Err(errors) => {
+            report(&root, &errors);
+            krate_diag::errln!("{C_RED}Build error:{C_RESET} the native build failed");
+            return ExitCode::FAILURE;
+        }
+    };
+    report(&root, &app.warnings);
+    let program = shell.and_then(|shell| {
+        let product = &app.manifest.product_name;
+        shell::distribute(&options.out, &app.dir, &shell, product, &options.target)
+            .map_err(|e| format!("assembling the distributable: {e}"))
+    });
+    print(&root, &app, program.as_deref().ok());
+    krate_diag::outln!(
+        "\n{C_BOLD}{C_GREEN}  Done! (built in {:.3}s){C_RESET}",
+        start.elapsed().as_secs_f64()
+    );
+    match program {
+        Ok(program) => {
+            krate_diag::outln!("  run it with: {}", rel_path(&root, &program));
+        }
+        Err(why) => {
+            krate_diag::outln!("  {C_YELLOW}! {why}{C_RESET}");
+            krate_diag::outln!("  run it with: krate-shell {}", rel_path(&root, &app.dir));
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// What the app consists of.
+fn print(root: &Path, app: &App, program: Option<&Path>) {
+    for note in &app.notes {
+        krate_diag::outln!("  {C_YELLOW}! {note}{C_RESET}");
+    }
+    let m = &app.manifest;
+    krate_diag::outln!(
+        "\n  {C_GREEN}+{C_RESET} {} {} ({})",
+        m.product_name,
+        m.version,
+        m.app_id
+    );
+    let line = |name: &str, text: &str| krate_diag::outln!("    {name:<12} {text}");
+    line("app", &rel_path(root, &app.dir));
+    let permissions = m.permissions.join(", ");
+    line(
+        "permissions",
+        if permissions.is_empty() {
+            "none"
+        } else {
+            &permissions
+        },
+    );
+    if let Some(host) = &m.host_js {
+        line("host js", &host.bundle);
+    }
+    let served = |[funcs, streams, signals]: [&Vec<String>; 3]| {
+        format!(
+            "({} funcs, {} streams, {} signals)",
+            funcs.len(),
+            streams.len(),
+            signals.len()
+        )
+    };
+    for c in &m.host_children {
+        let served = served([&c.funcs, &c.streams, &c.signals]);
+        line(
+            &format!("{} host", c.runtime),
+            &format!("{} {served}", c.entry),
+        );
+    }
+    if let Some(go) = &m.go_host {
+        let served = served([&go.funcs, &go.streams, &go.signals]);
+        line("go host", &format!("{} {served}", go.binary));
+    }
+    if !m.workers.is_empty() {
+        let names: Vec<&str> = m.workers.iter().map(|w| &*w.name).collect();
+        line("workers", &names.join(", "));
+    }
+    if !m.fallbacks.is_empty() {
+        line("dynamic", &format!("{} route(s)", m.fallbacks.len()));
+    }
+    if let Some(dir) = program.and_then(Path::parent) {
+        line("to give away", &rel_path(root, dir));
+    }
+}

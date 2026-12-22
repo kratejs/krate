@@ -473,6 +473,13 @@ impl TierAnalyzer {
         Ok(text)
     }
 
+    /// Whether the build reads another text for a script than its file has.
+    pub(crate) fn replaces(&self, path: &str) -> bool {
+        let sources = self.sources.as_ref();
+        // Markdown always is another text, which takes work to make.
+        sources.is_some_and(|s| !crate::sources::is_markdown(path) && s.load(path).is_some())
+    }
+
     pub fn read_module(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
         if let Some((reg, runtime)) = &self.actions
             && let Some(m) = reg.get(path)

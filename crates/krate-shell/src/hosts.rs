@@ -13,6 +13,7 @@ use krate_native_proto::transport::PARENT_ENV;
 use tokio::sync::Mutex;
 
 use crate::child::{self, Child, RunDir, SdkSocket, Start, sdk_socket};
+use crate::delve::Delve;
 use crate::jshost::{self, JsHost};
 use crate::registry::Registry;
 use crate::reports::DIR_ENV;
@@ -46,6 +47,8 @@ pub struct Hosts {
     pub(crate) registry: Arc<Registry>,
     pub(crate) app_dir: PathBuf,
     pub(crate) dev: bool,
+    /// Runs the Go host, when a dev run wants to debug it.
+    delve: Option<Delve>,
     crashes: Arc<CrashArea>,
     running: Mutex<Running>,
     /// Set up when the first child starts. Apart from the rest, because host
@@ -95,6 +98,7 @@ impl Hosts {
             registry,
             app_dir,
             dev,
+            delve: dev.then(Delve::of_process).flatten(),
             crashes,
             running: Mutex::default(),
             private: Mutex::default(),
@@ -238,15 +242,31 @@ impl Hosts {
 
     /// Starts the Go host, or replaces it by the program that is on disk now.
     pub async fn restart_go(&self, manifest: &Manifest) -> Result<(), String> {
+        let mut running = self.running.lock().await;
         let Some(spec) = &manifest.go_host else {
+            // An edit may have taken the last of it away.
+            if let Some(child) = running.go.take() {
+                child.stop().await;
+                self.register("gohost", Vec::new())?;
+            }
             return Ok(());
         };
-        let mut running = self.running.lock().await;
         let (dir, sdk) = self.private().await?;
         let mut env = self.env(manifest, sdk);
         env.push((MEMORY_ENV.into(), manifest.memory_profile().name().into()));
+        let program = self.app_dir.join(&spec.binary);
+        let (program, args) = match &self.delve {
+            Some(delve) => {
+                if running.go.is_some() {
+                    delve.end().await;
+                }
+                delve.command(&program)
+            }
+            None => (program, Vec::new()),
+        };
         let start = Start {
-            program: self.app_dir.join(&spec.binary),
+            program,
+            args,
             env,
             ..Start::default()
         };
@@ -349,6 +369,9 @@ impl Hosts {
     /// Ends all host code.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
+        if let Some(delve) = self.delve.as_ref().filter(|_| running.go.is_some()) {
+            delve.end().await;
+        }
         for child in running.go.take().into_iter().chain(
             std::mem::take(&mut running.children)
                 .into_values()

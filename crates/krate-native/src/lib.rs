@@ -3,15 +3,22 @@
 //! The design is in DESIGN.md. This crate knows nothing of windows: what it
 //! makes is a directory that the shell of `krate-shell` runs.
 
+pub mod app;
 pub mod capability;
+mod code;
+pub mod dev;
 pub mod features;
 pub mod go;
 pub mod host;
 pub mod lean;
 pub mod placement;
 pub mod project;
+mod runtime;
+pub mod scaffold;
 mod sites;
 pub mod target;
+pub mod testing;
 
+pub use code::Code;
 pub use placement::{HostFunc, HostModule, Placement, Source};
 pub use project::Project;

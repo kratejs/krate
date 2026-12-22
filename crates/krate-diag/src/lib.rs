@@ -6,6 +6,7 @@ mod codes_table;
 pub mod console;
 pub mod docs;
 pub mod escape;
+pub mod params;
 pub mod paths;
 pub mod progress;
 pub mod report;

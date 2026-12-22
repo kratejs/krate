@@ -41,6 +41,7 @@ pub mod markdown;
 pub mod metaroutes;
 pub mod net;
 pub mod ogimage;
+pub mod overlay;
 mod packs;
 pub mod page_markdown;
 pub mod pagefind;
@@ -204,6 +205,9 @@ pub struct Builder {
     pub verbose: bool,
     /// The build is for a host that runs no code of the site.
     pub static_host: bool,
+    /// Set for the UI of a desktop app: what stands in for files with host
+    /// code.
+    pub overlays: Option<Arc<overlay::Overlays>>,
 }
 
 impl Builder {
@@ -223,6 +227,7 @@ impl Builder {
             env_mode: None,
             verbose: false,
             static_host: false,
+            overlays: None,
         }
     }
 
@@ -259,6 +264,18 @@ impl Builder {
             self.root.join("public")
         } else {
             self.abs(&self.config.public_dir)
+        }
+    }
+
+    /// The sources that are not read from their files as they are.
+    pub(crate) fn module_source(
+        &self,
+        markdown: &Arc<markdown::MarkdownEnv>,
+    ) -> Arc<dyn krate_bundler::ModuleSource> {
+        let inner = Arc::new(markdown::MarkdownModules(markdown.clone()));
+        match self.overlays.clone() {
+            Some(overlays) => Arc::new(overlay::Overlaid { overlays, inner }),
+            None => inner,
         }
     }
 
@@ -322,7 +339,9 @@ impl Builder {
         cfg.out_dir = self.out_dir();
         cfg.minify = self.config.minify;
         cfg.spa = self.config.spa.unwrap_or(true);
+        cfg.native = self.overlays.is_some();
         cfg.static_host = self.static_host
+            || cfg.native
             || self.config.output == "static"
             || self.config.deploy.target == "gh-pages";
         cfg.react_islands = self.config.react.islands.clone();
@@ -715,7 +734,7 @@ impl Builder {
         let provider = content
             .clone()
             .map(|c| Arc::new(content::ContentProvider::new(c)));
-        app.module_source = Some(Arc::new(markdown::MarkdownModules(md_env.clone())));
+        app.module_source = Some(self.module_source(&md_env));
         app.hosts = provider
             .clone()
             .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
@@ -747,6 +766,7 @@ impl Builder {
                 provider.clone(),
                 images.clone(),
                 md_env.clone(),
+                self.overlays.clone(),
             ))
         });
         app.cache = build_cache

@@ -81,13 +81,29 @@ impl Bundles<'_> {
 
     /// Bundles host functions for a runtime.
     pub fn make(&self, all: &[Registration], runtime: &str) -> Result<Script, Vec<Diagnostic>> {
+        let modules: BTreeSet<&str> = all.iter().map(|r| &*r.from).collect();
+        self.of_entry(stub::entry(all, runtime != QUICKJS), &modules, runtime)
+    }
+
+    /// Bundles a worker, which is a module that runs in a process of its own.
+    pub fn worker(&self, module: &str, runtime: &str) -> Result<Script, Vec<Diagnostic>> {
+        let entry = stub::worker(module);
+        self.of_entry(entry, &BTreeSet::from([module]), runtime)
+    }
+
+    /// Bundles an entry that imports the modules.
+    fn of_entry(
+        &self,
+        entry: String,
+        modules: &BTreeSet<&str>,
+        runtime: &str,
+    ) -> Result<Script, Vec<Diagnostic>> {
         let child = runtime != QUICKJS;
         let root = self.project.root;
         let mut request = BundleRequest::new(Platform::Node, root);
         let units = self.units.iter();
-        let modules = units.map(|(id, unit)| (id.clone(), unit.split.host.clone()));
-        request.virtual_modules = modules.collect();
-        let entry = stub::entry(all, child);
+        let units = units.map(|(id, unit)| (id.clone(), unit.split.host.clone()));
+        request.virtual_modules = units.collect();
         request.virtual_modules.insert(ENTRY.into(), entry);
         if child {
             let source = CHILD_SOURCE.to_owned();
@@ -103,8 +119,7 @@ impl Bundles<'_> {
             .map(|name| (format!("{name}$"), format!("node:{name}")))
             .collect();
         // For the entry, which has no path that `Files` could start from.
-        let modules: BTreeSet<&String> = all.iter().map(|r| &r.from).collect();
-        let modules = modules.into_iter().map(|m| (format!("{m}$"), m.clone()));
+        let modules = modules.iter().map(|m| (format!("{m}$"), (*m).to_owned()));
         request.alias.extend(modules);
         request.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
         request.transform = Some(Arc::new(Blank));

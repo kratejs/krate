@@ -19,14 +19,14 @@ use tokio::sync::Notify;
 use crate::browser::Browser;
 use crate::chrome;
 use crate::control::{Control, read_commands};
-use crate::devtools::DevTools;
+use crate::devtools::{DevTools, HMR};
 use crate::hosts::Hosts;
 use crate::inject::{self, inject};
 use crate::memory;
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
 use crate::reports::{self, Reports};
-use crate::scheme::{self, DirAssets, Server};
+use crate::scheme::{self, DirAssets, Server, Upstream};
 use crate::sdk::app::{self, AppArea, Capabilities};
 use crate::sdk::badge::BadgeArea;
 use crate::sdk::crash::CrashArea;
@@ -65,6 +65,8 @@ pub struct RunOptions {
     pub mode: Mode,
     /// Developer tools, stacks in errors, and commands on stdin.
     pub dev: bool,
+    /// The dev server that has the pages of the app.
+    pub pages: Option<Upstream>,
     /// Receives the lines of the control protocol.
     pub out: Arc<dyn Fn(&str) + Send + Sync>,
     pub backends: Backends,
@@ -114,6 +116,7 @@ pub(crate) struct Shell {
     pub queries: Queries,
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
+    pages: Option<Upstream>,
     app_dir: PathBuf,
     pub hosts: Arc<Hosts>,
     /// More elements for every page.
@@ -134,7 +137,7 @@ impl Shell {
             log("app.json has plugins, which this shell does not run");
         }
         let assets = o.app_dir.join(&manifest.assets);
-        if !assets.is_dir() {
+        if !assets.is_dir() && o.pages.is_none() {
             return Err(format!(
                 "assets directory {:?} not found in the app",
                 manifest.assets
@@ -162,6 +165,7 @@ impl Shell {
                 .map(|f| (f.pattern.as_str(), f.file.as_str())),
         )?;
         options.dev = o.dev;
+        options.upstream = o.pages;
         let views = windows.clone();
         options.identify = Some(Box::new(move |r| identify(&views, r)));
         if let Some(dev) = dev.clone() {
@@ -215,6 +219,7 @@ impl Shell {
                 String::new()
             },
             dev,
+            pages: o.pages,
         }))
     }
 
@@ -373,6 +378,9 @@ impl Handler for Shell {
                     } else {
                         Response::wrong_method("GET")
                     };
+                }
+                if let Some(pages) = self.pages.filter(|_| r.path() == HMR) {
+                    return pages.news(&r).await;
                 }
                 let window = identify(&self.windows, &r).filter(|w| **w != *UNKNOWN_VIEW);
                 if let Some(answer) = self

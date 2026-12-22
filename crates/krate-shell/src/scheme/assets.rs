@@ -7,6 +7,7 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use krate_native_platform::{Body, Request, Response};
 use krate_native_proto::manifest::is_local;
+use krate_native_proto::route::Params;
 use tokio::sync::mpsc;
 
 use super::{Server, not_found};
@@ -123,13 +124,12 @@ impl Server {
         let pages = names
             .iter()
             .map(String::as_str)
-            .chain(fallback)
-            .map(|n| (n, StatusCode::OK))
-            .chain([("404.html", StatusCode::NOT_FOUND)]);
-        for (name, status) in pages {
-            if let Some(r) =
-                serve_file(assets.clone(), name, status, r.method == Method::HEAD).await
-            {
+            .map(|n| (n, StatusCode::OK, None))
+            .chain(fallback.map(|(n, params)| (n, StatusCode::OK, Some(params))))
+            .chain([("404.html", StatusCode::NOT_FOUND, None)]);
+        for (name, status, params) in pages {
+            let head = r.method == Method::HEAD;
+            if let Some(r) = serve_file(assets.clone(), name, status, params, head).await {
                 return r;
             }
         }
@@ -141,6 +141,7 @@ async fn serve_file(
     assets: Arc<dyn Assets>,
     name: &str,
     status: StatusCode,
+    params: Option<Params>,
     head: bool,
 ) -> Option<Response> {
     if !is_local(name) {
@@ -150,6 +151,13 @@ async fn serve_file(
     let owned = name.to_owned();
     let (len, small, rest) = tokio::task::spawn_blocking(move || {
         let mut asset = assets.open(&owned)?;
+        if let Some(params) = params {
+            let mut page = String::new();
+            asset.reader.read_to_string(&mut page).ok()?;
+            let page = krate_diag::params::fill(&page, &params).into_bytes();
+            let len = page.len() as u64;
+            return Some((len, if head { Vec::new() } else { page }, None));
+        }
         if head || asset.len > SMALL {
             return Some((asset.len, Vec::new(), Some(asset.reader)));
         }

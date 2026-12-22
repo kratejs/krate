@@ -82,6 +82,11 @@ impl Needs {
         }
     }
 
+    /// Adds a permission that the config asks for and not the code.
+    pub fn require(&mut self, permission: &str) {
+        self.0.entry(permission.to_owned()).or_default();
+    }
+
     /// Adds what pages ask the webview for. The shell refuses that to a window
     /// without the permission.
     pub fn add_webview(&mut self, uses: &Uses) {

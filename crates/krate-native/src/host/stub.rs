@@ -176,6 +176,15 @@ function __auto(id, v) {
     out
 }
 
+/// The entry of a worker: the module takes its messages with `onMessage` of
+/// `@krate/app/worker-host` before the server starts.
+pub fn worker(module: &str) -> String {
+    format!(
+        "// generated worker entry\nimport {{ start as __krateStart }} from \"krate-hostchild:runtime\";\nimport {};\n__krateStart();\n",
+        quote(module)
+    )
+}
+
 const ITEM: &str = "type __Item<R> = R extends AsyncIterable<infer T> ? T : R extends Iterable<infer T> ? T : unknown;\n";
 const REMOTE: &str = "type __Remote<F> = F extends (...a: infer A) => infer R
   ? R extends AsyncIterable<infer T> ? (...a: A) => AsyncIterable<T> : (...a: A) => Promise<Awaited<R>>

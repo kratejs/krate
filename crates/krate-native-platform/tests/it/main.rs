@@ -407,8 +407,12 @@ impl Test {
     }
 }
 
-/// The time a scenario has.
-const LIMIT: Duration = Duration::from_secs(90);
+/// The time a scenario has. The runners of macOS in CI have no icon service, so
+/// that each program waits a minute or more for its first alert.
+fn limit(scenario: &str) -> Duration {
+    let long = cfg!(target_os = "macos") && scenario == "dialogs";
+    Duration::from_secs(if long { 300 } else { 90 })
+}
 
 const SCENARIOS: &[&str] = &[
     "page",
@@ -448,7 +452,7 @@ fn run_all() -> ! {
             .expect("the scenario starts");
         // Longer than its own limits: this is for a main thread that hangs
         // before or after the scenario.
-        let end = Instant::now() + LIMIT + Duration::from_secs(40);
+        let end = Instant::now() + limit(name) + Duration::from_secs(40);
         let status = loop {
             match child.try_wait().expect("waited") {
                 Some(status) => break status.to_string(),
@@ -484,6 +488,7 @@ fn main() {
         run_all();
     }
     let permissions = only.iter().any(|o| o == "permissions");
+    let own_limit = limit(&only[0]);
     if permissions {
         permissions::made_up_devices();
     }
@@ -580,7 +585,7 @@ fn main() {
             run!(remote_tls);
             assert!(ran > 0, "no scenario is called {only:?}");
         });
-        let ok = matches!(timeout(LIMIT, run).await, Ok(Ok(())));
+        let ok = matches!(timeout(own_limit, run).await, Ok(Ok(())));
         if !ok {
             Test::describe(&told).await;
         }

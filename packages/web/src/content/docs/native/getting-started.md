@@ -68,7 +68,7 @@ The build
 | `--out <dir>` | Output directory; the app is `<dir>/app`. Default `dist-native`. |
 | `--target <os>/<arch>` | Platform of the Go host: `linux`, `darwin` (or `macos`), `windows`, with `amd64` or `arm64`. Default: this machine. A different platform builds with `CGO_ENABLED=0`. |
 | `--release` | Link one executable per `--target` instead (comma-separated or repeated): `dist-native/<os>-<arch>/<productName>`. See [Release builds](/docs/native/release/). |
-| `--shell <path>` | Copy a shell binary to `<dir>/krate-shell`. `--shell auto` looks for `$KRATE_SHELL`, then the `krate-shell` next to the `krate` executable, then builds `packages/native/cmd/krate-shell` when run inside the Krate repository. A shell that cannot be found is a note, not an error. |
+| `--shell <path>` | The shell for the distributable. Without it the shell is `$KRATE_SHELL`, or the `krate-shell` next to the `krate` executable, which is for this machine only. |
 
 ## Check the machine
 

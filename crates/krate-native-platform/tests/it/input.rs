@@ -16,9 +16,32 @@ pub async fn constraints(_: &AppHandle) -> usize {
     0
 }
 
+/// Whether the system has said that a window fills the screen.
+#[derive(Clone, Default)]
+pub struct Entered(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Entered {
+    /// Waits for it on macOS. The other systems do not animate the change.
+    pub async fn within(&self, limit: std::time::Duration) -> bool {
+        let done =
+            || !cfg!(target_os = "macos") || self.0.load(std::sync::atomic::Ordering::SeqCst);
+        let end = std::time::Instant::now() + limit;
+        while !done() && std::time::Instant::now() < end {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        done()
+    }
+}
+
 /// Prints when the system says that full screen begins and ends.
 #[cfg(not(target_os = "macos"))]
-pub async fn tell_full_screen(_: &AppHandle) {}
+pub async fn tell_full_screen(_: &AppHandle) -> Entered {
+    Entered::default()
+}
+
+/// Waits until the system has given this program an icon, which an alert needs.
+#[cfg(not(target_os = "macos"))]
+pub async fn first_icon() {}
 
 /// The keys of the scenarios are named as in X11. A chord such as
 /// `ctrl+shift+k` has its modifiers first.
@@ -414,7 +437,7 @@ mod mac {
 
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
-    use objc2_app_kit::{NSApplication, NSView, NSWindow};
+    use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWorkspace};
     use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::{
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
@@ -644,8 +667,23 @@ mod mac {
         }
     }
 
-    pub async fn tell_full_screen(handle: &AppHandle) {
+    pub async fn first_icon() {
         let begun = Instant::now();
+        let asked = tokio::task::spawn_blocking(|| {
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
+            icon.size().width
+        });
+        let width = asked.await.expect("an icon");
+        println!(
+            "  an icon of {width} after {} ms",
+            begun.elapsed().as_millis()
+        );
+    }
+
+    pub async fn tell_full_screen(handle: &AppHandle) -> super::Entered {
+        let begun = Instant::now();
+        let entered = super::Entered::default();
+        let seen = entered.clone();
         let watched = handle.call(move |_| {
             let names = [
                 ns_string!("NSWindowWillEnterFullScreenNotification"),
@@ -654,10 +692,14 @@ mod mac {
                 ns_string!("NSWindowDidExitFullScreenNotification"),
             ];
             for name in names {
+                let seen = seen.clone();
                 let told = block2::RcBlock::new(move |n: std::ptr::NonNull<NSNotification>| {
                     // SAFETY: the center gives a live notification.
                     let name = unsafe { n.as_ref() }.name();
                     println!("  {name} after {} ms", begun.elapsed().as_millis());
+                    if name.to_string().contains("DidEnter") {
+                        seen.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                 });
                 let center = NSNotificationCenter::defaultCenter();
                 // SAFETY: the block has the type of the method, and only the
@@ -670,6 +712,7 @@ mod mac {
             }
         });
         watched.await.expect("running");
+        entered
     }
 
     pub async fn describe(handle: &AppHandle) -> String {

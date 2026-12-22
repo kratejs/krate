@@ -36,6 +36,7 @@ use self::bundle::{Bundles, Script};
 use self::exports::Export;
 pub use self::exports::Kind;
 use self::inline::Split;
+pub(crate) use self::ui::plain;
 pub use self::ui::{GoImport, Used};
 use self::ui::{Modules, Place, Ui};
 use crate::placement::Placement;
@@ -691,6 +692,42 @@ fn write_bundles(
     };
     let json = serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n";
     std::fs::write(options.out.join("host/manifest.json"), json).map_err(|e| vec![io_error(&e)])
+}
+
+/// Bundles a worker for Node, Bun or Deno into a file with its map next to it.
+pub fn bundle_worker(
+    project: &Project<'_>,
+    bundler: &dyn Bundler,
+    module: &Path,
+    runtime: &str,
+    to: &Path,
+) -> Result<(), Vec<Diagnostic>> {
+    let resolver = Resolver::from_config(project.config);
+    let units = BTreeMap::new();
+    let bundles = Bundles {
+        project,
+        bundler,
+        resolver: &resolver,
+        units: &units,
+    };
+    let script = bundles.worker(&module.to_string_lossy(), runtime);
+    let script = script.map_err(|mut errors| {
+        for e in &mut errors {
+            e.message = e.message.replacen("host bundle:", "worker:", 1);
+            e.hint = format!("a worker is bundled as one ES module for {runtime}: fix the error, or install the package it imports");
+        }
+        errors
+    })?;
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let write = || {
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let code = format!("{}//# sourceMappingURL={name}.map\n", script.code);
+        std::fs::write(to, code)?;
+        std::fs::write(to.with_file_name(format!("{name}.map")), &script.map)
+    };
+    write().map_err(|e| vec![io_error(&e)])
 }
 
 fn write_group(

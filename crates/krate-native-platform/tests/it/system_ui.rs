@@ -111,6 +111,7 @@ impl Test {
     }
 
     pub async fn dialogs(&mut self) {
+        input::first_icon().await;
         let (w, _) = self.open("/blank").await;
         let message = |title: &str| MessageDialog {
             title: title.into(),

@@ -122,7 +122,7 @@ impl Uses {
         self.camera || self.microphone || self.screen
     }
 
-    fn and(self, o: Self) -> Self {
+    pub(crate) fn and(self, o: Self) -> Self {
         let (a, b) = (self.features, o.features);
         Self {
             features: Features {

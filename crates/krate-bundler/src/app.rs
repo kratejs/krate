@@ -69,6 +69,8 @@ pub struct AppConfig {
     pub server_bundles: bool,
     /// The output goes to a host that runs no code of the site.
     pub static_host: bool,
+    /// The site is the UI of a desktop app.
+    pub native: bool,
     /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
@@ -177,6 +179,7 @@ impl AppConfig {
             react_islands: Vec::new(),
             server_bundles: true,
             static_host: false,
+            native: false,
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
@@ -2262,10 +2265,12 @@ fn compile_page_in<'a>(
                     d
                 });
             }
-            if r.specifier.ends_with(".go")
-                || tiers
-                    .resolve(m.path, &r.specifier)
-                    .is_some_and(|p| p.ends_with(".go"))
+            // In an app it is host code, which has a stub in its place.
+            if !cfg.native
+                && (r.specifier.ends_with(".go")
+                    || tiers
+                        .resolve(m.path, &r.specifier)
+                        .is_some_and(|p| p.ends_with(".go")))
             {
                 diagnostics.push(
                     Diagnostic::error(format!(
@@ -2384,7 +2389,7 @@ fn compile_page_in<'a>(
                 {
                     if cfg.static_host {
                         // As a file: the browser renders it with the params.
-                        diagnostics.push(template_on_static_host(page));
+                        diagnostics.push(template_on_static_host(page, cfg.native));
                     } else {
                         per_request = true;
                         request_time = true;
@@ -2490,7 +2495,7 @@ fn compile_page_in<'a>(
                 // What the build left out (a page rendered per request
                 // renders it then).
                 if !per_request {
-                    diagnostics.extend(crate::ir_notes::page(&ir, &set));
+                    diagnostics.extend(crate::ir_notes::page(&ir, &set, cfg.native));
                 }
                 for (module, at) in &ir.env_reads {
                     let name = set
@@ -3417,7 +3422,16 @@ fn page_pathname(page: &Page, params: &[(String, krate_ir::RouteParam)]) -> Stri
 
 /// The fallback template of a page that depends on what its params say, on
 /// a host that cannot render it.
-fn template_on_static_host(page: &Page) -> Diagnostic {
+fn template_on_static_host(page: &Page, native: bool) -> Diagnostic {
+    if native {
+        return Diagnostic::error(format!(
+            "{} depends on what its params say, which only the running app knows: the markup of its page is made with placeholders for them",
+            page.route
+        ))
+        .with_severity(Severity::Warning)
+        .with_span(page.source.to_string_lossy(), 0, 0)
+        .with_hint("read the params in client code (useParams in a component with state or handlers), or list them in generateStaticParams");
+    }
     Diagnostic::error(format!(
         "{} depends on what its params say, and a static host cannot render it for a URL the build did not list: the file for those URLs has placeholders for the params, which the browser replaces only on a page with client code",
         page.route

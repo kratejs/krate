@@ -42,7 +42,7 @@ fn warn(module: &str, (line, col): (i64, i64), code: &str, msg: String, hint: &s
 }
 
 /// The warnings for a page rendered at build time.
-pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
+pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>, native: bool) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
     for u in ir.unsupported.iter().filter(|u| !u.client) {
         let Some((line, col, text)) = at(set, &u.module, u.span) else {
@@ -109,7 +109,9 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
         .left_out_attrs
         .iter()
         .map(|(module, span, name)| (module, span, Some(name.as_str())));
-    for (module, span, attr) in content.chain(attrs) {
+    // Nothing reads the files of an app but its own windows, and what they get
+    // from the host is never there at build time.
+    for (module, span, attr) in content.chain(attrs).filter(|_| !native) {
         let Some((line, col, text)) = at(set, module, *span) else {
             continue;
         };

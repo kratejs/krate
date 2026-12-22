@@ -2450,8 +2450,10 @@ name = "krate-native"
 version = "0.6.0"
 dependencies = [
  "image",
+ "krate-build",
  "krate-bundler",
  "krate-config",
+ "krate-dev",
  "krate-diag",
  "krate-frontend",
  "krate-jseval",

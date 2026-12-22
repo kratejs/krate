@@ -15,7 +15,9 @@ use krate_diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
 use self::step::Step;
+pub(crate) use self::step::program;
 pub use self::toolchain::{Go, need_go};
+use crate::app::Target;
 use crate::host::bake::{self, Table};
 use crate::host::{
     BUILD_FAILED, BUILD_VALUE, BakedCall, CLIENT, GoImport, HostCode, Kind, Used, check_call,
@@ -24,7 +26,7 @@ use crate::host::{
 use crate::project::Project;
 
 /// The Go module of the native host, which the generated code imports.
-const NATIVE_MODULE: &str = "github.com/kratejs/krate/packages/native";
+pub const NATIVE_MODULE: &str = "github.com/kratejs/krate/packages/native";
 
 const NAMESPACE: &str = "KR7201";
 const NO_MODULE: &str = "KR7202";
@@ -479,9 +481,10 @@ impl Go {
         host: &GoHost,
         out: &Path,
         to: &Path,
-        (os, arch): (&str, &str),
+        target: &Target,
         purpose: Purpose,
     ) -> Result<(), Vec<Diagnostic>> {
+        let (os, arch) = (&*target.os, &*target.arch);
         let dir = out.join("gohost");
         write_new(&dir.join("main.go"), &host.main()).map_err(|e| io_error(&e))?;
         if let Some(parent) = to.parent() {
@@ -536,6 +539,45 @@ impl Go {
     }
 }
 
+impl Go {
+    /// Compiles a worker of the app, which is a program of the project.
+    pub fn compile_worker(
+        &self,
+        name: &str,
+        package: &str,
+        to: &Path,
+        target: &Target,
+    ) -> Result<(), Vec<Diagnostic>> {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io_error(&e))?;
+        }
+        let mut build = self.command();
+        build.args(["build", "-v", "-o"]).arg(to).arg(package);
+        build
+            .env("CGO_ENABLED", "0")
+            .env("GOOS", &target.os)
+            .env("GOARCH", &target.arch);
+        let step = Step {
+            label: &format!("Compiling the {name} worker"),
+            doing: "compiling a worker",
+            unit: "packages",
+            counted: Some(|line| is_package(line).then_some(line)),
+            lazy: true,
+            ..Step::default()
+        };
+        let line = step::line_of(&build);
+        let text = match step::run(&step, &mut build, None, self.verbose) {
+            Ok(done) if done.ok => return Ok(()),
+            Ok(done) => done.text,
+            Err(e) => e.to_string(),
+        };
+        let what = format!("building the {name} worker ({package}) failed");
+        let mut d = failed(&what, &line, &text);
+        d.hint = "the package must be a main package that calls worker.Serve".into();
+        Err(vec![d])
+    }
+}
+
 /// What came of a call in the evaluator.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -580,6 +622,17 @@ impl GoHost {
         let mut all: Vec<&str> = ids.map(|id| &**id).collect();
         all.sort_unstable();
         all
+    }
+
+    /// The functions that the page can call: not those that ran while the app
+    /// was built.
+    pub fn served(&self) -> Vec<&str> {
+        let mut all = Vec::new();
+        for m in &self.modules {
+            let ran: Vec<String> = m.build.iter().map(|b| format!("{}.{b}", m.id)).collect();
+            all.extend(m.funcs.iter().filter(|id| !ran.contains(id)));
+        }
+        all.into_iter().map(|id| &**id).collect()
     }
 
     fn imports(&self) -> String {

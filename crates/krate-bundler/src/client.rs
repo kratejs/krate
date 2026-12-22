@@ -1045,7 +1045,8 @@ impl ClientCompiler {
             && Path::new(path)
                 .components()
                 .any(|c| c.as_os_str() == "dist");
-        is_script(path)
+        // The host code of an app in Go has a script in its place.
+        (is_script(path) || path.ends_with(".go") && self.tiers.replaces(path))
             && !path.ends_with(".d.ts")
             && !built
             && !is_vendor_file(path)
@@ -2443,11 +2444,13 @@ impl SourceTransform for KrateTransform {
             return None;
         }
         // What the build reads for the module: a Markdown file's page
-        // module, the component a page names, named runtime imports.
+        // module, the component a page names, named runtime imports, or what
+        // stands in for the file.
         let read;
         let source = if crate::sources::is_markdown(path)
             || self.compiler.is_entry(path)
             || source.contains("* as ")
+            || self.compiler.tiers.replaces(path)
         {
             read = match self.compiler.read(path) {
                 Ok(s) => s,

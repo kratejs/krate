@@ -6,6 +6,7 @@ mod call;
 pub(crate) mod panic;
 mod signals;
 mod stream;
+mod upstream;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -20,6 +21,7 @@ use tokio::sync::mpsc;
 
 pub use assets::{Asset, Assets, DirAssets};
 pub use panic::{Panicked, guard};
+pub use upstream::Upstream;
 
 use crate::registry::{Caller, Registry};
 
@@ -49,6 +51,8 @@ pub type Identify = dyn Fn(&Request) -> Option<Arc<str>> + Send + Sync;
 pub struct Options {
     pub registry: Arc<Registry>,
     pub assets: Option<Arc<dyn Assets>>,
+    /// Has the pages instead of `assets` while an app is developed.
+    pub upstream: Option<Upstream>,
     pub fallbacks: RouteMatcher,
     /// Puts panic messages and stacks in the errors a page sees.
     pub dev: bool,
@@ -65,6 +69,7 @@ impl Options {
         Self {
             registry,
             assets: None,
+            upstream: None,
             fallbacks: RouteMatcher::default(),
             dev: false,
             trusted: false,
@@ -142,13 +147,22 @@ impl Server {
     async fn serve(self: Arc<Self>, r: Request) -> Response {
         let path = r.path().to_owned();
         let Some(op) = path.strip_prefix("/__krate/") else {
-            return self.serve_static(&r).await;
+            return match self.options.upstream {
+                Some(pages) => pages.forward(&r).await,
+                None => self.serve_static(&r).await,
+            };
         };
         let (allowed, get) = match op {
             "call" | "cancel" => ("POST", false),
             "signals" => ("GET", true),
             _ if op.starts_with("stream/") => ("GET", true),
-            _ => return not_found(),
+            // The overlay of the pages asks the server that made them.
+            _ => {
+                return match self.options.upstream {
+                    Some(pages) => pages.forward(&r).await,
+                    None => not_found(),
+                };
+            }
         };
         if r.method != if get { Method::GET } else { Method::POST } {
             return Response::wrong_method(allowed);

@@ -118,9 +118,9 @@ export default () => <p onClick={() => [List, Add, Version, Clear, Reset, Fail, 
     );
 
     let program = f.root().join(".krate/native/app/gohost/krate-gohost");
-    let to = (&*go.os.clone(), &*go.arch.clone());
+    let to = krate_native::app::Target::default();
     let out = f.root().join(".krate/native");
-    go.compile(&host, &out, &program, to, Purpose::Develop)
+    go.compile(&host, &out, &program, &to, Purpose::Develop)
         .unwrap_or_else(|e| panic!("{e:#?}"));
     assert!(program.metadata().is_ok_and(|m| m.len() > 1 << 20));
 }

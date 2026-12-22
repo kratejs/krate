@@ -366,19 +366,21 @@ system yet.
 | Command | Go source | Go tests | Status |
 | --- | --- | --- | --- |
 | `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | done, without `--scriptc` |
-| `init` (`--go`) | `internal/native/scaffold` | `NativeInitThenBuild` | open |
-| `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-go`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | open |
-| `build` (`--out`, `--target`, `--arch`, `--shell`, `--layout`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | open |
-| Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | done but for the bundles of workers; `build` does not use it yet |
-| Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | written (`gobind/`, `src/go.rs`); `build` does not use it yet |
-| Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | written for TypeScript and Go; `build` does not use it yet |
-| Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | written (`src/capability.rs`); `build` does not use it yet |
-| Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | written (`src/features.rs`); `build` does not use it yet |
+| `init` (`--go`) | `internal/native/scaffold` | `NativeInitThenBuild` | done (`src/scaffold.rs`) |
+| `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | done (`src/dev.rs`) |
+| `dev --debug-go`, `--debug-addr`, `--debug-config vscode` | `internal/build/nativedebug.go` | `native_debug_test` | done (`src/dev/debug.rs`, and `delve.rs` of the shell) |
+| The bundle that a dev run on macOS has, for notifications | `internal/build/nativedevbundle.go` | `nativedevbundle_test` | open; with step 10, which writes `Info.plist` |
+| `build` (`--out`, `--target`, `--shell`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | done (`src/app.rs`); `--arch`, `--release` and `--layout executable` come with step 7 |
+| Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | done |
+| Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | done (`gobind/`, `src/go.rs`) |
+| Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | done for TypeScript and Go |
+| Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | done (`src/capability.rs`) |
+| Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | done (`src/features.rs`) |
 | Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | written (`src/go/{toolchain,step}.rs`) |
 | Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | open |
 | `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | open |
-| App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | open |
-| `test` | `internal/build/nativetest.go` | `RunNativeTestRunsNodeWithEnvironment` | open |
+| App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | done (`src/app/icon.rs`) |
+| `test` | `internal/build/nativetest.go` | `RunNativeTestRunsNodeWithEnvironment` | done (`src/testing.rs`) |
 | `profile` (`--memory`, `--browser`, `--idle`) | `internal/build/nativeprofile.go`, `nativememory.go` | `native_memory_test` | open |
 | `package`: .app, .zip, .dmg, .pkg, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | open |
 | `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | open |
@@ -398,6 +400,14 @@ a session bus in the test display, where the badge is not `unsupported`.
 
 The same build passes the 22 scenarios of `krate-native-platform/tests/it`, and the tests of
 host children and workers with Node and with Bun 1.4. Deno has not run.
+
+### What the runners of CI cannot do
+
+- macOS: a window that enters full screen gets `NSWindowWillEnterFullScreenNotification` and
+  nothing after it, for as long as the test waits. The scenario `controls` skips the way back
+  there and says so. Nobody has seen it on a real Mac yet.
+- macOS: the icon service does not answer, so each program waits a minute or more for the
+  icon of its first alert. The scenario `dialogs` asks for one first and has longer.
 
 ### Pages of the web
 
@@ -521,6 +531,20 @@ dev tools cannot either. What the page sends goes through one function,
   of them. The ids of the SDK are read from the syntax tree, so one in a comment does not count.
 - The program that reads Go host code is built with the toolchain of the project, because
   only that one can read what its own compiler wrote. It is kept in `.krate/native/gobind`.
+- The shell puts the params of a URL into the page of a dynamic route, escaped for the place
+  they stand in, as `krate serve` does. Go sends a script with every such page that does it in
+  the webview.
+- `krate native build` leaves the last good app alone until the new UI is built, and refuses
+  an output directory whose `app` is something else. Go deletes `app` first, whatever it is.
+- A permission that the config does not allow stops the build before the UI is built.
+- The shell is not copied to `dist-native/krate-shell` any more, only into the distributable.
+  No shell is built from a checkout: `cargo build` puts it next to `krate`, where it is found.
+- The program of a worker has its ending in `app.json` on Windows.
+- `krate native dev` has one implementation of hot reload with `krate dev`. Go builds all pages
+  into the app directory and sends its own messages through the control channel.
+- An edit inside of a host function reloads the host code and no page.
+- A new build of the Go host always has a new file name while an app is developed, because
+  Windows keeps the file of a program that runs. Go moves the old one away first.
 
 ## 10. Order of work
 
@@ -584,8 +608,26 @@ needed so far, about six lines for ten.
 | 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
 | 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
 
-Step 1 is done. The libraries of steps 2 and 3 are there, and of step 4 the permissions and
-the webview features. No command calls them before `build` does.
+Steps 1 to 6 are done, but for what the feature table says of `dev`.
+
+How a build works: `Code::read` takes the host code out of the UI, `krate-build` builds the UI
+with `Builder::overlays` in the place of the files that had any (its cache knows them by their
+new text), and `app/manifest.rs` writes the rest. `Builder::overlays` is also what tells the
+site builder that it builds an app.
+
+How `dev` works: three processes. `krate` runs the dev server of `krate dev` in itself, on a
+loopback port, and asks `krate_native::dev::Dev` about every batch of changed files before a
+page is built from them (`krate_dev::HostChanges`). `Dev` splits the project again, writes
+what the shell needs into `.krate/native/dev/app`, tells the shell to reload its script or to
+restart the Go host, and gives the dev server the files that are changes for the UI: not those
+whose text without host code stayed the same. The shell gets `--pages <url>` and asks the dev
+server for everything but host calls (`scheme/upstream.rs`), so lazy builds, the overlay, text
+patches and the log are those of `krate dev`. It turns the event stream of the server into the
+frames that the overlay reads in an app. Go files are read again only when one of them, or
+what the UI imports of them, changed: that takes the go command.
+
+`test` builds as `dev` does but with every page, bundles the test files one by one with their
+packages left out, and leaves the rest to the test runner of Node.
 
 The flags and the help of the commands (1,300 lines of Go) come with each step. After
 that the platform packages ship the Rust shell, `scripts/native-smoke.mjs` runs on it,
