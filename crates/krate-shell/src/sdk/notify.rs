@@ -29,21 +29,26 @@ fn publish(events: &Topic, event: &NotifyEvent) {
     }
 }
 
+/// What the desktop calls the app.
+pub fn sender(app: &AppInfo) -> Sender {
+    let name = if app.name.is_empty() {
+        &app.id
+    } else {
+        &app.name
+    };
+    Sender {
+        id: app.id.clone(),
+        name: name.clone(),
+    }
+}
+
 impl NotifyArea {
     pub fn new(app: &AppInfo) -> Arc<Self> {
         let events = Topic::new();
         let to = events.clone();
         let on_event: OnNotify = Arc::new(move |event| publish(&to, &event));
-        let sender = Sender {
-            id: app.id.clone(),
-            name: if app.name.is_empty() {
-                app.id.clone()
-            } else {
-                app.name.clone()
-            },
-        };
         Arc::new(Self {
-            notifier: Notifier::new(sender, on_event),
+            notifier: Notifier::new(sender(app), on_event),
             events,
             #[cfg(windows)]
             clicks: clicks::Clicks::new(&app.id),

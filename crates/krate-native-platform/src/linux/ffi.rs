@@ -3,7 +3,7 @@
 //! The libraries are opened at run time, so building needs none of them and a
 //! machine without WebKitGTK gets a message instead of a loader error.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
 
 use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
 
@@ -69,14 +69,17 @@ macro_rules! library {
     } optional {
         $(fn $of:ident($($oa:ty),*) $(-> $or:ty)?;)*
     }) => {
+        // The functions have the names of C.
+        #[allow(non_snake_case)]
         pub struct $name {
             $(pub $f: unsafe extern "C" fn($($a),*) $(-> $r)?,)*
             $(pub $vf: unsafe extern "C" fn($($va,)* ...) -> $vr,)*
             $(pub $of: Option<unsafe extern "C" fn($($oa),*) $(-> $or)?>,)*
         }
 
+        #[allow(non_snake_case)]
         impl $name {
-            fn load() -> Result<Self, Missing> {
+            pub fn load() -> Result<Self, Missing> {
                 let library = open($library, $package)?;
                 let mut symbols = Vec::new();
                 // SAFETY: the signatures are those of the library's headers.
@@ -359,6 +362,27 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_settings_set_enable_offline_web_application_cache(Ptr, c_int);
     fn webkit_settings_set_enable_page_cache(Ptr, c_int);
 });
+
+// Only the tray of older desktops needs these, so nothing else fails without
+// them.
+library!(StatusIcons, "libgtk-3.so.0", "libgtk-3-0" {
+    fn gtk_status_icon_new_from_pixbuf(Ptr) -> Ptr;
+    fn gtk_status_icon_new_from_icon_name(Str) -> Ptr;
+    fn gtk_status_icon_set_from_pixbuf(Ptr, Ptr);
+    fn gtk_status_icon_set_tooltip_text(Ptr, Str);
+    fn gtk_status_icon_set_title(Ptr, Str);
+    fn gtk_status_icon_set_visible(Ptr, c_int);
+    fn gtk_status_icon_position_menu(Ptr, *mut c_int, *mut c_int, *mut c_int, Ptr);
+    fn gtk_menu_popup(Ptr, Ptr, Ptr, *const c_void, Ptr, c_uint, c_uint);
+} optional {});
+
+library!(X11, "libX11.so.6", "libx11-6" {
+    fn XOpenDisplay(Str) -> Ptr;
+    fn XCloseDisplay(Ptr) -> c_int;
+    fn XDefaultScreen(Ptr) -> c_int;
+    fn XInternAtom(Ptr, Str, c_int) -> c_ulong;
+    fn XGetSelectionOwner(Ptr, c_ulong) -> c_ulong;
+} optional {});
 
 /// Every function table.
 pub struct Api {

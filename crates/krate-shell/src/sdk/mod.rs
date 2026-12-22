@@ -19,6 +19,7 @@ pub mod notify;
 pub mod os;
 pub mod permission;
 pub mod topic;
+pub mod tray;
 pub mod window;
 
 use std::future::Future;

@@ -20,6 +20,8 @@ mod park;
 mod probe;
 mod scheme;
 pub mod secrets;
+mod status_icon;
+pub mod tray;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -41,6 +43,7 @@ use crate::layout::Layout;
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::queue::Queue;
+use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, Options, Result, ViewEventKind, ViewOptions, ViewRef,
     WindowCommand, WindowOptions, WindowRef, WindowState,
@@ -84,6 +87,7 @@ pub(crate) struct Gtk {
     context_policy: RefCell<ContextPolicy>,
     /// The engine's item that learns the misspelled word clicked last.
     learn: RefCell<Option<Owned>>,
+    status_icon: RefCell<Option<status_icon::StatusIcon>>,
     running: Cell<bool>,
     handle: AppHandle,
 }
@@ -148,6 +152,7 @@ impl App {
             app_menu: RefCell::default(),
             context_policy: RefCell::default(),
             learn: RefCell::default(),
+            status_icon: RefCell::default(),
             running: Cell::new(false),
             handle: AppHandle::new(queue),
         });
@@ -164,6 +169,7 @@ impl App {
         // SAFETY: GTK is initialized and this is the main thread.
         unsafe { (api().gtk.gtk_main)() };
         self.0.running.set(false);
+        let _ = self.0.show_status_icon(None);
         if let Some(queue) = QUEUE.get() {
             queue.stop();
         }
@@ -406,6 +412,10 @@ impl Desktop for Gtk {
 
     fn change_chrome(&self, window: WindowRef, change: ChromeChange) -> Result<()> {
         self.change_window_chrome(&*self.window(window)?, change)
+    }
+
+    fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
+        self.show_status_icon(icon)
     }
 
     fn quit(&self) {

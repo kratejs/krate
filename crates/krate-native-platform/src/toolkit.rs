@@ -26,6 +26,7 @@ use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
+use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Desktop, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
     WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
@@ -156,6 +157,8 @@ pub(crate) trait Native: Sized + 'static {
     }
     /// Shows the share menu. This may run an event loop.
     fn share(&self, _: &Self::Window, _: &ShareItems) {}
+    /// Shows, changes or removes the tray icon.
+    fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
     fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
         Err(Feature::Dock.missing())
     }
@@ -1068,6 +1071,10 @@ impl<N: Native> Desktop for Core<N> {
             }
         });
         Ok(())
+    }
+
+    fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
+        self.native.set_tray(icon.as_ref())
     }
 
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {

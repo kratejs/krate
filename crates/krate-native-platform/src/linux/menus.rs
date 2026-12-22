@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::ffi::{NULL, Ptr, cstr};
 use super::window::{Webviews, Window};
-use super::{Gtk, Owned, api, callback, connect, connect_boxed};
+use super::{Gtk, Owned, api, callback, connect, connect_boxed, status_icon};
 use crate::menu::{ItemKind, MenuItem, label};
 use crate::{Error, Event, Result, WindowRef};
 
@@ -17,6 +17,7 @@ const VISIBLE: c_int = 1;
 /// What a click on an item means.
 struct Target {
     id: String,
+    /// `None` for the menu of the tray.
     window: Option<WindowRef>,
     /// A check or radio item.
     toggles: bool,
@@ -68,6 +69,9 @@ unsafe extern "C" fn on_activate(item: Ptr, target: Ptr) {
     // SAFETY: the item owns the box; see connect_boxed.
     let target = unsafe { &*target.cast::<Target>() };
     callback((), |gtk| {
+        if target.window.is_none() {
+            return status_icon::chosen(gtk, &target.id);
+        }
         // SAFETY: a toggling item is a GtkCheckMenuItem.
         let checked =
             target.toggles && unsafe { (api().gtk.gtk_check_menu_item_get_active)(item) } != 0;
@@ -146,6 +150,19 @@ fn fill(shell: Ptr, items: &[MenuItem], window: Option<WindowRef>, accelerators:
             toggles,
         };
         connect_boxed(w, c"activate", on_activate as *const c_void, target);
+    }
+}
+
+/// The menu of the tray icon, which the icon destroys.
+pub fn for_tray(items: &[MenuItem]) -> Owned {
+    let gtk = &api().gtk;
+    // SAFETY: GTK is initialized. The window of the menu holds it until it is
+    // destroyed.
+    unsafe {
+        let menu = (gtk.gtk_menu_new)();
+        fill(menu, items, None, NULL);
+        (gtk.gtk_widget_show_all)(menu);
+        Owned::share(menu)
     }
 }
 

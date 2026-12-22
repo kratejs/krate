@@ -16,6 +16,7 @@ use super::desk::Desk;
 use super::instance::{self, Instance, Launch};
 use super::notify::NotifyArea;
 use super::topic::Topic;
+use super::tray::TrayArea;
 use super::{encode, func};
 use crate::registry::Registration;
 use crate::shell::log;
@@ -249,8 +250,12 @@ fn supports(desk: &Desk, capability: &str) -> bool {
     }
 }
 
-pub fn area(app: &Arc<AppArea>, notify: &Arc<NotifyArea>) -> Vec<Registration> {
-    let notify = notify.clone();
+pub fn area(
+    app: &Arc<AppArea>,
+    notify: &Arc<NotifyArea>,
+    tray: &Arc<TrayArea>,
+) -> Vec<Registration> {
+    let (notify, tray) = (notify.clone(), tray.clone());
     let (quit, relaunch, single, desk, opened) = (
         app.desk.clone(),
         app.clone(),
@@ -278,12 +283,15 @@ pub fn area(app: &Arc<AppArea>, notify: &Arc<NotifyArea>) -> Vec<Registration> {
             }
         }),
         func("krate/app.supports", move |_, mut args| {
-            let (desk, notify) = (desk.clone(), notify.clone());
+            let (desk, notify, tray) = (desk.clone(), notify.clone(), tray.clone());
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
                 if capability == "os.secrets" {
                     return encode(&krate_native_platform::secrets::available().await);
+                }
+                if capability == "tray" {
+                    return encode(&tray.icon.available(desk.app().ok()).await);
                 }
                 if capability == "notify" {
                     return encode(&notify.notifier.available().await);

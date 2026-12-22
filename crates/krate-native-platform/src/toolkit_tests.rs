@@ -54,6 +54,10 @@ impl Native for Fake {
     const DIVIDER: i32 = 10;
     const SLOP: i32 = 2;
 
+    fn set_tray(&self, _: Option<&crate::tray::TrayIcon>) -> Result<()> {
+        Ok(())
+    }
+
     fn current() -> Rc<Core<Self>> {
         CORE.with(|c| c.get().expect("a test").clone())
     }

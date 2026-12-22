@@ -76,6 +76,14 @@ mod linux {
         assert!(xdotool(&[&args[..], &click].concat()).await, "no click");
     }
 
+    /// Clicks at a place on the screen.
+    pub async fn click_at(x: i32, y: i32, button: &str) {
+        let (x, y) = (x.to_string(), y.to_string());
+        let args = ["mousemove", &x, &y, "click", button];
+        assert!(xdotool(&args).await, "no click");
+        sleep(Duration::from_millis(300)).await;
+    }
+
     /// Presses the left button at a place in a window, and keeps it down.
     pub async fn press(_: &AppHandle, title: &str, x: i32, y: i32) {
         let (x, y) = (x.to_string(), y.to_string());

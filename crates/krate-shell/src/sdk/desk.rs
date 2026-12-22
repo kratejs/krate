@@ -27,6 +27,7 @@ pub struct Desk {
     pub menu_events: Arc<Topic>,
     pub context_events: Arc<Topic>,
     pub chrome_events: Arc<Topic>,
+    pub tray_events: Arc<Topic>,
 }
 
 #[derive(Serialize)]
@@ -80,6 +81,7 @@ impl Desk {
             menu_events: Topic::new(),
             context_events: Topic::new(),
             chrome_events: Topic::new(),
+            tray_events: Topic::new(),
         })
     }
 
@@ -203,6 +205,7 @@ impl Desk {
                     });
                 }
             }
+            Event::Tray(event) => self.tray_clicked(event),
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app are for its own area.
             Event::NavigationBlocked { .. } | Event::Opened { .. } | Event::Reopened => {}

@@ -28,6 +28,7 @@ use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
 use crate::sdk::fs::Scope;
 use crate::sdk::notify::{self, NotifyArea};
+use crate::sdk::tray::TrayArea;
 use crate::sdk::{self};
 use crate::windows::Windows;
 
@@ -188,7 +189,9 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     let launched = AppArea::new(desk.clone(), &app::launch_args(), &here);
     let notify = NotifyArea::new(&info);
     areas.extend(notify::area(&notify));
-    areas.extend(app::area(&launched, &notify));
+    let tray = TrayArea::new(&info, &desk);
+    areas.extend(sdk::tray::area(&tray));
+    areas.extend(app::area(&launched, &notify, &tray));
     Ok((desk, launched, notify, sdk::all(areas)))
 }
 

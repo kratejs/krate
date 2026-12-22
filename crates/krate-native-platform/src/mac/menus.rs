@@ -13,19 +13,22 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSStr
 
 use super::window::MacWindow;
 use super::{AppDelegate, callback, quit_action};
-use crate::WindowRef;
 use crate::keys::Accelerator;
 use crate::menu::{Commands, ItemKind, MenuItem, label};
+use crate::tray::TrayEvent;
+use crate::{Event, WindowRef};
 
 /// What the clicks on one menu mean.
 #[derive(Default)]
-struct Clicks {
+pub struct Clicks {
     commands: RefCell<Commands>,
     items: RefCell<Vec<Retained<NSMenuItem>>>,
     /// Which of the items are switched off.
     off: RefCell<Vec<bool>>,
     /// `None` is the window with the keyboard.
     window: Option<WindowRef>,
+    /// The menu of the tray icon.
+    tray: bool,
 }
 
 define_class!(
@@ -35,7 +38,7 @@ define_class!(
     #[name = "KrateMenuTarget"]
     #[ivars = Clicks]
     /// The target of the items of one menu. The items do not hold on to it.
-    struct Target;
+    pub struct Target;
 
     // SAFETY: NSObjectProtocol has no rules of its own.
     unsafe impl NSObjectProtocol for Target {}
@@ -59,6 +62,12 @@ define_class!(
                         });
                     }
                 }
+                if clicks.tray {
+                    if !id.is_empty() {
+                        core.emit(Event::Tray(TrayEvent::menu(id)));
+                    }
+                    return;
+                }
                 let window = clicks.window.or_else(|| core.native.key_window());
                 core.menu_clicked(id, window, checked);
             });
@@ -79,18 +88,32 @@ fn text(s: &str) -> Retained<NSString> {
 
 impl Target {
     fn new(mtm: MainThreadMarker, items: &[MenuItem], window: Option<WindowRef>) -> Retained<Self> {
+        Self::with(mtm, items, window, false)
+    }
+
+    pub fn for_tray(mtm: MainThreadMarker, items: &[MenuItem]) -> Retained<Self> {
+        Self::with(mtm, items, None, true)
+    }
+
+    fn with(
+        mtm: MainThreadMarker,
+        items: &[MenuItem],
+        window: Option<WindowRef>,
+        tray: bool,
+    ) -> Retained<Self> {
         let clicks = Clicks {
             commands: RefCell::new(Commands::new(items)),
             items: RefCell::default(),
             off: RefCell::default(),
             window,
+            tray,
         };
         // SAFETY: the initializer of NSObject.
         unsafe { msg_send![super(Self::alloc(mtm).set_ivars(clicks)), init] }
     }
 
     /// Adds items to a menu. Their tags are the numbers of [`Commands`].
-    fn fill(&self, menu: &NSMenu, items: &[MenuItem]) {
+    pub fn fill(&self, menu: &NSMenu, items: &[MenuItem]) {
         // Only the app switches items off, not the responder chain.
         menu.setAutoenablesItems(false);
         for item in items {

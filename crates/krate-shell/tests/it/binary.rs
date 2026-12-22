@@ -398,6 +398,10 @@ fn pages_manage_windows_and_views() {
     );
     assert_eq!(shell.send(r#"emit menu {"id":"q"}"#), "ok");
     assert!(shell.send("emit menu {}").starts_with("error menu event"));
+    let click = r#"emit tray {"kind":"menu","id":"q"}"#;
+    assert_eq!(shell.send(click), "ok");
+    let bad = shell.send(r#"emit tray {"kind":"wink"}"#);
+    assert!(bad.starts_with("error tray event"), "{bad}");
     assert_eq!(shell.send("quit"), "ok");
     shell.exits();
 }

@@ -241,7 +241,7 @@ the code of its stage.
 | Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | done (`krate-shell/src/inject.rs`, `krate-shell/src/chrome.rs`) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
 | Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | partial (`krate-shell/tests/it/binary.rs`; Go's end-to-end test has not run on it) |
-| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit` knows menus only; `memory` is open) |
+| Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit` knows no shortcuts yet; `memory` is open) |
 | Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
 | `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (written, not tested) |
@@ -281,7 +281,7 @@ system yet.
 | db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
 | os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | done | partial (CI) | partial (CI) |
 | notify | 3 | `sdk/notify` | `RealDunst*` | done (against a service of the test; the portal too) | partial (CI cannot allow notifications, so sending needs a hand) | partial (CI) |
-| tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
+| tray | 3 | `sdk/tray` | `TrayItemAndMenu` | done (against a desktop of the test, on the bus and XEmbed) | partial (CI; clicks need a hand) | partial (CI; clicks need a hand) |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
 | app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | partial (CI) | partial (CI) |
 | downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI` | open | open | open |

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -179,32 +179,39 @@ pub fn key_pressed(core: &Core<Win>, w: Hwnd, id: WindowRef, key: u16) -> bool {
 
 /// Shows a menu and waits for the user.
 pub fn popup(id: WindowRef, w: Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) {
-    if let Some((item, checked)) = track(w, items, at) {
+    let at = at.map(|(x, y)| {
+        let scale = w.client().scale;
+        let up = |n: i32| (f64::from(n) * scale).round() as i32;
+        let mut p = POINT { x: up(x), y: up(y) };
+        // SAFETY: the point is ours. A window that is gone changes nothing.
+        let _ = unsafe { ClientToScreen(w.0, &raw mut p) };
+        p
+    });
+    if let Some((item, checked)) = choose(w.0, items, at) {
         Win::current().menu_clicked(item, Some(id), checked);
     }
 }
 
-fn track(w: Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) -> Option<(String, bool)> {
-    let mut p = POINT::default();
+/// Shows a menu at a place on the screen, or at the pointer. The id and the
+/// new state of what the user chose.
+pub fn choose(w: HWND, items: &[MenuItem], at: Option<POINT>) -> Option<(String, bool)> {
+    let mut p = at.unwrap_or_default();
     // SAFETY: the menu is destroyed at the end. TrackPopupMenuEx runs a
     // message loop, and nothing is borrowed here.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let chosen = fill(menu, items, false, &mut 0).map(|()| {
-            match at {
-                Some((x, y)) => {
-                    let scale = w.client().scale;
-                    let up = |n: i32| (f64::from(n) * scale).round() as i32;
-                    p = POINT { x: up(x), y: up(y) };
-                    let _ = ClientToScreen(w.0, &raw mut p);
-                }
-                None => drop(GetCursorPos(&raw mut p)),
+            if at.is_none() {
+                let _ = GetCursorPos(&raw mut p);
             }
             // A menu closes when its window loses the foreground, so it needs
             // that first.
-            let _ = SetForegroundWindow(w.0);
+            let _ = SetForegroundWindow(w);
             let flags = (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON).0;
-            TrackPopupMenuEx(menu, flags, p.x, p.y, w.0, None).0
+            let chosen = TrackPopupMenuEx(menu, flags, p.x, p.y, w, None).0;
+            // Or the next menu of the tray closes at once.
+            let _ = PostMessageW(Some(w), WM_NULL, WPARAM(0), LPARAM(0));
+            chosen
         });
         let _ = DestroyMenu(menu);
         let number = u32::try_from(chosen.ok()?).ok()?.checked_sub(FIRST)?;

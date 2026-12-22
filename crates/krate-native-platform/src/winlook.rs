@@ -75,9 +75,36 @@ pub(crate) fn user_model_id(app_id: &str) -> String {
     id.chars().take(128).collect()
 }
 
+/// Writes text that ends with a NUL into a field of a fixed size. What is too
+/// long is cut, but not in the middle of a character.
+pub(crate) fn copy_text(field: &mut [u16], text: &str) {
+    field.fill(0);
+    let mut at = 0;
+    for c in text.chars().filter(|c| *c != '\0') {
+        // The last place stays the NUL.
+        if at + c.len_utf16() >= field.len() {
+            return;
+        }
+        at += c.encode_utf16(&mut field[at..]).len();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_fits_its_field() {
+        let copy = |text: &str| {
+            let mut field = [7; 4];
+            copy_text(&mut field, text);
+            field
+        };
+        assert_eq!(copy("ab"), [97, 98, 0, 0]);
+        assert_eq!(copy("abcd"), [97, 98, 99, 0]);
+        assert_eq!(copy("ab\u{1f600}"), [97, 98, 0, 0], "no half of a pair");
+        assert_eq!(copy("a\u{1f600}"), [97, 0xd83d, 0xde00, 0]);
+    }
 
     #[test]
     fn colors() {

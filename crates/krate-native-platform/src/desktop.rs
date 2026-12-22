@@ -15,6 +15,7 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::tray::{TrayEvent, TrayIcon};
 use crate::{Handler, ViewRef};
 
 /// Names one window of this process. The platform never reuses one.
@@ -120,8 +121,12 @@ pub enum Event {
         /// The new state of a check or radio item.
         checked: bool,
     },
+    Tray(TrayEvent),
     /// A right click in a view whose context menu is up to the app.
-    ContextMenu { view: ViewRef, click: ContextClick },
+    ContextMenu {
+        view: ViewRef,
+        click: ContextClick,
+    },
     Chrome {
         window: WindowRef,
         kind: ChromeEventKind,
@@ -129,7 +134,10 @@ pub enum Event {
         id: String,
     },
     /// A page tried to leave the app origin and was stopped.
-    NavigationBlocked { view: ViewRef, url: String },
+    NavigationBlocked {
+        view: ViewRef,
+        url: String,
+    },
 }
 
 pub struct Options {
@@ -292,6 +300,12 @@ pub trait Desktop {
     fn share(&self, window: WindowRef, items: ShareItems) -> Result<()> {
         let _ = (window, items);
         Err(Feature::Share.missing())
+    }
+    /// Shows or changes the tray icon; `None` takes it away. See
+    /// [`crate::tray::Tray`].
+    fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
+        let _ = icon;
+        Err(Error::Unsupported("a tray icon".into()))
     }
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;

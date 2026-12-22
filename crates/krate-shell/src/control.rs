@@ -154,6 +154,7 @@ impl Control {
                 match area {
                     "" => Err("emit needs an area and a JSON payload".into()),
                     "menu" => self.shell.desk.inject_menu(payload).map(done),
+                    "tray" => self.shell.desk.inject_tray(payload).map(done),
                     other => Err(format!("emit: no events of {other:?} here")),
                 }
             }

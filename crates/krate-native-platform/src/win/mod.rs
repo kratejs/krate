@@ -13,6 +13,7 @@ mod menus;
 pub mod notify;
 mod probe;
 pub mod secrets;
+mod tray;
 mod webview;
 mod window;
 
@@ -47,6 +48,7 @@ use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::queue::Queue;
 use crate::toolkit::{Client, Core, Evaluated, Native};
+use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Error, Options, Result, ViewRef, WindowCommand, WindowOptions, WindowRef,
     WindowState,
@@ -73,6 +75,7 @@ pub(crate) struct Win {
     /// The engine finds the drag regions of the style by itself.
     regions: Cell<bool>,
     data: PathBuf,
+    tray: tray::Tray,
     failed: RefCell<Option<Error>>,
     running: Cell<bool>,
 }
@@ -188,6 +191,7 @@ impl App {
             // SAFETY: the name is a constant.
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
             regions: Cell::new(false),
+            tray: tray::Tray::default(),
             failed: RefCell::default(),
             running: Cell::new(false),
         };
@@ -230,6 +234,7 @@ impl App {
             queue.stop();
         }
         core.native.environment.take();
+        let _ = core.native.show_tray(None);
         // SAFETY: the window is this process' own.
         let _ = unsafe { DestroyWindow(HWND(MESSAGES.load(Ordering::Acquire) as *mut _)) };
         core.native.failed.take().map_or(Ok(()), Err)
@@ -387,6 +392,10 @@ impl Native for Win {
 
     fn set_thumbs(&self, window: &Hwnd, buttons: &[ThumbButton]) -> Result<()> {
         self.thumbnail(*window, buttons)
+    }
+
+    fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
+        self.show_tray(icon)
     }
 
     fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {

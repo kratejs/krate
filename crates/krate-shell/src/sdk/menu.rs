@@ -23,10 +23,10 @@ const BUILT_IN: &str = "krate:";
 
 /// A click on an item.
 #[derive(Serialize)]
-struct Clicked<'a> {
-    id: &'a str,
-    window: &'a str,
-    checked: bool,
+pub struct Clicked<'a> {
+    pub id: &'a str,
+    pub window: &'a str,
+    pub checked: bool,
 }
 
 #[derive(Serialize)]
@@ -58,12 +58,18 @@ fn mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ContextMode, D::Error>
 
 fn items(args: &mut Args) -> HostResult<Vec<MenuItem>> {
     let items: Vec<MenuItem> = args.optional("items")?.unwrap_or_default();
+    check(&items)?;
+    Ok(items)
+}
+
+/// Refuses a menu that never ends.
+pub fn check(items: &[MenuItem]) -> HostResult<()> {
     if items.iter().any(|i| i.depth() > MAX_DEPTH) {
         return Err(HostError::bad_args(format!(
             "the menu is nested deeper than {MAX_DEPTH} levels"
         )));
     }
-    Ok(items)
+    Ok(())
 }
 
 enum BuiltIn {
