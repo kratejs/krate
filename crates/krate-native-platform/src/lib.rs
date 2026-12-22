@@ -36,6 +36,7 @@ pub mod notify;
 mod origin;
 pub mod page;
 pub mod permission;
+mod picture;
 pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;
@@ -94,6 +95,7 @@ pub use desktop::{
     AppHandle, Desktop, Error, Event, Options, Result, Stopped, ViewEventKind, ViewOptions,
     WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
+pub use picture::Picture;
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
 pub use system::{SystemInfo, system_info};
 #[cfg(windows)]

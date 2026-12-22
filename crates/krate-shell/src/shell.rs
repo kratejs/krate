@@ -205,6 +205,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<(Sdk, Vec<Registrat
     areas.extend(sdk::downloads::area(&desk));
     areas.extend(sdk::page::area(&desk));
     areas.extend(sdk::media::area(&desk));
+    areas.extend(sdk::offscreen::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();
@@ -394,6 +395,7 @@ fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
             resizable: spec.is_resizable(),
             path,
             chrome: spec.chrome.clone().unwrap_or_default(),
+            offscreen: false,
         })
         .map_err(|e| format!("opening the window: {e}"))?;
     // Requests of the page arrive on this thread, so none can come before

@@ -311,12 +311,16 @@ pub fn id_of(window: &NSWindow) -> Option<WindowRef> {
     Some(unsafe { &*delegate.cast::<Delegate>() }.ivars().0)
 }
 
+/// Far from every screen, down and to the left.
+const NOWHERE: f64 = -30_000.0;
+
 pub struct MacWindow {
     pub frame: Retained<Frame>,
     /// The window does not hold on to it.
     _delegate: Retained<Delegate>,
     pub content: Retained<Content>,
     pub resizable: bool,
+    offscreen: bool,
     full: Cell<Full>,
     /// The material behind the content.
     pub effect: RefCell<Option<Retained<NSVisualEffectView>>>,
@@ -339,7 +343,13 @@ impl MacWindow {
         if o.resizable {
             style |= NSWindowStyleMask::Resizable;
         }
-        let style = chrome::styled(style, look.title_bar);
+        // One without a frame may be outside all screens, where WebKit still
+        // draws it.
+        let style = if o.offscreen {
+            NSWindowStyleMask::Borderless
+        } else {
+            chrome::styled(style, look.title_bar)
+        };
         let size = NSSize::new(o.width.max(1).into(), o.height.max(1).into());
         let rect = NSRect::new(NSPoint::ZERO, size);
         // SAFETY: the designated initializers with their own types.
@@ -363,12 +373,20 @@ impl MacWindow {
         frame.setTitle(&NSString::from_str(&o.title));
         frame.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         frame.setContentView(Some(&content));
-        frame.center();
+        if o.offscreen {
+            frame.setFrameOrigin(NSPoint::new(NOWHERE, NOWHERE));
+            frame.setHasShadow(false);
+            frame.setIgnoresMouseEvents(true);
+            frame.setExcludedFromWindowsMenu(true);
+        } else {
+            frame.center();
+        }
         let window = Self {
             frame,
             _delegate: delegate,
             content,
             resizable: o.resizable,
+            offscreen: o.offscreen,
             full: Cell::new(Full::Is(false)),
             effect: RefCell::default(),
             lights: RefCell::default(),
@@ -384,7 +402,11 @@ impl MacWindow {
     }
 
     pub fn show_first(&self) {
-        self.frame.makeKeyAndOrderFront(None);
+        if self.offscreen {
+            self.frame.orderFront(None);
+        } else {
+            self.frame.makeKeyAndOrderFront(None);
+        }
     }
 
     pub fn close(&self) {

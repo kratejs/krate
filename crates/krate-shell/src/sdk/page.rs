@@ -15,13 +15,13 @@ use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
 use serde::{Deserialize, Serialize};
 
-use super::desk::Desk;
+use super::desk::{Desk, platform_error};
 use super::{Args, encode, func};
 use crate::registry::{Ctx, Registration};
 
 /// The longest text to find, in bytes.
 const MAX_TEXT: usize = 4096;
-const CAPTURE_WITHIN: Duration = Duration::from_secs(30);
+pub const CAPTURE_WITHIN: Duration = Duration::from_secs(30);
 const PRINT_WITHIN: Duration = Duration::from_secs(60);
 
 /// Zero, like something left out, means the default.
@@ -191,8 +191,11 @@ pub fn area(desk: &Arc<Desk>) -> Vec<Registration> {
             "krate/page.capture",
             nothing,
             async |desk, view, ()| {
-                let f = move |d: &dyn Desktop, answer: Answer<_>| d.capture(view, answer);
-                let png = desk.ask_engine("the picture", CAPTURE_WITHIN, f).await?;
+                let f = move |d: &dyn Desktop, answer: Answer<_>| d.capture(view, false, answer);
+                let picture = desk.ask_engine("the picture", CAPTURE_WITHIN, f).await?;
+                let png = tokio::task::spawn_blocking(move || picture.png()).await;
+                let png = png.map_err(|e| HostError::internal(e.to_string()))?;
+                let png = png.map_err(platform_error)?;
                 Ok(Payload::bytes(png))
             },
         ),

@@ -21,7 +21,7 @@ use crate::permission::DecidePermission;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::{TrayEvent, TrayIcon};
-use crate::{Handler, ViewRef};
+use crate::{Handler, Picture, ViewRef};
 
 /// Names one window of this process. The platform never reuses one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -181,6 +181,8 @@ pub struct WindowOptions {
     /// The route to open.
     pub path: String,
     pub chrome: ChromeSpec,
+    /// Out of the user's sight, for pictures of its page.
+    pub offscreen: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -337,8 +339,9 @@ pub trait Desktop {
     /// Highlights a match. [`Event::Find`] tells how many there are.
     fn find(&self, view: ViewRef, text: &str, options: FindOptions) -> Result<()>;
     fn stop_find(&self, view: ViewRef) -> Result<()>;
-    /// Makes a PNG of what a view shows.
-    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()>;
+    /// Makes a picture of what a view shows, or of the `whole` page where the
+    /// engine can.
+    fn capture(&self, view: ViewRef, whole: bool, answer: Answer<Result<Picture>>) -> Result<()>;
     /// Prints a page to a PDF file.
     fn print_pdf(
         &self,

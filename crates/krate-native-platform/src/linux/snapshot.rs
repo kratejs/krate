@@ -15,6 +15,7 @@ const RGB24: c_int = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
     Visible = 0,
+    Whole = 1,
 }
 
 /// A surface of ours.

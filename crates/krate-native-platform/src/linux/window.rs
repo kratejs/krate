@@ -270,7 +270,12 @@ impl Gtk {
         // SAFETY: GTK is initialized; every pointer was just created. The
         // containers take over the floating references of their children.
         let (widget, content) = unsafe {
-            let widget = (gtk.gtk_window_new)(0);
+            // One that is not on any screen still draws.
+            let widget = if o.offscreen {
+                (gtk.gtk_offscreen_window_new)()
+            } else {
+                (gtk.gtk_window_new)(0)
+            };
             (gtk.gtk_window_set_title)(widget, cstr(&o.title).as_ptr());
             (gtk.gtk_window_set_default_size)(widget, width, height);
             (gtk.gtk_window_set_resizable)(widget, c_int::from(o.resizable));
@@ -312,7 +317,9 @@ impl Gtk {
             above: Cell::new(false),
         });
         self.windows.borrow_mut().insert(id, window.clone());
-        self.install_bar(&window);
+        if !o.offscreen {
+            self.install_bar(&window);
+        }
         self.apply_layout(&window);
         window.clear_views();
         view.load(&o.path);

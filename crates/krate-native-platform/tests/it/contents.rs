@@ -34,6 +34,37 @@ impl Test {
         }
     }
 
+    /// A window on no screen is drawn too.
+    async fn out_of_sight(&mut self) {
+        let options = WindowOptions {
+            offscreen: true,
+            ..WindowOptions::default()
+        };
+        let (window, view) = self.open_with("/blank", options).await;
+        let js = "document.body.style = 'margin: 0; background: #00c800; height: 1500px'; \
+                  requestAnimationFrame(() => requestAnimationFrame(() => \
+                  fetch('/report', {method: 'POST', body: '1'})))";
+        self.eval(view, js).await;
+        assert_eq!(self.report(view).await, 1);
+        let picture = self.asked("a picture", move |d, a| d.capture(view, true, a));
+        let picture = picture.await.expect("a picture");
+        assert!(picture.width >= 640, "{}", picture.width);
+        // Only WebKitGTK draws what does not fit into the window.
+        let high = if cfg!(target_os = "linux") { 1500 } else { 480 };
+        assert!(picture.height >= high, "{}", picture.height);
+        let pixels = picture.bgra().expect("pixels");
+        assert_eq!(pixels.len() as u32, picture.width * picture.height * 4);
+        let [b, g, r, a] = pixels[..4] else {
+            unreachable!()
+        };
+        assert!(
+            b < 80 && g > 150 && r < 80 && a == 255,
+            "{:?}",
+            &pixels[..4]
+        );
+        self.close(window).await;
+    }
+
     pub async fn contents(&mut self) {
         let options = WindowOptions::default();
         let (w, view) = self.open_with("/blank", options).await;
@@ -42,8 +73,8 @@ impl Test {
         self.eval(view, PAGE).await;
         self.words(view).await;
 
-        let png = self.asked("a picture", move |d, a| d.capture(view, a));
-        let png = png.await.expect("a picture");
+        let picture = self.asked("a picture", move |d, a| d.capture(view, false, a));
+        let png = picture.await.expect("a picture").png().expect("a PNG");
         let mut picture = png::Decoder::new(Cursor::new(&png[..]))
             .read_info()
             .expect("a PNG");
@@ -55,6 +86,7 @@ impl Test {
         // A display may have colors of its own.
         assert!(last[0] > 200 && last[1] < 80 && last[2] < 80, "{last:?}");
 
+        self.out_of_sight().await;
         self.paper(view).await;
         self.close(w).await;
     }

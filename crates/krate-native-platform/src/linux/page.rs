@@ -5,8 +5,6 @@ use std::ffi::{c_int, c_uint, c_void};
 use std::path::Path;
 use std::rc::Rc;
 
-use bytes::Bytes;
-
 use super::ffi::{Ptr, Str, cstr, text};
 use super::snapshot::{self, Region};
 use super::window::View;
@@ -14,7 +12,7 @@ use super::{Gtk, Owned, api, callback, connect, connect_boxed};
 use crate::clipboard::file_uri;
 use crate::dialog::Answer;
 use crate::page::{FindOptions, PdfOptions, Search, ZoomKey};
-use crate::{Error, Event, Result, ViewRef};
+use crate::{Error, Event, Picture, Result, ViewRef};
 
 /// `GDK_CONTROL_MASK`, and the other keys that make it another shortcut: Alt,
 /// Super and Meta.
@@ -251,10 +249,20 @@ impl Gtk {
         Ok(())
     }
 
-    pub fn capture_page(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()> {
+    pub fn capture_page(
+        &self,
+        view: ViewRef,
+        whole: bool,
+        answer: Answer<Result<Picture>>,
+    ) -> Result<()> {
         let view = self.live_view(view)?;
-        snapshot::take(view.widget(), Region::Visible, move |picture| {
-            answer(picture.and_then(|p| p.encode().map(Bytes::from).map_err(Error::Failed)));
+        let region = if whole {
+            Region::Whole
+        } else {
+            Region::Visible
+        };
+        snapshot::take(view.widget(), region, move |picture| {
+            answer(picture.map(Picture::of_pixels));
         });
         Ok(())
     }

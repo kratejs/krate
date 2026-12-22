@@ -34,8 +34,8 @@ use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
 use crate::{
-    AppHandle, Desktop, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
-    WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
+    AppHandle, Desktop, Error, Event, ORIGIN, Options, Picture, Result, ViewEventKind, ViewOptions,
+    ViewRef, WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
 
 /// How long the pages of a window that is released have to tell their state.
@@ -119,6 +119,7 @@ pub(crate) trait Native: Sized + 'static {
         fresh: bool,
         found: Found,
     );
+    /// Makes a PNG.
     fn capture(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()>;
     fn print_pdf(
         &self,
@@ -907,7 +908,7 @@ impl<N: Native> Desktop for Core<N> {
         });
         self.windows.borrow_mut().insert(id, w.clone());
         let menu = self.app_menu.borrow().clone();
-        let made = if menu.is_empty() || N::ONE_BAR {
+        let made = if menu.is_empty() || N::ONE_BAR || options.offscreen {
             Ok(())
         } else {
             self.native.set_bar(Some(&w.handle), &menu)
@@ -1062,8 +1063,9 @@ impl<N: Native> Desktop for Core<N> {
         Ok(())
     }
 
-    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()> {
-        self.native.capture(&self.shown(view)?.2, answer)
+    fn capture(&self, view: ViewRef, _: bool, answer: Answer<Result<Picture>>) -> Result<()> {
+        let made = move |png: Result<Bytes>| answer(png.and_then(Picture::of_png));
+        self.native.capture(&self.shown(view)?.2, Box::new(made))
     }
 
     fn print_pdf(

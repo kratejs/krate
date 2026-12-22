@@ -56,8 +56,8 @@ use crate::queue::Queue;
 use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
 use crate::{
-    AppHandle, Desktop, Error, Event, Options, Result, ViewEventKind, ViewOptions, ViewRef,
-    WindowCommand, WindowOptions, WindowRef, WindowState,
+    AppHandle, Desktop, Error, Event, Options, Picture, Result, ViewEventKind, ViewOptions,
+    ViewRef, WindowCommand, WindowOptions, WindowRef, WindowState,
 };
 
 /// `webkit_web_view_evaluate_javascript` and the request body came with it.
@@ -397,8 +397,8 @@ impl Desktop for Gtk {
         self.end_find(view)
     }
 
-    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()> {
-        self.capture_page(view, answer)
+    fn capture(&self, view: ViewRef, whole: bool, answer: Answer<Result<Picture>>) -> Result<()> {
+        self.capture_page(view, whole, answer)
     }
 
     fn print_pdf(

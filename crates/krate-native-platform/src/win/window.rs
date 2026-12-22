@@ -104,6 +104,9 @@ pub fn register_classes() -> Result<()> {
     Ok(())
 }
 
+/// Far from every screen, where a page is still drawn.
+const NOWHERE: i32 = -20_000;
+
 /// A window that is never shown and only gets messages.
 pub fn message_window() -> Result<Hwnd> {
     // SAFETY: the class is registered.
@@ -202,6 +205,11 @@ impl Hwnd {
     pub fn show_first(self) {
         // SAFETY: called on the thread of the window.
         unsafe {
+            let style = GetWindowLongPtrW(self.0, GWL_EXSTYLE) as u32;
+            if style & WS_EX_NOACTIVATE.0 != 0 {
+                let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
+                return;
+            }
             let _ = ShowWindow(self.0, SW_SHOW);
             let _ = SetForegroundWindow(self.0);
             let _ = UpdateWindow(self.0);
@@ -303,15 +311,20 @@ impl Win {
             (o.width.max(1), o.height.max(1)),
             dpi,
         );
+        let (extra_style, at) = if o.offscreen {
+            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, NOWHERE)
+        } else {
+            (WINDOW_EX_STYLE(0), CW_USEDEFAULT)
+        };
         // SAFETY: the class is registered; Windows copies the title.
         let window = unsafe {
             Hwnd(CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                extra_style,
                 CLASS,
                 &wide(&o.title),
                 style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                at,
+                at,
                 width,
                 height,
                 None,

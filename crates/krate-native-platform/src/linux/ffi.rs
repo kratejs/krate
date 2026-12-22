@@ -174,6 +174,7 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_init_check(*mut c_int, Ptr) -> c_int;
     fn gtk_main();
     fn gtk_main_quit();
+    fn gtk_offscreen_window_new() -> Ptr;
     fn gtk_window_new(c_int) -> Ptr;
     fn gtk_window_set_title(Ptr, Str);
     fn gtk_window_set_default_size(Ptr, c_int, c_int);

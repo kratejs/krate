@@ -19,6 +19,7 @@ pub mod kv;
 pub mod media;
 pub mod menu;
 pub mod notify;
+pub mod offscreen;
 pub mod os;
 pub mod page;
 pub mod permission;

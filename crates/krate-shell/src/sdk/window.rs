@@ -119,6 +119,7 @@ async fn open(desk: Arc<Desk>, ctx: Ctx, mut args: Args) -> HostResult<Payload> 
         resizable: !o.fixed,
         path,
         chrome,
+        offscreen: false,
     };
     let commands = o.commands();
     desk.on_main(move |desktop| {
