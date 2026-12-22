@@ -68,9 +68,12 @@ pub struct AsyncIslands {
     pub prerender: bool,
     #[serde(default)]
     pub(crate) request_default: bool,
-    /// A client page under an async layout runs as one package island.
+    /// A client page under an async layout runs as one island.
     #[serde(default)]
     client_page: Option<String>,
+    /// The props a Krate page names in its signature; None passes them all.
+    #[serde(default)]
+    client_page_props: Option<Vec<String>>,
     /// Every island of the page's server modules, by module and offset.
     pub islands: Vec<Island>,
     /// The server form of the modules that have islands, by path.
@@ -79,8 +82,51 @@ pub struct AsyncIslands {
     pub krate_modules: BTreeMap<String, String>,
 }
 
+impl AsyncIslands {
+    /// Whether the page itself is a Krate island, under an async layout.
+    pub(crate) fn has_krate_page(&self) -> bool {
+        self.krate_page_host().is_some()
+    }
+
+    /// The module that renders such a page as its island.
+    pub(crate) fn krate_page_host(&self) -> Option<String> {
+        self.client_page
+            .as_ref()
+            .filter(|id| self.krate_modules.contains_key(*id))
+            .map(|id| client_page_host(id))
+    }
+}
+
+/// The props the default export of a module names in its signature. None when
+/// it takes them as a whole.
+fn named_props(m: &krate_ir::Module<'_>) -> Option<Vec<String>> {
+    let page = m
+        .components
+        .iter()
+        .find(|c| c.parent.is_none() && c.export == krate_ir::analysis::Export::Default)?;
+    let params = page.function.params();
+    if params.rest.is_some() {
+        return None;
+    }
+    let Some(first) = params.items.first() else {
+        return Some(Vec::new());
+    };
+    match &first.pattern {
+        oxc_ast::ast::BindingPattern::ObjectPattern(o) if o.rest.is_none() => o
+            .properties
+            .iter()
+            .map(|p| p.key.static_name()?.as_str().map(str::to_owned))
+            .collect(),
+        _ => None,
+    }
+}
+
+fn client_page_host(id: &str) -> String {
+    format!("krate:client-page/{id}.js")
+}
+
 /// The components of a module set that hydrate on their own, as
-/// (module, export name; "default" for the default export).
+/// (module, name; also "default" for the default export).
 fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for m in set.modules() {
@@ -91,15 +137,66 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
             if c.parent.is_some() || !c.hydrates() || c.function.is_async() {
                 continue;
             }
-            let name = match c.export {
-                krate_ir::analysis::Export::Default => "default",
-                krate_ir::analysis::Export::Named if !c.name.is_empty() => c.name,
-                _ => continue,
-            };
-            out.insert((m.path.to_owned(), name.to_owned()));
+            if c.export == krate_ir::analysis::Export::Default {
+                out.insert((m.path.to_owned(), "default".to_owned()));
+            }
+            // By its own name: it can be exported under another, or be a
+            // part of a compound component.
+            if !c.name.is_empty() {
+                out.insert((m.path.to_owned(), c.name.to_owned()));
+            }
+        }
+        // A class component has state and a lifecycle.
+        for c in &m.components.classes {
+            if c.default_export {
+                out.insert((m.path.to_owned(), "default".to_owned()));
+            }
+            if !c.name.is_empty() {
+                out.insert((m.path.to_owned(), c.name.to_owned()));
+            }
         }
     }
     out
+}
+
+/// Whether the source has a tag of this name.
+fn renders_tag(source: &str, name: &str) -> bool {
+    let tag = format!("<{name}");
+    source.match_indices(&tag).any(|(at, _)| {
+        !source[at + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+    })
+}
+
+/// Reports the components with client code of the file of a page or layout: the
+/// ones it declares and renders, and a layout that has state itself. The file
+/// of a server component is not sent to the browser.
+fn local_client_components(
+    m: &krate_ir::Module<'_>,
+    is_layout: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for c in m.components.iter() {
+        if c.parent.is_none() && c.hydrates() && !c.function.is_async() {
+            // A layout with state is alive on its other pages.
+            let (name, why) = match c.export {
+                krate_ir::analysis::Export::Default if is_layout => (
+                    "The layout",
+                    "a page below it is a server component (async), so on that page the layout is one too",
+                ),
+                krate_ir::analysis::Export::None if renders_tag(m.source, c.name) => {
+                    (c.name, "it is declared in the file of a server component")
+                }
+                _ => continue,
+            };
+            diagnostics.push(crate::islands::not_an_island(
+                m.path,
+                m.source,
+                c.function.span().start,
+                name,
+                why,
+            ));
+        }
+    }
 }
 
 /// Whether `name` of a project module outside the page's module set
@@ -119,9 +216,10 @@ fn outside_client(
         .expect("outside_clients")
         .get(path)
     {
-        return names.contains(name);
+        return names.contains(name) || (name == "*" && !names.is_empty());
     }
-    let names: BTreeSet<String> = if krate_frontend::resolve::in_node_modules(path)
+    let names: BTreeSet<String> = if (krate_frontend::resolve::in_node_modules(path)
+        && !crate::client::is_krate_package_source(tiers, path))
         || !krate_ir::modules::is_source_path(path)
         || tiers.module_tier(path) != Tier::Krate
         || tiers.reaches_server_only(path)
@@ -141,7 +239,7 @@ fn outside_client(
                 .collect()
         })
     };
-    let found = names.contains(name);
+    let found = names.contains(name) || (name == "*" && !names.is_empty());
     compiler
         .outside_clients
         .write()
@@ -183,7 +281,18 @@ pub(crate) fn analyze(
     let client = client_components(set);
     let in_set: BTreeSet<&str> = set.modules().iter().map(|m| m.path).collect();
     let is_client = |target: &str, name: &str| {
-        if in_set.contains(target) {
+        // Any component of it can be one: as an island it also renders on
+        // the server, and nothing it does in the browser is lost.
+        if !in_set.contains(target) && tiers.is_runtime_package(target) {
+            return name != "*";
+        }
+        // The set knows a package's modules by their real path.
+        let real = (!in_set.contains(target) && krate_frontend::resolve::in_node_modules(target))
+            .then(|| krate_diag::paths::canonicalize(target).ok())
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned());
+        let target = real.as_deref().unwrap_or(target);
+        if name != "*" && in_set.contains(target) {
             client.contains(&(target.to_owned(), name.to_owned()))
         } else {
             outside_client(target, name, tiers, config, compiler)
@@ -201,25 +310,54 @@ pub(crate) fn analyze(
             continue;
         }
         visited.insert(m.path.to_owned());
+        let tier = tiers.module_tier(m.path);
+        // A page with state or handlers under an async layout: the page is
+        // client code, only the layout around it is the server's.
+        let client_page = i == entry
+            && if tier == Tier::Krate {
+                client.contains(&(m.path.to_owned(), "default".to_owned()))
+                    && !tiers.reaches_server_only(m.path)
+            } else {
+                m.program
+                    .directives
+                    .iter()
+                    .any(|d| d.directive == "use client")
+            };
+        let is_layout = page.layouts.iter().any(|l| Path::new(m.path) == l);
+        if (i == entry && !client_page) || is_layout {
+            local_client_components(m, is_layout, diagnostics);
+        }
         // The page itself has no parent JSX tag to extract. Give it a
-        // host so its package hooks run in the correct renderer.
-        if i == entry
-            && m.program
-                .directives
-                .iter()
-                .any(|d| d.directive == "use client")
-            && let tier = tiers.module_tier(m.path)
-            && tier != Tier::Krate
-        {
+        // host so its hooks run in the correct renderer.
+        if client_page {
             let id = crate::islands::island_id(m.path, 0);
             out.client_page = Some(id.clone());
             let module = serde_json::to_string(m.path).unwrap();
-            out.islands.push(Island {
-                id, tier, module: m.path.into(), start: 0,
-                source: format!("import Page from {module};\nexport default function ClientPage({{__props}}) {{ return <Page {{...__props}}/>; }}"),
-                props: vec!["...".into()], captures: vec![], handler_captures: vec![],
-                fallback: None, deferred: false, slot: false, parts: 0,
-            });
+            let island = Island {
+                id,
+                tier,
+                module: m.path.into(),
+                start: 0,
+                // The form of every island module (render_krate looks for it).
+                source: format!(
+                    "import Page from {module};\nexport default function KrateIsland(__cap: any) {{\n  const {{ __props }} = __cap;\n  return (\n<Page {{...__props}}/>\n  );\n}}\n"
+                ),
+                props: vec!["...".into()],
+                captures: vec![],
+                handler_captures: vec![],
+                fallback: None,
+                deferred: false,
+                slot: false,
+                parts: 0,
+            };
+            if tier == Tier::Krate {
+                let compiled = compiler.compile(&island_module_path(&island), &island.source);
+                diagnostics.extend(compiled.diagnostics.iter().cloned());
+                out.krate_modules
+                    .insert(island.id.clone(), compiled.client.code.clone());
+                out.client_page_props = named_props(m);
+            }
+            out.islands.push(island);
             continue;
         }
         extra_queue.push(m.path.to_owned());
@@ -382,13 +520,30 @@ fn server_request_in(
             if let Some(id) = &a.client_page
                 && let Some(island) = a.islands.iter().find(|i| i.id == *id)
             {
+                let host = client_page_host(id);
                 // Only the default server context gets the host. The
-                // island context imports the actual page module.
-                let host = format!("krate:client-page/{id}.js");
-                req.alias
-                    .push((format!("{}$", island.module), host.clone()));
+                // island context imports the actual page module. A Krate
+                // island renders in the default context too, where an alias
+                // would make it render itself: the page's entry names the
+                // host (AsyncIslands::krate_page_host).
+                if island.tier != Tier::Krate {
+                    req.alias
+                        .push((format!("{}$", island.module), host.clone()));
+                }
+                // The props go to the browser. Reading searchParams makes a
+                // page render per request, so only what it takes is read.
+                let props = match &a.client_page_props {
+                    None => "props".to_owned(),
+                    Some(names) => {
+                        let named: Vec<String> = names
+                            .iter()
+                            .map(|n| format!("[{n:?}]: props[{n:?}]"))
+                            .collect();
+                        format!("{{ {} }}", named.join(", "))
+                    }
+                };
                 req.virtual_modules.insert(host, format!(
-                    "import {{ island }} from 'krate:islands';\nexport default function Page(props) {{ return island({id:?}, {:?}, () => ({{ __props: props }})); }}", island.tier.as_str()
+                    "import {{ island }} from 'krate:islands';\nexport default function Page(props) {{ return island({id:?}, {:?}, () => ({{ __props: {props} }})); }}", island.tier.as_str()
                 ));
             }
             for (path, code) in &a.sources {

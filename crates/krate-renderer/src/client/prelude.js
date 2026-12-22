@@ -324,7 +324,15 @@ function select(pick, build) {
   // The region already skips equal selections. Subscribe it directly so
   // the outer guard disposes its children before they read cleared data.
   // A separate memo queues that disposal a flush pass too late.
-  return region(pick, build);
+  const r = region(pick, build);
+  r.__read = () => build(pick());
+  return r;
+}
+
+/** The value of a `children` prop a component tests: what a region renders. */
+export function kids(v) {
+  while (v && v.__read) v = withVNodes(v.__read);
+  return v;
 }
 
 /** `test ? a : b` */
@@ -636,6 +644,13 @@ export function init(v) {
   return typeof v === 'function' ? v() : v;
 }
 
+/** State a region creates: made on its first run, kept with the component. */
+export function keep() {
+  const owner = krateGetOwner();
+  let made;
+  return (make) => (made ||= [untrack(() => withOwner(owner, make))])[0];
+}
+
 // Refs. The runtime attaches an element's ref once the element is in the
 // document with its children (krateRefsBatch), and a ref callback is a
 // scope: effects it creates live until the ref detaches.
@@ -676,12 +691,26 @@ export function bindRef(get) {
   };
 }
 
+// A form action in a spread, bound as `formAction` binds a written one. The
+// submit listener comes with the action itself, so this adds no import to
+// pages that only spread attributes.
+function bindSpreadAction(el, view, key) {
+  el.__krateFormAction = () => view[key];
+  const names = el.tagName === 'FORM' ? ['action', 'method'] : ['formaction', 'formmethod'];
+  for (const name of [...names, 'data-krate-action']) el.removeAttribute(name);
+}
+
 function applySpread(el, view) {
   const restore = fieldEdit(el);
   krateSpread(el, () => {
     const out = Object.create(null);
     for (const key of Object.keys(view)) {
       const value = view[key];
+      // Here a function is the action to run on submit, not a value to read.
+      if (typeof value === 'function' && (key === 'action' || key === 'formAction')) {
+        bindSpreadAction(el, view, key);
+        continue;
+      }
       out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
     }
     return out;

@@ -855,8 +855,10 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
       if (v.props) applyProps(el, v.props, false, true);
-      // With scripting enabled the parser leaves noscript content as raw text.
-      if (v.tag !== 'noscript' && (!v.props || !v.props.dangerouslySetInnerHTML)) {
+      // With scripting enabled the parser leaves noscript content as raw text,
+      // and the text of a textarea is the default value the props just set.
+      const ownText = v.tag === 'noscript' || (v.tag === 'textarea' && v.children.length === 0);
+      if (!ownText && (!v.props || !v.props.dangerouslySetInnerHTML)) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);
         removeRest(inner, null);
@@ -928,7 +930,8 @@ export function h(
     // component call gets an effect owner, so its React effects run
     // children-before-parents and are cleaned up when its nodes are disposed.
     const p = props || {};
-    if (children.length > 0 || !('children' in p)) p.children = children;
+    // Absent when there are none, as in React: `props.children || fallback`.
+    if (children.length > 0) p.children = children;
     const { value, owner } = krateWithOwner(() => tag(p));
     trackOwner(value, owner);
     return value;

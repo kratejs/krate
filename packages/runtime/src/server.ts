@@ -3,11 +3,14 @@
 
 import { ATTR_ALIASES } from './htmlspec-attributes.js';
 import { withBase } from './base-path.js';
+import { LINK_OPTIONS, linkMarks, linkRoute } from './link.js';
 import { highlight as highlightCode, trimSpace } from './highlight.js';
 import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, getRequestContext, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
 import { usePathname } from './navigation-server.js';
 import { sha256Hex } from './sha256.js';
+import { Slot } from './class-helpers.js';
+import { KRATE_CONTEXT, krateWithContexts, type Context } from './context.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
 import { encodeProp, settleThenables } from './flight-props.js';
 
@@ -143,6 +146,8 @@ interface JSXElement {
   type: string | Function | object | symbol;
   props: Record<string, any>;
   children: JSXNode[];
+  /** Whether `children` holds the one value of the prop, not its array. */
+  single?: boolean;
   /** The element's React key, when it has one (a client island carries it, see clientBoundary). */
   key?: string;
 }
@@ -159,6 +164,7 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
     ? [children]
     : [];
   const el: JSXElement = { type, props: rest, children: childArray };
+  if (children != null && !Array.isArray(children)) el.single = true;
   // The automatic runtime passes the key apart; createElement leaves it in props.
   const k = key ?? rest.key;
   if (k != null) el.key = String(k);
@@ -166,6 +172,14 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
 }
 
 export const jsxs = jsx;
+
+// The props a component is called with. Its children are what React passes:
+// absent when there are none, the value itself when there is one.
+function componentProps(el: JSXElement, children: unknown = el.children): Record<string, any> {
+  const list = children as unknown[];
+  if (Array.isArray(list) && list.length === 0) return { ...el.props };
+  return { ...el.props, children: el.single && Array.isArray(list) ? list[0] : children };
+}
 
 // HTML Rendering
 
@@ -277,7 +291,7 @@ function ServerSlot(allProps: Record<string, any>): JSXNode {
   const kids = childElements(Array.isArray(children) ? children.flat(Infinity) : children == null ? [] : [children]);
   const child = kids.length === 1 ? normalizeNode(kids[0]) : undefined;
   if (!isElement(child)) return kids as JSXNode;
-  return { type: child.type, props: mergeSlotProps(slotProps, child.props), children: child.children };
+  return { ...child, props: mergeSlotProps(slotProps, child.props) };
 }
 
 // toReactElement converts a React element object (made by a package's own
@@ -291,6 +305,7 @@ function normalizeNode(node: unknown): unknown {
   const { children, ref: _ref, ...rest } = node.props ?? {};
   const kids = Array.isArray(children) ? children.flat(Infinity) : children != null ? [children] : [];
   const el: JSXElement = { type: node.type as JSXElement["type"], props: rest, children: kids };
+  if (children != null && !Array.isArray(children)) el.single = true;
   const k = (node as any).key;
   if (k != null) el.key = String(k);
   return el;
@@ -326,6 +341,20 @@ function consumerChild(props: Record<string, any>): (value: unknown) => unknown 
 // resolve. Sibling subtrees resolve in parallel, so the values travel with the
 // walk instead of living on the context object.
 type ContextValues = ReadonlyMap<ForeignContext, unknown>;
+
+// The Krate context a component provides (`<Ctx.Provider>` or `<Ctx>`). Its own
+// render makes DOM nodes, so the server renders the children under the value.
+function krateContextOf(fn: any): Context<unknown> | undefined {
+  return fn.__kctxOf ?? (fn.$$typeof === KRATE_CONTEXT ? fn : undefined);
+}
+
+// withKrateValues runs a component with the Krate context values in scope, which
+// its use() calls read from the context.
+function withKrateValues<T>(vals: ContextValues | undefined, run: () => T): T {
+  const entries: [Context<unknown>, () => unknown][] = [];
+  if (vals) for (const [ctx, value] of vals) if ((ctx as any).$$typeof === KRATE_CONTEXT) entries.push([ctx as unknown as Context<unknown>, () => value]);
+  return entries.length > 0 ? krateWithContexts(entries, run) : run();
+}
 
 // exoticType resolves a non-string, non-function element type to something
 // the renderer can run. A pending React.lazy throws its promise.
@@ -645,12 +674,15 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
     if (vals?.has(STREAM_KEY)) return { out: await streamBoundary(props, children, vals), vals };
     return { out: children, vals };
   }
-  let callProps: Record<string, any> = { ...props, children };
+  const provided = krateContextOf(fn);
+  if (provided) return { out: children, vals: new Map(vals).set(provided as unknown as ForeignContext, props.value) };
+  if (fn === Slot) fn = ServerSlot;
+  let callProps = componentProps(node);
   if (fn.__krateEagerChildren) {
     const entries = await Promise.all(
       Object.entries(props).map(async ([k, v]) => [k, isJSXValue(v) ? await resolveTree(v, vals) : v] as const),
     );
-    callProps = { ...Object.fromEntries(entries), children: await resolveTree(children, vals) };
+    callProps = componentProps({ ...node, props: Object.fromEntries(entries) }, await resolveTree(children, vals));
   }
   if (isClassComponent(fn)) {
     const instance = new fn(callProps);
@@ -670,8 +702,9 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
   let out: unknown;
   for (;;) {
     try {
-      out = watchResources(vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined, () =>
-        fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps),
+      const boundary = vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined;
+      out = withKrateValues(vals, () =>
+        watchResources(boundary, () => (fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps))),
       );
       break;
     } catch (e) {
@@ -715,8 +748,11 @@ function renderElement(el: JSXElement): string {
     return renderElement({ ...el, type: fn });
   }
   if (typeof type === "function") {
+    const provided = krateContextOf(type);
+    if (provided) return krateWithContexts([[provided, () => props.value]], () => renderNode(children));
+    if ((type as unknown) === Slot) return renderElement({ ...el, type: ServerSlot as any });
     if (isClassComponent(type)) {
-      const instance = new (type as any)({ ...props, children });
+      const instance = new (type as any)(componentProps(el));
       try {
         return renderNode(instance.render());
       } catch (error) {
@@ -724,8 +760,8 @@ function renderElement(el: JSXElement): string {
       }
     }
     const result = (type as any).__krateClient
-      ? (type as any)({ ...props, children }, undefined, RENDER_CALL, el.key)
-      : type({ ...props, children });
+      ? (type as any)(componentProps(el), undefined, RENDER_CALL, el.key)
+      : type(componentProps(el));
     if (isThenable(result)) throw asyncInSyncRender(`<${componentName(type)}>`);
     return withProviderValue(type, props, () => renderNode(result));
   }
@@ -1354,32 +1390,16 @@ function linkActiveKind(href: string, currentPath: string): "" | "exact" | "segm
 // linkAttributes computes the attributes of a <Link> anchor. An empty string
 // stands for a boolean attribute.
 function linkAttributes(props: Record<string, any>): Record<string, string> {
-  const { href = "", prefetch, replace, scroll, basePath: noBase, children: _children, ...rest } = props;
+  const { href = "", children: _children, ...rest } = props;
+  for (const option of LINK_OPTIONS) delete rest[option];
   const attrs: Record<string, string> = {};
-  // basePath={false}: the URL belongs to another app on the host.
-  const outside = noBase === false;
-  if (href) attrs.href = outside ? href : withBase(href);
-
-  const external =
-    outside ||
-    /^(https?:|mailto:|tel:|#|javascript:)/.test(href) ||
-    href.startsWith("//") ||
-    rest.target === "_blank" ||
-    rest.download !== undefined;
-
-  if (external) {
-    attrs["data-krate-external"] = "";
-    if (outside) attrs["data-krate-no-base"] = "";
-  } else {
-    attrs["data-krate-link"] = "";
-    if (prefetch !== false) attrs["data-prefetch"] = "";
-    if (replace) attrs["data-krate-replace"] = "";
-    if (scroll === false) attrs["data-krate-scroll"] = "false";
-    if (href && getRequestContext()) {
-      const active = linkActiveKind(href, normLinkPath(usePathname()));
-      if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
-      if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
-    }
+  const route = props.basePath === false ? href : linkRoute(href);
+  if (href) attrs.href = props.basePath === false ? href : withBase(route);
+  Object.assign(attrs, linkMarks(props));
+  if ("data-krate-link" in attrs && href && getRequestContext()) {
+    const active = linkActiveKind(route, normLinkPath(usePathname()));
+    if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
+    if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
   }
 
   for (const key of ["target", "rel", "title", "id", "aria-label"]) {

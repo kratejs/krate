@@ -2,6 +2,8 @@
 //! dependencies are linked once. The tests share a process: none may set
 //! environment variables, the working directory or other global state.
 
+mod client_links;
+mod client_state;
 mod examples;
 mod hydration;
 mod icon_sanitizer;

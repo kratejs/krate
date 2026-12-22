@@ -3,6 +3,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { installRenderStore, withCacheScope, type CacheScope } from './cache-scope';
 import { clientBoundary, jsx, lazy, renderToString, renderToStringAsync, Script, Style } from './server';
 import { takeHead } from './head-tags';
+import { createContext } from './context';
+import { Slot } from './class-helpers';
+import { useActionState } from './react-server';
+import { __krateAction } from './actions';
 
 describe('renderToString', () => {
   it('renders nested elements and escapes text', () => {
@@ -52,6 +56,19 @@ describe('Script and Style built-ins', () => {
 });
 
 describe('server actions', () => {
+  it('of useActionState are the target of the form before it hydrates', () => {
+    const save = __krateAction('a1');
+    const Page = () => {
+      const [state, action] = useActionState(save, 'none');
+      return jsx('form', { action, children: state });
+    };
+    const html = renderToString(jsx(Page, {}));
+    expect(html).toMatch(/^<form action="\/__krate\/action\/a1\?__krate_args=%5B%22none%22%5D" [^>]*method="post"/);
+    expect(html).toContain('>none</form>');
+    const Client = () => jsx('form', { action: useActionState(() => 1, 0)[1] });
+    expect(renderToString(jsx(Client, {}))).not.toContain('action=');
+  });
+
 
   it('renders a formAction function as a POST submit endpoint', () => {
     const action = Object.assign(() => {}, {
@@ -385,6 +402,40 @@ describe('lazy', () => {
   });
 });
 
+describe('Krate contexts on the server', () => {
+  const Theme = createContext('light');
+  const Name = () => jsx('b', { children: Theme.use() });
+
+  it('reach the components below, one provider in another', async () => {
+    const tree = () =>
+      jsx('div', {
+        children: [
+          jsx(Name, {}),
+          jsx(Theme.Provider as any, { value: 'dark', children: [jsx(Name, {}), jsx(Theme as any, { value: 'blue', children: jsx(Name, {}) }), jsx(Name, {})] }),
+          jsx(Name, {}),
+        ],
+      });
+    const html = '<div><b>light</b><b>dark</b><b>blue</b><b>dark</b><b>light</b></div>';
+    expect(await renderToStringAsync(tree())).toBe(html);
+    expect(renderToString(tree())).toBe(html);
+  });
+
+  it('do not leak between parallel async parts', async () => {
+    const Late = async (props: { ms: number }) => {
+      await new Promise((r) => setTimeout(r, props.ms));
+      return jsx(Name, {});
+    };
+    const part = (value: string, ms: number) => jsx(Theme.Provider as any, { value, children: jsx(Late as any, { ms }) });
+    expect(await renderToStringAsync(jsx('div', { children: [part('a', 20), part('b', 1), jsx(Name, {})] }))).toBe('<div><b>a</b><b>b</b><b>light</b></div>');
+  });
+
+  it('render the single child of a Slot with its props', async () => {
+    const slot = () => jsx(Slot as any, { class: 'x', children: jsx('a', { href: '/', class: 'y', children: 'go' }) });
+    expect(await renderToStringAsync(slot())).toBe('<a class="x y" href="/">go</a>');
+    expect(renderToString(slot())).toBe('<a class="x y" href="/">go</a>');
+  });
+});
+
 describe('React element types on the server', () => {
   const forwardRef = (render: (p: any, ref: any) => any) => ({ $$typeof: Symbol.for('react.forward_ref'), render });
 
@@ -437,5 +488,27 @@ describe('bare <meta> and <link> in a request-time render', () => {
   it('hoist a stylesheet that has a precedence, without the precedence attribute', () => {
     const split = takeHead(renderToString(page(jsx('link', { rel: 'stylesheet', href: '/a.css', precedence: 'default' }))));
     expect(split.head).toBe('<link rel="stylesheet" href="/a.css">');
+  });
+});
+
+describe('class components from the server react module', () => {
+  it('render once from their first state, by name and from the default export', async () => {
+    const { Component, PureComponent, default: React } = await import('./react-server.js');
+    class Named extends Component {
+      state = { n: 1 };
+      render() { return jsx('b', { children: `${this.props.label} ${this.state.n}` }); }
+    }
+    class Pure extends React.PureComponent {
+      constructor(props: Record<string, unknown>) {
+        super(props);
+        this.state = { from: props.label };
+      }
+      render() { return jsx('i', { children: this.state.from }); }
+    }
+    expect(React.Component).toBe(Component);
+    expect(new Pure({}) instanceof PureComponent).toBe(true);
+    const tree = jsx('p', { children: [jsx(Named, { label: 'a' }), jsx(Pure, { label: 'c' })] });
+    expect(renderToString(tree)).toBe('<p><b>a 1</b><i>c</i></p>');
+    expect(await renderToStringAsync(tree)).toBe('<p><b>a 1</b><i>c</i></p>');
   });
 });

@@ -329,8 +329,14 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
 
 pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let page = p.page.source.to_string_lossy();
+    // Its metadata and settings stay the page module's.
+    let host = p
+        .server_islands
+        .as_ref()
+        .and_then(crate::server_islands::AsyncIslands::krate_page_host);
+    let rendered = host.as_deref().unwrap_or(&page);
     let mut out = format!(
-        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
     );
     // The metadata of the layouts and the page (outermost first), resolved
     // per request with the runtime's rules.

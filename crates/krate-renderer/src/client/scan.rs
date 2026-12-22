@@ -426,13 +426,17 @@ fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option
     out
 }
 
-/// The reactive getters a module exports, and the re-exports that may
-/// add more: `(specifier, Some([(imported, exported)]))` for a list,
+/// The reactive getters and the state creating functions a module exports,
+/// and the re-exports that may add more: `(specifier, Some([(imported, exported)]))` for a list,
 /// `(specifier, None)` for `export *`.
 #[derive(Debug, Default, Clone)]
 pub struct ReactiveExports {
+    /// Getters by name, functions that create state as `name()`.
     pub names: std::collections::BTreeSet<String>,
     pub reexports: Vec<Reexport>,
+    /// Exported functions that call an imported one, which may create
+    /// state: `(exported, specifier, imported)`.
+    pub calls: Vec<(String, String, String)>,
 }
 
 /// A re-export: the specifier, and the `(imported, exported)` names it
@@ -453,6 +457,7 @@ pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
     }
     let program = &ret.program;
     let getters = reactive_module_getters(program);
+    super::state::exports(program, &mut out);
     for stmt in &program.body {
         match stmt {
             Statement::ExportDeclaration(e) => {

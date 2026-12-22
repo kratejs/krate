@@ -2035,11 +2035,14 @@ fn compile_page_in<'a>(
     // others.
     let roots: Vec<usize> = layout_ids.iter().copied().chain(entry).collect();
     let reached = crate::reach::reach(&set, &roots, tiers);
+    let client_page = server_islands
+        .as_ref()
+        .is_some_and(crate::server_islands::AsyncIslands::has_krate_page);
     for (i, m) in set.modules().iter().enumerate() {
         if m.path.ends_with(".css")
             || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
-            || (server_only && Some(i) == entry)
+            || (server_only && Some(i) == entry && !client_page)
             || server_layouts.contains(&i)
             || Some(i) == wrapper
             || Some(i) == loading_id

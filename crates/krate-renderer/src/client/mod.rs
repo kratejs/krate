@@ -18,11 +18,13 @@ mod api;
 mod build;
 mod class;
 mod hook_exports;
+mod hook_values;
 mod hooks;
 mod jsx;
 mod live;
 mod lower;
 mod scan;
+mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -41,6 +43,7 @@ pub use api::{Api, is_api_source, is_hook_name, is_runtime_api_source};
 pub use hook_exports::{HookExport, HookExports, hook_exports};
 pub use live::{Live, live_exports, mentions_live};
 pub use scan::{ReactiveExports, reactive_exports};
+pub use state::created_by;
 
 /// The specifier compiled modules import the runtime from.
 pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
@@ -204,7 +207,8 @@ pub fn compile_module_in(
 
 /// [`compile_module_in`] knowing which local names this module imports
 /// are module-level signal or memo getters of other modules (see
-/// [`reactive_exports`]), so reading one renders reactively.
+/// [`reactive_exports`]), so reading one renders reactively, or functions
+/// that create state ([`created_by`]), which a component calls once.
 pub fn compile_module_with(
     root: &Path,
     path: &str,
@@ -295,6 +299,9 @@ pub fn compile_module_full(
     let mut fns = scan::scan(&program, &semantic, &imports);
     fns.id_sites = krate_ir::ir::id_sites(root, path, &semantic, |e| {
         imports.api_of(semantic.scoping(), e) == Some(api::Api::UseId)
+    });
+    let creators = state::Creators::collect(&semantic, &imports, |name| {
+        imported.reactive.contains(&created_by(name))
     });
     let mutable = scan::mutable_module_bindings(&semantic);
     let contexts = scan::context_bindings(&program, &semantic, &imports);
@@ -414,6 +421,7 @@ pub fn compile_module_full(
         path,
         source,
     );
+    lw.creators = creators;
     lw.inherited = inherited;
     lw.row_functions = row_functions;
     lw.reactive = scan::reactive_module_bindings(&program);
