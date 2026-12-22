@@ -981,8 +981,14 @@ async fn the_overlay_api_answers_like_go() {
     )
     .await;
     assert_eq!(r.status, 202, "{}", r.body);
-    assert!(dev.get("/about/").await.body.contains("<h1>about</h1>"));
-    assert_eq!(dev.builds().await, before + 1);
+    // The action answers before the build starts.
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/about/").await.body.contains("<h1>about</h1>")
+                && dev.builds().await == before + 1
+        })
+        .await
+    );
 
     // A foreign origin is refused.
     let r = get(
@@ -1268,9 +1274,10 @@ export default async function Home() {
     .await;
     assert!(
         r.body.contains("\"archived\":\"note-7\""),
-        "{} {}",
+        "{} {}\n{url}\n{}",
         r.status,
-        r.body
+        r.body,
+        page.body
     );
     dev.stop().await;
 }
@@ -1580,7 +1587,7 @@ async fn go_api_routes_run_in_a_go_host() {
     write(&dev.root, "src/api/hello.go", &route("v2"));
     assert!(
         eventually(Duration::from_secs(120), || async {
-            get(dev.addr, "/api/hello", &[]).await.body.contains("v2")
+            try_get(dev.addr, "/api/hello").await.body.contains("v2")
         })
         .await
     );
@@ -1598,7 +1605,7 @@ async fn go_api_routes_run_in_a_go_host() {
         })
         .await
     );
-    assert!(get(dev.addr, "/api/hello", &[]).await.body.contains("v2"));
+    assert!(try_get(dev.addr, "/api/hello").await.body.contains("v2"));
     // The overlay restarts the Go host.
     let r = post(
         dev.addr,

@@ -23,14 +23,14 @@
 // Reported per page: page errors and console errors, the hydration
 // changes, the failed steps, and the files the page requested.
 import fs from "node:fs";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
 
 const [planPath, outPath] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
-const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const pw = createRequire(path.join(repo, "package.json"))("playwright");
 const browserType = pw[plan.browser || "chromium"];
 

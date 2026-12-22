@@ -487,8 +487,8 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
                 .with_span(abs(exporter).to_string_lossy(), 0, 0)
                 .with_hint("export the page component as default: export default function Page() { ... }");
             }
-            let runtime =
-                exporter.contains("packages/runtime/") || exporter.contains("@krate/runtime");
+            let from = exporter.replace('\\', "/");
+            let runtime = from.contains("packages/runtime/") || from.contains("@krate/runtime");
             out = if runtime {
                 Diagnostic::error(format!(
                     "\"{binding}\" is not exported by \"@krate/runtime\""

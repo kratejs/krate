@@ -78,7 +78,8 @@ fn golden_fixtures_match_go() {
     let mut failures = Vec::new();
     for dir in &dirs {
         let case = load_case(dir);
-        let root = case.dir.to_string_lossy().into_owned();
+        // Paths are printed with "/" on every platform.
+        let root = case.dir.to_string_lossy().replace('\\', "/");
         let mut env = case.env.clone();
         if let Ok(p) = std::env::var("PATH") {
             env.insert("PATH".into(), p);

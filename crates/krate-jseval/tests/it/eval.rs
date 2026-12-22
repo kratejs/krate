@@ -18,7 +18,10 @@ fn write(dir: &Path, rel: &str, body: &str) -> PathBuf {
 }
 
 fn tempdir() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+    // Resolved: macOS's temporary directory is behind a link, and Windows
+    // may name it by its short name.
+    let base = krate_diag::paths::canonicalize(std::env::temp_dir()).unwrap();
+    tempfile::tempdir_in(base).unwrap()
 }
 
 fn opts(dir: &Path, source: &str) -> Options {
@@ -80,11 +83,12 @@ fn import_meta_dirname_and_filename() {
         d.path(),
         "import { here } from './sub/helper';\nglobalThis.__krateEvalResult = { here };",
     );
+    // With "/" on Windows too, as the path shim joins them.
     let sub = krate_diag::paths::canonicalize(d.path().join("sub")).unwrap();
-    let file = sub.join("helper.ts");
-    assert_eq!(v["here"]["dir"], sub.to_string_lossy().as_ref());
-    assert_eq!(v["here"]["file"], file.to_string_lossy().as_ref());
-    assert_eq!(v["here"]["tpl"], format!("{}!", file.display()));
+    let sub = sub.to_string_lossy().replace('\\', "/");
+    assert_eq!(v["here"]["dir"], sub);
+    assert_eq!(v["here"]["file"], format!("{sub}/helper.ts"));
+    assert_eq!(v["here"]["tpl"], format!("{sub}/helper.ts!"));
     assert_eq!(v["here"]["text"], "import.meta.dirname stays");
     assert!(v["here"]["url"].as_str().unwrap().starts_with("file:///"));
 }
@@ -282,7 +286,7 @@ export default {
         v,
         json!({
             "joined": "a/c", "rel": "../c/d", "same": true, "text": "hello", "exists": true,
-            "list": ["info.txt"], "cwd": true, "href": "file:///x%20y/z", "eol": "\n",
+            "list": ["info.txt"], "cwd": true, "href": "file:///x%20y/z", "eol": if cfg!(windows) { "\r\n" } else { "\n" },
             "platform": "string",
         })
     );
@@ -647,7 +651,8 @@ fn reports_every_unresolved_import_in_go_order() {
         .iter()
         .map(|m| {
             let file = m.file.as_ref().unwrap().strip_prefix(d.path()).unwrap();
-            format!("{}:{}:{}: {}", file.display(), m.line, m.col - 1, m.text)
+            let file = file.to_string_lossy().replace('\\', "/");
+            format!("{file}:{}:{}: {}", m.line, m.col - 1, m.text)
         })
         .collect();
     assert_eq!(

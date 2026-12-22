@@ -30,7 +30,9 @@ fn page(name: &str) -> PageSource {
         .join("tests/client")
         .join(format!("{name}.tsx"));
     PageSource {
-        path: path.to_string_lossy().into_owned(),
+        path: krate_diag::paths::native(&path)
+            .to_string_lossy()
+            .into_owned(),
         source: std::fs::read_to_string(&path).expect("page"),
     }
 }

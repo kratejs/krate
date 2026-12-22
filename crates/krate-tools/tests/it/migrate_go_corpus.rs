@@ -93,7 +93,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
     let d: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
     let go_base = d["base"].as_str().unwrap().to_string();
     let base = scratch.join(fixture.file_stem().unwrap());
-    let base_s = base.to_string_lossy().into_owned();
+    let base_s = base.to_string_lossy().replace('\\', "/");
     std::fs::create_dir_all(&base).unwrap();
     for (rel, content) in d["files"].as_object().unwrap() {
         let p = base.join(rel);
@@ -146,6 +146,9 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
     let quoted_ref = regex::Regex::new(r"ReferenceError: '([^']+)' is not defined").unwrap();
     normalize(&mut want, &rel_path, &quoted_ref);
     normalize(&mut have, &rel_path, &quoted_ref);
+    // No relative path leads from one Windows drive to another.
+    rebase(&mut want, &format!("{base_s}/"), "@base/");
+    rebase(&mut have, &format!("{base_s}/"), "@base/");
     if let Some(diff) = first_diff(&want, &have, "report") {
         return Err(diff);
     }
@@ -156,6 +159,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
                 Ok(s) => {
                     let mut v = Value::String(s.replace(&go_base, &base_s));
                     normalize(&mut v, &rel_path, &quoted_ref);
+                    rebase(&mut v, &format!("{base_s}/"), "@base/");
                     v.as_str().unwrap_or("").as_bytes().to_vec()
                 }
                 Err(_) => b.to_vec(),

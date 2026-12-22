@@ -2248,7 +2248,7 @@ pub fn rollback(backup_dir: &str) -> Result<(), String> {
     })?;
     let man: Manifest =
         serde_json::from_slice(&data).map_err(|e| format!("parse migration manifest: {e}"))?;
-    let root = man.root.clone();
+    let root = fp::clean(&man.root);
     let files = man.files.unwrap_or_default();
     for f in files.iter().filter(|f| f.kind == FileKind::Stub.as_str()) {
         // A failed write can trigger rollback before some or all of the
