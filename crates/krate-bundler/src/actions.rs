@@ -2,9 +2,10 @@
 //! bundler/action_rewrite.go): discovery of `"use server"` modules and their
 //! ids, and the stand-in modules that replace them everywhere but on the
 //! server. At build time an action import folds to its endpoint URL (what a
-//! `<form action={save}>` renders); in client and server page bundles it is
-//! the runtime's proxy (`__krateAction(id)`), which posts to the endpoint.
-//! The action code itself is only bundled into `.krate/actions/`.
+//! `<form action={save}>` renders); in client bundles it is the runtime's
+//! proxy (`__krateAction(id)`), which posts to the endpoint. Server page
+//! bundles hold the action itself, marked with its id and URL. The bundles
+//! the endpoint runs are in `.krate/actions/`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -640,7 +641,7 @@ impl ActionRegistry {
 }
 
 /// Puts the proxies of the build's action modules in a bundle in place of
-/// their files (page, island and server page bundles).
+/// their files (page and island bundles).
 pub(crate) fn add_proxies(req: &mut crate::bundler::BundleRequest, cfg: &crate::app::AppConfig) {
     let Some(reg) = cfg.actions.as_ref().filter(|r| !r.is_empty()) else {
         return;
@@ -649,6 +650,83 @@ pub(crate) fn add_proxies(req: &mut crate::bundler::BundleRequest, cfg: &crate::
     for (path, m) in &reg.modules {
         req.virtual_modules
             .insert(path.clone(), reg.proxy_module(m, &runtime));
+    }
+}
+
+/// The module that marks the exports of `"use server"` modules on the server.
+pub(crate) const SERVER_MODULE: &str = "krate:server-action";
+
+const SERVER_JS: &str = r#"
+function reference(fn, id, bound) {
+  const url = BASE + "/__krate/action/" + id;
+  return Object.defineProperties(fn, {
+    actionUrl: { value: url },
+    $$krateAction: { value: id },
+    $$krateBound: { value: bound },
+    bind: {
+      value(self, ...args) {
+        return reference(Function.prototype.bind.call(fn, self, ...args), id, bound.concat(args));
+      },
+    },
+    toString: { value: () => url },
+  });
+}
+
+export function __krateServerActions(exports, ids) {
+  for (const [name, id] of Object.entries(ids)) {
+    const fn = exports[name];
+    // A function another action module exported first keeps its id.
+    if (typeof fn === "function" && !fn.$$krateAction && Object.isExtensible(fn)) reference(fn, id, []);
+  }
+}
+"#;
+
+impl ActionRegistry {
+    /// Appended to the `"use server"` module at `path` in server bundles:
+    /// its functions stay as written, so a server component that calls one
+    /// runs it, and carry what a form or a client component needs to call
+    /// them from the browser (the marks of the browser's proxies).
+    pub(crate) fn server_marks(&self, path: &str) -> Option<String> {
+        let m = self.modules.get(path)?;
+        let file = Path::new(path).file_name()?.to_str()?;
+        let ids: BTreeMap<&str, &str> = m
+            .exports
+            .iter()
+            .map(|(name, id)| (name.as_str(), id.as_str()))
+            .collect();
+        Some(format!(
+            "\nimport * as __krateActionExports from {};\nimport {{ __krateServerActions }} from {SERVER_MODULE:?};\n__krateServerActions(__krateActionExports, {});\n",
+            serde_json::to_string(&format!("./{file}")).unwrap_or_default(),
+            serde_json::to_string(&ids).unwrap_or_default(),
+        ))
+    }
+
+    /// The source of [`SERVER_MODULE`].
+    pub(crate) fn server_source(&self) -> String {
+        format!(
+            "const BASE = {};\n{SERVER_JS}",
+            serde_json::to_string(&self.base_path).unwrap_or_default()
+        )
+    }
+}
+
+/// The Preact and React islands a server bundle renders keep the proxies:
+/// their code is the browser's.
+pub(crate) fn add_island_proxies(
+    req: &mut crate::bundler::BundleRequest,
+    cfg: &crate::app::AppConfig,
+) {
+    let Some(reg) = cfg.actions.as_ref().filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let runtime = crate::app::action_runtime(cfg);
+    for (path, m) in &reg.modules {
+        for ctx in ["preact", "react"] {
+            req.virtual_modules.insert(
+                format!("{path}?krate-ctx={ctx}"),
+                reg.proxy_module(m, &runtime),
+            );
+        }
     }
 }
 

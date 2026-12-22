@@ -156,8 +156,8 @@ Inline CSS is captured into `<head>`.
   `target="_blank"` auto-adds `rel="noopener noreferrer"`.
 - **Attributes** - `className` (-> `class`), `target`, `rel`, `title`, `id`,
   `aria-label`, and other static attributes are forwarded.
-- **Active link** - after navigation, the link matching the current path gets
-  `aria-current="page"`.
+- **Active link** - the link to the current page gets `aria-current="page"`, in the
+  HTML, after a navigation and when it appears later.
 
 ## `<Icon>`
 

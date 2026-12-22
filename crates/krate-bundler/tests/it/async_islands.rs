@@ -511,6 +511,8 @@ fn async_page_islands_hydrate_in_the_browser() {
         &browser,
         serde_json::json!([{ "path": "/", "holdIdle": true, "steps": [
             { "wait": "#react" },
+            // A click before its island is mounted is lost.
+            { "until": "['#inc','#stepper','#react','#layout-toggle'].every((s) => document.querySelector(s).closest('krate-island').__krateHandle)" },
             { "eval": kept, "is": [] },
             { "text": "#title", "is": TITLE },
             // The Krate island: its awaited props, its signal reaching its

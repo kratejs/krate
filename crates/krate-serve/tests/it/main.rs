@@ -14,6 +14,7 @@ mod route_params;
 mod rust_api;
 mod serve;
 mod serve_hooks;
+mod server_calls;
 mod static_routes;
 mod status_pages;
 mod streaming;

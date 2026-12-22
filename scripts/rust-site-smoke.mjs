@@ -146,15 +146,15 @@ export default async function Files({ params }: any) { const { path } = await pa
 `,
   'src/pages/(group)/grouped.tsx': "export default function Grouped() { return <main><h1>grouped page</h1></main>; }\n",
   'src/pages/now.tsx': `import { Counter } from '../components/Counter';
-import { save } from '../actions/save';
+import { save, stamp } from '../actions/save';
 export const dynamic = 'force-dynamic';
 export default async function Now() {
   const id = await Promise.resolve('note-7');
   async function keep() { 'use server'; return { saved: id, secret: typeof process.env.SECRET_NAME }; }
-  return <main><h1>request page</h1><Counter /><form id="inline" action={keep}><button>Keep</button></form><form id="module" action={save}><input name="name" value="ada" /><button>Save</button></form></main>;
+  return <main><h1>request page</h1><p>{await stamp(new Map([[id, 1]]))}</p><Counter /><form id="inline" action={keep}><button>Keep</button></form><form id="module" action={save}><input name="name" value="ada" /><button>Save</button></form></main>;
 }
 `,
-  'src/actions/save.ts': "'use server';\nexport async function save(form: FormData) { return { name: String(form.get('name')) }; }\n",
+  'src/actions/save.ts': "'use server';\nexport async function save(form: FormData) { return { name: String(form.get('name')) }; }\nexport async function stamp(ids: Map<string, number>) { return [...ids.keys()] + ' stamped'; }\n",
   'src/pages/stream.tsx': `import { Suspense } from '@krate/runtime';
 export const dynamic = 'force-dynamic';
 async function Late() { await new Promise((r) => setTimeout(r, 20)); return <p>late part</p>; }
@@ -340,6 +340,7 @@ async function errorPagesInBrowser(name, base) {
       const res = await page.goto(base + path);
       await page.waitForFunction(() => document.documentElement.dataset.failed);
       const sent = digestIn(await res.text());
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- the text a visitor sees
       const seen = await page.evaluate(() => [document.body.innerText, document.querySelector('#digest').textContent, document.documentElement.dataset.failed, document.querySelector('#message').textContent]);
       check(seen[0].includes('part failed') && seen[0].includes('Try again') && seen[3] && sent && seen[1] === sent && seen[2] === sent, `${what} shows its text and digest`, JSON.stringify([sent, seen]));
       await context.clearCookies();
@@ -404,7 +405,7 @@ async function pages(base, p, dev = false) {
   check(refused.status === 405 && refused.headers.get('allow') === 'GET, HEAD, POST, OPTIONS', `a method it does not have is refused (${refused.status} ${refused.headers.get('allow')})`, refused.text);
   const moved = await get(`${base}/old/link`);
   check(moved.status === 307 && /\/about\/$/.test(moved.headers.get('location') || ''), `middleware redirects (${moved.status} ${moved.headers.get('location')})`, p.log);
-  const now = await has(base, '/now/', 'request page', p);
+  const now = await has(base, '/now/', ['request page', 'note-7 stamped'], p);
   const action = (id) => now.text.match(new RegExp(`<form[^>]*id="${id}"[^>]*>`))?.[0].match(/action="([^"]+)"/)?.[1].replaceAll('&amp;', '&');
   const headers = { 'x-krate-action': 'fetch', accept: 'application/json', origin: base };
   if (check(action('inline') && action('module'), 'the server actions have URLs', now.text.slice(0, 2000))) {
@@ -725,7 +726,7 @@ await section('krate deploy --target node', async () => {
   await serve('server.mjs', process.execPath, () => [join(dir, server)], (port) => ({ PORT: String(port), HOST: '127.0.0.1', KRATE_ACTION_SECRET: 'smoke-secret-0123456789' }), async (base, p) => {
     await has(base, '/', ['static page', 'hello'], p);
     await has(base, '/posts/second/', 'second text', p);
-    await has(base, '/now/', 'request page', p);
+    await has(base, '/now/', ['request page', 'note-7 stamped'], p);
     await has(base, '/stream/', 'late part', p);
     await has(base, '/api/items/42', ['"id":"42"', 'shared code'], p);
     await has(base, '/with%20space.txt', 'spaced file', p);

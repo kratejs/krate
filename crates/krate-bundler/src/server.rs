@@ -70,7 +70,6 @@ pub fn build_server_bundles(
         let request = |without: &BTreeSet<String>| {
             let mut req = server_request(cfg, compiler);
             req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
-            crate::actions::add_proxies(&mut req, cfg);
             if has_islands {
                 let renderers = crate::server_islands::Renderers {
                     cfg,
@@ -327,11 +326,9 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
         .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.external_packages = Some(vec!["@krate/runtime".into()]);
-    if let Some(reg) = cfg
-        .actions
-        .as_ref()
-        .filter(|r| !r.inline_modules().is_empty())
-    {
+    if let Some(reg) = cfg.actions.as_ref().filter(|r| !r.is_empty()) {
+        req.virtual_modules
+            .insert(crate::actions::SERVER_MODULE.into(), reg.server_source());
         req.virtual_modules.insert(
             crate::inline_actions::HELPER_MODULE.into(),
             crate::inline_actions::helper_source(reg.base_path()),

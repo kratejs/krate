@@ -126,6 +126,19 @@ pub fn wants_server(target: &str, features: &[String], static_only: bool) -> boo
             && matches!(target, "vercel" | "netlify" | "cloudflare"))
 }
 
+/// Whether a build for `target` ends up on a host that runs none of the
+/// site's code: GitHub Pages, a static-only deploy, and a platform whose
+/// function cannot take this project.
+pub fn is_static_host(target: &str, cfg: &Config, static_only: bool) -> bool {
+    match target {
+        "gh-pages" => true,
+        "vercel" | "netlify" | "cloudflare" => {
+            static_only || !server::problems(cfg, target).is_empty()
+        }
+        _ => false,
+    }
+}
+
 /// Writes the adapter files of `target` for a built site and returns
 /// their paths.
 pub fn emit(
