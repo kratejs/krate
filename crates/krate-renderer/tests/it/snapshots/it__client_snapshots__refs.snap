@@ -1,0 +1,42 @@
+---
+source: crates/krate-renderer/tests/it/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"createSignal", "h", "krateDepsOf", "krateDerived", "krateHookState", "untrack"}
+client: {"bindRef", "dispatch", "el", "imperativeHandle", "named", "ref"}
+diagnostics: []
+
+import { createSignal as $createSignal, h as $h, krateDepsOf as $krateDepsOf, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
+import { bindRef as $$bindRef, dispatch as $$dispatch, el as $$el, imperativeHandle as $$imperativeHandle, named as $$named, ref as $$ref } from "krate:client";
+const Field = function Field(props) {
+	return $untrack(() => {
+		const ref = props.ref;
+		const input = { current: null };
+		$$imperativeHandle(ref, () => ({ focus: () => input.current?.focus() }), () => []);
+		return $h("input", {
+			"aria-label": () => props.label,
+			ref: $$ref(input)
+		});
+	});
+};
+export default function Page($props3) {
+	return $untrack(() => {
+		const $render2 = () => [n(), ...$krateDepsOf($props3)];
+		const field = { current: null };
+		const [n, setN] = $createSignal(0, $krateHookState);
+		return $h("div", { ref: $$ref($$bindRef($krateDerived(() => {
+			const $c4 = n();
+			return (node) => console.log("render", $c4, !!node);
+		}, $render2))) }, $$el(Field, {
+			ref: field,
+			label: "name"
+		}), $h("button", { onClick: $$dispatch(() => {
+			const $c5 = n();
+			return () => {
+				field.current?.focus();
+				setN($c5 + 1);
+			};
+		}) }, "focus"));
+	});
+}
+$$named(Page, "Page");
