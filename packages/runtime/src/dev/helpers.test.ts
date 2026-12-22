@@ -3,10 +3,9 @@ import { filterItems, fuzzyMatch, markRanges, routeItems, type RouteInfo } from 
 import { highlightLine, wordAt } from './highlight.js';
 import { commentRanges, componentPath, hydrationOf, hydrationStartOf, readTable, signalsOf, tierCounts, type CompRow } from './inspect.js';
 import { cleanMessage, copyForAI, frameText, isBuildWarning, issueFromDiagnostic, issueFromRuntime, issueFromServer, issueSummary, issuesFromDiagnostics } from './issues.js';
-import { codeFrameHTML, docsLinkHTML } from './modal.js';
+import { applyChange, codeFrameHTML, docsLinkHTML, serverSub } from './modal.js';
 import { budgetHTML, buildDetail, buildHeadline, filterLogs, headChecks, pageIslands } from './panel.js';
 import { DEFAULT_SETTINGS, SETTINGS_KEY, kbd, loadSettings, nearestCorner, saveSettings, shortcutOf } from './settings.js';
-import { applyChange, serverSub } from './modal.js';
 import { REQUEST_RING, RequestLog, captureRequests } from './requests.js';
 import { errorName, firstAppFrame, isFrameworkFile, parseFrame, parseStack, projectLocation, splitStack } from './stack.js';
 import { advertisedMapURL } from './sourcemap.js';

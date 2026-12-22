@@ -215,7 +215,7 @@ const freePort = () =>
 
 function run(command, args, env) {
   // Nothing here turns colours off: krate has to see that this is a pipe.
-  const { NO_COLOR, FORCE_COLOR, ...inherited } = process.env;
+  const { NO_COLOR: _none, FORCE_COLOR: _forced, ...inherited } = process.env;
   const child = spawn(command, args, { cwd, env: { ...inherited, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   const p = { child, log: '', code: undefined };
   child.stdout.on('data', (d) => (p.log += d));
@@ -236,7 +236,7 @@ async function cli(args, ok = 0, env = {}) {
   await p.done;
   clearTimeout(late);
   check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
-  if (p.log.includes('\x1b')) check(false, `krate ${args.join(' ')} writes no control sequences to a pipe`, JSON.stringify(p.log));
+  if (p.log.includes('\x1B')) check(false, `krate ${args.join(' ')} writes no control sequences to a pipe`, JSON.stringify(p.log));
   return p.log;
 }
 
@@ -268,7 +268,7 @@ async function serve(name, command, args, env, visit) {
     const bad = p.log.split('\n').filter((l) => PATH_ERRORS.test(l) && !p.expected?.test(l));
     check(!bad.length, `${name} logs no path or file errors`, bad.join('\n'));
     check(p.code === undefined, `${name} is still running`, p.log);
-    check(!p.log.includes('\x1b'), `${name} writes no control sequences to a pipe`, JSON.stringify(p.log));
+    check(!p.log.includes('\x1B'), `${name} writes no control sequences to a pipe`, JSON.stringify(p.log));
   } finally {
     p.child.kill();
     await Promise.race([p.done, sleep(8000)]);
@@ -473,13 +473,13 @@ await section('krate dev, edits', () =>
     const events = p.log.split(/\r?\n/).filter((l) => /^ {2}\d\d:\d\d:\d\d {2}\S /.test(l));
     const lines = events.join('\n');
     check(/ \/ +ssg +\d/.test(lines) && lines.includes('/about fixed') && lines.includes('greeting.ts'), 'dev prints a line for each page and edit', p.log);
-    check(!/\S {2}(?:x|\u00d7)\d+$/m.test(lines) && !p.log.includes('press o'), 'without a terminal there are no counts and no keys', p.log);
+    check(!/\S {2}(?:x|\u00D7)\d+$/m.test(lines) && !p.log.includes('press o'), 'without a terminal there are no counts and no keys', p.log);
   }));
 
 let first;
 await section('krate build', async () => {
   const plain = await cli(['build']);
-  check(/  Done! \d+ pages \(built in /.test(plain) && !plain.includes('Total gzip'), 'build prints the page count and no size table', plain);
+  check(/ {2}Done! \d+ pages \(built in /.test(plain) && !plain.includes('Total gzip'), 'build prints the page count and no size table', plain);
   first = tree(dist);
   const odd = Object.keys(first).filter((f) => /[\\:]|%5c/i.test(f));
   check(Object.keys(first).length > 20 && !odd.length, `the output has ${Object.keys(first).length} files with portable names`, odd.join('\n'));
@@ -548,7 +548,7 @@ await section('types, typecheck, upgrade and plugin', async () => {
   for (const f of ['src/krate-env.d.ts', '.krate/types']) rmSync(join(dir, f), { recursive: true, force: true });
   await cli(['types']);
   const routes = readFileSync(join(dir, '.krate/types/routes.d.ts'), 'utf8');
-  check(routes.includes('`/posts/${string}`') && routes.includes('"src/pages/(group)/grouped.tsx"') && !routes.includes('\\'), 'types lists the routes, with "/" in its paths', routes);
+  check(routes.includes('`/posts/$' + '{string}`') && routes.includes('"src/pages/(group)/grouped.tsx"') && !routes.includes('\\'), 'types lists the routes, with "/" in its paths', routes);
   check(readFileSync(join(dir, 'src/krate-env.d.ts'), 'utf8').includes('"../.krate/types/routes.js"'), 'types writes src/krate-env.d.ts');
 
   // The TypeScript of this repository, on the declarations and a page that
