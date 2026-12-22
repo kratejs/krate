@@ -349,11 +349,14 @@ system yet.
 
 ### Go's end-to-end tests on the Rust shell (Linux, 2026-12-22)
 
-Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
-`NativeE2EFilesGUI`, `NativeE2EPageGUI`, `NativeE2EViewsGUI`, `NativeE2EMediaGUI`,
-`NativeE2EProcsGUI`, `NativeE2ESystemGUI` and `NativeE2EBrowser` (Chromium). In
-`NativeE2ESystemGUI` the badge was `unsupported`, because the test display had no
-session bus. `NativeE2ERemoteGUI` fails because its area is open.
+Run with `KRATE_E2E_SHELL`, all on one build, which has every SDK area. All ten pass:
+`NativeE2EGUI`, `NativeE2EChromeGUI`, `NativeE2EFilesGUI`, `NativeE2EPageGUI`,
+`NativeE2EViewsGUI`, `NativeE2EMediaGUI`, `NativeE2EProcsGUI`, `NativeE2ESystemGUI`,
+`NativeE2ERemoteGUI` and `NativeE2EBrowser` (Chromium). `NativeE2ESystemGUI` also passes with
+a session bus in the test display, where the badge is not `unsupported`.
+
+The same build passes the 22 scenarios of `krate-native-platform/tests/it`, and the tests of
+host children and workers with Node and with Bun 1.4. Deno has not run.
 
 ### Pages of the web
 
@@ -510,3 +513,44 @@ SQLite and the rest.
 | TypeScript host: process tree, private dirty and PSS | 54.4 / 188.2 MB | 51.3 / 174.6 MB |
 
 A second measurement on a quiet machine is due when the table is done.
+
+## 12. The commands: what is left
+
+`krate native` itself has no Rust yet but its config block (`krate-config::native`).
+Sizes are lines of Go without tests, and a guess for Rust from what this port has
+needed so far, about six lines for ten.
+
+| Step | What | Go source (lines) | Rust | Builds on |
+| --- | --- | --- | --- | --- |
+| 1 | `check`: where host code is, what the target forbids, lean pages | `internal/native/*.go` (2,400) | 1,400 | the parser and diagnostics of `krate-frontend` |
+| 2 | TypeScript host code: split, stubs, types, one bundle with its source map, build functions | `hostts`, `bake`, `nativehost.go`, `nativebake.go` (4,600) | 2,700 | step 1; stubs go in through `krate_bundler::sources::ModuleSource`, the host bundle through rolldown |
+| 3 | `build` and `init`: the app directory, `app.json`, permissions from the code, webview features, icon, workers, prebuilt shell | `nativeapp.go`, `capability`, `features`, `nativeprocs.go`, `nativeshell.go`, `scaffold` (2,600) | 1,600 | step 2, `krate-native-proto` |
+| 4 | `dev`: hot reload in windows and in the browser, host reload, `--debug-host` | `nativedev*.go`, `nativedebug.go` (1,500) | 900 | step 3; `krate-dev` has to hand its messages to the control channel and not to a socket |
+| 5 | `test` | `nativetest.go` (375) | 250 | step 3 |
+| 6 | Go host code: bindings, compiling, progress, Delve | `gobind`, `gostep`, `goenv`, `nativegosetup.go` (3,900) | 800 | step 3; see below |
+| 7 | `build --release`: one file for each target, bundled runtimes, report | `nativerelease*.go`, `runtimes`, `nativescriptc.go` (2,000) | 1,300 | step 3, and the embedded app of the shell (section 6), which is open too |
+| 8 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
+| 9 | `package` for Linux: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `pkg` (2,900 with what all systems share) | 1,800 | step 7 |
+| 10 | `package` for Windows: zip, NSIS, MSIX, Store, resources | `pkg` (1,400) | 900 | step 9 |
+| 11 | `package` for macOS: app, zip, dmg, pkg, App Store, universal | `pkg` (1,000) | 700 | step 9 |
+| 12 | `sign`, `notarize` | `pkg/sign.go`, `signer.go` (600) | 400 | steps 10 and 11 |
+| 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 3 |
+
+The flags and the help of the commands (1,300 lines of Go) come with each step. After
+that the platform packages ship the Rust shell, `scripts/native-smoke.mjs` runs on it,
+and Go's remaining tests of the commands are ported or dropped.
+
+The order puts what lets an example app run first: after step 4 every example without
+Go host code can be made and developed with the Rust CLI alone, and Go's end-to-end
+tests can check that against both shells. Steps 5, 6, 8 and 13 depend on step 3 only.
+
+Two things need a decision before their step:
+
+- **Go bindings (step 6).** Go finds the functions and types of host code with its own
+  type checker, which Rust does not have. The proposal is to keep that analysis a
+  small Go program, which `krate` carries as source and runs with the Go toolchain of the
+  user. Whoever has Go host code needs that anyway, and nobody else gets it.
+- **`profile` without `--memory` (step 13).** It records a CPU profile for the Go linker
+  of a release. A release of the Rust version links no Go but the host child, so the
+  profile would be about that alone. The proposal is to keep `native.release.pgo` for the
+  host child and to drop the command's collection from the shell.
