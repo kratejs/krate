@@ -2410,6 +2410,16 @@ control's quality-check stage; the MCP case sends the 24 requests of the
 parity script in one session. `check` includes the build (plugins and
 docs included). Every command is faster in Rust.
 
+### Route params in the browser
+
+Go writes the route pattern into each dynamic page (`#__krate_page`). Here the
+page's hydration entry sets `globalThis.__KRATE_ROUTE__`, which the runtime
+reads too: the pages of a route share that entry, so their HTML carries
+nothing about the route and no param is ever written into a script. The
+entry's dispose removes it when the router replaces the page. The server's
+render context has the pattern as `route`, next to the request's own `url`.
+Layouts get `params` as well (Go gives them none).
+
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.

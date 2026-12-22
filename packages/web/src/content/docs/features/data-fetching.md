@@ -215,6 +215,13 @@ build time for every returned param set (with `params` readable both as
 `headers()`, `cookies()`, or `searchParams` stay request-time (or report
 `KR7103` under `output: "static"`).
 
+A layout gets the same `params` as the page it wraps, so
+`src/pages/[locale]/_layout.tsx` reads `params.locale`, and `params.id` too when
+the page below it has one. On a page without dynamic segments they are `{}`.
+In the browser, `params` and
+[`useParams()`](/docs/reference/runtime-api/#router-hooks) follow the URL across
+client navigations.
+
 ## Client-side data (`createResource`)
 
 ```typescript

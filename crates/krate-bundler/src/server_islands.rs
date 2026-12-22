@@ -861,12 +861,15 @@ pub(crate) fn client_entry(
     } else {
         "{\n"
     });
+    if let Some(pattern) = &c.page.pattern {
+        out.push_str(&crate::app::route_script(pattern));
+    }
     out.push_str(&format!(
         "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (!host.isConnected || (host.parentElement && host.parentElement.closest('krate-island'))) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
         loaders.join(", ")
     ));
     if spa {
-        out.push_str("return () => disposeNode(document.getElementById('root'));\n");
+        out.push_str(crate::app::dispose_script(&c.page));
     }
     out.push_str("}\n");
     out
@@ -928,12 +931,12 @@ console.warn = (...a) => {
   if (typeof a[0] === "string" && a[0].startsWith("[krate] island ")) warned.push(a[0].slice(8));
   else warn(...a);
 };
-for (const [slug, file, props, route] of pages) {
+for (const [slug, file, props, route, url] of pages) {
   const params = props.params || {};
   // Navigation hooks resolve the pattern against the request's params.
   // Keep the raw props (including arrays) for the page component.
   const routeParams = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, Array.isArray(v) ? v.join("/") : v]));
-  const scope = { prerender: true, url: route, method: "GET", headers: new Headers(), cookies: new Map(), params: routeParams, searchParams: {} };
+  const scope = { prerender: true, url, route, method: "GET", headers: new Headers(), cookies: new Map(), params: routeParams, searchParams: {} };
   warned = [];
   try {
     const m = await import(file);
@@ -1111,7 +1114,7 @@ pub(crate) fn prerender(
         {
             // The props are parsed, never spliced into the script as code.
             driver.push_str(&format!(
-                "  [{:?}, {:?}, JSON.parse({}), {}],\n",
+                "  [{:?}, {:?}, JSON.parse({}), {}, {}],\n",
                 p.page.slug,
                 format!("./{}", f.path.replace('\\', "/")),
                 script_json(&Value::String(
@@ -1119,6 +1122,10 @@ pub(crate) fn prerender(
                 )),
                 script_json(&Value::String(
                     p.page.pattern.as_ref().unwrap_or(&p.page.route).clone()
+                )),
+                script_json(&Value::String(
+                    crate::app::page_route(&p.page)
+                        .map_or_else(|| p.page.route.clone(), |r| r.pathname)
                 )),
             ));
         }

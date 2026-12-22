@@ -358,8 +358,13 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
         out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
         tree = format!(
-            "jsx({}, {{ children: {tree} }})",
-            crate::app::layout_ref(p, i)
+            "jsx({}, {{ children: {tree}{} }})",
+            crate::app::layout_ref(p, i),
+            if p.layout_params.get(i).copied().unwrap_or(false) {
+                ", params: props.params ?? {}"
+            } else {
+                ""
+            }
         );
     }
     out.push_str(&format!(

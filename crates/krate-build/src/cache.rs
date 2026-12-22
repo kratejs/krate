@@ -41,7 +41,7 @@ use crate::markdown::MarkdownEnv;
 use crate::packs::{Object, Packs, Segments};
 
 /// Bump when the record format or what records mean changes.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const MISSING: &str = "missing";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -32,6 +32,34 @@ pub enum RouteParam {
     Many(Vec<String>),
 }
 
+/// Whether a layout gets a `params` prop: always on a page of a dynamic
+/// route; elsewhere (`{}`) only when its source names it, so a layout
+/// that reads `params.locale` also renders on the pages without one.
+pub fn layout_takes_params(dynamic: bool, source: &str) -> bool {
+    dynamic || source.contains("params")
+}
+
+/// The `params` prop of a layout, which gets what the page's has: a
+/// catch-all is its segments joined with `/`.
+pub(crate) fn params_prop<'a>(
+    route: Option<&PageRoute>,
+    source: &str,
+) -> Option<Vec<(String, Value<'a>)>> {
+    let params = route.map_or(&[][..], |r| &r.params);
+    layout_takes_params(!params.is_empty(), source).then(|| {
+        params
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    RouteParam::One(s) => s.clone(),
+                    RouteParam::Many(list) => list.join("/"),
+                };
+                (k.clone(), Value::str(v))
+            })
+            .collect()
+    })
+}
+
 /// The path without a trailing slash, as Next.js reports it ("/" stays).
 fn clean(pathname: &str) -> &str {
     let t = pathname.trim_end_matches('/');

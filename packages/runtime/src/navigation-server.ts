@@ -8,8 +8,8 @@ export { permanentRedirect } from './action-context.js';
 
 type ParamValue = string | string[];
 
-/** The URL path of the request: the route pattern with its params filled in. */
-function requestPath(): { path: string; route: string; params: Record<string, string> } {
+/** The URL path of the request: its own, or the route pattern with its params filled in. */
+function requestPath(): { path: string; route: string; params: Record<string, string>; decoded?: boolean } {
   const ctx = getRequestContext();
   if (!ctx) return { path: '/', route: '', params: {} };
   let raw = ctx.url || '/';
@@ -18,6 +18,9 @@ function requestPath(): { path: string; route: string; params: Record<string, st
   }
   const route = raw.split('?')[0] || '/';
   const params = ctx.params || {};
+  if (ctx.route !== undefined) {
+    return { path: '/' + route.split('/').filter(Boolean).join('/'), route: ctx.route, params, decoded: true };
+  }
   const parts: string[] = [];
   for (const seg of route.split('/').filter(Boolean)) {
     const m = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(seg);
@@ -54,14 +57,15 @@ export function useSearchParams(): URLSearchParams {
 
 /** The dynamic route params of the request; catch-all params are arrays. */
 export function useParams<T extends Record<string, ParamValue> = Record<string, ParamValue>>(): T {
-  const { route, params } = requestPath();
+  const { route, params, decoded } = requestPath();
+  const text = decoded ? (s: string) => s : decode;
   const out: Record<string, ParamValue> = {};
   for (const seg of route.split('/').filter(Boolean)) {
     const m = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(seg);
     if (!m) continue;
     const value = params[m[3]];
     if (value === undefined || value === '') continue;
-    out[m[3]] = m[2] ? value.split('/').filter(Boolean).map(decode) : decode(value);
+    out[m[3]] = m[2] ? value.split('/').filter(Boolean).map(text) : text(value);
   }
   return out as T;
 }

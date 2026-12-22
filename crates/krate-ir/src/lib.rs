@@ -42,7 +42,7 @@ pub use analysis::{ComponentId, Tier, TierConfig};
 pub use ir::PageIr;
 pub use lower::{
     CompileError, CssScopeUse, HostModules, PageRoute, RouteParam, compile_component,
-    compile_page, compile_page_in, compile_page_routed, compile_page_with,
+    compile_page, compile_page_in, compile_page_routed, compile_page_with, layout_takes_params,
 };
 pub use module::{Module, ParseError};
 pub use modules::{FsLoader, Link, ModuleSet, SourceLoader};
