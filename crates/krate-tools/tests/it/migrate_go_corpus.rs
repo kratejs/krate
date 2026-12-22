@@ -146,6 +146,9 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
     let quoted_ref = regex::Regex::new(r"ReferenceError: '([^']+)' is not defined").unwrap();
     normalize(&mut want, &rel_path, &quoted_ref);
     normalize(&mut have, &rel_path, &quoted_ref);
+    // No relative path leads from one Windows drive to another.
+    rebase(&mut want, &format!("{base_s}/"), "@base/");
+    rebase(&mut have, &format!("{base_s}/"), "@base/");
     if let Some(diff) = first_diff(&want, &have, "report") {
         return Err(diff);
     }

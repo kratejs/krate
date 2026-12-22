@@ -30,9 +30,10 @@
 //! does not are removed. A symlinked output is never replaced by a
 //! directory.
 //!
-//! Concurrency: a lock file beside the output (`.krate-<name>.lock`)
-//! serializes builds into the same output for the whole generation. Once
-//! the lock is held, staging directories that an interrupted build left
+//! Concurrency: a lock file (`.krate/publish-<name>.lock` beside the output,
+//! or `.krate-<name>.lock` where there is no `.krate`) serializes builds
+//! into the same output for the whole generation. Once the lock is held,
+//! staging directories that an interrupted build left
 //! (`.<name>.next-*`, `.<name>.prev-*`) are removed: nothing else can be
 //! using them. That sweep is the cleanup for a build killed by a signal,
 //! so no process-wide signal handler is installed.
@@ -113,8 +114,15 @@ impl Siblings {
         })
     }
 
+    /// In the project's `.krate`, which its .gitignore names; a build into
+    /// some other directory has none.
     fn lock(&self) -> PathBuf {
-        self.parent.join(format!(".krate-{}.lock", self.name))
+        let state = self.parent.join(".krate");
+        if state.is_dir() {
+            state.join(format!("publish-{}.lock", self.name))
+        } else {
+            self.parent.join(format!(".krate-{}.lock", self.name))
+        }
     }
 
     /// `<parent>/.<name>.<kind>-<pid>-<nanos>`: unique, on one filesystem.
