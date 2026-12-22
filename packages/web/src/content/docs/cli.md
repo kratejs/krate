@@ -250,7 +250,7 @@ krate dev
 krate dev --open                # open the browser once the server is up
 krate dev --host 0.0.0.0        # listen on the network and print a LAN URL
 krate dev --host 0.0.0.0 --qr   # ...and a QR code a phone can scan
-krate dev --repl                # terminal shortcuts: r restart, o open, c clear, h help
+krate dev --simple              # plain lines, no keys
 krate dev --port 4000           # fails with an error if 4000 is busy
 ```
 
@@ -261,12 +261,29 @@ krate dev --port 4000           # fails with an error if 4000 is busy
   on `krate dev` still picks the directory explicitly.
 - Prints the network URL when the server listens beyond loopback; with `--qr`, in
   a terminal, also a QR code for it so a phone on the same network can scan it.
-  With the default loopback bind it prints a hint instead. `--open` (or
+  `--open` (or
   `devServer.open`) opens the browser once; a restart does not open another tab.
-- With `--repl`, in a terminal, type a letter and press Enter: `r` restarts the
-  server (reloading the config), `o` opens the browser, `c` clears the screen and
-  `h` prints the list. Without the flag the dev server does not read the terminal
-  and prints a one-line hint.
+- In a terminal single keys work while it runs: `o` opens the browser, `r`
+  restarts the server (reloading the config), `c` clears the screen, `q` quits and
+  `?` lists them. Ctrl+C works as always. There are no keys in CI, with
+  `--simple`, for a job in the background, or when the input is not a terminal;
+  `--repl` then reads a letter followed by Enter.
+- Each thing that happens is a line with the local time: a page built on request,
+  an edit with the number of pages it concerns and what the browser did
+  (reloaded, styles swapped, text patched), a restart and what caused it. In a
+  terminal the same event again changes its line and counts, as in `×5`:
+
+  ```text
+    14:02:11  ✓ /                          ssg                        22 ms
+    14:02:40  ↻ src/components/Nav.tsx     12 pages, reloaded         38 ms
+    14:02:52  ↻ src/pages/global.css       1 page, styles swapped      9 ms  ×5
+    14:03:20  ⟳ krate.config.ts            server restarted          120 ms
+    14:05:02  ✓ /pricing fixed                                        18 ms
+  ```
+
+  What your own code prints is shown as it is, between these lines. `--simple`,
+  pipes and CI get a line for every event. `.krate/dev.log` has a format of its
+  own for tools.
 - Serves the site on port 3000 (configurable via `devServer.port`, which wins
   over `server.port` in dev), bound to `127.0.0.1` only. Use `devServer.host` to
   expose it on the network. If that port is taken and you did not pass `--port`,

@@ -337,3 +337,285 @@ fn ctrl_c_leaves_a_clean_terminal() {
     );
     assert!(text.trim_start().starts_with("Building "), "{text}");
 }
+
+/// A free port: another test may be serving the default one.
+fn free_port() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port().to_string()
+}
+
+/// One request to the dev server.
+fn get(port: &str, path: &str) {
+    let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nhost: localhost:{port}\r\nconnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let _ = s.read_to_end(&mut Vec::new());
+}
+
+fn dev_site() -> Option<tempfile::TempDir> {
+    let dir = slow_site()?;
+    let root = dir.path();
+    std::fs::remove_file(root.join("krate.config.ts")).unwrap();
+    std::fs::remove_dir_all(root.join("src/pages/item")).unwrap();
+    write(
+        root,
+        "src/api/ping.ts",
+        "export function GET() { return new Response('pong'); }\n",
+    );
+    write(root, ".env.local", "A=1\n");
+    Some(dir)
+}
+
+/// A text to wait for, and what to do then.
+type Step<'a> = (&'a str, &'a mut dyn FnMut(&mut dyn std::io::Write));
+
+/// Runs `krate dev` and does the next step once its text is on the screen.
+fn dev_steps(dir: &Path, args: &[&str], steps: &mut [Step<'_>]) -> Run {
+    let mut at = 0;
+    let mut from = 0;
+    let run = on_terminal(dir, args, &[], (120, 40), |raw, keys| {
+        let text = krate_diag::term::plain(raw);
+        if let Some((want, act)) = steps.get_mut(at)
+            && let Some(i) = text.get(from..).and_then(|t| t.find(*want))
+        {
+            from += i + want.len();
+            act(keys);
+            at += 1;
+        }
+        at == steps.len()
+    });
+    assert_eq!(at, steps.len(), "step {at} did not come: {}", run.raw);
+    run
+}
+
+#[test]
+fn dev_has_a_header_events_and_keys() {
+    let Some(dir) = dev_site() else { return };
+    let root = dir.path().to_path_buf();
+    let port = free_port();
+    let page = |body: &str| format!("export default function P() {{ return <h1>{body}</h1>; }}\n");
+    let run = dev_steps(
+        dir.path(),
+        &["dev", "--port", &port],
+        &mut [
+            ("press o open", &mut |_| get(&port, "/")),
+            // The page was built; now it breaks.
+            ("ssg", &mut |_| {
+                write(
+                    &root,
+                    "src/pages/index.tsx",
+                    "export default function P() { return <h1>; }\n",
+                );
+                std::thread::sleep(Duration::from_millis(400));
+                get(&port, "/");
+            }),
+            ("KR1001", &mut |_| {
+                write(&root, "src/pages/index.tsx", &page("again"));
+                std::thread::sleep(Duration::from_millis(400));
+                get(&port, "/");
+            }),
+            ("/ fixed", &mut |keys| keys.write_all(b"?").unwrap()),
+            ("clear the screen", &mut |keys| {
+                keys.write_all(b"r").unwrap()
+            }),
+            ("server restarted", &mut |keys| {
+                keys.write_all(b"q").unwrap()
+            }),
+        ],
+    );
+    assert_eq!(run.code, 0, "{}", run.raw);
+    let text = krate_diag::term::plain(&run.raw);
+    for want in [
+        &format!("krate {}", env!("CARGO_PKG_VERSION")),
+        &format!("Local     http://localhost:{port}/"),
+        "Project   1 page, 1 API route, .env.local",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    // One header, however often the server starts.
+    assert_eq!(text.matches("press o open").count(), 1, "{text}");
+    // The time stands before every event.
+    let event = text.lines().find(|l| l.contains("/ fixed")).unwrap();
+    let clock = event.trim_start().split(' ').next().unwrap();
+    assert!(clock.len() == 8 && clock.split(':').count() == 3, "{event}");
+}
+
+/// Built pages that no tab shows are built again after each save, without
+/// lines of their own.
+#[test]
+fn saves_of_one_file_share_a_line() {
+    let Some(dir) = dev_site() else { return };
+    let root = dir.path().to_path_buf();
+    let port = free_port();
+    let save = |n: usize| {
+        write(
+            &root,
+            "src/lib/n.ts",
+            &format!("export const n = 'save {n}';\n"),
+        );
+    };
+    save(0);
+    for page in ["index", "other"] {
+        write(
+            &root,
+            &format!("src/pages/{page}.tsx"),
+            "import { n } from '../lib/n';\nexport default function P() { return <h1>{n}</h1>; }\n",
+        );
+    }
+    let pause = || std::thread::sleep(Duration::from_millis(700));
+    let run = dev_steps(
+        dir.path(),
+        &["dev", "--port", &port],
+        &mut [
+            ("press o open", &mut |_| {
+                get(&port, "/");
+                get(&port, "/other/");
+                pause();
+                save(1);
+            }),
+            ("src/lib/n.ts", &mut |_| {
+                pause();
+                save(2);
+            }),
+            ("\u{d7}2", &mut |_| {
+                pause();
+                save(3);
+            }),
+            ("\u{d7}3", &mut |keys| keys.write_all(b"q").unwrap()),
+        ],
+    );
+    let text = krate_diag::term::plain(&run.raw);
+    assert_eq!(text.matches("2 pages, no tab open").count(), 3, "{text}");
+}
+
+#[test]
+fn a_broken_config_edit_does_not_end_dev() {
+    let Some(dir) = dev_site() else { return };
+    let root = dir.path().to_path_buf();
+    let port = free_port();
+    let run = dev_steps(
+        dir.path(),
+        &["dev", "--port", &port],
+        &mut [
+            ("press o open", &mut |_| {
+                write(&root, "krate.config.ts", "export default { site: {\n")
+            }),
+            ("still using the previous settings", &mut |_| {
+                write(&root, "krate.config.ts", "export default {};\n")
+            }),
+            ("server restarted", &mut |keys| {
+                keys.write_all(b"q").unwrap()
+            }),
+        ],
+    );
+    assert_eq!(run.code, 0, "{}", run.raw);
+}
+
+#[test]
+fn simple_dev_prints_lines_and_reads_no_keys() {
+    let Some(dir) = dev_site() else { return };
+    let port = free_port();
+    let run = dev_steps(
+        dir.path(),
+        &["dev", "--simple", "--port", &port],
+        &mut [("Project: 1 page", &mut |keys| {
+            // Not a key here; Ctrl+C ends it.
+            keys.write_all(b"q").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            keys.write_all(b"\x03").unwrap();
+        })],
+    );
+    let text = krate_diag::term::plain(&run.raw);
+    assert!(!text.contains("press o open"), "{text}");
+    assert!(text.contains("Shutting down"), "{text}");
+}
+
+/// The modes of the terminal after krate ended, on every way out.
+#[cfg(unix)]
+#[test]
+fn the_terminal_gets_its_modes_back() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let Some(dir) = dev_site() else { return };
+    for how in ["q", "ctrl-c", "TERM", "HUP", "QUIT", "TSTP"] {
+        let port = free_port();
+        let pty = native_pty_system()
+            .openpty(PtySize {
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_krate-rs"));
+        cmd.args(["dev", "--port", &port]);
+        cmd.cwd(dir.path());
+        cmd.env_remove("CI");
+        cmd.env("TERM", "xterm-256color");
+        // Kept open: the modes belong to the terminal, not to krate.
+        let slave = pty.slave;
+        let mut child = slave.spawn_command(cmd).unwrap();
+        let mut keys = pty.master.take_writer().unwrap();
+        let mut from = pty.master.try_clone_reader().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        // Whether the terminal collects lines and shows what is typed.
+        let modes = || {
+            let t = format!("{:?}", pty.master.get_termios().unwrap().local_flags);
+            t.contains("ICANON") && t.contains("ECHO")
+        };
+        assert!(modes(), "{how}: before");
+        let mut raw = Vec::new();
+        let end = Instant::now() + Duration::from_secs(60);
+        while !krate_diag::term::plain(&String::from_utf8_lossy(&raw)).contains("press o open") {
+            assert!(
+                Instant::now() < end,
+                "{how}: {}",
+                String::from_utf8_lossy(&raw)
+            );
+            if let Ok(more) = rx.recv_timeout(Duration::from_millis(100)) {
+                raw.extend(more);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!modes(), "{how}: keys are read one by one");
+        let pid = Pid::from_raw(child.process_id().unwrap() as i32).unwrap();
+        let until = |want: bool, what: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while modes() != want {
+                assert!(Instant::now() < end, "{how}: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        match how {
+            "q" => keys.write_all(b"q").unwrap(),
+            "ctrl-c" => keys.write_all(b"\x03").unwrap(),
+            "TERM" => kill_process(pid, Signal::TERM).unwrap(),
+            "HUP" => kill_process(pid, Signal::HUP).unwrap(),
+            "QUIT" => kill_process(pid, Signal::QUIT).unwrap(),
+            _ => {
+                kill_process(pid, Signal::TSTP).unwrap();
+                until(true, "stopped");
+                kill_process(pid, Signal::CONT).unwrap();
+                until(false, "running again");
+                keys.write_all(b"q").unwrap();
+            }
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "{how}: still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(modes(), "{how}: after");
+        drop(slave);
+    }
+}

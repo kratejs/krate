@@ -19,6 +19,7 @@
 pub mod devapi;
 pub mod devlog;
 pub mod endpoints;
+pub mod feed;
 pub mod hub;
 pub mod qr;
 pub mod sched;
@@ -67,15 +68,27 @@ impl krate_serve::ServeHooks for PluginServeHooks {
     }
 }
 
-const C_BOLD: &str = "\x1b[1m";
-const C_CYAN: &str = "\x1b[36m";
-const C_GREEN: &str = "\x1b[32m";
 const C_RED: &str = "\x1b[31m";
-const C_YELLOW: &str = "\x1b[33m";
 const C_RESET: &str = "\x1b[0m";
 
 /// Called once the server listens.
-pub type OnReady = Box<dyn FnOnce(std::net::SocketAddr, &DevSite) + Send>;
+pub type OnReady = Box<dyn FnOnce(&Started, &DevSite) + Send>;
+
+/// Whether the settings load now; Err is the text to print.
+pub type CheckConfig = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// A dev server that listens.
+#[derive(Clone, Debug)]
+pub struct Started {
+    pub addr: std::net::SocketAddr,
+    pub took: Duration,
+    /// The base path the site is served under.
+    pub base: String,
+    pub pages: usize,
+    pub api_routes: usize,
+    /// The port that was asked for, when it was busy.
+    pub busy: Option<u16>,
+}
 
 /// How `krate dev` runs.
 pub struct DevOptions {
@@ -99,6 +112,11 @@ pub struct DevOptions {
     pub limits: Limits,
     /// Called with the server's address once it listens.
     pub on_ready: Option<OnReady>,
+    /// Asked before a changed config restarts the server: with one that does
+    /// not load the server goes on with the previous settings.
+    pub check_config: Option<CheckConfig>,
+    /// What restarted the server, and when.
+    pub restarted: Option<(String, Instant)>,
     /// `--mode`: which .env files apply.
     pub env_mode: Option<String>,
 }
@@ -119,6 +137,8 @@ impl DevOptions {
             debounce: Duration::from_millis(75),
             limits: Limits::default(),
             on_ready: None,
+            check_config: None,
+            restarted: None,
             env_mode: None,
         }
     }
@@ -282,6 +302,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             Err(e) => return Err(format!("building the API routes: {e}")),
         }
     }
+    let go_routes = krate_build::goapi::api_dir(&root, &opts.config)
+        .map_or(0, |d| krate_build::goapi::scan_files(&d).len());
+    let api_count = sources.api.len() + go_routes;
     let api_files: BTreeSet<PathBuf> = sources
         .api
         .iter()
@@ -330,17 +353,21 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     );
     site.set_watcher(watcher);
     if opts.eager {
-        krate_diag::outln!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
+        hub.quiet("  Building every page (--eager)...");
         let te = Instant::now();
         let (ok, failed) = site.inner().build_eagerly().await;
-        krate_diag::outln!(
-            "  built {ok} pages{} in {:.0?}",
-            if failed > 0 {
-                format!(", {C_RED}{failed} failed{C_RESET}")
-            } else {
-                String::new()
-            },
-            te.elapsed()
+        let how = match failed {
+            0 => feed::count(ok, "page"),
+            n => format!("{}, {n} failed", feed::count(ok, "page")),
+        };
+        let mark = if failed == 0 {
+            feed::Mark::Done
+        } else {
+            feed::Mark::Failed
+        };
+        hub.event(
+            feed::Event::new(mark, "every page", how.clone()).took(te.elapsed()),
+            &format!("  built {how} in {:.0?}", te.elapsed()),
         );
     }
 
@@ -387,28 +414,35 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         site.inner().set_go_errors(go_errors);
     }
     let addr = srv.local_addr();
-    let shown = if host == "0.0.0.0" || host == "127.0.0.1" {
-        "localhost".to_owned()
-    } else {
-        host.clone()
-    };
-    krate_diag::outln!(
-        "{C_BOLD}{C_GREEN}  Krate dev server ready in {:.0?}{C_RESET}\n  Local: http://{shown}:{}{}/",
-        t0.elapsed(),
-        addr.port(),
-        session.base_path()
-    );
-    if port != opts.port && opts.port != 0 {
-        krate_diag::outln!(
-            "  {C_YELLOW}port {} was busy; using {}{C_RESET}",
-            opts.port,
-            addr.port()
+    let shown = devlog::display_host(&host);
+    let local = format!("http://{shown}:{}{}/", addr.port(), session.base_path());
+    let took = t0.elapsed();
+    let busy = (port != opts.port && opts.port != 0).then_some(opts.port);
+    // dev.log keeps the lines tools look for.
+    hub.quiet(&format!("  Krate dev server ready in {took:.0?}"));
+    hub.quiet(&format!("  Local: {local}"));
+    if let Some((what, since)) = opts.restarted.take() {
+        hub.event(
+            feed::Event::new(feed::Mark::Restart, what, "server restarted").took(since.elapsed()),
+            "  restarted",
         );
     }
     // Tools (the MCP server) find the server through this record.
     let _record = devlog::write_record(&root, &host, addr.port());
     if let Some(f) = opts.on_ready.take() {
-        f(addr, &site);
+        let started = Started {
+            addr,
+            took,
+            base: session.base_path().to_owned(),
+            pages: session
+                .routes()
+                .iter()
+                .filter(|r| matches!(r.kind, krate_build::routes::PageKind::Page))
+                .count(),
+            api_routes: api_count,
+            busy,
+        };
+        f(&started, &site);
     }
 
     // An edit to the config between the snapshot and the watch.
@@ -430,6 +464,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         });
     }
     let inner = site.inner().clone();
+    let check_config = opts.check_config.take();
     let pages_dir = session.pages_dir();
     let api_dir = krate_diag::paths::native(root.join("src/api"));
     let changes = tokio::spawn(async move {
@@ -446,6 +481,12 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 inner.go_changed().await;
             }
             if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
+                if let Some(check) = check_config.clone()
+                    && let Ok(Err(text)) = tokio::task::spawn_blocking(move || check()).await
+                {
+                    inner.settings_failed(&name, &text);
+                    continue;
+                }
                 let _ = restart_tx.send(name);
                 continue;
             }
@@ -467,8 +508,13 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 .iter()
                 .any(|p| is_lockfile(&root, p) || p.starts_with(&runtime_dist))
             {
-                krate_diag::outln!(
-                    "  {C_YELLOW}dependencies changed; every page builds again{C_RESET}"
+                inner.hub.event(
+                    feed::Event::new(
+                        feed::Mark::Change,
+                        "dependencies",
+                        "every page builds again",
+                    ),
+                    "  dependencies changed; every page builds again",
                 );
                 inner.drop_all().await;
                 continue;
@@ -497,7 +543,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let r = reason.lock().await.take();
     Ok(match r {
         Some(name) => {
-            krate_diag::outln!("  {C_YELLOW}{name} changed; restarting...{C_RESET}");
+            hub.quiet(&format!("  {name} changed; restarting..."));
             Exit::Restart(name)
         }
         None => Exit::Stopped,

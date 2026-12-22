@@ -2406,6 +2406,14 @@ command was compared with Go's for flags, exit codes and output.
   `krate_diag::report`. KR1001 to KR1009 are new (syntax, imports, project
   setup); the registry is kept in Rust from now on, and a test holds the codes
   of the last Go release to what they were.
+- `krate dev` prints a header and one line per event (`krate_dev::feed`: pure
+  functions of their data, tested on their text). Edits have one line with what
+  the browser did; pages built again behind it have none. The same event in a
+  row changes its line on a terminal. Keys (o, r, c, q, ?) need stdin and stdout
+  on a terminal and the foreground; `krate_diag::term` holds the terminal's
+  modes and gives them back on every exit, Ctrl+Z and panics included. dev.log
+  and the overlay's log panel keep their old lines. Unlike Go, a config that
+  does not load leaves the server running with the previous settings.
 - On Windows `selfexe.rs` frees the running krate.exe before the package
   manager runs; Go does not, and its upgrade cannot replace itself there.
 - On purpose not as Go: prereleases compare as semver (alpha.10 is newer than

@@ -225,6 +225,13 @@ pub fn leave_signals() {
     LEAVE.store(true, Ordering::SeqCst);
 }
 
+/// For a server that reads keys: Ctrl+Z, a closed terminal and a panic leave
+/// the terminal as it was, and it handles Ctrl+C itself.
+pub fn guard_terminal() {
+    leave_signals();
+    restore_on_exit();
+}
+
 static LEAVE: AtomicBool = AtomicBool::new(false);
 
 /// Removes the tree and shows the cursor before a signal ends the process
@@ -244,9 +251,10 @@ fn restore_on_exit() {
                 rt.block_on(async {
                     while let Some(signal) = next_signal().await {
                         match signal {
-                            Signal::Stop => suspend(),
+                            Signal::Stop => suspend().await,
                             Signal::End(code) if !LEAVE.load(Ordering::SeqCst) => exit(code),
                             Signal::End(_) => {}
+                            Signal::Gone(code) => exit(code),
                         }
                     }
                 });
@@ -271,6 +279,9 @@ fn active() -> Option<Arc<Painter>> {
 enum Signal {
     /// Ends the process, with this exit code.
     End(i32),
+    /// Ends it whatever a server does: its terminal was closed, or Ctrl+\\.
+    #[cfg_attr(windows, allow(dead_code))]
+    Gone(i32),
     /// Ctrl+Z.
     #[cfg_attr(windows, allow(dead_code))]
     Stop,
@@ -282,12 +293,14 @@ async fn next_signal() -> Option<Signal> {
     let mut int = signal(SignalKind::interrupt()).ok()?;
     let mut term = signal(SignalKind::terminate()).ok()?;
     let mut hup = signal(SignalKind::hangup()).ok()?;
+    let mut quit = signal(SignalKind::quit()).ok()?;
     let tstp = SignalKind::from_raw(rustix::process::Signal::TSTP.as_raw());
     let mut tstp = signal(tstp).ok()?;
     Some(tokio::select! {
         _ = int.recv() => Signal::End(130),
         _ = term.recv() => Signal::End(143),
-        _ = hup.recv() => Signal::End(129),
+        _ = hup.recv() => Signal::Gone(129),
+        _ = quit.recv() => Signal::Gone(131),
         _ = tstp.recv() => Signal::Stop,
     })
 }
@@ -298,18 +311,28 @@ async fn next_signal() -> Option<Signal> {
     Some(Signal::End(130))
 }
 
-/// Stops the process as Ctrl+Z does, without the tree. After `fg` the next
-/// frame draws it again.
+/// Stops the process as Ctrl+Z does, without the tree and with the terminal
+/// as the shell expects it. After `fg` the next frame draws the tree again.
 #[cfg(unix)]
-fn suspend() {
+#[allow(clippy::await_holding_lock)] // no frame may come in between
+async fn suspend() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let go_on = SignalKind::from_raw(rustix::process::Signal::CONT.as_raw());
+    let Ok(mut go_on) = signal(go_on) else { return };
     let painter = active();
     let _state = painter.as_ref().map(|p| {
         let mut s = p.lock();
         s.clear();
         s
     });
-    let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::STOP);
+    term::pause();
+    let me = rustix::process::getpid();
+    if rustix::process::kill_process(me, rustix::process::Signal::STOP).is_ok() {
+        // This thread may run on for a moment before the process stops.
+        go_on.recv().await;
+    }
+    term::resume();
 }
 
 #[cfg(windows)]
-fn suspend() {}
+async fn suspend() {}

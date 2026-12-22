@@ -33,7 +33,7 @@ Flags:
   --out-dir <path>  Override output directory
   --watch           Rebuild on file changes (krate build)
   --verbose         Print diagnostic details
-  --simple          Plain output: no progress tree
+  --simple          Plain output: no progress tree, no redrawn lines, no keys
   --profile         Print per-stage build timings and what the cache reused
   --sourcemap       Emit source maps for generated JS
   --no-dce          Disable CSS/JS dead-code elimination
@@ -69,14 +69,15 @@ For large script-free static sites, set KRATE_STATIC_BATCH_SIZE to a positive pa
 "
         }
         "dev" => {
-            "Usage: krate dev [dir] [--config <path>] [--port <n>] [--host <addr>] [--open] [--qr] [--repl] [--verbose] [--eager] [--warm]
+            "Usage: krate dev [dir] [--config <path>] [--port <n>] [--host <addr>] [--open] [--qr] [--simple] [--verbose] [--eager] [--warm]
 
 Start the dev server with file watching and live reload. Pages build on
-their first request.
+their first request. In a terminal: o opens the browser, r restarts, c clears,
+q quits, ? lists the keys.
   --open        Open the browser once the server is up
   --host 0.0.0.0  Listen on the network; the LAN URL is printed for phone testing
   --qr          Print a QR code for the network URL (with --host)
-  --repl        Terminal shortcuts: r + enter restarts, o opens the browser, c clears, h helps
+  --simple      Plain lines, no keys
   --port <n>    Listen port. Without it a busy port moves to the next free one; with it a busy port is an error
   --eager       Build every page before serving
   --warm        Build the pages nobody asked for yet in the background while idle
@@ -210,9 +211,12 @@ Go binary plugins (runtime: \"go\") are not supported.
 "
         }
         "init" | "create" => {
-            "Usage: krate init [dir] [--template react|krate] [--use-npm|--use-pnpm|--use-yarn|--use-bun] [--skip-install] [--no-git]
+            "Usage: krate init [dir] [--template react|krate|dashboard] [--tailwind|--no-tailwind] [--with auth,drizzle,vitest] [--yes] [--use-npm|--use-pnpm|--use-yarn|--use-bun] [--skip-install] [--no-git]
+       krate init add <add-on...>
 
-Scaffold a new Krate project (alias: create).
+Scaffold a new Krate project (alias: create), or add auth, drizzle or vitest to the project you are in.
+  --with <add-ons>  Start with these add-ons, separated by commas
+  --yes             Ask nothing: take the default of every option not given
 Provided by the @krate/core npm wrapper, which delegates to create-krate-app.
 "
         }

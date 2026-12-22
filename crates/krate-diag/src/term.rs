@@ -163,10 +163,52 @@ pub fn foreground() -> bool {
     system::foreground()
 }
 
-/// Gives a Windows console back the mode it had. Every way out of the
-/// process comes by here.
+/// Gives the terminal back the modes it had. Every way out of the process
+/// comes by here.
 pub fn restore() {
+    system::end_keys();
     system::restore();
+}
+
+/// The local time as HH:MM:SS.
+pub fn local_clock() -> String {
+    let (h, m, s) = system::local_time();
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// Single key presses, without Enter and without showing them. Ctrl+C works
+/// as before.
+pub struct Keys(());
+
+/// Starts reading keys, where [`Caps::keys`] allows it. The terminal is as
+/// it was once the result is dropped, or [`restore`] was called.
+pub fn keys() -> Option<Keys> {
+    (caps().keys && system::begin_keys()).then_some(Keys(()))
+}
+
+impl Keys {
+    /// Waits for a key; None when there is no more input.
+    pub fn press(&mut self) -> Option<char> {
+        system::next_key()
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        system::end_keys();
+    }
+}
+
+/// Before the process is stopped (Ctrl+Z): the shell gets its terminal.
+pub fn pause() {
+    system::pause_keys();
+}
+
+/// After it goes on. In the background the terminal is the shell's still.
+pub fn resume() {
+    if system::foreground() {
+        system::resume_keys();
+    }
 }
 
 /// The text without terminal control sequences.
@@ -208,6 +250,12 @@ pub fn plain(text: &str) -> String {
 #[cfg(unix)]
 mod system {
     use std::io::IsTerminal;
+    use std::sync::Mutex;
+
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::termios::{
+        LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+    };
 
     use super::{Facts, StreamFacts};
 
@@ -238,6 +286,95 @@ mod system {
     }
 
     pub fn restore() {}
+
+    /// The terminal's modes from before keys were read.
+    static COOKED: Mutex<Option<Termios>> = Mutex::new(None);
+
+    pub fn begin_keys() -> bool {
+        let Ok(before) = tcgetattr(std::io::stdin()) else {
+            return false;
+        };
+        if let Ok(mut c) = COOKED.lock() {
+            *c = Some(before);
+        }
+        resume_keys();
+        true
+    }
+
+    pub fn resume_keys() {
+        let Some(mut modes) = COOKED.lock().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        // Signals, output and everything else stay as they are.
+        modes.local_modes -= LocalModes::ICANON | LocalModes::ECHO;
+        modes.special_codes[SpecialCodeIndex::VMIN] = 1;
+        modes.special_codes[SpecialCodeIndex::VTIME] = 0;
+        let _ = tcsetattr(std::io::stdin(), OptionalActions::Now, &modes);
+    }
+
+    pub fn pause_keys() {
+        if let Some(modes) = COOKED.lock().ok().and_then(|c| c.clone()) {
+            let _ = tcsetattr(std::io::stdin(), OptionalActions::Now, &modes);
+        }
+    }
+
+    pub fn end_keys() {
+        pause_keys();
+        if let Ok(mut c) = COOKED.lock() {
+            *c = None;
+        }
+    }
+
+    pub fn next_key() -> Option<char> {
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 250_000_000,
+        };
+        let mut buf = [0u8; 4];
+        let mut len = 0;
+        loop {
+            // Reading in the background would stop the process.
+            if !foreground() {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                continue;
+            }
+            let stdin = std::io::stdin();
+            let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+            match poll(&mut fds, Some(&wait)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+            match rustix::io::read(&stdin, &mut buf[len..=len]) {
+                Ok(0) => return None,
+                Ok(_) => len += 1,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => return None,
+            }
+            match std::str::from_utf8(&buf[..len]) {
+                Ok(s) => return s.chars().next(),
+                // The rest of the character follows.
+                Err(e) if e.error_len().is_none() && len < buf.len() => {}
+                Err(_) => len = 0,
+            }
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn local_time() -> (u32, u32, u32) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let now = now as libc::time_t;
+        // SAFETY: both pointers are to locals, and `tm` is plain data.
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut tm).is_null() {
+                return (0, 0, 0);
+            }
+            (tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -248,9 +385,11 @@ mod system {
 
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Console::{
-        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
-        GetConsoleOutputCP, GetConsoleScreenBufferInfo, SetConsoleMode,
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleOutputCP,
+        GetConsoleScreenBufferInfo, SetConsoleMode,
     };
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
     use super::{Facts, StreamFacts};
 
@@ -321,6 +460,76 @@ mod system {
             unsafe { SetConsoleMode(h as HANDLE, before) };
         }
     }
+
+    /// The input mode from before keys were read.
+    static COOKED: Mutex<Option<u32>> = Mutex::new(None);
+
+    pub fn begin_keys() -> bool {
+        let Some(before) = mode(std::io::stdin().as_raw_handle()) else {
+            return false;
+        };
+        if let Ok(mut c) = COOKED.lock() {
+            *c = Some(before);
+        }
+        resume_keys();
+        true
+    }
+
+    pub fn resume_keys() {
+        if let Some(before) = COOKED.lock().ok().and_then(|c| *c) {
+            // Ctrl+C stays a signal (ENABLE_PROCESSED_INPUT).
+            set_input(before & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT));
+        }
+    }
+
+    pub fn pause_keys() {
+        if let Some(before) = COOKED.lock().ok().and_then(|c| *c) {
+            set_input(before);
+        }
+    }
+
+    pub fn end_keys() {
+        pause_keys();
+        if let Ok(mut c) = COOKED.lock() {
+            *c = None;
+        }
+    }
+
+    fn set_input(mode: u32) {
+        // SAFETY: this process's standard input.
+        unsafe { SetConsoleMode(std::io::stdin().as_raw_handle(), mode) };
+    }
+
+    pub fn next_key() -> Option<char> {
+        // Without line input a read returns with the first key.
+        let mut buf = [0u8; 4];
+        let mut len = 0;
+        loop {
+            let n = std::io::Read::read(&mut std::io::stdin().lock(), &mut buf[len..=len]).ok()?;
+            if n == 0 {
+                // Ctrl+Z reads as the end of the input; a console has none.
+                mode(std::io::stdin().as_raw_handle())?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            len += 1;
+            match std::str::from_utf8(&buf[..len]) {
+                Ok(s) => return s.chars().next(),
+                Err(e) if e.error_len().is_none() && len < buf.len() => {}
+                Err(_) => len = 0,
+            }
+        }
+    }
+
+    pub fn local_time() -> (u32, u32, u32) {
+        // SAFETY: the call fills in the plain struct it is given.
+        let t = unsafe {
+            let mut t = std::mem::zeroed();
+            GetLocalTime(&mut t);
+            t
+        };
+        (t.wHour.into(), t.wMinute.into(), t.wSecond.into())
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -335,6 +544,18 @@ mod system {
         false
     }
     pub fn restore() {}
+    pub fn begin_keys() -> bool {
+        false
+    }
+    pub fn resume_keys() {}
+    pub fn pause_keys() {}
+    pub fn end_keys() {}
+    pub fn next_key() -> Option<char> {
+        None
+    }
+    pub fn local_time() -> (u32, u32, u32) {
+        (0, 0, 0)
+    }
 }
 
 #[cfg(test)]

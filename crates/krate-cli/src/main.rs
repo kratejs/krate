@@ -67,9 +67,17 @@ fn main() -> ExitCode {
     tune_allocator();
     let argv: Vec<String> = env::args().skip(1).collect();
     krate_diag::term::init(argv.iter().any(|a| a == "--simple"));
-    let code = start(argv);
-    krate_diag::term::restore();
-    code
+    let _terminal = Restore;
+    start(argv)
+}
+
+/// Gives the terminal back its modes when `main` ends, by a panic too.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        krate_diag::term::restore();
+    }
 }
 
 fn start(argv: Vec<String>) -> ExitCode {

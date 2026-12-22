@@ -429,6 +429,11 @@ await section('krate dev, edits', () =>
     await until(base, '/', (r) => r.text.includes('save-14'), 'the last of many quick saves is served', p);
     put('src/lib/greeting.ts', files['src/lib/greeting.ts']);
     await until(base, '/', (r) => r.text.includes('hello'), 'and the file as it was again', p);
+    // What dev prints without a terminal: a line with the time per event.
+    const events = p.log.split(/\r?\n/).filter((l) => /^ {2}\d\d:\d\d:\d\d {2}\S /.test(l));
+    const lines = events.join('\n');
+    check(/ \/ +ssg +\d/.test(lines) && lines.includes('/about fixed') && lines.includes('greeting.ts'), 'dev prints a line for each page and edit', p.log);
+    check(!/\S {2}(?:x|\u00d7)\d+$/m.test(lines) && !p.log.includes('press o'), 'without a terminal there are no counts and no keys', p.log);
   }));
 
 let first;

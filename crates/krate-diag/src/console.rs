@@ -5,6 +5,7 @@
 //! output of the processes a build starts is read, not inherited.
 
 use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::term;
@@ -19,12 +20,29 @@ type Sink = Arc<dyn Fn(Stream, &str) + Send + Sync>;
 
 static SINK: RwLock<Option<Sink>> = RwLock::new(None);
 
+static PRINTED: AtomicU64 = AtomicU64::new(0);
+
+/// Grows with everything printed: whether a line is still the last one.
+pub fn printed() -> u64 {
+    PRINTED.load(Ordering::Relaxed)
+}
+
 /// Prints text as it is, without adding a line end.
 pub fn write(stream: Stream, text: &str) {
+    PRINTED.fetch_add(1, Ordering::Relaxed);
     if text.contains('\x1b') && !term::caps().of(stream).color {
         return emit(stream, &term::plain(text));
     }
     emit(stream, text);
+}
+
+/// [`write`] past a [`redirect`], for the one who set it up.
+pub fn direct(stream: Stream, text: &str) {
+    PRINTED.fetch_add(1, Ordering::Relaxed);
+    if text.contains('\x1b') && !term::caps().of(stream).color {
+        return raw(stream, &term::plain(text));
+    }
+    raw(stream, text);
 }
 
 fn emit(stream: Stream, text: &str) {

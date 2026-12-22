@@ -8,10 +8,14 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
+use krate_dev::feed::{self, Header};
 use krate_dev::{ConfigSnapshot, DevOptions, Exit};
+use krate_diag::console::{self, Stream};
+use krate_diag::term;
 
-use crate::cli::{C_BOLD, C_CYAN, C_RED, C_RESET, C_YELLOW, Cli};
+use crate::cli::{C_BOLD, C_CYAN, C_RED, C_RESET, Cli};
 
 fn open_browser(url: &str) {
     let prog = if cfg!(target_os = "macos") {
@@ -46,20 +50,14 @@ pub fn run(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Terminal shortcuts: r restarts, o opens the browser.
-    let repl_restart = Arc::new(tokio::sync::Notify::new());
-    let url_slot: Arc<std::sync::Mutex<String>> = Arc::default();
-    if flags.repl {
-        let restart = repl_restart.clone();
-        let url = url_slot.clone();
+    // What the shortcuts do: r restarts, q quits, o opens the browser.
+    let pressed = Arc::new(Pressed::default());
+    if flags.repl && !term::caps().keys {
+        let pressed = pressed.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                match line.trim() {
-                    "r" => restart.notify_one(),
-                    "o" => open_browser(&url.lock().expect("url")),
-                    "c" => krate_diag::out!("\x1b[2J\x1b[H"),
-                    "h" => krate_diag::outln!("  r restart, o open the browser, c clear, h help"),
-                    _ => {}
+                if let Some(k) = line.trim().chars().next() {
+                    pressed.key(k);
                 }
             }
         });
@@ -67,16 +65,33 @@ pub fn run(cli: &Cli) -> ExitCode {
     let stopping = Arc::new(AtomicBool::new(false));
     let mut first = true;
     let mut logs = None;
+    let mut restarted = None;
     loop {
         let snapshot = ConfigSnapshot::capture(Path::new(cli.dir()));
         let project = match cli.load() {
             Ok(p) => p,
-            Err(code) => return code,
+            Err(code) if first => return code,
+            // A broken edit of the config: the next one may repair it.
+            Err(_) => {
+                krate_diag::errln!("  waiting for a change of the config...");
+                if rt.block_on(changed(&snapshot, Path::new(cli.dir()))) {
+                    continue;
+                }
+                return ExitCode::SUCCESS;
+            }
         };
         // Mirror the console into .krate/dev.log for agents (MCP get_logs),
         // across restarts.
         if logs.is_none() {
-            logs = Some((krate_dev::devlog::tee(&project.root), project.log("dev")));
+            let files = (krate_dev::devlog::tee(&project.root), project.log("dev"));
+            // Everything prints through krate_diag::console: the logs get it
+            // from there, and the terminal is written to directly.
+            let direct = krate_dev::devlog::direct();
+            let lines = console::redirect(|stream, text| {
+                krate_dev::devlog::mirror(text);
+                console::raw(stream, text);
+            });
+            logs = Some((lines, direct, files));
         }
         let port = flags
             .port
@@ -89,15 +104,17 @@ pub fn run(cli: &Cli) -> ExitCode {
             .find(|h| !h.is_empty())
             .unwrap_or("127.0.0.1")
             .to_owned();
-        if first {
+        let live = term::caps().out.live;
+        if first && !live {
             krate_diag::outln!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
-        } else {
-            krate_diag::outln!(
-                "{C_BOLD}{C_CYAN}  Restarting dev server with the new settings...{C_RESET}"
-            );
         }
         let mut opts = DevOptions::new(project.root.clone(), project.config.clone());
         opts.snapshot = snapshot;
+        opts.restarted = restarted.take();
+        let invocation = cli.invocation();
+        opts.check_config = Some(Arc::new(move || {
+            krate_config::cli::load_command(&invocation).map(|_| ())
+        }));
         opts.port = port;
         opts.port_fixed = flags.port.is_some();
         opts.host = host.clone();
@@ -110,20 +127,43 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         let open_now = flags.open && first;
         let first_ready = first;
-        let url = url_slot.clone();
         let bind_host = host.clone();
         let show_qr = flags.qr || project.config.dev_server.qr;
-        opts.on_ready = Some(Box::new(move |addr, _site| {
-            let u = format!("http://localhost:{}/", addr.port());
-            *url.lock().expect("url") = u.clone();
+        let env = env_files(&project, &flags.mode);
+        let on_ready = pressed.clone();
+        opts.on_ready = Some(Box::new(move |s, _site| {
+            let port = s.addr.port();
+            let u = format!("http://localhost:{port}{}/", s.base);
+            *on_ready.url.lock().expect("url") = u.clone();
             if first_ready {
-                print_network(&bind_host, addr.port(), show_qr);
+                let network = network_urls(&bind_host, port, &lan_addresses());
+                let keys = Pressed::listen(&on_ready);
+                let header = Header {
+                    version: crate::cli::VERSION.into(),
+                    ready: s.took,
+                    local: u.clone(),
+                    network: network.iter().map(|n| format!("{n}{}/", s.base)).collect(),
+                    pages: s.pages,
+                    api_routes: s.api_routes,
+                    env,
+                    busy: s.busy,
+                    keys,
+                };
+                let text = if live {
+                    feed::header(&header)
+                } else {
+                    feed::plain_header(&header)
+                };
+                console::direct(Stream::Out, &text);
+                if show_qr && let Some(url) = network.first() {
+                    print_qr(url);
+                }
             }
             if open_now {
                 open_browser(&u);
             }
         }));
-        let restart = repl_restart.clone();
+        let on_key = pressed.clone();
         let stopping2 = stopping.clone();
         let shutdown = async move {
             tokio::select! {
@@ -136,13 +176,14 @@ pub fn run(cli: &Cli) -> ExitCode {
                         crate::display::exit(130);
                     });
                 }
-                _ = restart.notified() => {}
+                _ = on_key.quit.notified() => stopping2.store(true, Ordering::SeqCst),
+                _ = on_key.restart.notified() => {}
             }
         };
         match rt.block_on(krate_dev::run(opts, shutdown)) {
             Ok(Exit::Stopped) if stopping.load(Ordering::SeqCst) => return ExitCode::SUCCESS,
-            Ok(Exit::Stopped) => krate_diag::outln!("  {C_YELLOW}restarting (r){C_RESET}"),
-            Ok(Exit::Restart(_)) => {}
+            Ok(Exit::Stopped) => restarted = Some(("server".into(), Instant::now())),
+            Ok(Exit::Restart(name)) => restarted = Some((name, Instant::now())),
             Err(e) => {
                 krate_diag::errln!("{C_RED}Error:{C_RESET} {e}");
                 return ExitCode::FAILURE;
@@ -150,6 +191,83 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         first = false;
     }
+}
+
+/// The shortcuts of a running server.
+#[derive(Default)]
+struct Pressed {
+    restart: tokio::sync::Notify,
+    quit: tokio::sync::Notify,
+    url: std::sync::Mutex<String>,
+}
+
+impl Pressed {
+    /// Reads keys from now on; false where the terminal has none.
+    fn listen(this: &Arc<Self>) -> bool {
+        let Some(mut keys) = term::keys() else {
+            return false;
+        };
+        crate::display::guard_terminal();
+        let this = this.clone();
+        std::thread::Builder::new()
+            .name("krate-keys".into())
+            .spawn(move || {
+                while let Some(k) = keys.press() {
+                    this.key(k);
+                }
+            })
+            .is_ok()
+    }
+
+    fn key(&self, k: char) {
+        match k.to_ascii_lowercase() {
+            'r' => self.restart.notify_one(),
+            'q' => self.quit.notify_one(),
+            'o' => open_browser(&self.url.lock().expect("url")),
+            // For the terminal only: the logs keep what was there.
+            'c' if term::caps().out.live => console::direct(Stream::Out, "\x1b[2J\x1b[3J\x1b[H"),
+            '?' | 'h' => console::direct(
+                Stream::Out,
+                "\n  o  open the site in the browser\n  r  restart the server\n  c  clear the screen\n  q  quit\n  --host 0.0.0.0 makes the site reachable from a phone, --qr shows its address as a code\n\n",
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Waits until a file that restarts the server differs from the snapshot;
+/// false when the server is asked to stop.
+async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
+    let differs = async {
+        while before.changes(&ConfigSnapshot::capture(root)).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    };
+    tokio::select! {
+        () = differs => true,
+        _ = krate_serve::shutdown_signal() => false,
+    }
+}
+
+/// The .env files the server reads.
+fn env_files(project: &crate::cli::Project, mode: &str) -> Vec<String> {
+    let dir = match project.config.env_dir.as_str() {
+        "" => project.root.clone(),
+        d => project.root.join(d),
+    };
+    let mode = match mode {
+        "" => krate_config::Environ::from_process().mode("development"),
+        m => m.to_owned(),
+    };
+    [
+        ".env".to_owned(),
+        format!(".env.{mode}"),
+        ".env.local".to_owned(),
+        format!(".env.{mode}.local"),
+    ]
+    .into_iter()
+    .filter(|f| dir.join(f).is_file())
+    .collect()
 }
 
 /// Whether an IPv4 address is private (Go's `net.IP.IsPrivate`).
@@ -232,36 +350,14 @@ fn network_urls(bind_host: &str, port: u16, lan: &[String]) -> Vec<String> {
     }
 }
 
-/// The network URL, with a QR code for a phone (`--qr`) on a terminal, or
-/// a hint when the server is not reachable from the network (Go's
-/// `printDevNetwork`).
-fn print_network(bind_host: &str, port: u16, show_qr: bool) {
-    const C_GREEN: &str = "\x1b[32m";
-    const C_GRAY: &str = "\x1b[90m";
-    let urls = network_urls(bind_host, port, &lan_addresses());
-    let Some(first) = urls.first() else {
-        if !matches!(
-            bind_host.trim().trim_matches(['[', ']']),
-            "" | "0.0.0.0" | "::"
-        ) {
-            krate_diag::outln!(
-                "  {C_GRAY}network{C_RESET}    {C_GRAY}not exposed; set devServer.host to \"0.0.0.0\" (or run with --host 0.0.0.0) to test on a phone{C_RESET}"
-            );
-        }
-        return;
-    };
-    for u in &urls {
-        krate_diag::outln!("  {C_GREEN}network{C_RESET}    -> {C_CYAN}{u}{C_RESET}");
-    }
-    if !show_qr {
-        krate_diag::outln!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
-        return;
-    }
-    let caps = krate_diag::term::caps().out;
+/// The URL as a QR code for a phone (`--qr`), where the terminal can show
+/// one; the URL itself is in the header.
+fn print_qr(url: &str) {
+    let caps = term::caps().out;
     if !(caps.terminal && caps.color && caps.unicode) {
         return;
     }
-    let Some(m) = krate_dev::qr::encode(first) else {
+    let Some(m) = krate_dev::qr::encode(url) else {
         return;
     };
     krate_diag::outln!();

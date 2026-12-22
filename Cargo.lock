@@ -2186,6 +2186,7 @@ dependencies = [
 name = "krate-diag"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "rustix",
  "serde",
  "serde_json",
