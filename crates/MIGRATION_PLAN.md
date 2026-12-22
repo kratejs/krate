@@ -472,6 +472,26 @@ intact and serve as the live compatibility oracle throughout the migration.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
     bundling and moved to Stage 6.
 
+- **Output fixes (2026-12-22):** the rules that were wrong, each with
+  browser tests in `krate-build/tests/it/client_state.rs` (Chromium,
+  Firefox, WebKit) unless named otherwise.
+  - A call that creates state (`createSignal`, project functions built on
+    it, `client/state.rs`) runs once per mount, whatever its arguments read.
+  - A hook call inside an expression is lifted into a declaration
+    (`client/hook_values.rs`, `krate-bundler/tests/it/hook_values_browser.rs`).
+  - `children` is absent when there are none and the value itself when there
+    is one, in the browser and per request; a test of changing children
+    tests what they render.
+  - Patterns read any key, nested defaults and rests (`PathSeg`).
+  - `<X.Provider>`, `<X.Consumer>` and `X.use()` belong to a context by what
+    X is. A module exports its contexts as `<Name>` among the reactive names.
+  - krate-eval trusts an object constant when nothing writes to it before
+    the first render ends. Handlers, refs, effects and timers run later, and
+    a write to an object its writer has just made, or a part given to a
+    component, changes nothing else (`interp/lazy.rs`).
+  - `PageIr::left_out` lists content with no value at build time that waits
+    for the browser; the build reports it (KR8011).
+
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,
   `krate-renderer`; `krate-build` and `krate-rs build` call it until
