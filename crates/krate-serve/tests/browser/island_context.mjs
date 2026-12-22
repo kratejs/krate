@@ -71,6 +71,25 @@ try {
   } catch {
     failures.push("the context update did not reach the nested islands: " + (await counts()).join("|"));
   }
+  // Not in Go's script: a swap that keeps the layout's provider ends the old
+  // page's islands in its slot. The new page's entry must not start them.
+  const tier = () => page.evaluate(() => JSON.parse(document.querySelector("#tally")?.closest("krate-island").dataset.krateCap || "{}").t);
+  const go = (url, sel) => page.evaluate((u) => {
+    window.__sameDocument = true;
+    return globalThis[Symbol.for("krate.router")].push(u);
+  }, url).then(() => page.waitForSelector(sel, { timeout: 5000 }));
+  await page.goto(base + "/tally/");
+  await waitHydrated(page, "#tally");
+  if ((await tier()) !== "krate") failures.push("the tally is not a Krate island: " + (await tier()));
+  await go("/", "#preact-n");
+  await waitHydrated(page, "#preact-n");
+  await page.waitForTimeout(200);
+  if (!(await page.evaluate(() => window.__sameDocument))) failures.push("the navigation loaded a new document");
+  await go("/tally/", "#tally");
+  await waitHydrated(page, "#tally");
+  await page.click("#tally");
+  const tally = await page.textContent("#tally");
+  if (tally !== "tally 1") failures.push("the island of the page swapped in again: " + tally);
   if (errors.length) failures.push(errors.join("\n"));
 } finally {
   await browser.close();

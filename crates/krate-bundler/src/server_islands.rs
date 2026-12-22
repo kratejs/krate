@@ -102,6 +102,54 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
     out
 }
 
+/// Whether `name` of a project module outside the page's module set
+/// hydrates on its own. The set stops at a server component that imports a
+/// package (its icons): the client components only that one renders are
+/// islands of the page all the same.
+fn outside_client(
+    path: &str,
+    name: &str,
+    tiers: &TierAnalyzer,
+    config: &krate_ir::analysis::TierConfig,
+    compiler: &ClientCompiler,
+) -> bool {
+    if let Some(names) = compiler
+        .outside_clients
+        .read()
+        .expect("outside_clients")
+        .get(path)
+    {
+        return names.contains(name);
+    }
+    let names: BTreeSet<String> = if krate_frontend::resolve::in_node_modules(path)
+        || !krate_ir::modules::is_source_path(path)
+        || tiers.module_tier(path) != Tier::Krate
+        || tiers.reaches_server_only(path)
+    {
+        BTreeSet::new()
+    } else {
+        krate_frontend::with_allocator(|alloc| {
+            let mut set = ModuleSet::new();
+            if let Ok(source) = compiler.read(path) {
+                let source = compiler.prepare(path, source);
+                // The client compiler reports syntax errors with positions.
+                let _ = set.add_entry(alloc, path, &source, config);
+            }
+            client_components(&set)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect()
+        })
+    };
+    let found = names.contains(name);
+    compiler
+        .outside_clients
+        .write()
+        .expect("outside_clients")
+        .insert(path.to_owned(), std::sync::Arc::new(names));
+    found
+}
+
 /// The path of a Krate island's module (virtual, beside the module the
 /// island was written in).
 pub(crate) fn island_module_path(island: &Island) -> String {
@@ -128,12 +176,19 @@ pub(crate) fn analyze(
     skip: Option<usize>,
     has_async: bool,
     tiers: &TierAnalyzer,
+    config: &krate_ir::analysis::TierConfig,
     compiler: &ClientCompiler,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> AsyncIslands {
     let client = client_components(set);
-    let is_client =
-        |target: &str, name: &str| client.contains(&(target.to_owned(), name.to_owned()));
+    let in_set: BTreeSet<&str> = set.modules().iter().map(|m| m.path).collect();
+    let is_client = |target: &str, name: &str| {
+        if in_set.contains(target) {
+            client.contains(&(target.to_owned(), name.to_owned()))
+        } else {
+            outside_client(target, name, tiers, config, compiler)
+        }
+    };
     let mut out = AsyncIslands::default();
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut extra_queue: Vec<String> = Vec::new();
@@ -613,6 +668,10 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
 /// The client entry of an async page with islands: it mounts each
 /// outermost host with props. Krate islands hydrate with their module
 /// from the client bundle; the others load their tier's entry.
+///
+/// After a router swap the first host can be a kept layout island. Its
+/// update takes the old page's islands out of the document while the loop
+/// still lists them: those are not this page's to start.
 pub(crate) fn client_entry(
     c: &CompiledPage,
     island_entries: &BTreeMap<Tier, String>,
@@ -648,7 +707,7 @@ pub(crate) fn client_entry(
         "{\n"
     });
     out.push_str(&format!(
-        "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (host.parentElement && host.parentElement.closest('krate-island')) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
+        "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (!host.isConnected || (host.parentElement && host.parentElement.closest('krate-island'))) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
         loaders.join(", ")
     ));
     if spa {

@@ -581,6 +581,104 @@ export default async function Page() {
     assert_eq!(tiers, ["krate", "preact"], "{body}");
 }
 
+/// A client component that only a server component with package imports
+/// renders (icons keep it off the page's Krate module graph) is an island of
+/// every page that renders it, also of one that never imports it itself:
+/// the page's client entry has it, or its host would mount nothing.
+#[test]
+fn a_client_component_behind_a_server_component_with_icons_is_an_island() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-behind-icons");
+    let root = &cfg.root;
+    std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
+    write(
+        root,
+        "node_modules/lucide-react/package.json",
+        r#"{"name":"lucide-react","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        root,
+        "node_modules/lucide-react/index.js",
+        r#"import { jsx } from 'react/jsx-runtime';
+export function Dot(p) { return jsx('svg', { ...p }); }
+"#,
+    );
+    write(
+        root,
+        "src/components/when.tsx",
+        r#"'use client';
+import { useEffect, useState } from 'react';
+export function When({ at }: { at: string }) {
+  const [on, setOn] = useState(false);
+  useEffect(() => setOn(true), []);
+  return <time id="when">{on ? 'local ' : 'utc '}{at}</time>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/components/list.tsx",
+        r#"import { Dot } from 'lucide-react';
+import { When } from './when';
+export function List({ at }: { at: string }) { return <ul><li><Dot /><When at={at} /></li></ul>; }
+"#,
+    );
+    for (page, extra) in [
+        ("index", ""),
+        ("direct", "import { When } from '../components/when';\n"),
+    ] {
+        let used = if extra.is_empty() {
+            ""
+        } else {
+            "<When at=\"2\" />"
+        };
+        write(
+            root,
+            &format!("src/pages/{page}.tsx"),
+            &format!(
+                "import {{ List }} from '../components/list';\n{extra}export default async function Page() {{\n  const at = await Promise.resolve('1');\n  return <main><List at={{at}} />{used}</main>;\n}}\n"
+            ),
+        );
+    }
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        out.diagnostics
+    );
+    for file in ["index.html", "direct/index.html"] {
+        let html = read(&cfg.out_dir, file);
+        assert!(
+            caps(root_html(&html)).iter().any(|c| c["t"] == "krate"),
+            "{file}: {}",
+            root_html(&html)
+        );
+    }
+    if let Some(browser) = browser() {
+        let r = smoke(
+            &cfg,
+            &browser,
+            serde_json::json!([
+                { "path": "/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] },
+                { "path": "/direct/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] }
+            ]),
+        );
+        for (path, v) in r.as_object().unwrap() {
+            for key in ["errors", "failures"] {
+                assert!(
+                    v.get(key)
+                        .and_then(|x| x.as_array())
+                        .is_none_or(|a| a.is_empty()),
+                    "{path}: {key}: {}",
+                    v[key]
+                );
+            }
+        }
+    }
+}
+
 /// Go's prerender: an async page that reads a request-time API (cookies,
 /// headers, searchParams) while it renders at build time renders per
 /// request instead of failing the build. A Krate client component that

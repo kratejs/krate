@@ -510,6 +510,10 @@ pub struct ClientCompiler {
     /// Cached `server_islands::analyze` extractions keyed by `(path, client_key_hash)`.
     pub(crate) server_island_extract:
         std::sync::RwLock<rustc_hash::FxHashMap<(String, u64), Arc<crate::islands::Extracted>>>,
+    /// The client components of modules outside a page's module set, by
+    /// path (see `server_islands::outside_client`).
+    pub(crate) outside_clients:
+        std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<BTreeSet<String>>>>,
 }
 
 impl ClientCompiler {
@@ -553,6 +557,7 @@ impl ClientCompiler {
             module_infos: std::sync::RwLock::default(),
             prepared: std::sync::RwLock::default(),
             server_island_extract: std::sync::RwLock::default(),
+            outside_clients: std::sync::RwLock::default(),
         }
     }
 

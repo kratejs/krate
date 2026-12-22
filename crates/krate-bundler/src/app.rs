@@ -2000,6 +2000,7 @@ fn compile_page_in<'a>(
             wrapper,
             has_async,
             tiers,
+            &ctx.tiers,
             compiler,
             &mut diagnostics,
         )),
