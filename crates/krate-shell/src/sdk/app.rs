@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use krate_native_platform::WindowCommand;
 use krate_native_platform::clipboard::local_paths;
+use krate_native_platform::{Event, WindowCommand};
 use krate_native_proto::HostError;
 use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
@@ -153,6 +153,26 @@ impl AppArea {
         self.raise();
     }
 
+    /// What the system asks of the running app.
+    pub fn event(&self, event: Event) {
+        match event {
+            Event::Opened { files, urls } => {
+                let files = files.iter().map(|f| f.to_string_lossy().into_owned());
+                self.open(Source::System, files.collect());
+                if !urls.is_empty() {
+                    self.launches.publish(&Second {
+                        args: &urls,
+                        dir: "",
+                        urls: urls.iter().map(String::as_str).collect(),
+                    });
+                }
+                self.raise();
+            }
+            Event::Reopened => self.raise(),
+            _ => {}
+        }
+    }
+
     /// Brings the main window to the front, also one without webviews.
     fn raise(&self) {
         let (Ok(app), Ok(main)) = (self.desk.app(), self.desk.window("")) else {
@@ -213,9 +233,10 @@ impl AppArea {
 
 /// Whether the shell can do something on this system.
 fn supports(desk: &Desk, capability: &str) -> bool {
-    // The platform layers of the other systems are not written yet.
-    let native = cfg!(target_os = "linux") && desk.app().is_ok();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    // Browser mode has no windows of its own.
+    let native = desk.app().is_ok();
+    let wayland = cfg!(target_os = "linux")
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     match capability {
         "window" => true,
         // A Wayland compositor decides these by itself.

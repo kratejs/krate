@@ -184,7 +184,8 @@ impl Desk {
                 checked,
             } => self.menu_clicked(id, *window, *checked),
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
-            Event::NavigationBlocked { .. } => {}
+            // Those about the app are for its own area.
+            Event::NavigationBlocked { .. } | Event::Opened { .. } | Event::Reopened => {}
         }
     }
 }

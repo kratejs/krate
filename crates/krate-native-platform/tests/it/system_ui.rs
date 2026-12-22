@@ -1,5 +1,4 @@
-//! Dialogs, menus and the clipboard, used with real key presses through
-//! `xdotool`. Ported from `gui_test.go`, `gui_contextmenu_test.go` and the
+//! Dialogs, menus and the clipboard, used with real key presses. Ported from `gui_test.go`, `gui_contextmenu_test.go` and the
 //! clipboard tests of `platform/linux`.
 
 use std::path::PathBuf;
@@ -12,46 +11,13 @@ use krate_native_platform::menu::{
     ContextMode, ContextOf, ContextPolicy, ItemKind, MenuItem, PageCommand,
 };
 use krate_native_platform::{Desktop, Event, Result, ViewRef, WindowRef};
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
 
-use crate::{Test, soon};
+use crate::{Test, input, soon};
 
 /// A PNG file of one red pixel.
 const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\x90wS\xde\0\0\0\x0cIDATx\x9cc\xf8\xcf\xc0\0\0\x03\x01\x01\0\xc9\xfe\x92\xef\0\0\0\0IEND\xaeB`\x82";
-
-async fn xdotool(args: &[&str]) -> bool {
-    let run = Command::new("xdotool")
-        .args(args)
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(Duration::from_secs(10), run).await {
-        Ok(Ok(out)) => out.status.success(),
-        _ => false,
-    }
-}
-
-/// Presses keys once a window with this title has the focus.
-async fn press(title: &str, keys: &[&str]) {
-    let found = xdotool(&[
-        "search",
-        "--sync",
-        "--onlyvisible",
-        "--name",
-        title,
-        "windowfocus",
-        "--sync",
-    ])
-    .await;
-    assert!(found, "no window {title:?}");
-    // The dialog is mapped before it takes keys.
-    sleep(Duration::from_millis(400)).await;
-    for key in keys {
-        assert!(xdotool(&["key", "--clearmodifiers", key]).await, "{key}");
-        sleep(Duration::from_millis(80)).await;
-    }
-}
 
 fn item(id: &str, label: &str) -> MenuItem {
     MenuItem {
@@ -75,6 +41,12 @@ impl Test {
         rx
     }
 
+    /// Presses keys once a window with this title has the focus.
+    async fn press(&self, title: &str, keys: &[&str]) {
+        input::wait_for(&self.app, title).await;
+        input::keys(&self.app, keys).await;
+    }
+
     async fn paste(&self, format: &'static str) -> Option<Bytes> {
         let answer = self.ask(move |d, a| d.read_clipboard(format, a)).await;
         soon(format, async { answer.await.ok() }).await
@@ -86,7 +58,11 @@ impl Test {
     }
 
     pub async fn clipboard(&mut self) {
-        let files = [PathBuf::from("/tmp/a b.txt"), "/tmp/caf\u{e9}#1".into()];
+        let files = if cfg!(windows) {
+            [PathBuf::from(r"C:\a b.txt"), "C:\\caf\u{e9}#1".into()]
+        } else {
+            [PathBuf::from("/tmp/a b.txt"), "/tmp/caf\u{e9}#1".into()]
+        };
         self.copy(vec![
             Entry::new(TEXT, "caf\u{e9}"),
             Entry::new(HTML, "<b>x</b>"),
@@ -148,7 +124,7 @@ impl Test {
         let answer = self
             .ask(move |d, a| d.message_dialog(Some(w), first, a))
             .await;
-        press("krate-ask-one", &["Return"]).await;
+        self.press("krate-ask-one", &["Return"]).await;
         assert_eq!(
             soon("the default", async { answer.await.ok() }).await,
             Some(1)
@@ -156,8 +132,14 @@ impl Test {
         let answer = self
             .ask(move |d, a| d.message_dialog(None, second, a))
             .await;
-        press("krate-ask-two", &["Escape"]).await;
-        assert_eq!(soon("no answer", async { answer.await.ok() }).await, None);
+        // An alert of macOS has no other end than its buttons.
+        let (key, want) = if cfg!(target_os = "macos") {
+            ("Return", Some(1))
+        } else {
+            ("Escape", None)
+        };
+        self.press("krate-ask-two", &[key]).await;
+        assert_eq!(soon("an end", async { answer.await.ok() }).await, want);
 
         let dir = std::env::temp_dir().join(format!("krate-dialog-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
@@ -176,20 +158,23 @@ impl Test {
             title: "krate-cancel".into(),
             ..open.clone()
         };
-        let answer = self.ask(move |d, a| d.file_dialog(Some(w), open, a)).await;
-        // A slash starts typing a path.
-        press("krate-open", &["slash"]).await;
-        assert!(xdotool(&["key", "ctrl+a"]).await);
-        assert!(xdotool(&["type", "--delay", "15", &file.to_string_lossy()]).await);
-        sleep(Duration::from_millis(300)).await;
-        assert!(xdotool(&["key", "Return"]).await);
-        let chosen = soon("the file", async { answer.await.ok() }).await;
-        assert_eq!(chosen, [file.clone()]);
+        // A panel of macOS takes no keys from here.
+        if cfg!(not(target_os = "macos")) {
+            let answer = self.ask(move |d, a| d.file_dialog(Some(w), open, a)).await;
+            input::wait_for(&self.app, "krate-open").await;
+            input::choose(&self.app, &file).await;
+            let chosen = soon("the file", async { answer.await.ok() }).await;
+            assert_eq!(chosen, [file.clone()]);
+        }
 
         let answer = self
             .ask(move |d, a| d.file_dialog(Some(w), canceled, a))
             .await;
-        press("krate-cancel", &["Escape"]).await;
+        input::wait_for(&self.app, "krate-cancel").await;
+        #[cfg(target_os = "macos")]
+        input::panel(&self.app, false).await;
+        #[cfg(not(target_os = "macos"))]
+        input::keys(&self.app, &["Escape"]).await;
         assert_eq!(
             soon("nothing", async { answer.await.ok() }).await,
             [PathBuf::new(); 0]
@@ -204,7 +189,11 @@ impl Test {
             ..FileDialog::default()
         };
         let answer = self.ask(move |d, a| d.file_dialog(Some(w), save, a)).await;
-        press("krate-save", &["Return"]).await;
+        input::wait_for(&self.app, "krate-save").await;
+        #[cfg(target_os = "macos")]
+        input::panel(&self.app, true).await;
+        #[cfg(not(target_os = "macos"))]
+        input::keys(&self.app, &["Return"]).await;
         let chosen = soon("the new file", async { answer.await.ok() }).await;
         assert_eq!(chosen, [dir.join("new.txt")]);
         std::fs::remove_dir_all(&dir).expect("removed");
@@ -257,13 +246,19 @@ impl Test {
         let set = self.app.call(move |d| d.set_app_menu(bar)).await;
         set.expect("running").expect("a menu bar");
         // The bar takes space from the page of an open window.
-        press("test /blank", &["ctrl+shift+k"]).await;
+        let open = if cfg!(target_os = "macos") {
+            "cmd+shift+k"
+        } else {
+            "ctrl+shift+k"
+        };
+        self.press("test /blank", &[open]).await;
         self.clicked("open", w, false).await;
-        press("test /blank", &["ctrl+alt+w"]).await;
+        self.press("test /blank", &["ctrl+alt+w"]).await;
         self.clicked("wrap", w, true).await;
-        press("test /blank", &["ctrl+alt+q", "ctrl+alt+w"]).await;
+        self.press("test /blank", &["ctrl+alt+q", "ctrl+alt+w"])
+            .await;
         self.clicked("wrap", w, false).await;
-        press("test /blank", &["ctrl+alt+l"]).await;
+        self.press("test /blank", &["ctrl+alt+l"]).await;
         self.clicked("large", w, true).await;
 
         let items = vec![
@@ -280,17 +275,12 @@ impl Test {
             .await;
         shown.expect("running").expect("a menu");
         sleep(Duration::from_millis(400)).await;
-        for key in ["Down", "Return"] {
-            assert!(xdotool(&["key", key]).await);
-        }
+        input::keys(&self.app, &["Down", "Return"]).await;
         self.clicked("one", w, false).await;
         let shown = self.app.call(move |d| d.popup_menu(w, again, None)).await;
         shown.expect("running").expect("a menu at the pointer");
         sleep(Duration::from_millis(400)).await;
-        for key in ["Down", "Down", "Right", "Return"] {
-            assert!(xdotool(&["key", key]).await);
-            sleep(Duration::from_millis(80)).await;
-        }
+        input::keys(&self.app, &["Down", "Down", "Right", "Return"]).await;
         self.clicked("deep", w, false).await;
         let empty = self.app.call(|d| d.set_app_menu(Vec::new())).await;
         empty.expect("running").expect("no menu bar");
@@ -298,25 +288,7 @@ impl Test {
     }
 
     async fn right_click(&self, x: i32, y: i32) {
-        // The window has no decoration of its own size here, so the click
-        // goes to a place in the window.
-        let (x, y) = (x.to_string(), y.to_string());
-        let done = xdotool(&[
-            "search",
-            "--sync",
-            "--onlyvisible",
-            "--name",
-            "test /blank",
-            "mousemove",
-            "--window",
-            "%1",
-            &x,
-            &y,
-            "click",
-            "3",
-        ])
-        .await;
-        assert!(done, "no right click");
+        input::right_click(&self.app, "test /blank", x, y).await;
     }
 
     async fn context_mode(&self, of: ContextOf, mode: ContextMode, items: Vec<MenuItem>) {
@@ -380,10 +352,7 @@ impl Test {
             .await;
         self.right_click(300, 150).await;
         sleep(Duration::from_millis(500)).await;
-        for key in ["Up", "Return"] {
-            assert!(xdotool(&["key", key]).await);
-            sleep(Duration::from_millis(100)).await;
-        }
+        input::keys(&self.app, &["Up", "Return"]).await;
         self.clicked("mine", w, false).await;
         self.close(w).await;
         self.context_mode(ContextOf::App, ContextMode::Default, Vec::new())

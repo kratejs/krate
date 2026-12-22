@@ -1,0 +1,443 @@
+//! AppKit and WKWebView.
+//!
+//! Everything in [`Mac`] happens on the main thread, inside AppKit's event
+//! loop. AppKit calls back while a call is still running (closing a window
+//! tells its delegate before `close` returns), so no `RefCell` is borrowed
+//! across one.
+
+// The process pool is deprecated because newer systems share one anyway; the
+// older ones that are supported do not.
+#![allow(deprecated)]
+
+mod clipboard;
+mod dialogs;
+mod menus;
+mod scheme;
+mod webview;
+mod window;
+
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+use block2::RcBlock;
+use bytes::Bytes;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType,
+};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
+use objc2_web_kit::WKProcessPool;
+
+use self::scheme::Tasks;
+use self::webview::Webview;
+use self::window::MacWindow;
+use crate::clipboard::Entry;
+use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::layout::Rect;
+use crate::menu::{MenuItem, PageCommand};
+use crate::probe::{Display, Info, Webview as WebviewInfo, info};
+use crate::queue::Queue;
+use crate::toolkit::{Client, Core, Evaluated, Native};
+use crate::{
+    AppHandle, Error, Event, Options, Result, ViewRef, WindowCommand, WindowOptions, WindowRef,
+    WindowState,
+};
+
+/// The oldest system the shell is tested against.
+const MIN_VERSION: &str = "12.0";
+
+thread_local! {
+    static CORE: OnceCell<Rc<Core<Mac>>> = const { OnceCell::new() };
+}
+
+static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
+
+pub(crate) struct Mac {
+    mtm: MainThreadMarker,
+    app: Retained<NSApplication>,
+    /// The application does not hold on to it.
+    _delegate: Retained<AppDelegate>,
+    /// Shared by all webviews, which then share one web process.
+    pool: Retained<WKProcessPool>,
+    tasks: Tasks,
+    menus: menus::Menus,
+    running: Cell<bool>,
+    /// AppKit is ready for windows.
+    launched: Cell<bool>,
+    ended: Cell<bool>,
+}
+
+/// Runs the body of a callback from AppKit. A panic must not unwind into it.
+fn callback<T>(fallback: T, body: impl FnOnce(&Rc<Core<Mac>>) -> T) -> T {
+    let Some(core) = CORE.with(|c| c.get().cloned()) else {
+        return fallback;
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&core))).unwrap_or(fallback)
+}
+
+/// Runs the queue in the main run loop. Not through the main dispatch queue,
+/// which stands still while one of its blocks shows a dialog. The common
+/// modes include those of dialogs and of open menus.
+fn wake() {
+    let Some(run_loop) = CFRunLoop::main() else {
+        return;
+    };
+    let block = RcBlock::new(run_queue);
+    // SAFETY: the run loop copies the block, which captures nothing.
+    unsafe {
+        run_loop.perform_block(kCFRunLoopCommonModes.map(|m| m.as_ref()), Some(&block));
+    }
+    run_loop.wake_up();
+}
+
+fn run_queue() {
+    let Some(queue) = QUEUE.get() else { return };
+    // Before the app has launched its work waits; the delegate runs it then.
+    if callback(false, |core| core.native.launched.get()) {
+        queue.run(|job| autoreleasepool(|_| callback((), |core| job(&**core))));
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses, and the class does not
+    // implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "KrateAppDelegate"]
+    struct AppDelegate;
+
+    // SAFETY: NSObjectProtocol has no rules of its own.
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    // SAFETY: the methods have the types of the protocol.
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _: &NSNotification) {
+            callback((), |core| {
+                core.native.launched.set(true);
+                core.native.activate();
+            });
+            run_queue();
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn terminate_after_last_window(&self, _: &NSApplication) -> bool {
+            false
+        }
+
+        /// `terminate:` would end the process without returning from `run`.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            callback((), |core| core.native.quit());
+            NSApplicationTerminateReply::TerminateCancel
+        }
+
+        #[unsafe(method(applicationSupportsSecureRestorableState:))]
+        fn secure_state(&self, _: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                callback((), |core| core.emit(Event::Reopened));
+            }
+            true
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, list: &NSArray<NSURL>) {
+            let (mut files, mut urls) = (Vec::new(), Vec::new());
+            for url in list {
+                match url.path().filter(|_| url.isFileURL()) {
+                    Some(path) => files.push(path.to_string().into()),
+                    None => urls.extend(url.absoluteString().map(|u| u.to_string())),
+                }
+            }
+            callback((), |core| {
+                // The first of them may come before the app has a window.
+                let event = Event::Opened { files, urls };
+                core.handle.post(move |_| Mac::current().emit(event));
+            });
+        }
+    }
+
+    impl AppDelegate {
+        #[unsafe(method(krateQuit:))]
+        fn quit(&self, _: Option<&AnyObject>) {
+            callback((), |core| core.native.quit());
+        }
+    }
+);
+
+impl AppDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: the initializer of NSObject.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+pub struct App(Rc<Core<Mac>>);
+
+impl App {
+    pub fn new(options: Options) -> Result<Self> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Err(Error::failed("the app must be created on the main thread"));
+        };
+        if QUEUE.get().is_some() {
+            return Err(Error::failed("a process has only one app"));
+        }
+        let queue = QUEUE
+            .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
+            .clone();
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        let delegate = AppDelegate::new(mtm);
+        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        let native = Mac {
+            mtm,
+            menus: menus::Menus::new(mtm, &app, &delegate),
+            app,
+            _delegate: delegate,
+            pool: webview::process_pool(mtm),
+            tasks: Tasks::default(),
+            running: Cell::new(false),
+            launched: Cell::new(false),
+            ended: Cell::new(false),
+        };
+        let core = Core::new(native, options, AppHandle::new(queue));
+        CORE.with(|c| c.set(core.clone()).ok());
+        Ok(Self(core))
+    }
+
+    pub fn handle(&self) -> AppHandle {
+        self.0.handle.clone()
+    }
+
+    pub fn run(self) -> Result<()> {
+        let core = self.0;
+        core.native.running.set(true);
+        // `run` also returns when a dialog was stopped in its place.
+        while !core.native.ended.get() {
+            core.native.app.run();
+        }
+        core.native.running.set(false);
+        for id in core.window_ids() {
+            if let Ok(w) = core.window(id) {
+                core.native.destroy_window(&w.handle);
+            }
+        }
+        if let Some(queue) = QUEUE.get() {
+            queue.stop();
+        }
+        core.native.app.setDelegate(None);
+        Ok(())
+    }
+}
+
+pub fn probe() -> Info {
+    let base = info();
+    let version = base.os_version.clone();
+    let part = |s: &str| -> Vec<u32> { s.split('.').filter_map(|p| p.parse().ok()).collect() };
+    let ok = version.is_empty() || part(&version) >= part(MIN_VERSION);
+    let mut webview = WebviewInfo {
+        name: "WKWebView".into(),
+        present: true,
+        min_version: MIN_VERSION.into(),
+        ok,
+        ..WebviewInfo::default()
+    };
+    if !ok {
+        webview.error = format!("macOS {version} is older than {MIN_VERSION}");
+        webview.hint = "update macOS".into();
+    }
+    webview.version = version;
+    Info {
+        webview,
+        display: Display {
+            available: true,
+            detail: "window server (not probed; needs a logged-in GUI session)".into(),
+        },
+        ..base
+    }
+}
+
+impl Mac {
+    fn activate(&self) {
+        // The replacement is new in macOS 14 and may refuse.
+        #[allow(deprecated)]
+        self.app.activateIgnoringOtherApps(true);
+    }
+
+    /// The window that has the keyboard.
+    fn key_window(&self) -> Option<WindowRef> {
+        let key = self.app.keyWindow()?;
+        window::id_of(&key)
+    }
+}
+
+impl Native for Mac {
+    type Window = Rc<MacWindow>;
+    type Webview = Rc<Webview>;
+    const DIVIDER: i32 = 1;
+    const SLOP: i32 = 3;
+    const ONE_BAR: bool = true;
+
+    fn current() -> Rc<Core<Self>> {
+        CORE.with(|c| c.get().cloned())
+            .expect("callbacks run on the main thread after App::new")
+    }
+
+    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Rc<MacWindow>> {
+        Ok(Rc::new(MacWindow::new(self.mtm, id, options)))
+    }
+
+    fn show_first(&self, window: &Rc<MacWindow>) {
+        window.show_first();
+    }
+
+    fn new_webview(&self, window: &Rc<MacWindow>, view: ViewRef) -> Result<Option<Rc<Webview>>> {
+        let options = &Self::current().options;
+        let webview = Webview::new(self.mtm, options, &self.pool, view);
+        window.add(&webview.web);
+        Ok(Some(Rc::new(webview)))
+    }
+
+    fn destroy_webview(&self, webview: Rc<Webview>) {
+        self.tasks.end_all(webview.view);
+        webview.close();
+        // WebKit may still be in a callback of this webview.
+        let last = crate::main_only::MainOnly::new(webview, Self::current().handle.clone());
+        Self::current().handle.post(move |_| drop(last.take()));
+    }
+
+    fn destroy_window(&self, window: &Rc<MacWindow>) {
+        window.close();
+    }
+
+    fn command(&self, window: &Rc<MacWindow>, command: &WindowCommand) {
+        if matches!(command, WindowCommand::Focus) {
+            self.activate();
+        }
+        window.command(command);
+    }
+
+    fn state(&self, window: &Rc<MacWindow>) -> WindowState {
+        window.state()
+    }
+
+    fn client(&self, window: &Rc<MacWindow>) -> Client {
+        window.client()
+    }
+
+    fn place(&self, webview: &Rc<Webview>, rect: Rect) {
+        webview.place(rect);
+    }
+
+    fn dividers_moved(&self, window: &Rc<MacWindow>) {
+        window.repaint();
+    }
+
+    fn focus(&self, window: &Rc<MacWindow>, webview: &Rc<Webview>) {
+        window.focus(&webview.web);
+    }
+
+    fn load(&self, webview: &Rc<Webview>, url: &str) {
+        webview.load(url);
+    }
+
+    fn url(&self, webview: &Rc<Webview>) -> String {
+        webview.url()
+    }
+
+    fn run(&self, webview: &Rc<Webview>, js: &str) {
+        webview.run(js, None);
+    }
+
+    fn ask(&self, webview: &Rc<Webview>, js: &str, answer: Evaluated) {
+        webview.run(js, Some(answer));
+    }
+
+    fn page_command(&self, webview: &Rc<Webview>, command: &PageCommand) -> Result<()> {
+        webview.command(command)
+    }
+
+    fn set_bar(&self, _: Option<&Rc<MacWindow>>, items: &[MenuItem]) -> Result<()> {
+        self.menus.set_bar(self.mtm, items);
+        Ok(())
+    }
+
+    fn popup(
+        &self,
+        id: WindowRef,
+        window: &Rc<MacWindow>,
+        items: &[MenuItem],
+        at: Option<(i32, i32)>,
+    ) {
+        self.menus.popup(self.mtm, id, window, items, at);
+    }
+
+    fn file_dialog(&self, _: Option<Rc<MacWindow>>, dialog: &FileDialog, answer: Answer<Chosen>) {
+        answer(dialogs::files(self.mtm, dialog));
+    }
+
+    fn message_dialog(
+        &self,
+        _: Option<Rc<MacWindow>>,
+        dialog: &MessageDialog,
+        answer: Answer<Pressed>,
+    ) {
+        answer(dialogs::message(self.mtm, dialog));
+    }
+
+    fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>> {
+        Ok(clipboard::read(format))
+    }
+
+    fn clipboard_formats(&self) -> Result<Vec<String>> {
+        Ok(clipboard::formats())
+    }
+
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
+        clipboard::write(&entries)
+    }
+
+    fn quit(&self) {
+        if !self.running.get() {
+            return;
+        }
+        // `stop` ends the innermost loop, so a dialog has to go first.
+        if self.app.modalWindow().is_some() {
+            self.app.abortModal();
+            Self::current().handle.quit();
+            return;
+        }
+        self.ended.set(true);
+        self.app.stop(None);
+        // The loop looks at this only after an event.
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            NSEventSubtype::ApplicationActivated.0,
+            0,
+            0,
+        );
+        if let Some(event) = event {
+            self.app.postEvent_atStart(&event, true);
+        }
+    }
+}
+
+/// The action of "Quit", which the app's delegate takes.
+fn quit_action() -> objc2::runtime::Sel {
+    sel!(krateQuit:)
+}

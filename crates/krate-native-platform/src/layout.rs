@@ -371,6 +371,22 @@ impl<V> Layout<V> {
         Ok(())
     }
 
+    /// Makes every ratio the one that is seen, where a minimum size overruled
+    /// it.
+    pub fn settle(&mut self, bounds: Rect, divider: i32) {
+        let Self::Split(s) = self else { return };
+        let (first, second, gap) = s.rects(bounds, divider);
+        let (a, b) = match s.axis {
+            Axis::Horizontal => (first.width, second.width),
+            Axis::Vertical => (first.height, second.height),
+        };
+        if gap.is_some() && a > 0 && b > 0 {
+            s.ratio = f64::from(a) / f64::from(a + b);
+        }
+        s.first.settle(first, divider);
+        s.second.settle(second, divider);
+    }
+
     /// Forgets fixed sizes that a changed neighbourhood made meaningless.
     fn drop_stray_sizes(&mut self, parent: Option<Axis>) {
         match self {
@@ -791,5 +807,17 @@ mod tests {
             }
         });
         assert_eq!(ids, Err("gone"));
+    }
+
+    #[test]
+    fn a_settled_layout_tells_what_is_seen() {
+        let mut layout = title_bar();
+        layout.settle(Rect::new(0, 0, 210, 400), 10);
+        let Layout::Split(top) = layout else { panic!() };
+        assert_eq!(top.ratio, 0.0, "a fixed half has no ratio");
+        let Layout::Split(below) = top.second else {
+            panic!()
+        };
+        assert_eq!(below.ratio, 0.5, "the minimum of 100 of the 200 left");
     }
 }

@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use super::ffi::{NULL, Ptr, Str, cstr, text};
 use super::{Gtk, MainOnly, Owned, api, callback};
-use crate::{AppHandle, Body, ORIGIN, Request, Response};
+use crate::{AppHandle, Body, Request, Response, origin};
 
 /// WebKitGTK can hold back the end of a burst until more data arrives.
 const QUIET_FLUSH: Duration = Duration::from_millis(25);
@@ -60,7 +60,7 @@ unsafe extern "C" fn on_request(request: Ptr, _: Ptr) {
                 Owned::new((w.webkit_uri_scheme_request_get_http_body)(request)),
             )
         };
-        let Some(target) = url.strip_prefix(ORIGIN).filter(|t| t.starts_with('/')) else {
+        let Some(target) = origin::route(&url) else {
             refuse(&owned, "bad request address");
             return;
         };

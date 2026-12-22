@@ -23,8 +23,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, c_int, c_void};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 pub use probe::probe;
@@ -32,10 +31,11 @@ pub use probe::probe;
 use self::ffi::{Api, NULL, Ptr, cstr};
 use self::window::{View, Window};
 use crate::clipboard::Entry;
-use crate::desktop::{Job, Post};
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Layout;
+use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::queue::Queue;
 use crate::{
     AppHandle, Desktop, Error, Event, Options, Result, ViewEventKind, ViewOptions, ViewRef,
     WindowCommand, WindowOptions, WindowRef, WindowState,
@@ -83,44 +83,16 @@ pub(crate) struct Gtk {
     handle: AppHandle,
 }
 
-/// Work for the main thread. One idle source runs the whole queue.
-#[derive(Default)]
-struct Queue {
-    jobs: Mutex<Vec<Job>>,
-    scheduled: AtomicBool,
-    stopped: AtomicBool,
-}
-
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
 
-impl Queue {
-    fn take(&self) -> Vec<Job> {
-        std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-impl Post for Queue {
-    fn post(&self, job: Job) {
-        if self.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        self.jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(job);
-        if !self.scheduled.swap(true, Ordering::AcqRel) {
-            // SAFETY: g_idle_add_full may be called from any thread.
-            unsafe { (api().glib.g_idle_add_full)(0, run_queue, NULL, None) };
-        }
-    }
+fn wake() {
+    // SAFETY: g_idle_add_full may be called from any thread.
+    unsafe { (api().glib.g_idle_add_full)(0, run_queue, NULL, None) };
 }
 
 unsafe extern "C" fn run_queue(_: Ptr) -> c_int {
-    let Some(queue) = QUEUE.get() else { return 0 };
-    // Cleared first, so that work posted from now on schedules a new run.
-    queue.scheduled.store(false, Ordering::Release);
-    for job in queue.take() {
-        callback((), |gtk| job(&**gtk));
+    if let Some(queue) = QUEUE.get() {
+        queue.run(|job| callback((), |gtk| job(&**gtk)));
     }
     0
 }
@@ -157,7 +129,9 @@ impl App {
         }
         let context = memory::new_context(&options)?;
         scheme::register(context);
-        let queue = QUEUE.get_or_init(Arc::default).clone();
+        let queue = QUEUE
+            .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
+            .clone();
         let gtk = Rc::new(Gtk {
             options,
             context,
@@ -186,9 +160,7 @@ impl App {
         unsafe { (api().gtk.gtk_main)() };
         self.0.running.set(false);
         if let Some(queue) = QUEUE.get() {
-            queue.stopped.store(true, Ordering::Release);
-            // Dropping the jobs answers everybody who waits for one.
-            drop(queue.take());
+            queue.stop();
         }
         memory::clean_up();
         Ok(())
@@ -456,53 +428,6 @@ impl Drop for Owned {
         // SAFETY: the reference is ours, and values of this type stay on the
         // main thread (see MainOnly).
         unsafe { (api().gobject.g_object_unref)(self.0) };
-    }
-}
-
-/// Carries a main-thread value through other threads, back to the main
-/// thread. Dropping it elsewhere sends it home first.
-struct MainOnly<T: 'static> {
-    value: Option<T>,
-    handle: AppHandle,
-}
-
-// SAFETY: the value is only reached through `take` on the main thread, and
-// `Drop` posts it there instead of dropping it in place.
-unsafe impl<T> Send for MainOnly<T> {}
-
-/// The value alone, on its way to the main thread's queue.
-struct Homebound<T>(#[allow(dead_code)] T);
-// SAFETY: the closure that owns it is run or dropped by the queue, which
-// belongs to the main thread.
-unsafe impl<T> Send for Homebound<T> {}
-
-impl<T> MainOnly<T> {
-    fn new(value: T, handle: AppHandle) -> Self {
-        assert!(handle.is_main_thread());
-        Self {
-            value: Some(value),
-            handle,
-        }
-    }
-
-    /// The value, on the main thread.
-    fn take(mut self) -> Option<T> {
-        assert!(self.handle.is_main_thread());
-        self.value.take()
-    }
-}
-
-impl<T> Drop for MainOnly<T> {
-    fn drop(&mut self) {
-        let Some(value) = self.value.take() else {
-            return;
-        };
-        if self.handle.is_main_thread() {
-            drop(value);
-            return;
-        }
-        let home = Homebound(value);
-        self.handle.post(move |_| drop(home));
     }
 }
 

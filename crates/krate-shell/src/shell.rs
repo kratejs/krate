@@ -343,7 +343,7 @@ fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
 
 fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
     let m = &shell.manifest;
-    let desk = shell.desk.clone();
+    let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let app = App::new(Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -353,6 +353,7 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
                 log(format_args!("blocked navigation to {url:?}"));
             }
             desk.event(&event);
+            area.event(event);
         }),
         debug: o.dev || m.debug,
         memory: m.memory_profile(),

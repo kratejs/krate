@@ -11,6 +11,7 @@ Status words in the tables:
 - `done`: implemented, with tests that ran here (on Linux) and passed.
 - `partial`: some of it works; the note says what is missing or not yet shown.
 - `open`: not started.
+- `dropped`: the Rust version does not have it, on purpose.
 
 A row whose behaviour exists on macOS or Windows is not `done` until CI has run
 it there. Such a row says `partial (mac/win: ...)`.
@@ -25,7 +26,6 @@ it there. Such a row says `partial (mac/win: ...)`.
 | App directory | `app.json`, `dist/`, `host/` | A directory built by the Go CLI runs in the Rust shell and the other way round. |
 | Go host programs | `gohost` child protocol | Still separate processes started by the shell: socket in `KRATE_GOHOST_SOCKET`, `ready` line, exit on stdin EOF, SDK over `KRATE_GOHOST_PARENT`. |
 | JavaScript host children and workers | `hostchild` | Same as above, plus `/__krate/hostchild/list`. |
-| Native plugins (Go packages) | `plugin`, `krate-plugin.json` | See section 6. |
 | Dev control channel | `krate-shell --dev`, stdin and stdout | Same commands and replies, so the Go and the Rust `krate native dev` can both drive either shell. |
 | Update feed, archives, signatures | `updater`, `krate-update-v1`, `krate-patch-v1` | An app updated by the Go tooling can move to a build made by the Rust tooling. |
 | Crash report files | `crashreport` | Same JSON files and directory, because Go host children write there too. |
@@ -34,7 +34,7 @@ Go's end-to-end tests (`packages/compiler/internal/build/native_e2e_*_test.go`)
 are the acceptance suite for the Rust shell: same example apps, same page
 scripts, other binary. They compile the Go shell in one helper, `e2eBuildShell`,
 which returns the binary named by `KRATE_E2E_SHELL` instead when that is set.
-Tests that link Go plugins or Go host code into a shell of their own do not go
+Tests that link Go host code into a shell of their own do not go
 through it and need counterparts in Rust.
 
 ## 2. Crates
@@ -44,7 +44,7 @@ through it and need counterparts in Rust.
 | `krate-native-proto` | lib | Wire codec, protocol error type, `app.json` model and validation, permission table and sets, SDK id table, update feed and signature formats, host transport addresses. No I/O beyond reading a frame. | tokio, any platform crate |
 | `krate-native-platform` | lib | The `App` and `Window` traits, capability types, pure logic (layout, chrome, remote policy, accelerators) and one module per OS. The only crate with `unsafe`. | the SDK, the JS engine |
 | `krate-shell` | lib and `krate-shell` binary | Scheme handler, registry, SDK areas, JS host, host children, workers, dev control, browser mode, updater client, crash reports. | oxc, the compiler crates |
-| `krate-native` | lib used by `krate-cli` | The `krate native` commands: check, init, dev, build, test, profile, package, sign, notarize, keygen, rollout, patch, plugin, doctor. | the platform crate |
+| `krate-native` | lib used by `krate-cli` | The `krate native` commands: check, init, dev, build, test, profile, package, sign, notarize, keygen, rollout, patch, doctor. | the platform crate |
 
 `krate-native-proto` is what the CLI and the shell share, so a manifest written
 by one and read by the other is one Rust type.
@@ -85,6 +85,38 @@ blocking pool      file system, SQLite, HTTP downloads, hashing.
 - **Panics.** A host function that panics becomes an error frame with code
   `panic` (the task's `JoinError`). Callbacks from C catch panics at the
   boundary, because unwinding into GTK is undefined behaviour.
+
+### The window layers
+
+`Desktop` has two implementations. GTK has widgets that lay webviews out, so
+the Linux layer drives those. AppKit and Win32 have none that fit, so both use
+`toolkit::Core`, which holds everything but the native calls: the tables of windows
+and views, layouts and dividers, releasing and restoring, menus' and views' state and
+the order of events. It is generic over the trait `Native` and tested on every
+system with a toolkit that writes down what it is told. So are the queue of
+the main thread (`queue`), the navigation lock (`origin`), accelerators (`keys`),
+clipboard formats (`winclip`, `macclip`) and the streams of WebView2 (`stream`).
+
+- **A dialog or an open menu runs an event loop inside a job of the queue.** The
+  jobs behind it must run in that loop, so the queue takes one job at a time and
+  wakes the loop again while more are waiting. On macOS the wake-up is a block of
+  the run loop in its common modes and not of the main dispatch queue, which stands
+  still while one of its blocks runs.
+- **WebView2 is created asynchronously**, and its environment only after the
+  loop has started. A view exists at once and gets its webview later; what is asked
+  of it before is kept.
+- **WebView2 reads a response to its end** before the page sees any of it.
+  `/__krate/stream/`, `/__krate/signals` and `/__krate/hmr` therefore travel as web
+  messages, through a `fetch` that a script puts into every page. The page tells
+  how many chunks it has read, so a producer still waits for its reader. WebView2
+  does not tell when a page aborts any other request.
+- **WebKit raises an exception when a stopped task hears another word.** Tasks
+  are in a table of the main thread under a number that is never used again, and
+  each word looks its task up.
+- **Keys of a menu bar on Windows** go to the browser process while a webview has
+  the keyboard. WebView2 hands them back, and the app matches them itself.
+- A window that is closed from inside a callback lives until the queue
+  runs next.
 
 ## 4. Values on the wire
 
@@ -134,21 +166,21 @@ by Go, which cross-compiles.
 C code (QuickJS, SQLite) needs a C compiler for the target, as `krate` itself
 already does.
 
-## 6. Go host code, plugins and single-file releases
+## 6. Go host code and single-file releases
 
-Go links host code and plugins into the shell process of a release. A Rust
+Go links host code into the shell process of a release. A Rust
 shell cannot, so:
 
 - **Go host code** always runs as a host child, in dev and in release. The
   generated child is the one dev builds use today. A Go panic no longer takes the
   windows down with it.
-- **Plugins** run in the same kind of child. `plugin.Host` moves into the Go child
-  main; the shell receives the plugin's `Meta` and applies the namespace check, the
-  permission gate and the window scopes itself, so a plugin cannot widen them.
-  `Context` keeps its methods. Those that need the platform (`Dialogs`,
-  `Menus`, `Clipboard`, `Tray`, `Notifier`, `WindowControls`) forward over the
-  SDK socket. `Context.App()` and `Context.Window()` cannot return an in-process
-  object any more; what they can still do has to be listed in the plugin docs.
+- **Go plugins are dropped**, as in the rest of the Rust version (decision of
+  2026-12-22). A native plugin of the Go version is always a Go package:
+  `krate-plugin.json` requires its `go` field, and `ts` only names helper code
+  for the page. So no plugin written in TypeScript or JavaScript exists for
+  native apps, and there is none to port. An app that lists `native.plugins` gets
+  an error that says to move the code into its own Go or TypeScript host code. The
+  build-time plugins of the compiler, which are JavaScript, are not affected.
 - **One file per target.** `krate native build --release` appends the zipped app to
   a copy of the prebuilt shell: after the ELF image on Linux, as a resource on
   Windows, and as a Mach-O segment on macOS, where data after the image breaks
@@ -185,12 +217,11 @@ the code of its stage.
 | `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | partial (the junction case runs on Windows only) |
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | done |
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
-| App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: open; Linux done) |
+| App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: CI; Linux done) |
 | Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
 | Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
 | Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
 | Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | open |
-| Plugins stay in their namespace | `krate-shell::plugin` | `TestInstallEnforcesNamespace` | open |
 | `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | done |
 | Product names cannot inject into package files | `krate-native::pkg` | `TestProductNameCannotInjectOrEscape` | open |
 
@@ -212,7 +243,7 @@ the code of its stage.
 | Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`emit` knows menus only; `memory` is open) |
 | Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
-| `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (Linux is written and not tested) |
+| `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (written, not tested) |
 | Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | partial (WebKit settings of the profiles) |
 | Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | open |
 | CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | open |
@@ -229,7 +260,7 @@ the code of its stage.
 | Go host under Delve (`--debug-go`) | `shell/godebug.go` | `NativeDebugGoHostRestart` | open |
 | Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | partial (Node in `krate-shell/tests/it/child.rs`; Bun, Deno and compiled ones have not run) |
 | SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | partial (Unix socket in `krate-shell/tests/it/child.rs`; the TCP form of Windows has not run) |
-| Native plugins | `plugin` | `plugin_test`, `NativePluginGUI` | open |
+| Native plugins (Go packages) | `plugin` | `plugin_test`, `NativePluginGUI` | dropped (section 6) |
 
 ### SDK areas (220 ids in `packages/native/sdk/ids.json`)
 
@@ -239,11 +270,11 @@ system yet.
 | Area | Ids | Go source | Go tests | Linux | macOS | Windows |
 | --- | --- | --- | --- | --- | --- | --- |
 | permission | 1 | `sdk/permission` | `permission_test` | done | partial (CI) | partial (CI) |
-| window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | partial (dropping files with the pointer has not been tried) | open | open |
+| window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | partial (dropping files with the pointer has not been tried) | partial (CI) | partial (CI) |
 | chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | open | open | open |
-| dialog | 4 | `sdk/dialog` | GUI | done | open | open |
-| menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | done | open | open |
-| clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | done | open | open |
+| dialog | 4 | `sdk/dialog` | GUI | done | partial (CI) | partial (CI) |
+| menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | done | partial (CI) | partial (CI) |
+| clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | done | partial (CI) | partial (CI) |
 | fs | 10 | `sdk/fs` | `fs_test` | done | partial (CI) | partial (CI) |
 | kv | 4 | `sdk/kv` | `kv_test` | done | partial (CI) | partial (CI) |
 | db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
@@ -251,7 +282,7 @@ system yet.
 | notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
-| app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | open | open |
+| app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | partial (CI) | partial (CI) |
 | downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI` | open | open | open |
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | open | open | open |
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | open | open | open |
@@ -274,12 +305,12 @@ system yet.
 
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
-| Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it`) |
-| Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | partial (mac/win: open; Linux done, `krate-native-platform/tests/it/views.rs`) |
+| Request bridge with streaming bodies and abort | `platform/*/scheme*`, `bridge.go` | `ServeStreamsChunks`, `GUIRequestAbort`, `GUIRequestBodyStress` | partial (mac/win: CI; Linux done, `krate-native-platform/tests/it`) |
+| Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | partial (mac/win: CI; Linux done, `krate-native-platform/tests/it`) |
+| Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | partial (mac/win: CI; Linux done, `krate-native-platform/tests/it/views.rs`) |
 | Accessibility names | `platform/*/a11y*` | `WindowIsNamedByItsTitle`, `GUIUIAWindowAndWebview*` | open |
 | Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | open |
-| Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | partial (Linux is written and not tested) |
+| Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | partial (written, not tested) |
 
 ### `krate native` commands
 
@@ -305,13 +336,14 @@ system yet.
 | `package`: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `internal/native/pkg` | `LinuxTarGzAndDeb`, `FlatpakFinishArgsFollowPermissions` | open |
 | `sign`, `notarize` | `internal/native/pkg` | `SignMacAppDeepSignsInnerFirst` | open |
 | `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
-| `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | open |
+| `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | dropped (section 6); the error for `native.plugins` is open |
 | `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | open |
 
 ### Differences from Go on purpose
 
-- Clipboard reads and dialogs never run a nested main loop: they are requests
-  whose answer completes a future.
+- On Linux, clipboard reads and dialogs never run a nested main loop: they are
+  requests whose answer completes a future. On Windows and macOS a dialog has a loop
+  of its own, in which the rest of the app goes on.
 - An image on the clipboard is offered in every format GTK can write on the
   machine, from one PNG.
 - Adding a view to a hidden window does not show the window.
@@ -322,6 +354,17 @@ system yet.
   starts itself again gives the place up first.
 - When every private place for the socket is too long there is no fallback to
   the shared temporary directory; the app starts without the lock.
+- The size of a window is that of its content on every system, in the pixels of
+  a page: what `setSize` takes is what `state` tells. Go tells the outer size on
+  Windows and macOS.
+- Menus of Windows run their keys. Go only shows them.
+- Message dialogs of Windows have the buttons the app names. File dialogs are
+  the current ones of the system and honour the hidden-files option.
+- Choosing a radio item takes the mark from the others of its group on every
+  system.
+- On Windows a window that loses the keyboard to its own page is not blurred.
+- macOS: clicking the icon of an app that shows no window brings its main
+  window back.
 - Policies for context menus belong to their window or view and go with it.
 
 ## 10. Order of work
@@ -334,7 +377,7 @@ system yet.
 4. SDK areas in the order of the table above, each with its Linux capability.
    After each batch, the matching Go end-to-end test runs with `KRATE_E2E_SHELL`.
 5. The CLI: `init`, `check`, `build`, `dev`, `test`; then `--release`,
-   packaging, signing and updates; then `doctor`, `profile`, `plugin`.
+   packaging, signing and updates; then `doctor` and `profile`.
 6. macOS and Windows layers, and the CI jobs that run the GUI tests there.
 7. Second measurement. Cut-over is a separate decision, taken when no row is
    open.

@@ -1,0 +1,330 @@
+//! Win32 and WebView2.
+//!
+//! Everything in [`Win`] happens on the main thread, which is a COM
+//! single-threaded apartment with a message loop. Win32 calls back while a
+//! call is still running (`SetWindowPos` sends `WM_SIZE` before it returns),
+//! so no `RefCell` is borrowed across one.
+
+mod clipboard;
+mod context;
+mod dialogs;
+mod menus;
+mod probe;
+mod webview;
+mod window;
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use bytes::Bytes;
+pub use probe::probe;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, DispatchMessageW, GetMessageW, MSG, PostMessageW, PostQuitMessage,
+    TranslateMessage,
+};
+use windows::core::HSTRING;
+
+use self::webview::Webview;
+use self::window::{Extra, Hwnd, QUEUED};
+use crate::clipboard::Entry;
+use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::layout::Rect;
+use crate::menu::{MenuItem, PageCommand};
+use crate::queue::Queue;
+use crate::toolkit::{Client, Core, Evaluated, Native};
+use crate::{
+    AppHandle, Error, Options, Result, ViewRef, WindowCommand, WindowOptions, WindowRef,
+    WindowState,
+};
+
+thread_local! {
+    static CORE: OnceCell<Rc<Core<Win>>> = const { OnceCell::new() };
+}
+
+static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
+/// The window that receives the wake-ups of the queue.
+static MESSAGES: AtomicIsize = AtomicIsize::new(0);
+
+pub(crate) struct Win {
+    /// The one environment of the app, so that all its webviews share one
+    /// browser process. It comes after the loop has started.
+    environment: RefCell<Option<ICoreWebView2Environment>>,
+    /// The views that wait for it.
+    waiting: RefCell<Vec<(Hwnd, ViewRef)>>,
+    extra: RefCell<HashMap<isize, Rc<Extra>>>,
+    app_id: String,
+    data: PathBuf,
+    failed: RefCell<Option<Error>>,
+    running: Cell<bool>,
+}
+
+/// The app, if it exists: windows get messages before it does.
+fn try_core() -> Option<Rc<Core<Win>>> {
+    CORE.with(|c| c.get().cloned())
+}
+
+/// Runs the body of a callback from Windows. A panic must not unwind into it.
+fn callback<T>(fallback: T, body: impl FnOnce(&Rc<Core<Win>>) -> T) -> T {
+    let Some(core) = try_core() else {
+        return fallback;
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&core))).unwrap_or(fallback)
+}
+
+/// The same for a callback of COM.
+fn com(
+    body: impl FnOnce(&Rc<Core<Win>>) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    callback(Err(E_FAIL.into()), body)
+}
+
+impl From<windows::core::Error> for Error {
+    fn from(e: windows::core::Error) -> Self {
+        Self::Failed(format!("{} (0x{:08x})", e.message(), e.code().0))
+    }
+}
+
+/// Text for Windows, which ends at the first NUL.
+fn wide(text: &str) -> HSTRING {
+    HSTRING::from(text.replace('\0', ""))
+}
+
+pub struct App(Rc<Core<Win>>);
+
+fn wake() {
+    let window = HWND(MESSAGES.load(Ordering::Acquire) as *mut _);
+    // A full queue refuses messages for a moment. Without the wake-up the
+    // work would wait for the next one, so this tries for a while.
+    for _ in 0..200 {
+        // SAFETY: posting is allowed from any thread, also to a window that
+        // is gone, which fails.
+        if unsafe { PostMessageW(Some(window), QUEUED, WPARAM(0), LPARAM(0)) }.is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("krate: the main thread takes no messages");
+}
+
+fn run_queue() {
+    if let Some(queue) = QUEUE.get() {
+        queue.run(|job| callback((), |core| job(&**core)));
+    }
+}
+
+/// `%LOCALAPPDATA%`, which a service or a stripped environment may lack.
+fn local_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+impl App {
+    pub fn new(options: Options) -> Result<Self> {
+        if QUEUE.get().is_some() {
+            return Err(Error::failed("a process has only one app"));
+        }
+        // SAFETY: called once per process, on the thread of the windows.
+        unsafe {
+            // Fails when the manifest of the program has set it already.
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            OleInitialize(None)?;
+        }
+        window::register_classes()?;
+        MESSAGES.store(window::message_window()?.0.0 as isize, Ordering::Release);
+        let queue = QUEUE
+            .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
+            .clone();
+        let native = Win {
+            environment: RefCell::default(),
+            waiting: RefCell::default(),
+            extra: RefCell::default(),
+            data: crate::wv2::data_dir(&local_data(), &options.app_id),
+            app_id: options.app_id.clone(),
+            failed: RefCell::default(),
+            running: Cell::new(false),
+        };
+        let core = Core::new(native, options, AppHandle::new(queue));
+        CORE.with(|c| c.set(core.clone()).ok());
+        Ok(Self(core))
+    }
+
+    pub fn handle(&self) -> AppHandle {
+        self.0.handle.clone()
+    }
+
+    pub fn run(self) -> Result<()> {
+        let core = self.0;
+        if let Err(e) = webview::start_environment(&core) {
+            if let Some(queue) = QUEUE.get() {
+                queue.stop();
+            }
+            return Err(e);
+        }
+        core.native.running.set(true);
+        let mut message = MSG::default();
+        // SAFETY: the message is written before it is read. -1 is an error,
+        // which cannot be handled in any other way than by ending.
+        unsafe {
+            while GetMessageW(&raw mut message, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&raw const message);
+                DispatchMessageW(&raw const message);
+            }
+        }
+        core.native.running.set(false);
+        // The windows first: closing the webviews lets the browser process
+        // write its data and end.
+        for id in core.window_ids() {
+            if let Ok(w) = core.window(id) {
+                core.native.destroy_window(&w.handle);
+            }
+        }
+        if let Some(queue) = QUEUE.get() {
+            queue.stop();
+        }
+        core.native.environment.take();
+        // SAFETY: the window is this process' own.
+        let _ = unsafe { DestroyWindow(HWND(MESSAGES.load(Ordering::Acquire) as *mut _)) };
+        core.native.failed.take().map_or(Ok(()), Err)
+    }
+}
+
+impl Win {
+    fn extra(&self, window: Hwnd) -> Option<Rc<Extra>> {
+        self.extra.borrow().get(&window.key()).cloned()
+    }
+
+    fn data(&self) -> &Path {
+        &self.data
+    }
+}
+
+impl Native for Win {
+    type Window = Hwnd;
+    type Webview = Rc<Webview>;
+    const DIVIDER: i32 = 6;
+    const SLOP: i32 = 2;
+
+    fn current() -> Rc<Core<Self>> {
+        try_core().expect("callbacks run on the main thread after App::new")
+    }
+
+    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Hwnd> {
+        self.create_window(id, options)
+    }
+
+    fn show_first(&self, window: &Hwnd) {
+        window.show_first();
+    }
+
+    fn new_webview(&self, window: &Hwnd, view: ViewRef) -> Result<Option<Rc<Webview>>> {
+        self.request_webview(*window, view)?;
+        Ok(None)
+    }
+
+    fn destroy_webview(&self, webview: Rc<Webview>) {
+        webview.close();
+    }
+
+    fn destroy_window(&self, window: &Hwnd) {
+        window.destroy();
+    }
+
+    fn command(&self, window: &Hwnd, command: &WindowCommand) {
+        self.window_command(*window, command);
+    }
+
+    fn state(&self, window: &Hwnd) -> WindowState {
+        self.window_state(*window)
+    }
+
+    fn client(&self, window: &Hwnd) -> Client {
+        window.client()
+    }
+
+    fn place(&self, webview: &Rc<Webview>, rect: Rect) {
+        webview.place(rect);
+    }
+
+    fn dividers_moved(&self, window: &Hwnd) {
+        window.repaint();
+    }
+
+    fn set_visible(&self, webview: &Rc<Webview>, visible: bool) {
+        webview.set_visible(visible);
+    }
+
+    fn focus(&self, _: &Hwnd, webview: &Rc<Webview>) {
+        webview.focus();
+    }
+
+    fn load(&self, webview: &Rc<Webview>, url: &str) {
+        webview.load(url);
+    }
+
+    fn url(&self, webview: &Rc<Webview>) -> String {
+        webview.url()
+    }
+
+    fn run(&self, webview: &Rc<Webview>, js: &str) {
+        webview.run(js, None);
+    }
+
+    fn ask(&self, webview: &Rc<Webview>, js: &str, answer: Evaluated) {
+        webview.run(js, Some(answer));
+    }
+
+    fn page_command(&self, webview: &Rc<Webview>, command: &PageCommand) -> Result<()> {
+        webview.command(command)
+    }
+
+    fn set_bar(&self, window: Option<&Hwnd>, items: &[MenuItem]) -> Result<()> {
+        window.map_or(Ok(()), |w| self.set_menu(*w, items))
+    }
+
+    fn popup(&self, id: WindowRef, window: &Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) {
+        menus::popup(id, *window, items, at);
+    }
+
+    fn file_dialog(&self, parent: Option<Hwnd>, dialog: &FileDialog, answer: Answer<Chosen>) {
+        answer(dialogs::files(parent, dialog));
+    }
+
+    fn message_dialog(
+        &self,
+        parent: Option<Hwnd>,
+        dialog: &MessageDialog,
+        answer: Answer<Pressed>,
+    ) {
+        answer(dialogs::message(parent, &self.app_id, dialog));
+    }
+
+    fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>> {
+        clipboard::read(format)
+    }
+
+    fn clipboard_formats(&self) -> Result<Vec<String>> {
+        clipboard::formats()
+    }
+
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
+        clipboard::write(&entries)
+    }
+
+    fn quit(&self) {
+        if self.running.get() {
+            // SAFETY: this is the thread of the loop.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+}

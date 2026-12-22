@@ -1,0 +1,476 @@
+//! Keys and clicks for the scenarios, sent the way the system would send them
+//! to the program in front, and a look at its windows for the log.
+
+use krate_native_platform::AppHandle;
+
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(target_os = "macos")]
+pub use mac::*;
+#[cfg(windows)]
+pub use windows_input::*;
+
+/// The keys of the scenarios are named as in X11. A chord such as
+/// `ctrl+shift+k` has its modifiers first.
+#[cfg(not(target_os = "linux"))]
+fn chord(name: &str) -> (Vec<&str>, &str) {
+    let mut parts: Vec<&str> = name.split('+').collect();
+    let key = parts.pop().expect("a key");
+    (parts, key)
+}
+
+#[cfg(not(target_os = "linux"))]
+const APPEAR: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use tokio::process::Command;
+    use tokio::time::sleep;
+
+    use super::AppHandle;
+
+    async fn xdotool(args: &[&str]) -> bool {
+        let run = Command::new("xdotool")
+            .args(args)
+            .kill_on_drop(true)
+            .output();
+        match tokio::time::timeout(Duration::from_secs(10), run).await {
+            Ok(Ok(out)) => out.status.success(),
+            _ => false,
+        }
+    }
+
+    pub async fn wait_for(_: &AppHandle, title: &str) {
+        let args = ["search", "--sync", "--onlyvisible", "--name", title];
+        let found = xdotool(&[&args[..], &["windowfocus", "--sync"]].concat()).await;
+        assert!(found, "no window {title:?}");
+        // The dialog is mapped before it takes keys.
+        sleep(Duration::from_millis(400)).await;
+    }
+
+    pub async fn keys(_: &AppHandle, keys: &[&str]) {
+        for key in keys {
+            assert!(xdotool(&["key", "--clearmodifiers", key]).await, "{key}");
+            sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    /// Chooses a file in an open dialog. A slash starts typing a path.
+    pub async fn choose(app: &AppHandle, file: &Path) {
+        keys(app, &["slash", "ctrl+a"]).await;
+        let file = file.to_string_lossy();
+        assert!(xdotool(&["type", "--delay", "15", &file]).await);
+        sleep(Duration::from_millis(300)).await;
+        keys(app, &["Return"]).await;
+    }
+
+    pub async fn right_click(_: &AppHandle, title: &str, x: i32, y: i32) {
+        // The window has no decoration of its own size here, so the click
+        // goes to a place in the window.
+        let (x, y) = (x.to_string(), y.to_string());
+        let args = ["search", "--sync", "--onlyvisible", "--name", title];
+        let click = ["mousemove", "--window", "%1", &x, &y, "click", "3"];
+        assert!(xdotool(&[&args[..], &click].concat()).await, "no click");
+    }
+
+    pub async fn describe(_: &AppHandle) -> String {
+        let run = Command::new("xdotool")
+            .args(["getactivewindow", "getwindowname"])
+            .output();
+        let name = run.await.map(|o| o.stdout).unwrap_or_default();
+        format!("active window: {}", String::from_utf8_lossy(&name).trim())
+    }
+}
+
+#[cfg(windows)]
+mod windows_input {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    use tokio::time::sleep;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::BOOL;
+
+    use super::{APPEAR, AppHandle, chord};
+
+    static MAIN: AtomicU32 = AtomicU32::new(0);
+
+    /// Remembers the thread of the windows.
+    pub fn start() {
+        // SAFETY: asks for a number.
+        MAIN.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    }
+
+    fn text(read: impl FnOnce(&mut [u16]) -> i32) -> String {
+        let mut buffer = [0u16; 512];
+        let length = read(&mut buffer).max(0) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    }
+
+    fn title(w: HWND) -> String {
+        // SAFETY: the buffer has its length.
+        text(|b| unsafe { GetWindowTextW(w, b) })
+    }
+
+    fn class(w: HWND) -> String {
+        // SAFETY: the buffer has its length.
+        text(|b| unsafe { GetClassNameW(w, b) })
+    }
+
+    fn windows() -> Vec<isize> {
+        unsafe extern "system" fn add(w: HWND, all: LPARAM) -> BOOL {
+            // SAFETY: the vector below, which outlives the call.
+            unsafe { (*(all.0 as *mut Vec<isize>)).push(w.0 as isize) };
+            BOOL(1)
+        }
+        let mut all: Vec<isize> = Vec::new();
+        // SAFETY: as above.
+        let _ = unsafe {
+            EnumThreadWindows(
+                MAIN.load(Ordering::SeqCst),
+                Some(add),
+                LPARAM(&raw mut all as isize),
+            )
+        };
+        all
+    }
+
+    fn find(wanted: &str) -> Option<isize> {
+        windows().into_iter().find(|w| {
+            let w = HWND(*w as *mut _);
+            // SAFETY: takes any handle.
+            title(w) == wanted && unsafe { IsWindowVisible(w) }.as_bool()
+        })
+    }
+
+    pub async fn wait_for(_: &AppHandle, title: &str) {
+        let end = Instant::now() + APPEAR;
+        loop {
+            if let Some(w) = find(title) {
+                // SAFETY: takes any handle.
+                let front = unsafe { SetForegroundWindow(HWND(w as *mut _)) }.as_bool();
+                println!("  window {title:?} is there, in front: {front}");
+                break;
+            }
+            assert!(Instant::now() < end, "no window {title:?}");
+            sleep(Duration::from_millis(50)).await;
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+
+    fn code(name: &str) -> VIRTUAL_KEY {
+        match name {
+            "ctrl" => VK_CONTROL,
+            "shift" => VK_SHIFT,
+            "alt" => VK_MENU,
+            "Return" => VK_RETURN,
+            "Escape" => VK_ESCAPE,
+            "Down" => VK_DOWN,
+            "Up" => VK_UP,
+            "Right" => VK_RIGHT,
+            one if one.len() == 1 => VIRTUAL_KEY(one.to_ascii_uppercase().as_bytes()[0].into()),
+            other => panic!("no key {other}"),
+        }
+    }
+
+    fn send(input: &[INPUT]) {
+        // SAFETY: the structures are complete.
+        let sent = unsafe { SendInput(input, size_of::<INPUT>() as i32) };
+        if sent as usize != input.len() {
+            println!("  only {sent} of {} inputs were taken", input.len());
+        }
+    }
+
+    fn key(key: VIRTUAL_KEY, up: bool) -> INPUT {
+        let flags = if up {
+            KEYEVENTF_KEYUP
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: flags,
+                    ..KEYBDINPUT::default()
+                },
+            },
+        }
+    }
+
+    pub async fn keys(_: &AppHandle, keys: &[&str]) {
+        for name in keys {
+            let (held, last) = chord(name);
+            let all: Vec<VIRTUAL_KEY> = held.into_iter().chain([last]).map(code).collect();
+            let down = all.iter().map(|k| key(*k, false));
+            let up = all.iter().rev().map(|k| key(*k, true));
+            send(&down.chain(up).collect::<Vec<_>>());
+            sleep(Duration::from_millis(120)).await;
+        }
+    }
+
+    /// Chooses a file in an open dialog, whose field for the name has the
+    /// keyboard.
+    pub async fn choose(app: &AppHandle, file: &Path) {
+        for unit in file.to_string_lossy().encode_utf16() {
+            for up in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+                send(&[INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wScan: unit,
+                            dwFlags: KEYEVENTF_UNICODE | up,
+                            ..KEYBDINPUT::default()
+                        },
+                    },
+                }]);
+            }
+        }
+        sleep(Duration::from_millis(500)).await;
+        keys(app, &["Return"]).await;
+    }
+
+    pub async fn right_click(_: &AppHandle, title: &str, x: i32, y: i32) {
+        let w = HWND(find(title).expect("the window") as *mut _);
+        let mut p = POINT { x, y };
+        // SAFETY: the point is changed in place.
+        unsafe {
+            let _ = ClientToScreen(w, &raw mut p);
+            SetCursorPos(p.x, p.y).expect("the pointer moves");
+        }
+        sleep(Duration::from_millis(100)).await;
+        for flags in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
+            send(&[INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        ..MOUSEINPUT::default()
+                    },
+                },
+            }]);
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub async fn describe(_: &AppHandle) -> String {
+        let mut out = String::new();
+        // SAFETY: the questions take any handle, and the structures have
+        // their size.
+        unsafe {
+            for w in windows() {
+                let w = HWND(w as *mut _);
+                let mut r = RECT::default();
+                let _ = GetWindowRect(w, &raw mut r);
+                out.push_str(&format!(
+                    "window {:?} class {} visible {} enabled {} at {},{} to {},{}\n",
+                    title(w),
+                    class(w),
+                    IsWindowVisible(w).as_bool(),
+                    IsWindowEnabled(w).as_bool(),
+                    r.left,
+                    r.top,
+                    r.right,
+                    r.bottom
+                ));
+            }
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..GUITHREADINFO::default()
+            };
+            let _ = GetGUIThreadInfo(MAIN.load(Ordering::SeqCst), &raw mut info);
+            let front = GetForegroundWindow();
+            out.push_str(&format!(
+                "in front: {:?} class {}; keyboard: class {}; menu open: {}",
+                title(front),
+                class(front),
+                class(info.hwndFocus),
+                info.flags.contains(GUI_INMENUMODE)
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
+    use objc2_app_kit::{NSApplication, NSWindow};
+    use objc2_core_foundation::CGPoint;
+    use objc2_core_graphics::{
+        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+        CGPreflightPostEventAccess,
+    };
+    use objc2_foundation::NSPoint;
+    use tokio::time::sleep;
+
+    use super::{APPEAR, AppHandle, chord};
+
+    fn app() -> Retained<NSApplication> {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        NSApplication::sharedApplication(mtm)
+    }
+
+    fn find(title: &str) -> Option<Retained<NSWindow>> {
+        let windows = app().windows();
+        let mut found = windows.iter().filter(|w| w.isVisible());
+        found.find(|w| w.title().to_string() == title)
+    }
+
+    pub async fn wait_for(handle: &AppHandle, title: &str) {
+        let end = Instant::now() + APPEAR;
+        loop {
+            let wanted = title.to_owned();
+            // An open panel belongs to another process and may show no
+            // title, so a dialog is enough.
+            let there = handle.call(move |_| {
+                let modal = app().modalWindow().is_some();
+                find(&wanted).is_some() || (modal && wanted.starts_with("krate-"))
+            });
+            if there.await.expect("running") {
+                break;
+            }
+            assert!(Instant::now() < end, "no window {title:?}");
+            sleep(Duration::from_millis(50)).await;
+        }
+        println!("  window {title:?} is there");
+        sleep(Duration::from_millis(600)).await;
+    }
+
+    /// The numbers of the keys of an American keyboard.
+    fn code(name: &str) -> u16 {
+        match name {
+            "Return" => 36,
+            "Escape" => 53,
+            "Down" => 125,
+            "Up" => 126,
+            "Right" => 124,
+            "k" => 40,
+            "w" => 13,
+            "q" => 12,
+            "l" => 37,
+            other => panic!("no key {other}"),
+        }
+    }
+
+    // Not in the functions that wait: an event must stay on its thread.
+    fn post_key(code: u16, down: bool, flags: CGEventFlags) {
+        let event = CGEvent::new_keyboard_event(None, code, down);
+        CGEvent::set_flags(event.as_deref(), flags);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+    }
+
+    fn post_click(kind: CGEventType, x: f64, y: f64) {
+        let p = CGPoint::new(x, y);
+        let event = CGEvent::new_mouse_event(None, kind, p, CGMouseButton::Right);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+    }
+
+    pub async fn keys(_: &AppHandle, keys: &[&str]) {
+        for name in keys {
+            let (held, last) = chord(name);
+            let mut flags = CGEventFlags::empty();
+            for m in held {
+                flags |= match m {
+                    "cmd" => CGEventFlags::MaskCommand,
+                    "ctrl" => CGEventFlags::MaskControl,
+                    "shift" => CGEventFlags::MaskShift,
+                    _ => CGEventFlags::MaskAlternate,
+                };
+            }
+            for down in [true, false] {
+                post_key(code(last), down, flags);
+                sleep(Duration::from_millis(30)).await;
+            }
+            sleep(Duration::from_millis(120)).await;
+        }
+    }
+
+    /// Presses a button of the panel that is open. Keys do not reach it: it
+    /// belongs to another process.
+    pub async fn panel(handle: &AppHandle, ok: bool) {
+        let done = handle.call(move |_| {
+            let Some(panel) = app().modalWindow() else {
+                return false;
+            };
+            let nobody: Option<&NSWindow> = None;
+            // SAFETY: both are actions of NSSavePanel.
+            unsafe {
+                if ok {
+                    let () = msg_send![&*panel, ok: nobody];
+                } else {
+                    let () = msg_send![&*panel, cancel: nobody];
+                }
+            }
+            true
+        });
+        assert!(done.await.expect("running"), "no panel is open");
+    }
+
+    pub async fn choose(_: &AppHandle, _: &Path) {
+        unreachable!("an open panel takes no keys of this process")
+    }
+
+    pub async fn right_click(handle: &AppHandle, title: &str, x: i32, y: i32) {
+        let title = title.to_owned();
+        let at = handle.call(move |_| {
+            let window = find(&title)?;
+            let content = window.contentView()?;
+            let p = NSPoint::new(x.into(), y.into());
+            let p = window.convertPointToScreen(content.convertPoint_toView(p, None));
+            // The system counts from the top of the main screen.
+            let screens = objc2_app_kit::NSScreen::screens(window.mtm());
+            let height = screens.firstObject()?.frame().size.height;
+            Some((p.x, height - p.y))
+        });
+        let (x, y) = at.await.expect("running").expect("the window");
+        for kind in [
+            CGEventType::MouseMoved,
+            CGEventType::RightMouseDown,
+            CGEventType::RightMouseUp,
+        ] {
+            post_click(kind, x, y);
+            sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    pub async fn describe(handle: &AppHandle) -> String {
+        let seen = handle.call(|_| {
+            let app = app();
+            let mut out = format!(
+                "active {}, may post events {}, dialog {}\n",
+                app.isActive(),
+                CGPreflightPostEventAccess(),
+                app.modalWindow().is_some()
+            );
+            for w in app.windows() {
+                let f = w.frame();
+                out.push_str(&format!(
+                    "window {:?} visible {} keyboard {} at {},{} size {}x{}\n",
+                    w.title().to_string(),
+                    w.isVisible(),
+                    w.isKeyWindow(),
+                    f.origin.x,
+                    f.origin.y,
+                    f.size.width,
+                    f.size.height
+                ));
+            }
+            out
+        });
+        seen.await.unwrap_or_else(|e| e.to_string())
+    }
+}

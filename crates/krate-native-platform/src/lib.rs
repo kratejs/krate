@@ -8,22 +8,63 @@
 pub mod clipboard;
 mod desktop;
 pub mod dialog;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod hit;
+#[cfg(any(windows, target_os = "macos", test))]
+// Each system uses its part of it, and the tests all.
+#[allow(dead_code)]
+mod keys;
 pub mod layout;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod macclip;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod main_only;
 pub mod menu;
+mod origin;
 pub mod probe;
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
+mod queue;
 mod request;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 mod restore;
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
+mod stream;
 mod system;
+#[cfg(any(windows, target_os = "macos", test))]
+// Each system uses its part of it, and the tests all.
+#[allow(dead_code)]
+mod toolkit;
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
+mod winclip;
+#[cfg(any(windows, test))]
+#[cfg_attr(test, allow(dead_code))]
+mod wv2;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as os;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as os;
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as os;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod missing;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 use missing as os;
 
 pub use desktop::{

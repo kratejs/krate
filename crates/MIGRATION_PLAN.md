@@ -24,7 +24,9 @@ intact and serve as the live compatibility oracle throughout the migration.
    `tao`/`wry` wrapper.
 5. **Go components & Go plugins removed:** Deprecated in `v0.6.0` (`dc94fb82`)
    and removed completely in the Rust version—no Go component compilation, no
-   Go plugin gRPC/SDK (`pluginsdk`), no `go:init`, and no `gohost` bridge. JS
+   Go plugin gRPC/SDK (`pluginsdk`), and no `go:init`. This includes the native
+   plugins of Krate Native, which are Go packages. Go API routes and the Go
+   host code of native apps stay, as processes of their own. JS
    plugins run via `rquickjs`, and native compiled plugins target WASM
    (`wasmtime` or `wasmi`).
 6. **Parity means meaning, not bytes:** Rust output does not have to match
@@ -2402,13 +2404,15 @@ docs included). Every command is faster in Rust.
 **Status (2026-12-22):** in progress; the Go shell still ships. The inventory,
 the design and the state of every feature are in `crates/krate-native/DESIGN.md`.
 The crates are `krate-native-proto` (wire format, manifest, permissions),
-`krate-native-platform` (windows and webviews, Linux so far) and `krate-shell`
+`krate-native-platform` (windows and webviews) and `krate-shell`
 (the binary with the TypeScript host, host children and the SDK). The Linux
-layer uses GTK 3 and WebKitGTK 4.1, opened at run time, as the Go shell does.
+layer uses GTK 3 and WebKitGTK 4.1, opened at run time, as the Go shell does;
+Windows uses WebView2 and macOS WKWebView, both through one tested core. The job
+`rust-native` opens real windows on all three systems.
 - **Status:** in progress. The feature table, crate layout and design decisions are in
   [crates/krate-native/DESIGN.md](krate-native/DESIGN.md), which replaces the
   outline below where they differ (GTK 3 with WebKitGTK 4.1 loaded at run time;
-  Go host code and native plugins stay supported, as child processes).
+  Go host code stays supported, as a child process; Go plugins are dropped).
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.
 - **Dependencies:**

@@ -8,6 +8,7 @@ use super::panes::Paned;
 use super::{Gtk, Owned, api, ask, callback, connect, context, memory, next};
 use crate::layout::Layout;
 use crate::menu::ContextPolicy;
+use crate::origin;
 use crate::restore::{PageState, clean_route};
 use crate::{
     Error, Event, ORIGIN, Result, ViewEventKind, ViewOptions, ViewRef, WindowCommand,
@@ -64,7 +65,7 @@ pub struct Window {
     pub webviews: Cell<Webviews>,
     /// The menu bar, null without one, and the keys of its items.
     pub bar: Cell<Ptr>,
-    pub accelerators: RefCell<Option<Owned>>,
+    pub(super) accelerators: RefCell<Option<Owned>>,
     pub context: RefCell<Option<ContextPolicy>>,
     /// The view that was right-clicked last.
     pub clicked: Cell<Option<ViewRef>>,
@@ -129,7 +130,7 @@ impl View {
         if !widget.is_null() {
             // SAFETY: the view is alive and owns the string.
             let url = unsafe { text((api().webkit.webkit_web_view_get_uri)(widget)) };
-            if let Some(route) = url.strip_prefix(ORIGIN).filter(|r| r.starts_with('/')) {
+            if let Some(route) = origin::route(&url) {
                 return route.to_owned();
             }
         }
@@ -563,7 +564,7 @@ unsafe extern "C" fn on_policy(_: Ptr, decision: Ptr, kind: c_int, id: Ptr) -> c
                 text((webkit.webkit_uri_request_get_uri)(request))
             }
         };
-        if kind == NAVIGATION && allowed(&url) {
+        if kind == NAVIGATION && origin::allowed(&url) {
             return 0;
         }
         // SAFETY: the decision is still open.
@@ -574,48 +575,4 @@ unsafe extern "C" fn on_policy(_: Ptr, decision: Ptr, kind: c_int, id: Ptr) -> c
         });
         1
     })
-}
-
-/// Whether an app page may load `url`: the app origin itself, documents the
-/// page made, and the blank page.
-fn allowed(url: &str) -> bool {
-    let on_origin = |url: &str| {
-        url.strip_prefix(ORIGIN)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
-    };
-    url == "about:blank" || on_origin(url) || url.strip_prefix("blob:").is_some_and(on_origin)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_app_origin_loads() {
-        for good in [
-            "krate://app",
-            "krate://app/",
-            "krate://app/tasks?x=1#y",
-            "about:blank",
-            "blob:krate://app/123",
-        ] {
-            assert!(allowed(good), "{good}");
-        }
-        for bad in [
-            "",
-            "https://example.com/",
-            "krate://application/",
-            "krate://app.evil/",
-            "krate://app:80/",
-            "krate://app@evil/",
-            "krate://other/",
-            "blob:https://example.com/1",
-            "about:srcdoc",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,x",
-        ] {
-            assert!(!allowed(bad), "{bad}");
-        }
-    }
 }

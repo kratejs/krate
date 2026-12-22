@@ -98,6 +98,15 @@ pub enum Event {
         x: i32,
         y: i32,
     },
+    /// The system asks a running app to open files, or addresses of the
+    /// schemes it is registered for. Only macOS asks this way; elsewhere they
+    /// are arguments of a second start.
+    Opened {
+        files: Vec<PathBuf>,
+        urls: Vec<String>,
+    },
+    /// The user clicked the icon of an app that shows no window. macOS only.
+    Reopened,
     /// A menu item was clicked.
     Menu {
         id: String,

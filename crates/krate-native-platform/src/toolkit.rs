@@ -1,0 +1,981 @@
+//! Windows, views and layouts for a toolkit that only places rectangles.
+//!
+//! AppKit and Win32 have no widget that lays webviews out the way an app asks
+//! for, so everything but the native calls is here, where it is tested without
+//! either of them. GTK has such widgets and its own implementation.
+//!
+//! A native call can call back at once: destroying a window tells the app of
+//! it before it returns. So no `RefCell` is borrowed across one.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::time::Duration;
+
+use bytes::Bytes;
+
+use crate::clipboard::Entry;
+use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::layout::{Axis, Divider, Layout, Rect};
+use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::origin;
+use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
+use crate::{
+    AppHandle, Desktop, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
+    WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
+};
+
+/// How long the pages of a window that is released have to tell their state.
+const WAIT: Duration = Duration::from_millis(1500);
+
+pub(crate) type Evaluated = Box<dyn FnOnce(String)>;
+
+/// The space for the views of a window, in the units of the toolkit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Client {
+    pub width: i32,
+    pub height: i32,
+    /// Units for each pixel of a page.
+    pub scale: f64,
+}
+
+/// What the toolkit does. Sizes and positions of views are in its own units,
+/// those of windows in the pixels of a page.
+pub(crate) trait Native: Sized + 'static {
+    type Window: Clone;
+    type Webview: Clone;
+    /// The width of a divider between views, in the pixels of a page.
+    const DIVIDER: i32;
+    /// How far beside a divider a pointer still grabs it.
+    const SLOP: i32;
+    /// The app has one menu bar, not each window its own.
+    const ONE_BAR: bool = false;
+
+    /// The app, on the main thread.
+    fn current() -> Rc<Core<Self>>;
+
+    /// Creates a window that is not shown yet.
+    fn new_window(&self, id: WindowRef, options: &WindowOptions) -> Result<Self::Window>;
+    fn show_first(&self, window: &Self::Window);
+    /// Creates a webview, or starts to: then it is `None`, and
+    /// [`Core::webview_ready`] gets it.
+    fn new_webview(&self, window: &Self::Window, view: ViewRef) -> Result<Option<Self::Webview>>;
+    /// Ends the requests of a webview and frees it.
+    fn destroy_webview(&self, webview: Self::Webview);
+    /// Calls [`Core::window_gone`], now or soon.
+    fn destroy_window(&self, window: &Self::Window);
+    /// Any command but `Close`, `SetPreventClose` and `Release`.
+    fn command(&self, window: &Self::Window, command: &WindowCommand);
+    fn state(&self, window: &Self::Window) -> WindowState;
+    fn client(&self, window: &Self::Window) -> Client;
+    fn place(&self, webview: &Self::Webview, rect: Rect);
+    /// The space between the views has to be drawn again.
+    fn dividers_moved(&self, window: &Self::Window);
+    /// The page can be seen, or no more.
+    fn set_visible(&self, _webview: &Self::Webview, _visible: bool) {}
+    fn focus(&self, window: &Self::Window, webview: &Self::Webview);
+    fn load(&self, webview: &Self::Webview, url: &str);
+    fn url(&self, webview: &Self::Webview) -> String;
+    fn run(&self, webview: &Self::Webview, js: &str);
+    /// Runs JavaScript that makes a string. The answer is empty when it
+    /// failed.
+    fn ask(&self, webview: &Self::Webview, js: &str, answer: Evaluated);
+
+    fn page_command(&self, webview: &Self::Webview, command: &PageCommand) -> Result<()>;
+    /// Shows a menu bar in a window, or in the app with [`Self::ONE_BAR`].
+    fn set_bar(&self, window: Option<&Self::Window>, items: &[MenuItem]) -> Result<()>;
+    /// Shows a menu until the user chooses. This, like the dialogs, may run
+    /// an event loop.
+    fn popup(
+        &self,
+        id: WindowRef,
+        window: &Self::Window,
+        items: &[MenuItem],
+        at: Option<(i32, i32)>,
+    );
+    fn file_dialog(
+        &self,
+        parent: Option<Self::Window>,
+        dialog: &FileDialog,
+        answer: Answer<Chosen>,
+    );
+    fn message_dialog(
+        &self,
+        parent: Option<Self::Window>,
+        dialog: &MessageDialog,
+        answer: Answer<Pressed>,
+    );
+    fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>>;
+    fn clipboard_formats(&self) -> Result<Vec<String>>;
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()>;
+    /// Ends the event loop.
+    fn quit(&self);
+}
+
+/// One view: a place in the window's layout, and the webview that fills it.
+pub(crate) struct View<N: Native> {
+    pub id: ViewRef,
+    webview: RefCell<Option<N::Webview>>,
+    /// What the page was asked to show, or where it was when it was released.
+    state: RefCell<PageState>,
+    /// Runs when the page that comes back has loaded.
+    scroll: RefCell<Option<String>>,
+    /// Scripts for a page that is not there yet.
+    pending: RefCell<Vec<String>>,
+    loaded: Cell<bool>,
+    placed: Cell<Option<Rect>>,
+    context: RefCell<Option<ContextPolicy>>,
+}
+
+/// Whether a window has its webviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Webviews {
+    Live,
+    /// Hidden, and waiting for its pages to tell where they are. The number
+    /// is that of this release, because a window can be shown meanwhile.
+    Leaving(u64),
+    Gone,
+}
+
+pub(crate) struct Window<N: Native> {
+    pub id: WindowRef,
+    pub handle: N::Window,
+    /// The first one is the primary view. It lives as long as the window.
+    views: RefCell<Vec<Rc<View<N>>>>,
+    layout: RefCell<Layout<ViewRef>>,
+    webviews: Cell<Webviews>,
+    /// The pages that have not told where they are, with the route the
+    /// webview reports.
+    leaving: RefCell<HashMap<ViewRef, String>>,
+    dividers: RefCell<Vec<Divider>>,
+    /// The divider the pointer holds.
+    held: RefCell<Option<String>>,
+    context: RefCell<Option<ContextPolicy>>,
+    /// The view that was right-clicked last.
+    clicked: Cell<Option<ViewRef>>,
+    prevent_close: Cell<bool>,
+    hidden: Cell<bool>,
+}
+
+pub(crate) struct Core<N: Native> {
+    pub native: N,
+    pub options: Options,
+    pub handle: AppHandle,
+    windows: RefCell<BTreeMap<WindowRef, Rc<Window<N>>>>,
+    next_window: Cell<u64>,
+    next_view: Cell<u64>,
+    next_round: Cell<u64>,
+    app_menu: RefCell<Vec<MenuItem>>,
+    context: RefCell<ContextPolicy>,
+}
+
+fn next(counter: &Cell<u64>) -> u64 {
+    counter.replace(counter.get() + 1)
+}
+
+/// A rectangle in the toolkit's units. The edges are rounded, not the sizes,
+/// so that neighbours keep touching.
+fn scaled(r: Rect, scale: f64, client: Client) -> Rect {
+    // The sizes of a window are far below the limits of either type.
+    let edge = |at: i32, end: i32| ((f64::from(at) * scale).round() as i32).clamp(0, end);
+    let far = |at: i32, bound: i32, end: i32| if at >= bound { end } else { edge(at, end) };
+    let logical = unscaled(client);
+    let (x, y) = (edge(r.x, client.width), edge(r.y, client.height));
+    let right = far(r.x + r.width, logical.width, client.width);
+    let bottom = far(r.y + r.height, logical.height, client.height);
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// The client area in the pixels of a page.
+fn unscaled(c: Client) -> Rect {
+    let size = |n: i32| (f64::from(n) / c.scale).round() as i32;
+    Rect::new(0, 0, size(c.width), size(c.height))
+}
+
+impl<N: Native> View<N> {
+    fn new(id: ViewRef, path: &str) -> Rc<Self> {
+        Rc::new(Self {
+            id,
+            webview: RefCell::default(),
+            state: RefCell::new(PageState {
+                route: clean_route(path),
+                ..PageState::default()
+            }),
+            scroll: RefCell::default(),
+            pending: RefCell::default(),
+            loaded: Cell::new(false),
+            placed: Cell::new(None),
+            context: RefCell::default(),
+        })
+    }
+
+    pub fn webview(&self) -> Option<N::Webview> {
+        self.webview.borrow().clone()
+    }
+}
+
+impl<N: Native> Window<N> {
+    fn views(&self) -> Vec<Rc<View<N>>> {
+        self.views.borrow().clone()
+    }
+
+    fn view(&self, id: ViewRef) -> Option<Rc<View<N>>> {
+        self.views.borrow().iter().find(|v| v.id == id).cloned()
+    }
+
+    fn primary(&self) -> Rc<View<N>> {
+        self.views.borrow()[0].clone()
+    }
+
+    fn webviews(&self) -> Vec<N::Webview> {
+        self.views().iter().filter_map(|v| v.webview()).collect()
+    }
+}
+
+impl<N: Native> Core<N> {
+    pub fn new(native: N, options: Options, handle: AppHandle) -> Rc<Self> {
+        Rc::new(Self {
+            native,
+            options,
+            handle,
+            windows: RefCell::default(),
+            next_window: Cell::new(1),
+            next_view: Cell::new(1),
+            next_round: Cell::new(1),
+            app_menu: RefCell::default(),
+            context: RefCell::default(),
+        })
+    }
+
+    pub fn emit(&self, event: Event) {
+        (self.options.on_event)(self, event);
+    }
+
+    fn window_event(&self, window: WindowRef, kind: WindowEventKind) {
+        self.emit(Event::Window { window, kind });
+    }
+
+    fn view_event(&self, view: ViewRef, kind: ViewEventKind, path: String) {
+        self.emit(Event::View { view, kind, path });
+    }
+
+    pub fn window(&self, id: WindowRef) -> Result<Rc<Window<N>>> {
+        self.windows.borrow().get(&id).cloned().ok_or(Error::Closed)
+    }
+
+    pub fn window_ids(&self) -> Vec<WindowRef> {
+        self.windows.borrow().keys().copied().collect()
+    }
+
+    pub fn view(&self, id: ViewRef) -> Result<(Rc<Window<N>>, Rc<View<N>>)> {
+        self.windows
+            .borrow()
+            .values()
+            .find_map(|w| Some((w.clone(), w.view(id)?)))
+            .ok_or(Error::Closed)
+    }
+
+    /// The window, unless it has given its webviews up.
+    fn with_webviews(&self, id: WindowRef) -> Result<Rc<Window<N>>> {
+        let w = self.window(id)?;
+        if w.webviews.get() == Webviews::Live {
+            Ok(w)
+        } else {
+            Err(Error::failed("the window is released; show it first"))
+        }
+    }
+
+    fn route(&self, v: &View<N>) -> String {
+        let url = v.webview().map(|w| self.native.url(&w)).unwrap_or_default();
+        match origin::route(&url) {
+            Some(route) => route.to_owned(),
+            None => v.state.borrow().route.clone(),
+        }
+    }
+
+    fn open(&self, v: &View<N>) {
+        if let Some(webview) = v.webview() {
+            let url = format!("{ORIGIN}{}", v.state.borrow().route);
+            self.native.load(&webview, &url);
+        }
+    }
+
+    // Webviews.
+
+    fn create(&self, w: &Window<N>, v: &View<N>) -> Result<()> {
+        if let Some(webview) = self.native.new_webview(&w.handle, v.id)? {
+            self.adopt(w, v, webview);
+        }
+        Ok(())
+    }
+
+    fn adopt(&self, w: &Window<N>, v: &View<N>, webview: N::Webview) {
+        v.webview.replace(Some(webview));
+        v.placed.set(None);
+        v.loaded.set(false);
+        self.arrange(w);
+        self.open(v);
+        // The window may have the keyboard already, without a page to type in.
+        let main = w.primary().id == v.id;
+        if let Some(webview) = v.webview().filter(|_| main) {
+            if self.native.state(&w.handle).focused {
+                self.native.focus(&w.handle, &webview);
+            }
+        }
+    }
+
+    /// A webview that was asked for is there, or cannot be had.
+    pub fn webview_ready(&self, view: ViewRef, made: Result<N::Webview>) {
+        let found = self.view(view);
+        match (found, made) {
+            (Ok((w, v)), Ok(webview)) => {
+                // Released, or released and shown again, while it was made.
+                if w.webviews.get() == Webviews::Gone || v.webview().is_some() {
+                    self.native.destroy_webview(webview);
+                } else {
+                    self.adopt(&w, &v, webview);
+                }
+            }
+            (Err(_), Ok(webview)) => self.native.destroy_webview(webview),
+            (Ok((w, _)), Err(e)) => {
+                eprintln!("krate: a webview could not be created: {e}");
+                if w.primary().id == view {
+                    self.native.destroy_window(&w.handle);
+                } else {
+                    // It can only fail when the view is on its way out.
+                    let _ = self.drop_pane(view, ViewEventKind::Closed);
+                }
+            }
+            (Err(_), Err(_)) => {}
+        }
+    }
+
+    /// A page finished loading.
+    pub fn page_loaded(&self, view: ViewRef) {
+        let Ok((_, v)) = self.view(view) else { return };
+        let Some(webview) = v.webview() else { return };
+        v.loaded.set(true);
+        let mut scripts: Vec<String> = v.scroll.take().into_iter().collect();
+        scripts.extend(v.pending.take());
+        for js in scripts {
+            self.native.run(&webview, &js);
+        }
+        let route = self.route(&v);
+        self.view_event(view, ViewEventKind::Navigated, route);
+    }
+
+    /// `window.close()` in a page: a side view goes away, the primary one
+    /// takes its window with it.
+    pub fn page_closed(&self, view: ViewRef) {
+        // Not from inside a callback of the webview that is destroyed.
+        self.handle.post(move |_| {
+            let core = N::current();
+            let Ok((w, _)) = core.view(view) else { return };
+            if w.primary().id == view {
+                core.close(&w);
+            } else {
+                let _ = core.drop_pane(view, ViewEventKind::Closed);
+            }
+        });
+    }
+
+    pub fn navigation_blocked(&self, view: ViewRef, url: String) {
+        self.emit(Event::NavigationBlocked { view, url });
+    }
+
+    // Layouts.
+
+    /// Gives every webview its rectangle. This runs for each step of a
+    /// resize, so only what moved is touched.
+    fn arrange(&self, w: &Window<N>) {
+        if w.webviews.get() == Webviews::Gone {
+            return;
+        }
+        let client = self.native.client(&w.handle);
+        if client.width <= 0 || client.height <= 0 {
+            return;
+        }
+        let layout = w.layout.borrow().arrange(unscaled(client), N::DIVIDER);
+        for (view, rect) in layout.panes {
+            let Some(v) = w.view(view) else { continue };
+            let Some(webview) = v.webview() else { continue };
+            let rect = scaled(rect, client.scale, client);
+            if v.placed.replace(Some(rect)) != Some(rect) {
+                self.native.place(&webview, rect);
+            }
+        }
+        let old = w.dividers.replace(layout.dividers);
+        if old != *w.dividers.borrow() {
+            self.native.dividers_moved(&w.handle);
+        }
+    }
+
+    pub fn resized(&self, id: WindowRef) {
+        if let Ok(w) = self.window(id) {
+            self.arrange(&w);
+        }
+    }
+
+    /// The dividers of a window, in the toolkit's units.
+    pub fn dividers(&self, id: WindowRef) -> Vec<(Axis, Rect)> {
+        let Ok(w) = self.window(id) else {
+            return Vec::new();
+        };
+        let client = self.native.client(&w.handle);
+        w.dividers
+            .borrow()
+            .iter()
+            .map(|d| (d.axis, scaled(d.rect, client.scale, client)))
+            .collect()
+    }
+
+    /// The divider under the pointer, which is at a position in the toolkit's
+    /// units.
+    pub fn divider_at(&self, id: WindowRef, x: i32, y: i32) -> Option<Divider> {
+        let w = self.window(id).ok()?;
+        if w.webviews.get() == Webviews::Gone {
+            return None;
+        }
+        let (x, y) = self.pointer(&w, x, y);
+        let layout = Layout::arrange(&*w.layout.borrow(), self.bounds(&w), N::DIVIDER);
+        layout.divider_at(x, y, N::SLOP).cloned()
+    }
+
+    fn bounds(&self, w: &Window<N>) -> Rect {
+        unscaled(self.native.client(&w.handle))
+    }
+
+    fn pointer(&self, w: &Window<N>, x: i32, y: i32) -> (i32, i32) {
+        let scale = self.native.client(&w.handle).scale;
+        let at = |n: i32| (f64::from(n) / scale).round() as i32;
+        (at(x), at(y))
+    }
+
+    /// The pointer went down. Tells whether it grabbed a divider.
+    pub fn grab_divider(&self, id: WindowRef, x: i32, y: i32) -> bool {
+        let Some(divider) = self.divider_at(id, x, y) else {
+            return false;
+        };
+        self.window(id)
+            .is_ok_and(|w| w.held.replace(Some(divider.path)).is_none())
+    }
+
+    /// Moves the divider the pointer holds. Tells whether it holds one.
+    pub fn drag_divider(&self, id: WindowRef, x: i32, y: i32) -> bool {
+        let Ok(w) = self.window(id) else { return false };
+        let Some(path) = w.held.borrow().clone() else {
+            return false;
+        };
+        let Some(divider) = w.dividers.borrow().iter().find(|d| d.path == path).cloned() else {
+            // The layout changed under the pointer.
+            w.held.take();
+            return false;
+        };
+        let (x, y) = self.pointer(&w, x, y);
+        let to = match divider.axis {
+            Axis::Horizontal => x,
+            Axis::Vertical => y,
+        };
+        let bounds = self.bounds(&w);
+        let moved = w.layout.borrow_mut().drag(bounds, N::DIVIDER, &path, to);
+        if moved.is_ok() {
+            self.arrange(&w);
+        }
+        true
+    }
+
+    /// The pointer went up. Tells whether it held a divider.
+    pub fn drop_divider(&self, id: WindowRef) -> bool {
+        self.window(id).is_ok_and(|w| w.held.take().is_some())
+    }
+
+    fn change_layout(&self, w: &Window<N>, layout: Layout<ViewRef>) -> Result<()> {
+        let views: Vec<ViewRef> = w.views().iter().map(|v| v.id).collect();
+        layout.validate(&views).map_err(Error::Failed)?;
+        w.layout.replace(layout);
+        self.arrange(w);
+        Ok(())
+    }
+
+    fn drop_pane(&self, view: ViewRef, kind: ViewEventKind) -> Result<()> {
+        let (w, v) = self.view(view)?;
+        let w = self.with_webviews(w.id)?;
+        if w.primary().id == view {
+            return Err(Error::failed(
+                "the primary view cannot be removed; close the window instead",
+            ));
+        }
+        let layout = w.layout.borrow().without_view(&view);
+        let layout = layout.map_err(Error::Failed)?;
+        w.views.borrow_mut().retain(|v| v.id != view);
+        if let Some(webview) = v.webview.take() {
+            self.native.destroy_webview(webview);
+        }
+        self.change_layout(&w, layout)?;
+        self.view_event(view, kind, String::new());
+        Ok(())
+    }
+
+    // Windows.
+
+    /// Closes the window, or releases it when the app keeps its last one.
+    fn close(&self, w: &Window<N>) {
+        if self.parks(w) {
+            self.release(w);
+        } else {
+            self.native.destroy_window(&w.handle);
+        }
+    }
+
+    /// Whether closing `w` releases it instead: with `keep_alive` the last
+    /// window with webviews stays, so that it can be shown again. No more than
+    /// one window is kept, so a long-running app does not collect them.
+    fn parks(&self, w: &Window<N>) -> bool {
+        self.options.keep_alive
+            && w.webviews.get() == Webviews::Live
+            && self.windows.borrow().values().all(|o| o.id == w.id)
+    }
+
+    /// The close button of the window. The toolkit must not close it itself.
+    pub fn close_requested(&self, id: WindowRef) {
+        let Ok(w) = self.window(id) else { return };
+        if w.prevent_close.get() {
+            self.window_event(id, WindowEventKind::CloseRequested);
+        } else {
+            self.close(&w);
+        }
+    }
+
+    /// The window is being destroyed.
+    pub fn window_gone(&self, id: WindowRef) {
+        let Some(w) = self.windows.borrow_mut().remove(&id) else {
+            return;
+        };
+        let views = w.views();
+        for webview in views.iter().filter_map(|v| v.webview.take()) {
+            self.native.destroy_webview(webview);
+        }
+        // The views first: with the window, their ids are free again.
+        for v in &views {
+            self.view_event(v.id, ViewEventKind::Closed, String::new());
+        }
+        self.window_event(id, WindowEventKind::Closed);
+        if self.windows.borrow().is_empty() && !self.options.keep_alive {
+            self.native.quit();
+        }
+    }
+
+    pub fn focus_changed(&self, id: WindowRef, focused: bool) {
+        if self.window(id).is_ok() {
+            let kind = if focused {
+                WindowEventKind::Focus
+            } else {
+                WindowEventKind::Blur
+            };
+            self.window_event(id, kind);
+        }
+    }
+
+    /// The window was hidden or minimized, or can be seen again.
+    pub fn visible_changed(&self, id: WindowRef, visible: bool) {
+        let Ok(w) = self.window(id) else { return };
+        if w.hidden.replace(!visible) != visible {
+            return;
+        }
+        for webview in w.webviews() {
+            if !visible {
+                self.native.run(&webview, MEMORY_PRESSURE);
+            }
+            self.native.set_visible(&webview, visible);
+        }
+    }
+
+    // Release and restore.
+
+    /// Hides the window and frees its webviews once every page told where it
+    /// is. A page that does not answer comes back on its route.
+    fn release(&self, w: &Window<N>) {
+        if w.webviews.get() != Webviews::Live {
+            return;
+        }
+        let round = next(&self.next_round);
+        w.webviews.set(Webviews::Leaving(round));
+        self.native.command(&w.handle, &WindowCommand::Hide);
+        let live: Vec<(ViewRef, N::Webview)> = w
+            .views()
+            .iter()
+            .filter_map(|v| Some((v.id, v.webview()?)))
+            .collect();
+        let routes = w
+            .views()
+            .iter()
+            .filter(|v| v.webview().is_some())
+            .map(|v| (v.id, self.route(v)))
+            .collect();
+        w.leaving.replace(routes);
+        if live.is_empty() {
+            self.released(w);
+            return;
+        }
+        let id = w.id;
+        for (view, webview) in live {
+            let answer = move |text: String| N::current().settle(id, round, view, &text);
+            self.native.ask(&webview, READ_STATE, Box::new(answer));
+        }
+        let handle = self.handle.clone();
+        self.options.runtime.spawn(async move {
+            tokio::time::sleep(WAIT).await;
+            handle.post(move |_| {
+                let core = N::current();
+                let Ok(w) = core.window(id) else { return };
+                let late: Vec<ViewRef> = w.leaving.borrow().keys().copied().collect();
+                for view in late {
+                    core.settle(id, round, view, "");
+                }
+            });
+        });
+    }
+
+    /// One page told where it is.
+    fn settle(&self, id: WindowRef, round: u64, view: ViewRef, answer: &str) {
+        let Ok(w) = self.window(id) else { return };
+        // Shown again meanwhile.
+        if w.webviews.get() != Webviews::Leaving(round) {
+            return;
+        }
+        let Some(route) = w.leaving.borrow_mut().remove(&view) else {
+            return;
+        };
+        if let Some(v) = w.view(view) {
+            v.state.replace(PageState::parse(answer, &route));
+        }
+        if w.leaving.borrow().is_empty() {
+            self.released(&w);
+        }
+    }
+
+    fn released(&self, w: &Window<N>) {
+        w.webviews.set(Webviews::Gone);
+        for v in w.views() {
+            if let Some(webview) = v.webview.take() {
+                self.native.destroy_webview(webview);
+            }
+        }
+        self.window_event(w.id, WindowEventKind::Released);
+    }
+
+    /// Gives a released window its webviews back, or stops a release that
+    /// still waits for the pages.
+    fn revive(&self, w: &Window<N>) -> Result<()> {
+        let gone = w.webviews.replace(Webviews::Live) == Webviews::Gone;
+        if !gone {
+            return Ok(());
+        }
+        for v in w.views() {
+            v.scroll.replace(v.state.borrow().scroll_script());
+            if let Err(e) = self.create(w, &v) {
+                w.webviews.set(Webviews::Gone);
+                for v in w.views() {
+                    if let Some(webview) = v.webview.take() {
+                        self.native.destroy_webview(webview);
+                    }
+                }
+                return Err(Error::failed(format!("the pages cannot come back: {e}")));
+            }
+        }
+        self.window_event(w.id, WindowEventKind::Restored);
+        Ok(())
+    }
+
+    // Menus.
+
+    pub fn menu_clicked(&self, id: String, window: Option<WindowRef>, checked: bool) {
+        self.emit(Event::Menu {
+            id,
+            window,
+            checked,
+        });
+    }
+
+    /// A right click in a view, and what it does: the policy of the view, of
+    /// its window or of the app.
+    pub fn right_clicked(&self, view: ViewRef) -> ContextPolicy {
+        let Ok((w, v)) = self.view(view) else {
+            return ContextPolicy::default();
+        };
+        w.clicked.set(Some(view));
+        let own = v.context.borrow().clone();
+        own.or_else(|| w.context.borrow().clone())
+            .unwrap_or_else(|| self.context.borrow().clone())
+    }
+
+    /// The webview that takes the keyboard when the window gets it: the one
+    /// that had it last, or the first.
+    pub fn webview_for_focus(&self, id: WindowRef, last: Option<ViewRef>) -> Option<N::Webview> {
+        let w = self.window(id).ok()?;
+        let last = last.and_then(|v| w.view(v)?.webview());
+        last.or_else(|| w.primary().webview())
+    }
+
+    pub fn webviews(&self, id: WindowRef) -> Vec<N::Webview> {
+        self.window(id).map(|w| w.webviews()).unwrap_or_default()
+    }
+
+    /// Where a view is in its window, in the toolkit's units.
+    pub fn place_of(&self, view: ViewRef) -> Rect {
+        let found = self.view(view).ok();
+        found.and_then(|(_, v)| v.placed.get()).unwrap_or_default()
+    }
+
+    /// The window a dialog belongs to. One that is gone has none.
+    fn parent(&self, id: Option<WindowRef>) -> Option<N::Window> {
+        Some(self.window(id?).ok()?.handle.clone())
+    }
+}
+
+impl<N: Native> Desktop for Core<N> {
+    fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)> {
+        options.chrome.validate().map_err(Error::Failed)?;
+        let id = WindowRef(next(&self.next_window));
+        let handle = self.native.new_window(id, &options)?;
+        let view = View::new(ViewRef(next(&self.next_view)), &options.path);
+        let w = Rc::new(Window {
+            id,
+            handle,
+            layout: RefCell::new(Layout::pane(view.id)),
+            views: RefCell::new(vec![view.clone()]),
+            webviews: Cell::new(Webviews::Live),
+            leaving: RefCell::default(),
+            dividers: RefCell::default(),
+            held: RefCell::default(),
+            context: RefCell::default(),
+            clicked: Cell::new(None),
+            prevent_close: Cell::new(false),
+            hidden: Cell::new(false),
+        });
+        self.windows.borrow_mut().insert(id, w.clone());
+        let menu = self.app_menu.borrow().clone();
+        let made = if menu.is_empty() || N::ONE_BAR {
+            Ok(())
+        } else {
+            self.native.set_bar(Some(&w.handle), &menu)
+        };
+        self.native.show_first(&w.handle);
+        if let Err(e) = made.and_then(|()| self.create(&w, &view)) {
+            // Nobody has heard of the window.
+            self.windows.borrow_mut().remove(&id);
+            self.native.destroy_window(&w.handle);
+            return Err(e);
+        }
+        Ok((id, view.id))
+    }
+
+    fn control(&self, window: WindowRef, command: WindowCommand) -> Result<()> {
+        use WindowCommand as C;
+        let w = self.window(window)?;
+        match command {
+            C::Close => self.close(&w),
+            C::SetPreventClose(on) => w.prevent_close.set(on),
+            C::Release => self.release(&w),
+            C::Show | C::Focus => {
+                self.revive(&w)?;
+                self.native.command(&w.handle, &command);
+                self.visible_changed(window, true);
+            }
+            C::Hide => {
+                self.native.command(&w.handle, &command);
+                self.visible_changed(window, false);
+            }
+            command => self.native.command(&w.handle, &command),
+        }
+        Ok(())
+    }
+
+    fn window_state(&self, window: WindowRef) -> Result<WindowState> {
+        Ok(self.native.state(&self.window(window)?.handle))
+    }
+
+    fn add_view(&self, window: WindowRef, o: ViewOptions) -> Result<ViewRef> {
+        let w = self.with_webviews(window)?;
+        // The layout first: it may refuse, and nothing exists yet.
+        let id = ViewRef(self.next_view.get());
+        let layout = w.layout.borrow().with_view(&o.beside, id, o.at);
+        let layout = layout.map_err(Error::Failed)?;
+        next(&self.next_view);
+        let view = View::new(id, &o.path);
+        w.views.borrow_mut().push(view.clone());
+        if let Err(e) = self.change_layout(&w, layout) {
+            w.views.borrow_mut().retain(|v| v.id != id);
+            return Err(e);
+        }
+        if let Err(e) = self.create(&w, &view) {
+            let layout = w.layout.borrow().without_view(&id);
+            w.views.borrow_mut().retain(|v| v.id != id);
+            self.change_layout(&w, layout.map_err(Error::Failed)?)?;
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    fn remove_view(&self, view: ViewRef) -> Result<()> {
+        self.drop_pane(view, ViewEventKind::Removed)
+    }
+
+    fn focus_view(&self, view: ViewRef) -> Result<()> {
+        let (w, v) = self.view(view)?;
+        self.with_webviews(w.id)?;
+        if let Some(webview) = v.webview() {
+            self.native.focus(&w.handle, &webview);
+        }
+        Ok(())
+    }
+
+    fn view_path(&self, view: ViewRef) -> Result<String> {
+        Ok(self.route(&*self.view(view)?.1))
+    }
+
+    fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()> {
+        let w = self.with_webviews(window)?;
+        self.change_layout(&w, layout)
+    }
+
+    fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>> {
+        let w = self.window(window)?;
+        let mut layout = w.layout.borrow().clone();
+        // A ratio that a minimum size overrules is told as it is seen.
+        let client = self.native.client(&w.handle);
+        if client.width > 0 && client.height > 0 {
+            layout.settle(unscaled(client), N::DIVIDER);
+        }
+        Ok(layout)
+    }
+
+    fn navigate(&self, view: ViewRef, path: &str) -> Result<()> {
+        let (_, v) = self.view(view)?;
+        v.scroll.take();
+        v.state.replace(PageState {
+            route: clean_route(path),
+            ..PageState::default()
+        });
+        self.open(&v);
+        Ok(())
+    }
+
+    fn eval(&self, view: ViewRef, js: &str) -> Result<()> {
+        let (w, v) = self.view(view)?;
+        if w.webviews.get() == Webviews::Gone {
+            return Err(Error::failed("the window is released; show it first"));
+        }
+        match v.webview().filter(|_| v.loaded.get()) {
+            Some(webview) => self.native.run(&webview, js),
+            None => v.pending.borrow_mut().push(js.to_owned()),
+        }
+        Ok(())
+    }
+
+    fn file_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: FileDialog,
+        answer: Answer<Chosen>,
+    ) -> Result<()> {
+        self.handle.post(move |_| {
+            let core = N::current();
+            core.native
+                .file_dialog(core.parent(parent), &dialog, answer);
+        });
+        Ok(())
+    }
+
+    fn message_dialog(
+        &self,
+        parent: Option<WindowRef>,
+        dialog: MessageDialog,
+        answer: Answer<Pressed>,
+    ) -> Result<()> {
+        self.handle.post(move |_| {
+            let core = N::current();
+            let parent = core.parent(parent);
+            core.native.message_dialog(parent, &dialog, answer);
+        });
+        Ok(())
+    }
+
+    fn set_app_menu(&self, items: Vec<MenuItem>) -> Result<()> {
+        self.app_menu.replace(items.clone());
+        if N::ONE_BAR {
+            return self.native.set_bar(None, &items);
+        }
+        for id in self.window_ids() {
+            if let Ok(w) = self.window(id) {
+                self.native.set_bar(Some(&w.handle), &items)?;
+                // The bar takes its space from the views.
+                self.arrange(&w);
+            }
+        }
+        Ok(())
+    }
+
+    fn popup_menu(
+        &self,
+        window: WindowRef,
+        items: Vec<MenuItem>,
+        at: Option<(i32, i32)>,
+    ) -> Result<()> {
+        self.window(window)?;
+        if items.is_empty() {
+            return Err(Error::failed("the menu is empty"));
+        }
+        self.handle.post(move |_| {
+            let core = N::current();
+            if let Ok(w) = core.window(window) {
+                core.native.popup(window, &w.handle, &items, at);
+            }
+        });
+        Ok(())
+    }
+
+    fn set_context_menu(&self, of: ContextOf, policy: ContextPolicy) -> Result<()> {
+        match of {
+            ContextOf::App => drop(self.context.replace(policy)),
+            ContextOf::Window(w) => drop(self.window(w)?.context.replace(Some(policy))),
+            ContextOf::View(v) => drop(self.view(v)?.1.context.replace(Some(policy))),
+        }
+        Ok(())
+    }
+
+    fn page_command(&self, window: WindowRef, command: PageCommand) -> Result<()> {
+        let w = self.window(window)?;
+        if command == PageCommand::Inspect && !self.options.debug {
+            return Err(Error::Unsupported("the inspector".into()));
+        }
+        let clicked = w.clicked.get().and_then(|id| w.view(id));
+        let webview = clicked
+            .and_then(|v| v.webview())
+            .or_else(|| w.primary().webview())
+            .ok_or_else(|| Error::failed("the window has no webview"))?;
+        self.native.page_command(&webview, &command)
+    }
+
+    fn read_clipboard(&self, format: &str, answer: Answer<Option<Bytes>>) -> Result<()> {
+        answer(self.native.read_clipboard(format)?);
+        Ok(())
+    }
+
+    fn clipboard_formats(&self, answer: Answer<Vec<String>>) -> Result<()> {
+        answer(self.native.clipboard_formats()?);
+        Ok(())
+    }
+
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
+        self.native.write_clipboard(entries)
+    }
+
+    fn quit(&self) {
+        self.native.quit();
+    }
+}
+
+#[cfg(test)]
+#[path = "toolkit_tests.rs"]
+mod tests;

@@ -29,7 +29,7 @@ pub fn system_info() -> SystemInfo {
         },
         version: version(),
         hostname: hostname(),
-        locale: None,
+        locale: locale(),
     }
 }
 
@@ -47,10 +47,59 @@ fn version() -> String {
         .unwrap_or_default()
 }
 
-/// Comes with the window layers of the other systems.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn version() -> String {
+    let mut v = windows::Win32::System::SystemInformation::OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>()
+            as u32,
+        ..Default::default()
+    };
+    // The documented call answers with the version a program was made for.
+    // SAFETY: the structure has the size it says.
+    let _ = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&raw mut v) };
+    format!(
+        "{}.{}.{}",
+        v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn version() -> String {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    let mut out = format!("{}.{}", v.majorVersion, v.minorVersion);
+    if v.patchVersion != 0 {
+        out.push_str(&format!(".{}", v.patchVersion));
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn version() -> String {
     String::new()
+}
+
+#[cfg(windows)]
+fn locale() -> Option<String> {
+    let mut name = [0u16; windows::Win32::System::SystemServices::LOCALE_NAME_MAX_LENGTH as usize];
+    // SAFETY: the buffer has the length the call takes.
+    let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut name) };
+    let n = usize::try_from(n).ok()?.checked_sub(1)?;
+    Some(String::from_utf16_lossy(&name[..n]))
+}
+
+/// The region the user chose, such as `en_US` or `en_US@rg=gbzzzz`.
+#[cfg(target_os = "macos")]
+fn locale() -> Option<String> {
+    let id = objc2_foundation::NSLocale::currentLocale()
+        .localeIdentifier()
+        .to_string();
+    let name = id.split(['@', '.']).next()?.replace('_', "-");
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn locale() -> Option<String> {
+    None
 }
 
 #[cfg(unix)]

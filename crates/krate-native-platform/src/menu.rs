@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(windows, test))]
+use crate::keys::Accelerator;
 use crate::{ViewRef, WindowRef};
 
 /// The number is what pages send.
@@ -71,6 +73,104 @@ pub fn label(text: &str, mark: Option<(char, &str)>) -> String {
         }
     }
     out
+}
+
+/// The items of a menu that can be clicked, by number: in the order of the
+/// tree, without separators and items that open another menu. For toolkits
+/// that tell of a click by a number and leave the marks to the app.
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Debug, Default)]
+pub(crate) struct Commands(Vec<Command>);
+
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Debug)]
+struct Command {
+    id: String,
+    kind: ItemKind,
+    checked: bool,
+    /// The radio items next to each other share one.
+    group: usize,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl Commands {
+    pub fn new(items: &[MenuItem]) -> Self {
+        let mut all = Self::default();
+        all.add(items, &mut 0);
+        all
+    }
+
+    fn add(&mut self, items: &[MenuItem], group: &mut usize) {
+        let mut last = ItemKind::Separator;
+        for item in items {
+            if item.kind != ItemKind::Radio || last != ItemKind::Radio {
+                *group += 1;
+            }
+            last = item.kind;
+            if item.is_submenu() {
+                self.add(&item.submenu, group);
+            } else if item.kind != ItemKind::Separator {
+                self.0.push(Command {
+                    id: item.id.clone(),
+                    kind: item.kind,
+                    checked: item.checked,
+                    group: *group,
+                });
+            }
+        }
+    }
+
+    /// The keys of the items that can be clicked, with their numbers.
+    #[cfg(any(windows, test))]
+    pub fn keys(items: &[MenuItem]) -> Vec<(Accelerator, usize)> {
+        fn add(
+            items: &[MenuItem],
+            next: &mut usize,
+            on: bool,
+            keys: &mut Vec<(Accelerator, usize)>,
+        ) {
+            for item in items {
+                let on = on && !item.disabled;
+                if item.is_submenu() {
+                    add(&item.submenu, next, on, keys);
+                } else if item.kind != ItemKind::Separator {
+                    let key = Accelerator::parse(&item.accelerator);
+                    keys.extend(key.filter(|_| on).map(|key| (key, *next)));
+                    *next += 1;
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        add(items, &mut 0, true, &mut keys);
+        keys
+    }
+
+    /// The id and the new state of an item that was clicked, and every mark
+    /// that changes with it.
+    pub fn click(&mut self, number: usize) -> Option<(String, bool, Vec<(usize, bool)>)> {
+        let (kind, group, was) = {
+            let c = self.0.get(number)?;
+            (c.kind, c.group, c.checked)
+        };
+        let mut marks = Vec::new();
+        match kind {
+            ItemKind::Check => marks.push((number, !was)),
+            ItemKind::Radio => {
+                for (i, c) in self.0.iter().enumerate() {
+                    if c.kind == ItemKind::Radio && c.group == group && c.checked != (i == number) {
+                        marks.push((i, i == number));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (i, checked) in &marks {
+            self.0[*i].checked = *checked;
+        }
+        let c = &self.0[number];
+        let toggles = matches!(kind, ItemKind::Check | ItemKind::Radio);
+        Some((c.id.clone(), toggles && c.checked, marks))
+    }
 }
 
 /// What a right click in a webview does.
@@ -163,5 +263,40 @@ mod tests {
         assert_eq!(items[1].kind, ItemKind::Separator);
         assert!(items[2].is_submenu() && !items[0].is_submenu());
         assert_eq!(items[2].depth(), 2);
+    }
+
+    #[test]
+    fn clicks_move_the_marks() {
+        let items: Vec<MenuItem> = serde_json::from_str(
+            r#"[{"id":"a"},{"kind":3},{"label":"S","submenu":[
+                {"id":"wrap","kind":1},
+                {"id":"s","kind":2,"checked":true},{"id":"m","kind":2},{"kind":3},
+                {"id":"x","kind":2,"checked":true}
+            ]},{"id":"z","kind":2,"checked":true}]"#,
+        )
+        .expect("items");
+        let mut c = Commands::new(&items);
+        assert_eq!(c.click(0), Some(("a".into(), false, vec![])));
+        assert_eq!(c.click(1), Some(("wrap".into(), true, vec![(1, true)])));
+        assert_eq!(c.click(1), Some(("wrap".into(), false, vec![(1, false)])));
+        let marks = vec![(2, false), (3, true)];
+        assert_eq!(c.click(3), Some(("m".into(), true, marks)));
+        assert_eq!(c.click(3), Some(("m".into(), true, vec![])));
+        assert_eq!(c.click(4), Some(("x".into(), true, vec![])));
+        assert_eq!(c.click(6), None);
+    }
+
+    #[test]
+    fn only_items_that_can_be_clicked_have_keys() {
+        let items: Vec<MenuItem> = serde_json::from_str(
+            r#"[{"accelerator":"Ctrl+A"},{"kind":3,"accelerator":"Ctrl+B"},
+                {"submenu":[{"accelerator":"Ctrl+C","disabled":true},{"accelerator":"Ctrl+D"}]},
+                {"disabled":true,"submenu":[{"accelerator":"Ctrl+E"}]},{"accelerator":"Ctrl+F"}]"#,
+        )
+        .expect("items");
+        let keys = Commands::keys(&items);
+        let keys: Vec<(String, usize)> = keys.iter().map(|(k, n)| (k.text(), *n)).collect();
+        let want = [("Ctrl+A", 0), ("Ctrl+D", 2), ("Ctrl+F", 4)];
+        assert_eq!(keys, want.map(|(k, n)| (k.to_owned(), n)));
     }
 }
