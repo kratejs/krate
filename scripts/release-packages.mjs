@@ -20,6 +20,7 @@ export const releasePackages = [
   'components',
   'plugin',
   'ts-plugin',
+  'tsconfig',
   'base-docs-theme',
   'simple-docs-theme',
   'auth',

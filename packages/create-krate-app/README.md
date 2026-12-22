@@ -112,9 +112,9 @@ variables for `.env`, lines for `.gitignore`).
 A ready-to-run Krate project:
 
 - `krate.config.ts` - Krate configuration
-- `tsconfig.json` - TypeScript config with `@/*` path aliases
+- `tsconfig.json` - extends `@krate/tsconfig`, with `@/*` path aliases
 - `package.json` - `dev`, `build`, `serve`, `check` and `typecheck` scripts, with
-  `@krate/core`, `@krate/runtime`, `@krate/components` and `@krate/ts-plugin`
+  `@krate/core`, `@krate/runtime`, `@krate/components`, `@krate/ts-plugin` and `@krate/tsconfig`
   (plus `@types/react` in the `react` template)
 - `src/pages/` - file-based routes (`index.tsx`, `about.tsx`), a `_layout.tsx`
   shell and a `404.tsx` page

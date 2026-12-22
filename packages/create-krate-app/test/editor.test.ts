@@ -80,6 +80,9 @@ describe.each([
       copyFileSync(join(plugin, 'dist', 'plugin.js'), join(installed, 'plugin.js'));
       writeFileSync(join(installed, 'package.json'), '{"name":"@krate/ts-plugin","version":"0.0.0","main":"index.js"}');
       copyFileSync(join(template, 'tsconfig.json'), join(app, 'tsconfig.json'));
+      const shared = join(app, 'node_modules', '@krate', 'tsconfig');
+      mkdirSync(shared);
+      for (const file of ['package.json', 'tsconfig.json']) copyFileSync(join(packages, 'tsconfig', file), join(shared, file));
       mkdirSync(join(app, 'src'));
       const file = join(app, 'src', 'stats.tsx');
       writeFileSync(file, '@server\nexport function Stats() { return null; }\nexport const real: string = 1;\n');

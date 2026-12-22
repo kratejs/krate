@@ -34,7 +34,7 @@ import { platformFor, spawnPlan } from './smoke-helpers.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 // The packages the scaffolded projects build with.
-const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'base-docs-theme', 'core'];
+const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'tsconfig', 'base-docs-theme', 'core'];
 const addonDirs = [...templateDirs, 'auth'];
 // Each entry is [name, scaffolder, its options]. The projects are made by the
 // scaffolders themselves, in a folder whose path has a space and a letter

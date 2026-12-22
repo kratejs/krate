@@ -20,4 +20,5 @@ var krateReleases = []krateRelease{
 	{Name: "@krate/simple-docs-theme", Dir: "simple-docs-theme", Version: "0.1.0"},
 	{Name: "@krate/three", Dir: "three", Version: "0.1.0"},
 	{Name: "@krate/ts-plugin", Dir: "ts-plugin", Version: "0.1.0"},
+	{Name: "@krate/tsconfig", Dir: "tsconfig", Version: "0.1.0"},
 }

@@ -66,7 +66,8 @@ describe('templates', () => {
       expect(read(dest, 'src/krate-react.d.ts')).toContain('import "@krate/runtime/react-types";');
       const pkg = JSON.parse(read(dest, 'package.json'));
       expect(pkg.devDependencies['@types/react']).toMatch(/^\^19/);
-      expect(JSON.parse(read(dest, 'tsconfig.json')).compilerOptions.jsxImportSource).toBe('@krate/runtime');
+      expect(JSON.parse(read(dest, 'tsconfig.json')).extends).toBe('@krate/tsconfig');
+      expect(pkg.devDependencies['@krate/tsconfig']).toBe('^0.5.0');
       expect(read(dest, 'AGENTS.md')).toContain('Typechecking works out of the box');
       for (const page of ['index', 'about', '404', '_layout']) {
         expect(read(dest, `src/pages/${page}.tsx`)).not.toMatch(/\bclass=/);
