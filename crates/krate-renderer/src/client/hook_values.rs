@@ -95,13 +95,6 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    /// Lifts every hook call of an expression.
-    pub(super) fn lift(&mut self, e: &mut Expression<'a>, out: &mut Vec<Statement<'a>>) {
-        if self.calls_hook(|f| f.visit_expression(e)) {
-            Lift { lw: self, out }.visit_expression(e);
-        }
-    }
-
     /// Lifts every hook call of a statement.
     pub(super) fn lift_statement(&mut self, s: &mut Statement<'a>, out: &mut Vec<Statement<'a>>) {
         if self.statement_calls_hook(s) {

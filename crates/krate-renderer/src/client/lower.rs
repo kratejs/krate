@@ -1298,7 +1298,7 @@ impl<'a, 's> Lower<'a, 's> {
             };
             let value = match r.argument.take() {
                 Some(e) => match kind {
-                    RenderKind::Hook => self.hook_return(e, out),
+                    RenderKind::Hook => self.hook_return(e),
                     _ => {
                         let element = is_intrinsic_element(&e);
                         self.list_row_root = std::mem::take(&mut self.row_key_pending);
@@ -1357,11 +1357,7 @@ impl<'a, 's> Lower<'a, 's> {
 
     /// The value a custom hook returns: React computes it on every render,
     /// so anything but a constant or a function is derived.
-    fn hook_return(
-        &mut self,
-        mut e: Expression<'a>,
-        out: &mut Vec<Statement<'a>>,
-    ) -> Expression<'a> {
+    fn hook_return(&mut self, mut e: Expression<'a>) -> Expression<'a> {
         // `return useContext(Ctx)`: a lifted call is a getter, and stable
         // values (a ref, a callback) are returned as they are.
         match e.without_parentheses_mut() {
