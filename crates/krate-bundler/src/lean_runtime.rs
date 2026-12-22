@@ -29,9 +29,17 @@ pub enum Feature {
     /// Controlled fields and onChange/onBeforeInput: the form part of
     /// events.js.
     Controls,
+    /// `createResource(source, fetcher, options)`: resource-options.js,
+    /// reached from one line of resource.js.
+    ResourceOptions,
 }
 
-pub const ALL: [Feature; 3] = [Feature::Persist, Feature::Refs, Feature::Controls];
+pub const ALL: [Feature; 4] = [
+    Feature::Persist,
+    Feature::Refs,
+    Feature::Controls,
+    Feature::ResourceOptions,
+];
 
 impl Feature {
     fn file(self) -> &'static str {
@@ -39,6 +47,7 @@ impl Feature {
             Feature::Persist => "storage.js",
             Feature::Refs => "refs.js",
             Feature::Controls => "events.js",
+            Feature::ResourceOptions => "resource.js",
         }
     }
 
@@ -64,6 +73,7 @@ impl Feature {
                 "useImperativeHandle",
             ],
             Feature::Controls => &["krateControl", "krateSetControl"],
+            Feature::ResourceOptions => &["optionResource", "invalidateResources"],
         }
     }
 
@@ -96,6 +106,8 @@ impl Feature {
                 }) || named(&|s| s.contains("Change") || s.contains("BeforeInput"))
                     || ident(&|s| self.exports().contains(&s))
             }
+            // Calls with options are found by the scan.
+            Feature::ResourceOptions => named(&|s| self.exports().contains(&s)),
         }
     }
 }
@@ -147,6 +159,13 @@ fn is_element_call(name: &str) -> bool {
 struct Scan {
     names: Names,
     dynamic: BTreeSet<Feature>,
+    /// Mentions of createResource less its calls without options: more
+    /// than none means a call with options, or a use the build cannot read.
+    resources: i32,
+}
+
+fn is_resource(name: &str) -> bool {
+    name.trim_start_matches('$') == "createResource"
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for Scan {
@@ -167,23 +186,28 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
 
     fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
         self.names.keys.insert(m.property.name.to_string());
+        self.resources += i32::from(is_resource(&m.property.name));
         oxc_ast_visit::walk::walk_static_member_expression(self, m);
     }
 
     fn visit_computed_member_expression(&mut self, m: &oxc_ast::ast::ComputedMemberExpression<'a>) {
         if let Some(n) = m.static_property_name().and_then(|n| n.as_str()) {
             self.names.keys.insert(n.to_owned());
+            self.resources += i32::from(is_resource(n));
         }
         oxc_ast_visit::walk::walk_computed_member_expression(self, m);
     }
 
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
         self.names.idents.insert(id.name.to_string());
+        self.resources += i32::from(is_resource(&id.name));
     }
 
     fn visit_import_specifier(&mut self, s: &oxc_ast::ast::ImportSpecifier<'a>) {
         self.names.idents.insert(s.imported.name().to_string());
         self.names.idents.insert(s.local.name.to_string());
+        // Under another name its calls are not recognised.
+        self.resources += i32::from(is_resource(&s.imported.name()) && !is_resource(&s.local.name));
     }
 
     fn visit_call_expression(&mut self, c: &oxc_ast::ast::CallExpression<'a>) {
@@ -209,6 +233,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
             {
                 self.dynamic.insert(Feature::Persist);
             }
+            if is_resource(name)
+                && c.arguments.len() <= 2
+                && !c.arguments.iter().any(Argument::is_spread)
+            {
+                self.resources -= 1;
+            }
         }
         oxc_ast_visit::walk::walk_call_expression(self, c);
     }
@@ -227,8 +257,12 @@ fn scan(text: &str) -> Option<Scan> {
             let mut s = Scan {
                 names: Names::default(),
                 dynamic: BTreeSet::new(),
+                resources: 0,
             };
             s.visit_program(&ret.program);
+            if s.resources > 0 {
+                s.dynamic.insert(Feature::ResourceOptions);
+            }
             return Some(s);
         }
         None
@@ -287,7 +321,14 @@ fn used_by_one_helper(helper: &str) -> Option<Feature> {
 pub fn used_by_runtime_module(file: &str, text: &str) -> BTreeSet<Feature> {
     if matches!(
         file,
-        "dom.js" | "signal.js" | "slots.js" | "storage.js" | "refs.js" | "events.js"
+        "dom.js"
+            | "signal.js"
+            | "slots.js"
+            | "storage.js"
+            | "refs.js"
+            | "events.js"
+            | "resource.js"
+            | "resource-options.js"
     ) {
         return BTreeSet::new();
     }
@@ -349,6 +390,25 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
                 "{head}\n// Form-control semantics, left out (see the build's lean runtime).\n{text_types}\nfunction track() {{}}\nfunction changePlugin() {{}}\nfunction beforeInputPlugin() {{}}\nexport function krateSetControl() {{ {fail} }}\nexport function krateControl() {{ {fail} }}\n",
                 fail = fail("form-control support")
             ))
+        }
+        Feature::ResourceOptions => {
+            // An older runtime has no options.
+            if !has_word(original, "optionResource") {
+                return Some(original.to_owned());
+            }
+            let head = "createResource(source, fetcher, options)";
+            let test = "if (options)";
+            let call = "return optionResource(source, fetcher, options);";
+            let at = original.find(call)?;
+            let from = original[..at].trim_end().strip_suffix(test)?.len();
+            let code = format!("{}{}", &original[..from], &original[at + call.len()..]);
+            let code: String = code
+                .lines()
+                .filter(|l| !(l.starts_with("import ") && l.contains("optionResource")))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            (code.contains(head) && !has_word(&code, "optionResource"))
+                .then(|| code.replace(head, "createResource(source, fetcher)"))
         }
     }
 }
@@ -502,6 +562,35 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
     }
 
     #[test]
+    fn resources_with_options_keep_the_options_module() {
+        let options = BTreeSet::from([Feature::ResourceOptions]);
+        assert!(used_by("const [u] = createResource(id, load);").is_empty());
+        assert!(
+            used_by("const [u] = $$createResource(id, load); K.createResource(id, load)")
+                .is_empty()
+        );
+        assert!(used_by("import { createResource } from 'k'; createResource(id, load)").is_empty());
+        for code in [
+            "createResource(id, load, { key: 'user' })",
+            "createResource(id, load, opts)",
+            "createResource(...args)",
+            "K.createResource(id, load, opts)",
+            "const make = createResource; make(id, load, opts)",
+            "const make = K['createResource'];",
+            "import { createResource as make } from 'k'; make(id, load, opts)",
+            "createResource(a, b); createResource(a, b, c)",
+            "invalidateResources('user')",
+        ] {
+            assert_eq!(used_by(code), options, "{code}");
+        }
+        let old = "export function createResource(source, fetcher) {}\n";
+        assert_eq!(
+            stand_in(Feature::ResourceOptions, old).as_deref(),
+            Some(old)
+        );
+    }
+
+    #[test]
     fn the_event_system_keeps_everything_but_form_controls() {
         let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/runtime/dist");
         let Ok(events) = std::fs::read_to_string(dist.join("events.js")) else {
@@ -511,9 +600,13 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
         let lean = stand_in(Feature::Controls, &events).expect("events.js has the form part");
         assert!(lean.contains("export function krateOn(") && lean.contains("const TEXT_TYPES = "));
         assert!(!lean.contains("function radioGroup(") && !lean.contains("function setSelect("));
+        let resource = std::fs::read_to_string(dist.join("resource.js")).unwrap();
+        let lean = stand_in(Feature::ResourceOptions, &resource).unwrap();
+        assert!(!lean.contains("resource-options.js") && !lean.contains("(options)"));
         for f in ALL {
             let original = std::fs::read_to_string(dist.join(f.file())).unwrap();
             let lean = stand_in(f, &original).unwrap();
+            assert!(scan(&lean).is_some(), "{f:?} does not parse");
             // Every export of the runtime module is still exported.
             for line in original.lines() {
                 if let Some(rest) = line.strip_prefix("export function ") {

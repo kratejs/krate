@@ -118,6 +118,9 @@ pub struct Evaluator<'a, 's> {
     pure_since: Option<u64>,
     /// Arrays being joined, for cycle detection.
     pub(crate) joining: Vec<*const ()>,
+    /// Text that stands for a value known later (see [`Self::set_stand_in`]).
+    stand_in: Option<(&'static str, bool)>,
+    examined: std::cell::Cell<bool>,
     /// The call expression being evaluated, reported to host functions.
     pub(crate) call_span: oxc_span::Span,
     /// Symbols whose calls never mutate their arguments.
@@ -160,6 +163,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             epoch: 0,
             pure_since: None,
             joining: Vec::new(),
+            stand_in: None,
+            examined: Default::default(),
             call_span: oxc_span::Span::default(),
             pure_callees: FxHashSet::default(),
         };
@@ -818,6 +823,31 @@ impl<'a, 's> Evaluator<'a, 's> {
         }
     }
 
+    /// Strings containing `mark` stand for a value the build does not know
+    /// and that is put in their place later (a param of a route's fallback
+    /// template). `maybe_empty`: that value may be the empty string.
+    pub fn set_stand_in(&mut self, mark: &'static str, maybe_empty: bool) {
+        self.stand_in = Some((mark, maybe_empty));
+    }
+
+    /// Whether code did more with a stand-in than write it out or join it
+    /// to other text: it compared it, looked it up or took it apart, so
+    /// what it made of it is wrong for the value itself.
+    pub fn examined_stand_in(&self) -> bool {
+        self.examined.get()
+    }
+
+    /// Notes that code depends on what a string says.
+    #[inline]
+    pub(crate) fn examine(&self, v: &Value<'a>) {
+        if let Some((mark, _)) = self.stand_in
+            && let Value::String(s) = v
+            && s.contains(mark)
+        {
+            self.examined.set(true);
+        }
+    }
+
     pub(crate) fn known(&self, v: &Value<'a>) -> R<'a, ()> {
         if v.is_unknown() {
             Err(self.decline("unknown value"))
@@ -827,6 +857,9 @@ impl<'a, 's> Evaluator<'a, 's> {
     }
 
     pub(crate) fn to_boolean(&self, v: &Value<'a>) -> R<'a, bool> {
+        if matches!(self.stand_in, Some((_, true))) {
+            self.examine(v);
+        }
         Ok(match v {
             Value::Undefined | Value::Null => false,
             Value::Bool(b) => *b,
@@ -903,6 +936,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     }
 
     pub(crate) fn to_number(&mut self, v: &Value<'a>) -> R<'a, f64> {
+        self.examine(v);
         Ok(match v {
             Value::Undefined => f64::NAN,
             Value::Null => 0.0,
@@ -948,6 +982,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     }
 
     pub(crate) fn to_property_key(&mut self, v: &Value<'a>) -> R<'a, JsStr<'a>> {
+        self.examine(v);
         match v {
             Value::String(s) => Ok(s.clone()),
             Value::Number(n) => Ok(self.alloc_number_str(*n)),
@@ -994,6 +1029,9 @@ impl<'a, 's> Evaluator<'a, 's> {
             Value::Number(_) => Value::Intrinsic(Intrinsic::NumberPrototype),
             Value::BigInt(_) => Value::Intrinsic(Intrinsic::BigIntPrototype),
             Value::String(s) => {
+                if !matches!(key.as_str(), "toString" | "valueOf" | "concat") {
+                    self.examine(base);
+                }
                 if key.as_str() == "length" {
                     return Ok(Value::Number(utf16_len(s) as f64));
                 }

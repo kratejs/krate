@@ -21,8 +21,10 @@ use krate_diag::{Diagnostic, Severity};
 use krate_serve::body::{self, Body, Response};
 use krate_serve::server::App;
 use krate_serve::shell::Shell;
+use krate_serve::sidecar::LogSink;
 use krate_serve::site::{
-    BoxFuture, Intercept, Mode, Page, Params, Prepare, Resolved, RoutePattern, ServerParts, Site,
+    BoxFuture, HostNews, HostOutput, Intercept, Mode, Page, Params, Prepare, Resolved,
+    RoutePattern, ServerParts, Site,
 };
 use tokio::sync::watch;
 
@@ -146,6 +148,7 @@ pub struct Inner {
     /// URL path to the entry key that answers it.
     resolved: Mutex<HashMap<String, Option<String>>>,
     server: ServerParts,
+    proxy: Option<crate::proxy::Proxy>,
     pub server_inputs: Mutex<BTreeSet<PathBuf>>,
     pub app: OnceLock<Weak<App>>,
     out: PathBuf,
@@ -175,6 +178,8 @@ pub struct Inner {
     pub restart: tokio::sync::watch::Sender<bool>,
     /// The file watcher, for the files pages read outside the project.
     watcher: OnceLock<crate::watch::Watcher>,
+    /// The compiler of the Rust API routes.
+    pub(crate) rust: crate::rustapi::Compiler,
 }
 
 /// The dev server's site. Cloning shares the state.
@@ -189,6 +194,8 @@ pub struct SiteOptions {
     pub limits: Limits,
     pub slots: usize,
     pub verbose: bool,
+    /// `devServer.proxy`.
+    pub proxy: Option<crate::proxy::Proxy>,
 }
 
 impl DevSite {
@@ -200,6 +207,7 @@ impl DevSite {
             entries: Mutex::default(),
             resolved: Mutex::default(),
             server: opts.server,
+            proxy: opts.proxy,
             server_inputs: Mutex::new(opts.server_inputs),
             app: OnceLock::new(),
             out,
@@ -221,6 +229,7 @@ impl DevSite {
             rt: tokio::runtime::Handle::current(),
             restart: tokio::sync::watch::channel(false).0,
             watcher: OnceLock::new(),
+            rust: Default::default(),
             session,
             hub,
         }))
@@ -272,6 +281,7 @@ fn is_site_file(path: &str) -> bool {
             | "/llms-full.txt"
     ) || path.starts_with("/docs/data/")
         || path.starts_with("/docs/search/")
+        || path.starts_with("/docs/") && path.ends_with("/index.md")
         || is_metadata_file(path)
 }
 
@@ -377,7 +387,7 @@ impl Inner {
         }
     }
 
-    fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
+    pub(crate) fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
         if let Some(w) = self.watcher.get() {
             w.watch_outside(inputs);
         }
@@ -1305,18 +1315,28 @@ impl Inner {
         self.hub.reload(None, false);
     }
 
-    /// Go compile errors: shown in every tab until a build succeeds.
-    pub(crate) fn set_go_errors(&self, d: Vec<Diagnostic>) {
+    /// Compile errors of an API host (`go` or `rust`): shown in the terminal
+    /// and in every tab until a build succeeds.
+    pub(crate) fn api_errors(&self, key: &str, label: &str, d: &[Diagnostic], took: Duration) {
+        self.hub.event(
+            Event::new(Mark::Failed, label, "failed").took(took),
+            &format!("  {C_RED}{label} Compilation Error{C_RESET}"),
+        );
+        self.report(d);
+        self.show_api_errors(key, label, d);
+    }
+
+    pub(crate) fn show_api_errors(&self, key: &str, label: &str, d: &[Diagnostic]) {
         let err = serde_json::json!({
             "kind": "server",
-            "source": "Go API",
+            "source": label,
             "message": d.first().map_or_else(String::new, |x| x.message.clone()),
             "detail": d.iter().map(diag_line).collect::<Vec<_>>().join("\n"),
         });
-        self.hub.server_error("go", err);
+        self.hub.server_error(key, err);
         self.hub.send(
             Kind::BuildError,
-            serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+            serde_json::json!({ "diagnostics": diag_json(d, &self.session) }),
             |_| true,
         );
     }
@@ -1332,11 +1352,13 @@ impl Inner {
         match res {
             Ok(Ok(built)) => {
                 self.hub.clear_server_error("go");
-                let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+                let Some(app) = self.app() else {
                     return;
                 };
-                match (&app.go, built) {
-                    (Some(g), Some(_)) => match g.restart().await {
+                if built.is_none() {
+                    app.go.stop().await;
+                } else {
+                    match app.go.restart().await {
                         Ok(n) => self.hub.event(
                             Event::new(
                                 Mark::Change,
@@ -1347,44 +1369,47 @@ impl Inner {
                             &format!("  * Go API sidecar restarted ({n} routes)"),
                         ),
                         Err(e) => self.hub.log("go", &format!("  ! Go API: {e}"), true),
-                    },
-                    (None, Some(_)) => {
-                        // The first Go route: the server starts its host.
-                        let _ = self.restart.send(true);
                     }
-                    (Some(g), None) => g.stop().await,
-                    (None, None) => {}
                 }
                 self.hub.reload(None, false);
             }
-            Ok(Err(d)) => {
-                self.hub.event(
-                    Event::new(Mark::Failed, "Go API", "failed").took(started.elapsed()),
-                    &format!("  {C_RED}Go API Compilation Error{C_RESET}"),
-                );
-                self.report(&d);
-                self.set_go_errors(d);
-            }
+            Ok(Err(d)) => self.api_errors("go", "Go API", &d, started.elapsed()),
             Err(_) => {}
         }
     }
 
-    /// Restarts the Go API host (restart-sidecar `go`); false when there
-    /// is none.
-    pub(crate) async fn restart_go(&self) -> bool {
-        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+    /// Restarts an API host (restart-sidecar `go` or `rust`); false when it
+    /// does not run.
+    pub(crate) fn restart_api_host(&self, target: &str) -> bool {
+        let Some(app) = self.app() else {
             return false;
         };
-        let Some(g) = app.go.clone() else {
-            return false;
+        let (go, label) = match target {
+            "go" if app.go.active() => (true, "Go API"),
+            "rust" if app.rust.active() => (false, "Rust API"),
+            _ => return false,
         };
-        let hub = self.hub.clone();
+        let (hub, src) = (self.hub.clone(), target.to_owned());
         tokio::spawn(async move {
-            if let Err(e) = g.restart().await {
-                hub.log("go", &format!("  ! Go API: {e}"), true);
+            let done = if go {
+                app.go.restart().await
+            } else {
+                app.rust.restart().await
+            };
+            match done {
+                Ok(_) => hub.event(
+                    Event::new(Mark::Restart, label, "restarted from the overlay"),
+                    &format!("  * {label} host restarted from the overlay"),
+                ),
+                Err(e) => hub.log(&src, &format!("  ! {label}: {e}"), true),
             }
         });
         true
+    }
+
+    /// The server's state, while it runs.
+    pub(crate) fn app(&self) -> Option<Arc<App>> {
+        self.app.get()?.upgrade()
     }
 
     /// A changed config that does not load: said here and in open tabs, while
@@ -1418,7 +1443,7 @@ impl Inner {
     }
 
     /// Prints diagnostics, and keeps them for the overlay's log panel.
-    fn report(&self, diags: &[Diagnostic]) {
+    pub(crate) fn report(&self, diags: &[Diagnostic]) {
         if !diags.is_empty() {
             let text = krate_diag::report::for_terminal(self.session.root(), diags);
             self.hub.log("krate", text.trim_end(), true);
@@ -2115,6 +2140,31 @@ where
     out
 }
 
+/// Console lines of a server process, by its log source.
+fn log_of(hub: &Arc<Hub>, src: &str) -> LogSink {
+    let hub = Arc::downgrade(hub);
+    let src = src.to_owned();
+    Arc::new(move |text: &str, stderr: bool| match hub.upgrade() {
+        Some(h) => h.log(&src, text, stderr),
+        None if stderr => krate_diag::errln!("{text}"),
+        None => krate_diag::outln!("{text}"),
+    })
+}
+
+/// An API host exited by itself, or is back.
+fn host_news(hub: &Hub, label: &str, news: HostNews) {
+    match news {
+        HostNews::Exited(how) => hub.event(
+            Event::new(Mark::Failed, label, format!("exited, {how}")),
+            &format!("  [krate] the {label} host exited ({how}); restarting"),
+        ),
+        HostNews::Back => hub.event(
+            Event::new(Mark::Restart, label, "restarted"),
+            &format!("  * {label} host restarted"),
+        ),
+    }
+}
+
 impl Site for DevSite {
     fn out_dir(&self) -> &Path {
         &self.0.out
@@ -2245,20 +2295,25 @@ impl Site for DevSite {
 
     /// The sidecar's lines reach the overlay's log panel as `ssr` (Go's
     /// attachSidecarOutput); the terminal and dev log get them as before.
-    fn sidecar_log(&self) -> Option<krate_serve::sidecar::LogSink> {
-        self.sidecar_log_for("ssr")
+    fn sidecar_log(&self) -> Option<LogSink> {
+        Some(log_of(&self.0.hub, "ssr"))
     }
 
-    fn sidecar_log_for(&self, src: &str) -> Option<krate_serve::sidecar::LogSink> {
+    fn api_host_output(&self, language: &str) -> HostOutput {
+        let label = if language == "go" {
+            "Go API"
+        } else {
+            "Rust API"
+        };
         let hub = Arc::downgrade(&self.0.hub);
-        let src = src.to_owned();
-        Some(Arc::new(move |text: &str, stderr: bool| {
-            match hub.upgrade() {
-                Some(h) => h.log(&src, text, stderr),
-                None if stderr => krate_diag::errln!("{text}"),
-                None => krate_diag::outln!("{text}"),
-            }
-        }))
+        HostOutput {
+            log: Some(log_of(&self.0.hub, language)),
+            news: Some(Arc::new(move |news| {
+                if let Some(h) = hub.upgrade() {
+                    host_news(&h, label, news);
+                }
+            })),
+        }
     }
 
     fn intercept(&self, req: Request<hyper::body::Incoming>) -> Intercept {
@@ -2272,7 +2327,13 @@ impl Site for DevSite {
                 | "/__krate/open"
         ) || crate::devapi::is_endpoint(path);
         if !endpoint {
-            return Intercept::Pass(req);
+            let Some(proxy) = &self.0.proxy else {
+                return Intercept::Pass(req);
+            };
+            return match proxy.answer(req) {
+                Ok(answer) => Intercept::Answer(answer),
+                Err(req) => Intercept::Pass(req),
+            };
         }
         let inner = self.0.clone();
         Intercept::Answer(Box::pin(async move {

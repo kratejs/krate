@@ -150,3 +150,87 @@ export default function Page() {
     );
     assert_clean(&r);
 }
+
+/// A resource that is read under `<Suspense>` shows the fallback until it
+/// has loaded, in the built HTML and in the browser, wherever it was made.
+#[test]
+fn a_loading_resource_suspends_its_boundary() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let root = project("resource-suspense");
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"suspense-fixture","private":true,"type":"module"}"#,
+    );
+    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createResource, createSignal, Suspense } from '@krate/runtime';
+const load = (id: unknown) => new Promise<string>((ok) => setTimeout(() => ok('data' + id), 2500));
+const [shared] = createResource('S', load);
+function Child(props: { options?: object }) {
+  const [r] = createResource('C', load, props.options as {});
+  return <b>{r()}</b>;
+}
+export default function Page() {
+  const [id, setId] = createSignal(1);
+  const [own] = createResource(id, load);
+  return (
+    <main>
+      <p id="child"><Suspense fallback={<i>wait</i>}><Child /></Suspense></p>
+      <p id="options"><Suspense fallback={<i>wait</i>}><Child options={{ key: 'c' }} /></Suspense></p>
+      <p id="own"><Suspense fallback="wait"><b>{own()}</b></Suspense></p>
+      <p id="twice"><Suspense fallback="wait"><b>{own()}</b></Suspense></p>
+      <p id="shared"><Suspense fallback="wait"><b>{shared()}</b></Suspense></p>
+      <p id="nested"><Suspense fallback="outer">text <Suspense fallback="inner"><Child /></Suspense></Suspense></p>
+      <p id="ready"><Suspense fallback="wait"><Child options={{ initialData: 'now' }} /></Suspense></p>
+      <p id="outside">{own()}</p>
+      <button id="next" onClick={() => setId(id() + 1)}>next</button>
+    </main>
+  );
+}
+"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = std::fs::read_to_string(cfg.out_dir.join("index.html")).unwrap();
+    let start = html.find("<main>").expect("main");
+    let mut text = html[start..].to_owned();
+    while let Some(i) = text.find("<!--") {
+        let end = text[i..].find("-->").expect("comment") + i + 3;
+        text.replace_range(i..end, "");
+    }
+    for want in [
+        r#"<p id="child"><i>wait</i></p>"#,
+        r#"<p id="options"><i>wait</i></p>"#,
+        r#"<p id="own">wait</p>"#,
+        r#"<p id="shared">wait</p>"#,
+        r#"<p id="nested">text inner</p>"#,
+        r#"<p id="ready"><b>now</b></p>"#,
+        r#"<p id="outside"></p>"#,
+    ] {
+        assert!(text.contains(want), "missing {want} in {text}");
+    }
+    let all = "Array.from(document.querySelectorAll('main p'), (e) => e.id + '=' + e.innerText.trim()).join('; ')";
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "captureMount": true, "steps": [
+            { "eval": all, "is": "child=wait; options=wait; own=wait; twice=wait; shared=wait; nested=text inner; ready=now; outside=" },
+            { "wait": "#child b" },
+            { "eval": all, "is": "child=dataC; options=dataC; own=data1; twice=data1; shared=dataS; nested=text dataC; ready=now; outside=data1" },
+            { "click": "#next" },
+            { "text": "#outside", "is": "data2" },
+            { "eval": "new Promise((ok) => setTimeout(ok, 400)).then(() => document.querySelector('#own').innerText)", "is": "data2" },
+        ]}]),
+    );
+    assert_clean(&r);
+}

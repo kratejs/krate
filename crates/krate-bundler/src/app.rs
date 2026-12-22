@@ -60,6 +60,9 @@ pub struct AppConfig {
     pub runtime_dist: PathBuf,
     pub minify: bool,
     pub spa: bool,
+    /// Middleware, redirects or rewrites may answer another query of a
+    /// page's URL differently, so the client router asks the server.
+    pub url_rules: bool,
     /// `react.islands`: packages that run on real React.
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
@@ -168,6 +171,7 @@ impl AppConfig {
             root,
             minify: true,
             spa: true,
+            url_rules: false,
             react_islands: Vec::new(),
             server_bundles: true,
             island_ssr: true,
@@ -2275,6 +2279,7 @@ fn compile_page_in<'a>(
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
     let mut per_request = false;
+    let mut examines_params = false;
     let mut holes = Vec::new();
     let mut streaming = false;
     let mut scope_css = String::new();
@@ -2307,6 +2312,21 @@ fn compile_page_in<'a>(
             page_route(page),
         ) {
             Ok(ir) => {
+                // A fallback template that depends on what a param says is
+                // rendered per request. Not one the build could not wholly
+                // evaluate: it may need the browser (localStorage), and
+                // gets its params there.
+                let evaluated = ir.unresolved == 0 && ir.declined.is_empty();
+                if ir.examines_params
+                    && evaluated
+                    && !per_request
+                    && !has_async
+                    && cfg.server_bundles
+                {
+                    per_request = true;
+                    request_time = true;
+                    examines_params = true;
+                }
                 let uses_cell = std::cell::RefCell::new(Vec::new());
                 let failed = std::cell::RefCell::new(Vec::new());
                 let external = |x: &krate_ir::ir::External<'_>| {
@@ -2590,7 +2610,7 @@ fn compile_page_in<'a>(
         holes,
         streaming,
         server_only,
-        dynamic: false,
+        dynamic: examines_params,
         server_islands,
         layout_children,
         layout_params,
@@ -3345,11 +3365,9 @@ fn route_param(seg: &str) -> Option<(&str, bool)> {
     })
 }
 
-/// The start of a param's placeholder in the props of a fallback template
-/// (`__KRATE_PARAM_id__`), which the server fills per request. In a URL's
-/// path and inside a JSON string it is marked as such, so the value gets
-/// the escaping of that place too.
-const PLACEHOLDER: &str = "__KRATE_PARAM_";
+/// [`krate_ir::PARAM_PLACEHOLDER`] in a URL's path and inside a JSON string
+/// is marked as such, so the value gets the escaping of that place too.
+const PLACEHOLDER: &str = krate_ir::PARAM_PLACEHOLDER;
 const PLACEHOLDER_URL: &str = "__KRATE_PARAMURL_";
 const PLACEHOLDER_JSON: &str = "__KRATE_PARAMJSON_";
 
@@ -3856,9 +3874,17 @@ fn write_page(
         let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
-                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
+                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
                 src(&boot.path),
-                src(&e.path)
+                src(&e.path),
+                // Read by js/router.js; a page the build settled has none.
+                if c.per_request {
+                    " data-krate-varies=\"page\""
+                } else if cfg.url_rules {
+                    " data-krate-varies=\"url\""
+                } else {
+                    ""
+                }
             )
         } else {
             format!(

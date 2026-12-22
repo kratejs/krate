@@ -976,6 +976,12 @@ impl<'a> Evaluator<'a, '_> {
     /// Applies a binary operator to evaluated operands.
     pub(crate) fn binary(&mut self, op: BinaryOperator, l: &Value<'a>, r: &Value<'a>) -> R<'a> {
         use BinaryOperator as B;
+        // Against null or undefined only its presence counts.
+        let text = |v: &Value<'a>| matches!(v, Value::String(_));
+        if op.is_equality() && text(l) && text(r) || op.is_compare() && !op.is_equality() {
+            self.examine(l);
+            self.examine(r);
+        }
         match op {
             B::StrictEquality | B::StrictInequality => {
                 self.known(l)?;

@@ -19,11 +19,12 @@ one; this page covers what a production server needs.
 | Needs the `krate` binary on the host | no | no (it is in the image) | yes |
 | JS API routes | in the Node process | Node sidecar (or embedded QuickJS) | Node sidecar (or embedded QuickJS) |
 | Go API routes and Go components | not supported | yes | yes |
+| [Rust API routes](/docs/features/rust-api-routes/) | not supported | yes | yes |
 | Output | `dist/` with a self-contained `dist/.krate/server/` | `Dockerfile` | `dist/` plus `.krate/` and `node_modules` |
 
 If you use only TypeScript/JavaScript server code, `--target node` is Krate's
 equivalent of Next's `.next/standalone`: a directory you copy to the server and
-start with `node`. Use `--target docker` when you use Go API routes or Go
+start with `node`. Use `--target docker` when you use Go or Rust API routes, or Go
 components, or want the image built for you.
 
 ## The standalone server directory
@@ -257,6 +258,7 @@ repository root).
 | Node SSR renderer | a page or region renders at request time with JS | 1, or `ssr.rendererWorkers` (node cluster) |
 | Node API/action sidecar | an API route is Node-only (imports a native addon or a built-in, uses a global such as `Buffer` the embedded runtime lacks, or exports `runtime = "nodejs"`), `ssr.apiRuntime` is `node`/`bun`/`deno`, the project has server actions, or it has an [instrumentation](#instrumentation) file | 1 process; with `ssr.nodeWorkers` above 1 (default `1`), a supervisor and that many workers |
 | Go API sidecar | the project has Go API routes | 1, over a Unix socket |
+| Rust API host | the project has Rust API routes | 1, over a Unix socket |
 
 Only the host listens on a public port. The sidecars listen on `127.0.0.1` on
 ports derived from it (`port + 1` for the API sidecar, `port + 10` for the

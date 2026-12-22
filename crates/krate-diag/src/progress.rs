@@ -256,6 +256,11 @@ impl Node {
     }
 }
 
+/// Whether a display shows the phases. What a node says needs no line then.
+pub fn shown() -> bool {
+    LISTENING.load(Ordering::Relaxed)
+}
+
 /// Phases are reported while this is held.
 #[derive(Debug)]
 pub struct Listener(());

@@ -115,8 +115,10 @@ pub struct App {
     /// How to start it (an error when `ssr.ssrRuntime` is invalid).
     sidecar_config: Result<SidecarConfig, String>,
     sidecar_start: std::sync::Mutex<()>,
-    /// The Go API host (`src/api/*.go`), when the project has one.
-    pub go: Option<crate::goapi::GoHost>,
+    /// The Go API host (`src/api/*.go`).
+    pub go: crate::goapi::GoHost,
+    /// The Rust API host (`src/api/*.rs`).
+    pub rust: crate::rustapi::RustHost,
     pub isr: IsrCache,
     /// `ppr`: how long rendered runtime holes are cached.
     pub ppr: Option<Duration>,
@@ -336,13 +338,21 @@ impl Server {
                 }),
             })
         })();
-        // The Go API host gets the sidecar's variables (revalidation host
-        // and secret) as Go gives it the server env.
-        let go_env = sidecar_config
+        // The API hosts get the sidecar's variables (revalidation host and
+        // secret) as Go gives them the server env.
+        let host_env = sidecar_config
             .as_ref()
             .map(|c| c.env.clone())
             .unwrap_or_default();
-        let go = crate::goapi::GoHost::start(&opts.root, go_env, site.sidecar_log_for("go")).await;
+        let (go, rust) = tokio::join!(
+            crate::goapi::GoHost::start(&opts.root, host_env.clone(), site.api_host_output("go")),
+            crate::rustapi::RustHost::start(
+                &opts.root,
+                opts.dev,
+                host_env,
+                site.api_host_output("rust")
+            ),
+        );
         let sidecar = std::sync::OnceLock::new();
         if needs_sidecar {
             let sc = Sidecar::start(sidecar_config.clone()?)
@@ -406,6 +416,7 @@ impl Server {
             sidecar_config,
             sidecar_start: std::sync::Mutex::new(()),
             go,
+            rust,
             isr: IsrCache::new(max_entries, max_bytes),
             ppr: cfg.ppr.then(|| {
                 Duration::from_secs(if cfg.ppr_revalidate > 0 {
@@ -512,9 +523,7 @@ impl Server {
         if let Some(t) = &self.bus_task {
             t.abort();
         }
-        if let Some(g) = &self.app.go {
-            g.stop().await;
-        }
+        tokio::join!(self.app.go.stop(), self.app.rust.stop());
         if let Some(sc) = self.app.sidecar.get() {
             sc.stop(Duration::from_secs(3)).await;
         }
@@ -1272,19 +1281,25 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
         return r;
     }
     if path.starts_with("/api/") || path == "/api" {
+        // The most specific Rust route comes before what the other
+        // languages have for the path.
+        if let Some(r) = app.rust.find(&path) {
+            let rank = r.rank();
+            let js = app.site.server().api_route(&path);
+            let js = js.map(|(route, ..)| krate_config::route_order::pattern_rank(route));
+            if js.is_none_or(|x| rank < x) && app.go.rank(&path).is_none_or(|x| rank < x) {
+                return rust_api(app, ctx, &r, incoming).await;
+            }
+        }
         // Go API routes come first (Go's precedence), then a Go-only path
         // answers the methods it does not define with 405 and Allow.
-        if let Some(g) = &app.go {
+        if app.go.active() {
+            let g = &app.go;
             if g.matches(ctx.method.as_str(), &path) {
-                let pq = if ctx.query.is_empty() {
-                    ctx.path.clone()
-                } else {
-                    format!("{}?{}", ctx.path, ctx.query)
-                };
                 return g
                     .proxy(
                         &ctx.method,
-                        &pq,
+                        &crate::url::request_target(&ctx.path, &ctx.query),
                         &ctx.headers,
                         Body::limited(incoming, app.max_body),
                     )
@@ -1508,17 +1523,8 @@ async fn proxy_api(
     let Some(sc) = app.sidecar.get() else {
         return body::status(StatusCode::SERVICE_UNAVAILABLE);
     };
-    if let Some(len) = ctx
-        .headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        && len > app.max_body
-    {
-        return body::json(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &serde_json::json!({ "error": "Payload Too Large" }),
-        );
+    if declares_too_much(app, ctx) {
+        return too_large();
     }
     let host = ctx
         .headers
@@ -1564,19 +1570,7 @@ async fn proxy_api(
     // A handler still running at its budget is answered 504; dropping the
     // call closes the sidecar connection, which aborts the handler's signal.
     let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {
-        krate_diag::errln!(
-            "  [krate] API route exceeded its request budget of {}s (maxDuration or KRATE_API_TIMEOUT_MS): {} {}",
-            budget.as_secs_f64(),
-            ctx.method,
-            ctx.path
-        );
-        let mut r = body::json(
-            StatusCode::GATEWAY_TIMEOUT,
-            &serde_json::json!({ "error": "Gateway Timeout" }),
-        );
-        r.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return r;
+        return over_budget(ctx, budget);
     };
     match sent {
         Ok(res) => {
@@ -1585,13 +1579,117 @@ async fn proxy_api(
         }
         Err(e) => {
             krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
-            let mut r = body::json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                &serde_json::json!({ "error": "Service Unavailable" }),
+            unavailable()
+        }
+    }
+}
+
+/// Whether the request says that its body is over `server.maxBodySize`.
+fn declares_too_much(app: &App, ctx: &Ctx) -> bool {
+    ctx.headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|len| len > app.max_body)
+}
+
+fn too_large() -> Response {
+    body::json(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        &serde_json::json!({ "error": "Payload Too Large" }),
+    )
+}
+
+fn unavailable() -> Response {
+    let mut r = body::json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &serde_json::json!({ "error": "Service Unavailable" }),
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    r
+}
+
+fn over_budget(ctx: &Ctx, budget: Duration) -> Response {
+    krate_diag::errln!(
+        "  [krate] API route exceeded its request budget of {}s (maxDuration or KRATE_API_TIMEOUT_MS): {} {}",
+        budget.as_secs_f64(),
+        ctx.method,
+        ctx.path
+    );
+    let mut r = body::json(
+        StatusCode::GATEWAY_TIMEOUT,
+        &serde_json::json!({ "error": "Gateway Timeout" }),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// Sends a request to the Rust API host, streaming both ways.
+async fn rust_api(
+    app: &Arc<App>,
+    ctx: &Ctx,
+    route: &crate::rustapi::Route,
+    incoming: Incoming,
+) -> Response {
+    use crate::apihost::SendError;
+    use crate::rustapi::{PARAMS_HEADER, ROUTE_HEADER, SECRET_HEADER, params_header};
+    if let Some(allowed) = route.refuses(&ctx.method)
+        && let Some(r) = crate::goapi::method_response(&ctx.method, &allowed)
+    {
+        return r;
+    }
+    if declares_too_much(app, ctx) {
+        return too_large();
+    }
+    let (host, route, params) = match app.rust.live(&ctx.path).await {
+        Ok(l) => l,
+        Err(e) if app.dev => {
+            return body::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &serde_json::json!({ "error": e }),
             );
-            r.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            r
+        }
+        Err(e) => {
+            krate_diag::errln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
+            return unavailable();
+        }
+    };
+    let mut b = Request::builder()
+        .method(ctx.method.clone())
+        .uri(crate::url::request_target(&ctx.path, &ctx.query));
+    for (k, v) in &ctx.headers {
+        if forwardable(k) && !crate::auth::is_internal_header(k.as_str()) {
+            b = b.header(k, v);
+        }
+    }
+    b = b
+        .header(SECRET_HEADER, app.rust.secret())
+        .header(ROUTE_HEADER, route.id)
+        .header(PARAMS_HEADER, params_header(&params));
+    let Ok(req) = b.body(Body::limited(incoming, app.max_body)) else {
+        return body::status(StatusCode::BAD_REQUEST);
+    };
+    // Dropping the call closes the connection, which drops the handler.
+    let budget = route
+        .spec
+        .max_duration
+        .map_or_else(api_timeout, Duration::from_secs);
+    match tokio::time::timeout(budget, host.send(req)).await {
+        Err(_) => over_budget(ctx, budget),
+        Ok(Ok(res)) => {
+            let (parts, b) = res.into_parts();
+            hyper::Response::from_parts(parts, Body::incoming(b))
+        }
+        Ok(Err(SendError::TooLarge)) => too_large(),
+        Ok(Err(SendError::Failed(e))) => {
+            krate_diag::errln!(
+                "  [krate] {} {}: the Rust API host failed: {e}",
+                ctx.method,
+                ctx.path
+            );
+            unavailable()
         }
     }
 }

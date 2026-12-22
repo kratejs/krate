@@ -175,6 +175,10 @@ mod tests {
         fn walk(dir: &Path, out: &mut Vec<String>) {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let p = e.path();
+                // The source of a program of its own, compiled in the project.
+                if p.ends_with(Path::new("krate-build/src/rustapi/krate")) {
+                    continue;
+                }
                 if p.is_dir() {
                     walk(&p, out);
                 } else if p.extension().is_some_and(|x| x == "rs")

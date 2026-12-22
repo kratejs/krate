@@ -1531,6 +1531,51 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
     dev.stop().await;
 }
 
+/// `krate dev` serves the Markdown of a docs page, follows edits, and
+/// forgets it when the page becomes a draft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docs_pages_have_their_markdown() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <p>home</p>; }\n",
+        ),
+        (
+            "src/content/docs/a.md",
+            "---\ntitle: Alpha\norder: 1\n---\n\nalpha v1\n",
+        ),
+    ]);
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.config.plugins = vec![krate_config::PluginConfig {
+            name: "docs".into(),
+            ..Default::default()
+        }];
+    })
+    .await;
+    let r = dev.get("/docs/a/index.md").await;
+    assert_eq!(
+        (r.status, r.body.as_str()),
+        (200, "---\ntitle: \"Alpha\"\n---\n\nalpha v1\n")
+    );
+    assert_eq!(r.header("content-type"), Some("text/markdown; charset=utf-8"));
+    let edit = |text: &str| write(&dev.root, "src/content/docs/a.md", text);
+    edit("---\ntitle: Alpha\n---\n\nalpha v2\n");
+    let shows = |status: u16, text: &'static str| {
+        let dev = &dev;
+        eventually(WAIT, move || async move {
+            let r = dev.get("/docs/a/index.md").await;
+            r.status == status && r.body.contains(text)
+        })
+    };
+    assert!(shows(200, "alpha v2").await, "an edit");
+    edit("---\ntitle: Alpha\ndraft: true\n---\n\nalpha v2\n");
+    assert!(shows(404, "").await, "a draft");
+    dev.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn go_api_routes_run_in_a_go_host() {
     if !prerequisites() {
@@ -1620,6 +1665,207 @@ async fn go_api_routes_run_in_a_go_host() {
             get(dev.addr, "/api/users/7", &[]).await.body == "GET 7"
         })
         .await
+    );
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rust_api_routes_compile_beside_the_server() {
+    if !prerequisites() {
+        return;
+    }
+    if let Err(e) = krate_build::rustapi::cargo_version(std::path::Path::new(".")) {
+        if std::env::var("KRATE_REQUIRE_E2E").is_ok_and(|v| v == "1") {
+            panic!("KRATE_REQUIRE_E2E=1: {e}");
+        }
+        eprintln!("skipped: {e}");
+        return;
+    }
+    const LONG: Duration = Duration::from_secs(300);
+    let route = |msg: &str| {
+        format!(
+            "use krate::prelude::*;\n\npub async fn GET() -> Json<serde_json::Value> {{\n    Json(json!({{ \"msg\": \"{msg}\" }}))\n}}\n"
+        )
+    };
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        (
+            "src/api/old.ts",
+            "export function GET() { return new Response('js'); }\n",
+        ),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let missing = get(dev.addr, "/api/hello", &[]).await;
+    assert_eq!(missing.status, 404);
+    // The first Rust route: compiled and served without a restart. Pages
+    // answer meanwhile, and requests for the route wait for it.
+    write(&dev.root, "src/api/hello.rs", &route("v1"));
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/__krate/dev/routes")
+                .await
+                .body
+                .contains("/api/hello")
+        })
+        .await
+    );
+    assert!(dev.get("/").await.body.contains("<h1>home</h1>"));
+    let r = get(dev.addr, "/api/hello", &[]).await;
+    assert_eq!((r.status, r.body.as_str()), (200, r#"{"msg":"v1"}"#));
+    assert_eq!(get(dev.addr, "/api/old", &[]).await.body, "js");
+    let r = post(dev.addr, "/api/hello", &[], "").await;
+    assert_eq!(r.status, 405);
+    assert_eq!(r.header("allow"), Some("GET, HEAD, OPTIONS"));
+
+    let text = |path: &'static str| {
+        let addr = dev.addr;
+        async move { get(addr, path, &[]).await.body }
+    };
+    // Two edits at once: the last one is served.
+    write(&dev.root, "src/api/hello.rs", &route("v2"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    write(&dev.root, "src/api/hello.rs", &route("v3"));
+    assert!(eventually(LONG, || async { text("/api/hello").await.contains("v3") }).await);
+
+    // A compile error names the file and line, and v3 keeps serving. A route
+    // that never compiled answers with the error.
+    write(
+        &dev.root,
+        "src/api/hello.rs",
+        "pub async fn GET() -> &'static str {\n    let n: u32 = \"x\";\n    \"v4\"\n}\n",
+    );
+    write(
+        &dev.root,
+        "src/api/users/[id].rs",
+        "pub async fn ANY(r: krate::Request) -> krate::Result<String> {\n    Ok(format!(\"{} {}\", r.method(), r.param::<u32>(\"id\")?))\n}\n",
+    );
+    assert!(
+        eventually(LONG, || async {
+            dev.state().await["serverErrors"]
+                .to_string()
+                .contains("mismatched types")
+        })
+        .await
+    );
+    let errors = dev.state().await["serverErrors"].clone();
+    assert_eq!(errors[0]["source"], "Rust API");
+    let detail = errors[0]["detail"].as_str().unwrap().replace('\\', "/");
+    assert!(
+        detail.contains("src/api/hello.rs:2:18: mismatched types"),
+        "{detail}"
+    );
+    assert!(text("/api/hello").await.contains("v3"));
+    let r = get(dev.addr, "/api/users/7", &[]).await;
+    assert_eq!(r.status, 500, "{}", r.body);
+    assert!(r.body.contains("mismatched types"), "{}", r.body);
+
+    // The next save recovers.
+    write(&dev.root, "src/api/hello.rs", &route("v5"));
+    assert!(eventually(LONG, || async { text("/api/hello").await.contains("v5") }).await);
+    assert_eq!(
+        dev.state().await["serverErrors"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(post(dev.addr, "/api/users/7", &[], "").await.body, "POST 7");
+    let r = get(dev.addr, "/api/users/x", &[]).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+
+    // A file a route includes counts as its source.
+    write(&dev.root, "notes/note.txt", "one");
+    write(
+        &dev.root,
+        "src/api/note.rs",
+        "pub fn GET() -> &'static str { include_str!(\"../../notes/note.txt\") }\n",
+    );
+    assert!(eventually(LONG, || async { text("/api/note").await == "one" }).await);
+    write(&dev.root, "notes/note.txt", "two");
+    assert!(eventually(LONG, || async { text("/api/note").await == "two" }).await);
+
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &[("content-type", "application/json")],
+        r#"{"action":"restart-sidecar","target":"rust"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(text("/api/users/8").await, "GET 8");
+
+    // A host that exits is back by itself. The log has a line for each event.
+    write(
+        &dev.root,
+        "src/api/exit.rs",
+        "pub fn GET() -> &'static str {\n    if true { std::process::exit(3) }\n    \"\"\n}\n",
+    );
+    assert!(
+        eventually(LONG, || async {
+            get(dev.addr, "/api/exit", &[]).await.status != 404
+        })
+        .await
+    );
+    let log = || async {
+        let logs = dev.get("/__krate/dev/logs?since=0").await.body;
+        let logs: serde_json::Value = serde_json::from_str(&logs).unwrap();
+        let lines = logs["lines"].as_array().unwrap().iter();
+        let lines: Vec<String> = lines
+            .map(|l| l["text"].as_str().unwrap().replace('\\', "/"))
+            .collect();
+        lines.join("\n")
+    };
+    assert!(
+        eventually(WAIT, || async {
+            log().await.contains("Rust API host restarted\n")
+                || log().await.ends_with("Rust API host restarted")
+        })
+        .await,
+        "{}",
+        log().await
+    );
+    assert_eq!(text("/api/users/9").await, "GET 9");
+    let log = log().await;
+    for line in [
+        "Compiling the Rust API routes",
+        "* Rust API host started (1 routes, ",
+        "Rust API Compilation Error",
+        "src/api/hello.rs:2:18",
+        "* Rust API host restarted from the overlay",
+        "[krate] the Rust API host exited (exit",
+    ] {
+        assert!(log.contains(line), "no {line:?} in {log}");
+    }
+
+    // Two files for one route are refused; removing every route stops the
+    // host.
+    write(&dev.root, "src/api/note/index.rs", "pub fn GET() {}\n");
+    assert!(
+        eventually(LONG, || async {
+            dev.state().await["serverErrors"]
+                .to_string()
+                .contains("both serve /api/note")
+        })
+        .await
+    );
+    for f in [
+        "exit.rs",
+        "hello.rs",
+        "note.rs",
+        "note/index.rs",
+        "users/[id].rs",
+    ] {
+        std::fs::remove_file(dev.root.join("src/api").join(f)).unwrap();
+    }
+    assert!(
+        eventually(LONG, || async {
+            get(dev.addr, "/api/hello", &[]).await.status == 404
+        })
+        .await
+    );
+    assert!(
+        !dev.task.as_ref().unwrap().is_finished(),
+        "the server restarted"
     );
     dev.stop().await;
 }

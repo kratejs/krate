@@ -1344,11 +1344,13 @@ impl DevSession {
     ) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
         let shared = self.shared()?;
         let mut diagnostics = Vec::new();
+        let mut markdown = Vec::new();
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let staging = self
             .staging
             .join(format!("{}-site-{n}", std::process::id()));
         let b = &self.builder;
+        let public = crate::public::list_public(&b.public_dir());
         let result = (|| -> Result<(), crate::BuildFailure> {
             if let Some((site, search_js)) = &shared.docs {
                 let write = |rel: &str, text: &str| -> Result<(), crate::BuildFailure> {
@@ -1365,6 +1367,7 @@ impl DevSession {
                     write(&format!("docs/search/{name}"), js)?;
                     write("docs/search/search.css", docs::DocsSite::search_css())?;
                 }
+                markdown = b.write_page_markdown(&staging, site, &public)?;
             }
             b.write_feeds(
                 &staging,
@@ -1398,7 +1401,6 @@ impl DevSession {
                 diagnostics.extend(meta.diagnostics);
                 crate::write_plugin_files(&staging, meta.files)?;
             }
-            let public = crate::public::list_public(&b.public_dir());
             b.write_site_files(
                 &staging,
                 &routes,
@@ -1414,6 +1416,11 @@ impl DevSession {
                 .map_err(|e| vec![Diagnostic::error(format!("publishing the site files: {e}"))])
         });
         let _ = std::fs::remove_dir_all(&staging);
+        if published.is_ok() {
+            // Of pages that are gone, drafts now, or written no more.
+            markdown.extend(public);
+            remove_page_markdown(&self.out, "docs", &markdown);
+        }
         published.map(|()| diagnostics)
     }
 
@@ -1558,6 +1565,23 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
         }
         rename_retrying(f, &dest)
     })
+}
+
+/// Removes the `index.md` files below `rel` that are not in `keep`.
+fn remove_page_markdown(out: &Path, rel: &str, keep: &[String]) {
+    for e in std::fs::read_dir(out.join(rel))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name();
+        let path = format!("{rel}/{}", name.to_string_lossy());
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_page_markdown(out, &path, keep);
+        } else if name == "index.md" && !keep.contains(&path) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {

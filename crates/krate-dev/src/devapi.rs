@@ -629,6 +629,18 @@ fn routes(inner: &Inner) -> serde_json::Value {
         }
         api.push(e);
     }
+    for r in inner.app().map(|a| a.rust.routes()).unwrap_or_default() {
+        let paths = if is_dynamic(&r.pattern) {
+            Vec::new()
+        } else {
+            vec![r.pattern.clone()]
+        };
+        let mut e = serde_json::json!({ "pattern": r.pattern, "source": r.file, "kind": "api", "paths": paths });
+        if !r.methods.iter().any(String::is_empty) {
+            e["methods"] = r.methods.into();
+        }
+        api.push(e);
+    }
     api.sort_by(|a, b| a["pattern"].as_str().cmp(&b["pattern"].as_str()));
     pages.extend(api);
     serde_json::Value::Array(pages)
@@ -791,6 +803,7 @@ fn source_lang(p: &Path) -> &'static str {
         "md" => "md",
         "mdx" => "mdx",
         "go" => "go",
+        "rs" => "rust",
         "html" | "htm" => "html",
         "svg" => "svg",
         "yaml" | "yml" => "yaml",
@@ -859,9 +872,14 @@ async fn action(inner: &Arc<Inner>, req: &serde_json::Value) -> Response {
         "restart-sidecar" => match req["target"].as_str().unwrap_or("") {
             // One sidecar runs every request-time page and API route.
             "ssr" | "api" if inner.restart_sidecar() => accepted(),
-            "go" if inner.restart_go().await => accepted(),
-            "ssr" | "api" | "go" => error(StatusCode::CONFLICT, "that sidecar is not running"),
-            _ => error(StatusCode::BAD_REQUEST, "target must be ssr, api or go"),
+            t @ ("go" | "rust") if inner.restart_api_host(t) => accepted(),
+            "ssr" | "api" | "go" | "rust" => {
+                error(StatusCode::CONFLICT, "that sidecar is not running")
+            }
+            _ => error(
+                StatusCode::BAD_REQUEST,
+                "target must be ssr, api, go or rust",
+            ),
         },
         _ => error(StatusCode::BAD_REQUEST, "unknown action"),
     }

@@ -436,6 +436,8 @@ impl<'a> Evaluator<'a, '_> {
             if let Some(test) = &case.test {
                 let t = self.eval_expr(test, &inner)?;
                 self.known(&t)?;
+                self.examine(&d);
+                self.examine(&t);
                 if d.strict_equals(&t) {
                     start = Some(i);
                     break;

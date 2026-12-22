@@ -10,6 +10,25 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
 use crate::shell::Shell;
+use crate::sidecar::LogSink;
+
+/// What happened to an API host that ran.
+#[derive(Clone, Debug)]
+pub enum HostNews {
+    /// It exited; the text says how. Another is being started.
+    Exited(String),
+    /// It answers again.
+    Back,
+}
+
+/// Where the output of an API host goes.
+#[derive(Clone, Default)]
+pub struct HostOutput {
+    /// Its console lines (None: this process's console).
+    pub log: Option<LogSink>,
+    /// Told of its news in place of a line in the log.
+    pub news: Option<Arc<dyn Fn(HostNews) + Send + Sync>>,
+}
 
 /// How a request-time page renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,9 +241,9 @@ pub trait Site: Send + Sync + 'static {
         None
     }
 
-    /// The log sink of another server process, by its log source (`go`).
-    fn sidecar_log_for(&self, _src: &str) -> Option<crate::sidecar::LogSink> {
-        None
+    /// Where the output of an API host goes, by its language (`go`, `rust`).
+    fn api_host_output(&self, _language: &str) -> HostOutput {
+        Default::default()
     }
 
     /// Whether the server starts the JavaScript sidecar.

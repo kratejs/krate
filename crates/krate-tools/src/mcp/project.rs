@@ -118,6 +118,30 @@ fn ts_http_methods(path: &str, src: &str) -> Option<Vec<String>> {
     Some(ms)
 }
 
+/// Whether the file or a folder above it is a helper (`_name`).
+fn has_helper(dir: &Path, file: &Path) -> bool {
+    file.strip_prefix(dir).is_ok_and(|r| {
+        r.components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('_'))
+    })
+}
+
+/// The handlers of a Rust route file; none when `ANY` takes the rest.
+fn rust_http_methods(src: &str) -> Vec<String> {
+    let mut ms: Vec<String> = krate_build::rustapi::scan::top_level(src)
+        .functions
+        .into_iter()
+        .filter(|f| f.public)
+        .map(|f| f.name)
+        .collect();
+    if ms.iter().any(|m| m == "ANY") {
+        return Vec::new();
+    }
+    ms.retain(|m| HTTP_METHODS.contains(&m.as_str()));
+    ms.sort();
+    ms
+}
+
 /// Go's goHandlerRe: `func GET(` ... at the start of a line.
 fn go_http_methods(src: &str) -> Vec<String> {
     let mut ms: Vec<String> = src
@@ -176,6 +200,8 @@ impl Service {
                 let language = match ext.as_str() {
                     ".ts" | ".tsx" | ".js" | ".mjs" => "typescript",
                     ".go" => "go",
+                    // Folders of helper modules start with "_" too.
+                    ".rs" if !has_helper(&abs, &p) => "rust",
                     _ => continue,
                 };
                 let rel = crate::paths::rel_slash(&self.root, &p);
@@ -205,6 +231,11 @@ impl Service {
                 {
                     if language == "go" {
                         let ms = go_http_methods(&data);
+                        if !ms.is_empty() {
+                            r.methods = ms;
+                        }
+                    } else if language == "rust" {
+                        let ms = rust_http_methods(&data);
                         if !ms.is_empty() {
                             r.methods = ms;
                         }
@@ -249,7 +280,7 @@ impl Service {
             "total": routes.len(),
             "routes": page,
             "nextCursor": next,
-            "note": "methods are read from named exports (TypeScript) or func GET/POST/... (Go); ALL means a default export or Handler serves every method",
+            "note": "methods are read from named exports (TypeScript) func GET/POST/... (Go) or pub fn GET/POST/... (Rust); ALL means a default export, Handler or ANY serves every method",
         }))
     }
 
@@ -518,5 +549,20 @@ fn walk_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         } else {
             out.push(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_routes_are_read_like_the_compiler_reads_them() {
+        let src = "// pub fn PUT() {}\npub async fn POST(r: Request) {}\npub fn GET() {}\nfn DELETE() {}\nfn help() {}\n";
+        assert_eq!(rust_http_methods(src), ["GET", "POST"]);
+        assert!(rust_http_methods("pub fn GET() {}\npub fn ANY() {}\n").is_empty());
+        let api = Path::new("/p/src/api");
+        assert!(has_helper(api, &api.join("_lib/mail.rs")));
+        assert!(!has_helper(api, &api.join("users/[id].rs")));
     }
 }

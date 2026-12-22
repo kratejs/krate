@@ -151,8 +151,8 @@ Plan or apply a framework migration. Dry-run by default. package.json is updated
 Build the site and write host adapter files (_redirects/_headers, vercel.json, Dockerfile).
 Projects with SSR/ISR, API routes, actions or middleware deploy to vercel, netlify and
 cloudflare as a serverless function/worker, to --target node as a plain Node server
-(dist/.krate/server/server.mjs, no krate binary), or to --target docker. Go API routes
-need docker. --static-only publishes just the static pages.
+(dist/.krate/server/server.mjs, no krate binary), or to --target docker. Go and Rust API
+routes need docker. --static-only publishes just the static pages.
 "
         }
         "inspect" => {
@@ -194,7 +194,7 @@ Print the cause, the fix and a docs link for a diagnostic code, e.g. krate expla
             "Usage: krate doctor [dir] [--fix]
 
 Print a diagnostic summary of the project and toolchain.
-  --fix   Repair what it can: an older @krate/core than this binary, a missing .gitignore entry, a stale .krate cache
+  --fix   Repair what it can: an older @krate/core than this binary, a missing .gitignore entry, a stale .krate cache, a Cargo.toml for src/api/*.rs
 "
         }
         "config" => {
