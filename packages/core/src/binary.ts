@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants, existsSync, statSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -15,7 +15,9 @@ function binaryName(): string {
 
 function isMusl(): boolean {
   try {
-    const report = (process as unknown as { report?: { getReport?: () => { header?: { glibcVersionRuntime?: string } } } }).report;
+    const report = (process as unknown as { report?: { excludeNetwork?: boolean; getReport?: () => { header?: { glibcVersionRuntime?: string } } } }).report;
+    // A report resolves the names of open sockets unless told not to.
+    if (report) report.excludeNetwork = true;
     const header = report?.getReport?.().header;
     return !!header && !header.glibcVersionRuntime;
   } catch {
@@ -39,37 +41,52 @@ export function isInstalledPackage(dir: string): boolean {
   return dir.split(/[\\/]/).includes('node_modules');
 }
 
-export function resolveBinary(binDir: string = BIN_DIR, resolvePackage: (id: string) => string = require.resolve): string {
+export interface LocatedBinary {
+  path: string;
+  /** The version of the platform package it came from; unset for any other binary. */
+  packageVersion?: string;
+}
+
+export function locateBinary(binDir: string = BIN_DIR, resolvePackage: (id: string) => string = require.resolve): LocatedBinary {
   // Explicit override for tests and custom deployments.
   const override = process.env.KRATE_BINARY;
-  if (override && existsSync(override)) return override;
+  if (override && existsSync(override)) return { path: override };
 
   const local = join(binDir, binaryName());
 
   // A binary built from source wins over a platform package that happens to be
   // installed from the registry, which would be an older compiler.
-  if (!isInstalledPackage(binDir) && existsSync(local)) return local;
+  if (!isInstalledPackage(binDir) && existsSync(local)) return { path: local };
 
   const pkgName = platformPackage();
   try {
-    const pkgPath = dirname(resolvePackage(`${pkgName}/package.json`));
-    const binary = join(pkgPath, 'bin', binaryName());
-    if (existsSync(binary)) return binary;
+    const manifest = resolvePackage(`${pkgName}/package.json`);
+    const binary = join(dirname(manifest), 'bin', binaryName());
+    if (existsSync(binary)) return { path: binary, packageVersion: manifestVersion(manifest) };
   } catch {
     // Ignore, try local path
   }
 
-  if (existsSync(local)) return local;
+  if (existsSync(local)) return { path: local };
 
   const pathBin = binaryName();
-  if (existsSync(pathBin)) return pathBin;
+  if (existsSync(pathBin)) return { path: pathBin };
 
-  return local;
+  return { path: local };
+}
+
+function manifestVersion(path: string): string | undefined {
+  try {
+    const { version } = JSON.parse(readFileSync(path, 'utf-8')) as { version?: unknown };
+    return typeof version === 'string' ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Compare the output of `krate version` ("krate v0.1.0") with the npm package
- * version. Returns a warning when they differ, or null when they match or the
+ * Compare a compiler's version, or the output of `krate version` ("krate v0.1.0"),
+ * with the npm package version. Returns a warning when they differ, or null when they match or the
  * binary is an unversioned local build ("krate vdev").
  */
 export function versionMismatchWarning(binaryOutput: string, packageVersion: string): string | null {
@@ -94,11 +111,19 @@ export function scaffoldTag(packageVersion: string): string {
 
 let versionChecked = false;
 
-function warnOnVersionMismatch(bin: string, packageVersion: string): void {
+// A platform package is released with the version of the compiler in it, so its
+// manifest answers without starting the compiler a second time. Only a binary
+// from elsewhere (KRATE_BINARY, a source build) has to be asked.
+function warnOnVersionMismatch(bin: LocatedBinary, packageVersion: string): void {
   if (versionChecked) return;
   versionChecked = true;
+  if (bin.packageVersion !== undefined) {
+    const warning = versionMismatchWarning(bin.packageVersion, packageVersion);
+    if (warning) console.error(warning);
+    return;
+  }
   try {
-    const res = spawnSync(bin, ['version'], { encoding: 'utf-8', timeout: 5000 });
+    const res = spawnSync(bin.path, ['version'], { encoding: 'utf-8', timeout: 5000 });
     if (res.status !== 0 || typeof res.stdout !== 'string') return;
     const warning = versionMismatchWarning(res.stdout, packageVersion);
     if (warning) console.error(warning);
@@ -201,9 +226,10 @@ export function exitLikeChild(err: ExitError): never {
 
 export function execBinary(args: string[], cwd?: string, packageVersion?: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const bin = resolveBinary();
+    const located = locateBinary();
+    const bin = located.path;
     ensureExecutable(bin);
-    if (packageVersion) warnOnVersionMismatch(bin, packageVersion);
+    if (packageVersion) warnOnVersionMismatch(located, packageVersion);
     const proc = spawn(bin, args, {
       stdio: 'inherit',
       cwd: cwd || process.cwd(),

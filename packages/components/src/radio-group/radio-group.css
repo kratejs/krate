@@ -4,10 +4,23 @@
   gap: 8px;
 }
 .krate-radio-item {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 10px;
   cursor: pointer;
+}
+/* The native input stays in the accessibility tree and the tab order; it is
+   only visually replaced by the indicator. */
+.krate-radio-input {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
 }
 .krate-radio-indicator {
   display: inline-flex;
@@ -16,7 +29,7 @@
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  border: 1.5px solid var(--krate-active-color, var(--krate-border, #e5e5e5));
+  border: 1.5px solid var(--krate-text-muted, #737373);
   background: transparent;
   transition: border-color 0.15s, box-shadow 0.15s;
   box-sizing: border-box;
@@ -27,16 +40,31 @@
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--krate-active-color, var(--krate-primary, #c2410c));
-  transform: scale(var(--krate-active, 0));
+  background: var(--krate-primary, #c2410c);
+  transform: scale(0);
   transition: transform 0.15s ease;
 }
 .krate-radio-item:hover .krate-radio-indicator {
-  border-color: var(--krate-text-muted, #737373);
+  border-color: var(--krate-text, #0a0a0a);
 }
-.krate-radio-item:focus-visible .krate-radio-indicator {
+.krate-radio-input:checked + .krate-radio-indicator {
+  border-color: var(--krate-primary, #c2410c);
+}
+.krate-radio-input:checked + .krate-radio-indicator::after {
+  transform: scale(1);
+}
+.krate-radio-input:focus-visible + .krate-radio-indicator {
   outline: 2px solid var(--krate-focus-ring, #c2410c);
   outline-offset: 2px;
+}
+.krate-radio-input[aria-invalid="true"] + .krate-radio-indicator {
+  border-color: var(--krate-danger, #ef4444);
+}
+.krate-radio-input:disabled ~ span {
+  opacity: 0.5;
+}
+.krate-radio-item:has(.krate-radio-input:disabled) {
+  cursor: not-allowed;
 }
 .krate-radio-label {
   font-size: 0.875rem;

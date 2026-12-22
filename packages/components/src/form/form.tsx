@@ -1,22 +1,27 @@
-// Form renders the button, input and textarea classes itself, so it brings
-// their stylesheets: a page may use Form without those components.
-import '../button/button.css';
-import '../input/input.css';
-import '../textarea/textarea.css';
 import './form.css';
 import { createContext } from '@krate/runtime';
+import { Button, type ButtonProps } from '../button/button';
+import { Input, type InputProps } from '../input/input';
+import { FormErrorSummary } from './error-summary';
+import { Textarea, type TextareaProps } from '../textarea/textarea';
+import type { NativeDivProps, NativeFormProps } from '../native';
+
+export { FormErrorSummary } from './error-summary';
+export type { FormError, FormErrors, FormErrorSummaryProps } from './error-summary';
 
 // What a Form.Field tells the control inside it, so the description and error
 // are announced with the control and an error marks it invalid.
 const FormFieldCtx = createContext<{ describedBy: string; invalid: boolean }>({ describedBy: '', invalid: false });
 
-export interface FormProps {
-  action?: string;
-  method?: 'get' | 'post';
-  class?: string;
-  /** Alias of `class`. */
-  className?: string;
-  id?: string;
+function joinIds(a?: string, b?: string): string | undefined {
+  return a && b ? a + " " + b : a || b || undefined;
+}
+
+/** Every attribute and event of `<form>` is accepted and put on the element. */
+export interface FormProps extends NativeFormProps {
+  /** A URL or a server action. */
+  action?: KrateFormAction;
+  method?: 'get' | 'post' | 'dialog';
   children?: any;
 }
 
@@ -25,14 +30,16 @@ export interface FormProps {
  * JavaScript. Provide `action`/`method` to submit to a server route.
  */
 export function Form(props: FormProps) {
+  const { class: cls, className, children, ...rest } = props;
   return (
-    <form class={'krate-form' + (props.class ? ' ' + props.class : '') + (props.className ? ' ' + props.className : '')} id={props.id} action={props.action} method={props.method}>
-      {props.children}
+    <form {...rest} class={"krate-form" + (cls ? " " + cls : "") + (className ? " " + className : "")}>
+      {children}
     </form>
   );
 }
 
-export interface FormFieldProps {
+/** Other attributes and events go on the element around the field. */
+export interface FormFieldProps extends NativeDivProps {
   label?: string;
   description?: string;
   error?: string;
@@ -55,24 +62,25 @@ export interface FormFieldProps {
  * @deprecated Use `Form.Field` instead.
  */
 export function FormField(props: FormFieldProps) {
-  var base = "krate-field-" + (props.id || (props.label || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""));
-  var descId = props.description ? base + "-description" : "";
-  var errId = props.error ? base + "-error" : "";
+  const { label, description, error, required, id, class: cls, className, children, ...rest } = props;
+  var base = "krate-field-" + (id || (label || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""));
+  var descId = description ? base + "-description" : "";
+  var errId = error ? base + "-error" : "";
   var describedBy = (descId && errId ? descId + " " + errId : descId + errId);
   return (
-    <FormFieldCtx.Provider value={{ describedBy, invalid: !!props.error }}>
-      <div class={"krate-form-field" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}>
+    <FormFieldCtx.Provider value={{ describedBy, invalid: !!error }}>
+      <div {...rest} class={"krate-form-field" + (cls ? " " + cls : "") + (className ? " " + className : "")}>
         <label class="krate-form-field-label">
           <span class="krate-form-field-text">
-            {props.label}
-            {props.required ? <span class="krate-form-required" aria-hidden="true"> *</span> : null}
+            {label}
+            {required ? <span class="krate-form-required" aria-hidden="true"> *</span> : null}
           </span>
-          <span class="krate-form-field-control">{props.children}</span>
+          <span class="krate-form-field-control">{children}</span>
         </label>
-        {props.description ? <p class="krate-form-field-description" id={descId}>{props.description}</p> : null}
-        {props.error ? (
+        {description ? <p class="krate-form-field-description" id={descId}>{description}</p> : null}
+        {error ? (
           <p class="krate-form-field-error" id={errId} role="alert">
-            {props.error}
+            {error}
           </p>
         ) : null}
       </div>
@@ -80,77 +88,31 @@ export function FormField(props: FormFieldProps) {
   );
 }
 
-export interface FormInputProps {
-  type?: string;
-  placeholder?: string;
-  defaultValue?: string;
-  disabled?: boolean;
-  required?: boolean;
-  id?: string;
-  name?: string;
-}
+export interface FormInputProps extends InputProps {}
 
 /** @deprecated Use `Form.Input` instead. */
 export function FormInput(props: FormInputProps) {
-  var field = FormFieldCtx.use();
-  return (
-    <input
-      class="krate-input"
-      aria-describedby={field.describedBy || undefined}
-      aria-invalid={field.invalid ? "true" : undefined}
-      type={props.type || 'text'}
-      placeholder={props.placeholder}
-      value={props.defaultValue}
-      disabled={props.disabled}
-      required={props.required}
-      id={props.id}
-      name={props.name}
-    />
-  );
+  const field = FormFieldCtx.use();
+  return <Input aria-invalid={field.invalid ? "true" : undefined} {...props} aria-describedby={joinIds(props["aria-describedby"], field.describedBy)} />;
 }
 
-export interface FormSubmitProps {
-  variant?: 'primary' | 'secondary';
-  children?: any;
-}
+export interface FormSubmitProps extends ButtonProps {}
 
-/** Submit button for a {@link Form}. */
-/** @deprecated Use `Form.Submit` instead. */
+/**
+ * Submit button for a {@link Form}.
+ *
+ * @deprecated Use `Form.Submit` instead.
+ */
 export function FormSubmit(props: FormSubmitProps) {
-  return (
-    <button class={'krate-button krate-button-' + (props.variant || 'primary')} type="submit">
-      {props.children}
-    </button>
-  );
+  return <Button {...props} type="submit" />;
 }
 
-export interface FormTextareaProps {
-  placeholder?: string;
-  defaultValue?: string;
-  disabled?: boolean;
-  required?: boolean;
-  rows?: number;
-  id?: string;
-  name?: string;
-}
+export interface FormTextareaProps extends TextareaProps {}
 
 /** @deprecated Use `Form.Textarea` instead. */
 export function FormTextarea(props: FormTextareaProps) {
-  var field = FormFieldCtx.use();
-  return (
-    <textarea
-      class="krate-textarea"
-      aria-describedby={field.describedBy || undefined}
-      aria-invalid={field.invalid ? "true" : undefined}
-      placeholder={props.placeholder}
-      value={props.defaultValue}
-      disabled={props.disabled}
-      required={props.required}
-      rows={props.rows}
-      id={props.id}
-      name={props.name}
-    />
-  );
+  const field = FormFieldCtx.use();
+  return <Textarea aria-invalid={field.invalid ? "true" : undefined} {...props} aria-describedby={joinIds(props["aria-describedby"], field.describedBy)} />;
 }
 
 export interface Form {
@@ -158,9 +120,11 @@ export interface Form {
   Input: typeof FormInput;
   Textarea: typeof FormTextarea;
   Submit: typeof FormSubmit;
+  ErrorSummary: typeof FormErrorSummary;
 }
 
 Form.Field = FormField;
 Form.Input = FormInput;
 Form.Textarea = FormTextarea;
 Form.Submit = FormSubmit;
+Form.ErrorSummary = FormErrorSummary;

@@ -15,6 +15,7 @@ npm install      # install deps (@krate/core CLI + @krate/runtime + @krate/compo
 npm run dev      # dev server with hot reload (native file watching, no polling)
 npm run build    # production build into dist/
 npm run serve    # build and serve the production output
+npm run check    # build, then the accessibility, SEO and size checks
 npm run typecheck # krate typecheck (krate types, then tsc --noEmit)
 ```
 

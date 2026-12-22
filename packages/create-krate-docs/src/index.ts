@@ -1,19 +1,18 @@
 #!/usr/bin/env node
 import {
   existsSync,
-  mkdirSync,
-  readdirSync,
   readFileSync,
-  copyFileSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { escapeDisplayName } from './escape.js';
 import { projectNames } from './names.js';
-import { ask } from './prompt.js';
+import { addYarnFiles, renderTemplates, writeFiles } from './files.js';
+import { setUpGit } from './git.js';
+import { detectPackageManager, installEnv, type PackageManager } from './pm.js';
+import { ask, isInteractive } from './prompt.js';
+import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
 import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
@@ -37,8 +36,6 @@ const c = {
   cyan: '\x1B[36m',
 };
 
-type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
-
 interface Options {
   packageManager: PackageManager;
   skipInstall: boolean;
@@ -57,7 +54,7 @@ ${c.bold}Options${c.reset}
   --use-yarn              Install dependencies with yarn
   --use-bun               Install dependencies with bun
   --skip-install          Skip dependency installation
-  --no-git                Do not initialize a git repository
+  --no-git                Do not create a git repository (never done inside an existing one)
   -h, --help              Show this help message
   -v, --version           Show the CLI version
 `;
@@ -73,14 +70,6 @@ function version(): void {
 function fail(message: string): never {
   process.stderr.write(`${c.red}Error:${c.reset} ${message}\n`);
   process.exit(1);
-}
-
-function detectPackageManager(): PackageManager {
-  const userAgent = process.env.npm_config_user_agent ?? '';
-  if (userAgent.startsWith('pnpm')) return 'pnpm';
-  if (userAgent.startsWith('yarn')) return 'yarn';
-  if (userAgent.startsWith('bun')) return 'bun';
-  return 'npm';
 }
 
 function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } {
@@ -133,77 +122,17 @@ function promptProjectName(): Promise<string> {
   return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.krate']);
-const TEXT_EXT = new Set([
-  '', '.json', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.md', '.mdx',
-  '.css', '.html', '.htm', '.svg', '.txt', '.yml', '.yaml', '.toml', '.xml',
-  '.map', '.webmanifest', '.go', '.mod', '.sum',
-]);
-
-function walkDir(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkDir(full));
-    else out.push(full);
-  }
-  return out;
-}
-
-function copyTemplate(
-  templateDir: string,
-  destDir: string,
-  vars: Record<string, string>,
-): void {
-  if (!existsSync(templateDir)) {
-    fail(`Template directory not found: ${templateDir}`);
-  }
-  for (const src of walkDir(templateDir)) {
-    const rel = relative(templateDir, src);
-    // npm renames `.gitignore` to `.npmignore` when packing, so templates ship
-    // a dotless `gitignore` file and we restore the leading dot here.
-    const destRel = basename(rel) === 'gitignore' ? join(dirname(rel), '.gitignore') : rel;
-    const dest = join(destDir, destRel);
-    mkdirSync(dirname(dest), { recursive: true });
-    if (!TEXT_EXT.has(extname(src).toLowerCase())) {
-      copyFileSync(src, dest);
-      continue;
-    }
-    let content = readFileSync(src, 'utf-8');
-    const ext = extname(src);
-    for (const [key, value] of Object.entries(vars)) {
-      const v = key === '__PROJECT_DISPLAY_NAME__' ? escapeDisplayName(ext, value) : value;
-      content = content.split(key).join(v);
-    }
-    writeFileSync(dest, content);
-  }
-}
-
-function isEmptyDir(dir: string): boolean {
-  if (!existsSync(dir)) return true;
-  return readdirSync(dir).length === 0;
-}
-
 function installDependencies(pm: PackageManager, dir: string): void {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
   const spec = commandSpec(pm, ['install']);
-  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
+  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell, env: installEnv(pm) });
   if (result.error) {
     fail(`Could not run \`${pm} install\` (${result.error.message}). The project was created in ${dir}; run the install there yourself.`);
   }
   if (result.status !== 0) {
     fail(`Dependency installation failed. The project was created in ${dir}; fix the problem above and run \`${pm} install\` there.`);
-  }
-}
-
-function initGit(dir: string): void {
-  const git = spawnSync('git', ['init', '--quiet'], { cwd: dir });
-  if (git.status === 0) {
-    spawnSync('git', ['add', '-A'], { cwd: dir });
-    spawnSync('git', ['commit', '--quiet', '-m', 'Initial commit'], { cwd: dir });
   }
 }
 
@@ -215,7 +144,8 @@ async function main(): Promise<void> {
 
   let projectName = parsed.positional[0];
   if (!projectName) {
-    projectName = await promptProjectName();
+    // A name can also be piped in, which needs no terminal.
+    if (isInteractive(input, output) || !input.isTTY) projectName = await promptProjectName();
     if (!projectName) fail('A project name is required. Pass one as an argument, for example `create-krate-docs my-project`.');
   }
 
@@ -230,34 +160,38 @@ async function main(): Promise<void> {
   if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {
     fail(`${targetDir} already exists and is a file. Choose a different name.`);
   }
-  if (existsSync(targetDir) && !isEmptyDir(targetDir)) {
-    fail(
-      `Directory ${targetDir} is not empty. Choose a different name or empty the directory first.`,
-    );
-  }
-
-  const templateDir = join(templatesRoot, 'docs');
+  // Before any question, so nobody answers them for a folder that cannot be used.
+  const early = planTarget(targetDir, new Map());
+  if (early.problem) fail(early.problem);
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate docs site in ${c.reset}${targetDir}\n\n`,
   );
 
-  copyTemplate(templateDir, targetDir, {
+  const files = renderTemplates([join(templatesRoot, 'docs')], {
     __PROJECT_NAME__: names.pkg,
     __PROJECT_DISPLAY_NAME__: names.display,
     __KRATE_VERSION__: krateRange(pkg.version),
-  });
+  }, packageManager);
+  if (packageManager === 'yarn') addYarnFiles(files, targetDir);
+  const plan = planTarget(targetDir, files);
+  if (plan.problem) fail(plan.problem);
+  writeFiles(targetDir, plan.files);
+  if (plan.kept.length > 0) process.stdout.write(`Kept your ${plan.kept.join(', ')}.\n`);
+  if (plan.merged.length > 0) process.stdout.write(`Added the missing lines to your ${plan.merged.join(', ')}.\n`);
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);
-  if (git) initGit(targetDir);
+  const gitNote = git ? setUpGit(targetDir).note : '';
 
-  const cdDir = projectName === '.' ? basename(targetDir) : projectName;
+  const here = targetDir === process.cwd();
+  const cdDir = here ? basename(targetDir) : projectName;
   const run = packageManager === 'npm' ? 'npm run' : `${packageManager} run`;
 
   process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
+  if (gitNote) process.stdout.write(`${c.yellow}Git:${c.reset} ${gitNote}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
-  process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
+  if (!here) process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
   process.stdout.write(`  ${run} dev\n\n`);
 }
