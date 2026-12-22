@@ -68,3 +68,22 @@ fn a_form_action_in_a_spread_is_bound_and_not_called() {
     let bind = apply.find("bindSpreadAction(el, view, key)").expect("bound");
     assert!(bind < apply.find("value()").unwrap(), "{apply}");
 }
+
+#[test]
+fn a_changing_default_value_of_a_textarea_stays_live() {
+    let source = r#"
+import { useState } from "react";
+export function Note() {
+  const [text, setText] = useState("a");
+  return <form><textarea name="n" defaultValue={text} /><button onClick={() => setText("b")}>x</button></form>;
+}
+"#;
+    let m = krate_renderer::client::compile_module("note.tsx", source).expect("compile");
+    assert!(m.code.contains("defaultValue: () =>"), "{}", m.code);
+    let fixed = krate_renderer::client::compile_module(
+        "fixed.tsx",
+        "export function Note() { return <textarea defaultValue=\"a\" onInput={() => {}} />; }",
+    )
+    .expect("compile");
+    assert!(!fixed.code.contains("defaultValue: () =>"), "{}", fixed.code);
+}
