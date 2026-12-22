@@ -88,6 +88,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Separator` | Horizontal/vertical divider | `orientation`, `decorative`, `style`, `class`, `className`, `id` |
 | `AspectRatio` | Fixed aspect-ratio box | `ratio`, `class`, `className`, `id` |
 | `ScrollArea` | Styled scroll container | `orientation`, `maxHeight`, `label`, `class`, `className`, `id` |
+| `VirtualList` | Scrolling list for thousands of rows | `items`, `itemKey`, `children`, `label`, `height`, `estimateHeight`, `overscan`, `onReady` |
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
 | `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
@@ -583,6 +584,43 @@ closes, and the focus goes back to where it was. The palette does not open on to
 another modal.
 
 `Command` alone is the same list in the page; `grouped` gives it the headings.
+
+## Virtual list
+
+```tsx
+<VirtualList items={orders()} itemKey={(o) => o.id} label="Orders" height={480} estimateHeight={56}>
+  {(order) => <OrderRow order={order} />}
+</VirtualList>
+```
+
+Only the rows in view are in the page, plus `overscan` (6) on each side. Rows may
+differ in height: `estimateHeight` stands in until a row has been measured, and what
+is in view stays in place while the rows above it are. When `items` changes, rows
+keep their state and height by `itemKey`. `onReady({ scrollToIndex })` gives a function
+that scrolls to a row, with `start`, `center` or `end`.
+
+The list is a tab stop that scrolls with the arrow keys, Page Up, Page Down, Home and
+End. It is a named list whose rows say their place in the whole (`aria-posinset`,
+`aria-setsize`), and a row with the focus stays in the page when it scrolls out of
+view. The first rows are in the server's HTML.
+
+What is not in the page cannot be found, so know the limits before you use it:
+
+- Find in page, printing and search engines see only the rows in view. Offer a search
+  of your own next to the list.
+- A screen reader's list of links or headings holds only those rows. Moving through
+  the list row by row works, as new rows come in while it scrolls.
+- Text selection ends at the edge of the rendered rows.
+
+Up to a thousand rows or so, plain rows with this CSS render quickly too and have none
+of these limits:
+
+```css
+.row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+```
 
 ## Not yet included
 

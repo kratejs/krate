@@ -84,6 +84,7 @@
     "./toggle-group": "./src/toggle-group/toggle-group.tsx",
     "./toolbar": "./src/toolbar/toolbar.tsx",
     "./tooltip": "./src/tooltip/tooltip.tsx",
+    "./virtual-list": "./src/virtual-list/virtual-list.tsx",
     "./visually-hidden": "./src/visually-hidden/visually-hidden.tsx"
   },
   "files": [
