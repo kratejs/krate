@@ -491,6 +491,10 @@ intact and serve as the live compatibility oracle throughout the migration.
     component, changes nothing else (`interp/lazy.rs`).
   - `PageIr::left_out` lists content with no value at build time that waits
     for the browser; the build reports it (KR8011).
+  - `?raw` and `?url` imports are modules of their own (the file's path with
+    the query, `resolve::data_query`), constants in pages, islands, Node
+    bundles and dev; JSON has its keys as named exports
+    (`krate-bundler/tests/it/assets.rs`).
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,

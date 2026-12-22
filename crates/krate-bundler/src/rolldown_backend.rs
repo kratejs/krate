@@ -334,13 +334,18 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
 
     let mut files = Vec::new();
     let mut watch = std::collections::BTreeSet::new();
+    let mut published = std::collections::BTreeSet::new();
     for o in out.assets {
         match o {
             Output::Chunk(c) => {
                 let modules: Vec<String> = c.module_ids.iter().map(|m| m.to_string()).collect();
                 for m in &modules {
                     if std::path::Path::new(m).is_absolute() {
-                        watch.insert(m.clone());
+                        let file = krate_frontend::resolve::file_of_module(m);
+                        if file != m {
+                            published.insert(m.clone());
+                        }
+                        watch.insert(file.to_owned());
                     }
                 }
                 let kind = if c.is_entry {
@@ -397,6 +402,7 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
     Ok(BundleOutput {
         files,
         watch_files: watch.into_iter().collect(),
+        data_modules: published.into_iter().collect(),
         warnings,
     })
 }
@@ -650,6 +656,41 @@ impl KratePlugin {
         })
     }
 
+    /// The module of a `?raw` or `?url` import: its file's path with the
+    /// query. It never depends on the import context, and is bundled where
+    /// the file's package stays external.
+    async fn resolve_data(
+        &self,
+        ctx: &PluginContext,
+        spec: &str,
+        importer: Option<&str>,
+    ) -> HookResolveIdReturn {
+        let Some((file, _)) = krate_frontend::resolve::data_query(spec) else {
+            return Ok(None);
+        };
+        let query = &spec[file.len()..];
+        if let (Some(hook), Some(importer)) = (&self.resolve_hook, importer)
+            && std::path::Path::new(importer).is_absolute()
+            && let Some(path) = hook.resolve(importer, file)
+        {
+            return Ok(Some(HookResolveIdOutput::from_id(
+                format!("{path}{query}").as_str(),
+            )));
+        }
+        let opts = rolldown::plugin::PluginContextResolveOptions {
+            skip_self: true,
+            ..Default::default()
+        };
+        let from = importer.unwrap_or(&self.importer).to_owned();
+        Ok(match ctx.resolve(file, Some(&from), Some(opts)).await? {
+            Ok(r) if !r.external.is_external() => Some(HookResolveIdOutput::from_id(
+                format!("{}{query}", r.id).as_str(),
+            )),
+            // Rolldown reports what does not resolve.
+            _ => None,
+        })
+    }
+
     fn record_transform_errors(&self, path: &str, diags: Vec<Diagnostic>) -> anyhow::Error {
         let msg: Vec<String> = diags
             .iter()
@@ -705,6 +746,9 @@ impl Plugin for KratePlugin {
             }
             None => (None, None),
         };
+        if krate_frontend::resolve::data_query(args.specifier).is_some() {
+            return self.resolve_data(ctx, args.specifier, importer_path).await;
+        }
         let context: Option<String> = match (&self.contexts, tagged, args.importer) {
             (_, Some(c), _) => Some(c.to_owned()),
             (Some(cx), None, Some(i)) => cx.context_of_virtual(i),
@@ -887,14 +931,25 @@ impl Plugin for KratePlugin {
             }));
         }
         let (path, tagged) = split_ctx(args.id);
+        let data = krate_frontend::resolve::data_query(path);
         let Some(t) = &self.transform else {
+            if let Some((file, krate_frontend::resolve::DataQuery::Raw)) = data
+                && let Ok(bytes) = std::fs::read(file)
+            {
+                let text = serde_json::to_string(&String::from_utf8_lossy(&bytes))?;
+                return Ok(Some(HookLoadOutput {
+                    code: format!("export default {text};\n").into(),
+                    module_type: Some(ModuleType::Js),
+                    ..Default::default()
+                }));
+            }
             return Ok(tagged.and_then(|_| load_file(path)));
         };
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
         }
-        // Binary asset transforms only inspect the path, not file contents.
-        if is_binary_asset_ext(path) {
+        // The transform reads imported files itself.
+        if data.is_some() || is_binary_asset_ext(path) {
             return match t.transform(path, "") {
                 None => Ok(None),
                 Some(Ok(code)) => Ok(Some(HookLoadOutput {

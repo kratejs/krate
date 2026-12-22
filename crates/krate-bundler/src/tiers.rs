@@ -805,8 +805,13 @@ impl TierAnalyzer {
         while let Some(file) = pending.pop() {
             if seen.insert(file.clone()) && is_script(&file) {
                 for (target, _) in &self.imports_of(&file).imports {
-                    if !in_node_modules(target) && is_script(target) {
-                        pending.push(target.clone());
+                    let file = krate_frontend::resolve::file_of_module(target);
+                    if !in_node_modules(file)
+                        && (is_script(target)
+                            || crate::client::is_asset(target)
+                            || target.ends_with(".json"))
+                    {
+                        pending.push(file.to_owned());
                     }
                 }
             }

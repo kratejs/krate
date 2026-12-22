@@ -127,6 +127,7 @@ pub fn build_server_bundles(
         for f in out.static_closure(&entry.path) {
             let Some(file) = out.file(&f) else { continue };
             for m in &file.modules {
+                let m = &krate_frontend::resolve::file_of_module(m).to_owned();
                 if !PathBuf::from(m).is_absolute() || watch.contains(m) {
                     continue;
                 }

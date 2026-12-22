@@ -67,11 +67,19 @@ pub fn preact_id_mask_attr(page: &CompiledPage, u: &crate::app::IslandUse) -> Op
 // The browser's StyleTransform imports implicit JSX tags from the island
 // shim. Apply the same binding in project modules during Preact prerender.
 // Packages may supply their own JSX globals and must stay untouched.
-struct IslandTags;
+struct IslandTags {
+    compiler: std::sync::Arc<crate::client::ClientCompiler>,
+    /// Whether the island shim provides the built-in tags.
+    tags: bool,
+}
 
 impl crate::bundler::SourceTransform for IslandTags {
     fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
-        if !krate_ir::modules::is_source_path(path)
+        if crate::client::is_asset(path) {
+            return Some(self.compiler.asset_module(path));
+        }
+        if !self.tags
+            || !krate_ir::modules::is_source_path(path)
             || krate_frontend::resolve::in_node_modules(path)
         {
             return None;
@@ -86,6 +94,7 @@ pub fn render_islands(
     pages: &[CompiledPage],
     bundler: &dyn Bundler,
     tiers: &std::sync::Arc<crate::tiers::TierAnalyzer>,
+    compiler: &std::sync::Arc<crate::client::ClientCompiler>,
 ) -> Result<IslandHtml, Vec<Diagnostic>> {
     let jobs: Vec<_> = pages
         .iter()
@@ -115,8 +124,11 @@ pub fn render_islands(
     req.virtual_modules
         .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     let shim = crate::app::island_runtime_modules(cfg);
+    req.transform = Some(std::sync::Arc::new(IslandTags {
+        compiler: compiler.clone(),
+        tags: !shim.is_empty(),
+    }));
     if !shim.is_empty() {
-        req.transform = Some(std::sync::Arc::new(IslandTags));
         req.alias
             .push(("@krate/runtime$".into(), crate::app::ISLAND_RUNTIME.into()));
         req.virtual_modules.extend(shim);

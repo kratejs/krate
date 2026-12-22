@@ -224,6 +224,8 @@ pub struct BundleOutput {
     /// Every file on disk the output depends on, sorted: what a dev server
     /// watches to rebuild it.
     pub watch_files: Vec<String>,
+    /// The `?raw` and `?url` imports in it, as module paths with their query.
+    pub data_modules: Vec<String>,
     pub warnings: Vec<Diagnostic>,
 }
 

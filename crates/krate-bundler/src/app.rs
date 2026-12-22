@@ -712,17 +712,30 @@ impl SourceLoader for KrateLoader<'_> {
             return Some(crate::client::stylesheet_module(&sheet));
         }
         if path.ends_with(".json") {
-            let text = std::fs::read_to_string(path).ok()?;
-            // Only well-formed JSON becomes a module (its default export).
-            serde_json::from_str::<serde_json::Value>(&text).ok()?;
-            let literal = serde_json::to_string(&text).ok()?;
-            return Some(format!("export default JSON.parse({literal});\n"));
+            return json_module(&std::fs::read_to_string(path).ok()?);
         }
         self.compiler
             .read(path)
             .ok()
             .map(|source| self.compiler.prepare(path, source))
     }
+}
+
+/// The module of a JSON file: its value as the default export, and the keys
+/// of an object by name. None when it is not well-formed JSON.
+fn json_module(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let literal = serde_json::to_string(text).ok()?;
+    let mut out = format!("const data = JSON.parse({literal});\nexport default data;\n");
+    for (i, (key, _)) in value.as_object().into_iter().flatten().enumerate() {
+        if key != "default" && oxc_syntax::identifier::is_identifier_name(key) {
+            out.push_str(&format!(
+                "const v{i} = data.{key};\nexport {{ v{i} as {key} }};\n"
+            ));
+        }
+    }
+    Some(out)
 }
 
 /// Builds the app: compiles, bundles and writes it to `cfg.out_dir`, as
@@ -1085,7 +1098,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let react = s.spawn(|| {
                 crate::react_ssr::render_react_islands(cfg, &compiled, bundler, &tiers, &compiler)
             });
-            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers);
+            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers, &compiler);
             (
                 preact,
                 react.join().expect("the React island render panicked"),
@@ -1653,7 +1666,7 @@ pub(crate) fn bundle_cached(
     };
     let key = crate::cache::request_key(req);
     if let Some(out) = cache.bundle(name, &key) {
-        for f in &out.watch_files {
+        for f in out.watch_files.iter().chain(&out.data_modules) {
             if crate::client::is_asset(f) {
                 let _ = compiler.asset_module(f);
             }
@@ -2103,7 +2116,7 @@ fn compile_page_in<'a>(
             if let Some(t) = tiers.resolve(m.path, &r.specifier)
                 && !in_node_modules(&t)
             {
-                imported.push(t);
+                imported.push(krate_frontend::resolve::file_of_module(&t).to_owned());
             }
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
             // An import only types refer to is erased, never resolved.
@@ -2481,7 +2494,7 @@ fn compile_page_in<'a>(
         .iter()
         .enumerate()
         .filter(|(i, _)| Some(*i) != wrapper)
-        .map(|(_, m)| m.path.to_owned())
+        .map(|(_, m)| krate_frontend::resolve::file_of_module(m.path).to_owned())
         .collect();
     inputs.extend(tiers.local_inputs(imported));
     inputs.sort();

@@ -287,12 +287,14 @@ pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
         })
 }
 
-/// Whether a resolved import is an asset file.
+/// Whether a resolved import is a constant of the build: an asset file (its
+/// URL), or any file imported with `?raw` or `?url`.
 pub fn is_asset(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    krate_frontend::resolve::data_query(path).is_some()
+        || Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// The URL of an asset: `/assets/<name>-<hash>.<ext>`, the hash of its
@@ -1693,15 +1695,41 @@ impl ClientCompiler {
             .clone()
     }
 
-    /// The module an asset import becomes: its URL as the default export.
-    /// The file is read once; its URL is the hash of those bytes, and they
-    /// are what the build publishes.
+    /// The module an asset import becomes: its URL as the default export, or
+    /// the text of a `?raw` import. The file of a URL is read once; its URL is
+    /// the hash of those bytes, and they are what the build publishes.
     pub fn asset_module(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        let url = self.asset(path)?;
+        use krate_frontend::resolve::{DataQuery, data_query};
+        let value = match data_query(path) {
+            Some((file, DataQuery::Raw)) => {
+                let bytes = self.asset_bytes(file)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Some((file, DataQuery::Url)) => self.asset(file)?,
+            None => self.asset(path)?,
+        };
         Ok(format!(
             "export default {};\n",
-            serde_json::to_string(&url).unwrap_or_default()
+            serde_json::to_string(&value).unwrap_or_default()
         ))
+    }
+
+    /// The content of an imported file, when the project may publish it.
+    fn asset_bytes(&self, path: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        let roots = self.asset_roots.get_or_init(AssetRoots::default);
+        roots
+            .check(path)
+            .and_then(|real| std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}")))
+            .map_err(|msg| {
+                let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
+                    "keep imported files inside the project, or install them as a package",
+                );
+                self.asset_errors
+                    .lock()
+                    .expect("asset errors")
+                    .push(d.clone());
+                vec![d]
+            })
     }
 
     /// The published URL of an asset file (under the base path), read and
@@ -1711,23 +1739,7 @@ impl ClientCompiler {
         let asset = match existing {
             Some(a) => a,
             None => {
-                let roots = self.asset_roots.get_or_init(AssetRoots::default);
-                let loaded = roots.check(path).and_then(|real| {
-                    std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}"))
-                });
-                let bytes = match loaded {
-                    Ok(b) => b,
-                    Err(msg) => {
-                        let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
-                            "keep imported files inside the project, or install them as a package",
-                        );
-                        self.asset_errors
-                            .lock()
-                            .expect("asset errors")
-                            .push(d.clone());
-                        return Err(vec![d]);
-                    }
-                };
+                let bytes = self.asset_bytes(path)?;
                 let asset = Asset {
                     url: asset_url(path, &bytes),
                     bytes: bytes.into(),
