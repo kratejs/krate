@@ -526,7 +526,14 @@ impl<'a> ApiFn<'a> {
                         } else if matches!(ctx, Value::Object(_)) {
                             let then = cx.get(&ctx, "then")?;
                             if !cx.is_callable(&then) {
-                                return Err(cx.decline("unrecognized React context"));
+                                for mark in ["$$typeof", "Provider", "useContext"] {
+                                    if !matches!(cx.get(&ctx, mark)?, Value::Undefined) {
+                                        return Err(cx.decline("unrecognized React context"));
+                                    }
+                                }
+                                // A plain value reads as itself, as in the
+                                // browser: `use(params)`.
+                                return Ok(ctx);
                             }
                         }
                         return Err(Abort::Throw(Value::Unknown));
@@ -657,7 +664,8 @@ mod class_merge;
 mod route;
 mod css_scope;
 pub use css_scope::CssScopeUse;
-pub use route::{PageRoute, RouteParam};
+pub(crate) use route::params_prop;
+pub use route::{PageRoute, RouteParam, layout_takes_params};
 mod elements;
 
 struct ScopeMethod<'a> {

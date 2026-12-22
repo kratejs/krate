@@ -477,6 +477,9 @@ pub struct CompiledPage {
     /// For each layout: it takes its children as its parameter
     /// (`function Layout(children)`).
     pub layout_children: Vec<bool>,
+    /// For each layout: it gets a `params` prop
+    /// ([`krate_ir::layout_takes_params`]).
+    pub layout_params: Vec<bool>,
     pub diagnostics: Vec<Diagnostic>,
     /// The stylesheet of the CSS scopes whose parts are in other
     /// components, and whether they need the keyboard and ARIA enhancer.
@@ -562,6 +565,7 @@ fn settle(c: &mut CompiledPage, shared: &mut BTreeSet<String>) -> String {
     c.ids = None;
     c.rendered_icons = BTreeSet::new();
     c.layout_children = Vec::new();
+    c.layout_params = Vec::new();
     c.body.shrink_to_fit();
     own
 }
@@ -2186,6 +2190,10 @@ fn compile_page_in<'a>(
         }
     }
 
+    let layout_params: Vec<bool> = layout_ids
+        .iter()
+        .map(|&id| krate_ir::layout_takes_params(page.pattern.is_some(), set.get(id).source))
+        .collect();
     let layout_children: Vec<bool> = layout_ids
         .iter()
         .map(|&id| {
@@ -2515,6 +2523,7 @@ fn compile_page_in<'a>(
         dynamic: false,
         server_islands,
         layout_children,
+        layout_params,
         diagnostics,
         scope_css,
         scope_aria,
@@ -2953,30 +2962,38 @@ fn hydration_entry(
             loaders.join(", ")
         ));
     }
+    // The pages of a dynamic route share an entry: it reads their params
+    // from the URL.
     let props = match (&c.page.pattern, &c.page.props) {
-        // A fallback template serves any params: read them from the URL.
-        (Some(pattern), _) => format!(
-            "{{ params: krateRouteParams({}, location.pathname, {}) }}",
-            serde_json::to_string(pattern).unwrap_or_default(),
-            serde_json::to_string(base_path).unwrap_or_default()
-        ),
+        (Some(pattern), _) => {
+            out.push_str(&route_script(pattern));
+            out.push_str(ROUTE_PARAMS_JS);
+            out.push_str(&format!(
+                "const props = {{ params: krateRouteParams({}, location.pathname, {}) }};\n",
+                serde_json::to_string(pattern).unwrap_or_default(),
+                serde_json::to_string(base_path).unwrap_or_default()
+            ));
+            "props".to_owned()
+        }
         (None, Some(p)) => p.clone(),
         (None, None) => "{}".to_owned(),
     };
-    if c.page.pattern.is_some() {
-        out.push_str(ROUTE_PARAMS_JS);
-    }
     let mut root = format!("el(Page, {props})");
-    for n in names.iter().rev() {
-        root = format!("el({n}, {{ children: {root} }})");
+    for (i, n) in names.iter().enumerate().rev() {
+        let params = match c.layout_params.get(i) {
+            Some(true) if c.page.pattern.is_some() => ", params: props.params",
+            Some(true) => ", params: {}",
+            _ => "",
+        };
+        root = format!("el({n}, {{ children: {root}{params} }})");
     }
-    let component = if names.is_empty() {
-        "Page".to_owned()
+    let (component, props) = if names.is_empty() {
+        ("Page", props.as_str())
     } else {
         out.push_str(&format!("const Root = () => {root};\n"));
-        "Root".to_owned()
+        ("Root", "{}")
     };
-    let call = format!("hydrateRoot({component}, {{}}, \"root\")");
+    let call = format!("hydrateRoot({component}, {props}, \"root\")");
     match ids {
         Some(ids) => out.push_str(&format!(
             "krateHydrateIds({}, () => {call});\n",
@@ -2985,9 +3002,30 @@ fn hydration_entry(
         None => out.push_str(&format!("{call};\n")),
     }
     if spa {
-        out.push_str("return () => disposeNode(document.getElementById('root'));\n}\n");
+        out.push_str(dispose_script(&c.page));
+        out.push_str("}\n");
     }
     out
+}
+
+/// Tells the runtime's router hooks the route pattern of the page
+/// (`/blog/[slug]`), which useParams() matches the URL against. It is in
+/// the entry of a dynamic route, not in its HTML, and the entry's dispose
+/// takes it back ([`dispose_script`]).
+pub(crate) fn route_script(pattern: &str) -> String {
+    format!(
+        "globalThis.__KRATE_ROUTE__ = {};\n",
+        serde_json::to_string(pattern).unwrap_or_default()
+    )
+}
+
+/// The end of an entry's mount(): what the router calls to remove the page.
+pub(crate) fn dispose_script(page: &Page) -> &'static str {
+    if page.pattern.is_some() {
+        "return () => { delete globalThis.__KRATE_ROUTE__; disposeNode(document.getElementById('root')); };\n"
+    } else {
+        "return () => disposeNode(document.getElementById('root'));\n"
+    }
 }
 
 /// Reads a dynamic route's params from a path (below the base path):
@@ -3159,13 +3197,106 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
     ]
 }
 
+/// The page's URL path below the base path as the browser reports it: the
+/// param values of a dynamic route are percent-encoded, and its template
+/// has the placeholders the server fills.
+fn page_pathname(page: &Page, params: &[(String, krate_ir::RouteParam)]) -> String {
+    let Some(pattern) = &page.pattern else {
+        return page.route.clone();
+    };
+    let mut out = String::new();
+    for seg in pattern.split('/').filter(|s| !s.is_empty()) {
+        let Some((name, _)) = route_param(seg) else {
+            out.push('/');
+            out.push_str(seg);
+            continue;
+        };
+        let values = match params.iter().find(|(k, _)| k == name) {
+            Some((_, krate_ir::RouteParam::One(v))) => std::slice::from_ref(v),
+            Some((_, krate_ir::RouteParam::Many(v))) => v.as_slice(),
+            None => &[],
+        };
+        for v in values.iter().filter(|v| !v.is_empty()) {
+            out.push('/');
+            encode_segment(v, &mut out);
+        }
+    }
+    if out.is_empty() || page.route.ends_with('/') {
+        out.push('/');
+    }
+    out
+}
+
+/// The name of a `[id]`, `[...slug]` or `[[...slug]]` segment and whether
+/// it takes the rest of the path.
+fn route_param(seg: &str) -> Option<(&str, bool)> {
+    let inner = seg.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|i| i.strip_suffix(']'))
+        .unwrap_or(inner);
+    Some(match inner.strip_prefix("...") {
+        Some(name) => (name, true),
+        None => (inner, false),
+    })
+}
+
+/// The start of a param's placeholder in the props of a fallback template
+/// (`__KRATE_PARAM_id__`), which the server fills per request. In a URL's
+/// path and inside a JSON string it is marked as such, so the value gets
+/// the escaping of that place too.
+const PLACEHOLDER: &str = "__KRATE_PARAM_";
+const PLACEHOLDER_URL: &str = "__KRATE_PARAMURL_";
+const PLACEHOLDER_JSON: &str = "__KRATE_PARAMJSON_";
+
+/// Marks the placeholders in the props islands carry as JSON.
+fn mark_json_placeholders(html: String) -> String {
+    const CAP: &str = " data-krate-cap=\"";
+    if !html.contains(PLACEHOLDER) || !html.contains(CAP) {
+        return html;
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html.as_str();
+    while let Some(at) = rest.find(CAP) {
+        let (before, value) = rest.split_at(at + CAP.len());
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        out.push_str(&value[..end].replace(PLACEHOLDER, PLACEHOLDER_JSON));
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Appends a path segment with the characters a URL's path encodes (and a
+/// literal `%`) percent-encoded.
+fn encode_segment(s: &str, out: &mut String) {
+    use std::fmt::Write as _;
+    if let Some(name) = s.strip_prefix(PLACEHOLDER) {
+        out.push_str(PLACEHOLDER_URL);
+        out.push_str(name);
+        return;
+    }
+    for b in s.bytes() {
+        if b <= b' ' || b >= 0x7f || b"\"#%/<>?\\^`{}".contains(&b) {
+            let _ = write!(out, "%{b:02X}");
+        } else {
+            out.push(char::from(b));
+        }
+    }
+}
+
 /// The route the router hooks read while the page is built: None for a
-/// dynamic route's template (its params come from the URL) and for a
-/// status page (it answers any URL).
+/// dynamic page without params and for a status page (it answers any URL).
 pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     if (page.pattern.is_some() && page.props.is_none()) || page.is_status_page() {
         return None;
     }
+    let catch_all = page
+        .pattern
+        .as_deref()
+        .and_then(|p| route_param(p.trim_end_matches('/').rsplit('/').next()?))
+        .and_then(|(name, rest)| rest.then_some(name));
     let props = page
         .props
         .as_deref()
@@ -3174,6 +3305,13 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     if let Some(serde_json::Value::Object(map)) = props.as_ref().and_then(|p| p.get("params")) {
         for (k, v) in map {
             let v = match v {
+                // The hooks give a catch-all as a list, none as no param.
+                serde_json::Value::String(s) if catch_all == Some(k.as_str()) => {
+                    if s.is_empty() {
+                        continue;
+                    }
+                    krate_ir::RouteParam::Many(s.split('/').map(str::to_owned).collect())
+                }
                 serde_json::Value::String(s) => krate_ir::RouteParam::One(s.clone()),
                 serde_json::Value::Array(items) => krate_ir::RouteParam::Many(
                     items
@@ -3187,19 +3325,20 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
         }
     }
     Some(krate_ir::PageRoute {
-        pathname: page.route.clone(),
+        pathname: page_pathname(page, &params),
         params,
     })
 }
 
 /// The page a build-time island render is for, as the runtime reads it
 /// (`globalThis.__KRATE_PRERENDER__`), so usePathname() is the page's path;
-/// None for a template of a dynamic route (its params are not known).
+/// None for a dynamic page without params.
 pub(crate) fn prerender_nav(page: &Page) -> Option<String> {
     if page.pattern.is_some() && page.props.is_none() {
         return None;
     }
-    let mut nav = serde_json::json!({ "pathname": page.route });
+    let params = page_route(page).map(|r| r.params).unwrap_or_default();
+    let mut nav = serde_json::json!({ "pathname": page_pathname(page, &params) });
     if let Some(p) = &page.pattern {
         nav["route"] = serde_json::json!(p);
     }
@@ -3590,6 +3729,9 @@ fn write_page(
         );
         body = body.replacen(&placeholder, &host, 1);
     }
+    if c.page.pattern.is_some() {
+        body = mark_json_placeholders(body);
+    }
 
     let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {
@@ -3772,6 +3914,87 @@ fn cssaria_js() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn routed(pattern: Option<&str>, route: &str, params: serde_json::Value) -> Page {
+        Page {
+            route: route.into(),
+            slug: "p".into(),
+            source: "p.tsx".into(),
+            layouts: Vec::new(),
+            html_file: "p/index.html".into(),
+            props: Some(serde_json::json!({ "params": params }).to_string()),
+            pattern: pattern.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn router_hooks_get_the_url_and_params_of_a_dynamic_page() {
+        use krate_ir::RouteParam::{Many, One};
+        let of = |pattern: &str, route: &str, params: serde_json::Value| {
+            let r = page_route(&routed(Some(pattern), route, params)).unwrap();
+            (r.pathname, r.params)
+        };
+        assert_eq!(
+            of(
+                "/v/[id]",
+                "/v/caf\u{e9} 50%/",
+                serde_json::json!({ "id": "caf\u{e9} 50%" })
+            ),
+            (
+                "/v/caf%C3%A9%2050%25/".into(),
+                vec![("id".into(), One("caf\u{e9} 50%".into()))]
+            )
+        );
+        assert_eq!(
+            of("/d/[...s]", "/d/a/b/", serde_json::json!({ "s": "a/b" })),
+            (
+                "/d/a/b/".into(),
+                vec![("s".into(), Many(vec!["a".into(), "b".into()]))]
+            )
+        );
+        // An optional catch-all that matched nothing is absent.
+        assert_eq!(
+            of("/d/[[...s]]", "/d/", serde_json::json!({ "s": "" })),
+            ("/d/".into(), vec![])
+        );
+        // The template's placeholder is filled as a path.
+        assert_eq!(
+            of(
+                "/v/[id]",
+                "/v/[id]/",
+                serde_json::json!({ "id": "__KRATE_PARAM_id__" })
+            ),
+            (
+                "/v/__KRATE_PARAMURL_id__/".into(),
+                vec![("id".into(), One("__KRATE_PARAM_id__".into()))]
+            )
+        );
+        assert_eq!(of("/[[...s]]", "/", serde_json::json!({ "s": "" })).0, "/");
+    }
+
+    #[test]
+    fn placeholders_in_island_props_are_filled_as_json() {
+        let html = "<b a=\"__KRATE_PARAM_id__\">__KRATE_PARAM_id__</b><krate-island data-krate-cap=\"{&quot;id&quot;:&quot;__KRATE_PARAM_id__&quot;}\">__KRATE_PARAM_id__</krate-island>";
+        assert_eq!(
+            mark_json_placeholders(html.into()),
+            "<b a=\"__KRATE_PARAM_id__\">__KRATE_PARAM_id__</b><krate-island data-krate-cap=\"{&quot;id&quot;:&quot;__KRATE_PARAMJSON_id__&quot;}\">__KRATE_PARAM_id__</krate-island>"
+        );
+    }
+
+    #[test]
+    fn only_dynamic_pages_tell_the_browser_their_route() {
+        let dynamic = routed(Some("/v/[id]"), "/v/x/", serde_json::json!({ "id": "x" }));
+        assert!(dispose_script(&dynamic).contains("delete globalThis.__KRATE_ROUTE__"));
+        assert_eq!(
+            route_script("/v/[id]"),
+            "globalThis.__KRATE_ROUTE__ = \"/v/[id]\";\n"
+        );
+        let fixed = routed(None, "/about/", serde_json::json!({}));
+        assert_eq!(
+            dispose_script(&fixed),
+            "return () => disposeNode(document.getElementById('root'));\n"
+        );
+    }
 
     #[test]
     fn malformed_route_segment_stays_raw() {

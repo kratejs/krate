@@ -277,6 +277,8 @@ function requestContext(body) {
   }
   return {
     url: urlPath,
+    // The pattern of the page ("/blog/[slug]"), for useParams().
+    ...(body.route ? { route: body.route } : {}),
     method: body.method || 'GET',
     headers,
     cookies: parseCookies(headers.get('cookie')),

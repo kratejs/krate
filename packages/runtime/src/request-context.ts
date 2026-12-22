@@ -11,6 +11,11 @@
 /** The request a server component is rendering for. */
 export interface RequestContext {
   url: string;
+  /**
+   * The route pattern of the page ("/blog/[slug]") when url is the request's
+   * own; params are then decoded. Without it, url is the pattern.
+   */
+  route?: string;
   method: string;
   headers: Headers;
   /** Request cookies parsed from the Cookie header. */

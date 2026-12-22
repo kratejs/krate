@@ -10,6 +10,7 @@ mod deploy;
 mod inline_actions;
 mod islands;
 mod options;
+mod route_params;
 mod serve;
 mod serve_hooks;
 mod static_routes;

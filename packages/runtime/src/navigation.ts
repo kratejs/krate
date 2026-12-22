@@ -70,19 +70,57 @@ function snapshot(): RouteSnapshot {
   return { pathname: cleanPath(pathname), search, route: documentRoute() };
 }
 
+/** Whether a pathname is one of a route pattern's ("/blog/[slug]"). */
+function matchesRoute(route: string, pathname: string): boolean {
+  const pat = route.split('/').filter(Boolean);
+  const parts = pathname.split('/').filter(Boolean);
+  for (let i = 0; i < pat.length; i++) {
+    if (pat[i].startsWith('[[...')) return true;
+    if (i >= parts.length) return false;
+    if (pat[i].startsWith('[...')) return true;
+    if (!pat[i].startsWith('[') && safeDecode(pat[i]) !== safeDecode(parts[i])) return false;
+  }
+  return parts.length === pat.length;
+}
+
+/**
+ * The route after prev: the live one, but prev while a dynamic page is about
+ * to be replaced. Back and forward change the URL first, and the page's own
+ * pattern would read params out of a path of another route.
+ */
+function follow(prev: RouteSnapshot): RouteSnapshot {
+  const next = snapshot();
+  if (next.pathname === prev.pathname && next.search === prev.search && next.route === prev.route) return prev;
+  const leaving =
+    next.route !== '' &&
+    next.route === prev.route &&
+    !matchesRoute(next.route, next.pathname) &&
+    matchesRoute(prev.route, prev.pathname);
+  return leaving ? prev : next;
+}
+
 let state: (() => RouteSnapshot) | null = null;
+let refreshState: (() => void) | null = null;
 
 /** The shared reactive route snapshot; created on first use, in the browser only. */
 function routeState(): () => RouteSnapshot {
-  if (state) return state;
-  const [read, write] = createSignal<RouteSnapshot>(snapshot());
+  if (state) {
+    // A page mounts before the router announces the navigation: its first
+    // read is already of the new URL.
+    refreshState?.();
+    return state;
+  }
+  let last = snapshot();
+  const [read, write] = createSignal<RouteSnapshot>(last);
   state = read;
   if (typeof window !== 'undefined') {
     const refresh = () => {
-      const next = snapshot();
-      const prev = read();
-      if (next.pathname !== prev.pathname || next.search !== prev.search || next.route !== prev.route) write(next);
+      const next = follow(last);
+      if (next === last) return;
+      last = next;
+      write(next);
     };
+    refreshState = refresh;
     subscribeNavigation(refresh);
     // The router swaps the document before it emits the final status.
     window.addEventListener('krate:navigate-end', refresh);
@@ -98,10 +136,8 @@ function routeState(): () => RouteSnapshot {
 export function krateRouteStore(): { subscribe: (cb: () => void) => () => void; getSnapshot: () => RouteSnapshot } {
   let last: RouteSnapshot | null = null;
   const getSnapshot = (): RouteSnapshot => {
-    const next = snapshot();
-    if (last && last.pathname === next.pathname && last.search === next.search && last.route === next.route) return last;
-    last = next;
-    return next;
+    last = last ? follow(last) : snapshot();
+    return last;
   };
   const subscribe = (cb: () => void): (() => void) => {
     const off = subscribeNavigation(cb);
@@ -151,6 +187,7 @@ export function krateLayoutSegments(pathname: string, depth?: number): string[] 
 /** Test hook: forgets the shared snapshot so the next hook call reads the URL again. */
 export function krateResetNavigation(): void {
   state = null;
+  refreshState = null;
 }
 
 function describe<T>(getter: () => T, text: () => string): () => T {
