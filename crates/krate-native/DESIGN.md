@@ -240,7 +240,7 @@ the code of its stage.
 | Signals with burst flush | `scheme/signals.go` | `scheme/signals_test.go` | done (`krate-shell/tests/it/scheme.rs`) |
 | Window id, drag region and dev script injection | `shell/windowid.go`, `internal/chrome` | GUI tests | done (`krate-shell/src/inject.rs`, `krate-shell/src/chrome.rs`) |
 | Embedded (single-file) app | `shell/embedded.go` | `embedded_test` | open |
-| Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | partial (`krate-shell/tests/it/binary.rs`; Go's end-to-end test has not run on it) |
+| Browser mode (`--browser`) | `shell/browser.go` | `browser_test`, `NativeE2EBrowser` | done (`krate-shell/tests/it/binary.rs`; Go's end-to-end test in Chromium) |
 | Dev control channel | `shell/dev.go`, `query.go` | `cmd/krate-shell/main_test.go` | partial (`memory` is open) |
 | Dev tools: HMR hub, event log, client errors, memory | `shell/devtools.go` | `NativeDevSession` | partial (the memory page is open) |
 | Inspector shortcut and endpoint | `shell/inspector.go` | `gui_errors_test` | open |
@@ -344,7 +344,7 @@ system yet.
 
 Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
 `NativeE2EFilesGUI`, `NativeE2EPageGUI`, `NativeE2EViewsGUI`, `NativeE2EMediaGUI`,
-`NativeE2EProcsGUI`. They fail because their areas are open: `NativeE2ESystemGUI`
+`NativeE2EProcsGUI` and `NativeE2EBrowser` (Chromium). These fail because their areas are open: `NativeE2ESystemGUI`
 (badge, screen, power, login, theme, crash) and `NativeE2ERemoteGUI` (remote).
 
 ### Differences from Go on purpose
