@@ -9,4 +9,19 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+krate-config.workspace = true
 krate-diag.workspace = true
+krate-frontend.workspace = true
+krate-jseval.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
+rayon = "1"
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"

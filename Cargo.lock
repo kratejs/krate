@@ -2407,7 +2407,20 @@ dependencies = [
 name = "krate-native"
 version = "0.6.0"
 dependencies = [
+ "image",
+ "krate-config",
  "krate-diag",
+ "krate-frontend",
+ "krate-jseval",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_syntax",
+ "rayon",
+ "regex",
+ "tempfile",
 ]
 
 [[package]]
