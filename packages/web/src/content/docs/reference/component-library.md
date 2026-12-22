@@ -47,6 +47,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Switch` | Toggle switch | `label` |
 | `Slider` | Range slider (only one that passes a handler hydrates) | `label`, `min` (0), `max` (100), `step` (1), `defaultValue` (0) |
 | `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `onValueChange`; NativeSelect: `options` or `<option>` children, `placeholder`, `label` |
+| `MultiSelect` | Searchable select for several values, shown as removable tags | `options`, `defaultValue`, `name`, `label`, `placeholder`, `max`, `onValueChange`, `texts` |
 | `Input` | Text input | - |
 | `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
 | `Label` | Form label | `disabled`, `required` |
@@ -153,6 +154,7 @@ same components are fully keyboard operable:
 | `RadioGroup` | One tab stop; the arrow keys move and choose (native radios) | group `role=radiogroup`, named by `label`; `aria-required` with `required` |
 | `Switch`, `Checkbox` | Space toggles (a native checkbox) | `role=switch` on the Switch input, named by `label`; both submit under `name`/`value` |
 | `Select` | Enter, Space or the arrows on the button open it and focus the search field; Up/Down/Home/End move the active option, Enter chooses, Escape closes and returns to the button, Tab closes | button `role=combobox`; search field `role=combobox` with `aria-activedescendant`; options `role=option` |
+| `MultiSelect` | Typing or Up/Down open the list; Up/Down move, Enter adds or removes, Escape closes, Tab leaves. Backspace in an empty field removes the last tag; Left at the start of the field moves to the tags, where Left/Right/Home/End move and Delete, Backspace, Enter or Space remove | field `role=combobox` with `aria-activedescendant`; list `role=listbox` with `aria-multiselectable`; tags are a named list; changes are announced |
 | `Command` | Up/Down/Home/End move the active option (kept in view), Enter chooses (ignored while an IME is composing) | input `role=combobox`, `aria-expanded` follows the results, `aria-activedescendant` |
 | `ContextMenu` | The trigger is focusable; the ContextMenu key or Shift+F10 opens the menu on its first item; Up/Down/Home/End move, Enter/Space choose, Escape closes and returns to the trigger | panel `role=menu`; items `role=menuitem`, `aria-disabled` for disabled ones |
 | `Tooltip`, `HoverCard` | Shown on focus and hover; Escape hides them; the pointer can move onto the tip. `asChild` on the trigger describes a real button or link without a second tab stop | trigger `aria-describedby` the content (`role=tooltip`; `role=group` for the card) |
@@ -336,6 +338,26 @@ are with `progress`. It returns a percentage for a bar, or anything else to show
 
 `onReject(rejected)` gets the files that were left out with a `reason` (`type`,
 `size` or `count`), and `texts` translates the texts.
+
+### Multi-select
+
+```tsx
+<Label htmlFor="tags">Tags</Label>
+<MultiSelect
+  id="tags"
+  name="tags"
+  options={[{ value: 'ui', label: 'UI' }, { value: 'api', label: 'API' }]}
+  defaultValue={['ui']}
+  max={5}
+  required
+  onValueChange={(values) => setTags(values)}
+/>
+```
+
+Each chosen value is posted as its own `tags` entry, so the server reads them with
+`formData.getAll('tags')`. `max` limits the number, `required` asks for at least one,
+and `texts` translates what is shown and announced. Choosing needs JavaScript; for a
+form that must work without it, use checkboxes.
 
 ## Controlling overlays
 

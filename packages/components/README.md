@@ -6,7 +6,7 @@ Krate apps and docs sites; it is also what the default docs theme builds on.
 
 Interactive components (tabs, accordion, dialog, popover, and similar) are
 built on Krate's compiler-erased CSS signals, so they add no page JavaScript.
-A few (for example `Select`, `Command`, `Tooltip`) use runtime signals or event
+A few (for example `Select`, `MultiSelect`, `Command`, `Tooltip`) use runtime signals or event
 handlers and hydrate on the page.
 
 ## Install
