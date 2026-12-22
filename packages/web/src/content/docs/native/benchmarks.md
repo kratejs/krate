@@ -1,7 +1,7 @@
 ---
 title: Benchmarks
 order: 22
-description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Linux numbers and a CI workflow.
+description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Linux numbers.
 ---
 
 # Benchmarks
@@ -126,13 +126,9 @@ pinned by their own lockfiles in `packages/benchmark/native/electron` and
 
 ## Numbers for all three systems
 
-The `Native benchmark` workflow (`.github/workflows/native-bench.yml`) runs the
-harness on `ubuntu-latest`, `macos-latest` and `windows-latest`: on demand, every
-Monday, and on pull requests that touch the benchmark. It installs Rust and the
-Tauri Linux packages, runs Linux under Xvfb, writes the table to the job summary
-and uploads the JSON, the Markdown and the app logs as the `native-bench-<os>`
-artifact. It is informational: it is not a required check, and a failed app
-shows up as a failed row.
+Run the harness on each system: `ubuntu-latest`, `macos-latest` and
+`windows-latest` runners have what it needs apart from Rust and the Tauri Linux
+packages, and Linux needs Xvfb. Krate's own CI does not run it.
 
 Hosted runners are shared virtual machines, so compare the apps within one run
 and look at the range, not at a single number from one run to the next.
