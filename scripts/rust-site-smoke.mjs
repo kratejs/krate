@@ -331,9 +331,12 @@ async function inBrowser(base, live) {
   browser ||= await createRequire(join(repo, 'package.json'))('playwright')[name].launch();
   const page = await browser.newPage();
   const errors = [];
-  // WebKit reports the imports a navigation or reload cancels. A script that
-  // really fails shows as a bad response, or as a counter that does not count.
-  const cancelled = (m) => name === 'webkit' && /Importing a module script failed/.test(m);
+  // WebKit reports the imports and fetches a navigation or reload cancels, also
+  // when their failure is handled. A script that really fails shows as a bad
+  // response, or as a counter that does not count.
+  const own = base.replace(/^https?:/, '');
+  const cancelled = (m) => name === 'webkit'
+    && (/Importing a module script failed/.test(m) || (m.includes(own.slice(1)) && m.endsWith('due to access control checks.')));
   page.on('pageerror', (e) => cancelled(e.message) || errors.push(e.message));
   page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
   try {
