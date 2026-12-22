@@ -3,11 +3,12 @@
 
 use std::ffi::c_int;
 
-use super::ffi::{NULL, Ptr, Str, cstr, text};
-use super::{Gtk, api, callback};
+use super::ffi::{NULL, Ptr, cstr, text};
+use super::later::{failed, ready};
+use super::{Gtk, api};
+use crate::Result;
 use crate::dialog::Answer;
 use crate::site::{Cookie, SameSite, SiteData, cookie_site, is_sent_to};
-use crate::{Error, Result};
 
 const ACCEPT_ALWAYS: c_int = 0;
 const SQLITE: c_int = 1;
@@ -17,34 +18,6 @@ const CACHE: u32 = 1 | 1 << 1;
 /// Session and local storage, IndexedDB, service workers and their caches.
 const STORAGE: u32 = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 12 | 1 << 13;
 const COOKIES: u32 = 1 << 8;
-
-type Done = Box<dyn FnOnce(Ptr, Ptr)>;
-
-unsafe extern "C" fn on_ready(source: Ptr, result: Ptr, done: Ptr) {
-    // SAFETY: `ready` made it, and GIO calls this once.
-    let done = unsafe { Box::from_raw(done.cast::<Done>()) };
-    callback((), |_| done(source, result));
-}
-
-/// The data for `on_ready`.
-fn ready(done: impl FnOnce(Ptr, Ptr) + 'static) -> Ptr {
-    let done: Done = Box::new(done);
-    Box::into_raw(Box::new(done)).cast()
-}
-
-/// Takes an error of GLib.
-fn failed(what: &str, error: Ptr) -> Error {
-    if error.is_null() {
-        return Error::failed(what);
-    }
-    // SAFETY: a GError, whose message follows two numbers; it is ours.
-    let why = unsafe {
-        let why = text(error.cast::<u8>().add(8).cast::<Str>().read());
-        (api().glib.g_error_free)(error);
-        why
-    };
-    Error::failed(format!("{what}: {why}"))
-}
 
 /// A `SoupCookie` of ours.
 struct Owned(Ptr);
@@ -147,7 +120,7 @@ impl Gtk {
             .webkit_cookie_manager_get_all_cookies
             .zip(w.webkit_cookie_manager_get_all_cookies_finish);
         let finish = whole.map_or(w.webkit_cookie_manager_get_cookies_finish, |(_, f)| f);
-        let done = ready(move |manager, result| {
+        let (ready, done) = ready(move |manager, result| {
             let mut error = NULL;
             // SAFETY: the arguments of the callback; the list and its cookies
             // are ours.
@@ -173,14 +146,10 @@ impl Gtk {
         // SAFETY: the callback is told once, and the address is copied.
         unsafe {
             match whole {
-                Some((get, _)) => get(jar, NULL, Some(on_ready), done),
-                None => (w.webkit_cookie_manager_get_cookies)(
-                    jar,
-                    address.as_ptr(),
-                    NULL,
-                    Some(on_ready),
-                    done,
-                ),
+                Some((get, _)) => get(jar, NULL, ready, done),
+                None => {
+                    (w.webkit_cookie_manager_get_cookies)(jar, address.as_ptr(), NULL, ready, done)
+                }
             }
         }
         Ok(())
@@ -195,7 +164,7 @@ impl Gtk {
         let (_, host) = cookie_site(url)?;
         let made = write(&host, cookie);
         let raw = made.0;
-        let done = ready(move |manager, result| {
+        let (ready, done) = ready(move |manager, result| {
             let mut error = NULL;
             let finish = api().webkit.webkit_cookie_manager_add_cookie_finish;
             // SAFETY: the arguments of the callback.
@@ -208,7 +177,7 @@ impl Gtk {
         });
         let add = api().webkit.webkit_cookie_manager_add_cookie;
         // SAFETY: the cookie lives until the callback.
-        unsafe { add(self.cookie_manager(), raw, NULL, Some(on_ready), done) };
+        unsafe { add(self.cookie_manager(), raw, NULL, ready, done) };
         Ok(())
     }
 
@@ -233,7 +202,7 @@ impl Gtk {
             (what.storage, STORAGE),
         ];
         let types = types.iter().filter(|(on, _)| *on).map(|(_, t)| t).sum();
-        let done = ready(move |manager, result| {
+        let (ready, done) = ready(move |manager, result| {
             let mut error = NULL;
             let finish = api().webkit.webkit_website_data_manager_clear_finish;
             // SAFETY: the arguments of the callback.
@@ -247,7 +216,7 @@ impl Gtk {
         // The jar has to know its file, or the cookies in it stay.
         self.cookie_manager();
         // SAFETY: the callback is told once. No time span means all of it.
-        unsafe { clear(self.data_manager(), types, 0, NULL, Some(on_ready), done) };
+        unsafe { clear(self.data_manager(), types, 0, NULL, ready, done) };
         Ok(())
     }
 }
@@ -258,7 +227,7 @@ fn remove_all(mut left: Vec<Cookie>, answer: Answer<Result<()>>) {
     };
     let made = write(&cookie.domain, &cookie);
     let raw = made.0;
-    let done = ready(move |manager, result| {
+    let (ready, done) = ready(move |manager, result| {
         let mut error = NULL;
         let finish = api().webkit.webkit_cookie_manager_delete_cookie_finish;
         // SAFETY: the arguments of the callback.
@@ -272,13 +241,5 @@ fn remove_all(mut left: Vec<Cookie>, answer: Answer<Result<()>>) {
     });
     let delete = api().webkit.webkit_cookie_manager_delete_cookie;
     // SAFETY: the cookie lives until the callback.
-    unsafe {
-        delete(
-            super::current().cookie_manager(),
-            raw,
-            NULL,
-            Some(on_ready),
-            done,
-        )
-    };
+    unsafe { delete(super::current().cookie_manager(), raw, NULL, ready, done) };
 }

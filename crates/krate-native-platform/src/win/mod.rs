@@ -12,6 +12,7 @@ mod dialogs;
 mod downloads;
 mod menus;
 pub mod notify;
+mod page;
 mod probe;
 pub mod secrets;
 mod shortcut;
@@ -49,10 +50,11 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
+use crate::page::{FindOptions, PdfOptions, find_script};
 use crate::queue::Queue;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
-use crate::toolkit::{Client, Core, Evaluated, Native};
+use crate::toolkit::{Client, Core, Evaluated, Found, Native};
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Error, Options, Result, ViewRef, WindowCommand, WindowOptions, WindowRef,
@@ -410,6 +412,46 @@ impl Native for Win {
 
     fn give_shortcut(&self, name: &str) {
         self.drop_shortcut(name);
+    }
+
+    fn zoom(&self, webview: &Rc<Webview>) -> Result<f64> {
+        webview.zoom()
+    }
+
+    fn set_zoom(&self, webview: &Rc<Webview>, zoom: f64) -> Result<()> {
+        webview.zoom_to(zoom)
+    }
+
+    fn find(
+        &self,
+        webview: &Rc<Webview>,
+        text: &str,
+        options: FindOptions,
+        fresh: bool,
+        found: Found,
+    ) {
+        let script = find_script(text, options, fresh);
+        let count = |n: String| found(n.parse().unwrap_or(0));
+        webview.run(&script, Some(Box::new(count)));
+    }
+
+    fn capture(&self, webview: &Rc<Webview>, answer: Answer<Result<Bytes>>) -> Result<()> {
+        webview.capture(answer)
+    }
+
+    fn print_pdf(
+        &self,
+        _: &Hwnd,
+        webview: &Rc<Webview>,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        webview.print_file(self, options, to, answer)
+    }
+
+    fn print(&self, _: &Hwnd, webview: &Rc<Webview>) -> Result<()> {
+        webview.print_dialog()
     }
 
     fn cancel_running(&self, id: u64) -> bool {

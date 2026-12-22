@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::layout::{Pane, Placement};
 use crate::menu::ContextMode;
+use crate::page::ZoomKey;
 use crate::queue::Queue;
 use crate::site::{Cookie, SiteData};
 use crate::{Handler, Request, ResponseFuture};
@@ -31,6 +32,7 @@ struct Fake {
     urls: RefCell<HashMap<u32, String>>,
     client: Cell<(i32, i32)>,
     clear: Cell<bool>,
+    zoomed: RefCell<HashMap<u32, f64>>,
 }
 
 thread_local! {
@@ -174,6 +176,44 @@ impl Native for Fake {
 
     fn ask(&self, _: &u32, _: &str, answer: Evaluated) {
         self.asked.borrow_mut().push(answer);
+    }
+
+    fn zoom(&self, webview: &u32) -> Result<f64> {
+        let zoomed = self.zoomed.borrow();
+        Ok(zoomed.get(webview).copied().unwrap_or(1.0))
+    }
+
+    fn set_zoom(&self, webview: &u32, zoom: f64) -> Result<()> {
+        self.zoomed.borrow_mut().insert(*webview, zoom);
+        Ok(())
+    }
+
+    fn find(&self, webview: &u32, text: &str, _: FindOptions, fresh: bool, found: Found) {
+        self.note(format!("find {text} {webview} {fresh}"));
+        found(3);
+    }
+
+    fn capture(&self, webview: &u32, answer: Answer<Result<Bytes>>) -> Result<()> {
+        answer(Ok(Bytes::from(webview.to_string())));
+        Ok(())
+    }
+
+    fn print_pdf(
+        &self,
+        window: &u64,
+        webview: &u32,
+        _: &PdfOptions,
+        _: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        self.note(format!("print {webview} on {window}"));
+        answer(Ok(()));
+        Ok(())
+    }
+
+    fn print(&self, window: &u64, webview: &u32) -> Result<()> {
+        self.note(format!("ask to print {webview} on {window}"));
+        Ok(())
     }
 
     fn page_command(&self, webview: &u32, command: &PageCommand) -> Result<()> {
@@ -647,4 +687,63 @@ fn thumbnail_buttons_tell_their_id() {
     app.told(&["Chrome { window: WindowRef(1), kind: ThumbClick, id: \"b\" }"]);
     assert_eq!(app.core.chrome(w).expect("a window").thumb_buttons, 2);
     assert_eq!(app.core.tabs(w), Ok(vec![w]));
+}
+
+#[test]
+fn what_a_page_can_be_asked_for() {
+    let app = app(true);
+    let (w, first) = app.open();
+    let side = app.core.add_view(w, on_the_right(first)).expect("a view");
+    app.core.native.log.take();
+    app.core
+        .zoom_key(w, ZoomKey::In, |_, webview| *webview == 2);
+    assert_eq!(
+        (app.core.zoom(first), app.core.zoom(side)),
+        (Ok(1.0), Ok(1.1))
+    );
+    app.core.zoom_key(w, ZoomKey::Out, |_, _| false);
+    assert_eq!(app.core.zoom(first), Ok(0.9), "the primary one");
+
+    let next = FindOptions {
+        go_on: true,
+        ..FindOptions::default()
+    };
+    for options in [next, next] {
+        app.core.find(side, "a", options).expect("a view");
+    }
+    app.core.stop_find(side).expect("a view");
+    app.core.find(side, "a", next).expect("a view");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let end = Box::new(move |end| tx.send(end).expect("open"));
+    let pdf = PdfOptions::default();
+    app.core
+        .print_pdf(side, &pdf, Path::new("/x.pdf"), end)
+        .expect("a view");
+    assert_eq!(rx.recv(), Ok(Ok(())));
+    app.core.print(first).expect("a view");
+    app.did(&[
+        "find a 2 true",
+        "find a 2 false",
+        "run 2 try { get",
+        "find a 2 true",
+        "print 2 on 1",
+        "ask to print 1 on 1",
+    ]);
+    let found = |active| {
+        format!(
+            "Find(FindEvent {{ view: {side:?}, text: \"a\", matches: 3, active: {active}, last: true }})"
+        )
+    };
+    assert_eq!(EVENTS.take(), [found(1), found(2), found(1)]);
+
+    app.core
+        .control(w, WindowCommand::Release)
+        .expect("a window");
+    let answers = app.core.native.asked.take();
+    answers.into_iter().for_each(|answer| answer(STATE.into()));
+    assert!(app.core.zoom(side).is_err() && app.core.set_zoom(side, 2.0).is_err());
+    assert!(app.core.find(side, "a", next).is_err() && app.core.print(side).is_err());
+    app.core.control(w, WindowCommand::Show).expect("a window");
+    let zooms = (app.core.zoom(first), app.core.zoom(side));
+    assert_eq!(zooms, (Ok(0.9), Ok(1.1)), "the new webviews have it too");
 }

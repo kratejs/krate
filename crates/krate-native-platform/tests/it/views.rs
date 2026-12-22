@@ -15,7 +15,7 @@ const TALL: &str = "document.body.style.height = '5000px'; scrollTo(0, 700); ses
 const WHERE: &str = "fetch('/report', {method: 'POST', body: JSON.stringify([location.pathname + location.search, scrollY])})";
 
 impl Test {
-    async fn on_main<T: Send + 'static>(
+    pub async fn on_main<T: Send + 'static>(
         &self,
         f: impl FnOnce(&dyn Desktop) -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -58,7 +58,7 @@ impl Test {
         self.on_main(move |d| d.layout(w)).await.expect("a layout")
     }
 
-    async fn window_event(&mut self, window: WindowRef, kind: WindowEventKind) {
+    pub async fn window_event(&mut self, window: WindowRef, kind: WindowEventKind) {
         self.wait(&Event::Window { window, kind }).await;
     }
 

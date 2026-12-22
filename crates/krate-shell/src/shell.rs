@@ -186,6 +186,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     areas.extend(sdk::dialog::area(&desk));
     areas.extend(sdk::cookies::area(&desk));
     areas.extend(sdk::downloads::area(&desk));
+    areas.extend(sdk::page::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
     let here = std::env::current_dir().unwrap_or_default();

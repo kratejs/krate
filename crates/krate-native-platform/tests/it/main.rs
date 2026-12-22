@@ -6,6 +6,7 @@
 //! request and event; one that fails always tells what it saw last.
 
 mod chrome;
+mod contents;
 mod cookies;
 mod downloads;
 mod everywhere;
@@ -406,7 +407,7 @@ impl Test {
 /// The time a scenario has.
 const LIMIT: Duration = Duration::from_secs(90);
 
-const SCENARIOS: [&str; 17] = [
+const SCENARIOS: [&str; 18] = [
     "page",
     "navigation_lock",
     "abort",
@@ -424,6 +425,7 @@ const SCENARIOS: [&str; 17] = [
     "shortcuts",
     "downloads",
     "cookies",
+    "contents",
 ];
 
 /// Runs every scenario in a process of its own.
@@ -547,6 +549,7 @@ fn main() {
                 shortcuts,
                 downloads,
                 cookies,
+                contents,
             );
             assert!(ran > 0, "no scenario is called {only:?}");
         });

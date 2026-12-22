@@ -34,6 +34,7 @@ mod main_only;
 pub mod menu;
 pub mod notify;
 mod origin;
+pub mod page;
 pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;

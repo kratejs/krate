@@ -286,7 +286,7 @@ system yet.
 | app (lifecycle, single instance, open files, deep links) | 6 | `sdk/app` | `app_test`, `NativeE2EFilesGUI` | partial (registering link schemes and file types is open) | partial (CI) | partial (CI) |
 | downloads | 4 | `sdk/downloads` | `NativeE2EPageGUI`, `schemedl_test` | done (`krate-native-platform/tests/it/downloads.rs`) | partial (CI) | partial (CI) |
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | done (`krate-native-platform/tests/it/cookies.rs`) | partial (CI) | partial (CI) |
-| page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | open | open | open |
+| page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | done (`krate-native-platform/tests/it/contents.rs`; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) |
 | media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | open | open | open |
 | port | 5 | `sdk/port` | `broker_test` | open | open | open |
 | worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | open | open | open |

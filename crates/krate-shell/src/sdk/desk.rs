@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use krate_native_platform::chrome::ChromeEventKind;
 use krate_native_platform::dialog::Answer;
@@ -31,6 +32,7 @@ pub struct Desk {
     pub chrome_events: Arc<Topic>,
     pub tray_events: Arc<Topic>,
     pub download_events: Arc<Topic>,
+    pub find_events: Arc<Topic>,
     pub downloads: Downloads,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
@@ -89,6 +91,7 @@ impl Desk {
             chrome_events: Topic::new(),
             tray_events: Topic::new(),
             download_events: Topic::new(),
+            find_events: Topic::new(),
             downloads: Downloads::default(),
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
@@ -129,6 +132,18 @@ impl Desk {
             .await?;
         rx.await
             .map_err(|_| HostError::new("unavailable", "the app is quitting"))
+    }
+
+    /// Asks the engine, which may never answer.
+    pub async fn ask_engine<T: Send + 'static>(
+        &self,
+        what: &str,
+        patience: Duration,
+        f: impl FnOnce(&dyn Desktop, Answer<Result<T, Error>>) -> Result<(), Error> + Send + 'static,
+    ) -> HostResult<T> {
+        let answer = tokio::time::timeout(patience, self.ask(f)).await;
+        let late = |_| HostError::internal(format!("{what} did not finish in time"));
+        answer.map_err(late)??.map_err(platform_error)
     }
 
     /// The primary view of a window. The empty id means the main window.
@@ -217,6 +232,7 @@ impl Desk {
             }
             Event::Shortcut { id } => self.shortcut_pressed(id),
             Event::Download(download) => self.downloaded(download),
+            Event::Find(found) => self.found(found),
             Event::Tray(event) => self.tray_clicked(event),
             Event::ContextMenu { view, click } => self.context_clicked(*view, click),
             // Those about the app are for its own area.

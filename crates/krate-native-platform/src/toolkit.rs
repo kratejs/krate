@@ -11,6 +11,7 @@ mod chrome;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use crate::download::Downloads;
 use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
+use crate::page::{FindOptions, PdfOptions, STOP_FIND, Search, ZoomKey};
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
@@ -40,6 +42,8 @@ use crate::{
 const WAIT: Duration = Duration::from_millis(1500);
 
 pub(crate) type Evaluated = Box<dyn FnOnce(String)>;
+/// Gets the number of matches of a search.
+pub(crate) type Found = Box<dyn FnOnce(u32)>;
 
 /// The space for the views of a window, in the units of the toolkit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +108,27 @@ pub(crate) trait Native: Sized + 'static {
     fn ask(&self, webview: &Self::Webview, js: &str, answer: Evaluated);
 
     fn page_command(&self, webview: &Self::Webview, command: &PageCommand) -> Result<()>;
+    fn zoom(&self, webview: &Self::Webview) -> Result<f64>;
+    fn set_zoom(&self, webview: &Self::Webview, zoom: f64) -> Result<()>;
+    /// Highlights a match, the first one of a `fresh` search.
+    fn find(
+        &self,
+        webview: &Self::Webview,
+        text: &str,
+        options: FindOptions,
+        fresh: bool,
+        found: Found,
+    );
+    fn capture(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()>;
+    fn print_pdf(
+        &self,
+        window: &Self::Window,
+        webview: &Self::Webview,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()>;
+    fn print(&self, window: &Self::Window, webview: &Self::Webview) -> Result<()>;
     /// Shows a menu bar in a window, or in the app with [`Self::ONE_BAR`].
     fn set_bar(&self, window: Option<&Self::Window>, items: &[MenuItem]) -> Result<()>;
     /// Shows a menu until the user chooses. This, like the dialogs, may run
@@ -192,6 +217,9 @@ pub(crate) struct View<N: Native> {
     loaded: Cell<bool>,
     placed: Cell<Option<Rect>>,
     context: RefCell<Option<ContextPolicy>>,
+    /// Set again when the webview comes back.
+    zoom: Cell<Option<f64>>,
+    search: RefCell<Search>,
 }
 
 /// Whether a window has its webviews.
@@ -275,6 +303,8 @@ impl<N: Native> View<N> {
             loaded: Cell::new(false),
             placed: Cell::new(None),
             context: RefCell::default(),
+            zoom: Cell::new(None),
+            search: RefCell::default(),
         })
     }
 
@@ -395,6 +425,11 @@ impl<N: Native> Core<N> {
         if let Some(webview) = v.webview() {
             let clear = w.chrome.look.borrow().glass();
             self.native.set_clear(&webview, clear);
+            if let Some(zoom) = v.zoom.get()
+                && let Err(e) = self.native.set_zoom(&webview, zoom)
+            {
+                eprintln!("krate: a view lost its zoom: {e}");
+            }
         }
         self.arrange(w);
         self.open(v);
@@ -404,6 +439,36 @@ impl<N: Native> Core<N> {
             if self.native.state(&w.handle).focused {
                 self.native.focus(&w.handle, &webview);
             }
+        }
+    }
+
+    /// The view and its webview, for what only a page that is there can do.
+    fn shown(&self, view: ViewRef) -> Result<(Rc<Window<N>>, Rc<View<N>>, N::Webview)> {
+        let (w, v) = self.view(view)?;
+        if w.webviews.get() == Webviews::Gone {
+            return Err(Error::failed("the window is released; show it first"));
+        }
+        let webview = v.webview();
+        let webview = webview.ok_or_else(|| Error::failed("the view has no webview yet"))?;
+        Ok((w, v, webview))
+    }
+
+    /// A zoom key in a window, for the view that has the keyboard or else for
+    /// the primary one.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn zoom_key(
+        &self,
+        window: WindowRef,
+        key: ZoomKey,
+        has_keyboard: impl Fn(&N::Window, &N::Webview) -> bool,
+    ) {
+        let Ok(w) = self.window(window) else { return };
+        let views = w.views();
+        let has = |v: &&Rc<View<N>>| v.webview().is_some_and(|v| has_keyboard(&w.handle, &v));
+        let view = views.iter().find(has).unwrap_or(&views[0]);
+        // Without a webview there is nothing to zoom.
+        if let Ok(zoom) = self.zoom(view.id) {
+            let _ = self.set_zoom(view.id, key.from(zoom));
         }
     }
 
@@ -962,6 +1027,60 @@ impl<N: Native> Desktop for Core<N> {
             None => v.pending.borrow_mut().push(js.to_owned()),
         }
         Ok(())
+    }
+
+    fn zoom(&self, view: ViewRef) -> Result<f64> {
+        self.native.zoom(&self.shown(view)?.2)
+    }
+
+    fn set_zoom(&self, view: ViewRef, zoom: f64) -> Result<()> {
+        let (_, v, webview) = self.shown(view)?;
+        self.native.set_zoom(&webview, zoom)?;
+        v.zoom.set(Some(zoom));
+        Ok(())
+    }
+
+    fn find(&self, view: ViewRef, text: &str, options: FindOptions) -> Result<()> {
+        let (_, v, webview) = self.shown(view)?;
+        let fresh = !v.search.borrow_mut().start(text, options);
+        let found = move |total| {
+            let core = N::current();
+            if let Ok((_, v)) = core.view(view) {
+                let event = v.search.borrow_mut().found(view, total);
+                core.emit(Event::Find(event));
+            }
+        };
+        self.native
+            .find(&webview, text, options, fresh, Box::new(found));
+        Ok(())
+    }
+
+    fn stop_find(&self, view: ViewRef) -> Result<()> {
+        let (_, v, webview) = self.shown(view)?;
+        v.search.take();
+        self.native.run(&webview, STOP_FIND);
+        Ok(())
+    }
+
+    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.native.capture(&self.shown(view)?.2, answer)
+    }
+
+    fn print_pdf(
+        &self,
+        view: ViewRef,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        let (w, _, webview) = self.shown(view)?;
+        self.native
+            .print_pdf(&w.handle, &webview, options, to, answer)
+    }
+
+    fn print(&self, view: ViewRef) -> Result<()> {
+        let (w, _, webview) = self.shown(view)?;
+        self.native.print(&w.handle, &webview)
     }
 
     fn file_dialog(

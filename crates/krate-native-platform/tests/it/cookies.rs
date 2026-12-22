@@ -11,7 +11,7 @@ const SITE: &str = "https://api.example.com/v1?x=y";
 
 impl Test {
     /// Starts something and waits for its answer.
-    async fn asked<T: Send + 'static>(
+    pub async fn asked<T: Send + 'static>(
         &self,
         what: &str,
         start: impl FnOnce(&dyn Desktop, Answer<Result<T>>) -> Result<()> + Send + 'static,

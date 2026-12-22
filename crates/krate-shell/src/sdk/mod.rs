@@ -19,6 +19,7 @@ pub mod kv;
 pub mod menu;
 pub mod notify;
 pub mod os;
+pub mod page;
 pub mod permission;
 pub mod shortcut;
 pub mod topic;

@@ -13,9 +13,11 @@ mod dialogs;
 mod downloads;
 mod drops;
 mod ffi;
+mod later;
 mod memory;
 mod menus;
 pub mod notify;
+mod page;
 mod panes;
 mod park;
 mod portal;
@@ -24,6 +26,7 @@ mod scheme;
 pub mod secrets;
 pub mod shortcut;
 mod site;
+mod snapshot;
 mod status_icon;
 pub mod tray;
 mod window;
@@ -31,7 +34,7 @@ mod window;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -47,6 +50,7 @@ use crate::download::Downloads;
 use crate::layout::Layout;
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
 use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
@@ -374,6 +378,40 @@ impl Desktop for Gtk {
     fn eval(&self, view: ViewRef, js: &str) -> Result<()> {
         self.live_view(view)?.run(js);
         Ok(())
+    }
+
+    fn zoom(&self, view: ViewRef) -> Result<f64> {
+        self.page_zoom(view)
+    }
+
+    fn set_zoom(&self, view: ViewRef, zoom: f64) -> Result<()> {
+        self.zoom_page(view, zoom)
+    }
+
+    fn find(&self, view: ViewRef, text: &str, options: FindOptions) -> Result<()> {
+        self.find_text(view, text, options)
+    }
+
+    fn stop_find(&self, view: ViewRef) -> Result<()> {
+        self.end_find(view)
+    }
+
+    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.capture_page(view, answer)
+    }
+
+    fn print_pdf(
+        &self,
+        view: ViewRef,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        self.print_file(view, options, to, answer)
+    }
+
+    fn print(&self, view: ViewRef) -> Result<()> {
+        self.show_print_dialog(view)
     }
 
     fn file_dialog(

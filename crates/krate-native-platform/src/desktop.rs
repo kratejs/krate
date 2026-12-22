@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 
@@ -16,6 +16,7 @@ use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::{ChooseDownload, Download};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
+use crate::page::{FindEvent, FindOptions, PdfOptions};
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::{TrayEvent, TrayIcon};
@@ -126,6 +127,7 @@ pub enum Event {
     },
     Tray(TrayEvent),
     Download(Download),
+    Find(FindEvent),
     /// The keys of a shortcut were pressed, in whatever program.
     Shortcut {
         id: String,
@@ -326,6 +328,24 @@ pub trait Desktop {
         let _ = name;
         Ok(())
     }
+    fn zoom(&self, view: ViewRef) -> Result<f64>;
+    /// Sets the zoom, which the view keeps when it is released and shown again.
+    fn set_zoom(&self, view: ViewRef, zoom: f64) -> Result<()>;
+    /// Highlights a match. [`Event::Find`] tells how many there are.
+    fn find(&self, view: ViewRef, text: &str, options: FindOptions) -> Result<()>;
+    fn stop_find(&self, view: ViewRef) -> Result<()>;
+    /// Makes a PNG of what a view shows.
+    fn capture(&self, view: ViewRef, answer: Answer<Result<Bytes>>) -> Result<()>;
+    /// Prints a page to a PDF file.
+    fn print_pdf(
+        &self,
+        view: ViewRef,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()>;
+    /// Asks for the print dialog of the system and does not wait for the user.
+    fn print(&self, view: ViewRef) -> Result<()>;
     /// Whether there was such a download.
     fn cancel_download(&self, id: u64) -> bool;
     /// The cookies that are sent to an address.

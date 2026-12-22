@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use krate_native_platform::dialog::Answer;
 use krate_native_platform::site::{Cookie, SameSite, SiteData, host_of};
-use krate_native_platform::{Desktop, ORIGIN, Result};
+use krate_native_platform::{Desktop, ORIGIN};
 use krate_native_proto::HostError;
 use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
 use serde::{Deserialize, Serialize};
 
-use super::desk::{Desk, platform_error};
+use super::desk::Desk;
 use super::{Args, encode, func};
 use crate::registry::Registration;
 
@@ -89,17 +89,6 @@ fn needs_name(id: &str) -> HostError {
 }
 
 impl Desk {
-    async fn ask_engine<T: Send + 'static>(
-        &self,
-        what: &str,
-        patience: Duration,
-        f: impl FnOnce(&dyn Desktop, Answer<Result<T>>) -> Result<()> + Send + 'static,
-    ) -> HostResult<T> {
-        let answer = tokio::time::timeout(patience, self.ask(f)).await;
-        let late = |_| HostError::internal(format!("{what} did not finish in time"));
-        answer.map_err(late)??.map_err(platform_error)
-    }
-
     async fn cookies(&self, url: String) -> HostResult<Vec<Cookie>> {
         let f = move |d: &dyn Desktop, answer: Answer<_>| d.cookies(&url, answer);
         self.ask_engine("listing cookies", PATIENCE, f).await

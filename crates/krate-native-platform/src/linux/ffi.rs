@@ -177,6 +177,17 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_window_set_title(Ptr, Str);
     fn gtk_window_set_default_size(Ptr, c_int, c_int);
     fn gtk_window_resize(Ptr, c_int, c_int);
+    fn gtk_print_settings_new() -> Ptr;
+    fn gtk_print_settings_set(Ptr, Str, Str);
+    fn gtk_page_setup_new() -> Ptr;
+    fn gtk_page_setup_set_orientation(Ptr, c_int);
+    fn gtk_page_setup_set_paper_size(Ptr, Ptr);
+    fn gtk_page_setup_set_top_margin(Ptr, f64, c_int);
+    fn gtk_page_setup_set_right_margin(Ptr, f64, c_int);
+    fn gtk_page_setup_set_bottom_margin(Ptr, f64, c_int);
+    fn gtk_page_setup_set_left_margin(Ptr, f64, c_int);
+    fn gtk_paper_size_new_custom(Str, Str, f64, f64, c_int) -> Ptr;
+    fn gtk_paper_size_free(Ptr);
     fn gtk_window_set_resizable(Ptr, c_int);
     fn gtk_box_new(c_int, c_int) -> Ptr;
     fn gtk_box_pack_start(Ptr, Ptr, c_int, c_int, c_uint);
@@ -293,7 +304,21 @@ library!(Gdk, "libgdk-3.so.0", "libgtk-3-0" {
     fn gdk_display_get_default_seat(Ptr) -> Ptr;
     fn gdk_seat_get_pointer(Ptr) -> Ptr;
     fn gdk_screen_get_rgba_visual(Ptr) -> Ptr;
+    fn gdk_event_get_state(Ptr, *mut c_uint) -> c_int;
+    fn gdk_event_get_keyval(Ptr, *mut c_uint) -> c_int;
     fn gdk_window_get_device_position(Ptr, Ptr, *mut c_int, *mut c_int, *mut c_int) -> Ptr;
+} optional {});
+
+library!(Cairo, "libcairo.so.2", "libcairo2" {
+    fn cairo_surface_map_to_image(Ptr, Ptr) -> Ptr;
+    fn cairo_surface_unmap_image(Ptr, Ptr);
+    fn cairo_surface_flush(Ptr);
+    fn cairo_surface_destroy(Ptr);
+    fn cairo_image_surface_get_width(Ptr) -> c_int;
+    fn cairo_image_surface_get_height(Ptr) -> c_int;
+    fn cairo_image_surface_get_stride(Ptr) -> c_int;
+    fn cairo_image_surface_get_format(Ptr) -> c_int;
+    fn cairo_image_surface_get_data(Ptr) -> *const u8;
 } optional {});
 
 library!(Pixbuf, "libgdk_pixbuf-2.0.so.0", "libgdk-pixbuf-2.0-0" {
@@ -342,6 +367,22 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_web_view_load_uri(Ptr, Str);
     fn webkit_web_view_get_uri(Ptr) -> Str;
     fn webkit_web_view_get_settings(Ptr) -> Ptr;
+    fn webkit_web_view_get_zoom_level(Ptr) -> f64;
+    fn webkit_web_view_set_zoom_level(Ptr, f64);
+    fn webkit_web_view_get_snapshot(Ptr, c_int, c_int, Ptr, Option<ReadyFn>, Ptr);
+    fn webkit_web_view_get_snapshot_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
+    fn webkit_web_view_get_find_controller(Ptr) -> Ptr;
+    fn webkit_find_controller_search(Ptr, Str, u32, c_uint);
+    fn webkit_find_controller_search_next(Ptr);
+    fn webkit_find_controller_search_previous(Ptr);
+    fn webkit_find_controller_search_finish(Ptr);
+    fn webkit_print_operation_new(Ptr) -> Ptr;
+    fn webkit_print_operation_set_print_settings(Ptr, Ptr);
+    fn webkit_print_operation_set_page_setup(Ptr, Ptr);
+    fn webkit_print_operation_print(Ptr);
+    fn webkit_print_operation_run_dialog(Ptr, Ptr) -> c_int;
+    fn webkit_settings_get_print_backgrounds(Ptr) -> c_int;
+    fn webkit_settings_set_print_backgrounds(Ptr, c_int);
     fn webkit_web_view_set_background_color(Ptr, *const c_void);
     fn webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, Option<ReadyFn>, Ptr);
     fn webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
@@ -446,6 +487,7 @@ pub struct Api {
     pub soup: Soup,
     pub gdk: Gdk,
     pub gtk: Gtk,
+    pub cairo: Cairo,
     pub pixbuf: Pixbuf,
     pub jsc: Jsc,
     pub webkit: WebKit,
@@ -460,6 +502,7 @@ impl Api {
             soup: Soup::load()?,
             gdk: Gdk::load()?,
             gtk: Gtk::load()?,
+            cairo: Cairo::load()?,
             pixbuf: Pixbuf::load()?,
             jsc: Jsc::load()?,
             webkit: WebKit::load()?,

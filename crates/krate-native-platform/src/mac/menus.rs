@@ -201,7 +201,15 @@ impl Menus {
                 }
                 let key = Accelerator::parse(key);
                 let item = new_item(mtm, title, *action, key.as_ref());
-                if *action == Some(quit_action()) {
+                if [
+                    quit_action(),
+                    sel!(krateZoomIn:),
+                    sel!(krateZoomOut:),
+                    sel!(krateZoomReset:),
+                ]
+                .map(Some)
+                .contains(action)
+                {
                     let target: &AnyObject = delegate;
                     // SAFETY: the app owns the delegate for as long as it runs.
                     unsafe { item.setTarget(Some(target)) };
@@ -229,6 +237,16 @@ impl Menus {
                 ("Copy", Some(sel!(copy:)), "Cmd+C"),
                 ("Paste", Some(sel!(paste:)), "Cmd+V"),
                 ("Select All", Some(sel!(selectAll:)), "Cmd+A"),
+            ],
+        );
+        add(
+            "View",
+            &[
+                ("Zoom In", Some(sel!(krateZoomIn:)), "Cmd+="),
+                // What Shift makes of that key.
+                ("Zoom In", Some(sel!(krateZoomIn:)), "Cmd+Shift+="),
+                ("Zoom Out", Some(sel!(krateZoomOut:)), "Cmd+-"),
+                ("Actual Size", Some(sel!(krateZoomReset:)), "Cmd+0"),
             ],
         );
         let windows = add(

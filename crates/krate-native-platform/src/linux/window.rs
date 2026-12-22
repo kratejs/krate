@@ -5,6 +5,7 @@ use std::rc::Rc;
 use super::chrome::{self, Press};
 use super::drops::{self, Drag};
 use super::ffi::{NULL, Ptr, cstr, text};
+use super::page::{self, PageControls};
 use super::panes::Paned;
 use super::{Gtk, Owned, api, ask, callback, connect, context, memory, next};
 use crate::chrome::{Feature, Look, TitleBar};
@@ -41,6 +42,7 @@ pub struct View {
     pub drag: RefCell<Drag>,
     /// What a right click does, when it differs from the window.
     pub context: RefCell<Option<ContextPolicy>>,
+    pub page: PageControls,
 }
 
 /// Whether a window has its webviews.
@@ -89,6 +91,7 @@ impl View {
             scroll: RefCell::default(),
             drag: RefCell::default(),
             context: RefCell::default(),
+            page: PageControls::default(),
         }
     }
 
@@ -246,6 +249,7 @@ impl Gtk {
         drops::watch(view);
         context::watch(view);
         chrome::watch(view);
+        page::watch(view);
     }
 
     fn new_view(&self) -> Result<Rc<View>> {

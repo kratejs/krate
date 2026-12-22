@@ -27,6 +27,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "process", "signal", "sync", "time", "macros"] }
 ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
@@ -35,5 +36,4 @@ url = "2"
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
-tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

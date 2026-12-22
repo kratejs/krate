@@ -15,6 +15,7 @@ mod dialogs;
 mod downloads;
 mod menus;
 pub mod notify;
+mod page;
 mod scheme;
 pub mod secrets;
 mod shortcut;
@@ -24,6 +25,7 @@ mod webview;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -49,11 +51,12 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
+use crate::page::{FindOptions, PdfOptions, ZoomKey};
 use crate::probe::{Display, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
-use crate::toolkit::{Client, Core, Evaluated, Native};
+use crate::toolkit::{Client, Core, Evaluated, Found, Native};
 use crate::tray::TrayIcon;
 use crate::{
     AppHandle, Error, Event, Options, Result, ViewRef, WindowCommand, WindowOptions, WindowRef,
@@ -188,6 +191,21 @@ define_class!(
         #[unsafe(method(krateQuit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             callback((), |core| core.native.quit());
+        }
+
+        #[unsafe(method(krateZoomIn:))]
+        fn zoom_in(&self, _: Option<&AnyObject>) {
+            callback((), |core| page::zoom_key(core, ZoomKey::In));
+        }
+
+        #[unsafe(method(krateZoomOut:))]
+        fn zoom_out(&self, _: Option<&AnyObject>) {
+            callback((), |core| page::zoom_key(core, ZoomKey::Out));
+        }
+
+        #[unsafe(method(krateZoomReset:))]
+        fn zoom_reset(&self, _: Option<&AnyObject>) {
+            callback((), |core| page::zoom_key(core, ZoomKey::Reset));
         }
     }
 );
@@ -514,6 +532,48 @@ impl Native for Mac {
 
     fn give_shortcut(&self, name: &str) {
         self.drop_shortcut(name);
+    }
+
+    fn zoom(&self, webview: &Rc<Webview>) -> Result<f64> {
+        Ok(webview.zoom())
+    }
+
+    fn set_zoom(&self, webview: &Rc<Webview>, zoom: f64) -> Result<()> {
+        webview.zoom_to(zoom);
+        Ok(())
+    }
+
+    fn find(
+        &self,
+        webview: &Rc<Webview>,
+        text: &str,
+        options: FindOptions,
+        fresh: bool,
+        found: Found,
+    ) {
+        webview.find(self.mtm, text, options, fresh, found);
+    }
+
+    fn capture(&self, webview: &Rc<Webview>, answer: Answer<Result<Bytes>>) -> Result<()> {
+        webview.capture(self.mtm, answer);
+        Ok(())
+    }
+
+    fn print_pdf(
+        &self,
+        window: &Rc<MacWindow>,
+        webview: &Rc<Webview>,
+        options: &PdfOptions,
+        to: &Path,
+        answer: Answer<Result<()>>,
+    ) -> Result<()> {
+        webview.print_file(self.mtm, window, options, to, answer);
+        Ok(())
+    }
+
+    fn print(&self, window: &Rc<MacWindow>, webview: &Rc<Webview>) -> Result<()> {
+        webview.print_dialog(window);
+        Ok(())
     }
 
     fn cancel_running(&self, id: u64) -> bool {

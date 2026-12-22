@@ -49,6 +49,47 @@ impl Image {
         })
     }
 
+    /// The pixels of cairo: words of alpha, red, green and blue, the colors
+    /// multiplied by alpha. An `opaque` one does not set alpha.
+    #[cfg(target_endian = "little")]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn from_cairo(data: &[u8], width: usize, stride: usize, opaque: bool) -> Self {
+        let whole = |c: u8, a: u8| {
+            let (c, a) = (u32::from(c), u32::from(a));
+            u8::try_from((c * 255 + a / 2) / a).unwrap_or(u8::MAX)
+        };
+        let row = width * 4;
+        let mut rgba = Vec::with_capacity(data.len() / stride * row);
+        for line in data.chunks_exact(stride) {
+            for p in line[..row].chunks_exact(4) {
+                rgba.extend(match (p[3], opaque) {
+                    (_, true) | (255, _) => [p[2], p[1], p[0], 255],
+                    (0, _) => [0; 4],
+                    (a, _) => [whole(p[2], a), whole(p[1], a), whole(p[0], a), a],
+                });
+            }
+        }
+        let height = data.len() / stride;
+        Self {
+            width: u32::try_from(width).unwrap_or(0),
+            height: u32::try_from(height).unwrap_or(0),
+            rgba,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let bad = |e: png::EncodingError| format!("the picture cannot be a PNG: {e}");
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
+        encoder.set_color(ColorType::Rgba);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().map_err(bad)?;
+        writer.write_image_data(&self.rgba).map_err(bad)?;
+        writer.finish().map_err(bad)?;
+        Ok(out)
+    }
+
     pub fn pixels(&self) -> impl Iterator<Item = [u8; 4]> {
         self.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]])
     }
@@ -146,5 +187,23 @@ pub(crate) mod tests {
         assert_eq!(menu_bar_size(36, 36), (18.0, 18.0));
         assert_eq!(menu_bar_size(72, 36), (36.0, 18.0));
         assert_eq!(menu_bar_size(16, 10), (16.0, 10.0));
+    }
+
+    #[test]
+    fn pictures_of_cairo_become_png() {
+        // Two rows of two pixels, with four bytes behind each row.
+        #[rustfmt::skip]
+        let data = [
+            30, 20, 10, 255,  0, 0, 64, 128,  9, 9, 9, 9,
+            5, 5, 5, 0,       1, 2, 3, 0,     9, 9, 9, 9,
+        ];
+        let clear = Image::from_cairo(&data, 2, 12, false);
+        assert_eq!((clear.width, clear.height), (2, 2));
+        assert_eq!(clear.rgba[..8], [10, 20, 30, 255, 128, 0, 0, 128]);
+        assert_eq!(clear.rgba[8..], [0; 8]);
+        let opaque = Image::from_cairo(&data, 2, 12, true);
+        assert_eq!(opaque.rgba[12..], [3, 2, 1, 255], "alpha is not set there");
+        let png = clear.encode().expect("a PNG");
+        assert_eq!(Image::decode(&png, 2).as_ref(), Ok(&clear));
     }
 }
