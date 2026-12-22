@@ -32,6 +32,7 @@ use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
 use crate::page::{FindOptions, PdfOptions, STOP_FIND, Search, ZoomKey};
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
+use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
@@ -95,6 +96,9 @@ pub(crate) trait Native: Sized + 'static {
     fn command(&self, window: &Self::Window, command: &WindowCommand);
     /// The state, but not whether the window is decorated.
     fn state(&self, window: &Self::Window) -> WindowState;
+    /// The outer edges of a window, in the units of its position.
+    fn frame(&self, window: &Self::Window) -> Rect;
+    fn displays(&self) -> Result<Vec<Display>>;
     fn client(&self, window: &Self::Window) -> Client;
     fn place(&self, webview: &Self::Webview, rect: Rect);
     /// The space between the views has to be drawn again.
@@ -969,6 +973,14 @@ impl<N: Native> Desktop for Core<N> {
         let mut state = self.native.state(&w.handle);
         state.decorated = !w.chrome.look.borrow().title_bar.is_custom();
         Ok(state)
+    }
+
+    fn window_frame(&self, window: WindowRef) -> Result<Rect> {
+        Ok(self.native.frame(&self.window(window)?.handle))
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.native.displays()
     }
 
     fn add_view(&self, window: WindowRef, o: ViewOptions) -> Result<ViewRef> {

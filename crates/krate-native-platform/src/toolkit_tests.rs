@@ -106,6 +106,14 @@ impl Native for Fake {
         Ok(id.0)
     }
 
+    fn frame(&self, _: &u64) -> Rect {
+        Rect::new(10, 20, 300, 200)
+    }
+
+    fn displays(&self) -> Result<Vec<crate::screen::Display>> {
+        Ok(Vec::new())
+    }
+
     fn show_first(&self, _: &u64) {}
 
     fn new_webview(&self, _: &u64, view: ViewRef) -> Result<Option<u32>> {

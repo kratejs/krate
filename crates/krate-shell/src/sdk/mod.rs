@@ -27,6 +27,7 @@ pub mod os;
 pub mod page;
 pub mod permission;
 pub mod port;
+pub mod screen;
 pub mod shortcut;
 pub mod topic;
 pub mod tray;

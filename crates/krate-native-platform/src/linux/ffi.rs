@@ -309,6 +309,16 @@ library!(Gdk, "libgdk-3.so.0", "libgtk-3-0" {
     fn gdk_display_get_default_seat(Ptr) -> Ptr;
     fn gdk_seat_get_pointer(Ptr) -> Ptr;
     fn gdk_screen_get_rgba_visual(Ptr) -> Ptr;
+    fn gdk_display_get_default_screen(Ptr) -> Ptr;
+    fn gdk_display_get_n_monitors(Ptr) -> c_int;
+    fn gdk_display_get_monitor(Ptr, c_int) -> Ptr;
+    fn gdk_monitor_get_geometry(Ptr, Ptr);
+    fn gdk_monitor_get_workarea(Ptr, Ptr);
+    fn gdk_monitor_get_manufacturer(Ptr) -> Str;
+    fn gdk_monitor_get_model(Ptr) -> Str;
+    fn gdk_monitor_get_scale_factor(Ptr) -> c_int;
+    fn gdk_monitor_get_refresh_rate(Ptr) -> c_int;
+    fn gdk_monitor_is_primary(Ptr) -> c_int;
     fn gdk_event_get_state(Ptr, *mut c_uint) -> c_int;
     fn gdk_event_get_keyval(Ptr, *mut c_uint) -> c_int;
     fn gdk_window_get_device_position(Ptr, Ptr, *mut c_int, *mut c_int, *mut c_int) -> Ptr;

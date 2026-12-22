@@ -20,6 +20,7 @@ mod probe;
 pub mod secrets;
 mod shortcut;
 mod site;
+mod system;
 mod tray;
 mod webview;
 mod window;
@@ -57,6 +58,7 @@ use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, find_script};
 use crate::queue::Queue;
+use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::toolkit::{Client, Core, Evaluated, Found, Native};
@@ -311,6 +313,14 @@ impl Native for Win {
 
     fn state(&self, window: &Hwnd) -> WindowState {
         self.window_state(*window)
+    }
+
+    fn frame(&self, window: &Hwnd) -> Rect {
+        window.frame()
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        system::displays()
     }
 
     fn client(&self, window: &Hwnd) -> Client {

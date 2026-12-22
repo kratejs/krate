@@ -216,6 +216,7 @@ fn sdk_areas(
     areas.extend(sdk::downloads::area(&desk));
     areas.extend(sdk::page::area(&desk));
     areas.extend(sdk::media::area(&desk));
+    areas.extend(sdk::screen::area(&desk));
     areas.extend(sdk::offscreen::area(&desk));
     areas.extend(sdk::menu::area(&desk));
     areas.extend(sdk::clipboard::area(&desk));
@@ -459,9 +460,13 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         runtime: runtime.handle().clone(),
         choose_download: shell.desk.chooser(),
         decide_permission: shell.desk.permission_decider(),
-        on_event: Box::new(move |_, event| {
-            if let Event::NavigationBlocked { url, .. } = &event {
-                log(format_args!("blocked navigation to {url:?}"));
+        on_event: Box::new(move |desktop, event| {
+            match &event {
+                Event::NavigationBlocked { url, .. } => {
+                    log(format_args!("blocked navigation to {url:?}"));
+                }
+                Event::DisplaysChanged => desk.displays_changed(desktop),
+                _ => {}
             }
             desk.event(&event);
             area.event(event);

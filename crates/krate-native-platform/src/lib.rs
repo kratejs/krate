@@ -48,6 +48,7 @@ mod request;
     allow(dead_code)
 )]
 mod restore;
+pub mod screen;
 pub mod secrets;
 pub mod shortcut;
 pub mod site;

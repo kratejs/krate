@@ -16,10 +16,11 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::{ChooseDownload, Download};
 use crate::engine::{DevTools, Endpoint, Extensions};
-use crate::layout::{Layout, Placement};
+use crate::layout::{Layout, Placement, Rect};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindEvent, FindOptions, PdfOptions};
 use crate::permission::DecidePermission;
+use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::tray::{TrayEvent, TrayIcon};
@@ -146,6 +147,8 @@ pub enum Event {
         /// The button of a thumbnail that was clicked.
         id: String,
     },
+    /// A display came, went or changed.
+    DisplaysChanged,
     /// A page tried to leave the app origin and was stopped.
     NavigationBlocked {
         view: ViewRef,
@@ -250,6 +253,10 @@ pub trait Desktop {
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)>;
     fn control(&self, window: WindowRef, command: WindowCommand) -> Result<()>;
     fn window_state(&self, window: WindowRef) -> Result<WindowState>;
+    /// The window with its title bar, in the units of [`Self::displays`].
+    fn window_frame(&self, window: WindowRef) -> Result<Rect>;
+    /// The displays, the primary one first. There is always one.
+    fn displays(&self) -> Result<Vec<Display>>;
     /// Splits the space of a view to show another one.
     fn add_view(&self, window: WindowRef, options: ViewOptions) -> Result<ViewRef>;
     /// Any view but the first of a window.

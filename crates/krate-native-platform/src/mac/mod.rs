@@ -23,6 +23,7 @@ mod scheme;
 pub mod secrets;
 mod shortcut;
 mod site;
+mod system;
 mod tray;
 mod webview;
 mod window;
@@ -57,8 +58,9 @@ use crate::engine::{Endpoint, Extensions};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, ZoomKey};
-use crate::probe::{Display, Info, Webview as WebviewInfo, info};
+use crate::probe::{Display as ProbedDisplay, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
+use crate::screen::Display;
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::toolkit::{Client, Core, Evaluated, Found, Native};
@@ -162,6 +164,11 @@ define_class!(
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             callback((), |core| core.native.quit());
             NSApplicationTerminateReply::TerminateCancel
+        }
+
+        #[unsafe(method(applicationDidChangeScreenParameters:))]
+        fn screens_changed(&self, _: &NSNotification) {
+            callback((), |core| core.emit(Event::DisplaysChanged));
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
@@ -313,7 +320,7 @@ pub fn probe() -> Info {
     webview.version = version;
     Info {
         webview,
-        display: Display {
+        display: ProbedDisplay {
             available: true,
             detail: "window server (not probed; needs a logged-in GUI session)".into(),
         },
@@ -395,6 +402,16 @@ impl Native for Mac {
 
     fn state(&self, window: &Rc<MacWindow>) -> WindowState {
         window.state()
+    }
+
+    fn frame(&self, window: &Rc<MacWindow>) -> Rect {
+        let s = window.frame.frame().size;
+        let at = window.state();
+        Rect::new(at.x, at.y, s.width as i32, s.height as i32)
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        system::displays(self.mtm)
     }
 
     fn client(&self, window: &Rc<MacWindow>) -> Client {

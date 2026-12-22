@@ -25,6 +25,7 @@ mod park;
 mod portal;
 mod probe;
 mod scheme;
+mod screen;
 pub mod secrets;
 pub mod shortcut;
 mod site;
@@ -50,11 +51,12 @@ use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::Downloads;
 use crate::engine::Endpoint;
-use crate::layout::Layout;
+use crate::layout::{Layout, Rect};
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
+use crate::screen::Display;
 use crate::site::{Cookie, SiteData};
 use crate::tray::TrayIcon;
 use crate::{
@@ -195,6 +197,7 @@ impl App {
             handle,
         });
         CURRENT.with(|c| c.set(gtk.clone()).ok());
+        screen::watch();
         Ok(Self(gtk))
     }
 
@@ -371,6 +374,15 @@ impl Desktop for Gtk {
 
     fn window_state(&self, window: WindowRef) -> Result<WindowState> {
         Ok(self.window(window)?.state())
+    }
+
+    fn window_frame(&self, window: WindowRef) -> Result<Rect> {
+        let s = self.window(window)?.state();
+        Ok(Rect::new(s.x, s.y, s.width, s.height))
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        screen::displays()
     }
 
     fn add_view(&self, window: WindowRef, options: ViewOptions) -> Result<ViewRef> {

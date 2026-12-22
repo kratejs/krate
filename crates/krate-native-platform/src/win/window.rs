@@ -107,20 +107,21 @@ pub fn register_classes() -> Result<()> {
 /// Far from every screen, where a page is still drawn.
 const NOWHERE: i32 = -20_000;
 
-/// A window that is never shown and only gets messages.
+/// A window that is never shown and only gets messages. A top-level one,
+/// because those of `HWND_MESSAGE` do not hear what the system tells all.
 pub fn message_window() -> Result<Hwnd> {
     // SAFETY: the class is registered.
     let window = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW,
             MESSAGE_CLASS,
             None,
-            WINDOW_STYLE(0),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             Some(GetModuleHandleW(None)?.into()),
             None,
@@ -133,8 +134,11 @@ unsafe extern "system" fn on_queue(h: HWND, message: u32, w: WPARAM, l: LPARAM) 
     match message {
         QUEUED => run_queue(),
         WM_HOTKEY => shortcut::pressed(w.0),
-        // SAFETY: these are the arguments of the message.
-        _ => return unsafe { DefWindowProcW(h, message, w, l) },
+        _ => {
+            return super::system::message(message, w, l)
+                // SAFETY: these are the arguments of the message.
+                .unwrap_or_else(|| unsafe { DefWindowProcW(h, message, w, l) });
+        }
     }
     LRESULT(0)
 }
@@ -184,6 +188,14 @@ impl Hwnd {
         // SAFETY: a window that is gone leaves the rectangle empty.
         let _ = unsafe { GetClientRect(self.0, &raw mut r) };
         r
+    }
+
+    /// The outer edges on the screen.
+    pub fn frame(self) -> Rect {
+        let mut r = RECT::default();
+        // SAFETY: the rectangle is written, or the window is gone.
+        let _ = unsafe { GetWindowRect(self.0, &raw mut r) };
+        Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
     }
 
     pub fn client(self) -> Client {

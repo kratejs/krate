@@ -330,7 +330,7 @@ pub struct MacWindow {
 }
 
 /// The height of the screen whose lower left corner is the origin.
-fn main_height(mtm: MainThreadMarker) -> f64 {
+pub fn main_height(mtm: MainThreadMarker) -> f64 {
     let first = NSScreen::screens(mtm).firstObject();
     first.map_or(0.0, |s| s.frame().size.height)
 }
