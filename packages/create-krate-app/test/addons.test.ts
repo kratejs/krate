@@ -18,7 +18,7 @@ const vars = { __PROJECT_NAME__: 'demo', __PROJECT_DISPLAY_NAME__: 'Demo', __KRA
 const combinations = ADDON_NAMES.reduce<AddonName[][]>((all, name) => [...all, ...all.map((c) => [...c, name])], [[]]);
 
 function project(template: TemplateName, names: AddonName[], tailwind = false): FileMap {
-  const files = projectFiles(join(root, 'templates'), { template, packageManager: 'npm', tailwind, vars });
+  const files = projectFiles(join(root, 'templates'), { template, packageManager: 'npm', targetDir: tmpdir(), tailwind, vars });
   applyAddons(files, addonsRoot, names, { packageManager: 'npm', vars, className: template === 'react' });
   return files;
 }
@@ -82,6 +82,10 @@ describe('--with', () => {
     }
   });
 
+  it('auth runs in production mode on this machine, which needs AUTH_URL', () => {
+    expect(String(project('react', ['auth']).get('.env'))).toMatch(/^AUTH_URL=http:\/\/localhost:3000$/m);
+  });
+
   it('auth keeps its data in the database when there is one', () => {
     expect(String(project('react', ['auth']).get('src/auth.ts'))).not.toContain('adapter:');
     const both = project('react', ['auth', 'drizzle']);
@@ -91,7 +95,7 @@ describe('--with', () => {
 
   it('answers for install scripts, which pnpm asks about, without splitting a workspace', () => {
     const files = (packageManager: 'npm' | 'pnpm', inPnpmWorkspace = false) => {
-      const out = projectFiles(join(root, 'templates'), { template: 'react', packageManager, vars });
+      const out = projectFiles(join(root, 'templates'), { template: 'react', packageManager, targetDir: tmpdir(), vars });
       const addons = applyAddons(out, addonsRoot, ['drizzle'], { packageManager, vars, className: true, inPnpmWorkspace });
       return { file: out.get('pnpm-workspace.yaml'), next: addons[0].next.join('\n') };
     };

@@ -3,12 +3,13 @@
   "dependencies": { "@krate/auth": "__KRATE_VERSION__" },
   "env": [
     { "name": "AUTH_SECRET", "comment": "Encrypts sessions and signs state: 32 random characters or more.", "secret": true },
+    { "name": "AUTH_URL", "comment": "The address of the site. `krate serve` needs it, and so does production.", "value": "http://localhost:3000" },
     { "name": "AUTH_GITHUB_ID", "comment": "The GitHub OAuth app that signs people in." },
     { "name": "AUTH_GITHUB_SECRET" }
   ],
   "next": [
     "Create an OAuth app at https://github.com/settings/developers with the callback URL http://localhost:3000/api/auth/callback/github, and put its id and secret in .env.",
     "Open /account to sign in. src/auth.ts holds the providers: https://krate.js.org/docs/features/authentication/",
-    "In production, set AUTH_URL to the address of the site."
+    "In production, set AUTH_URL to the address of the site and AUTH_SECRET to a value of its own."
   ]
 }

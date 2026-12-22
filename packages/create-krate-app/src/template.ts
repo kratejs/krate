@@ -55,6 +55,8 @@ export function templateDirs(templatesRoot: string, name: TemplateName, tailwind
 export interface ProjectOptions {
   template: TemplateName;
   packageManager: PackageManager;
+  /** Where the project goes; what is above it matters to yarn. */
+  targetDir: string;
   tailwind?: boolean;
   vars: Record<string, string>;
   platform?: NodeJS.Platform;
@@ -71,6 +73,6 @@ export function projectFiles(templatesRoot: string, opts: ProjectOptions): FileM
       v['css.lint.unknownAtRules'] = 'ignore';
     });
   }
-  if (opts.packageManager === 'yarn') addYarnFiles(files);
+  if (opts.packageManager === 'yarn') addYarnFiles(files, opts.targetDir);
   return files;
 }

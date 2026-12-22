@@ -1,6 +1,6 @@
 // Package managers: which one to use, and how its commands are written.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -11,6 +11,23 @@ export function findUp(dir: string, name: string): string | null {
     if (existsSync(join(at, name))) return join(at, name);
     if (dirname(at) === at) return null;
   }
+}
+
+/** Whether a folder above `dir` declares workspaces in its package.json. */
+export function inWorkspace(dir: string): boolean {
+  for (let at = dirname(dir); ; at = dirname(at)) {
+    try {
+      if (JSON.parse(readFileSync(join(at, 'package.json'), 'utf-8')).workspaces) return true;
+    } catch {
+      // No package.json here, or not a readable one.
+    }
+    if (dirname(at) === at) return false;
+  }
+}
+
+/** The environment of an install: Yarn in CI would refuse to write the first lockfile. */
+export function installEnv(pm: PackageManager): NodeJS.ProcessEnv {
+  return pm === 'yarn' ? { YARN_ENABLE_IMMUTABLE_INSTALLS: 'false', ...process.env } : process.env;
 }
 
 /** The package manager that launched the scaffolder, npm when unknown. */

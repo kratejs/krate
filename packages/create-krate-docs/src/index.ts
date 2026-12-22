@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { projectNames } from './names.js';
 import { addYarnFiles, renderTemplates, writeFiles } from './files.js';
 import { setUpGit } from './git.js';
-import { detectPackageManager, type PackageManager } from './pm.js';
+import { detectPackageManager, installEnv, type PackageManager } from './pm.js';
 import { ask, isInteractive } from './prompt.js';
 import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
@@ -127,7 +127,7 @@ function installDependencies(pm: PackageManager, dir: string): void {
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
   const spec = commandSpec(pm, ['install']);
-  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
+  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell, env: installEnv(pm) });
   if (result.error) {
     fail(`Could not run \`${pm} install\` (${result.error.message}). The project was created in ${dir}; run the install there yourself.`);
   }
@@ -173,7 +173,7 @@ async function main(): Promise<void> {
     __PROJECT_DISPLAY_NAME__: names.display,
     __KRATE_VERSION__: krateRange(pkg.version),
   }, packageManager);
-  if (packageManager === 'yarn') addYarnFiles(files);
+  if (packageManager === 'yarn') addYarnFiles(files, targetDir);
   const plan = planTarget(targetDir, files);
   if (plan.problem) fail(plan.problem);
   writeFiles(targetDir, plan.files);

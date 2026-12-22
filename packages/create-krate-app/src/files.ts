@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { escapeDisplayName } from './escape.js';
-import { rewriteCommands, type PackageManager } from './pm.js';
+import { inWorkspace, rewriteCommands, type PackageManager } from './pm.js';
 
 /** File contents by path relative to the project, always with "/". */
 export type FileMap = Map<string, string | Buffer>;
@@ -68,7 +68,10 @@ export function editJson(files: FileMap, rel: string, edit: (value: any) => void
 }
 
 /** What only yarn needs. Yarn 1 does not read .yarnrc.yml. */
-export function addYarnFiles(files: FileMap): void {
+export function addYarnFiles(files: FileMap, targetDir: string): void {
+  // Yarn 2 and later take any package.json above the project for its root and
+  // refuse the install. An empty lockfile says this is a project of its own.
+  if (!inWorkspace(targetDir)) files.set('yarn.lock', '');
   // Krate reads packages from node_modules, which Yarn 2 and later do not
   // create by default.
   files.set('.yarnrc.yml', 'nodeLinker: node-modules\n');

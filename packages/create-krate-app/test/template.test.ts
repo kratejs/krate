@@ -22,7 +22,7 @@ const vars = {
 function scaffold(name: TemplateName, fn: (dest: string) => void, packageManager: PackageManager = 'npm'): void {
   const dest = mkdtempSync(join(tmpdir(), 'create-krate-app-test-'));
   try {
-    writeFiles(dest, projectFiles(templatesRoot, { template: name, packageManager, vars }));
+    writeFiles(dest, projectFiles(templatesRoot, { template: name, packageManager, targetDir: dest, vars }));
     fn(dest);
   } finally {
     rmSync(dest, { recursive: true, force: true });
@@ -142,6 +142,20 @@ describe('package manager commands', () => {
     }, 'yarn');
     scaffold('react', (dest) => expect(existsSync(join(dest, '.yarnrc.yml'))).toBe(false), 'pnpm');
   });
+
+  it('makes a yarn project its own root, except in a workspace', () => {
+    const above = mkdtempSync(join(tmpdir(), 'create-krate-yarn-'));
+    const lock = () => projectFiles(templatesRoot, { template: 'react', packageManager: 'yarn', targetDir: join(above, 'apps', 'web'), vars }).get('yarn.lock');
+    try {
+      expect(lock()).toBe('');
+      writeFileSync(join(above, 'package.json'), '{"name":"stray"}');
+      expect(lock()).toBe('');
+      writeFileSync(join(above, 'package.json'), '{"workspaces":["apps/*"]}');
+      expect(lock()).toBeUndefined();
+    } finally {
+      rmSync(above, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ignored files', () => {
@@ -182,7 +196,7 @@ describe('tailwind', () => {
 
   it('sets up the theme for either template and changes nothing without the flag', () => {
     for (const template of ['react', 'krate'] as const) {
-      const files = (tailwind: boolean) => projectFiles(templatesRoot, { template, packageManager: 'npm', vars, tailwind });
+      const files = (tailwind: boolean) => projectFiles(templatesRoot, { template, packageManager: 'npm', targetDir: tmpdir(), vars, tailwind });
       expect(files(true).get('src/styles/global.css')).toContain('@import "tailwindcss";');
       expect(files(false).get('src/styles/global.css')).toBe(css('base'));
       expect([...files(true).keys()].sort()).toEqual([...files(false).keys()].sort());

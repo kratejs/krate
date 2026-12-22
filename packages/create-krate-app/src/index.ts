@@ -12,7 +12,7 @@ import { ADDON_NAMES, applyAddons, parseAddons, type Addon, type AddonName } fro
 import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
 import { setUpGit } from './git.js';
-import { detectPackageManager, findUp, type PackageManager } from './pm.js';
+import { detectPackageManager, findUp, installEnv, type PackageManager } from './pm.js';
 import { ask, askYesNo, isInteractive } from './prompt.js';
 import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
@@ -218,7 +218,7 @@ function installDependencies(pm: PackageManager, dir: string): string | null {
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
   const spec = commandSpec(pm, ['install']);
-  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
+  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell, env: installEnv(pm) });
   if (result.error) return `Could not run \`${pm} install\` (${result.error.message}). Everything else is done; run the install in ${dir} yourself.`;
   if (result.status !== 0) return `Dependency installation failed. Everything else is done; fix the problem above and run \`${pm} install\` in ${dir}.`;
   return null;
@@ -286,7 +286,7 @@ async function main(): Promise<void> {
     __PROJECT_DISPLAY_NAME__: names.display,
     __KRATE_VERSION__: krateRange(pkg.version),
   };
-  const files = projectFiles(templatesRoot, { template, packageManager, tailwind, vars });
+  const files = projectFiles(templatesRoot, { template, packageManager, targetDir, tailwind, vars });
   const addons: Addon[] = applyAddons(files, addonsRoot, ADDON_NAMES.filter((n) => addonList.includes(n)), {
     packageManager,
     vars,
