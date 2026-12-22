@@ -193,6 +193,11 @@ Inline CSS is captured into `<head>`.
 - An icon that is not in `icons/` and cannot be fetched fails the build with
   [KR8840](/docs/reference/diagnostics/) and the file and line of the `<Icon>`.
   Nothing about the failure is written into the page.
+- The browser gets only the icons its own code can render: a name written on
+  the tag ships with the component that has the tag, and an icon of a server
+  component ships none. Where a client component computes the name, the page's
+  script has the icons that tag rendered at build time and those named by the
+  rule for computed names below.
 - On pages rendered per request the icons are part of the server bundle, so
   no request waits for the API. The build collects the names written on the tags, and
   for a computed name (`<Icon name={item.icon} />`) the strings the code writes

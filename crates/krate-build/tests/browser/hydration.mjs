@@ -52,6 +52,7 @@ const out = await page.evaluate(() => ({
     document.querySelector('section img')?.getAttribute('src'),
     document.querySelector('section code')?.textContent,
     document.querySelector('section code')?.className,
+    !!document.querySelector('svg.named ellipse'),
   ],
   button: document.querySelector('#b').textContent,
   picture: !!document.querySelector('picture > img[srcset]'),

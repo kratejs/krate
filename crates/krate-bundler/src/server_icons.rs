@@ -100,9 +100,11 @@ pub(crate) fn fill(
         .collect();
     let mut names = names_in(&sources);
     // The names the build could compute.
-    names
-        .possible
-        .extend(pages.iter().flat_map(|p| p.rendered_icons.iter().cloned()));
+    names.possible.extend(
+        pages
+            .iter()
+            .flat_map(|p| p.rendered_icons.iter().map(|(_, n)| n.clone())),
+    );
     let pages: Vec<&Page> = pages.iter().map(|p| &p.page).collect();
     let mut table: BTreeMap<String, (Vec<(String, String)>, String)> = BTreeMap::new();
     let mut files = Vec::new();
@@ -152,7 +154,7 @@ pub(crate) fn fill(
 
 /// The project's modules and data, and the source an installed Krate
 /// package ships.
-fn is_scanned(path: &str, compiler: &ClientCompiler) -> bool {
+pub(crate) fn is_scanned(path: &str, compiler: &ClientCompiler) -> bool {
     std::path::Path::new(path).is_absolute()
         && (path.ends_with(".json") || krate_ir::modules::is_source_path(path))
         && (!krate_frontend::resolve::in_node_modules(path)
@@ -165,6 +167,11 @@ struct Names {
     written: BTreeMap<String, Vec<(String, i64, i64)>>,
     /// What a computed name can be.
     possible: BTreeSet<String>,
+}
+
+/// What the computed names in `sources` can be.
+pub(crate) fn possible_names(sources: &[(String, String)]) -> BTreeSet<String> {
+    names_in(sources).possible
 }
 
 fn names_in(sources: &[(String, String)]) -> Names {

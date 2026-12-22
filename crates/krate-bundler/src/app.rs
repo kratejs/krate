@@ -472,8 +472,8 @@ pub struct CompiledPage {
     /// layouts', innermost first.
     pub heads: Vec<String>,
     pub ids: Option<Vec<String>>,
-    /// Icon names resolved through props during server rendering.
-    pub rendered_icons: BTreeSet<String>,
+    /// The icons the page's HTML has: the module of the tag, and the name.
+    pub rendered_icons: BTreeSet<(String, String)>,
     /// Project modules the page reaches through Krate code.
     pub modules: Vec<String>,
     pub islands: Vec<IslandUse>,
@@ -1201,27 +1201,20 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             } else {
                 scope_names(&compiled, &compiler)
             });
+            let icons = Arc::new(match &cfg.hooks {
+                Some(hooks) => crate::client_icons::ClientIcons::collect(
+                    &compiled,
+                    &compiled_modules,
+                    &tiers,
+                    &compiler,
+                    hooks.as_ref(),
+                ),
+                None => Default::default(),
+            });
             let (mut prelude, prelude_names) =
                 krate_renderer::runtime::trimmed_prelude(&usage.names);
-            if let Some(hooks) = &cfg.hooks {
-                let icons: BTreeSet<_> = compiled_modules
-                    .values()
-                    .flat_map(|m| &m.client.icon_names)
-                    .chain(
-                        compiled
-                            .iter()
-                            .filter(|c| ships_entry(c))
-                            .flat_map(|c| &c.rendered_icons),
-                    )
-                    .collect();
-                for name in icons {
-                    if let Some(icon) = hooks.client_icon(name) {
-                        prelude.push_str(&format!(
-                            "\niconAssets.set({}, {icon});",
-                            serde_json::json!(name)
-                        ));
-                    }
-                }
+            if let Some(table) = &icons.table {
+                prelude = krate_renderer::client::with_icon_table(&prelude, table);
             }
             let mut usage = usage;
             usage.names.extend(prelude_names);
@@ -1303,10 +1296,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
             req.minify = cfg.minify;
             crate::actions::add_proxies(&mut req, cfg);
-            let dedup = lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names);
+            let dedup =
+                lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names, &icons);
             let inner_transform = KrateTransform {
                 compiler: compiler.clone(),
                 names: names.clone(),
+                icons: icons.clone(),
             };
             req.transform = if dedup.overrides.is_empty() {
                 Some(Arc::new(inner_transform))
@@ -1316,7 +1311,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     overrides: dedup.overrides,
                 }))
             };
-            req.transform_key = names.key();
+            req.transform_key = format!("{} {}", names.key(), icons.key());
             req.virtual_modules
                 .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
             // Only the island entries of async pages read the context registry
@@ -1427,7 +1422,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 for (id, code) in &a.krate_modules {
                     req.virtual_modules.insert(
                         crate::server_islands::krate_module_id(id),
-                        names.apply(code).into_owned(),
+                        icons.apply(&names.apply(code)).into_owned(),
                     );
                 }
             }
@@ -1925,7 +1920,7 @@ pub fn runtime_self_resolve(dist: &Path) -> Vec<(String, PathBuf)> {
 
 /// Whether a page loads a client entry: every page but an async one
 /// without islands.
-fn ships_entry(c: &CompiledPage) -> bool {
+pub(crate) fn ships_entry(c: &CompiledPage) -> bool {
     (!c.server_only && !c.client_static) || !c.islands.is_empty()
 }
 
@@ -2388,7 +2383,9 @@ fn compile_page_in<'a>(
                 let builtin = |b: &krate_ir::ir::Builtin<'_>| match hooks?.builtin(page, b) {
                     Ok(html) => {
                         if let krate_ir::ir::BuiltinData::Icon { name: Some(name) } = b.data {
-                            rendered_icons.borrow_mut().insert(name.to_owned());
+                            rendered_icons
+                                .borrow_mut()
+                                .insert((b.module.to_owned(), name.to_owned()));
                         }
                         html
                     }

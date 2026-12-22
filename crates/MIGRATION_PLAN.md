@@ -500,6 +500,11 @@ intact and serve as the live compatibility oracle throughout the migration.
     one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
     an async component or a class keeps its tier
     (`krate-build/tests/it/entries.rs`).
+  - Icons in browser code (`krate-bundler/src/client_icons.rs`): a name
+    written on `<Icon>` compiles to a marker that the bundler replaces with
+    the picture, so it is tree-shaken with its component. A computed name
+    uses another helper, `iconNamed`, whose table has what the modules the
+    page's entries reach can name.
   - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
     named import (`krate-bundler/src/namespaces.rs`).
   - Server code in the browser bundle: a module that reads private variables

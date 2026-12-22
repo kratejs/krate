@@ -1506,7 +1506,7 @@ function hasBindings(props) {
     Object.getOwnPropertyDescriptor(props, key)?.get);
 }
 
-function builtTag(props, tag, make, bind) {
+function builtTag(props, tag, make, bind, known) {
   const live = hasBindings(props);
   const mount = () => {
     const f = document.createDocumentFragment();
@@ -1521,7 +1521,7 @@ function builtTag(props, tag, make, bind) {
       if (n && n !== c.end && n.nodeType === 1 &&
           (n.localName === tag || (tag === 'svg' && n.localName === 'span'))) {
         c.next = n.nextSibling;
-        if (tag === 'svg' && !iconAssets.has(props.name) && !live) return;
+        if (known && !known() && !live) return;
         if (live && bind) bind(n);
         else if (live || n.localName !== tag) n.replaceWith(mount());
         return;
@@ -1560,12 +1560,9 @@ export function syntaxHighlight(props) {
   });
 }
 
-// The build supplies sanitized SVGs for statically discoverable names.
-const iconAssets = new Map();
-
-export function icon(props) {
+function iconTag(props, find) {
   const make = () => {
-    const asset = iconAssets.get(props.name);
+    const asset = find(props.name);
     if (!asset) return h('span', {});
     const attrs = { ...asset[0] };
     for (const key of Object.keys(props)) {
@@ -1576,7 +1573,24 @@ export function icon(props) {
     attrs.dangerouslySetInnerHTML = { __html: asset[1] };
     return h('svg', attrs);
   };
-  return builtTag(props, 'svg', hasBindings(props) ? () => dyn(() => withDOM(make)) : make);
+  return builtTag(props, 'svg', hasBindings(props) ? () => dyn(() => withDOM(make)) : make,
+    undefined, () => find(props.name));
+}
+
+// An <Icon> whose names are written on it: the build puts the sanitized SVG
+// ([attributes, markup]) in place of each name, so it ships with the code
+// that shows it. A name it could not resolve stays a string.
+const written = (name) => (name && typeof name === 'object' ? name : undefined);
+
+export function icon(props) {
+  return iconTag(props, written);
+}
+
+// Any other <Icon>. The build fills the table with what browser code can name.
+const iconAssets = new Map();
+
+export function iconNamed(props) {
+  return iconTag(props, (name) => written(name) || iconAssets.get(name));
 }
 
 // The markup helpers of a CSS scope whose parts are in other components
