@@ -73,17 +73,18 @@ if (!options.__krateEffectOrder) {
 class Boundary extends Component {
   constructor(props) {
     super(props);
-    this.state = { error: null };
+    this.state = { failed: false };
   }
-  static getDerivedStateFromError(error) {
-    return { error };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
   componentDidCatch(error) {
     this.props.host.setAttribute('data-krate-island-error', '');
     console.error(error);
   }
   render() {
-    return this.state.error ? null : this.props.children;
+    if (!this.state.failed) return this.props.children;
+    return h('span', { 'data-krate-island-error': '', role: 'alert' }, 'This component could not load.');
   }
 }
 

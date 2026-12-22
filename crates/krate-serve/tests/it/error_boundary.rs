@@ -144,3 +144,65 @@ async fn errors_are_caught_in_browsers() {
     }
     s.stop().await;
 }
+
+/// A Preact or React island that fails says so (Go's KrateIslandBoundary).
+/// Its own class boundary comes first; those of the page around it and
+/// error.tsx do not see it. A prop the page fails to compute is the page's
+/// error, as in React (Go computes it in the island).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_island_says_so_in_browsers() {
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        eprintln!("skipped: set KRATE_BROWSER=chromium (or firefox, webkit, or a list)");
+        return;
+    };
+    if !prerequisites() {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-island-errors");
+    let _ = std::fs::remove_dir_all(&root);
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    copy(&tests.join("fixtures/island-errors"), &root);
+    for name in ["kit", "kit-react"] {
+        copy(&root.join("kit"), &root.join("node_modules").join(name));
+        write(
+            &root,
+            &format!("node_modules/{name}/package.json"),
+            &format!(r#"{{"name":"{name}","version":"1.0.0","type":"module","main":"index.js"}}"#),
+        );
+    }
+    let store = repo().join("node_modules/.pnpm/node_modules");
+    for (name, target) in [
+        ("@krate/runtime", repo().join("packages/runtime")),
+        ("preact", store.join("preact")),
+        ("react", store.join("react")),
+        ("react-dom", store.join("react-dom")),
+        ("scheduler", store.join("scheduler")),
+    ] {
+        let link = root.join("node_modules").join(name);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+            .unwrap();
+    }
+    let mut cfg = config(&root);
+    cfg.react.islands = vec!["kit-react".into()];
+    let report = krate_build::Builder::for_project(&root, cfg)
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let s = Running::start(&root).await;
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let out = tokio::process::Command::new("node")
+            .arg(tests.join("browser/island_errors.mjs"))
+            .arg(format!("http://{}", s.addr))
+            .args([engine, "/", "/live/"])
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            out.status.success(),
+            "{engine}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    s.stop().await;
+}
