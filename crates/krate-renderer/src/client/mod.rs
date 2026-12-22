@@ -18,6 +18,7 @@ mod api;
 mod build;
 mod class;
 mod hook_exports;
+mod hook_values;
 mod hooks;
 mod jsx;
 mod live;

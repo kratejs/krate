@@ -402,3 +402,37 @@ fn state_creating_exports_are_found() {
         [("createC".to_owned(), "./inner".to_owned(), "inner".to_owned())]
     );
 }
+
+/// A hook call is lowered wherever it stands: returned, in a larger
+/// expression, or after a check that throws.
+#[test]
+fn hook_calls_inside_expressions_are_lifted() {
+    let code = compiled(
+        r#"import { createContext, useContext, useEffect, useReducer, useRef, useState } from "react";
+import { usePathname } from "@krate/runtime";
+const Ctx = createContext(null);
+export const useCart = () => useContext(Ctx);
+export function useSafe() { const c = useContext(Ctx) ?? useCart(); if (!c) throw new Error("x"); const [n] = useState(c.n); return { c, n }; }
+export const useBox = () => useRef(0);
+export const useOnce = (f) => useEffect(f, []);
+export const useBoth = () => [useReducer((s) => s, 1), useState(2)[0]];
+export function C() { const here = usePathname() === "/x"; return <p title={useCart().name}>{here ? 1 : 2}</p>; }"#,
+    );
+    for want in [
+        "const $hook",
+        "= $$useContext(Ctx);",
+        "const $h",
+        "return $krateDerived($hook",
+        "if (!c()) throw new Error(\"x\");",
+        "$createSignal($$init(c().n), $krateHookState)",
+        "{ current: 0 }",
+        "$createEffectDeps(",
+        "() === \"/x\"",
+        "().name",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+    for bad in [" useContext(", " useState(", " useReducer(", " useRef(", " useEffect("] {
+        assert!(!code.contains(bad), "{bad:?} is left in {code}");
+    }
+}

@@ -125,6 +125,8 @@ pub(crate) struct Lower<'a, 's> {
     pub live: super::live::LiveValues,
     /// The imported custom hooks compiled as this module is.
     pub hook_imports: super::HookImports,
+    /// The getters of hook calls lifted out of an expression.
+    pub lifted: FxHashSet<Ident<'a>>,
     /// Local functions listed in a hook's dependency array.
     pub dep_functions: FxHashSet<SymbolId>,
     /// Bindings of `useRef` results.
@@ -207,6 +209,7 @@ impl<'a, 's> Lower<'a, 's> {
             reactive: FxHashSet::default(),
             live: Default::default(),
             hook_imports: Default::default(),
+            lifted: FxHashSet::default(),
             dep_functions: FxHashSet::default(),
             ref_symbols: FxHashSet::default(),
             list_row_root: false,
@@ -549,9 +552,15 @@ impl<'a, 's> Lower<'a, 's> {
     ) {
         let outer_ids = self.nested_ids.replace(Vec::new());
         let outer_reruns = std::mem::take(&mut self.reruns);
+        // `if (!context) throw ..` before a hook is a check of the setup.
         let split = stmts
             .iter()
-            .position(is_render_control)
+            .enumerate()
+            .position(|(i, s)| {
+                is_render_control(s)
+                    && !(only_throws(s)
+                        && stmts[i + 1..].iter().any(|s| self.statement_calls_hook(s)))
+            })
             .unwrap_or(stmts.len());
         for st in &stmts {
             self.collect_dep_functions(st);
@@ -763,6 +772,9 @@ impl<'a, 's> Lower<'a, 's> {
         mut group: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
+        for s in group.iter_mut() {
+            self.lift_statement(s, out);
+        }
         self.runs_again(|lw| {
             for s in group.iter_mut() {
                 lw.visit_statement(s);
@@ -976,7 +988,19 @@ impl<'a, 's> Lower<'a, 's> {
     /// A statement before the render: declarations become signals and
     /// getters, hook calls are lowered, anything else runs once.
     fn setup_statement(&mut self, stmt: Statement<'a>, out: &mut Vec<Statement<'a>>) {
+        let mut stmt = stmt;
+        if !matches!(
+            stmt,
+            Statement::VariableDeclaration(_) | Statement::ExpressionStatement(_)
+        ) {
+            self.lift_statement(&mut stmt, out);
+        }
         match stmt {
+            s if is_render_control(&s) => {
+                let mut s = s;
+                self.visit_statement(&mut s);
+                out.push(s);
+            }
             Statement::VariableDeclaration(mut decl) => {
                 let kind = decl.kind;
                 for mut d in decl.declarations.take_in(&self.g) {
@@ -984,6 +1008,7 @@ impl<'a, 's> Lower<'a, 's> {
                 }
             }
             Statement::ExpressionStatement(mut es) => {
+                self.lift_arguments(&mut es.expression, out);
                 if let Expression::CallExpression(_) = es.expression.without_parentheses()
                     && let Some(stmt) = self.hook_statement(&mut es.expression)
                 {
@@ -1045,6 +1070,7 @@ impl<'a, 's> Lower<'a, 's> {
             return;
         };
         // A hook call.
+        self.lift_arguments(&mut init, out);
         if let Some(stmts) = self.hook_declarator(&d.id, &mut init) {
             out.extend(stmts);
             return;
@@ -1197,11 +1223,14 @@ impl<'a, 's> Lower<'a, 's> {
     fn render_tail(
         &mut self,
         kind: RenderKind,
-        tail: Vec<Statement<'a>>,
+        mut tail: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
         if tail.is_empty() {
             return;
+        }
+        for s in tail.iter_mut() {
+            self.lift_statement(s, out);
         }
         // `if (a) return x; if (b) return y; return z;` renders
         // `a ? x : b ? y : z`: a branch is kept while it stays selected.
@@ -1281,25 +1310,20 @@ impl<'a, 's> Lower<'a, 's> {
         mut e: Expression<'a>,
         out: &mut Vec<Statement<'a>>,
     ) -> Expression<'a> {
-        // A direct return must allocate the memo once in setup, just like
-        // `const result = useCallback(...); return result`. The caller
-        // expects a marked derived getter, even when the value is callable.
-        if let Expression::CallExpression(call) = e.without_parentheses()
-            && let Some(api @ (Api::UseCallback | Api::UseMemo)) =
-                self.imports.api_of(self.scoping, &call.callee)
-        {
-            let plain = api == Api::UseCallback && call.arguments.len() < 2;
-            let name = self.fresh("result");
-            let pat = self.g.binding(name.as_str());
-            if let Some(setup) = self.hook_declarator(&pat, &mut e) {
-                out.extend(setup);
-                let result = self.g.id(name.as_str());
-                if plain {
-                    return result;
+        // `return useContext(Ctx)`: a lifted call is a getter, and stable
+        // values (a ref, a callback) are returned as they are.
+        match e.without_parentheses_mut() {
+            Expression::CallExpression(c) if c.arguments.is_empty() => {
+                if let Expression::Identifier(id) = &c.callee
+                    && self.lifted.contains(&id.name)
+                {
+                    let getter = c.callee.take_in(&self.g);
+                    let derived = self.rt("krateDerived");
+                    return self.g.call(derived, vec![getter]);
                 }
-                let derived = self.rt("krateDerived");
-                return self.g.call(derived, vec![result]);
             }
+            Expression::Identifier(id) if id.reference_id.get().is_none() => return e,
+            _ => {}
         }
         // `return createSignal(start)`: the state itself.
         if self.creates_state(&e).is_some() {
@@ -1352,6 +1376,22 @@ fn is_render_control(s: &Statement<'_>) -> bool {
     f.found
 }
 
+/// Whether a statement can end the render only by throwing.
+fn only_throws(s: &Statement<'_>) -> bool {
+    struct Returns(bool);
+    impl<'a> Visit<'a> for Returns {
+        fn visit_return_statement(&mut self, _: &ReturnStatement<'a>) {
+            self.0 = true;
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+    }
+    let mut r = Returns(false);
+    r.visit_statement(s);
+    !r.0
+}
+
 /// Whether an expression can change after it first ran.
 fn root_ident<'a>(mut expr: &'a Expression<'a>) -> Option<&'a IdentifierReference<'a>> {
     loop {
@@ -1376,6 +1416,7 @@ struct Dynamic<'l, 'a, 's> {
 
 impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.found |= self.lw.lifted.contains(&id.name);
         if let Some(sym) = self.lw.symbol_of(id)
             && (self.lw.binds.contains_key(&sym) || self.lw.mutable.contains(&sym))
         {

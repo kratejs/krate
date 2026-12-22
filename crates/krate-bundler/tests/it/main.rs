@@ -13,6 +13,7 @@ mod common;
 mod components_browser;
 mod examples;
 mod hook_imports_browser;
+mod hook_values_browser;
 mod hydration_drift;
 mod island_browser;
 mod island_ssr;
