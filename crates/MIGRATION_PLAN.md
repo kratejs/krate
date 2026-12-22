@@ -1704,8 +1704,10 @@ Method:
     hooks it sets in `signal.js` and `effects.js` are in the chunk all
     pages share (+0.17 kB gzip for the other pages of such a site, nothing
     for a site without `error.tsx`). onMount callbacks are caught too,
-    through `krateMountGate`. Preact and React islands keep their errors,
-    as in Go. Tests: serve `error_boundary`, routes `error_boundaries_of_
+    through `krateMountGate`. Preact and React islands keep their errors
+    and show Go's "This component could not load."; a prop the page fails
+    to compute goes to the page's boundary (Go computes it in the
+    island). Tests: serve `error_boundary`, routes `error_boundaries_of_
     nested_directories`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles

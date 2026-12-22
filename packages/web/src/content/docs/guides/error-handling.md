@@ -248,7 +248,9 @@ content with this page while the layouts stay mounted, and `reset()` mounts the
 content again. Event-handler errors are not caught; handle them where they
 happen. Nested `error.tsx` files catch from the inside out, and an error page
 that fails hands the error to the next one up. An error inside a Preact or React
-island stays in that island.
+island stays in that island, which then says "This component could not load.";
+an error in the page's own code, such as a prop it computes for the island, is
+the page's.
 
 `error` is always an object with `message` and `digest`, on the server and in the
 browser, in `krate dev`, `krate start` and a deployed server. For a render that
