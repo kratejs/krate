@@ -220,8 +220,8 @@ async fn errors_name_the_place_in_the_source() {
     assert_eq!(e.code, "internal");
     assert!(e.message.contains("(at host/host.js:12:"), "{}", e.message);
     let lines = "(function () {\n  function inner(x) {\n    const y = 1;\n    return y + x.field;\n  }\n  __krateHost.register('e.boom', () => {\n    return inner(null);\n  });\n})()";
-    let r = Rig::new(lines).await;
-    let e = r.call("e.boom", "[]").await.expect_err("fails");
+    let short = Rig::new(lines).await;
+    let e = short.call("e.boom", "[]").await.expect_err("fails");
     let stack = e.data.expect("a stack")["stack"]
         .as_str()
         .unwrap_or_default()
@@ -235,7 +235,7 @@ async fn errors_name_the_place_in_the_source() {
         stack.contains("host/host.js:7:18") && !stack.contains("krate:host"),
         "{stack}"
     );
-    assert!(r.logged("krate host: "));
+    assert!(short.logged("krate host: "));
     for id in ["host.badFn", "host.badClass", "host.badNumber"] {
         assert_eq!(
             r.call(id, "[]").await.expect_err(id).code,

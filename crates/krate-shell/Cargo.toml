@@ -22,6 +22,7 @@ krate-native-platform.workspace = true
 krate-native-proto.workspace = true
 ring = "0.17"
 rquickjs = "0.15"
+rusqlite = { version = "0.37", features = ["bundled", "limits"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde = { workspace = true, features = ["rc"] }
@@ -29,6 +30,9 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "process", "signal", "sync", "time", "macros"] }
 ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 tempfile = "3"

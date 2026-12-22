@@ -182,7 +182,7 @@ the code of its stage.
 | A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | done |
 | Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
 | Static paths cannot leave the assets | `scheme::assets` | `TestStaticRejectsTraversal` | done |
-| `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | open |
+| `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | partial (the junction case runs on Windows only) |
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | done |
 | Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
 | App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | partial (mac/win: open; Linux done) |
@@ -191,7 +191,7 @@ the code of its stage.
 | Archives and patches cannot write outside the target | `updater` | `TestExtractRejectsEscapes`, `TestPatchRejectsHostilePaths` | open |
 | Media requests without the permission are denied first | `sdk::media` | `TestScopeWithoutPermissionDenies` | open |
 | Plugins stay in their namespace | `krate-shell::plugin` | `TestInstallEnforcesNamespace` | open |
-| `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | open |
+| `openExternal` takes only http, https and mailto | `sdk::os` | `TestCheckURL` | done |
 | Product names cannot inject into package files | `krate-native::pkg` | `TestProductNameCannotInjectOrEscape` | open |
 
 ## 9. Feature table
@@ -225,7 +225,7 @@ the code of its stage.
 | Host `fetch`, crypto, timers, Web APIs | `jsruntime` | `jsruntime/webapi_test.go` | partial (works in `krate-shell/tests/it/jshost.rs`; Go's Web API matrix is not ported) |
 | Host calls the SDK (`__krateHost.call`) | `hostjs/bridge.go` | `bridge_test` | done (`krate-shell/tests/it/jshost.rs`) |
 | Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | partial (reload and positions in the bundle are done; a whole error through a source map has no test yet) |
-| Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | partial (written; the test with a real Go program has not run) |
+| Go host child: start, restart, signals reconnect | `gohost`, `scheme/remote.go` | `gohost_test` | done (`krate-shell/tests/it/child.rs`, with a real Go program when `KRATE_TEST_GOHOST` names one) |
 | Go host under Delve (`--debug-go`) | `shell/godebug.go` | `NativeDebugGoHostRestart` | open |
 | Node, Bun, Deno and compiled host children | `shell/hostchildren.go`, `hostchild` | `HostChildNode` | partial (Node in `krate-shell/tests/it/child.rs`; Bun, Deno and compiled ones have not run) |
 | SDK over the private socket for children | `sdk/internal/bridge` | `RemoteTCPSendsToken` | partial (Unix socket in `krate-shell/tests/it/child.rs`; the TCP form of Windows has not run) |
@@ -233,18 +233,21 @@ the code of its stage.
 
 ### SDK areas (220 ids in `packages/native/sdk/ids.json`)
 
+`partial (CI)`: the same code and tests as on Linux, which have not run on that
+system yet.
+
 | Area | Ids | Go source | Go tests | Linux | macOS | Windows |
 | --- | --- | --- | --- | --- | --- | --- |
-| permission | 1 | `sdk/permission` | `permission_test` | open | open | open |
+| permission | 1 | `sdk/permission` | `permission_test` | done | partial (CI) | partial (CI) |
 | window (with views, layout, drops) | 30 | `sdk/window`, `platform/caps/layout.go` | `views_test`, `layout_test`, GUI | open | open | open |
 | chrome (title bars, tabs, sheets, jump list, share) | 23 | `sdk/chrome`, `platform/caps/chrome.go` | `chrome_test`, `NativeE2EChromeGUI` | open | open | open |
 | dialog | 4 | `sdk/dialog` | GUI | open | open | open |
 | menu (app menu, popup, context menus) | 5 | `sdk/menu` | `GUIMenus`, `GUIContextMenuCustom` | open | open | open |
 | clipboard | 13 | `sdk/clipboard` | `clipmixed_test`, `GUIClipboard*` | open | open | open |
-| fs | 10 | `sdk/fs` | `fs_test` | open | open | open |
-| kv | 4 | `sdk/kv` | `kv_test` | open | open | open |
-| db | 3 | `sdk/db` | `db_test` | open | open | open |
-| os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | open | open | open |
+| fs | 10 | `sdk/fs` | `fs_test` | done | partial (CI) | partial (CI) |
+| kv | 4 | `sdk/kv` | `kv_test` | done | partial (CI) | partial (CI) |
+| db | 3 | `sdk/db` | `db_test` | done | partial (CI) | partial (CI) |
+| os (directories, info, secrets, openExternal) | 10 | `sdk/os` | `os_test` | partial (secrets are open) | partial (CI; secrets are open) | partial (CI; secrets are open) |
 | notify | 3 | `sdk/notify` | `RealDunst*` | open | open | open |
 | tray | 3 | `sdk/tray` | `TrayItemAndMenu` | open | open | open |
 | shortcut | 3 | `sdk/shortcut` | `GUIGlobalShortcut` | open | open | open |
@@ -322,6 +325,25 @@ the code of its stage.
 
 ## 11. Measurements
 
-Method: `packages/native/BUDGETS.md` (cold start to the first load event,
-fastest of three; memory of the process tree 5 s after load; size of the
-stripped binary). None taken yet.
+Method: `packages/native/BUDGETS.md` (cold start to the first load event;
+memory of the process tree 5 s after load; size of the stripped binary).
+Five runs per shell and app, the shells taking turns, Linux x86-64, on a
+private X display.
+
+First measurement, 2026-12-22. The machine was busy (load 17 to 29 on 12
+cores), so the start times spread widely and only say that the Rust shell is
+not slower. Memory is steadier. The Rust shell had the platform layer, both
+hosts and the dev tools, but no SDK areas yet, so its size will grow with
+SQLite and the rest.
+
+| | Go | Rust |
+| --- | --- | --- |
+| Stripped binary | 17,993,993 bytes | 6,497,624 bytes |
+| Blank page: start, fastest and median | 1785 / 2521 ms | 1437 / 1510 ms |
+| Blank page: shell process, private dirty and PSS | 25.8 / 82.1 MB | 22.0 / 69.6 MB |
+| Blank page: process tree, private dirty and PSS | 54.4 / 184.8 MB | 48.8 / 170.6 MB |
+| TypeScript host: start, fastest and median | 1252 / 2202 ms | 1134 / 1576 ms |
+| TypeScript host: shell process, private dirty and PSS | 27.0 / 86.5 MB | 22.5 / 71.7 MB |
+| TypeScript host: process tree, private dirty and PSS | 54.4 / 188.2 MB | 51.3 / 174.6 MB |
+
+A second measurement on a quiet machine is due when the table is done.

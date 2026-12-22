@@ -22,6 +22,9 @@ krate-native-proto.workspace = true
 serde.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["system"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
 rustix = { version = "1", features = ["pipe", "fs", "thread", "process"] }

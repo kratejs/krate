@@ -6,8 +6,10 @@
 //! that owns it.
 
 mod desktop;
+pub mod layout;
 pub mod probe;
 mod request;
+mod system;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -23,6 +25,7 @@ pub use desktop::{
     AppHandle, Desktop, Error, Event, Options, Result, Stopped, WindowOptions, WindowRef,
 };
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
+pub use system::{SystemInfo, system_info};
 
 /// The origin pages of the app load from.
 pub const ORIGIN: &str = if cfg!(windows) {

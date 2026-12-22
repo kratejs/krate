@@ -13,6 +13,7 @@ pub mod jshost;
 mod query;
 pub mod registry;
 pub mod scheme;
+pub mod sdk;
 mod shell;
 pub mod windows;
 

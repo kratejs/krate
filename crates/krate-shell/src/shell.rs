@@ -8,7 +8,7 @@ use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, ResponseFuture, WindowOptions,
 };
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
-use krate_native_proto::permission::PermissionTable;
+use krate_native_proto::permission::{PermissionSet, PermissionTable};
 use krate_native_proto::route::RouteMatcher;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
@@ -19,8 +19,12 @@ use crate::devtools::DevTools;
 use crate::hosts::Hosts;
 use crate::inject::{self, inject};
 use crate::query::Queries;
-use crate::registry::Registry;
+use crate::registry::{Registration, Registry};
 use crate::scheme::{self, DirAssets, Server};
+use crate::sdk::db::Database;
+use crate::sdk::dirs::{AppDirs, AppInfo};
+use crate::sdk::fs::Scope;
+use crate::sdk::{self};
 use crate::windows::Windows;
 
 /// The identity of a request whose webview the shell cannot place. Its scope
@@ -90,7 +94,10 @@ impl Shell {
         let windows = Windows::new(permissions.clone());
         let dev = o.dev.then(DevTools::new);
 
-        let registry = Arc::new(Registry::new(permissions));
+        let registry = Arc::new(Registry::new(permissions.clone()));
+        registry
+            .register("sdk", sdk_areas(&manifest, &permissions)?)
+            .map_err(|e| format!("registering the SDK: {e}"))?;
         let mut options = scheme::Options::new(registry.clone());
         options.assets = Some(Arc::new(DirAssets::new(assets)));
         options.fallbacks = RouteMatcher::new(
@@ -134,6 +141,25 @@ impl Shell {
     fn current_manifest(&self) -> Result<Manifest, String> {
         read_manifest(&self.app_dir, self.windows.permissions().table())
     }
+}
+
+/// The SDK of this app. Registered before any host code, which can therefore
+/// not take one of its ids.
+fn sdk_areas(m: &Manifest, permissions: &PermissionSet) -> Result<Vec<Registration>, String> {
+    let app = AppInfo {
+        id: m.app_id.clone(),
+        name: m.product_name.clone(),
+        version: m.version.clone(),
+    };
+    let dirs = Arc::new(AppDirs::find(&app.id)?);
+    let files = Scope::of_app(&dirs).map_err(|e| format!("the app's directories: {e}"))?;
+    let db = Database::of_app(&dirs);
+    let mut areas = sdk::permission::area(permissions.clone());
+    areas.extend(sdk::os::area(&app, &dirs));
+    areas.extend(sdk::fs::area(&Arc::new(files)));
+    areas.extend(sdk::db::area(&db));
+    areas.extend(sdk::kv::area(&db));
+    Ok(sdk::all(areas))
 }
 
 fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {

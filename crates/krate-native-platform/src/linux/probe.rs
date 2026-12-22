@@ -53,7 +53,6 @@ pub fn probe() -> Info {
     }
     webview.libraries = loaded_libraries(&["libwebkit2gtk-4.1", "libgtk-3", "libsoup-3.0"]);
     Info {
-        os_version: os_version(),
         webview,
         display: display(),
         ..info()
@@ -108,12 +107,4 @@ fn loaded_libraries(names: &[&str]) -> Vec<String> {
     out.sort();
     out.dedup();
     out
-}
-
-fn os_version() -> String {
-    let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    text.lines()
-        .find_map(|l| l.strip_prefix("PRETTY_NAME="))
-        .map(|v| v.trim_matches('"').to_owned())
-        .unwrap_or_default()
 }

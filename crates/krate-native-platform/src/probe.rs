@@ -41,19 +41,12 @@ pub struct Info {
     pub display: Display,
 }
 
-/// Go's names for the operating system and architecture, which the doctor
-/// report uses.
 pub(crate) fn info() -> Info {
+    let system = crate::system_info();
     Info {
-        os: match std::env::consts::OS {
-            "macos" => "darwin",
-            other => other,
-        },
-        arch: match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            other => other,
-        },
+        os: system.os,
+        arch: system.arch,
+        os_version: system.version,
         ..Info::default()
     }
 }
