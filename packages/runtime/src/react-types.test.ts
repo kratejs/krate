@@ -121,7 +121,8 @@ export const A = () => <Ctx.Provider value="x"><Slot><b>x</b></Slot></Ctx.Provid
 export const B = () => <tbody>{[1, 2].map((n) => <Row key={n}><td>{n}</td></Row>)}</tbody>;
 `;
 
-describe('@krate/runtime/react-types', () => {
+// Each case runs the TypeScript compiler.
+describe('@krate/runtime/react-types', { timeout: 60_000 }, () => {
   it('ships its source declaration file', () => {
     expect(existsSync(bridge)).toBe(true);
     expect(existsSync(resolve(stubDir, 'react/index.d.ts'))).toBe(true);
