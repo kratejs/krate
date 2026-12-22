@@ -39,8 +39,8 @@ npm run dev
 
 `create-krate-app` scaffolds a complete project: `krate.config.ts`,
 `tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. In a
-terminal it asks which starter to use and whether to set up
-[Tailwind CSS](/docs/core-concepts/styling/#tailwind-css); pass
+terminal it asks which starter to use, whether to set up
+[Tailwind CSS](/docs/core-concepts/styling/#tailwind-css), and which add-ons you want; pass
 `--template react|krate` and `--tailwind` or `--no-tailwind` to choose without the
 prompts. The starters:
 
@@ -51,6 +51,9 @@ prompts. The starters:
 
 Both run on the same compiler and can be mixed in one project. The dev server
 runs on http://localhost:3000 with hot reload.
+
+`--with auth,drizzle,vitest` adds sign-in, a database or a test setup (see
+[add-ons](/docs/cli/#add-ons)).
 
 ## Build and run
 

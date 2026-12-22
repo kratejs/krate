@@ -4,7 +4,7 @@
  * would. Unit tests and manifest checks all passed for two releases whose
  * install failed with EACCES, so this checks the outcome instead of a cause:
  * tarballs made by the publishing pnpm, installed by npm in a clean folder, and
- * a scaffolded project built by the installed `krate`. Every released package
+ * scaffolded projects built by the installed `krate`. Every released package
  * is then installed together into one more project, where its entry points,
  * peer ranges and the versions the scaffolders write are checked.
  *
@@ -22,7 +22,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { constants, accessSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,13 +34,17 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 // The packages the scaffolded projects build with.
 const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'base-docs-theme', 'core'];
-// Each entry is [name, template directories copied in order, expected output].
-// create-krate-app templates are the shared base plus one overlay.
+const addonDirs = [...templateDirs, 'auth'];
+// Each entry is [name, scaffolder, its options]. The projects are made by the
+// scaffolders themselves, in a folder whose path has a space and a letter
+// outside ASCII.
 const templates = [
-  ['app-react', ['create-krate-app/templates/base', 'create-krate-app/templates/react'], 'dist/index.html'],
-  ['app-krate', ['create-krate-app/templates/base', 'create-krate-app/templates/krate'], 'dist/index.html'],
-  ['docs', ['create-krate-docs/templates/docs'], 'dist/index.html'],
+  ['app-react', 'create-krate-app', ['--template', 'react']],
+  ['app-krate', 'create-krate-app', ['--template', 'krate', '--tailwind']],
+  ['app-addons', 'create-krate-app', ['--with', 'auth,drizzle,vitest']],
+  ['docs', 'create-krate-docs', []],
 ];
+const output = 'dist/index.html';
 
 class SmokeError extends Error {}
 
@@ -127,7 +131,8 @@ function checkEveryPackage(work, tarballs, version, isRust) {
       if (!target.includes('*') && !existsSync(join(pkgDir, target))) fail(`${name}: ${where} is ${target}, which is not in the package`);
     }
     for (const file of packageFiles(pkgDir)) {
-      if (/\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
+      // The files of a scaffolder's add-on belong to the project, tests included.
+      if (!file.startsWith('addons/') && /\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
     }
     if (name === '@krate/docs') {
       for (const file of ['INDEX.md', 'llms.txt', 'docs/index.md', 'docs/getting-started.md']) {
@@ -143,12 +148,27 @@ function checkEveryPackage(work, tarballs, version, isRust) {
 
   run('npx', ['--no', '--', 'create-krate-app', 'scaffold-app', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-app', 'package.json'), scaffoldRange(version), 'create-krate-app');
+  checkAdd(join(app, 'scaffold-app'), version);
   run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
   if (!isRust) {
     run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
     krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
   }
+}
+
+// `add` in an existing project, run as a user does. It changes package.json and
+// nothing else that exists.
+function checkAdd(app, version) {
+  const before = new Map(packageFiles(app).map((file) => [file, readFileSync(join(app, file), 'utf8')]));
+  const cli = join(app, '..', 'node_modules', 'create-krate-app', 'dist', 'index.js');
+  const said = run('node', [cli, 'add', 'auth', 'vitest', '--skip-install'], app);
+  if (!said.includes('Left to do')) fail(`create-krate-app add printed no next steps:\n${said}`);
+  for (const [file, text] of before) {
+    if (file !== 'package.json' && readFileSync(join(app, file), 'utf8') !== text) fail(`create-krate-app add changed ${file}`);
+  }
+  for (const file of ['src/auth.ts', 'src/api/auth/[...all].ts', 'vitest.config.ts']) if (!existsSync(join(app, file))) fail(`create-krate-app add wrote no ${file}`);
+  krateDeps(join(app, 'package.json'), scaffoldRange(version), 'create-krate-app add');
 }
 
 function main() {
@@ -176,12 +196,13 @@ function main() {
     mkdirSync(tarballDir);
     const platformTarball = pack(platformDir, tarballDir);
     const packed = new Map(releasePackages.map((dir) => [dir, pack(join(root, 'packages', dir), tarballDir)]));
-    const tarballs = [platformTarball, ...templateDirs.map((dir) => packed.get(dir))];
+    const projects = join(work, 'my projects \u00E9');
+    mkdirSync(projects);
 
-    for (const [template, dirs, output] of templates) {
-      const app = join(work, template);
-      for (const dir of dirs) cpSync(join(root, 'packages', dir), app, { recursive: true });
-      renameSync(join(app, 'gitignore'), join(app, '.gitignore'));
+    for (const [template, scaffolder, options] of templates) {
+      const app = join(projects, template);
+      run('node', [join(root, 'packages', scaffolder, 'dist', 'index.js'), template, ...options, '--skip-install', '--no-git'], projects);
+      const tarballs = [platformTarball, ...(options.includes('--with') ? addonDirs : templateDirs).map((dir) => packed.get(dir))];
 
       // @krate/* are not on the registry at this version yet, so they come from
       // the tarballs. Everything else installs as it would for a user.
@@ -248,6 +269,7 @@ function main() {
       for (const name of ['init', 'create']) if (!new RegExp(`\\b${name}\\b`).test(bare.stdout)) fail(`the help of krate does not list ${name}`);
       run('npx', ['--no', 'krate', 'build'], app);
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
+      if (options.includes('--with')) run('npm', ['test'], app);
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
     const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);

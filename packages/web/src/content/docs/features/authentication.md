@@ -24,6 +24,10 @@ protection driven by config, and a browser client.
 
 ## Quick start
 
+`npx create-krate-app@latest my-app --with auth` starts a project with the setup
+below, and `npx create-krate-app@latest add auth` puts it into an existing one. By
+hand:
+
 ```sh
 npm install @krate/auth
 ```

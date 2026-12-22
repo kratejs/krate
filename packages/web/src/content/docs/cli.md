@@ -59,6 +59,7 @@ npx create-krate-app@latest my-app
 |------|-------------|
 | `-t`, `--template <react\|krate>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class` |
 | `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
+| `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
 | `-y`, `--yes` | Ask nothing: take the default of every option not given |
 | `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
 | `--skip-install` (`--no-install`) | Skip dependency installation |
@@ -80,6 +81,31 @@ committed. When the first commit fails (git has no name and email, or a hook
 refuses it), the project is still complete and the CLI prints what to run.
 
 For a documentation site, use `create-krate-docs` instead.
+
+### Add-ons
+
+```sh
+npx create-krate-app@latest my-app --with auth,drizzle   # a new project
+cd existing-app && npx create-krate-app@latest add vitest # an existing one
+```
+
+| Add-on | What it adds |
+| --- | --- |
+| `auth` | Sign-in with [`@krate/auth`](/docs/features/authentication/): `src/auth.ts` with the GitHub provider, its API route, and `/account`, a page rendered on the server that shows who is signed in |
+| `drizzle` | A SQLite database (a local file, or Turso) with [Drizzle](https://orm.drizzle.team): `src/db`, an example table and `/api/notes`, `drizzle.config.ts` and `db:*` scripts |
+| `vitest` | `vitest.config.ts`, an example test, and the `test` and `test:watch` scripts |
+
+They combine: with both `auth` and `drizzle`, users and sessions are kept in the
+database. A new project also gets the variables in `.env.example` and a `.env`
+with a random `AUTH_SECRET`.
+
+`add` works in the folder of an existing Krate project. It writes new files and
+adds missing dependencies and scripts to `package.json`, then installs with the
+package manager of your lockfile. It never overwrites a file: one that exists is
+left alone, and what is left to do is printed (the add-on's version of that file,
+variables for `.env`, lines for `.gitignore`).
+
+`krate init add vitest` runs the same command, at the version of your project.
 
 ## `krate build`
 

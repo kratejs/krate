@@ -7,6 +7,8 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { planAdd, projectPackageManager } from './add.js';
+import { ADDON_NAMES, applyAddons, parseAddons, type Addon, type AddonName } from './addons.js';
 import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
 import { setUpGit } from './git.js';
@@ -28,6 +30,7 @@ import { stdin as input, stdout as output } from 'node:process';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(__dirname, '..');
 const templatesRoot = join(packageRoot, 'templates');
+const addonsRoot = join(packageRoot, 'addons');
 
 const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf-8')) as {
   name: string;
@@ -51,6 +54,7 @@ interface Options {
   git: boolean;
   template: TemplateName;
   tailwind: boolean;
+  addons: AddonName[];
   yes: boolean;
 }
 
@@ -59,12 +63,15 @@ ${c.bold}create-krate-app${c.reset} - scaffold a new Krate project
 
 ${c.bold}Usage${c.reset}
   ${c.cyan}create-krate-app${c.reset} [project-directory] [options]
+  ${c.cyan}create-krate-app${c.reset} add <add-on...>   Put add-ons into the Krate project in this folder
 
 ${c.bold}Options${c.reset}
   -t, --template <name>   Starter template: react (default) or krate
                           react: React idioms (useState, className); krate: signals (createSignal, class)
   --tailwind              Set up Tailwind CSS: a theme and base styles
   --no-tailwind           Plain CSS (the default)
+  --with <add-ons>        Add-ons, separated by commas: auth, drizzle, vitest (default: none)
+                          auth: sign-in with @krate/auth; drizzle: a SQLite database; vitest: tests
   -y, --yes               Ask nothing: take the default of every option not given
   --use-npm               Install dependencies with npm
   --use-pnpm              Install dependencies with pnpm
@@ -97,6 +104,25 @@ function templateValue(flag: string, value: string | undefined): TemplateName {
     );
   }
   return t;
+}
+
+function addonNames(value: string | undefined, flag: string): AddonName[] {
+  const { names, unknown } = parseAddons(value ?? '');
+  if (value === undefined || value.trim() === '' || unknown.length > 0) {
+    // Tailwind is part of the compiler, not a package to add.
+    const hint = unknown.includes('tailwind') ? ' Tailwind is built in: use --tailwind for a new project, or put `@import "tailwindcss";` into the global stylesheet of an existing one.' : '';
+    fail(`Invalid value for ${flag}: ${unknown.length > 0 ? unknown.join(', ') : '(missing)'}. Use ${ADDON_NAMES.join(', ')} or none.${hint}`);
+  }
+  return names;
+}
+
+async function promptAddons(): Promise<AddonName[]> {
+  for (;;) {
+    const answer = await ask(`${c.bold}Add anything?${c.reset} ${ADDON_NAMES.join(', ')} (separate with commas) [none] `, input, output);
+    const { names, unknown } = parseAddons(answer);
+    if (unknown.length === 0) return names;
+    process.stdout.write(`${c.yellow}Unknown: ${unknown.join(', ')}.${c.reset}\n`);
+  }
 }
 
 async function promptTemplate(): Promise<TemplateName> {
@@ -138,6 +164,9 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
       case '--no-tailwind':
         opts.tailwind = false;
         break;
+      case '--with':
+        opts.addons = [...(opts.addons ?? []), ...addonNames(argv[++i], arg)];
+        break;
       case '-y':
       case '--yes':
         opts.yes = true;
@@ -165,6 +194,10 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
           opts.template = templateValue('--template', arg.slice('--template='.length));
           break;
         }
+        if (arg.startsWith('--with=')) {
+          opts.addons = [...(opts.addons ?? []), ...addonNames(arg.slice('--with='.length), '--with')];
+          break;
+        }
         if (arg.startsWith('-')) {
           fail(`Unknown option: ${arg}`);
         }
@@ -179,18 +212,34 @@ function promptProjectName(): Promise<string> {
   return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
 
-function installDependencies(pm: PackageManager, dir: string): void {
+function installDependencies(pm: PackageManager, dir: string, done = 'The project was created'): void {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
   const spec = commandSpec(pm, ['install']);
   const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
   if (result.error) {
-    fail(`Could not run \`${pm} install\` (${result.error.message}). The project was created in ${dir}; run the install there yourself.`);
+    fail(`Could not run \`${pm} install\` (${result.error.message}). ${done} in ${dir}; run the install there yourself.`);
   }
   if (result.status !== 0) {
-    fail(`Dependency installation failed. The project was created in ${dir}; fix the problem above and run \`${pm} install\` there.`);
+    fail(`Dependency installation failed. ${done} in ${dir}; fix the problem above and run \`${pm} install\` there.`);
   }
+}
+
+function add(parsed: ReturnType<typeof parseArgs>): void {
+  const foreign = (['template', 'tailwind', 'git', 'addons'] as const).filter((name) => parsed[name] !== undefined);
+  if (foreign.length > 0) fail(`\`create-krate-app add\` takes the names of add-ons, --use-<package manager> and --skip-install only. To create a project in a folder named "add", pass ./add.`);
+  const names = addonNames(parsed.positional.slice(1).join(',') || undefined, 'add');
+  const dir = process.cwd();
+  const packageManager = parsed.packageManager ?? projectPackageManager(dir);
+  const plan = planAdd(dir, addonsRoot, names, packageManager);
+  writeFiles(dir, plan.files);
+  for (const rel of plan.files.keys()) process.stdout.write(`  ${c.green}${rel === 'package.json' ? 'changed' : 'created'}${c.reset} ${rel}\n`);
+  if (plan.files.size === 0) process.stdout.write('Every file is there already.\n');
+
+  if (plan.install && !parsed.skipInstall) installDependencies(packageManager, dir, 'The files were added');
+  else if (plan.install) plan.todo.unshift(`Run \`${packageManager} install\`.`);
+  process.stdout.write(`\n${c.bold}Left to do:${c.reset}\n${plan.todo.map((step) => `  - ${step}\n`).join('')}\n`);
 }
 
 async function main(): Promise<void> {
@@ -198,6 +247,8 @@ async function main(): Promise<void> {
 
   if (parsed.positional.includes('__help__')) return help();
   if (parsed.positional.includes('__version__')) return version();
+
+  if (parsed.positional[0] === 'add') return add(parsed);
 
   const interactive = !parsed.yes && isInteractive(input, output);
 
@@ -225,20 +276,22 @@ async function main(): Promise<void> {
 
   const template = parsed.template ?? (interactive ? await promptTemplate() : DEFAULT_TEMPLATE);
   const tailwind = parsed.tailwind ?? (interactive && (await askYesNo(`${c.bold}Use Tailwind CSS?${c.reset}`, input, output)));
+  const addonList = parsed.addons ?? (interactive ? await promptAddons() : []);
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate app in ${c.reset}${targetDir}\n\n`,
   );
 
-  const files = projectFiles(templatesRoot, {
-    template,
+  const vars = {
+    __PROJECT_NAME__: names.pkg,
+    __PROJECT_DISPLAY_NAME__: names.display,
+    __KRATE_VERSION__: krateRange(pkg.version),
+  };
+  const files = projectFiles(templatesRoot, { template, packageManager, tailwind, vars });
+  const addons: Addon[] = applyAddons(files, addonsRoot, ADDON_NAMES.filter((n) => addonList.includes(n)), {
     packageManager,
-    tailwind,
-    vars: {
-      __PROJECT_NAME__: names.pkg,
-      __PROJECT_DISPLAY_NAME__: names.display,
-      __KRATE_VERSION__: krateRange(pkg.version),
-    },
+    vars,
+    className: template === 'react',
   });
   const plan = planTarget(targetDir, files);
   if (plan.problem) fail(plan.problem);
@@ -260,6 +313,9 @@ async function main(): Promise<void> {
   if (!here) process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
   process.stdout.write(`  ${run} dev\n\n`);
+  for (const addon of addons) {
+    process.stdout.write(`${c.bold}${addon.title}${c.reset}\n${addon.next.map((step) => `  - ${step}\n`).join('')}\n`);
+  }
 }
 
 main().catch((err) => fail(err instanceof Error ? err.message : String(err)));

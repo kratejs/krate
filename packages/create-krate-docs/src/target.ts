@@ -37,7 +37,7 @@ function lstat(path: string) {
 }
 
 /** The existing path that stops `rel` from being created, or null. */
-function blockerOf(targetDir: string, rel: string): string | null {
+export function blockerOf(targetDir: string, rel: string): string | null {
   const parts = rel.split('/');
   for (let i = 1; i <= parts.length; i++) {
     const path = parts.slice(0, i).join('/');
