@@ -23,6 +23,9 @@ pub struct PageRoute {
     /// The route params of a page expanded from a dynamic route; a
     /// catch-all param is a list.
     pub params: Vec<(String, RouteParam)>,
+    /// Whether the HTML is made now, where no variable of the environment is
+    /// known but those the defines replaced, not per request.
+    pub prerendered: bool,
 }
 
 /// The start of a param's placeholder in a fallback template

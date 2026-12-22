@@ -1934,3 +1934,48 @@ async fn workspace_code_removed_pages_env_files_and_any_letter() {
     );
     dev.stop().await;
 }
+
+/// The files behind `?raw` and `?url` imports are inputs of the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_of_raw_and_url_imports_rebuild_the_page() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "import { note, url } from '../lib/data';\nexport default function Home() { return <main onClick={() => console.log(note)}>{note}<a href={url}>file</a></main>; }\n",
+        ),
+        (
+            "src/lib/data.ts",
+            "import note from './note.txt?raw';\nimport url from './doc.md?url';\nexport { note, url };\n",
+        ),
+        ("src/lib/note.txt", "note-v1"),
+        ("src/lib/doc.md", "doc-v1"),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let first = dev.get("/").await;
+    assert!(first.body.contains("note-v1"), "{}", first.body);
+    let url_of = |body: &str| {
+        let at = body.find("/assets/doc-").expect("the URL");
+        body[at..at + body[at..].find('"').unwrap()].to_owned()
+    };
+    let url = url_of(&first.body);
+    assert_eq!(dev.get(&url).await.body, "doc-v1");
+    let _tab = Stream::open(dev.addr, "/", &first.revision()).await;
+    std::fs::write(dir.path().join("src/lib/note.txt"), "note-v2").unwrap();
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/").await.body.contains("note-v2")
+        })
+        .await
+    );
+    std::fs::write(dir.path().join("src/lib/doc.md"), "doc-v2").unwrap();
+    assert!(
+        eventually(WAIT, || async {
+            let now = url_of(&dev.get("/").await.body);
+            now != url && dev.get(&now).await.body == "doc-v2"
+        })
+        .await
+    );
+}

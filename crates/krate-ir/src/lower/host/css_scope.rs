@@ -26,6 +26,8 @@ pub struct CssScopeUse {
     pub options: Vec<String>,
     /// `current()` is shown as live text (`.krc-live`).
     pub live: bool,
+    /// Options that cannot be chosen.
+    pub disabled: Vec<String>,
 }
 
 #[derive(Default)]
@@ -43,6 +45,9 @@ struct Desc {
     needs_runtime: bool,
     /// A range's options, min to max.
     options: Vec<String>,
+    /// The name the choice is submitted under, or "".
+    name: String,
+    disabled: Vec<String>,
 }
 
 struct Instance<'a> {
@@ -126,6 +131,7 @@ impl Instance<'_> {
                     initial: self.initial.clone().unwrap_or_default(),
                     options: Vec::new(),
                     live: false,
+                    disabled: self.d.disabled.clone(),
                 });
                 uses.len() - 1
             }
@@ -162,6 +168,18 @@ impl Instance<'_> {
         }
     }
 
+    fn control_name(&self, own: String) -> Attr {
+        Attr::S(if self.d.name.is_empty() {
+            own
+        } else {
+            self.d.name.clone()
+        })
+    }
+
+    fn is_disabled(&self, o: &str) -> bool {
+        self.d.disabled.iter().any(|d| d == o)
+    }
+
     fn choice_like(&self) -> bool {
         matches!(self.d.kind.as_str(), "choice" | "group" | "range")
     }
@@ -190,7 +208,7 @@ impl Instance<'_> {
         if self.choice_like() {
             out.push(("type", Attr::S("radio".into())));
             out.push(("class", Attr::S(format!("krc-h {c}-r-{}", san(o)))));
-            out.push(("name", Attr::S(format!("{}-r", self.token))));
+            out.push(("name", self.control_name(format!("{}-r", self.token))));
             out.push(("id", Attr::S(self.radio_id(o))));
             out.push(("value", Attr::S(o.to_owned())));
             self.hidden(out);
@@ -198,12 +216,13 @@ impl Instance<'_> {
         } else {
             out.push(("type", Attr::S("checkbox".into())));
             out.push(("class", Attr::S(format!("krc-h {c}-c-{}", san(o)))));
-            out.push(("name", Attr::S(self.check_id(o))));
+            out.push(("name", self.control_name(self.check_id(o))));
             out.push(("id", Attr::S(self.check_id(o))));
             out.push(("value", Attr::S(o.to_owned())));
             self.hidden(out);
             out.push(("checked", Attr::B(self.flags.iter().any(|f| f == o))));
         }
+        out.push(("disabled", Attr::B(self.is_disabled(o))));
     }
 }
 
@@ -248,7 +267,7 @@ impl<'a> HostFunction<'a> for Method<'a> {
                     inst.record("");
                     out.push(("type", s("radio")));
                     out.push(("class", Attr::S(format!("krc-h {c}-r-x"))));
-                    out.push(("name", Attr::S(format!("{}-r", inst.token))));
+                    out.push(("name", inst.control_name(format!("{}-r", inst.token))));
                     out.push(("id", Attr::S(inst.radio_id(""))));
                     out.push(("value", s("")));
                     inst.hidden(&mut out);
@@ -261,7 +280,7 @@ impl<'a> HostFunction<'a> for Method<'a> {
                     inst.record("on");
                     out.push(("type", s("checkbox")));
                     out.push(("class", Attr::S(format!("krc-h {c}-c"))));
-                    out.push(("name", Attr::S(inst.check_id("on"))));
+                    out.push(("name", inst.control_name(inst.check_id("on"))));
                     out.push(("id", Attr::S(inst.check_id("on"))));
                     inst.hidden(&mut out);
                     out.push(("checked", Attr::B(inst.current() == Some("true"))));
@@ -297,6 +316,9 @@ impl<'a> HostFunction<'a> for Method<'a> {
                     inst.check_id(&o)
                 };
                 out.push(("for", Attr::S(target)));
+                if !alt && inst.is_disabled(&o) {
+                    out.push(("aria-disabled", s("true")));
+                }
                 if !inst.d.trigger_role.is_empty() {
                     out.push(("data-ka", s(if alt { "a" } else { "t" })));
                     out.push(("role", s(&inst.d.trigger_role)));
@@ -439,19 +461,22 @@ pub(super) fn decorate<'a>(
         item_role: get_str(cx, &desc, "it"),
         panel_role: get_str(cx, &desc, "pr"),
         haspopup: get_str(cx, &desc, "hp"),
+        name: get_str(cx, &desc, "n"),
         ..Default::default()
     };
     d.sync_expanded = matches!(cx.get(&desc, "se"), Ok(Value::Bool(true)));
     d.modal = matches!(cx.get(&desc, "m"), Ok(Value::Bool(true)));
     d.needs_runtime = matches!(cx.get(&desc, "nr"), Ok(Value::Bool(true)));
-    if let Value::Object(o) = cx.get(&desc, "o")? {
-        d.options = o
-            .array_elements()
-            .unwrap_or_default()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| primitive(&v))
-            .collect();
+    for (key, list) in [("o", &mut d.options), ("d", &mut d.disabled)] {
+        if let Value::Object(o) = cx.get(&desc, key)? {
+            *list = o
+                .array_elements()
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| primitive(&v))
+                .collect();
+        }
     }
     let mut initial = Some(get_str(cx, &desc, "i"));
     let mut flags = Vec::new();

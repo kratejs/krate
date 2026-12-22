@@ -1,8 +1,10 @@
 // steps.mjs <dist> <json> [base]: serves a dist directory (under a base path)
 // and runs a script per
 // page, `[[path, [step, ...]], ...]`. A step is ["click", selector],
+// ["click-force", selector] (a click by script),
 // ["fill", selector, text], ["mark", selector] (a property on the element)
-// (["hover", selector] and ["eval", expression], whose value is recorded)
+// (["hover", selector], ["size", width, height] and ["eval", expression],
+// whose value is recorded)
 // or ["read"], which records the text of every [data-t] element, the value
 // of its fields and whether it is marked. Prints what each page read and
 // its errors; the first reading is the server's HTML with no JavaScript.
@@ -49,8 +51,11 @@ for (const [route, steps] of pages) {
   await page.waitForLoadState('networkidle');
   for (const [step, selector, value] of steps) {
     if (step === 'click') await page.click(selector, { timeout: 5000 });
+    // As a script or an assistive tool does: also what takes no pointer.
+    else if (step === 'click-force') await page.evaluate((q) => document.querySelector(q).click(), selector);
     else if (step === 'fill') await page.fill(selector, value, { timeout: 5000 });
     else if (step === 'hover') await page.hover(selector, { timeout: 5000 });
+    else if (step === 'size') await page.setViewportSize({ width: selector, height: value });
     else if (step === 'eval') reads.push(await page.evaluate(selector));
     else if (step === 'mark') await page.evaluate((s) => { document.querySelector(s).marked = true; }, selector);
     else { await page.waitForTimeout(50); reads.push(await read(page)); }

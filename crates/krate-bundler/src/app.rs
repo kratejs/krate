@@ -747,17 +747,30 @@ impl SourceLoader for KrateLoader<'_> {
             return Some(crate::client::stylesheet_module(&sheet));
         }
         if path.ends_with(".json") {
-            let text = std::fs::read_to_string(path).ok()?;
-            // Only well-formed JSON becomes a module (its default export).
-            serde_json::from_str::<serde_json::Value>(&text).ok()?;
-            let literal = serde_json::to_string(&text).ok()?;
-            return Some(format!("export default JSON.parse({literal});\n"));
+            return json_module(&std::fs::read_to_string(path).ok()?);
         }
         self.compiler
             .read(path)
             .ok()
             .map(|source| self.compiler.prepare(path, source))
     }
+}
+
+/// The module of a JSON file: its value as the default export, and the keys
+/// of an object by name. None when it is not well-formed JSON.
+fn json_module(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let literal = serde_json::to_string(text).ok()?;
+    let mut out = format!("const data = JSON.parse({literal});\nexport default data;\n");
+    for (i, (key, _)) in value.as_object().into_iter().flatten().enumerate() {
+        if key != "default" && oxc_syntax::identifier::is_identifier_name(key) {
+            out.push_str(&format!(
+                "const v{i} = data.{key};\nexport {{ v{i} as {key} }};\n"
+            ));
+        }
+    }
+    Some(out)
 }
 
 /// Builds the app: compiles, bundles and writes it to `cfg.out_dir`, as
@@ -842,6 +855,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
                 .with_sources(cfg.module_source.clone())
                 .with_actions(cfg.actions.clone(), action_runtime(cfg))
+                .with_root(&cfg.root)
                 .with_source_memo(),
         ),
     };
@@ -1138,7 +1152,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                             cfg, &compiled, bundler, &tiers, &compiler,
                         )
                     });
-                    let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers);
+                    let preact =
+                        crate::ssr::render_islands(cfg, &compiled, bundler, &tiers, &compiler);
                     (
                         preact,
                         react.join().expect("the React island render panicked"),
@@ -1445,6 +1460,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             };
             diagnostics.extend(client.warnings.iter().cloned());
             timings.push(("client", t2.elapsed()));
+            // The environment reads in the code the browser gets (KR8310).
+            for (module, names) in std::iter::once(&client)
+                .chain(island_out.as_ref())
+                .flat_map(|out| &out.env_reads)
+            {
+                let Ok(written) = tiers.read_module(module) else {
+                    continue;
+                };
+                let defines = &cfg.env_defines;
+                for d in crate::defines::unexposed_env_reads(module, &written, defines, names) {
+                    if !diagnostics.contains(&d) {
+                        diagnostics.push(d);
+                    }
+                }
+            }
             drop(doing);
             let doing = krate_diag::progress::phase("styles", None);
 
@@ -1721,7 +1751,7 @@ pub(crate) fn bundle_cached(
     };
     let key = crate::cache::request_key(req);
     if let Some(out) = cache.bundle(name, &key) {
-        for f in &out.watch_files {
+        for f in out.watch_files.iter().chain(&out.data_modules) {
             if crate::client::is_asset(f) {
                 let _ = compiler.asset_module(f);
             }
@@ -2063,11 +2093,28 @@ fn compile_page_in<'a>(
             None => default_is_async(m.program),
         }
     };
+    // A page rendered per request that does nothing in the browser itself
+    // and reaches server code (a database, a private variable) is a server
+    // component too: the browser cannot run it again.
+    let runs_on_server = |i: usize| {
+        let m = set.get(i);
+        Some(i) == entry
+            && krate_frontend::graph::route_exports(m.program, m.source, m.path)
+                .render_mode
+                .0
+                != krate_frontend::graph::RenderMode::Ssg
+            && m.components
+                .entry()
+                .is_some_and(|id| !m.components.get(id).hydrates())
+            && (tiers.reaches_server_only(m.path)
+                || tiers.needs_server(m.path, compiler.env_defines()))
+    };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
         is_async(i)
             || component_class(m.path, m.source) == "server"
             || tiers.reaches_server_marker(m.path)
+            || runs_on_server(i)
     };
     let server_layouts: Vec<usize> = layout_ids
         .iter()
@@ -2170,7 +2217,7 @@ fn compile_page_in<'a>(
             if let Some(t) = tiers.resolve(m.path, &r.specifier)
                 && !in_node_modules(&t)
             {
-                imported.push(t);
+                imported.push(krate_frontend::resolve::file_of_module(&t).to_owned());
             }
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
             // An import only types refer to is erased, never resolved.
@@ -2274,6 +2321,7 @@ fn compile_page_in<'a>(
     let mut uses = Vec::new();
     let mut body = String::new();
     let mut head = String::new();
+    let mut env_reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut heads = Vec::new();
     let mut ids = None;
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
@@ -2309,7 +2357,10 @@ fn compile_page_in<'a>(
             wrapper.unwrap_or(entry),
             &layout_ids,
             host_modules.as_deref(),
-            page_route(page),
+            page_route(page).map(|r| krate_ir::PageRoute {
+                prerendered: !request_time,
+                ..r
+            }),
         ) {
             Ok(ir) => {
                 // A fallback template that depends on what a param says is
@@ -2427,6 +2478,15 @@ fn compile_page_in<'a>(
                 // renders it then).
                 if !per_request {
                     diagnostics.extend(crate::ir_notes::page(&ir, &set));
+                }
+                for (module, at) in &ir.env_reads {
+                    let name = set
+                        .index_of(module)
+                        .and_then(|i| set.get(i).source.get(*at as usize..))
+                        .and_then(crate::defines::env_read_at);
+                    if let Some(name) = name {
+                        env_reads.entry(module.clone()).or_default().insert(name);
+                    }
                 }
                 // A page rendered per request computes its head then.
                 for h in ir.deferred_heads().into_iter().filter(|_| !per_request) {
@@ -2547,28 +2607,19 @@ fn compile_page_in<'a>(
         }
     }
     let _ = island_id;
-    // Environment reads the defines left (KR8310), in the client and
-    // static modules that reach the browser or the static HTML. On a page
-    // rendered per request only `"client"` modules reach the browser.
-    for (i, m) in set.modules().iter().enumerate() {
-        let cls = component_class(m.path, m.source);
-        if in_node_modules(m.path)
-            || !matches!(cls, "client" | "static")
-            || ((server_only || request_time || server_islands.is_some())
-                && (cls != "client" || !reached.modules.contains(&i)))
-            || m.source.contains("\"server-only\"")
-            || m.source.contains("'server-only'")
-        {
-            continue;
+    // Environment reads the static render ran into (KR8310): the HTML has
+    // none of them. Those of browser code are found in the bundle.
+    if !server_only && !request_time && server_islands.is_none() {
+        for (module, names) in &env_reads {
+            if !in_node_modules(module)
+                && let Ok(written) = compiler.read(module)
+            {
+                let defines = compiler.env_defines();
+                diagnostics.extend(crate::defines::unexposed_env_reads(
+                    module, &written, defines, names,
+                ));
+            }
         }
-        let Ok(written) = compiler.read(m.path) else {
-            continue;
-        };
-        diagnostics.extend(crate::defines::unexposed_env_reads(
-            m.path,
-            &written,
-            compiler.env_defines(),
-        ));
     }
     // Record AST metadata export flags from the already-parsed ModuleSet so
     // `metadata::apply_all` can batch static QuickJS evaluations once across
@@ -2579,7 +2630,7 @@ fn compile_page_in<'a>(
         .iter()
         .enumerate()
         .filter(|(i, _)| Some(*i) != wrapper)
-        .map(|(_, m)| m.path.to_owned())
+        .map(|(_, m)| krate_frontend::resolve::file_of_module(m.path).to_owned())
         .collect();
     inputs.extend(tiers.local_inputs(imported));
     inputs.sort();
@@ -3449,6 +3500,7 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     Some(krate_ir::PageRoute {
         pathname: page_pathname(page, &params),
         params,
+        prerendered: false,
     })
 }
 

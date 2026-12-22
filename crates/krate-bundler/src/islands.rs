@@ -816,7 +816,7 @@ fn has_client_component(
 }
 
 /// Where an import is declared, as (module, exported name).
-fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
+pub(crate) fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
     match meaning_of_import(tiers, start, imported) {
         Meaning::Value {
             module, exported, ..
@@ -867,23 +867,36 @@ pub(crate) fn async_export(path: &str, source: &str, name: &str) -> bool {
         {
             return false;
         }
+        let declares = |d: &Declaration<'_>, name: &str| match d {
+            Declaration::FunctionDeclaration(f) => {
+                f.r#async && f.id.as_ref().is_some_and(|id| id.name == name)
+            }
+            Declaration::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                d.id.get_binding_identifier()
+                    .is_some_and(|id| id.name == name)
+                    && matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async)
+            }),
+            _ => false,
+        };
+        // A function declared apart from its export.
+        let local = |name: &str| {
+            program.body.iter().any(|s| {
+                s.as_declaration().is_some_and(|d| declares(d, name))
+                    || matches!(s, Statement::ExportDeclaration(e) if declares(&e.declaration, name))
+            })
+        };
         program.body.iter().any(|stmt| match stmt {
             Statement::ExportDefaultDeclaration(e) if name == "default" => match &e.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
                 ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
+                ExportDefaultDeclarationKind::Identifier(id) => local(id.name.as_str()),
                 _ => false,
             },
-            Statement::ExportDeclaration(e) => match &e.declaration {
-                Declaration::FunctionDeclaration(f) => {
-                    f.r#async && f.id.as_ref().is_some_and(|id| id.name == name)
-                }
-                Declaration::VariableDeclaration(v) => v.declarations.iter().any(|d| {
-                    d.id.get_binding_identifier()
-                        .is_some_and(|id| id.name == name)
-                        && matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async)
-                }),
-                _ => false,
-            },
+            Statement::ExportDeclaration(e) => declares(&e.declaration, name),
+            Statement::ExportNamedDeclaration(d) => d
+                .specifiers
+                .iter()
+                .any(|s| s.exported.name() == name && local(s.local.name().as_str())),
             _ => false,
         })
     })
@@ -1359,9 +1372,12 @@ fn extract_in(
         // expressions (`__e*`). They have different bindings, so give the
         // server variant a distinct island ID.
         let id = if server && (!pieces.is_empty() || !server_exprs.is_empty()) {
-            island_id(&format!("{path}#server-slots"), span.start)
+            island_id(
+                &format!("{}#server-slots", tiers.stable_path(path)),
+                span.start,
+            )
         } else {
-            island_id(path, span.start)
+            island_id(&tiers.stable_path(path), span.start)
         };
         skip.extend(server_exprs.iter().map(|(s, _)| *s));
         let mut refs = FreeRefs {

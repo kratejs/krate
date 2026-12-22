@@ -126,7 +126,17 @@ try {
     tab.on("console", (m) => {
       if (m.type() === "error") diagnostics.push(m.text());
     });
-    await tab.goto(`${base}/${page}/`);
+    for (let tries = 1; ; tries++) {
+      try {
+        await tab.goto(`${base}/${page}/`);
+        break;
+      } catch (e) {
+        // Windows frees the buffers of closed connections late.
+        if (tries === 5 || !String(e).includes("ERR_NO_BUFFER_SPACE")) throw e;
+        await tab.waitForTimeout(2000 * tries);
+        errors.length = diagnostics.length = 0;
+      }
+    }
     // Hydration is synchronous in app.js; effects settle in a task or two.
     await tab.waitForTimeout(100);
     const snapshots = await tab.evaluate(() => ({

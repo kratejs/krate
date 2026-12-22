@@ -135,6 +135,13 @@ impl Resolver {
     /// Resolves spec as imported from importer, or "" (Go's
     /// Bundler.Resolve, memoized per importer directory and specifier).
     pub fn resolve(&self, importer: &str, spec: &str) -> String {
+        if let Some((file, _)) = data_query(spec) {
+            let mut path = self.resolve(importer, file);
+            if !path.is_empty() {
+                path.push_str(&spec[file.len()..]);
+            }
+            return path;
+        }
         if !self.context.enabled {
             return self.resolve_uncached(importer, spec);
         }
@@ -384,6 +391,32 @@ pub fn split_import_query(spec: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((&spec[..i], &spec[i + 1..]))
+}
+
+/// What a data import (`./note.txt?raw`, `./logo.svg?url`) takes of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataQuery {
+    /// Its text, as a string.
+    Raw,
+    /// The URL it is published at.
+    Url,
+}
+
+/// The file and query of a data import, for its specifier and for the module
+/// path it resolves to (the file's path with the same query: a component and
+/// its `?raw` source are two modules).
+pub fn data_query(path: &str) -> Option<(&str, DataQuery)> {
+    let (file, query) = if let Some(f) = path.strip_suffix("?raw") {
+        (f, DataQuery::Raw)
+    } else {
+        (path.strip_suffix("?url")?, DataQuery::Url)
+    };
+    (!file.is_empty()).then_some((file, query))
+}
+
+/// The file on disk of a module path.
+pub fn file_of_module(path: &str) -> &str {
+    data_query(path).map_or(path, |(file, _)| file)
 }
 
 /// The package name of a bare specifier (Go's packageNameOf).

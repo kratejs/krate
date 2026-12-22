@@ -28,7 +28,7 @@ impl<'a> Lower<'a, '_> {
     /// How the result of a hook call is read; None for another call.
     fn hook_read(&self, c: &CallExpression<'a>) -> Option<Read> {
         let Some(api) = self.imports.api_of(self.scoping, &c.callee) else {
-            let read = self.is_custom_hook_callee(&c.callee) || self.is_context_use(c);
+            let read = self.is_custom_hook_callee(&c.callee) || self.context_use(c).is_some();
             return read.then_some(Read::Getter);
         };
         Some(match api {
@@ -55,13 +55,33 @@ impl<'a> Lower<'a, '_> {
         })
     }
 
-    /// `Ctx.use()` or `Ctx.useContext()` of a context.
-    fn is_context_use(&self, c: &CallExpression<'a>) -> bool {
-        c.arguments.is_empty()
-            && matches!(c.callee.without_parentheses(), Expression::StaticMemberExpression(m)
-                if matches!(m.property.name.as_str(), "use" | "useContext")
-                    && matches!(m.object.without_parentheses(), Expression::Identifier(id)
-                        if self.symbol_of(id).is_some_and(|s| self.contexts.contains(&s))))
+    /// Whether a call is `Ctx.use()` or `Ctx.useContext()`: Some(true) of a
+    /// context, Some(false) of an import that may be one.
+    pub(super) fn context_use(&self, c: &CallExpression<'a>) -> Option<bool> {
+        let Expression::StaticMemberExpression(m) = c.callee.without_parentheses() else {
+            return None;
+        };
+        let Expression::Identifier(id) = m.object.without_parentheses() else {
+            return None;
+        };
+        let method = m.property.name.as_str();
+        if !c.arguments.is_empty() || !matches!(method, "use" | "useContext") {
+            return None;
+        }
+        let sym = self.symbol_of(id);
+        match self.context_of(sym) {
+            Some(true) => Some(true),
+            None if method == "useContext"
+                || sym.is_some_and(|s| {
+                    self.scoping
+                        .symbol_flags(s)
+                        .contains(oxc_syntax::symbol::SymbolFlags::Import)
+                }) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        }
     }
 
     /// Whether an expression calls a hook when it is evaluated.

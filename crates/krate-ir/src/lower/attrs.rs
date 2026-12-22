@@ -198,7 +198,7 @@ impl<'a> Lowerer<'a, '_> {
         let mut spreads = Vec::new();
         for (e, deps, span) in &props.unknown_spreads {
             let region = self.region(deps, Some(e), *span);
-            self.unresolved += 1;
+            self.leave_out_attr(*span, "...");
             spreads.push(Spread { region });
             needs_slot = true;
         }
@@ -346,6 +346,9 @@ impl<'a> Lowerer<'a, '_> {
                     values: e.value.as_ref().and_then(|v| self.select_values(m, v)),
                     deps: e.deps.clone(),
                 };
+                if ctx.values.is_none() {
+                    self.leave_out_attr(e.expr.map_or(e.span, GetSpan::span), e.name);
+                }
                 self.select.push(ctx);
                 select_pushed = true;
             }
@@ -426,14 +429,14 @@ impl<'a> Lowerer<'a, '_> {
                 Err(()) => {}
             }
         }
+        let span = e.expr.map_or(e.span, GetSpan::span);
         let initial = match text {
             Ok(t) => Initial::Known(t.map(|t| self.str(&t))),
             Err(()) => {
-                self.unresolved += 1;
+                self.leave_out_attr(span, prop);
                 Initial::Unknown
             }
         };
-        let span = e.expr.map_or(e.span, GetSpan::span);
         let region = self.region(&e.deps, e.expr, span);
         attrs.push(Attr {
             name,
@@ -621,7 +624,7 @@ impl<'a> Lowerer<'a, '_> {
             }
             *needs_slot = true;
             if html.is_none() {
-                self.unresolved += 1;
+                self.leave_out(m, e.expr.map_or(e.span, GetSpan::span));
             }
             let region = self.region(&e.deps, e.expr, e.span);
             return Content::InnerHtml(InnerHtml::Dynamic {
@@ -668,7 +671,7 @@ impl<'a> Lowerer<'a, '_> {
                                 Initial::Known(self.nodes(nodes))
                             }
                             _ => {
-                                self.unresolved += 1;
+                                self.leave_out(m, e.expr.map_or(e.span, GetSpan::span));
                                 Initial::Unknown
                             }
                         };
@@ -708,7 +711,7 @@ impl<'a> Lowerer<'a, '_> {
         let initial = match text {
             Some(t) => Initial::Known(self.str(t.as_deref().unwrap_or(""))),
             None => {
-                self.unresolved += 1;
+                self.leave_out(m, expr.map_or(span, GetSpan::span));
                 Initial::Unknown
             }
         };

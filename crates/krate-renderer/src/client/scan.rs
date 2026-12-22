@@ -352,6 +352,40 @@ pub fn context_bindings(
     out
 }
 
+/// Module-level functions, classes and objects, which are no contexts
+/// whatever their properties are called.
+pub fn plain_bindings(semantic: &Semantic<'_>, imports: &ApiImports) -> FxHashSet<SymbolId> {
+    let scoping = semantic.scoping();
+    scoping
+        .iter_bindings_in(scoping.root_scope_id())
+        .filter(|&sym| {
+            if scoping.symbol_is_mutated(sym) {
+                return false;
+            }
+            match semantic.nodes().kind(scoping.symbol_declaration(sym)) {
+                AstKind::Function(_) | AstKind::Class(_) => true,
+                AstKind::VariableDeclarator(d) => {
+                    matches!(d.id, BindingPattern::BindingIdentifier(_))
+                        && match d.init.as_ref().map(|e| e.without_parentheses()) {
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                                | Expression::ClassExpression(_)
+                                | Expression::ObjectExpression(_),
+                            ) => true,
+                            Some(Expression::CallExpression(c)) => matches!(
+                                imports.api_of(scoping, &c.callee),
+                                Some(Api::Memo | Api::ForwardRef | Api::Lazy)
+                            ),
+                            _ => false,
+                        }
+                }
+                _ => false,
+            }
+        })
+        .collect()
+}
+
 /// The runtime functions whose module-level result is a getter that can
 /// change: `createSignal`'s first element (with or without `persist`) and
 /// `createMemo`/`krateDerived`.
@@ -431,7 +465,8 @@ fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option
 /// `(specifier, None)` for `export *`.
 #[derive(Debug, Default, Clone)]
 pub struct ReactiveExports {
-    /// Getters by name, functions that create state as `name()`.
+    /// Getters by name, functions that create state as `name()`, contexts
+    /// as `<name>`.
     pub names: std::collections::BTreeSet<String>,
     pub reexports: Vec<Reexport>,
     /// Exported functions that call an imported one, which may create

@@ -468,3 +468,33 @@ fn a_quoted_prop_is_read_by_its_quoted_name() {
         assert!(code.contains(want), "missing {want:?} in {code}");
     }
 }
+
+#[test]
+fn a_provider_part_is_a_context_by_what_its_object_is() {
+    let src = r#"import { createContext } from "react";
+import { Shared } from "./shared";
+import { Lib } from "lib";
+const Ctx = createContext(1);
+function A(p) { return <p>{p.children}</p>; }
+A.Provider = A;
+export function C() { return <div><Ctx.Provider value={1}><i/></Ctx.Provider><Shared.Provider value={2}><i/></Shared.Provider><A.Provider><i/></A.Provider><Lib.Provider value={3}><i/></Lib.Provider></div>; }"#;
+    let imported =
+        std::collections::BTreeSet::from([krate_renderer::client::context_named("Shared")]);
+    let code =
+        krate_renderer::client::compile_module_with(Path::new(""), "page.tsx", src, &imported)
+            .expect("compile")
+            .code;
+    for want in [
+        "$$provide(Ctx,",
+        "$$provide(Shared,",
+        "$$el(A.Provider,",
+        "$$provider(Lib,",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+    let e = krate_renderer::client::reactive_exports(
+        "shared.ts",
+        "import { createContext } from 'react';\nexport const Shared = createContext(0);\n",
+    );
+    assert!(e.names.contains("<Shared>"), "{:?}", e.names);
+}

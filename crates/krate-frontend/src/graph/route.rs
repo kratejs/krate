@@ -574,6 +574,11 @@ pub fn api_max_duration(program: &Program<'_>, source: &str, path: &str) -> (i64
 
 /// Go's hasGenerateStaticParams.
 pub fn has_generate_static_params(program: &Program<'_>) -> bool {
+    let exports_name = |specifiers: &[oxc_ast::ast::ExportSpecifier<'_>]| {
+        specifiers
+            .iter()
+            .any(|s| s.exported.name() == "generateStaticParams" && !s.export_kind.is_type())
+    };
     program.body.iter().any(|stmt| match stmt {
         Statement::ExportDeclaration(d) => match &d.declaration {
             Declaration::FunctionDeclaration(f) => {
@@ -591,6 +596,9 @@ pub fn has_generate_static_params(program: &Program<'_>) -> bool {
             ExportDefaultDeclarationKind::FunctionDeclaration(f)
                 if f.id.as_ref().is_some_and(|i| i.name == "generateStaticParams")
         ),
+        // Declared apart from its export, or in another module.
+        Statement::ExportNamedDeclaration(d) => exports_name(&d.specifiers),
+        Statement::ExportFromDeclaration(d) => exports_name(&d.specifiers),
         _ => false,
     })
 }

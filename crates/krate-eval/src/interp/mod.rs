@@ -125,6 +125,10 @@ pub struct Evaluator<'a, 's> {
     pub(crate) call_span: oxc_span::Span,
     /// Symbols whose calls never mutate their arguments.
     pub(crate) pure_callees: FxHashSet<(ModuleId, SymbolId)>,
+    /// Where the code that ran read `process` or `import.meta`.
+    pub(crate) env_reads: std::collections::BTreeSet<(ModuleId, u32)>,
+    /// `process.env.X` and `import.meta.env.X` are undefined.
+    pub(crate) no_env: bool,
 }
 
 /// One module of the realm.
@@ -167,6 +171,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             examined: Default::default(),
             call_span: oxc_span::Span::default(),
             pure_callees: FxHashSet::default(),
+            env_reads: Default::default(),
+            no_env: false,
         };
         ev.add_module(semantic);
         ev
@@ -586,6 +592,18 @@ impl<'a, 's> Evaluator<'a, 's> {
     }
 
     // Limits.
+
+    /// Makes every variable of the environment undefined, as static HTML and
+    /// the browser have it, instead of unknown.
+    pub fn without_env(&mut self) {
+        self.no_env = true;
+    }
+
+    /// Where the code that ran read `process` or `import.meta`: each
+    /// module, and the offset in it.
+    pub fn env_reads(&self) -> impl Iterator<Item = (ModuleId, u32)> + '_ {
+        self.env_reads.iter().copied()
+    }
 
     pub(crate) fn decline(&self, reason: &'static str) -> Abort<'a> {
         Abort::Decline(Decline { reason })
