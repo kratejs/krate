@@ -37,6 +37,9 @@ fn number(text: &str) -> Option<(u32, &str)> {
     Some((digits.parse().ok()?, rest))
 }
 
+/// Makes the rest of a version from its number.
+type Stage = fn(u32) -> Rest;
+
 impl Version {
     /// Reads `go1.26.1`, `1.26` or `1.26rc1`, whatever comes behind it. A build
     /// of an unfinished Go has no version.
@@ -44,7 +47,7 @@ impl Version {
         let text = text.trim();
         let (major, left) = number(text.strip_prefix("go").unwrap_or(text))?;
         let (minor, left) = number(left.strip_prefix('.')?)?;
-        let stages: [(&str, fn(u32) -> Rest); 4] = [
+        let stages: [(&str, Stage); 4] = [
             (".", Rest::Patch),
             ("alpha", Rest::Alpha),
             ("beta", Rest::Beta),
@@ -218,15 +221,17 @@ pub fn need_go(why: &str) -> Diagnostic {
 impl Go {
     /// Finds Go and what the module needs of it. What it has to download first
     /// can take minutes, so that happens here, where it is told.
-    pub fn find(root: &Path, verbose: bool) -> Result<Self, Diagnostic> {
+    pub fn find(root: &Path, verbose: bool) -> Result<Self, Box<Diagnostic>> {
         let program = step::program("go").ok_or_else(|| {
-            need_go("the app has Go host code, which is compiled with the Go toolchain")
+            Box::new(need_go(
+                "the app has Go host code, which is compiled with the Go toolchain",
+            ))
         })?;
         Self::at(program, root, verbose)
     }
 
     /// [`Go::find`] with a go command that is known.
-    pub fn at(program: PathBuf, root: &Path, verbose: bool) -> Result<Self, Diagnostic> {
+    pub fn at(program: PathBuf, root: &Path, verbose: bool) -> Result<Self, Box<Diagnostic>> {
         let mut go = Self {
             root: root.to_owned(),
             program,
@@ -253,10 +258,11 @@ impl Go {
         ask.env("GOTOOLCHAIN", "local");
         let line = step::line_of(&ask);
         let out = step::run(&Step::quiet(), &mut ask, None, false);
-        let out = out.map_err(|e| failed("cannot run the go command", &line, &e.to_string()))?;
+        let out =
+            out.map_err(|e| Box::new(failed("cannot run the go command", &line, &e.to_string())))?;
         let env: GoEnv = match serde_json::from_slice(&out.stdout) {
             Ok(env) if out.ok => env,
-            _ => return Err(failed("go env failed", &line, &out.text)),
+            _ => return Err(Box::new(failed("go env failed", &line, &out.text))),
         };
         let work = Path::new(&env.gowork);
         go.outside = std::fs::read_to_string(work).is_ok_and(|t| leaves_out(work, &t, root));
@@ -281,12 +287,12 @@ impl Go {
         c
     }
 
-    fn get_toolchain(&mut self, go_mod: &str, env: &GoEnv) -> Result<(), Diagnostic> {
+    fn get_toolchain(&mut self, go_mod: &str, env: &GoEnv) -> Result<(), Box<Diagnostic>> {
         let setting = std::env::var("GOTOOLCHAIN").ok();
         let setting = setting.filter(|s| !s.is_empty()).unwrap_or_else(|| {
             let file = std::fs::read_to_string(&env.goenv).unwrap_or_default();
-            let of_file = file.lines().filter_map(|l| l.strip_prefix("GOTOOLCHAIN="));
-            of_file.last().unwrap_or_default().trim().to_owned()
+            let mut of_file = file.lines().filter_map(|l| l.strip_prefix("GOTOOLCHAIN="));
+            of_file.next_back().unwrap_or_default().trim().to_owned()
         });
         let wanted = selected(go_mod, &env.goversion, &setting);
         if let Some(version) = &wanted
@@ -311,8 +317,8 @@ impl Go {
             };
             match step::run(&step, &mut run, None, self.verbose) {
                 Ok(out) if out.ok => {}
-                Ok(out) => return Err(failure(&out.text)),
-                Err(e) => return Err(failure(&e.to_string())),
+                Ok(out) => return Err(Box::new(failure(&out.text))),
+                Err(e) => return Err(Box::new(failure(&e.to_string()))),
             }
         }
         if wanted.is_some() || setting.starts_with("path") {
@@ -328,7 +334,7 @@ impl Go {
         Ok(())
     }
 
-    fn get_modules(&self, go_mod: &str, env: &GoEnv) -> Result<(), Diagnostic> {
+    fn get_modules(&self, go_mod: &str, env: &GoEnv) -> Result<(), Box<Diagnostic>> {
         let (Some(version), false) = required(go_mod, NATIVE_MODULE) else {
             return Ok(());
         };
@@ -355,7 +361,7 @@ impl Go {
         };
         let mut d = failed("downloading the app's Go modules failed", &line, &text);
         d.hint = "check the network and GOPROXY (or GOFLAGS=-mod=mod and GONOSUMDB for private modules), then run go mod download in the project".into();
-        Err(d)
+        Err(Box::new(d))
     }
 }
 

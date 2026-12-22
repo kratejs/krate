@@ -452,7 +452,7 @@ impl Collected {
                         key,
                     });
                 }
-                Err(e) => self.errors.push(e),
+                Err(e) => self.errors.push(*e),
             }
         }
         self.builds.push(Build {
@@ -479,19 +479,19 @@ fn called_in(at: &Place, known: &Path, rel: &str) -> PathBuf {
 pub(crate) fn check_call<'u>(
     name: &str,
     u: &'u Used,
-) -> Result<&'u [serde_json::Value], Diagnostic> {
+) -> Result<&'u [serde_json::Value], Box<Diagnostic>> {
     match &u.what.how {
         How::Called(arguments) => Ok(arguments),
-        How::Computed(n) => Err(u.at.error(
+        How::Computed(n) => Err(Box::new(u.at.error(
             NOT_LITERAL,
             format!("argument {n} of the call to build function {name} is not a literal"),
             "build functions run once during the build, so every argument must be a literal (string, number, boolean, null, or an array or object of those)",
-        )),
-        How::Mentioned => Err(u.at.error(
+        ))),
+        How::Mentioned => Err(Box::new(u.at.error(
             NOT_CALLED,
             format!("{name} is a build function and must be called directly"),
             &format!("its value is looked up by the literal arguments of each call: write {name}(...) where the value is needed"),
-        )),
+        ))),
     }
 }
 

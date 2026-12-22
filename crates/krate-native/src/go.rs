@@ -162,9 +162,9 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<bool> {
 }
 
 /// Whether the project has what the generated code needs of its module.
-fn check_module(root: &Path) -> Result<(), Diagnostic> {
+fn check_module(root: &Path) -> Result<(), Box<Diagnostic>> {
     let error = |message: String, hint: String| {
-        Diagnostic::new("go.mod", 1, 1, message, hint, "").with_code(NO_MODULE)
+        Box::new(Diagnostic::new("go.mod", 1, 1, message, hint, "").with_code(NO_MODULE))
     };
     let Ok(go_mod) = std::fs::read_to_string(root.join("go.mod")) else {
         return Err(error(
@@ -211,8 +211,8 @@ pub fn connect(
             "the UI imports Go host code, which is type-checked and compiled with the Go toolchain";
         return Err(vec![need_go(why)]);
     }
-    check_module(project.root).map_err(|e| vec![e])?;
-    let go = Go::find(project.root, verbose).map_err(|e| vec![e])?;
+    check_module(project.root).map_err(|e| vec![*e])?;
+    let go = Go::find(project.root, verbose).map_err(|e| vec![*e])?;
     let host = go.bind(project.root, &code.go, out)?;
     for m in host
         .modules
@@ -374,7 +374,7 @@ impl Go {
                         });
                         asked.entry((id, key)).or_insert(used);
                     }
-                    Err(e) => errors.push(e),
+                    Err(e) => errors.push(*e),
                 }
             }
         }

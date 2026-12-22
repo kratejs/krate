@@ -11,6 +11,8 @@ const DB: &str = "export async function addTask(title: string) { return title; }
 const PAGE: &str = "export default function P() { return <div/>; }\n";
 
 type Change = fn(&mut Config);
+/// The files, what the config has, and a part of the message.
+type Case<'c> = (&'c [(&'c str, &'c str)], Change, &'c str);
 
 fn same(_: &mut Config) {}
 
@@ -289,7 +291,7 @@ fn a_web_build_has_no_host_code() {
     let decorated = format!("@host\nexport async function a() {{}}\n{PAGE}");
     let in_body = format!("export async function a() {{ \"@host\"; }}\n{PAGE}");
     let comment = format!("// @host\n{DB}");
-    let cases: [(&[(&str, &str)], Change, &str); 6] = [
+    let cases: [Case<'_>; 6] = [
         (&[("src/a.tsx", &decorated)], same, "a is marked @host"),
         (&[("src/a.tsx", &in_body)], same, "a is marked @host"),
         (&[("src/a.ts", &comment)], same, "the `// @host` comment"),
