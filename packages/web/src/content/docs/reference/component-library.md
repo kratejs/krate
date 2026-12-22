@@ -50,7 +50,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Input` | Text input | - |
 | `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
 | `Label` | Form label | `disabled`, `required` |
-| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action` (a URL or a server action), `method` |
+| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`/`Form.ErrorSummary`) | `action` (a URL or a server action), `method` |
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
@@ -275,6 +275,33 @@ the field scrolls. `showCount` shows the number of characters, out of `maxLength
 when it is set. Screen readers get the limit with the field and the room left after
 a pause in typing; `countText={(left, max) => ...}` translates that sentence. Either
 prop hydrates that textarea. A plain `Textarea` stays static.
+
+### Form error summary
+
+`Form.ErrorSummary` lists what is wrong at the top of a form. Each entry is a link
+that moves to its field, and the summary takes the focus after a failed submit, so
+keyboard and screen reader users start where the problems are.
+
+```tsx
+const [state, action] = useActionState(signUp, { errors: null });
+
+<Form action={action} method="post">
+  <Form.ErrorSummary errors={state.errors} />
+  <Form.Field label="Email" error={state.errors?.email}>
+    <Form.Input id="email" name="email" type="email" required />
+  </Form.Field>
+  <Form.Submit>Sign up</Form.Submit>
+</Form>
+```
+
+`errors` is a list of `{ field, message }` or an object with a message, or several,
+per field. `field` is the field's `id` or `name`. Give fields an `id` equal to their
+name and the links work without JavaScript as well.
+
+It also shows what the browser itself finds (`required`, `type="email"`, `pattern`)
+in place of the bubble on the first field, and marks those fields `aria-invalid`
+until they are right. `native={false}` leaves that to the browser. `title` changes
+the heading.
 
 ## Controlling overlays
 
