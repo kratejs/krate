@@ -1,0 +1,40 @@
+---
+source: crates/krate-ir/tests/it/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+tree:
+  <Page> #0 tier=client
+    builtin Head s0 None
+      <title>
+        "Hi"
+      <meta> name="description" content="d"
+    external <Header> s1 from "./header" (Header)
+      <b>
+        "kid"
+    external <UI.Button> s2 from "@acme/ui" (Button)
+      "Go"
+    builtin Link s3 None
+      <a> href="/about" data-krate-link="" class="nav"
+        "About"
+    builtin Image s4 Image { src: Some("/a.png"), width: Some("10"), height: Some("20"), priority: false }
+      <img> src="/a.png" width="10" height="20" alt="A" loading="lazy" decoding="async"
+    builtin Icon s5 Icon { name: Some("lucide:heart") }
+      <span>
+    builtin Script s6 None
+      <script> src="/x.js"
+    builtin Script s7 None
+      <script>
+        "if (a</script>) {}"
+    builtin Style s8 None
+      <style>
+        ".a{}"
+    builtin Suspense s9 None
+      <p>
+        "done"
+    builtin SyntaxHighlight s10 Code { lang: Some("ts"), code: Some("const a = 1 < 2;"), highlight: None }
+      <pre> class="chroma"
+        <code> class="language-ts"
+          "const a = 1 < 2;"
+
+html:
+<!--k:s1--><!--/k:s1--><!--k:s2--><!--/k:s2--><a href="/about" data-krate-link="" class="nav">About</a><img src="/a.png" width="10" height="20" alt="A" loading="lazy" decoding="async"/><span></span><script src="/x.js"></script><script>if (a</\u0073cript>) {}</script><style>.a{}</style><p>done</p><pre class="chroma"><code class="language-ts">const a = 1 &lt; 2;</code></pre>

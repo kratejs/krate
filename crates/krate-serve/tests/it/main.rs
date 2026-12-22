@@ -1,0 +1,17 @@
+//! One test binary for the crate: every file here is a module, so the crate's
+//! dependencies are linked once. The tests share a process: none may set
+//! environment variables, the working directory or other global state.
+
+mod actions;
+mod auth;
+mod browser;
+mod common;
+mod deploy;
+mod inline_actions;
+mod islands;
+mod options;
+mod serve;
+mod serve_hooks;
+mod static_routes;
+mod streaming;
+mod ua_documents;

@@ -46,11 +46,10 @@ cd ../..
 
 ### Continuous Integration
 
-The `CI` workflow (`.github/workflows/ci.yml`) runs on every pull request and
-push to `main`/`dev`: a frozen pnpm install, Go build/vet/test, the JS
-package build, and a 30s fuzz run of the lexer and parser. The `test` job is
-enforced by branch protection on `main` - a pull request cannot merge until it
-is green.
+Two workflows run on every pull request: `CI` (`.github/workflows/ci.yml`) has
+the docs, version and release checks, the JS tests and the install smoke tests,
+and `Rust CI` (`.github/workflows/rust-ci.yml`) has the compiler's tests on
+Linux, Windows and macOS. The Go compiler's tests no longer run in CI.
 
 ## Project Layout
 

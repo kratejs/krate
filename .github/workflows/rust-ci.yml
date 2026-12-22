@@ -209,19 +209,45 @@ jobs:
         if: always()
         uses: ./.github/actions/icon-cache-save
 
-  rust-integration:
-    name: Rust integration & site builds
+  # The server side of a built site (API routes, actions, SSR, the deployed
+  # server.mjs) under every Node version Krate supports.
+  rust-cli:
+    name: Rust CLI for the Node jobs
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
     steps:
       - uses: actions/checkout@v4
-
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Build krate-rs CLI
+        run: cargo build -p krate-cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krate-rs-linux
+          path: target/debug/krate-rs
+          if-no-files-found: error
+          retention-days: 1
+
+  rust-node:
+    name: Rust site on Node ${{ matrix.node }}
+    needs: rust-cli
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22", "24", "26"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Enable pnpm
         uses: pnpm/action-setup@v4
@@ -229,7 +255,8 @@ jobs:
           version: 11.9.0
           run_install: false
 
-      - name: Set up Node
+      # pnpm needs a newer Node than the oldest one tested.
+      - name: Set up Node for the install
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -241,28 +268,21 @@ jobs:
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
 
-      - name: Sync framework docs
-        run: node scripts/sync-krate-docs.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: krate-rs-linux
+          path: bin
 
-      - name: Build krate-rs CLI
-        run: cargo build -p krate-cli
+      - name: Set up Node ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
 
-      - name: Run integration tests (bundler, build, serve, cli)
+      - name: Build, serve, edit and deploy a site
         run: |
-          cargo test -p krate-bundler --test async_islands -- --skip hydrate_in_the_browser
-          cargo test -p krate-bundler --test island_ssr
-          cargo test -p krate-cli
-          cargo test -p krate-serve --test serve
-          cargo test -p krate-serve --test auth
-        env:
-          KRATE_REQUIRE_E2E: "1"
-
-      - name: Smoke build krate.js.org docs
-        run: ./target/debug/krate-rs build packages/web
-
-      - name: Save the icon cache
-        if: always()
-        uses: ./.github/actions/icon-cache-save
+          chmod +x bin/krate-rs
+          node --version
+          node scripts/rust-site-smoke.mjs bin/krate-rs
 
   rust-browser:
     name: Rust browser conformance (${{ matrix.browser }})
@@ -311,11 +331,71 @@ jobs:
 
       - name: Run browser tests
         run: |
-          cargo test -p krate-bundler --test async_islands hydrate_in_the_browser
-          cargo test -p krate-bundler --test island_browser
-          cargo test -p krate-build --test hydration
+          cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
+          cargo test -p krate-build --test it -- hydration::
         env:
           KRATE_BROWSER: ${{ matrix.browser }}
+          KRATE_REQUIRE_E2E: "1"
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
+  # Compiled packages and "use client" islands on the oldest supported Preact,
+  # one in between and the workspace's.
+  rust-preact:
+    name: Rust islands on Preact ${{ matrix.preact }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preact: ["10.20.0", "10.24.0", "10.29.8"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Pin Preact
+        run: pnpm --filter krate-examples add -D preact@${{ matrix.preact }}
+
+      - name: Cache Playwright chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser tests
+        run: |
+          cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
+        env:
+          KRATE_BROWSER: chromium
           KRATE_REQUIRE_E2E: "1"
 
       - name: Save the icon cache

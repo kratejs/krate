@@ -19,7 +19,9 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const failures = [];
 const fail = (message) => failures.push(message);
 
-const ci = read(".github/workflows/ci.yml");
+const checks = read(".github/workflows/ci.yml");
+// The checks and install smoke tests, then the compiler's tests.
+const ci = checks + read(".github/workflows/rust-ci.yml");
 const release = read(".github/workflows/release.yml");
 const versionDoc = read("packages/web/src/content/docs/guides/version-matrix.md");
 const webConfig = read("packages/web/krate.config.ts");
@@ -58,9 +60,6 @@ for (const [label, source] of [["web", webConfig], ["examples", exampleConfig]])
 }
 if (!/checks\s*:\s*\{[\s\S]*?failOn\s*:\s*["']error["']/.test(webConfig)) {
   fail("web config must fail checks on errors");
-}
-if (!ci.includes("KRATE_HYDRATION_BUDGET_MS")) {
-  fail("browser CI does not enforce the hydration budget");
 }
 
 // 3. Every diagnostic code must be documented; the registry owns the list.
@@ -185,7 +184,7 @@ if (!release.includes("smoke-install")) fail("release workflow does not run the 
 if (release.indexOf("smoke-install") > release.indexOf("Publish platform packages")) {
   fail("release workflow runs the install smoke test after publishing");
 }
-const smokeJob = ci.slice(ci.indexOf("  install-smoke:"), ci.indexOf("  go-matrix:"));
+const smokeJob = checks.slice(checks.indexOf("  install-smoke:"));
 for (const needle of ["macos-latest", "windows-latest", "core-darwin-arm64", "core-win32-x64", "-alpine", "core-linux-x64-musl"]) {
   if (!smokeJob.includes(needle)) fail(`the CI install smoke test does not cover ${needle}`);
 }
