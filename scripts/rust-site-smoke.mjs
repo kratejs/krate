@@ -382,8 +382,12 @@ async function errorPagesInBrowser(name, base) {
       check(seen[0].includes('part failed') && seen[0].includes('Try again') && seen[3] && sent && seen[1] === sent && seen[2] === sent, `${what} shows its text and digest`, JSON.stringify([sent, seen]));
       await context.clearCookies();
       await context.addCookies([{ name: 'ok', value: '1', url: base }]);
+      check(!errors.length, `${what} has no script errors`, errors.join('\n'));
+      // WebKit reports the imports a reload cuts off, on the page it leaves.
+      page.once('framenavigated', () => (errors.length = 0));
       await page.evaluate(() => document.querySelector('#again').click());
       await page.waitForSelector('#recovered');
+      await page.waitForLoadState('networkidle');
       check(!errors.length, `${what} loads the page again`, errors.join('\n'));
     } catch (e) {
       check(false, `${what}: ${e.message.split('\n')[0]}`, `${errors.join('\n')}\n${await page.content().catch(() => '')}`.slice(0, 2500));
