@@ -21,4 +21,4 @@ mod shell;
 pub mod windows;
 mod worker_host;
 
-pub use shell::{Mode, RunOptions, run};
+pub use shell::{Backends, Mode, RunOptions, run};

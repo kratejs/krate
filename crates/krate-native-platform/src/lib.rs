@@ -5,6 +5,7 @@
 //! [`AppHandle`] and sends closures there, so no widget ever leaves the thread
 //! that owns it.
 
+pub mod backend;
 pub mod badge;
 pub mod chrome;
 pub mod clipboard;
@@ -33,7 +34,6 @@ pub mod login;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod macclip;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod main_only;
 pub mod memstat;
 pub mod menu;
@@ -44,14 +44,9 @@ pub mod permission;
 mod picture;
 pub mod power;
 pub mod probe;
-#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;
 pub mod remote;
 mod request;
-#[cfg_attr(
-    not(any(windows, target_os = "macos", target_os = "linux")),
-    allow(dead_code)
-)]
 mod restore;
 pub mod screen;
 pub mod secrets;
@@ -62,8 +57,7 @@ pub mod site;
 mod stream;
 mod system;
 pub mod theme;
-#[cfg(any(windows, target_os = "macos", test))]
-// Each system uses its part of it, and the tests all.
+// Each backend uses its part of it.
 #[allow(dead_code)]
 mod toolkit;
 pub mod tray;
@@ -100,9 +94,10 @@ mod missing;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 use missing as os;
 
+use backend::{Backend, EventLoop};
 pub use desktop::{
-    AppHandle, Desktop, Error, Event, Options, Result, Stopped, ViewEventKind, ViewOptions,
-    WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
+    AppHandle, Desktop, Error, Event, Options, Queried, Result, Stopped, ViewEventKind,
+    ViewOptions, WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
 pub use picture::Picture;
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
@@ -118,12 +113,18 @@ pub const ORIGIN: &str = if cfg!(windows) {
 };
 
 /// The application before its event loop runs. It belongs to the main thread.
-pub struct App(os::App);
+pub struct App(Box<dyn EventLoop>);
 
 impl App {
-    /// Prepares the toolkit. Must be called on the main thread, once.
+    /// Prepares the toolkit of the system, with its webview. Must be called on
+    /// the main thread, once.
     pub fn new(options: Options) -> Result<Self> {
-        os::App::new(options).map(Self)
+        Ok(Self(Box::new(os::App::new(options)?)))
+    }
+
+    /// The same with another backend.
+    pub fn with(backend: &dyn Backend, options: Options) -> Result<Self> {
+        backend.start(options).map(Self)
     }
 
     pub fn handle(&self) -> AppHandle {
@@ -134,6 +135,16 @@ impl App {
     pub fn run(self, ready: impl FnOnce(&dyn Desktop) + Send + 'static) -> Result<()> {
         self.handle().post(ready);
         self.0.run()
+    }
+}
+
+impl EventLoop for os::App {
+    fn handle(&self) -> AppHandle {
+        os::App::handle(self)
+    }
+
+    fn run(self: Box<Self>) -> Result<()> {
+        os::App::run(*self)
     }
 }
 

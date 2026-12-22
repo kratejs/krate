@@ -51,13 +51,13 @@ use crate::{
 /// How long the pages of a window that is released have to tell their state.
 const WAIT: Duration = Duration::from_millis(1500);
 
-pub(crate) type Evaluated = Box<dyn FnOnce(String)>;
+pub type Evaluated = Box<dyn FnOnce(String)>;
 /// Gets the number of matches of a search.
-pub(crate) type Found = Box<dyn FnOnce(u32)>;
+pub type Found = Box<dyn FnOnce(u32)>;
 
 /// The space for the views of a window, in the units of the toolkit.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Client {
+pub struct Client {
     pub width: i32,
     pub height: i32,
     /// Units for each pixel of a page.
@@ -66,7 +66,7 @@ pub(crate) struct Client {
 
 /// What the toolkit does. Sizes and positions of views are in its own units,
 /// those of windows in the pixels of a page.
-pub(crate) trait Native: Sized + 'static {
+pub trait Native: Sized + 'static {
     type Window: Clone;
     type Webview: Clone;
     /// The width of a divider between views, in the pixels of a page.
@@ -122,26 +122,35 @@ pub(crate) trait Native: Sized + 'static {
     fn load(&self, webview: &Self::Webview, url: &str);
     fn url(&self, webview: &Self::Webview) -> String;
 
-    // Pages of the web.
-    fn capabilities(&self) -> Capabilities;
+    // Pages of the web, which take the engine of a browser.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
     /// Loads an address with more headers.
-    fn load_with(&self, webview: &Self::Webview, url: &str, headers: &BTreeMap<String, String>);
+    fn load_with(&self, webview: &Self::Webview, url: &str, _: &BTreeMap<String, String>) {
+        self.load(webview, url);
+    }
     /// An empty one is that of the engine.
-    fn set_agent(&self, webview: &Self::Webview, agent: &str);
+    fn set_agent(&self, _: &Self::Webview, _agent: &str) {}
     /// Makes the rules those of the store, as soon as the engine has them.
-    fn set_rules(&self, store: &Rc<Store>, rules: Rules, answer: Answer<Result<()>>) -> Result<()>;
-    fn set_proxy(&self, store: &Rc<Store>, proxy: Proxy) -> Result<()>;
-    fn clear_partition(
-        &self,
-        store: &Rc<Store>,
-        what: SiteData,
-        answer: Answer<Result<()>>,
-    ) -> Result<()>;
+    fn set_rules(&self, _: &Rc<Store>, _: Rules, _: Answer<Result<()>>) -> Result<()> {
+        Err(no_web())
+    }
+    fn set_proxy(&self, _: &Rc<Store>, _: Proxy) -> Result<()> {
+        Err(no_web())
+    }
+    fn clear_partition(&self, _: &Rc<Store>, _: SiteData, _: Answer<Result<()>>) -> Result<()> {
+        Err(no_web())
+    }
 
     fn run(&self, webview: &Self::Webview, js: &str);
     /// Runs JavaScript that makes a string. The answer is empty when it
     /// failed.
     fn ask(&self, webview: &Self::Webview, js: &str, answer: Evaluated);
+    /// See [`Desktop::query`].
+    fn query(&self, _: &Self::Webview, _expression: &str, _: Answer<crate::Queried>) -> Result<()> {
+        Err(Error::Unsupported("a direct query".into()))
+    }
 
     fn page_command(&self, webview: &Self::Webview, command: &PageCommand) -> Result<()>;
     fn zoom(&self, webview: &Self::Webview) -> Result<f64>;
@@ -159,13 +168,17 @@ pub(crate) trait Native: Sized + 'static {
     fn capture(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()>;
     fn print_pdf(
         &self,
-        window: &Self::Window,
-        webview: &Self::Webview,
-        options: &PdfOptions,
-        to: &Path,
-        answer: Answer<Result<()>>,
-    ) -> Result<()>;
-    fn print(&self, window: &Self::Window, webview: &Self::Webview) -> Result<()>;
+        _: &Self::Window,
+        _: &Self::Webview,
+        _: &PdfOptions,
+        _to: &Path,
+        _: Answer<Result<()>>,
+    ) -> Result<()> {
+        Err(Error::Unsupported("printing to a PDF".into()))
+    }
+    fn print(&self, _: &Self::Window, _: &Self::Webview) -> Result<()> {
+        Err(Error::Unsupported("printing".into()))
+    }
     /// The processes behind webviews, and what keeps some of them unknown.
     fn web_processes(&self, _: &[Self::Webview]) -> (Vec<(u32, WebProcess)>, Vec<String>) {
         (Vec::new(), Vec::new())
@@ -212,7 +225,7 @@ pub(crate) trait Native: Sized + 'static {
     /// Adds what only the toolkit knows.
     fn read_chrome(&self, window: &Self::Window, state: &mut ChromeState);
     /// Whether what is behind a webview shows through its page.
-    fn set_clear(&self, webview: &Self::Webview, clear: bool);
+    fn set_clear(&self, _: &Self::Webview, _clear: bool) {}
     /// Does what a double click on a title bar does on this system. False
     /// when that is to maximize the window.
     fn title_bar_double_click(&self, _: &Self::Window) -> bool {
@@ -236,14 +249,26 @@ pub(crate) trait Native: Sized + 'static {
     }
     /// Shows the share menu. This may run an event loop.
     fn share(&self, _: &Self::Window, _: &ShareItems) {}
-    fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()>;
-    fn give_shortcut(&self, name: &str);
+    fn take_shortcut(&self, _name: &str, _: &Shortcut) -> Result<()> {
+        Err(Error::Unsupported("a global shortcut".into()))
+    }
+    fn give_shortcut(&self, _name: &str) {}
     /// Cancels a download of the engine, if there is such a one.
-    fn cancel_running(&self, id: u64) -> bool;
-    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()>;
-    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()>;
-    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()>;
-    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
+    fn cancel_running(&self, _id: u64) -> bool {
+        false
+    }
+    fn cookies(&self, _url: &str, _: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        Err(no_cookies())
+    }
+    fn set_cookie(&self, _url: &str, _: &Cookie, _: Answer<Result<()>>) -> Result<()> {
+        Err(no_cookies())
+    }
+    fn delete_cookie(&self, _url: &str, _name: &str, _: Answer<Result<()>>) -> Result<()> {
+        Err(no_cookies())
+    }
+    fn clear_site_data(&self, _: SiteData, _: Answer<Result<()>>) -> Result<()> {
+        Err(no_cookies())
+    }
     fn power(&self) -> Result<Sample> {
         Err(Error::Unsupported("power information".into()))
     }
@@ -256,7 +281,9 @@ pub(crate) trait Native: Sized + 'static {
     /// Dresses every window, also those that come later.
     fn set_theme(&self, _: Source) {}
     /// Shows, changes or removes the tray icon.
-    fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
+    fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
+        Err(Error::Unsupported("a tray icon".into()))
+    }
     fn change_badge(&self, _: &BadgeChange) -> Result<()> {
         Err(Error::Unsupported("a badge on the app icon".into()))
     }
@@ -268,8 +295,16 @@ pub(crate) trait Native: Sized + 'static {
     fn quit(&self);
 }
 
+fn no_web() -> Error {
+    Error::Unsupported("a page of the web".into())
+}
+
+fn no_cookies() -> Error {
+    Error::Unsupported("the cookies and site data of a web engine".into())
+}
+
 /// One view: a place in the window's layout, and the webview that fills it.
-pub(crate) struct View<N: Native> {
+pub struct View<N: Native> {
     pub id: ViewRef,
     webview: RefCell<Option<N::Webview>>,
     /// What the page was asked to show, or where it was when it was released.
@@ -298,7 +333,7 @@ enum Webviews {
     Gone,
 }
 
-pub(crate) struct Window<N: Native> {
+pub struct Window<N: Native> {
     pub id: WindowRef,
     pub handle: N::Window,
     /// The first one is the primary view. It lives as long as the window.
@@ -319,7 +354,7 @@ pub(crate) struct Window<N: Native> {
     chrome: Chrome,
 }
 
-pub(crate) struct Core<N: Native> {
+pub struct Core<N: Native> {
     pub native: N,
     pub options: Options,
     pub handle: AppHandle,
@@ -1149,6 +1184,15 @@ impl<N: Native> Desktop for Core<N> {
             None => v.pending.borrow_mut().push(js.to_owned()),
         }
         Ok(())
+    }
+
+    fn query(&self, view: ViewRef, expression: &str, answer: Answer<crate::Queried>) -> Result<()> {
+        let (_, v) = self.view(view)?;
+        if v.remote.is_some() {
+            return Err(no_scripts());
+        }
+        let webview = v.webview().ok_or(Error::Closed)?;
+        self.native.query(&webview, expression, answer)
     }
 
     fn zoom(&self, view: ViewRef) -> Result<f64> {

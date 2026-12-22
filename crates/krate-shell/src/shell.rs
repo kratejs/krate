@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use http::{Method, StatusCode};
+use krate_native_platform::backend::{Backend, Renderer, WEBVIEW};
 use krate_native_platform::engine::DEFAULT_PORT;
 use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, Response, ResponseFuture, WindowOptions,
@@ -66,6 +67,33 @@ pub struct RunOptions {
     pub dev: bool,
     /// Receives the lines of the control protocol.
     pub out: Arc<dyn Fn(&str) + Send + Sync>,
+    pub backends: Backends,
+}
+
+/// What can draw pages next to the webview of the system. They are linked into
+/// the program.
+pub type Backends = &'static [&'static dyn Backend];
+
+/// What draws the pages of this app. Never the webview in place of a backend
+/// that is missing: the pages may be made for that one.
+fn choose_backend(
+    m: &Manifest,
+    o: &RunOptions,
+) -> Result<(Option<&'static dyn Backend>, Renderer), String> {
+    let (name, window) = m.renderer_choice(|name| std::env::var(name).ok())?;
+    let backend = o.backends.iter().copied().find(|b| b.name() == name);
+    if backend.is_none() && name != WEBVIEW {
+        return Err(format!(
+            "the app asks for the renderer {name:?}, which is not in this krate-shell. Set native.renderer to {WEBVIEW:?} in krate.config.ts to show its pages in the webview of the system"
+        ));
+    }
+    let renderer = Renderer {
+        name,
+        window,
+        logic: m.logic.clone(),
+        app_dir: o.app_dir.clone(),
+    };
+    Ok((backend, renderer))
 }
 
 /// A loaded app.
@@ -382,6 +410,11 @@ pub fn run(o: RunOptions) -> Result<(), String> {
         .build()
         .map_err(|e| format!("starting the runtime: {e}"))?;
     let result = Shell::load(&o).and_then(|shell| {
+        // Pages in the browser of the user need none.
+        let shown = match o.mode {
+            Mode::Window => Some(choose_backend(&shell.manifest, &o)?),
+            Mode::Browser(_) => None,
+        };
         #[cfg(windows)]
         if o.mode == Mode::Window && runtime.block_on(shell.notify.clicked(&shell.app)) {
             // The running copy has the click.
@@ -409,9 +442,11 @@ pub fn run(o: RunOptions) -> Result<(), String> {
             shell.restart_go().await
         });
         let ran = started.and_then(|()| {
-            reports::guard(shell.crash.reports(), || match &o.mode {
-                Mode::Window => run_windows(&runtime, &shell, &o),
-                Mode::Browser(addr) => run_browser(&runtime, &shell, &o, addr),
+            reports::guard(shell.crash.reports(), || match (&o.mode, shown) {
+                (Mode::Browser(addr), _) => run_browser(&runtime, &shell, &o, addr),
+                (Mode::Window, shown) => {
+                    run_windows(&runtime, &shell, &o, shown.unwrap_or_default())
+                }
             })
         });
         if ran.is_ok() {
@@ -536,12 +571,17 @@ fn remote_port(m: &Manifest, on: bool) -> Option<u16> {
     })
 }
 
-fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
+fn run_windows(
+    runtime: &Runtime,
+    shell: &Arc<Shell>,
+    o: &RunOptions,
+    (backend, renderer): (Option<&dyn Backend>, Renderer),
+) -> Result<(), String> {
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let (power, theme) = (shell.power.clone(), shell.theme.clone());
     let (crash, remote) = (shell.crash.clone(), shell.remote.clone());
-    let app = App::new(Options {
+    let options = Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
         runtime: runtime.handle().clone(),
@@ -570,8 +610,13 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         extensions: !m.extensions.is_empty(),
         keep_alive: m.window.keep_alive,
         agent: m.mac.as_ref().is_some_and(|mac| mac.agent),
-    })
-    .map_err(|e| e.to_string())?;
+        renderer,
+    };
+    let app = match backend {
+        Some(backend) => App::with(backend, options),
+        None => App::new(options),
+    };
+    let app = app.map_err(|e| e.to_string())?;
     let handle = app.handle();
     shell.desk.attach(handle.clone());
     runtime.spawn(shell.theme.clone().follow());

@@ -28,6 +28,8 @@ go_struct! {
         pub updater: Option<NativeUpdater> => "updater", omitempty;
         pub plugins: Vec<String> => "plugins", omitempty;
         pub memory: String => "memory", omitempty;
+        pub renderer: String => "renderer", omitempty;
+        pub renderer_window: String => "rendererWindow", omitempty;
         pub features: NativeFeatures => "features", omitempty;
         pub media: NativeMedia => "media", omitempty;
         pub view_transitions: String => "viewTransitions", omitempty;
@@ -371,6 +373,40 @@ const NATIVE_INSTALLERS: &[&str] = &["msix", "nsis"];
 const NATIVE_WEBVIEW2_MODES: &[&str] = &["download", "embed", "fixed", "none"];
 const NATIVE_LINUX_FORMATS: &[&str] = &["deb", "rpm", "appimage", "flatpak", "snap"];
 pub const NATIVE_MEMORY_PROFILES: &[&str] = &["balanced", "minimal", "performance"];
+const NATIVE_RENDERERS: &[&str] = &["webview", "native"];
+const NATIVE_RENDERER_WINDOWS: &[&str] = &["cpu", "gpui"];
+
+/// Checks what draws the pages and in what kind of window. Each value comes
+/// with the name of its source: a key of the config or a flag. An empty value
+/// is the default.
+pub fn check_native_renderer(
+    (renderer, source): (&str, &str),
+    (window, window_source): (&str, &str),
+) -> Result<(), String> {
+    for (value, source, allowed, hint) in [
+        (
+            renderer,
+            source,
+            NATIVE_RENDERERS,
+            "\"webview\" (default) draws pages with the system webview, \"native\" with the experimental renderer that needs none",
+        ),
+        (
+            window,
+            window_source,
+            NATIVE_RENDERER_WINDOWS,
+            "\"cpu\" (default) is a plain window presented on the CPU, \"gpui\" a GPUI window; both show the same pages",
+        ),
+    ] {
+        if !value.is_empty() && !one_of(value, allowed) {
+            return Err(format!(
+                "{source} must be one of {}, got {}\n  hint: {hint}",
+                allowed.join(", "),
+                go_quote(value)
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The SDK permission names.
 pub fn native_permissions() -> &'static [String] {
@@ -577,6 +613,9 @@ impl Config {
         if n.memory.is_empty() {
             n.memory = "balanced".into();
         }
+        if n.renderer == "native" && n.renderer_window.is_empty() {
+            n.renderer_window = "cpu".into();
+        }
         if n.platforms.is_empty() {
             n.platforms = NATIVE_PLATFORMS.iter().map(|s| s.to_string()).collect();
         }
@@ -751,6 +790,13 @@ impl Config {
                 ),
                 "\"balanced\" (default) trims the webview, \"minimal\" trims harder at some CPU cost, \"performance\" keeps the engine defaults",
             ));
+        }
+        check_native_renderer(
+            (&n.renderer, "native.renderer"),
+            (&n.renderer_window, "native.rendererWindow"),
+        )?;
+        if !n.renderer_window.is_empty() && n.renderer != "native" {
+            warnings.push("native.rendererWindow is set but native.renderer is not \"native\"; the webview ignores it".into());
         }
         let m = &n.media;
         for (key, v) in [
@@ -1343,4 +1389,42 @@ fn validate_procs(n: &NativeConfig) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(renderer: &str, window: &str) -> Result<Vec<String>, String> {
+        let native = NativeConfig {
+            app_id: "com.example.app".into(),
+            renderer: renderer.into(),
+            renderer_window: window.into(),
+            ..NativeConfig::default()
+        };
+        let config = Config {
+            native: Some(native),
+            ..Config::default()
+        };
+        config.validate_native()
+    }
+
+    #[test]
+    fn the_renderer_and_its_window() {
+        for (renderer, window) in [("", ""), ("webview", ""), ("native", ""), ("native", "gpui")] {
+            assert_eq!(checked(renderer, window), Ok(Vec::new()));
+        }
+        let e = checked("gtk", "").expect_err("no such renderer");
+        assert!(
+            e.starts_with("native.renderer must be one of webview, native, got \"gtk\"\n  hint: "),
+            "{e}"
+        );
+        let e = checked("native", "metal").expect_err("no such window");
+        assert!(
+            e.starts_with("native.rendererWindow must be one of cpu, gpui"),
+            "{e}"
+        );
+        let warnings = checked("", "cpu").expect("only a warning");
+        assert!(warnings[0].contains("the webview ignores it"), "{warnings:?}");
+    }
 }

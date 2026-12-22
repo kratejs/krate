@@ -36,6 +36,20 @@ where
     Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
+/// These choose the renderer of one run, for tests.
+pub const RENDERER_VAR: &str = "KRATE_NATIVE_RENDERER";
+pub const RENDERER_WINDOW_VAR: &str = "KRATE_NATIVE_WINDOW";
+
+fn check_renderer(renderer: &str, window: &str) -> Result<(), String> {
+    if !["", "webview", "native"].contains(&renderer) {
+        return Err(format!("renderer {renderer:?} must be webview or native"));
+    }
+    if !["", "cpu", "gpui"].contains(&window) {
+        return Err(format!("rendererWindow {window:?} must be cpu or gpui"));
+    }
+    Ok(())
+}
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -88,7 +102,25 @@ block! {
         automation: Option<AutomationSpec> = "is_default",
         extensions: Vec<String> = "is_default",
         icon: String = "is_default",
+        /// What draws the pages: `webview`, also when empty, or the name of a
+        /// backend that the shell was linked with.
+        renderer: String = "is_default",
+        /// The kind of window of a backend that has several.
+        renderer_window: String = "is_default",
+        logic: Option<LogicSpec> = "is_default",
         debug: bool,
+    }
+}
+
+block! {
+    /// The compiled code of the pages, which a renderer without a JavaScript
+    /// engine needs.
+    pub struct LogicSpec {
+        /// The file name of the library.
+        library: String,
+        pages: i64,
+        /// How many of the pages run compiled code.
+        native: i64,
     }
 }
 
@@ -383,6 +415,28 @@ impl Manifest {
         table.parse(&self.permissions)
     }
 
+    /// What draws the pages, and in what kind of window. `var` reads the
+    /// environment, which has the last word in a run.
+    pub fn renderer_choice(
+        &self,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Result<(String, String), String> {
+        let pick = |name: &str, own: &str, default: &str| {
+            let given = var(name).filter(|v| !v.is_empty());
+            let value = given.unwrap_or_else(|| own.to_owned());
+            if value.is_empty() {
+                default.into()
+            } else {
+                value
+            }
+        };
+        let renderer: String = pick(RENDERER_VAR, &self.renderer, "webview");
+        let window: String = pick(RENDERER_WINDOW_VAR, &self.renderer_window, "cpu");
+        check_renderer(&renderer, &window)
+            .map_err(|e| format!("{e} (from app.json or {RENDERER_VAR}, {RENDERER_WINDOW_VAR})"))?;
+        Ok((renderer, window))
+    }
+
     pub fn memory_profile(&self) -> MemoryProfile {
         MemoryProfile::parse(&self.memory)
     }
@@ -447,6 +501,7 @@ impl Manifest {
                 self.memory
             ));
         }
+        check_renderer(&self.renderer, &self.renderer_window)?;
         default_to(&mut self.assets, "dist");
         local("assets", &self.assets)?;
         for (i, f) in self.fallbacks.iter().enumerate() {

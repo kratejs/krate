@@ -8,6 +8,7 @@ use krate_native_proto::manifest::{ChromeSpec, Features, MemoryProfile};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::backend::Renderer;
 use crate::badge::BadgeChange;
 use crate::chrome::{
     ActivationPolicy, ChromeChange, ChromeEventKind, ChromeState, Feature, JumpTask, ShareItems,
@@ -47,6 +48,9 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The answer to [`Desktop::query`].
+pub type Queried = std::result::Result<String, String>;
 
 impl Error {
     pub fn failed(message: impl Into<String>) -> Self {
@@ -203,6 +207,7 @@ pub struct Options {
     pub keep_alive: bool,
     /// Starts without a dock icon and a menu bar. macOS only.
     pub agent: bool,
+    pub renderer: Renderer,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -309,6 +314,14 @@ pub trait Desktop {
     /// page of the web refuses it.
     fn eval(&self, view: ViewRef, js: &str) -> Result<()>;
 
+    /// Evaluates a JavaScript expression in a page of the app, awaits it when it
+    /// is a promise, and gives the value as JSON or what went wrong. For the
+    /// tests of an app. A webview refuses: the shell sends its page a script
+    /// that brings the value back.
+    fn query(&self, view: ViewRef, expression: &str, answer: Answer<Queried>) -> Result<()> {
+        let _ = (view, expression, answer);
+        Err(Error::Unsupported("a direct query".into()))
+    }
     /// Shows a dialog that chooses files. The answer comes when the user
     /// gives it.
     fn file_dialog(
@@ -477,11 +490,11 @@ impl From<Stopped> for Error {
     }
 }
 
-pub(crate) type Job = Box<dyn FnOnce(&dyn Desktop) + Send>;
+pub type Job = Box<dyn FnOnce(&dyn Desktop) + Send>;
 
 /// Puts work on the main thread's queue. An implementation drops the job when
 /// the loop has ended.
-pub(crate) trait Post: Send + Sync {
+pub trait Post: Send + Sync {
     fn post(&self, job: Job);
 }
 
@@ -494,7 +507,7 @@ pub struct AppHandle {
 
 impl AppHandle {
     /// Must be called on the main thread.
-    pub(crate) fn new(queue: Arc<dyn Post>) -> Self {
+    pub fn new(queue: Arc<dyn Post>) -> Self {
         Self {
             queue,
             main: thread::current().id(),

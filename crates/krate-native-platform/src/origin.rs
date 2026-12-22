@@ -9,19 +9,19 @@ fn on_origin(url: &str) -> bool {
 
 /// Whether a page of the app may load `url`: the app origin itself, documents
 /// the page made, and the blank page.
-pub(crate) fn allowed(url: &str) -> bool {
+pub fn allowed(url: &str) -> bool {
     url == "about:blank" || on_origin(url) || url.strip_prefix("blob:").is_some_and(on_origin)
 }
 
 /// The same for a frame inside a page, which may also have its text in its
 /// own attribute.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub(crate) fn allowed_in_frame(url: &str) -> bool {
+pub fn allowed_in_frame(url: &str) -> bool {
     url == "about:srcdoc" || allowed(url)
 }
 
 /// The path, query and fragment of an address on the app origin.
-pub(crate) fn route(url: &str) -> Option<&str> {
+pub fn route(url: &str) -> Option<&str> {
     url.strip_prefix(ORIGIN).filter(|r| r.starts_with('/'))
 }
 

@@ -658,7 +658,7 @@ impl Default for Judge {
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
-pub(crate) fn judged<T: Default + Send + 'static>(
+pub fn judged<T: Default + Send + 'static>(
     options: &Options,
     handle: &AppHandle,
     question: Later<T>,
@@ -707,7 +707,7 @@ pub trait Remote {
 
 /// A partition as the main thread knows it, on every system.
 #[derive(Debug)]
-pub(crate) struct Store {
+pub struct Store {
     pub partition: Partition,
     pub agent: RefCell<String>,
     pub rules: RefCell<Rules>,
@@ -719,7 +719,7 @@ pub(crate) struct Store {
 
 /// The partitions in use.
 #[derive(Debug, Default)]
-pub(crate) struct Stores(RefCell<BTreeMap<Partition, Rc<Store>>>);
+pub struct Stores(RefCell<BTreeMap<Partition, Rc<Store>>>);
 
 impl Stores {
     pub fn get(&self, partition: &Partition) -> Rc<Store> {
@@ -751,7 +751,7 @@ impl Store {
 
 /// What becomes of a navigation of the whole view.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Step {
+pub enum Step {
     Go,
     Stop(RemoteEvent),
     /// It stops, and the view loads this instead, which is judged again.
@@ -764,7 +764,7 @@ pub(crate) enum Step {
 
 /// What a view with a page of the web keeps, for as long as the view exists.
 #[derive(Debug)]
-pub(crate) struct Page {
+pub struct Page {
     pub policy: Policy,
     pub store: Rc<Store>,
     /// Only the script of this view knows it; empty without messages.
@@ -969,7 +969,7 @@ impl Page {
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
-pub(crate) fn no_scripts() -> Error {
+pub fn no_scripts() -> Error {
     Error::Denied("the view shows a page of the web, which only takes messages".into())
 }
 

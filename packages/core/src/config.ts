@@ -645,6 +645,18 @@ export interface NativeConfig {
    */
   plugins?: string[];
   /**
+   * What draws the pages: `"webview"` (default), the system webview, or
+   * `"native"`, the experimental renderer that needs no webview. No release
+   * contains that renderer yet, so an app that asks for it does not start.
+   */
+  renderer?: "webview" | "native";
+  /**
+   * The window of the native renderer: `"cpu"` (default), a plain window
+   * presented on the CPU, or `"gpui"`, a GPUI window. Only used with
+   * `renderer: "native"`.
+   */
+  rendererWindow?: "cpu" | "gpui";
+  /**
    * Memory profile of the webview and host. "balanced" (default) trims what
    * the app does not use; "minimal" trims harder and turns the JS JIT off
    * in the web process (slower); "performance" keeps the engine defaults.

@@ -179,7 +179,7 @@ type Emit = Arc<dyn Fn(Download) + Send + Sync>;
 
 /// The downloads of an app: numbers for all of them, and those from the app
 /// origin.
-pub(crate) struct Downloads {
+pub struct Downloads {
     handler: Arc<dyn Handler>,
     runtime: Handle,
     choose: ChooseDownload,

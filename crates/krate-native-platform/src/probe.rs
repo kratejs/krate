@@ -41,7 +41,7 @@ pub struct Info {
     pub display: Display,
 }
 
-pub(crate) fn info() -> Info {
+pub fn info() -> Info {
     let system = crate::system_info();
     Info {
         os: system.os,

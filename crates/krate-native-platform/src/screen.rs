@@ -31,7 +31,7 @@ impl Display {
         not(any(windows, target_os = "macos", target_os = "linux")),
         allow(dead_code)
     )]
-    pub(crate) fn placed(bounds: Rect, work: Rect) -> Self {
+    pub fn placed(bounds: Rect, work: Rect) -> Self {
         Self {
             x: bounds.x,
             y: bounds.y,
@@ -90,7 +90,7 @@ pub fn display_of(displays: &[Display], r: Rect) -> Option<&Display> {
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
-pub(crate) fn primary_first(mut displays: Vec<Display>) -> Vec<Display> {
+pub fn primary_first(mut displays: Vec<Display>) -> Vec<Display> {
     match displays.iter().position(|d| d.primary) {
         Some(at) => displays[..=at].rotate_right(1),
         None => displays.iter_mut().take(1).for_each(|d| d.primary = true),

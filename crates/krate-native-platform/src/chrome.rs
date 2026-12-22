@@ -64,7 +64,7 @@ pub enum Feature {
 
 impl Feature {
     /// The error of a system without it.
-    pub(crate) fn missing(self) -> Error {
+    pub fn missing(self) -> Error {
         Error::Unsupported(
             match self {
                 Self::TitleBar => "changing the title bar",
@@ -136,7 +136,7 @@ impl From<&OverlaySpec> for Overlay {
 
 /// How a window looks, as far as the app decides it.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Look {
+pub struct Look {
     pub title_bar: TitleBar,
     pub transparent: bool,
     /// A name of `chrome::BACKDROPS`, never "none".

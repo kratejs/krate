@@ -523,6 +523,7 @@ fn main() {
         extensions: false,
         keep_alive: true,
         agent: false,
+        renderer: Default::default(),
     })
     .expect("the app starts");
     let mut test = Test {

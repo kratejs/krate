@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, interval_at, sleep_until, timeout_at};
 
 const PATH: &str = "/__krate/dev/result";
-const TIMEOUT: Duration = Duration::from_secs(45);
+pub const TIMEOUT: Duration = Duration::from_secs(45);
 /// How long the page has to say that it runs the script.
 const START_WAIT: Duration = Duration::from_secs(2);
 /// How often a query checks that its page is still the one showing.

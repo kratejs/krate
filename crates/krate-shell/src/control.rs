@@ -4,9 +4,11 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use krate_native_platform::{AppHandle, ViewRef};
-use tokio::sync::mpsc;
+use krate_native_platform::{AppHandle, Error, ViewRef};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
 
+use crate::query::TIMEOUT;
 use crate::registry::BoxFuture;
 use crate::shell::Shell;
 
@@ -120,6 +122,12 @@ impl Control {
                 .map(done),
             "query" => {
                 let js = script(given("a JavaScript expression")?)?;
+                let views = self.every_view();
+                if let Some(first) = views.first()
+                    && let Some(answer) = self.ask(*first, &js).await
+                {
+                    return answer;
+                }
                 let eval = |js| self.eval(self.every_view(), js);
                 self.shell.queries.run(&js, false, eval).await
             }
@@ -128,9 +136,12 @@ impl Control {
                     .trim()
                     .split_once(' ')
                     .ok_or("query-in needs a view id and a JavaScript expression")?;
-                let view = self.view(view)?;
+                let (view, js) = (self.view(view)?, script(js)?);
+                if let Some(answer) = self.ask(view, &js).await {
+                    return answer;
+                }
                 let eval = |js| self.eval(vec![view], js);
-                self.shell.queries.run(&script(js)?, true, eval).await
+                self.shell.queries.run(&js, true, eval).await
             }
             "views" => {
                 serde_json::to_string(&self.shell.windows.views()).map_err(|e| e.to_string())
@@ -165,6 +176,28 @@ impl Control {
             }
             _ => Err(format!("unknown command {name:?}")),
         }
+    }
+
+    /// Asks a backend that evaluates by itself. `None` for a webview.
+    async fn ask(&self, view: ViewRef, js: &str) -> Option<Result<String, String>> {
+        let app = self.app.as_ref()?;
+        let (tx, answer) = oneshot::channel();
+        let js = js.to_owned();
+        let asked = app.call(move |d| d.query(view, &js, Box::new(move |v| drop(tx.send(v)))));
+        match asked.await {
+            Ok(Ok(())) => {}
+            Ok(Err(Error::Unsupported(_))) => return None,
+            Ok(Err(e)) => return Some(Err(e.to_string())),
+            Err(e) => return Some(Err(e.to_string())),
+        }
+        Some(match timeout(TIMEOUT, answer).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err("query: the page unloaded before it answered".into()),
+            Err(_) => Err(format!(
+                "query: no answer from the page after {}s",
+                TIMEOUT.as_secs()
+            )),
+        })
     }
 
     fn every_view(&self) -> Vec<ViewRef> {

@@ -1,5 +1,6 @@
 //! The command line of `krate-shell`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use krate_diag::paths::canonicalize;
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
 use serde::Serialize;
 
-use crate::shell::{Mode, RunOptions, log, run};
+use crate::shell::{Backends, Mode, RunOptions, log, run};
 
 const USAGE: &str =
     "usage: krate-shell [--browser] [--addr 127.0.0.1:0] [--dev] [appDir] [files and URLs...]
@@ -134,25 +135,30 @@ fn print_line(line: &str) {
     let _ = writeln!(out, "{line}").and_then(|()| out.flush());
 }
 
-fn print_doctor() -> Result<(), String> {
+fn print_doctor(backends: Backends) -> Result<(), String> {
     #[derive(Serialize)]
     struct Report {
         schema: u32,
         shell: &'static str,
         #[serde(flatten)]
         info: krate_native_platform::probe::Info,
+        /// What this shell can draw pages with, next to the webview.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        renderers: BTreeMap<&'static str, krate_native_platform::probe::Info>,
     }
     let report = Report {
         schema: 1,
         shell: concat!("krate-shell ", env!("CARGO_PKG_VERSION"), " (rust)"),
         info: krate_native_platform::probe(),
+        renderers: backends.iter().map(|b| (b.name(), b.probe())).collect(),
     };
     print_line(&serde_json::to_string(&report).map_err(|e| e.to_string())?);
     Ok(())
 }
 
-/// The whole `main` of the binary. Must be called on the main thread.
-pub fn main(args: Vec<OsString>) -> ExitCode {
+/// The whole `main` of the binary, with what it has to draw pages next to the
+/// webview of the system. Must be called on the main thread.
+pub fn main(args: Vec<OsString>, backends: Backends) -> ExitCode {
     let args = match parse(&args) {
         Ok(Some(args)) => args,
         Ok(None) => {
@@ -169,7 +175,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         ExitCode::from(code)
     };
     if args.doctor {
-        return print_doctor().map_or_else(|e| fail(1, e), |()| ExitCode::SUCCESS);
+        return print_doctor(backends).map_or_else(|e| fail(1, e), |()| ExitCode::SUCCESS);
     }
     let exe = match std::env::current_exe() {
         Ok(exe) => canonicalize(&exe).unwrap_or(exe),
@@ -187,6 +193,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         },
         dev: args.dev,
         out: Arc::new(print_line),
+        backends,
     });
     result.map_or_else(|e| fail(1, e), |()| ExitCode::SUCCESS)
 }

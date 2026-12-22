@@ -384,6 +384,7 @@ fn app(keep_alive: bool) -> App {
         extensions: false,
         keep_alive,
         agent: false,
+        renderer: Default::default(),
     };
     let native = Fake::default();
     native.client.set((900, 600));

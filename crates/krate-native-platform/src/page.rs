@@ -28,7 +28,7 @@ const MAX_PAPER: f64 = 200.0;
 /// A key that changes the zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) enum ZoomKey {
+pub enum ZoomKey {
     In,
     Out,
     Reset,

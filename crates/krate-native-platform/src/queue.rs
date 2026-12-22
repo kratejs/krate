@@ -7,14 +7,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::desktop::{Job, Post};
 
 /// Makes the event loop call [`Queue::run`] soon. Called on any thread.
-pub(crate) type Wake = Box<dyn Fn() + Send + Sync>;
+pub type Wake = Box<dyn Fn() + Send + Sync>;
 
 /// A queue that one wake-up empties.
 ///
 /// A job may open a dialog or a menu, which runs an event loop of its own.
 /// The jobs behind it must not wait until the user is done, so every job is
 /// taken alone, and the loop is woken again while more are waiting.
-pub(crate) struct Queue {
+pub struct Queue {
     jobs: Mutex<VecDeque<Job>>,
     scheduled: AtomicBool,
     stopped: AtomicBool,

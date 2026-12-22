@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-struct Shell {
+pub struct Shell {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
@@ -46,7 +46,7 @@ impl Shell {
         Self::spawn(command.envs(env.iter().copied()).args(args).arg(app))
     }
 
-    fn spawn(command: &mut Command) -> Self {
+    pub fn spawn(command: &mut Command) -> Self {
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let end = Instant::now() + Duration::from_secs(10);
@@ -70,11 +70,11 @@ impl Shell {
         }
     }
 
-    fn line(&self) -> String {
+    pub fn line(&self) -> String {
         self.lines.recv_timeout(WAIT).expect("a line on stdout")
     }
 
-    fn send(&mut self, command: &str) -> String {
+    pub fn send(&mut self, command: &str) -> String {
         let stdin = self.stdin.as_mut().expect("open");
         writeln!(stdin, "{command}")
             .and_then(|()| stdin.flush())
@@ -83,7 +83,7 @@ impl Shell {
     }
 
     /// Waits for a line on stderr that holds `text`.
-    fn logs(&self, text: &str) {
+    pub fn logs(&self, text: &str) {
         loop {
             let line = self
                 .errors
@@ -95,7 +95,7 @@ impl Shell {
         }
     }
 
-    fn exits(mut self) {
+    pub fn exits(mut self) {
         let end = Instant::now() + WAIT;
         while Instant::now() < end {
             if let Some(status) = self.child.try_wait().expect("waited") {
@@ -108,7 +108,7 @@ impl Shell {
     }
 }
 
-fn app(manifest: &str) -> tempfile::TempDir {
+pub fn app(manifest: &str) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("app \u{e9} #1 ")
         .tempdir()

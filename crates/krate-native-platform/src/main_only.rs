@@ -6,7 +6,7 @@ use crate::AppHandle;
 
 /// Carries a main-thread value through other threads, back to the main
 /// thread. Dropping it elsewhere sends it home first.
-pub(crate) struct MainOnly<T: 'static> {
+pub struct MainOnly<T: 'static> {
     value: Option<T>,
     handle: AppHandle,
 }

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use krate_native_proto::manifest::{Manifest, check_icon, is_local};
+use krate_native_proto::manifest::{
+    Manifest, RENDERER_VAR, RENDERER_WINDOW_VAR, check_icon, is_local,
+};
 use krate_native_proto::permission::PermissionTable;
 use serde_json::{Value, json};
 
@@ -190,4 +192,30 @@ fn icons() {
             .expect_err("big")
             .contains("larger than")
     );
+}
+
+#[test]
+fn the_renderer_of_a_run() {
+    let app = |more: &str| {
+        let json = format!(r#"{{"appId":"com.acme.app"{more}}}"#);
+        Manifest::parse(json.as_bytes(), "app.json", &Arc::default())
+    };
+    let choice = |m: &Manifest, vars: &[(&str, &str)]| {
+        m.renderer_choice(|name| {
+            let given = vars.iter().find(|(n, _)| *n == name);
+            given.map(|(_, v)| (*v).to_owned())
+        })
+    };
+    let own = |r: &str, w: &str| Ok((r.to_owned(), w.to_owned()));
+    let plain = app("").expect("valid");
+    assert_eq!(choice(&plain, &[]), own("webview", "cpu"));
+    let native = app(r#","renderer":"native","rendererWindow":"gpui""#).expect("valid");
+    assert_eq!(choice(&native, &[]), own("native", "gpui"));
+    let vars = [(RENDERER_VAR, "webview"), (RENDERER_WINDOW_VAR, "cpu")];
+    assert_eq!(choice(&native, &vars), own("webview", "cpu"));
+    let e = choice(&plain, &[(RENDERER_VAR, "gtk")]).expect_err("no such renderer");
+    assert!(e.contains("\"gtk\"") && e.contains(RENDERER_VAR), "{e}");
+    for bad in [r#","renderer":"gtk""#, r#","rendererWindow":"metal""#] {
+        assert!(app(bad).expect_err(bad).contains("must be"));
+    }
 }

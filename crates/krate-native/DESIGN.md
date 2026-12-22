@@ -123,6 +123,47 @@ clipboard formats (`winclip`, `macclip`), the frame and the look of windows (`ch
 - A window that is closed from inside a callback lives until the queue
   runs next.
 
+### Other backends than the webview
+
+The renderer that needs no webview (branch `feat/native-gpui`) plugs in as plain Rust.
+`krate_native_platform::backend` is everything it needs, and
+`krate-shell/tests/it/backend.rs` is a small one from outside the crate that runs a
+whole session of the shell.
+
+- A `Backend` has the name that `renderer` in `app.json` gives it, says what it needs of
+  the machine, and starts an `EventLoop`. The program that is the shell calls
+  `krate_shell::cli::main(args, &[&Renderer])`; the shell of a release calls it with none.
+- It implements `Native`, the trait behind the layers of macOS and Windows, and gets
+  windows and views by number, layouts and dividers, releasing and restoring, menus, dialogs
+  and the order of events from `Core`. `Queue` is the queue of its main thread and `MainOnly`
+  carries values through other threads.
+- What only the engine of a browser has is "unsupported" by default: pages of the web,
+  cookies and site data, PDF and printing, the DevTools protocol, extensions, downloads of
+  the engine. The areas of the SDK turn that into their usual error.
+- `Options.renderer` has the kind of window, the compiled logic of the pages and the
+  directory of the app.
+- Requests go to `Options.handler` with the view that asked, as those of a webview do. There is
+  no socket, no C ABI and no copy of a body in between.
+- `Desktop::query` evaluates an expression of a test in a page. A webview refuses it, and the
+  shell then sends the page a script that brings the value back.
+- An app that names a renderer the shell does not have ends with an error. It never opens in
+  the webview instead, because its pages may be built for the other one. `KRATE_NATIVE_RENDERER` and
+  `KRATE_NATIVE_WINDOW` choose for one run.
+
+What the branch has to do itself:
+
+1. Replace `krate-abi` and `nativerender` (Go) with an implementation of `Native` over its
+   own windows. The rectangles of its views come from `Core`, so its layout tree in Go goes too.
+2. Implement `query`: with its script engine as the page would, and in an app of compiled
+   pages for the expressions the test driver writes, with an error for any other.
+3. Answer `ask` with an empty string where no script runs. A released window then comes back at
+   its route, but at the top of the page.
+4. Bring its own dialogs, menus and clipboard on Linux, where `Core` has no toolkit behind it. The
+   areas that only talk to services of the desktop (notifications, the tray over D-Bus,
+   secrets, power, the portals) work without GTK as they are.
+5. Move the checks KR7260 to KR7264, `--renderer` and `--window`, and the libraries of a release
+   onto the Rust commands, and `native/renderer.md` into the docs.
+
 ## 4. Values on the wire
 
 Go reads and writes frames through a streaming encoder with hand-written code
@@ -471,6 +512,9 @@ dev tools cannot either. What the page sends goes through one function,
 - A download asks for the file as it is stored, takes no more than the feed or the
   server says, and allows no redirect to an address without TLS.
 - `krate/app.relaunch` starts the AppImage and not the program inside.
+- A file from the app origin has the name its answer gives it, and only without one that of
+  the link. The standard of HTML and every browser do so, WebView2 as well; Go takes the link first
+  on Linux and macOS.
 - `window.postMessage`, `navigateView` to a place outside the policy, and dropped files
   are refused for a remote view.
 
@@ -524,33 +568,32 @@ needed so far, about six lines for ten.
 | --- | --- | --- | --- | --- |
 | 1 | `check`: where host code is, what the target forbids, lean pages | `internal/native/*.go` (2,400) | 1,400 | the parser and diagnostics of `krate-frontend` |
 | 2 | TypeScript host code: split, stubs, types, one bundle with its source map, build functions | `hostts`, `bake`, `nativehost.go`, `nativebake.go` (4,600) | 2,700 | step 1; stubs go in through `krate_bundler::sources::ModuleSource`, the host bundle through rolldown |
-| 3 | `build` and `init`: the app directory, `app.json`, permissions from the code, webview features, icon, workers, prebuilt shell | `nativeapp.go`, `capability`, `features`, `nativeprocs.go`, `nativeshell.go`, `scaffold` (2,600) | 1,600 | step 2, `krate-native-proto` |
-| 4 | `dev`: hot reload in windows and in the browser, host reload, `--debug-host` | `nativedev*.go`, `nativedebug.go` (1,500) | 900 | step 3; `krate-dev` has to hand its messages to the control channel and not to a socket |
-| 5 | `test` | `nativetest.go` (375) | 250 | step 3 |
-| 6 | Go host code: bindings, compiling, progress, Delve | `gobind`, `gostep`, `goenv`, `nativegosetup.go` (3,900) | 800 | step 3; see below |
-| 7 | `build --release`: one file for each target, bundled runtimes, report | `nativerelease*.go`, `runtimes`, `nativescriptc.go` (2,000) | 1,300 | step 3, and the embedded app of the shell (section 6), which is open too |
-| 8 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
-| 9 | `package` for Linux: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `pkg` (2,900 with what all systems share) | 1,800 | step 7 |
-| 10 | `package` for Windows: zip, NSIS, MSIX, Store, resources | `pkg` (1,400) | 900 | step 9 |
-| 11 | `package` for macOS: app, zip, dmg, pkg, App Store, universal | `pkg` (1,000) | 700 | step 9 |
-| 12 | `sign`, `notarize` | `pkg/sign.go`, `signer.go` (600) | 400 | steps 10 and 11 |
-| 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 3 |
+| 3 | Go host code: bindings, compiling, progress, Delve | `gobind`, `gostep`, `goenv`, `nativegosetup.go` (3,900) | 800 | step 2; see below |
+| 4 | `build` and `init`: the app directory, `app.json`, permissions from the code, webview features, icon, workers, prebuilt shell | `nativeapp.go`, `capability`, `features`, `nativeprocs.go`, `nativeshell.go`, `scaffold` (2,600) | 1,600 | step 2, `krate-native-proto` |
+| 5 | `dev`: hot reload in windows and in the browser, host reload, `--debug-host` | `nativedev*.go`, `nativedebug.go` (1,500) | 900 | step 4; `krate-dev` has to hand its messages to the control channel and not to a socket |
+| 6 | `test` | `nativetest.go` (375) | 250 | step 4 |
+| 7 | `build --release`: one file for each target, bundled runtimes, report | `nativerelease*.go`, `runtimes`, `nativescriptc.go` (2,000) | 1,300 | step 4, and the embedded app of the shell (section 6), which is open too |
+| 8 | `package` for Linux: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `pkg` (2,900 with what all systems share) | 1,800 | step 7 |
+| 9 | `package` for Windows: zip, NSIS, MSIX, Store, resources | `pkg` (1,400) | 900 | step 8 |
+| 10 | `package` for macOS: app, zip, dmg, pkg, App Store, universal | `pkg` (1,000) | 700 | step 8 |
+| 11 | `sign`, `notarize` | `pkg/sign.go`, `signer.go` (600) | 400 | steps 9 and 10 |
+| 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
+| 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
 
 The flags and the help of the commands (1,300 lines of Go) come with each step. After
 that the platform packages ship the Rust shell, `scripts/native-smoke.mjs` runs on it,
 and Go's remaining tests of the commands are ported or dropped.
 
-The order puts what lets an example app run first: after step 4 every example without
-Go host code can be made and developed with the Rust CLI alone, and Go's end-to-end
-tests can check that against both shells. Steps 5, 6, 8 and 13 depend on step 3 only.
+The table is in the order of the port (decided 2026-12-22): Go host code comes right after
+TypeScript host code, because the first app to move has a Go host. After step 5 Go's
+end-to-end tests run on the Rust commands and the Rust shell together.
 
-Two things need a decision before their step:
+Two decisions of 2026-12-22:
 
-- **Go bindings (step 6).** Go finds the functions and types of host code with its own
-  type checker, which Rust does not have. The proposal is to keep that analysis a
-  small Go program, which `krate` carries as source and runs with the Go toolchain of the
-  user. Whoever has Go host code needs that anyway, and nobody else gets it.
-- **`profile` without `--memory` (step 13).** It records a CPU profile for the Go linker
-  of a release. A release of the Rust version links no Go but the host child, so the
-  profile would be about that alone. The proposal is to keep `native.release.pgo` for the
-  host child and to drop the command's collection from the shell.
+- **Go bindings.** Go finds the functions and types of host code with its own type checker,
+  which Rust does not have. That analysis stays a small Go program, which `krate` carries as
+  source and runs with the Go toolchain of the user. Whoever has Go host code needs that
+  anyway, and nobody else gets it.
+- **`profile` without `--memory`.** `native.release.pgo` stays for the host child, the only
+  part of a release that Go links. The command says that, and that it collects no profile
+  of the shell any more.
