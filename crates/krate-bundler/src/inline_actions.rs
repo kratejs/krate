@@ -15,8 +15,9 @@
 //!   request.
 //! - [`Mode::Proxy`] (client bundles): the runtime's action proxy.
 //! - [`Mode::Server`] (server bundles): `__krateInlineAction(id, [values],
-//!   [names], label)`, which seals the captured values into a `k1.` token
-//!   in the action URL (AES-256-GCM with the action key, the id as
+//!   [names], label, function)`, the function itself: called during the
+//!   render, it runs there. A form reads its URL, which seals the captured
+//!   values into a `k1.` token (AES-256-GCM with the action key, the id as
 //!   associated data); the action endpoint opens it and passes the values
 //!   first.
 //!
@@ -547,28 +548,32 @@ impl Hoisted {
                 a.name.clone()
             };
             label.push_str(&format!(" ({}:{}:{})", a.export, a.line, a.col));
+            // The server's text holds the function, so its newlines too.
             let values = [
                 url(&a.id),
                 format!("/* @__PURE__ */ __krateActionProxy({id})"),
                 format!(
-                    "__krateInlineAction({id}, [{}], {names}, {})",
+                    "__krateInlineAction({id}, [{}], {names}, {}, {})",
                     a.captures.join(", "),
-                    serde_json::to_string(&label).unwrap_or_default()
+                    serde_json::to_string(&label).unwrap_or_default(),
+                    &src[e.start..e.end]
                 ),
             ];
             let wrap = |v: &str| match &e.declared {
                 Some(n) => format!("const {n} = {v};"),
                 None => v.to_owned(),
             };
-            let width = values.iter().map(|v| wrap(v).len()).max().unwrap_or(0);
-            let pick = match mode {
-                Mode::Url(_) => &values[0],
-                Mode::Proxy(_) => &values[1],
-                Mode::Server => &values[2],
+            let (pick, newlines) = match mode {
+                Mode::Url(_) => (&values[0], e.newlines),
+                Mode::Proxy(_) => (&values[1], e.newlines),
+                Mode::Server => (&values[2], 0),
             };
+            let width = wrap(&values[2])
+                .len()
+                .max(e.newlines + wrap(&values[0]).len().max(wrap(&values[1]).len()));
             let mut r = wrap(pick);
-            r.push_str(&" ".repeat(width - r.len()));
-            let lines = "\n".repeat(e.newlines);
+            r.push_str(&" ".repeat(width - newlines - r.len()));
+            let lines = "\n".repeat(newlines);
             match e.hoist_at {
                 Some(top) => {
                     ops.push((top, top, r));
@@ -739,25 +744,34 @@ function seal(id, values, names, label) {
   return token;
 }
 
-export function __krateInlineAction(id, values, names, label) {
-  let url = BASE + "/__krate/action/" + id;
-  const bound = [];
-  if (values.length > 0) {
-    const token = seal(id, values, names, label);
-    bound.push(token);
-    url += "?__krate_args=" + encodeURIComponent(JSON.stringify([token]));
+export function __krateInlineAction(id, values, names, label, action) {
+  let url;
+  let bound;
+  // Sealed when a form or a client component takes the action: a call
+  // during the render reads the values as they are.
+  function sealed() {
+    if (url !== undefined) return;
+    const list = [];
+    let to = BASE + "/__krate/action/" + id;
+    if (values.length > 0) {
+      const token = seal(id, values, names, label);
+      list.push(token);
+      to += "?__krate_args=" + encodeURIComponent(JSON.stringify([token]));
+    }
+    bound = list;
+    url = to;
   }
-  function action() {
-    return Promise.reject(new Error("Server action cannot run during SSR"));
-  }
-  action.actionUrl = url;
-  action.$$krateAction = id;
-  action.$$krateBound = bound;
-  action.bind = function () {
-    throw new Error(label + ": .bind() is not supported on an inline server action; capture the value in the enclosing function instead");
-  };
-  action.toString = function () { return url; };
-  return action;
+  return Object.defineProperties(action, {
+    actionUrl: { get() { sealed(); return url; } },
+    $$krateAction: { value: id },
+    $$krateBound: { get() { sealed(); return bound; } },
+    bind: {
+      value() {
+        throw new Error(label + ": .bind() is not supported on an inline server action; capture the value in the enclosing function instead");
+      },
+    },
+    toString: { value() { sealed(); return url; } },
+  });
 }
 "#;
 
@@ -834,6 +848,13 @@ export default async function Project({ params }: any) {
         let at = |s: &str| s.find("<article>").unwrap();
         assert_eq!(at(&url), at(&proxy));
         assert_eq!(at(&url), at(&server));
+        for s in [&url, &proxy, &server] {
+            let before = &s[..at(s)];
+            assert_eq!(
+                before.matches('\n').count(),
+                PAGE[..at(PAGE)].matches('\n').count()
+            );
+        }
         assert_eq!(url.matches('\n').count(), PAGE.matches('\n').count());
         let id = &h.actions[0].id;
         assert!(
@@ -849,7 +870,9 @@ export default async function Project({ params }: any) {
             server.contains(&format!("const rename = __krateInlineAction(\"{id}\", [id, owner], [\"id\",\"owner\"], \"rename (inline_0_rename:")),
             "{server}"
         );
-        assert!(!server.contains("'use server'"), "{server}");
+        // The function itself, which a call during the render runs.
+        assert!(server.contains(", async function rename(formData: FormData)"));
+        assert!(!proxy.contains("'use server'"), "{proxy}");
         assert!(h.eval_errors("p.tsx").is_empty());
     }
 

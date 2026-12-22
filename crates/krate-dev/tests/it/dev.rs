@@ -1560,7 +1560,10 @@ async fn docs_pages_have_their_markdown() {
         (r.status, r.body.as_str()),
         (200, "---\ntitle: \"Alpha\"\n---\n\nalpha v1\n")
     );
-    assert_eq!(r.header("content-type"), Some("text/markdown; charset=utf-8"));
+    assert_eq!(
+        r.header("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
     let edit = |text: &str| write(&dev.root, "src/content/docs/a.md", text);
     edit("---\ntitle: Alpha\n---\n\nalpha v2\n");
     let shows = |status: u16, text: &'static str| {
@@ -1933,6 +1936,43 @@ async fn workspace_code_removed_pages_env_files_and_any_letter() {
         "a deleted page is gone"
     );
     dev.stop().await;
+}
+
+/// A server component that calls a `"use server"` function runs it in the
+/// render, and an edit of that file changes the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_calls_an_action_and_follows_its_edits() {
+    if !prerequisites() {
+        return;
+    }
+    let list = |n: &str| {
+        format!("\"use server\";\nexport async function list() {{ return ['{n}', 'two']; }}\n")
+    };
+    let page = "import { list } from '../actions/notes';\nEXPORT\nexport default async function Notes() { return <main>{(await list()).join('-')}</main>; }\n";
+    let fixed = page.replace("EXPORT", "export const dynamic = 'force-static';");
+    let notes = list("one");
+    let dir = project(&[
+        ("src/actions/notes.ts", notes.as_str()),
+        ("src/pages/index.tsx", &page.replace("EXPORT", "")),
+        ("src/pages/fixed.tsx", &fixed),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    for at in ["/", "/fixed/"] {
+        let r = dev.get(at).await;
+        assert!(r.body.contains("one-two"), "{at}: {}", r.body);
+    }
+    write(&dev.root, "src/actions/notes.ts", &list("new"));
+    for at in ["/", "/fixed/"] {
+        assert!(
+            eventually(WAIT, || async {
+                dev.get(at).await.body.contains("new-two")
+            })
+            .await,
+            "{at}: {}",
+            dev.get(at).await.body
+        );
+    }
+    assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
 }
 
 /// The files behind `?raw` and `?url` imports are inputs of the page.
