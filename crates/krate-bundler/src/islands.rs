@@ -122,6 +122,10 @@ struct ImportBinding<'a> {
     /// A hydrating Krate component of another module, rendered by a
     /// server component: its instances are Krate islands.
     client: bool,
+    /// Where such a component is declared (module, exported name) when the
+    /// import reaches it through a re-export. Its island imports it from
+    /// there: the re-exporting module may be the server's.
+    declared: Option<(String, String)>,
 }
 
 impl ImportBinding<'_> {
@@ -519,15 +523,21 @@ fn extract_in(
             }
             let local = spec.local();
             if let Some(symbol) = local.symbol_id.get() {
+                let is_client = tier == Tier::Krate
+                    && def_name != "*"
+                    && def_path.is_some_and(|t| client(t, def_name));
                 imports.push(ImportBinding {
                     symbol,
                     local: local.name.as_str(),
                     source: src,
                     imported,
                     tier,
-                    client: tier == Tier::Krate
-                        && def_name != "*"
-                        && def_path.is_some_and(|t| client(t, def_name)),
+                    client: is_client,
+                    declared: resolved.clone().filter(|(p, _)| {
+                        is_client
+                            && target.as_deref() != Some(p.as_str())
+                            && !krate_frontend::resolve::in_node_modules(p)
+                    }),
                 });
             }
         }
@@ -818,8 +828,11 @@ fn extract_in(
         let mut captures: Vec<String> = Vec::new();
         for (name, sym) in &refs.refs {
             if let Some(imp) = imports.iter().find(|i| i.symbol == *sym) {
-                let spec = import_specifier(path, imp.source, tiers);
-                let line = match imp.imported {
+                let (spec, imported) = match &imp.declared {
+                    Some((module, name)) => (module.clone(), name.as_str()),
+                    None => (import_specifier(path, imp.source, tiers), imp.imported),
+                };
+                let line = match imported {
                     "*" => format!("import * as {} from {spec:?};", imp.local),
                     "default" => format!("import {} from {spec:?};", imp.local),
                     n => format!("import {{ {n} as {} }} from {spec:?};", imp.local),

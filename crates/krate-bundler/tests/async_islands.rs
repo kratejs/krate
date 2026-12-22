@@ -622,18 +622,25 @@ export function When({ at }: { at: string }) {
         "src/components/list.tsx",
         r#"import { Dot } from 'lucide-react';
 import { When } from './when';
+export { When } from './when';
 export function List({ at }: { at: string }) { return <ul><li><Dot /><When at={at} /></li></ul>; }
 "#,
     );
-    for (page, extra) in [
-        ("index", ""),
-        ("direct", "import { When } from '../components/when';\n"),
+    // The last page gets it through the server component's module, which
+    // its island must not import.
+    for (page, extra, used) in [
+        ("index", "", ""),
+        (
+            "direct",
+            "import { When } from '../components/when';\n",
+            "<When at=\"2\" />",
+        ),
+        (
+            "again",
+            "import { When as Clock } from '../components/list';\n",
+            "<Clock at=\"3\" />",
+        ),
     ] {
-        let used = if extra.is_empty() {
-            ""
-        } else {
-            "<When at=\"2\" />"
-        };
         write(
             root,
             &format!("src/pages/{page}.tsx"),
@@ -648,13 +655,15 @@ export function List({ at }: { at: string }) { return <ul><li><Dot /><When at={a
         "{:#?}",
         out.diagnostics
     );
-    for file in ["index.html", "direct/index.html"] {
+    for (file, n) in [
+        ("index.html", 1),
+        ("direct/index.html", 2),
+        ("again/index.html", 2),
+    ] {
         let html = read(&cfg.out_dir, file);
-        assert!(
-            caps(root_html(&html)).iter().any(|c| c["t"] == "krate"),
-            "{file}: {}",
-            root_html(&html)
-        );
+        let body = root_html(&html);
+        let found = caps(body).iter().filter(|c| c["t"] == "krate").count();
+        assert_eq!(found, n, "{file}: {body}");
     }
     if let Some(browser) = browser() {
         let r = smoke(
@@ -662,6 +671,7 @@ export function List({ at }: { at: string }) { return <ul><li><Dot /><When at={a
             &browser,
             serde_json::json!([
                 { "path": "/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] },
+                { "path": "/again/", "steps": [{ "until": "[...document.querySelectorAll('#when')].map(e => e.textContent).join() === 'local 1,local 3'" }] },
                 { "path": "/direct/", "steps": [{ "until": "document.querySelector('#when').textContent === 'local 1'" }] }
             ]),
         );
