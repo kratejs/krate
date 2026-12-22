@@ -24,6 +24,8 @@ use krate_config::Config;
 use krate_diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
+use crate::toolrun::{RunError, timeout};
+
 const GOEXT_MODULE: &str = "github.com/kratejs/krate/packages/compiler";
 const GOEXT_RUNTIME: &str = "github.com/kratejs/krate/packages/compiler/goext/runtime";
 const DEFAULT_MODULE: &str = "krate-goapi";
@@ -590,77 +592,16 @@ fn dir_hash(dir: &Path, h: &mut blake3::Hasher) {
     }
 }
 
-/// Go's `execx.Timeout`: a duration env var (`0`/`off`/`none` disables).
-fn timeout(var: &str, def: Duration) -> Option<Duration> {
-    let v = std::env::var(var).unwrap_or_default();
-    let v = v.trim();
-    if v.is_empty() {
-        return Some(def);
-    }
-    if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "none") {
-        return None;
-    }
-    let (num, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len()));
-    let n: f64 = num.parse().ok().unwrap_or(-1.0);
-    let secs = match unit {
-        "h" => n * 3600.0,
-        "m" => n * 60.0,
-        "s" => n,
-        "ms" => n / 1000.0,
-        _ => -1.0,
-    };
-    Some(if secs >= 0.0 {
-        Duration::from_secs_f64(secs)
-    } else {
-        def
-    })
-}
-
-/// Runs a command in `dir`, killing it after `limit`: (success, output).
+/// Runs `go <args>` in `dir`: (success, output).
 fn run(dir: &Path, args: &[&str], limit: Option<Duration>) -> Result<(bool, String), String> {
-    let mut child = Command::new("go")
-        .args(args)
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("running go {}: {e}", args.join(" ")))?;
-    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-    let t_out = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(o) = out.as_mut() {
-            let _ = std::io::Read::read_to_string(o, &mut s);
-        }
-        s
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(e) = err.as_mut() {
-            let _ = std::io::Read::read_to_string(e, &mut s);
-        }
-        s
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if limit.is_some_and(|l| start.elapsed() > l) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "go {} did not finish within {:?}",
-                args.join(" "),
-                limit.unwrap_or_default()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let text = t_out.join().unwrap_or_default() + &t_err.join().unwrap_or_default();
-    Ok((status.success(), text))
+    let mut cmd = Command::new("go");
+    cmd.args(args).current_dir(dir);
+    let what = format!("go {}", args.join(" "));
+    match crate::toolrun::run(cmd, &what, limit, None) {
+        Ok(o) => Ok((o.ok, o.stdout + &o.stderr)),
+        Err(RunError::Failed(m)) => Err(m),
+        Err(RunError::Cancelled) => Err(format!("{what} was stopped")),
+    }
 }
 
 /// Go compiler error lines (`file.go:line[:col]: message`) as

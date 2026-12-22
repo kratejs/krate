@@ -1,6 +1,7 @@
 //! The small commands: `explain`, `clean`, `info`, `doctor` and `init`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -608,6 +609,34 @@ pub fn doctor(argv: &[String]) -> ExitCode {
             );
         }
     }
+    let api_rs = krate_build::rustapi::route_files(&root).len();
+    let rust = krate_build::rustapi::cargo_version(&root);
+    match &rust {
+        Ok(v) => {
+            println!("  {C_GREEN}+ cargo{C_RESET}      available (Rust API routes)");
+            println!("             {v}");
+        }
+        Err(e) if api_rs > 0 => {
+            problems += 1;
+            println!("  {C_RED}x cargo{C_RESET}      {e}; src/api/*.rs needs it (https://rustup.rs)");
+        }
+        Err(_) => {
+            println!("  {C_GRAY}- cargo{C_RESET}      not found (optional; only for src/api/*.rs)");
+        }
+    }
+    let mut fixes: Vec<Fix> = Vec::new();
+    if api_rs > 0 {
+        println!("  rust api     {api_rs} file(s) under src/api");
+        let has = |d: &Path| d.join("Cargo.toml").is_file();
+        if has(&root) || has(&root.join("src/api")) {
+            println!("  {C_GREEN}+ Cargo.toml{C_RESET}");
+        } else {
+            println!(
+                "  {C_YELLOW}! Cargo.toml{C_RESET} none: the routes build, but rust-analyzer and `cargo add` need one"
+            );
+            fixes.push(Fix::CargoToml);
+        }
+    }
     if !node.is_empty() {
         let major: u32 = node
             .trim_start_matches('v')
@@ -673,33 +702,35 @@ pub fn doctor(argv: &[String]) -> ExitCode {
         }
     }
     let missing = gitignore_missing(&root, &ignore);
-    if missing.is_empty() {
-        if fix {
-            println!("\n  Nothing to fix.");
-        }
-    } else {
+    if !missing.is_empty() {
         println!(
             "  {C_YELLOW}! gitignore{C_RESET}  {} not listed in .gitignore",
             missing.join(", ")
         );
+        fixes.push(Fix::Gitignore(missing));
+    }
+    if fixes.is_empty() {
         if fix {
-            println!("\n  Fixing 1 issue(s):");
-            match append_gitignore(&root, &missing) {
-                Ok(()) => println!(
-                    "    {C_GREEN}+{C_RESET} gitignore: added {} to .gitignore",
-                    missing.join(", ")
-                ),
+            println!("\n  Nothing to fix.");
+        }
+    } else if fix {
+        println!("\n  Fixing {} issue(s):", fixes.len());
+        for f in &fixes {
+            match f.apply(&root) {
+                Ok(()) => println!("    {C_GREEN}+{C_RESET} {}", f.done()),
                 Err(e) => {
                     problems += 1;
-                    println!("    {C_RED}x{C_RESET} gitignore: {e}");
+                    println!("    {C_RED}x{C_RESET} {}: {e}", f.name());
                 }
             }
-        } else {
-            println!("\n  1 issue(s) can be fixed automatically; run `krate doctor --fix`:");
-            println!(
-                "    - gitignore: .gitignore does not list {}",
-                missing.join(", ")
-            );
+        }
+    } else {
+        println!(
+            "\n  {} issue(s) can be fixed automatically; run `krate doctor --fix`:",
+            fixes.len()
+        );
+        for f in &fixes {
+            println!("    - {}", f.problem());
         }
     }
     if problems > 0 {
@@ -707,6 +738,47 @@ pub fn doctor(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// What `krate doctor --fix` repairs.
+enum Fix {
+    Gitignore(Vec<String>),
+    /// The manifest rust-analyzer finds the API routes through.
+    CargoToml,
+}
+
+impl Fix {
+    fn name(&self) -> &'static str {
+        match self {
+            Fix::Gitignore(_) => "gitignore",
+            Fix::CargoToml => "Cargo.toml",
+        }
+    }
+
+    fn problem(&self) -> String {
+        match self {
+            Fix::Gitignore(m) => format!("gitignore: .gitignore does not list {}", m.join(", ")),
+            Fix::CargoToml => "Cargo.toml: write one for the routes in src/api/*.rs".into(),
+        }
+    }
+
+    fn done(&self) -> String {
+        match self {
+            Fix::Gitignore(m) => format!("gitignore: added {} to .gitignore", m.join(", ")),
+            Fix::CargoToml => {
+                "Cargo.toml: written; run `krate build`, then `cargo add` works and rust-analyzer finds the routes".into()
+            }
+        }
+    }
+
+    fn apply(&self, root: &Path) -> std::io::Result<()> {
+        match self {
+            Fix::Gitignore(m) => append_gitignore(root, m),
+            // Never over a file that appeared meanwhile.
+            Fix::CargoToml => std::fs::File::create_new(root.join("Cargo.toml"))
+                .and_then(|mut f| f.write_all(krate_build::rustapi::STARTER.as_bytes())),
+        }
+    }
 }
 
 /// The `.go` files under `dir` whose names do not start with `_` (Go's
@@ -744,7 +816,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
             "Usage: krate info [dir] [--config <path>] [--json]\n\nPrint a paste-ready environment report (OS, Go, Node, package manager, @krate versions, config summary) for bug reports.\n"
         }
         "doctor" => {
-            "Usage: krate doctor [dir] [--fix]\n\nPrint a diagnostic summary of the project and toolchain.\n  --fix   Repair what it can: an older @krate/core than this binary, a missing .gitignore entry, a stale .krate cache\n"
+            "Usage: krate doctor [dir] [--fix]\n\nPrint a diagnostic summary of the project and toolchain.\n  --fix   Repair what it can: an older @krate/core than this binary, a missing .gitignore entry, a stale .krate cache, a Cargo.toml for src/api/*.rs\n"
         }
         "inspect" => {
             "Usage: krate inspect [dir] [--json]\n\nBuild the site and print its model (routes, sources, modes, deps, outputs).\n"
@@ -958,8 +1030,12 @@ pub fn inspect(argv: &[String]) -> ExitCode {
             serde_json::Value::Object(m)
         })
         .collect();
+    let api = builder.api_routes();
     if json_out {
         let mut doc = serde_json::json!({ "root": ".", "routes": routes });
+        if !api.is_empty() {
+            doc["api"] = serde_json::to_value(&api).unwrap_or_default();
+        }
         if !segs.is_empty() {
             doc["segments"] = segs.into();
         }
@@ -983,6 +1059,18 @@ pub fn inspect(argv: &[String]) -> ExitCode {
             r["route"].as_str().unwrap_or(""),
             r["source"].as_str().unwrap_or("")
         );
+    }
+    if !api.is_empty() {
+        println!("\n  {} API route(s)\n", api.len());
+        for r in &api {
+            println!(
+                "  {:<7} {:<44} {} {}",
+                r.language,
+                r.route,
+                r.source,
+                r.methods.join(", ")
+            );
+        }
     }
     if !segs.is_empty() {
         println!("\n  {} segment page dir(s)\n", segs.len());

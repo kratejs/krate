@@ -167,6 +167,8 @@ pub struct Inner {
     pub restart: tokio::sync::watch::Sender<bool>,
     /// The file watcher, for the files pages read outside the project.
     watcher: OnceLock<crate::watch::Watcher>,
+    /// The compiler of the Rust API routes.
+    pub(crate) rust: crate::rustapi::Compiler,
 }
 
 /// The dev server's site. Cloning shares the state.
@@ -210,6 +212,7 @@ impl DevSite {
             rt: tokio::runtime::Handle::current(),
             restart: tokio::sync::watch::channel(false).0,
             watcher: OnceLock::new(),
+            rust: Default::default(),
             session,
             hub,
         }))
@@ -366,7 +369,7 @@ impl Inner {
         }
     }
 
-    fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
+    pub(crate) fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
         if let Some(w) = self.watcher.get() {
             w.watch_outside(inputs);
         }
@@ -1218,18 +1221,32 @@ impl Inner {
         self.hub.reload(None, false);
     }
 
-    /// Go compile errors: shown in every tab until a build succeeds.
-    pub(crate) fn set_go_errors(&self, d: Vec<Diagnostic>) {
+    /// Compile errors of an API host (`go` or `rust`): shown in the terminal
+    /// and in every tab until a build succeeds.
+    pub(crate) fn api_errors(&self, key: &str, label: &str, d: &[Diagnostic]) {
+        self.hub.log(
+            "krate",
+            &format!("  {C_RED}{label} Compilation Error{C_RESET}"),
+            true,
+        );
+        for x in d {
+            self.hub
+                .log("krate", &format!("    {}", diag_line(x)), true);
+        }
+        self.show_api_errors(key, label, d);
+    }
+
+    pub(crate) fn show_api_errors(&self, key: &str, label: &str, d: &[Diagnostic]) {
         let err = serde_json::json!({
             "kind": "server",
-            "source": "Go API",
+            "source": label,
             "message": d.first().map_or_else(String::new, |x| x.message.clone()),
             "detail": d.iter().map(diag_line).collect::<Vec<_>>().join("\n"),
         });
-        self.hub.server_error("go", err);
+        self.hub.server_error(key, err);
         self.hub.send(
             Kind::BuildError,
-            serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+            serde_json::json!({ "diagnostics": diag_json(d, &self.session) }),
             |_| true,
         );
     }
@@ -1245,59 +1262,58 @@ impl Inner {
         match res {
             Ok(Ok(built)) => {
                 self.hub.clear_server_error("go");
-                let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+                let Some(app) = self.app() else {
                     return;
                 };
-                match (&app.go, built) {
-                    (Some(g), Some(_)) => match g.restart().await {
+                if built.is_none() {
+                    app.go.stop().await;
+                } else {
+                    match app.go.restart().await {
                         Ok(n) => self.hub.log(
                             "krate",
                             &format!("  * Go API sidecar restarted ({n} routes)"),
                             false,
                         ),
                         Err(e) => self.hub.log("go", &format!("  ! Go API: {e}"), true),
-                    },
-                    (None, Some(_)) => {
-                        // The first Go route: the server starts its host.
-                        let _ = self.restart.send(true);
                     }
-                    (Some(g), None) => g.stop().await,
-                    (None, None) => {}
                 }
                 self.hub.reload(None, false);
             }
-            Ok(Err(d)) => {
-                self.hub.log(
-                    "krate",
-                    &format!("  {C_RED}Go API Compilation Error{C_RESET}"),
-                    true,
-                );
-                for x in &d {
-                    self.hub
-                        .log("krate", &format!("    {}", diag_line(x)), true);
-                }
-                self.set_go_errors(d);
-            }
+            Ok(Err(d)) => self.api_errors("go", "Go API", &d),
             Err(_) => {}
         }
     }
 
-    /// Restarts the Go API host (restart-sidecar `go`); false when there
-    /// is none.
-    pub(crate) async fn restart_go(&self) -> bool {
-        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
-            return false;
-        };
-        let Some(g) = app.go.clone() else {
+    /// Restarts an API host (restart-sidecar `go` or `rust`); false when it
+    /// does not run.
+    pub(crate) fn restart_api_host(&self, target: &str) -> bool {
+        let Some(app) = self.app() else {
             return false;
         };
         let hub = self.hub.clone();
-        tokio::spawn(async move {
-            if let Err(e) = g.restart().await {
-                hub.log("go", &format!("  ! Go API: {e}"), true);
+        match target {
+            "go" if app.go.active() => {
+                tokio::spawn(async move {
+                    if let Err(e) = app.go.restart().await {
+                        hub.log("go", &format!("  ! Go API: {e}"), true);
+                    }
+                });
             }
-        });
+            "rust" if app.rust.active() => {
+                tokio::spawn(async move {
+                    if let Err(e) = app.rust.restart().await {
+                        hub.log("rust", &format!("  ! Rust API: {e}"), true);
+                    }
+                });
+            }
+            _ => return false,
+        }
         true
+    }
+
+    /// The server's state, while it runs.
+    pub(crate) fn app(&self) -> Option<Arc<App>> {
+        self.app.get()?.upgrade()
     }
 
     async fn rebuild_server_routes(self: &Arc<Self>) {

@@ -1884,7 +1884,7 @@
     "readOnlyHint": true,
     "title": "List API Routes"
    },
-   "description": "List API routes under src/api (and configured Go API dirs): URL pattern, source file, language (TypeScript or Go), HTTP methods read from the exports, dynamic params, and whether a Go route shadows a TypeScript one.",
+   "description": "List API routes under src/api (and configured Go API dirs): URL pattern, source file, language (TypeScript, Go or Rust), HTTP methods read from the exports, dynamic params, and whether a Go route shadows a TypeScript one.",
    "inputSchema": {
     "properties": {
      "cursor": {

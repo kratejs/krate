@@ -15,7 +15,8 @@
  *
  * Every check runs, and all failures are listed at the end. Needs a built
  * packages/runtime. KRATE_BROWSER=chromium (or firefox, webkit) also opens
- * the pages in that browser. KRATE_SMOKE_KEEP=1 keeps the project.
+ * the pages in that browser. The Rust API route needs cargo. KRATE_SMOKE_KEEP=1
+ * keeps the project.
  */
 import { spawn } from 'node:child_process';
 import {
@@ -138,6 +139,17 @@ export default function Stream() { return <main><h1>stream page</h1><Suspense fa
 export async function GET(_req: Request, { params }: any) { const { id } = await params; return Response.json({ id, shared }); }
 export async function POST(req: Request) { return Response.json(await req.json(), { status: 201 }); }
 `,
+  // Compiled with this machine's cargo and run beside the server.
+  'src/api/_state.rs': `pub struct State { pub name: String }
+pub async fn init() -> krate::Result<State> { Ok(State { name: std::env::var("SECRET_NAME")? }) }
+`,
+  'src/api/rust/[id].rs': `use krate::prelude::*;
+pub async fn GET(req: Request) -> Result<Json<serde_json::Value>> {
+    let state = krate::state::<crate::_state::State>();
+    Ok(Json(json!({ "id": req.param::<String>("id")?, "state": state.name, "dir": std::env::current_dir()?.join("package.json").is_file() })))
+}
+pub async fn POST(req: Request) -> Result<(u16, Json<serde_json::Value>)> { Ok((201, Json(req.json().await?))) }
+`,
 };
 
 const windows = process.platform === 'win32';
@@ -211,7 +223,7 @@ function run(command, args, env) {
 
 async function cli(args, ok = 0) {
   const p = run(krate, args);
-  const late = setTimeout(() => p.child.kill(), 240_000);
+  const late = setTimeout(() => p.child.kill(), 480_000);
   await p.done;
   clearTimeout(late);
   check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
@@ -219,7 +231,7 @@ async function cli(args, ok = 0) {
 }
 
 async function get(url, init) {
-  const r = await fetch(url, { redirect: 'manual', ...init, signal: AbortSignal.timeout(60_000) });
+  const r = await fetch(url, { redirect: 'manual', ...init, signal: AbortSignal.timeout(init?.wait ?? 60_000) });
   return { status: r.status, text: await r.text(), headers: r.headers };
 }
 
@@ -299,6 +311,13 @@ async function pages(base, p) {
   await has(base, '/api/items/%C3%A9%20%25', '"id":"é %"', p);
   const posted = await get(`${base}/api/items/1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":[1]}' });
   check(posted.status === 201 && posted.text === '{"a":[1]}', `an API route reads a body (${posted.status})`, posted.text);
+  // In krate dev the first request waits while cargo compiles the crates.
+  const rust = await get(`${base}/api/rust/%C3%A9%20%25`, { wait: 480_000 });
+  check(rust.status === 200 && rust.text === '{"dir":true,"id":"é %","state":"server only"}', `a Rust API route answers (${rust.status})`, `${rust.text}\n${p.log}`);
+  const sent = await get(`${base}/api/rust/1`, { method: 'POST', body: '{"a":[1]}' });
+  check(sent.status === 201 && sent.text === '{"a":[1]}', `a Rust API route reads a body (${sent.status})`, sent.text);
+  const refused = await get(`${base}/api/rust/1`, { method: 'PUT' });
+  check(refused.status === 405 && refused.headers.get('allow') === 'GET, HEAD, POST, OPTIONS', `a method it does not have is refused (${refused.status} ${refused.headers.get('allow')})`, refused.text);
   const moved = await get(`${base}/old/link`);
   check(moved.status === 307 && /\/about\/$/.test(moved.headers.get('location') || ''), `middleware redirects (${moved.status} ${moved.headers.get('location')})`, p.log);
   const now = await has(base, '/now/', 'request page', p);
@@ -353,8 +372,8 @@ async function inBrowser(base, live) {
   await page.close();
 }
 
-async function until(base, path, test, what, p) {
-  const end = Date.now() + 30_000;
+async function until(base, path, test, what, p, wait = 30_000) {
+  const end = Date.now() + wait;
   let r;
   do {
     r = await get(base + path).catch((e) => ({ status: 0, text: e.message }));
@@ -408,6 +427,19 @@ await section('krate dev, edits', () =>
     put('src/api/health.ts', "export function GET() { return Response.json({ ok: 'edited' }); }\n");
     await until(base, '/api/health', (r) => r.text.includes('edited'), 'an API route follows an edit', p);
     put('src/api/health.ts', files['src/api/health.ts']);
+    // Each compile replaces a program that runs, which Windows does not allow.
+    const route = files['src/api/rust/[id].rs'];
+    const quick = (state) => `pub fn GET() -> &'static str { "${state}" }\n`;
+    put('src/api/rust/quick.rs', quick('first'));
+    await until(base, '/api/rust/quick', (r) => r.text === 'first', 'a new Rust API route is served', p, 240_000);
+    put('src/api/rust/quick.rs', quick('second'));
+    await until(base, '/api/rust/quick', (r) => r.text === 'second', 'a Rust API route follows an edit', p, 240_000);
+    put('src/api/rust/quick.rs', 'pub fn GET() -> u32 { "wrong" }\n');
+    await until(base, '/__krate/state', (r) => /quick\.rs:1:\d+: mismatched types/.test(r.text), 'a Rust error is reported with its file and line', p, 240_000);
+    await has(base, '/api/rust/quick', 'second', p);
+    rmSync(join(dir, 'src/api/rust/quick.rs'));
+    put('src/api/rust/[id].rs', route);
+    await until(base, '/api/rust/quick', (r) => r.text.includes('"id":"quick"'), 'a removed Rust API route is gone', p, 240_000);
     put('src/pages/guide/intro.md', files['src/pages/guide/intro.md'].replaceAll('Intro guide', 'Edited guide'));
     await until(base, '/guide/intro/', (r) => r.text.includes('Edited guide'), 'a Markdown page follows an edit', p);
     put('src/pages/guide/intro.md', files['src/pages/guide/intro.md']);
@@ -452,6 +484,7 @@ await section('krate start', () =>
 await section('other commands', async () => {
   const site = JSON.parse((await cli(['inspect', '--json'])).replace(/^[^{]*/, ''));
   const text = JSON.stringify(site);
+  check(text.includes('"route":"/api/rust/[id]","source":"src/api/rust/[id].rs","language":"rust","methods":["GET","POST"]'), 'inspect lists the Rust API route', JSON.stringify(site.api));
   check(text.includes('/posts/first') && !/\\\\/.test(text), 'inspect lists the routes, with "/" in its paths', text.slice(0, 1500));
   await cli(['check']);
   await cli(['doctor']);
@@ -459,6 +492,10 @@ await section('other commands', async () => {
 });
 
 await section('krate deploy --target node', async () => {
+  // The portable server is JavaScript: it cannot run the Rust host.
+  const refused = await cli(['deploy', '--target', 'node'], 1);
+  check(refused.includes('Rust API routes') && refused.includes('--target docker'), 'a deploy without its Rust API routes is refused', refused);
+  rmSync(join(dir, 'src/api/rust'), { recursive: true });
   await cli(['deploy', '--target', 'node']);
   const server = Object.keys(tree(dir)).find((f) => !f.startsWith('node_modules') && f.endsWith('server/server.mjs'));
   if (!check(server, 'deploy writes server.mjs', Object.keys(tree(dir)).filter((f) => f.endsWith('.mjs')).join('\n'))) return;
@@ -476,6 +513,7 @@ await section('krate deploy --target node', async () => {
 await section('krate clean', async () => {
   await cli(['clean']);
   check(!existsSync(dist), 'clean removes the output');
+  check(!existsSync(join(dir, '.krate/cache/rust-api')), "clean removes cargo's output");
   await cli(['build']);
 });
 

@@ -99,6 +99,24 @@ pub fn server_features(out_dir: &Path) -> Vec<String> {
     out
 }
 
+/// Whether the build made a Rust API host.
+fn has_rust_api(root: &Path) -> bool {
+    crate::rustapi::manifest_path(root, crate::rustapi::Profile::Release).is_file()
+}
+
+/// The server features of a built project: those of its output and the
+/// compiled API hosts, which are not in the output.
+pub fn project_features(root: &Path, out_dir: &Path) -> Vec<String> {
+    let mut out = server_features(out_dir);
+    if crate::goapi::manifest_path(root).is_file() {
+        out.push("Go API routes".into());
+    }
+    if has_rust_api(root) {
+        out.push("Rust API routes".into());
+    }
+    out
+}
+
 /// Whether a deploy to `target` needs the server: node always, the
 /// platforms when the site has server features (unless --static-only).
 pub fn wants_server(target: &str, features: &[String], static_only: bool) -> bool {
@@ -157,7 +175,7 @@ pub fn emit(
         rw.extend(cfg.rewrites.iter().cloned());
         cfg.rewrites = rw;
     }
-    let features = server_features(out_dir);
+    let features = project_features(root, out_dir);
     if wants_server(target, &features, static_only) {
         let mut plan = server::build_server_bundle(root, &cfg, out_dir, target)?;
         let files = server::emit_server(&cfg, root, out_dir, &mut plan, &auto)?;
@@ -646,6 +664,19 @@ fn emit_docker(cfg: &Config, root: &Path, out_dir: &Path) -> Result<Vec<PathBuf>
         "# Stage 1 builds the site; stage 2 holds only what `krate start` reads at runtime.\n",
     );
     b.push_str("FROM node:22-bookworm-slim AS build\n");
+    if crate::goapi::manifest_path(root).is_file() {
+        b.push_str("# Go API routes compile with the Go toolchain (build stage only).\n");
+        b.push_str("COPY --from=golang:1.26 /usr/local/go /usr/local/go\n");
+        b.push_str("ENV PATH=/usr/local/go/bin:$PATH\n");
+    }
+    if has_rust_api(root) {
+        b.push_str("# Rust API routes compile with cargo and a C linker (build stage only). A crate that needs a\n");
+        b.push_str("# system library needs its -dev package here, and the library in the second stage.\n");
+        b.push_str("RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev pkg-config && rm -rf /var/lib/apt/lists/*\n");
+        b.push_str("COPY --from=rust:1-slim-bookworm /usr/local/rustup /usr/local/rustup\n");
+        b.push_str("COPY --from=rust:1-slim-bookworm /usr/local/cargo/bin /usr/local/cargo/bin\n");
+        b.push_str("ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/node/.cargo PATH=/usr/local/cargo/bin:$PATH\n");
+    }
     b.push_str("WORKDIR /app\n");
     if install.contains("corepack") {
         b.push_str("RUN corepack enable\n");
@@ -680,7 +711,7 @@ fn emit_docker(cfg: &Config, root: &Path, out_dir: &Path) -> Result<Vec<PathBuf>
         "    mkdir -p \"/tmp/runtime/{rel}\" && cp -a \"{rel}/.\" \"/tmp/runtime/{rel}/\" \\"
     );
     b.push_str(" && if [ -d .krate ]; then mkdir -p /tmp/runtime/.krate && cp -a .krate/. /tmp/runtime/.krate/ \\\n");
-    b.push_str("      && rm -rf /tmp/runtime/.krate/cache /tmp/runtime/.krate/types /tmp/runtime/.krate/config.schema.json /tmp/runtime/.krate/segments /tmp/runtime/.krate/goext /tmp/runtime/.krate/gen /tmp/runtime/.krate/build.lock; fi\n");
+    b.push_str("      && rm -rf /tmp/runtime/.krate/cache /tmp/runtime/.krate/types /tmp/runtime/.krate/config.schema.json /tmp/runtime/.krate/segments /tmp/runtime/.krate/goext /tmp/runtime/.krate/goapi /tmp/runtime/.krate/rust-api/krate /tmp/runtime/.krate/rust-api/host /tmp/runtime/.krate/rust-api/dev /tmp/runtime/.krate/run /tmp/runtime/.krate/gen /tmp/runtime/.krate/build.lock; fi\n");
     let (dirs, skipped) = trace_include_dirs(cfg);
     if !dirs.is_empty() || !skipped.is_empty() {
         b.push_str("# outputFileTracingIncludes: runtime-read project files (the leading directory of each glob).\n");

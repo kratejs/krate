@@ -47,11 +47,13 @@ pub mod plugins;
 pub mod precompress;
 pub mod public;
 pub mod routes;
+pub mod rustapi;
 pub mod site;
 mod static_params;
 mod static_routes;
 mod stream;
 pub mod summary;
+mod toolrun;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -522,6 +524,81 @@ impl Builder {
         out
     }
 
+    /// The Go route files, by route (`/api/users/{id}`) and source, with
+    /// the methods they define.
+    fn go_routes(&self) -> Vec<(String, PathBuf, Vec<String>)> {
+        let Some(dir) = goapi::api_dir(&self.root, &self.config) else {
+            return Vec::new();
+        };
+        goapi::scan_files(&dir)
+            .into_iter()
+            .filter_map(|f| {
+                let methods = goapi::route_methods(&std::fs::read_to_string(&f).ok()?);
+                let route = goapi::route_path(f.strip_prefix(&dir).unwrap_or(&f));
+                (!methods.is_empty()).then_some((route, f, methods))
+            })
+            .collect()
+    }
+
+    /// The Rust API routes (`src/api/*.rs`), checked against those of the
+    /// other languages. None without any.
+    pub fn rust_api_plan(&self) -> Result<Option<rustapi::Plan>, Vec<Diagnostic>> {
+        let mut others = self.server_routes().api;
+        others.extend(self.go_routes().into_iter().map(|(r, f, _)| (r, f)));
+        rustapi::plan(&self.root, &others)
+    }
+
+    /// The API routes of every language, by route (`krate inspect`).
+    pub fn api_routes(&self) -> Vec<ApiRoute> {
+        let js = self.server_routes().api.into_iter().map(|(route, f)| ApiRoute {
+            route,
+            source: self.rel(&f),
+            language: "js",
+            methods: Vec::new(),
+        });
+        let go = self.go_routes().into_iter().map(|(route, f, methods)| ApiRoute {
+            route: route.replace('{', "[").replace('}', "]"),
+            source: self.rel(&f),
+            language: "go",
+            methods: methods.into_iter().filter(|m| m != "Handler").collect(),
+        });
+        let rust = self.rust_api_plan().ok().flatten();
+        let rust = rust.iter().flat_map(rustapi::Plan::entries).map(|e| ApiRoute {
+            route: e.pattern,
+            source: e.file,
+            language: "rust",
+            methods: e.methods.into_iter().filter(|m| !m.is_empty()).collect(),
+        });
+        let mut out: Vec<ApiRoute> = js.chain(go).chain(rust).collect();
+        out.sort_by(|a, b| (&a.route, a.language).cmp(&(&b.route, b.language)));
+        out
+    }
+
+    /// Compiles the Rust API routes for `krate start`; the compiler's
+    /// warnings.
+    fn build_rust_api(&self) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+        use rustapi::{CompileError, Profile};
+        let Some(plan) = self.rust_api_plan()? else {
+            rustapi::remove_output(&self.root, Profile::Release);
+            return Ok(Vec::new());
+        };
+        if rustapi::is_first_build(&self.root) {
+            eprintln!("  > compiling the Rust API routes and their crates (later builds reuse them)");
+        }
+        match rustapi::compile(&plan, Profile::Release, None) {
+            Ok(b) => {
+                eprintln!(
+                    "  > Rust API host {} route(s) -> {}",
+                    b.routes,
+                    self.rel(&b.binary)
+                );
+                Ok(b.warnings)
+            }
+            Err(CompileError::Failed(d)) => Err(d),
+            Err(CompileError::Cancelled) => Err(vec![Diagnostic::error("the build was stopped")]),
+        }
+    }
+
     /// The bundler stage alone (Stage 6 behaviour): pages in `pages_dir`,
     /// minimal documents.
     pub fn build_app(&self) -> Result<AppOutput, Vec<Diagnostic>> {
@@ -671,6 +748,9 @@ impl Builder {
             Err(d) => return Err(d.into()),
         }
         timings.push(("go host", t.elapsed()));
+        let t = Instant::now();
+        diagnostics.extend(self.build_rust_api()?);
+        timings.push(("rust api host", t.elapsed()));
         let t = Instant::now();
         diagnostics.extend(unsupported_config(&self.config, &self.root));
         if self.config.sourcemap {
@@ -2128,6 +2208,19 @@ struct PlannedPage {
     mode: String,
     kind: PageKind,
     lang: Option<String>,
+}
+
+/// One API route of a project.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ApiRoute {
+    /// `/api/users/[id]`.
+    pub route: String,
+    pub source: String,
+    /// `js` (also TypeScript), `go` or `rust`.
+    pub language: &'static str,
+    /// Where the source names them; none for a handler of every method.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
 }
 
 fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {

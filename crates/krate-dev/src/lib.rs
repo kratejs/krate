@@ -21,6 +21,7 @@ pub mod devlog;
 pub mod endpoints;
 pub mod hub;
 pub mod qr;
+mod rustapi;
 pub mod sched;
 pub mod site;
 pub mod text_patch;
@@ -385,8 +386,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         }
     };
     site.attach(srv.app());
+    // The Rust API routes compile beside the running server.
+    let rust = tokio::spawn(rustapi::compile_changes(site.inner().clone()));
+    site.inner().rust.changed();
     if !go_errors.is_empty() {
-        site.inner().set_go_errors(go_errors);
+        site.inner().show_api_errors("go", "Go API", &go_errors);
     }
     let addr = srv.local_addr();
     let shown = if host == "0.0.0.0" || host == "127.0.0.1" {
@@ -447,6 +451,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             {
                 inner.go_changed().await;
             }
+            if batch.rescan || batch.paths.iter().any(|p| inner.rust.reads(&root, p)) {
+                inner.rust.changed();
+            }
             if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
                 let _ = restart_tx.send(name);
                 continue;
@@ -454,9 +461,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             // A new or removed API route or middleware changes the routes
             // the server was started with.
             if batch.paths.iter().any(|p| {
-                // Go sources are the Go host's (handled above), not routes
-                // of the JS sidecar.
-                let js = !p.extension().is_some_and(|e| e == "go");
+                // Go and Rust sources are their hosts' (handled above), not
+                // routes of the JS sidecar.
+                let js = !p
+                    .extension()
+                    .is_some_and(|e| ["go", "rs", "toml", "lock"].iter().any(|x| e == *x));
                 (js && p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
                     || (api_files.contains(p) && !p.exists())
                     || (is_middleware(&root, p) && p.exists() != api_files.contains(p))
@@ -492,8 +501,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         // Open tabs' streams would hold the graceful shutdown.
         hub.close();
     };
-    srv.run(stop).await?;
+    let served = srv.run(stop).await;
     changes.abort();
+    site.inner().rust.stop();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rust).await;
+    served?;
     let r = reason.lock().await.take();
     Ok(match r {
         Some(name) => {

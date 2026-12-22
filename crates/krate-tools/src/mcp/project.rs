@@ -118,6 +118,27 @@ fn ts_http_methods(path: &str, src: &str) -> Option<Vec<String>> {
     Some(ms)
 }
 
+fn rel_has_helper(dir: &Path, file: &Path) -> bool {
+    file.strip_prefix(dir)
+        .is_ok_and(|r| r.components().any(|c| c.as_os_str().to_string_lossy().starts_with('_')))
+}
+
+/// The handlers of a Rust route file; none when `ANY` takes the rest.
+fn rust_http_methods(src: &str) -> Vec<String> {
+    let mut ms: Vec<String> = krate_build::rustapi::scan::top_level(src)
+        .functions
+        .into_iter()
+        .filter(|f| f.public)
+        .map(|f| f.name)
+        .collect();
+    if ms.iter().any(|m| m == "ANY") {
+        return Vec::new();
+    }
+    ms.retain(|m| HTTP_METHODS.contains(&m.as_str()));
+    ms.sort();
+    ms
+}
+
 /// Go's goHandlerRe: `func GET(` ... at the start of a line.
 fn go_http_methods(src: &str) -> Vec<String> {
     let mut ms: Vec<String> = src
@@ -176,6 +197,8 @@ impl Service {
                 let language = match ext.as_str() {
                     ".ts" | ".tsx" | ".js" | ".mjs" => "typescript",
                     ".go" => "go",
+                    // Folders of helper modules start with "_" too.
+                    ".rs" if !rel_has_helper(&abs, &p) => "rust",
                     _ => continue,
                 };
                 let rel = crate::paths::rel_slash(&self.root, &p);
@@ -205,6 +228,11 @@ impl Service {
                 {
                     if language == "go" {
                         let ms = go_http_methods(&data);
+                        if !ms.is_empty() {
+                            r.methods = ms;
+                        }
+                    } else if language == "rust" {
+                        let ms = rust_http_methods(&data);
                         if !ms.is_empty() {
                             r.methods = ms;
                         }
@@ -249,7 +277,7 @@ impl Service {
             "total": routes.len(),
             "routes": page,
             "nextCursor": next,
-            "note": "methods are read from named exports (TypeScript) or func GET/POST/... (Go); ALL means a default export or Handler serves every method",
+            "note": "methods are read from named exports (TypeScript) func GET/POST/... (Go) or pub fn GET/POST/... (Rust); ALL means a default export, Handler or ANY serves every method",
         }))
     }
 
