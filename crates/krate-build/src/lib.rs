@@ -1478,6 +1478,7 @@ impl Builder {
                     } else {
                         Vec::new()
                     },
+                    errors: Vec::new(),
                 });
             }
         };
@@ -1554,6 +1555,7 @@ impl Builder {
                 } else {
                     Vec::new()
                 },
+                errors: Vec::new(),
                 source: g.source,
             })
             .collect();
@@ -2008,6 +2010,7 @@ impl Builder {
                     slug,
                     source: r.source.clone(),
                     layouts: r.layouts.clone(),
+                    errors: r.errors.clone(),
                     html_file: r.html_file(path),
                     props,
                     pattern,

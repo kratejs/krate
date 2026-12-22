@@ -220,6 +220,15 @@ impl AppConfig {
     }
 }
 
+/// An `error.tsx` around a page: a boundary for what is thrown below it in
+/// the browser (see `js/error-boundary.js`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ErrorBoundary {
+    /// How many of the page's layouts are around it.
+    pub layouts: usize,
+    pub source: PathBuf,
+}
+
 /// A page of the app.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Page {
@@ -230,6 +239,9 @@ pub struct Page {
     pub source: PathBuf,
     /// Layout modules, outermost first.
     pub layouts: Vec<PathBuf>,
+    /// The error boundaries around it, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorBoundary>,
     /// The HTML file, relative to the output directory.
     pub html_file: String,
     /// The props the page component is rendered with, as a JSON object
@@ -425,6 +437,7 @@ pub fn discover_pages(pages_dir: &Path) -> (Vec<Page>, Vec<PathBuf>) {
             slug,
             source: f,
             layouts,
+            errors: Vec::new(),
             html_file,
             props: None,
             pattern: None,
@@ -469,6 +482,9 @@ pub struct IslandUse {
     /// waits with, as templates.
     #[serde(default)]
     pub waiting: Option<String>,
+    /// Only an error page of the page renders it.
+    #[serde(default)]
+    pub on_error: bool,
 }
 
 /// A page after compilation, before bundling.
@@ -546,6 +562,10 @@ pub struct CompiledPage {
     /// A module the page keeps has CSS signal styles.
     #[serde(default)]
     pub signal_styles: bool,
+    /// The page's error boundaries, when it has code that can throw in the
+    /// browser (see [`Page::errors`]).
+    #[serde(default)]
+    pub errors: Vec<ErrorBoundary>,
 }
 
 impl CompiledPage {
@@ -812,6 +832,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .map(|p| Page {
                 source: one(&p.source),
                 layouts: p.layouts.iter().map(one).collect(),
+                errors: p
+                    .errors
+                    .iter()
+                    .map(|e| ErrorBoundary {
+                        source: one(&e.source),
+                        ..e.clone()
+                    })
+                    .collect(),
                 ..p.clone()
             })
             .collect();
@@ -865,7 +893,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // Pages and layouts run on the Krate runtime whatever they import.
     let entries: BTreeSet<String> = pages
         .iter()
-        .flat_map(|p| p.layouts.iter().chain(std::iter::once(&p.source)))
+        .flat_map(|p| {
+            let errors = p.errors.iter().map(|e| &e.source);
+            p.layouts
+                .iter()
+                .chain(std::iter::once(&p.source))
+                .chain(errors)
+        })
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let compiler = Arc::new(
@@ -1347,6 +1381,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             }
             req.virtual_modules
                 .insert("krate:islands".into(), ISLANDS_JS.into());
+            if compiled.iter().any(|c| !c.errors.is_empty()) {
+                req.virtual_modules.insert(
+                    ERROR_BOUNDARY.into(),
+                    error_boundary_module(&manifest, &cfg.runtime_dist),
+                );
+            }
             for (id, code) in dedup.shared_modules {
                 req.virtual_modules.insert(id, code);
             }
@@ -2080,7 +2120,7 @@ fn compile_page_in<'a>(
         },
         _ => None,
     };
-    if let Some(c) = cache {
+    if let Some(c) = cache.as_deref_mut() {
         set.load_imports_cached(alloc, c, &ctx.tiers, &KrateLoader { tiers, compiler });
     } else {
         set.load_imports(alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
@@ -2142,6 +2182,30 @@ fn compile_page_in<'a>(
         _ => None,
     };
 
+    // The error pages around it are client code of its entry. They are not
+    // part of what it renders, and no reason to load an entry: whether it
+    // does is decided without them.
+    let own_modules = set.modules().len();
+    let mut error_ids = Vec::new();
+    for e in &page.errors {
+        let p = e.source.to_string_lossy().into_owned();
+        let Ok(src) = compiler.read(&p) else { continue };
+        let src = compiler.prepare(&p, src);
+        let added = match cache.as_deref_mut() {
+            Some(c) => set.add_cached_entry(alloc, c, &p, &src, &ctx.tiers),
+            None => set.add_entry(alloc, &p, &src, &ctx.tiers),
+        };
+        match added {
+            Ok(id) => error_ids.push(id),
+            Err(_) => diagnostics.extend(compiler.compile_path(&p).diagnostics.iter().cloned()),
+        }
+    }
+    if !error_ids.is_empty() {
+        let loader = KrateLoader { tiers, compiler };
+        set.load_added_imports(alloc, cache, &ctx.tiers, &loader, own_modules);
+    }
+    let mut error_modules = Vec::new();
+
     // Client modules (and their islands), for every module the page
     // reaches through Krate code.
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
@@ -2170,10 +2234,14 @@ fn compile_page_in<'a>(
         if reached.modules.contains(&i) && module_has_client_work(m.source, &c) {
             client_work_modules.insert(m.path.to_owned());
         }
+        diagnostics.extend(c.diagnostics.iter().cloned());
+        if i >= own_modules {
+            error_modules.push(m.path.to_owned());
+            continue;
+        }
         for i in &c.islands {
             islands.insert((i.module.clone(), i.start), i.clone());
         }
-        diagnostics.extend(c.diagnostics.iter().cloned());
         modules.push(m.path.to_owned());
     }
     // Go's composition rule: a client or static module cannot import a
@@ -2405,6 +2473,7 @@ fn compile_page_in<'a>(
                         cap: None,
                         id_prefix: None,
                         waiting: None,
+                        on_error: false,
                     });
                     Some(format!("<!--krate:island:{key}-->"))
                 };
@@ -2420,9 +2489,11 @@ fn compile_page_in<'a>(
                         None
                     }
                 };
+                let error_layouts: Vec<usize> = page.errors.iter().map(|e| e.layouts).collect();
                 let render_hooks_of = Hooks {
                     external: &external,
                     builtin: &builtin,
+                    errors: &error_layouts,
                 };
                 let (html, parts) = krate_renderer::html::render_document_parts(
                     ir.root,
@@ -2449,7 +2520,10 @@ fn compile_page_in<'a>(
                     loading_html = krate_renderer::html::render_document_parts(
                         lir.root,
                         HtmlOptions::default(),
-                        render_hooks_of,
+                        Hooks {
+                            errors: &[],
+                            ..render_hooks_of
+                        },
                         lir.page,
                         0,
                     )
@@ -2601,6 +2675,7 @@ fn compile_page_in<'a>(
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             })
             .collect();
         islands.clear();
@@ -2616,10 +2691,61 @@ fn compile_page_in<'a>(
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             });
         }
     }
     let _ = island_id;
+    // The error boundaries, on a page with code that can throw: its entry,
+    // or a Krate island of a server page.
+    let catches = !page.errors.is_empty()
+        && match &server_islands {
+            Some(a) => !a.krate_modules.is_empty(),
+            None => !client_static || !uses.is_empty(),
+        };
+    let mut stylesheets = reached.stylesheets;
+    let mut kept: Vec<String> = reached
+        .modules
+        .iter()
+        .map(|&i| set.get(i).path.to_owned())
+        .collect();
+    if catches {
+        modules.append(&mut error_modules);
+        let of_errors = crate::reach::reach(&set, &error_ids, tiers);
+        for &i in &of_errors.modules {
+            let path = set.get(i).path;
+            if kept.iter().all(|k| k != path) {
+                kept.push(path.to_owned());
+            }
+            if !modules.iter().any(|m| m == path) {
+                continue;
+            }
+            for island in &compiler.compile_path(path).islands {
+                if !uses.iter().any(|u| u.island.id == island.id) {
+                    uses.push(IslandUse {
+                        island: island.clone(),
+                        react_key: None,
+                        key: String::new(),
+                        props: None,
+                        cap: None,
+                        id_prefix: None,
+                        waiting: None,
+                        on_error: true,
+                    });
+                }
+            }
+        }
+        for s in of_errors.stylesheets {
+            if !stylesheets.contains(&s) {
+                stylesheets.push(s);
+            }
+        }
+    } else if !page.errors.is_empty() {
+        for n in 0..page.errors.len() {
+            body = body.replace(&krate_renderer::html::error_open(n), "");
+        }
+        body = body.replace(krate_renderer::html::ERROR_CLOSE, "");
+    }
     // Environment reads the static render ran into (KR8310): the HTML has
     // none of them. Those of browser code are found in the bundle.
     if !server_only && !request_time && server_islands.is_none() {
@@ -2656,11 +2782,12 @@ fn compile_page_in<'a>(
     CompiledPage {
         inputs,
         signal_styles: false,
-        reached: reached
-            .modules
-            .iter()
-            .map(|&i| set.get(i).path.to_owned())
-            .collect(),
+        reached: kept,
+        errors: if catches {
+            page.errors.clone()
+        } else {
+            Vec::new()
+        },
         page: page.clone(),
         body,
         head,
@@ -2684,7 +2811,7 @@ fn compile_page_in<'a>(
         client_static,
         loading_html,
         plugin_styles,
-        stylesheets: reached.stylesheets,
+        stylesheets,
     }
 }
 
@@ -3103,6 +3230,41 @@ fn is_change_callback(name: &str) -> bool {
         .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
+/// Error boundaries in the browser (`js/error-boundary.js`).
+const ERROR_BOUNDARY: &str = "krate:error-boundary";
+const ERROR_BOUNDARY_JS: &str = include_str!("js/error-boundary.js");
+
+/// The boundary module, its import from the runtime split into one from each
+/// module in `dist` that defines a name.
+fn error_boundary_module(manifest: &RuntimeManifest, dist: &Path) -> String {
+    let (head, code) = ERROR_BOUNDARY_JS
+        .split_once("} from 'krate:runtime';")
+        .expect("the boundary module imports from the runtime");
+    let (before, names) = head.rsplit_once("import {").expect("an import statement");
+    let mut out = before.to_owned();
+    for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let from = match manifest.module_of(name) {
+            Some(m) => dist.join(m).to_string_lossy().into_owned(),
+            None => crate::runtime_compat::SPECIFIER.to_owned(),
+        };
+        out.push_str(&format!("import {{ {name} }} from {from:?};\n"));
+    }
+    out + code
+}
+
+/// The imports of an entry whose page has error boundaries: `name` from
+/// their module, and the error pages (`E0`, outermost first).
+pub(crate) fn error_imports(c: &CompiledPage, name: &str) -> String {
+    let mut out = format!("import {{ {name} }} from {ERROR_BOUNDARY:?};\n");
+    for (i, e) in c.errors.iter().enumerate() {
+        out.push_str(&format!(
+            "import E{i} from {:?};\n",
+            e.source.to_string_lossy()
+        ));
+    }
+    out
+}
+
 /// The page's hydration entry: hydrates #root with its layouts and page,
 /// after telling the island hosts where their entries are.
 fn hydration_entry(
@@ -3130,6 +3292,9 @@ fn hydration_entry(
         "import Page from {:?};\n",
         c.page.source.to_string_lossy()
     ));
+    if !c.errors.is_empty() {
+        out.push_str(&error_imports(c, "ErrorBoundary"));
+    }
     if spa {
         out.push_str("import { disposeNode } from 'krate:runtime';\nexport function mount() {\n");
     }
@@ -3166,16 +3331,29 @@ fn hydration_entry(
         (None, Some(p)) => p.clone(),
         (None, None) => "{}".to_owned(),
     };
-    let mut root = format!("el(Page, {props})");
+    // The content below `layouts` layouts, in the error boundaries there.
+    let caught = |layouts: usize, mut root: String| {
+        for (i, _) in c
+            .errors
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.layouts == layouts)
+        {
+            root = format!("el(ErrorBoundary, {{ page: E{i}, content: () => {root} }})");
+        }
+        root
+    };
+    let mut root = caught(names.len(), format!("el(Page, {props})"));
     for (i, n) in names.iter().enumerate().rev() {
         let params = match c.layout_params.get(i) {
             Some(true) if c.page.pattern.is_some() => ", params: props.params",
             Some(true) => ", params: {}",
             _ => "",
         };
-        root = format!("el({n}, {{ children: {root}{params} }})");
+        root = caught(i, format!("el({n}, {{ children: {root}{params} }})"));
     }
-    let (component, props) = if names.is_empty() {
+    let (component, props) = if names.is_empty() && c.errors.is_empty() {
         ("Page", props.as_str())
     } else {
         out.push_str(&format!("const Root = () => {root};\n"));
@@ -3862,7 +4040,7 @@ fn write_page(
             let preload = c
                 .islands
                 .iter()
-                .any(|u| u.island.tier == tier && !u.island.deferred);
+                .any(|u| u.island.tier == tier && !u.island.deferred && !u.on_error);
             for s in out.static_closure(&f.path) {
                 if preload && !eager.contains(&s) {
                     eager.push(s.clone());
@@ -4150,6 +4328,7 @@ mod tests {
             slug: "p".into(),
             source: "p.tsx".into(),
             layouts: Vec::new(),
+            errors: Vec::new(),
             html_file: "p/index.html".into(),
             props: Some(serde_json::json!({ "params": params }).to_string()),
             pattern: pattern.map(str::to_owned),

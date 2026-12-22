@@ -1850,6 +1850,7 @@ mod tests {
                 pages.join("_layout.tsx"),
                 pages.join("(g)/blog/_layout.tsx"),
             ],
+            errors: Vec::new(),
             html_file: "blog/alpha/index.html".into(),
             props: None,
             pattern: Some("/blog/[slug]".into()),

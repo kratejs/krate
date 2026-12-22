@@ -126,3 +126,8 @@ export function krateRenderDeps(read) {
   deps.ready = () => setReady(true);
   return deps;
 }
+
+// Those releases hold no onMount callback back that a wrapper has to keep.
+export function krateMountGate() {
+  return (component, run) => run();
+}

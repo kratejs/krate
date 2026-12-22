@@ -186,7 +186,7 @@ impl<'a> ModuleSet<'a> {
         tiers: &TierConfig,
         loader: &dyn SourceLoader,
     ) {
-        self.load_imports_inner(alloc, None, tiers, loader);
+        self.load_imports_inner(alloc, None, tiers, loader, 0);
     }
 
     /// Like [`Self::load_imports`], reusing parsed modules from `cache`.
@@ -197,7 +197,21 @@ impl<'a> ModuleSet<'a> {
         tiers: &TierConfig,
         loader: &dyn SourceLoader,
     ) {
-        self.load_imports_inner(alloc, Some(cache), tiers, loader);
+        self.load_imports_inner(alloc, Some(cache), tiers, loader, 0);
+    }
+
+    /// Loads what the entries added since the set had `from` modules reach.
+    /// The modules before are loaded: they only follow what the new ones
+    /// import from them.
+    pub fn load_added_imports(
+        &mut self,
+        alloc: &'a Allocator,
+        cache: Option<&mut ModuleCache<'a>>,
+        tiers: &TierConfig,
+        loader: &dyn SourceLoader,
+        from: usize,
+    ) {
+        self.load_imports_inner(alloc, cache, tiers, loader, from);
     }
 
     fn load_imports_inner(
@@ -206,10 +220,12 @@ impl<'a> ModuleSet<'a> {
         mut cache: Option<&mut ModuleCache<'a>>,
         tiers: &TierConfig,
         loader: &dyn SourceLoader,
+        from: usize,
     ) {
-        let mut queue: VecDeque<usize> = (0..self.modules.len()).collect();
+        let mut queue: VecDeque<usize> = (from..self.modules.len()).collect();
         let mut in_queue: FxHashSet<usize> = queue.iter().copied().collect();
-        let mut needed: Vec<Needed> = vec![Needed::All; self.modules.len()];
+        let mut needed: Vec<Needed> = vec![Needed::Names(FxHashSet::default()); from];
+        needed.resize(self.modules.len(), Needed::All);
         let mut cost = self.modules.iter().map(|m| module_cost(m)).sum::<usize>();
         let mut failed: FxHashSet<String> = FxHashSet::default();
         let mut linked: FxHashSet<(usize, String)> = FxHashSet::default();
