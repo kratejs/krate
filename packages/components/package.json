@@ -59,6 +59,7 @@
     "./menu-bar": "./src/menu-bar/menu-bar.tsx",
     "./multi-select": "./src/multi-select/multi-select.tsx",
     "./navigation-menu": "./src/navigation-menu/navigation-menu.tsx",
+    "./number-field": "./src/number-field/number-field.tsx",
     "./otp-field": "./src/otp-field/otp-field.tsx",
     "./pagination": "./src/pagination/pagination.tsx",
     "./password-toggle-field": "./src/password-toggle-field/password-toggle-field.tsx",

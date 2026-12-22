@@ -53,6 +53,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `Label` | Form label | `disabled`, `required` |
 | `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`/`Form.ErrorSummary`) | `action` (a URL or a server action), `method` |
 | `FileUpload` | File input with a drop area, previews and checks | `label`, `description`, `maxSize`, `maxFiles`, `onFilesChange`, `onReject`, `progress`, `texts` |
+| `NumberField` | Number input with step buttons and locale formatting | `value`, `defaultValue`, `min`, `max`, `step`, `locale`, `formatOptions`, `label`, `onValueChange`, `decreaseLabel`, `increaseLabel` |
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
@@ -155,6 +156,7 @@ same components are fully keyboard operable:
 | `Switch`, `Checkbox` | Space toggles (a native checkbox) | `role=switch` on the Switch input, named by `label`; both submit under `name`/`value` |
 | `Select` | Enter, Space or the arrows on the button open it and focus the search field; Up/Down/Home/End move the active option, Enter chooses, Escape closes and returns to the button, Tab closes | button `role=combobox`; search field `role=combobox` with `aria-activedescendant`; options `role=option` |
 | `MultiSelect` | Typing or Up/Down open the list; Up/Down move, Enter adds or removes, Escape closes, Tab leaves. Backspace in an empty field removes the last tag; Left at the start of the field moves to the tags, where Left/Right/Home/End move and Delete, Backspace, Enter or Space remove | field `role=combobox` with `aria-activedescendant`; list `role=listbox` with `aria-multiselectable`; tags are a named list; changes are announced |
+| `NumberField` | Up/Down one step, Page Up/Page Down ten, Home/End to `min`/`max`; Enter settles the value and submits the form | `role=spinbutton` with `aria-valuenow`, `aria-valuetext`, `aria-valuemin`, `aria-valuemax` |
 | `Command` | Up/Down/Home/End move the active option (kept in view), Enter chooses (ignored while an IME is composing) | input `role=combobox`, `aria-expanded` follows the results, `aria-activedescendant` |
 | `ContextMenu` | The trigger is focusable; the ContextMenu key or Shift+F10 opens the menu on its first item; Up/Down/Home/End move, Enter/Space choose, Escape closes and returns to the trigger | panel `role=menu`; items `role=menuitem`, `aria-disabled` for disabled ones |
 | `Tooltip`, `HoverCard` | Shown on focus and hover; Escape hides them; the pointer can move onto the tip. `asChild` on the trigger describes a real button or link without a second tab stop | trigger `aria-describedby` the content (`role=tooltip`; `role=group` for the card) |
@@ -358,6 +360,27 @@ Each chosen value is posted as its own `tags` entry, so the server reads them wi
 `formData.getAll('tags')`. `max` limits the number, `required` asks for at least one,
 and `texts` translates what is shown and announced. Choosing needs JavaScript; for a
 form that must work without it, use checkboxes.
+
+### Number field
+
+```tsx
+<NumberField
+  name="price"
+  label="Price"
+  defaultValue={1234.5}
+  min={0}
+  step={0.5}
+  locale="de-DE"
+  formatOptions={{ style: 'currency', currency: 'EUR' }}
+/>
+```
+
+The field shows `1.234,50 €` and reads what is typed in the same way; the form gets
+the plain `1234.5`. A value outside `min` and `max` moves to the nearest limit when
+the field is left, and text that is no number gives way to the last value. The
+language is the page's `lang` unless `locale` is set. Steps count from `min`, and
+holding a button repeats. Until the script runs, and without it, it is a native
+number input.
 
 ## Controlling overlays
 

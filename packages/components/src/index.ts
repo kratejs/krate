@@ -59,3 +59,4 @@ export * from './sidebar/sidebar';
 export * from './command/command-dialog';
 export * from './file-upload/file-upload';
 export * from './multi-select/multi-select';
+export * from './number-field/number-field';

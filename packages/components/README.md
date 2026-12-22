@@ -54,7 +54,7 @@ at build time. Importing from the root pulls in `tokens.css`; override
   `Badge`, `Code`, `Aside`, `Alert`, `FileTree`, `Steps`, `Tabs`, `Table`,
   `Breadcrumb`, `Pagination`, `ThemeToggle`, `Skeleton`, `Separator`, `ScrollArea`, `Avatar`.
 - Form controls: `Input`, `Textarea`, `Label`, `Form`, `Checkbox`, `RadioGroup`,
-  `Switch`, `Slider`, `Select`, `FileUpload`, `OTPField`, `PasswordToggleField`, `Toggle`,
+  `Switch`, `Slider`, `Select`, `NumberField`, `FileUpload`, `OTPField`, `PasswordToggleField`, `Toggle`,
   `ToggleGroup`.
 - Overlays and navigation: `Accordion`, `Collapsible`, `Dialog`, `AlertDialog`,
   `Sheet`, `Popover`, `Tooltip`, `HoverCard`, `DropdownMenu`, `ContextMenu`,
