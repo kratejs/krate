@@ -280,3 +280,124 @@ export default function Scene() {
     let plain = krate_renderer::client::compile_module("page.tsx", src).unwrap();
     assert!(!plain.code.contains("sceneChildren"), "{}", plain.code);
 }
+
+fn compiled(src: &str) -> String {
+    krate_renderer::client::compile_module("page.tsx", src)
+        .unwrap_or_else(|e| panic!("{e:#?}"))
+        .code
+        .replace(['\n', '\t'], "")
+}
+
+/// State is created once per mount, whatever its initial value reads: a
+/// prop, a value computed on every render or other state.
+#[test]
+fn state_is_created_once_whatever_its_initial_value_reads() {
+    let code = compiled(
+        r#"import { createSignal, createReducer, createMemo, createResource, createDeferredValue } from "@krate/runtime";
+import * as krate from "@krate/runtime";
+export function C(props) {
+  const size = props.size * 2;
+  const [v, setV] = createSignal(props.start);
+  const only = createSignal(size)[0];
+  const [r, act] = createReducer((s, a) => s + a, props.start);
+  const twice = createMemo(() => v() + props.start);
+  const [d] = createResource(props.id, load);
+  const later = createDeferredValue(() => props.start);
+  const [n] = krate.createSignal(props.start);
+  const cells = props.names.map((name) => createSignal(name));
+  return <p title={twice()}>{v()}{only()}{r()}{d()}{d.loading ? 1 : 2}{later()}{n()}{cells[0][0]()}</p>;
+}
+const load = (id) => fetch(id);"#,
+    );
+    for want in [
+        "const [v, setV] = createSignal(props.start);",
+        "const only = createSignal(size())[0];",
+        "const [r, act] = createReducer((s, a) => s + a, props.start);",
+        "const twice = createMemo(() => v() + props.start);",
+        "const [d] = createResource(() => $$init(props.id), load);",
+        "const later = createDeferredValue(() => props.start);",
+        "const [n] = krate.createSignal(props.start);",
+        "const cells = props.names.map((name) => createSignal(name));",
+        "() => d.loading",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+}
+
+/// A project function that creates state is called once too, wherever it is
+/// declared, and so is a call in a part of the component that runs again.
+#[test]
+fn functions_that_create_state_are_called_once() {
+    let src = r#"import { createSignal } from "@krate/runtime";
+import { createCounter } from "./counter";
+const createField = (start) => { const [v, set] = createSignal(start); return { v, set }; };
+function createForm(props) { return { name: createField(props.name) }; }
+const format = (n) => String(n);
+export function C(props) {
+  const form = createForm(props);
+  const count = createCounter(props.start);
+  const text = format(props.start);
+  if (props.off) return null;
+  return <p>{form.name.v()}{count.n()}{text}</p>;
+}
+export function useField(props) { return createField(props.name); }"#;
+    let imported =
+        std::collections::BTreeSet::from([krate_renderer::client::created_by("createCounter")]);
+    let code =
+        krate_renderer::client::compile_module_with(Path::new(""), "page.tsx", src, &imported)
+            .expect("compile")
+            .code;
+    for want in [
+        "const form = createForm(props);",
+        "const count = createCounter(props.start);",
+        "const text = $krateDerived(() => format(props.start)",
+        "return createField(props().name);",
+        "form.name.v()",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+    let late = compiled(
+        r#"import { createMemo, createSignal } from "@krate/runtime";
+export function C(props) {
+  if (!props.on) { console.log("off"); return null; }
+  const first = props.start + 1;
+  const [v, setV] = createSignal(first);
+  const twice = createMemo(() => first * v());
+  for (const n of props.names) createSignal(n);
+  return <button onClick={() => setV("x")}>{twice()}</button>;
+}"#,
+    );
+    for want in [
+        "= $$keep();",
+        "(() => createSignal(first));",
+        "const twice = createMemo(() => first * v());",
+        ") createSignal(n);",
+    ] {
+        assert!(late.contains(want), "missing {want:?} in {late}");
+    }
+}
+
+/// A helper that returns markup renders again with what it reads.
+#[test]
+fn a_render_helper_is_not_state() {
+    let code = compiled(
+        r#"import { createSignal } from "@krate/runtime";
+function row(label) { const [v] = createSignal(1); return <p>{label}{v()}</p>; }
+export function C(props) { const r = row(props.label); return <div>{r}</div>; }"#,
+    );
+    assert!(code.contains("$krateDerived(() => row(props.label)"), "{code}");
+}
+
+#[test]
+fn state_creating_exports_are_found() {
+    let src = "import { createSignal } from '@krate/runtime';\nimport { inner } from './inner';\nexport const createA = (v) => createSignal(v);\nfunction b(v) { return { a: createA(v) }; }\nexport { b as createB };\nexport function createC(v) { return inner(v); }\nexport function plain(v) { return () => createA(v); }\nexport function useIt(v) { return createSignal(v); }\n";
+    let e = krate_renderer::client::reactive_exports("a.ts", src);
+    assert_eq!(
+        e.names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["createA()", "createB()"]
+    );
+    assert_eq!(
+        e.calls,
+        [("createC".to_owned(), "./inner".to_owned(), "inner".to_owned())]
+    );
+}

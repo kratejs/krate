@@ -1,0 +1,56 @@
+// steps.mjs <dist> <json>: serves a dist directory and runs a script per
+// page, `[[path, [step, ...]], ...]`. A step is ["click", selector],
+// ["fill", selector, text], ["mark", selector] (a property on the element)
+// or ["read"], which records the text of every [data-t] element, the value
+// of its fields and whether it is marked. Prints what each page read and
+// its errors; the first reading is the server's HTML with no JavaScript.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(new URL('../../../../package.json', import.meta.url));
+const playwright = require('playwright');
+const dist = process.argv[2];
+const pages = JSON.parse(process.argv[3]);
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (p.endsWith('/')) p += 'index.html';
+  const f = path.join(dist, p);
+  if (!f.startsWith(dist) || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' });
+  fs.createReadStream(f).pipe(res);
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch();
+const read = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-t]')].map((e) => [
+  e.dataset.t,
+  (e.localName === 'button' ? e.textContent : e.value ?? e.textContent) + (e.marked ? '*' : ''),
+])));
+const out = {};
+for (const [route, steps] of pages) {
+  const plain = await browser.newContext({ javaScriptEnabled: false });
+  const still = await plain.newPage();
+  await still.goto(base + route);
+  const reads = [await read(still)];
+  await plain.close();
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
+  await page.goto(base + route);
+  await page.waitForLoadState('networkidle');
+  for (const [step, selector, value] of steps) {
+    if (step === 'click') await page.click(selector, { timeout: 5000 });
+    else if (step === 'fill') await page.fill(selector, value, { timeout: 5000 });
+    else if (step === 'mark') await page.evaluate((s) => { document.querySelector(s).marked = true; }, selector);
+    else { await page.waitForTimeout(50); reads.push(await read(page)); }
+  }
+  out[route] = { reads, errors };
+  await page.close();
+}
+await browser.close();
+server.close();
+process.stdout.write(JSON.stringify(out));

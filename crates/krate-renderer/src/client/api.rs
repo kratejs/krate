@@ -6,6 +6,8 @@ use oxc_semantic::Scoping;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
+use super::state::Creates;
+
 /// A known API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Api {
@@ -175,6 +177,9 @@ pub struct ApiImports {
     /// Router hooks imported from the runtime (Go's routerHooks): their
     /// results are getters, read like a custom hook's.
     router_hooks: rustc_hash::FxHashSet<SymbolId>,
+    /// Functions that create state, imported from the runtime or another
+    /// Krate package.
+    creators: FxHashMap<SymbolId, Creates>,
 }
 
 /// The runtime hooks whose results follow the URL (Go's routerHooks).
@@ -237,6 +242,16 @@ impl ApiImports {
                 if let Some(sym) = local.symbol_id.get() {
                     out.by_symbol.insert(sym, kind);
                     if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                        && let imported = s.imported.name()
+                        && let Some(c) = if runtime {
+                            Creates::runtime(imported.as_str())
+                        } else {
+                            Creates::package(src, imported.as_str())
+                        }
+                    {
+                        out.creators.insert(sym, c);
+                    }
+                    if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
                         && !src.starts_with("react")
                         && !src.starts_with("preact")
                     {
@@ -265,6 +280,29 @@ impl ApiImports {
     /// Whether `sym` is a runtime router hook ([`ROUTER_HOOKS`]).
     pub fn is_router_hook(&self, sym: SymbolId) -> bool {
         self.router_hooks.contains(&sym)
+    }
+
+    /// What a function imported from a Krate package creates.
+    pub fn creates(&self, sym: SymbolId) -> Option<Creates> {
+        self.creators.get(&sym).copied()
+    }
+
+    /// What calling `callee` creates: `createSignal(..)` or, through a
+    /// namespace, `krate.createSignal(..)`.
+    pub fn creator_of(&self, scoping: &Scoping, callee: &Expression<'_>) -> Option<Creates> {
+        let symbol = |e: &Expression<'_>| match e.without_parentheses() {
+            Expression::Identifier(id) => {
+                scoping.get_reference(id.reference_id.get()?).symbol_id()
+            }
+            _ => None,
+        };
+        match callee.without_parentheses() {
+            Expression::StaticMemberExpression(m) => {
+                (self.kind(symbol(&m.object)?)? == ImportKind::Namespace)
+                    .then(|| Creates::runtime(m.property.name.as_str()))?
+            }
+            e => self.creates(symbol(e)?),
+        }
     }
 
     pub fn kind(&self, sym: SymbolId) -> Option<ImportKind> {

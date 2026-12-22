@@ -636,6 +636,13 @@ export function init(v) {
   return typeof v === 'function' ? v() : v;
 }
 
+/** State a region creates: made on its first run, kept with the component. */
+export function keep() {
+  const owner = krateGetOwner();
+  let made;
+  return (make) => (made ||= [untrack(() => withOwner(owner, make))])[0];
+}
+
 // Refs. The runtime attaches an element's ref once the element is in the
 // document with its children (krateRefsBatch), and a ref callback is a
 // scope: effects it creates live until the ref detaches.

@@ -966,7 +966,8 @@ impl ClientCompiler {
     }
 
     /// The local names `source` imports that are module-level signal or
-    /// memo getters of the project modules they come from.
+    /// memo getters of the project modules they come from, and as `name()`
+    /// the functions that create state (see `client::created_by`).
     fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
         use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
         let mut out = BTreeSet::new();
@@ -992,18 +993,24 @@ impl ClientCompiler {
             }
             let exports = self.reactive_exports_of(&target, 0);
             for s in d.specifiers.iter().flatten() {
-                if let ImportDeclarationSpecifier::ImportSpecifier(s) = s
-                    && exports.contains(s.imported.name().as_str())
-                {
-                    out.insert(s.local.name.to_string());
+                let ImportDeclarationSpecifier::ImportSpecifier(s) = s else {
+                    continue;
+                };
+                let (imported, local) = (s.imported.name(), s.local.name.as_str());
+                if exports.contains(imported.as_str()) {
+                    out.insert(local.to_owned());
+                }
+                if exports.contains(&client::created_by(imported.as_str())) {
+                    out.insert(client::created_by(local));
                 }
             }
         }
         out
     }
 
-    /// The module-level signal and memo getters the project module at
-    /// `path` exports, its re-exports followed (cached).
+    /// The module-level signal and memo getters and the state creating
+    /// functions the project module at `path` exports, its re-exports and
+    /// the functions it calls followed (cached).
     fn reactive_exports_of(&self, path: &str, depth: usize) -> Arc<BTreeSet<String>> {
         if let Some(e) = self.reactive_exports.lock().expect("reactive").get(path) {
             return e.clone();
@@ -1015,6 +1022,16 @@ impl ClientCompiler {
         {
             let found = krate_renderer::client::reactive_exports(path, &source);
             names = found.names;
+            for (exported, spec, imported) in found.calls {
+                if let Some(target) = self.tiers.resolve(path, &spec)
+                    && !in_node_modules(&target)
+                    && self
+                        .reactive_exports_of(&target, depth + 1)
+                        .contains(&client::created_by(&imported))
+                {
+                    names.insert(client::created_by(&exported));
+                }
+            }
             for (spec, list) in found.reexports {
                 let Some(target) = self.tiers.resolve(path, &spec) else {
                     continue;
@@ -1027,6 +1044,9 @@ impl ClientCompiler {
                     None => names.extend(inner.iter().cloned()),
                     Some(pairs) => {
                         for (imported, exported) in pairs {
+                            if inner.contains(&client::created_by(&imported)) {
+                                names.insert(client::created_by(&exported));
+                            }
                             if inner.contains(&imported) {
                                 names.insert(exported);
                             }

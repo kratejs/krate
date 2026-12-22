@@ -1494,7 +1494,8 @@ impl<'a> Lower<'a, '_> {
                     other => {
                         let body = other.into_expression();
                         self.list_row_root = true;
-                        let body = self.child(body);
+                        // The component's setup cannot keep state per row.
+                        let body = self.runs_once(|lw| lw.child(body));
                         self.list_row_root = false;
                         a.body = ArrowFunctionBody::from(body);
                     }

@@ -24,6 +24,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::api::{Api, ApiImports, ImportKind, is_hook_name};
 use super::build::Gen;
 use super::scan::{RenderFns, RenderKind};
+use super::state::{Creates, Creators};
 
 /// How a binding is read in compiled code.
 #[derive(Debug)]
@@ -90,8 +91,14 @@ pub(crate) struct Lower<'a, 's> {
     pub contexts: &'s FxHashSet<SymbolId>,
     pub binds: FxHashMap<SymbolId, Bind<'a>>,
     pub frames: Vec<Frame<'a>>,
-    /// IDs allocated once in the current render body's setup.
-    nested_ids: Option<Vec<Statement<'a>>>,
+    /// IDs allocated once in the current render body's setup, and the
+    /// state its re-run parts keep.
+    pub(super) nested_ids: Option<Vec<Statement<'a>>>,
+    /// The calls that create state.
+    pub creators: Creators,
+    /// Whether the code being lowered runs again when what it reads
+    /// changes: state it creates is kept from the first run.
+    pub(super) reruns: bool,
     pub runtime: BTreeSet<&'static str>,
     pub client: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
@@ -184,6 +191,8 @@ impl<'a, 's> Lower<'a, 's> {
             binds: FxHashMap::default(),
             frames: Vec::new(),
             nested_ids: None,
+            creators: Creators::default(),
+            reruns: false,
             runtime: BTreeSet::new(),
             client: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -542,6 +551,7 @@ impl<'a, 's> Lower<'a, 's> {
         out: &mut Vec<Statement<'a>>,
     ) {
         let outer_ids = self.nested_ids.replace(Vec::new());
+        let outer_reruns = std::mem::take(&mut self.reruns);
         let split = stmts
             .iter()
             .position(is_render_control)
@@ -619,6 +629,7 @@ impl<'a, 's> Lower<'a, 's> {
             self.setup_statement(s, out);
         }
         self.render_tail(kind, tail, out);
+        self.reruns = outer_reruns;
         let ids = std::mem::replace(&mut self.nested_ids, outer_ids).expect("render body");
         if !ids.is_empty() {
             out.splice(0..0, ids);
@@ -755,9 +766,11 @@ impl<'a, 's> Lower<'a, 's> {
         mut group: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
-        for s in group.iter_mut() {
-            self.visit_statement(s);
-        }
+        self.runs_again(|lw| {
+            for s in group.iter_mut() {
+                lw.visit_statement(s);
+            }
+        });
         let (name, result) = if let [sym] = vars {
             let name = self.scoping.symbol_name(*sym);
             self.binds.insert(*sym, Bind::Getter);
@@ -985,6 +998,7 @@ impl<'a, 's> Lower<'a, 's> {
                 // set up once synchronously during component setup.
                 if let Expression::CallExpression(c) = es.expression.without_parentheses()
                     && (self.imports.is_lifecycle_call(self.scoping, &c.callee)
+                        || self.creates(&c.callee).is_some()
                         || matches!(
                             c.callee.without_parentheses(),
                             Expression::Identifier(id) if is_hook_name(id.name.as_str())
@@ -1011,7 +1025,7 @@ impl<'a, 's> Lower<'a, 's> {
     /// A statement React runs on every render: it runs now and again
     /// whenever the component would re-render.
     fn render_statement(&mut self, mut s: Statement<'a>, out: &mut Vec<Statement<'a>>) {
-        self.visit_statement(&mut s);
+        self.runs_again(|lw| lw.visit_statement(&mut s));
         let triggers = self.render_triggers();
         let read = self.g.expr_stmt(self.g.call(triggers, vec![]));
         let body = self.g.arrow_block(&[], vec![read, s]);
@@ -1098,9 +1112,27 @@ impl<'a, 's> Lower<'a, 's> {
             out.push(self.g.declare(kind, d.id.take_in(&self.g), call));
             return;
         }
-        if !is_fn && self.is_dynamic(&init) && kind == VariableDeclarationKind::Const {
-            // A value React recomputes on every render.
+        let dynamic = !is_fn && self.is_dynamic(&init);
+        if dynamic
+            && kind == VariableDeclarationKind::Const
+            && let Some(creates) = self.creates_state(&init)
+        {
+            // State lives as long as the component: its initial value is
+            // read once, whatever changes later.
+            if creates == Creates::Resource {
+                self.live_source(&mut init);
+            }
             let init = self.lowered(init);
+            if matches!(creates, Creates::Resource | Creates::Function) {
+                // Its properties (`data.loading`) may read signals.
+                self.bind_live(&d.id);
+            }
+            out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+            return;
+        }
+        if dynamic && kind == VariableDeclarationKind::Const {
+            // A value React recomputes on every render.
+            let init = self.runs_again(|lw| lw.lowered(init));
             let thunk = self.thunk(init);
             let triggers = self.render_triggers();
             let derived = self.rt("krateDerived");
@@ -1210,9 +1242,11 @@ impl<'a, 's> Lower<'a, 's> {
         if kind == RenderKind::Hook {
             // A hook with early returns: the result is derived.
             let mut stmts = tail;
-            for s in stmts.iter_mut() {
-                self.visit_statement(s);
-            }
+            self.runs_again(|lw| {
+                for s in stmts.iter_mut() {
+                    lw.visit_statement(s);
+                }
+            });
             let body = self.g.arrow_block(&[], stmts);
             let triggers = self.render_triggers();
             let derived = self.rt("krateDerived");
@@ -1223,9 +1257,11 @@ impl<'a, 's> Lower<'a, 's> {
         // and renders what they return.
         let mut stmts = tail;
         self.render_returns = self.render_returns.saturating_add(1);
-        for s in stmts.iter_mut() {
-            self.visit_statement(s);
-        }
+        self.runs_again(|lw| {
+            for s in stmts.iter_mut() {
+                lw.visit_statement(s);
+            }
+        });
         self.render_returns -= 1;
         let body = self.g.arrow_block(&[], stmts);
         let dyn_ = self.cl("dyn");
@@ -1267,6 +1303,10 @@ impl<'a, 's> Lower<'a, 's> {
                 return self.g.call(derived, vec![result]);
             }
         }
+        // `return createSignal(start)`: the state itself.
+        if self.creates_state(&e).is_some() {
+            return self.lowered(e);
+        }
         let constant = matches!(
             e.without_parentheses(),
             Expression::ArrowFunctionExpression(_)
@@ -1279,7 +1319,7 @@ impl<'a, 's> Lower<'a, 's> {
         if constant {
             return self.lowered(e);
         }
-        let e = self.lowered(e);
+        let e = self.runs_again(|lw| lw.lowered(e));
         let thunk = self.thunk(e);
         let triggers = self.render_triggers();
         let derived = self.rt("krateDerived");
@@ -1580,7 +1620,30 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
         self.fn_depth_in_render -= 1;
     }
 
+    fn visit_variable_declarator(&mut self, d: &mut VariableDeclarator<'a>) {
+        if let Some(init) = &mut d.init
+            && self.keep_state(init, true)
+        {
+            return;
+        }
+        walk_mut::walk_variable_declarator(self, d);
+    }
+
     fn visit_statement(&mut self, s: &mut Statement<'a>) {
+        // Each turn of a loop creates its own.
+        if self.reruns
+            && matches!(
+                s,
+                Statement::ForStatement(_)
+                    | Statement::ForInStatement(_)
+                    | Statement::ForOfStatement(_)
+                    | Statement::WhileStatement(_)
+                    | Statement::DoWhileStatement(_)
+            )
+        {
+            self.runs_once(|lw| walk_mut::walk_statement(lw, s));
+            return;
+        }
         match s {
             Statement::ClassDeclaration(c) => {
                 if let Some(pure) = self.fns.classes.get(&c.span.start).copied()
@@ -1735,7 +1798,7 @@ impl<'a> Lower<'a, '_> {
                     *e = self.g.call(f, vec![v]);
                     return true;
                 }
-                false
+                self.keep_state(e, false)
             }
         }
     }
