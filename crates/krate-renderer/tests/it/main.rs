@@ -8,6 +8,7 @@ mod browser_differential;
 mod client_snapshots;
 mod determinism;
 mod features;
+mod live_values;
 mod nojs;
 mod trimmed_runtime;
 mod w4b_spread_el;

@@ -326,7 +326,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     are `createSignal(.., krateHookState)`/`createReducer`, render values are
     `krateDerived` getters with the component's re-render triggers, effects
     are `createEffectDeps` hook effects (errors guarded to error boundaries),
-    reads of reactive bindings become getter calls, destructured props stay
+    reads of reactive bindings become getter calls, property reads on a
+    resource stay reads wherever it went (`client/live.rs` follows it through
+    aliases, functions and imports), destructured props stay
     live reads of the props object, custom hooks take getter arguments and
     return derived values. Class components run on the runtime's class
     controller (`__krateClass`).

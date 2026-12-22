@@ -30,7 +30,7 @@ use super::scan::{RenderFns, RenderKind};
 pub(crate) enum Bind<'a> {
     /// A getter: `x` is read as `x()`.
     Getter,
-    /// An object read as is whose properties are live (props).
+    /// A value read as is whose properties are live (props, a resource).
     Source,
     /// A destructured prop: `x` is read as `obj.key` (with its default).
     Prop {
@@ -116,6 +116,8 @@ pub(crate) struct Lower<'a, 's> {
     /// Module-level signal and memo getters, declared here or imported:
     /// a call to one is a reactive read.
     pub reactive: FxHashSet<SymbolId>,
+    /// Resources and what holds them.
+    pub live: super::live::LiveValues,
     /// Bindings imported from packages (not compiled here).
     pub package_imports: FxHashSet<SymbolId>,
     /// Local functions listed in a hook's dependency array.
@@ -197,6 +199,7 @@ impl<'a, 's> Lower<'a, 's> {
             row_functions: FxHashMap::default(),
             local_imports: FxHashSet::default(),
             reactive: FxHashSet::default(),
+            live: Default::default(),
             package_imports: FxHashSet::default(),
             dep_functions: FxHashSet::default(),
             ref_symbols: FxHashSet::default(),
@@ -1056,6 +1059,27 @@ impl<'a, 's> Lower<'a, 's> {
             self.bind_props_pattern(&pat, obj, out);
             return;
         }
+        // A resource is made once; its properties are read where they are
+        // used.
+        let reads = self.live.pattern_reads(self.scoping, &d.id, &init);
+        if kind == VariableDeclarationKind::Const
+            && (reads || self.live.gives_object(self.scoping, &init))
+            && self.is_made_once(&init)
+        {
+            if reads {
+                let value = self.fresh("live");
+                let base = self.fresh("d");
+                self.bind_pattern_from(&d.id, base, Vec::new());
+                let init = self.lowered(init);
+                out.push(self.g.const_decl(value.as_str(), init));
+                let get = self.thunk(self.g.id(value.as_str()));
+                out.push(self.g.const_decl(base.as_str(), get));
+            } else {
+                let init = self.lowered(init);
+                out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+            }
+            return;
+        }
         // A function React re-creates on every render and an effect or memo
         // depends on: a new identity whenever the component re-renders.
         if is_fn
@@ -1098,6 +1122,45 @@ impl<'a, 's> Lower<'a, 's> {
         }
         let init = self.lowered(init);
         out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+    }
+
+    /// Whether an initializer with a live value gives the same one for the
+    /// component's whole life: a call without changing arguments (what a
+    /// callback reads does not count), or a path to one that is.
+    fn is_made_once(&self, init: &Expression<'a>) -> bool {
+        match init.without_parentheses() {
+            Expression::Identifier(id) => self.symbol_of(id).is_none_or(|s| {
+                !self.mutable.contains(&s)
+                    && !self.fns.mutable_locals.contains(&s)
+                    && matches!(self.binds.get(&s), None | Some(Bind::Source))
+            }),
+            Expression::StaticMemberExpression(m) => self.is_made_once(&m.object),
+            Expression::ComputedMemberExpression(m) => {
+                (m.static_property_name().is_some()
+                    || matches!(m.expression, Expression::NumericLiteral(_)))
+                    && self.is_made_once(&m.object)
+            }
+            Expression::CallExpression(c) => {
+                self.is_made_once(&c.callee)
+                    && c.arguments.iter().enumerate().all(|(i, a)| {
+                        match a.as_expression().map(|e| e.without_parentheses()) {
+                            Some(
+                                Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_),
+                            ) => true,
+                            // Its options are read once.
+                            Some(_)
+                                if i == 2 && self.live.makes_resource(self.scoping, &c.callee) =>
+                            {
+                                true
+                            }
+                            Some(e) => !self.is_dynamic(e),
+                            None => false,
+                        }
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// The statements from the first one that can return: the render.
@@ -1285,6 +1348,22 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
         if self.lw.class_depth > 0 {
             self.found = true;
         }
+    }
+    fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+        self.found |=
+            self.lw
+                .live
+                .is_live_read(self.lw.scoping, &m.object, Some(m.property.name.as_str()));
+        walk::walk_static_member_expression(self, m);
+    }
+    fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+        let name = m.static_property_name();
+        self.found |= self.lw.live.is_live_read(
+            self.lw.scoping,
+            &m.object,
+            name.as_ref().and_then(|n| n.as_str()),
+        );
+        walk::walk_computed_member_expression(self, m);
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
         let callee_root = match c.callee.without_parentheses() {
