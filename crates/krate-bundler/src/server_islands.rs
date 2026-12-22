@@ -915,6 +915,7 @@ fn server_request_in(
             }
         }
     }
+    crate::actions::add_island_proxies(req, cfg);
     req.contexts = Some(std::sync::Arc::new(ids));
 }
 

@@ -2693,6 +2693,32 @@ a rule that cannot be used is reported instead of skipped in silence, a 502
 says which target failed, and a path that climbs out of its prefix (also
 encoded) is a 400.
 
+### Server actions called on the server
+
+A server bundle holds a `"use server"` module as written, plus one call that
+marks its functions with their id, URL and `bind` (`krate:server-action`,
+`krate_bundler::actions`), so a server component that calls one runs it in the
+render. Browser bundles, and the Preact and React islands a server bundle
+renders, keep the proxies. The server form of an inline action is the function
+itself; its captured values are sealed when a form or a client component reads
+the URL, not when it is declared. Go gives server components the proxy.
+
+### Fallback templates: metadata and static hosts
+
+`generateMetadata` of a template (its own or a layout's) runs in the static
+evaluator with placeholders, `async` and `await` taken out. When it only writes
+its params the tags are in the file (`__KRATE_PARAMURL_` in URLs); when it
+examines one, or the evaluator cannot tell, the route renders per request, like
+a page that does. For a host that runs no code (`Builder::static_host`: gh-pages,
+`--static-only`, `output: "static"`, a platform that cannot run the project) such
+a route stays a file and the build warns with its name.
+
+### Active links in the browser
+
+`js/router.js` marks the links of the document when it starts and after a
+navigation, and has `mark(el)`, which the runtime's `<Link>` and the islands' one
+call for each link they make.
+
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.

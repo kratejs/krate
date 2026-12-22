@@ -376,7 +376,9 @@ full-page navigations (`refresh()` reloads, `prefetch()` resolves immediately).
   `data-krate-active="exact"`; links to an ancestor segment (`/docs` on
   `/docs/intro`, never `/docs-old`) get `data-krate-active="segment"`. These
   attributes are stamped into static and server-rendered HTML as well as updated
-  on client navigations, so zero-JavaScript pages mark the active link too.
+  on client navigations, so zero-JavaScript pages mark the active link too. A
+  `<Link>` that first appears in the browser (in a menu that opens, say) is marked
+  once the router has loaded. An `aria-current` you set yourself is kept.
 - **Forms**: same-origin `GET` forms navigate client-side with the form fields as
   the query string. Add `data-krate-reload` to a form to opt out; forms with file
   inputs are left to the browser.

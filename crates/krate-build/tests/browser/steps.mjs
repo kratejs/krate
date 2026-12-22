@@ -3,8 +3,8 @@
 // page, `[[path, [step, ...]], ...]`. A step is ["click", selector],
 // ["click-force", selector] (a click by script),
 // ["fill", selector, text], ["mark", selector] (a property on the element)
-// (["hover", selector], ["size", width, height] and ["eval", expression],
-// whose value is recorded)
+// (["hover", selector], ["size", width, height], ["eval", expression], whose
+// value is recorded, and ["until", expression], which waits until it is truthy)
 // or ["read"], which records the text of every [data-t] element, the value
 // of its fields and whether it is marked. Prints what each page read and
 // its errors; the first reading is the server's HTML with no JavaScript.
@@ -50,11 +50,12 @@ for (const [route, steps] of pages) {
   await page.goto(base + route);
   await page.waitForLoadState('networkidle');
   for (const [step, selector, value] of steps) {
-    if (step === 'click') await page.click(selector, { timeout: 5000 });
+    if (step === 'click') await page.click(selector, { timeout: 20000 });
     // As a script or an assistive tool does: also what takes no pointer.
     else if (step === 'click-force') await page.evaluate((q) => document.querySelector(q).click(), selector);
-    else if (step === 'fill') await page.fill(selector, value, { timeout: 5000 });
-    else if (step === 'hover') await page.hover(selector, { timeout: 5000 });
+    else if (step === 'fill') await page.fill(selector, value, { timeout: 20000 });
+    else if (step === 'hover') await page.hover(selector, { timeout: 20000 });
+    else if (step === 'until') await page.waitForFunction(selector, null, { timeout: 20000 }).catch(() => errors.push(`never: ${selector}`));
     else if (step === 'size') await page.setViewportSize({ width: selector, height: value });
     else if (step === 'eval') reads.push(await page.evaluate(selector));
     else if (step === 'mark') await page.evaluate((s) => { document.querySelector(s).marked = true; }, selector);

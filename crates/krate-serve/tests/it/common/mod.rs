@@ -16,9 +16,7 @@ use krate_serve::{BuiltSite, ServeOptions, Server};
 use tokio::sync::oneshot;
 
 pub fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 /// Whether the prerequisites (a built runtime, node) are there; panics
@@ -426,4 +424,30 @@ pub async fn chunks(url: &str) -> (Res, Vec<(Duration, Bytes)>) {
 
 pub fn slow_ms() -> u64 {
     SLOW_MS
+}
+
+/// Runs the steps of each case in each engine (see browser/route_params.mjs).
+pub async fn drive(
+    addr: std::net::SocketAddr,
+    base: &str,
+    engines: &str,
+    cases: &serde_json::Value,
+) {
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let out = tokio::process::Command::new("node")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/route_params.mjs"))
+            .arg(format!("http://{addr}{base}"))
+            .arg(engine)
+            .arg(cases.to_string())
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            out.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let problems: Vec<String> = serde_json::from_slice(&out.stdout).expect("result");
+        assert!(problems.is_empty(), "{engine}:\n{}", problems.join("\n"));
+    }
 }

@@ -92,6 +92,23 @@ describe('<Link> in the browser', () => {
     expect(inBrowser(props)).toEqual(onServer(props));
   });
 
+  it('shows the client router each link of the site, with its URL', async () => {
+    const key = Symbol.for('krate.router');
+    const seen: (string | null)[] = [];
+    (globalThis as any)[key] = { mark: (el: Element) => seen.push(el.getAttribute('href')) };
+    try {
+      const [to, setTo] = createSignal('/a');
+      (ClientLink as any)({ href: () => to(), children: 'x' });
+      setTo('/b');
+      await Promise.resolve();
+      inBrowser({ href: 'https://example.com' });
+      h('a', { href: '/plain' }, 'x');
+      expect(seen).toEqual(['/app/a', '/app/b']);
+    } finally {
+      delete (globalThis as any)[key];
+    }
+  });
+
   it('adds the base path once', () => {
     expect(inBrowser({ href: '/a' }).href).toBe('/app/a');
     expect(inBrowser({ href: '/app/a' }).href).toBe('/app/a');

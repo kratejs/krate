@@ -2599,7 +2599,17 @@ impl SourceTransform for ServerTransform {
             Some(out) => Some(Ok(out)),
             None => defined.or_else(|| sealed.clone()).map(Ok),
         };
-        style.keyed(path, sealed.as_deref().unwrap_or(original), out)
+        let out = style.keyed(path, sealed.as_deref().unwrap_or(original), out);
+        let marks = self
+            .compiler
+            .tiers
+            .actions()
+            .and_then(|r| r.server_marks(path));
+        match (marks, out) {
+            (Some(m), None) => Some(Ok(format!("{source}{m}"))),
+            (Some(m), Some(Ok(text))) => Some(Ok(text + &m)),
+            (_, out) => out,
+        }
     }
 }
 

@@ -129,6 +129,14 @@ static pages from a platform target, pass `--static-only`:
 krate deploy --target netlify --static-only
 ```
 
+A dynamic page that [looks its params up](/docs/features/typed-routes/) renders per
+request for the URLs `generateStaticParams` does not list, which is a server feature
+too: on Vercel, Netlify and Cloudflare a site with such a page is deployed with a
+function. With `--static-only` and on `gh-pages` it stays a static site. The build
+then names the page in a warning: the file for its unlisted URLs has placeholders,
+which the browser replaces only on a page with client code, and the host needs a
+rewrite to serve that file. List the params in `generateStaticParams` to have a real page for each.
+
 Server-only folders under `dist/.krate/` are removed from the output of every
 platform target so they cannot be uploaded.
 

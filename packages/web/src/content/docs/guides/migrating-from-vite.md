@@ -13,7 +13,7 @@ routes and the plugins.
 
 The biggest difference is that Krate renders every page to HTML when it builds.
 Visitors see the page before any script has run, but your components also run
-where there is no `window`. See [Browser-only code](#browser-only-code).
+where there is no `window`. See [Browser-only code](#4-browser-only-code).
 
 | Vite | Krate |
 |------|-------|
@@ -276,7 +276,7 @@ Test components in a real browser against the built site; see
 ## Check the result
 
 1. `krate build` ends without errors.
-2. The search for an empty root in [step 4](#browser-only-code) finds nothing.
+2. The search for an empty root in [step 4](#4-browser-only-code) finds nothing.
 3. `krate serve`, then open each route directly and through a link.
 4. Reload a page that keeps state in the URL or in `localStorage`.
 

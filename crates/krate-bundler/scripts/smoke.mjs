@@ -78,6 +78,8 @@ const probe = `<script>(() => {
   };
 })();</script>`;
 
+// The longest wait for a condition: a slow machine is no failure.
+const LIMIT = 20000;
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
 // Serve the fixture API handlers alongside the static build.
@@ -166,7 +168,7 @@ for (const pg of plan.pages) {
     Object.assign(rec, a || {});
     for (const s of pg.steps || []) {
       try {
-        if (s.click) await page.click(s.click, { timeout: 3000 });
+        if (s.click) await page.click(s.click, { timeout: LIMIT });
         else if (s.reload) await page.reload({ waitUntil: "networkidle" });
         else if (s.caught) {
           const [error, diagnostic] = rec.errors;
@@ -176,19 +178,19 @@ for (const pg of plan.pages) {
             rec.errors.splice(0, 2);
           } else rec.failures.push("missing caught error in " + s.boundary);
         }
-        else if (s.fill) await page.fill(s.fill, s.value, { timeout: 3000 });
+        else if (s.fill) await page.fill(s.fill, s.value, { timeout: LIMIT });
         else if (s.type) {
-          await page.click(s.type, { timeout: 3000 });
+          await page.click(s.type, { timeout: LIMIT });
           await page.keyboard.type(s.keys, { delay: 20 });
         }
-        else if (s.wait) await page.waitForSelector(s.wait, { timeout: 5000 });
-        else if (s.until) await page.waitForFunction(s.until, null, { timeout: 5000 });
+        else if (s.wait) await page.waitForSelector(s.wait, { timeout: LIMIT });
+        else if (s.until) await page.waitForFunction(s.until, null, { timeout: LIMIT });
         else if (s.text !== undefined) {
-          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent === want; }, [s.text, s.is], { timeout: 3000 }).catch(() => {});
+          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent === want; }, [s.text, s.is], { timeout: LIMIT }).catch(() => {});
           const got = await page.$eval(s.text, (e) => e.textContent);
           if (got !== s.is) rec.failures.push(`${s.text}: ${JSON.stringify(got)} != ${JSON.stringify(s.is)}`);
         } else if (s.contains !== undefined) {
-          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent.includes(want); }, [s.contains, s.has], { timeout: 3000 }).catch(() => {});
+          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent.includes(want); }, [s.contains, s.has], { timeout: LIMIT }).catch(() => {});
           const got = await page.$eval(s.contains, (e) => e.textContent);
           if (!got.includes(s.has)) rec.failures.push(`${s.contains}: ${JSON.stringify(got)} lacks ${JSON.stringify(s.has)}`);
         } else if (s.count !== undefined) {

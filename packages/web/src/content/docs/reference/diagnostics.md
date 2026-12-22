@@ -1106,8 +1106,6 @@ An external package island contains a component declared in the page module. The
 
 The island has no build-time props, uses a browser-only API, or could not be rendered by Preact during the build. Its placeholder is emitted without server-rendered markup and the client mounts it after the island chunk loads. Pass build-time initial values or keep the island client-only intentionally.
 
-In an async page or layout, a component whose module cannot be bundled for the server is left to the browser too. The warning names the module and what the server lacks; the page's other components keep their server HTML.
-
 ### KR8009
 
 **Island asset could not be built**

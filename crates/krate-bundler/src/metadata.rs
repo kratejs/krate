@@ -558,8 +558,15 @@ fn head_part_with_flags(
     // Matches Go's pageMetadataHeadFor: a per-request page (SSR/ISR or an
     // unexpanded dynamic route) whose chain exports `generateMetadata`
     // resolves its metadata chain per request on the server, not at build time.
+    // A fallback template keeps what generateMetadata writes with the
+    // placeholders, when it does no more than that.
+    let generates = flags_list.iter().any(|f| f.generate_metadata);
     let skip_dynamic_meta = per_request || page.route.contains('[');
-    if skip_dynamic_meta && flags_list.iter().any(|f| f.generate_metadata) {
+    let template = (skip_dynamic_meta && generates && !per_request)
+        .then(|| crate::app::page_route(page))
+        .flatten()
+        .filter(krate_ir::PageRoute::is_template);
+    if skip_dynamic_meta && generates && template.is_none() {
         return None;
     }
     let last_idx = segs.len().saturating_sub(1);
@@ -574,6 +581,13 @@ fn head_part_with_flags(
             let pre_gen = (i == last_idx && flags.generate_metadata)
                 .then_some(precomputed_page_gen)
                 .flatten();
+            let filled = match &template {
+                Some(route) if flags.generate_metadata => Some(crate::params::template_metadata(
+                    path, route, params, &acc.md, tiers, compiler, hosts,
+                )?),
+                _ => None,
+            };
+            let pre_gen = filled.is_some().then_some(&filled).or(pre_gen);
             let (m, viewport) = if let Some(pre) = pre_gen {
                 let vp = if flags.viewport {
                     let script = script.get_or_insert_with(|| ScriptEnv {
@@ -642,8 +656,67 @@ fn head_part_with_flags(
         return None;
     }
     acc.feed_twitter();
+    if template.is_some() {
+        let html = render(&acc.md, &acc.templates(), Some(&template_path(&page.route)));
+        return Some(crate::app::mark_url_placeholders(&html));
+    }
     let pathname = &page.route;
     Some(render(&acc.md, &acc.templates(), Some(pathname)))
+}
+
+/// A route's pattern with the placeholders of its params.
+fn template_path(route: &str) -> String {
+    let segment = |s: &str| match crate::app::route_param(s) {
+        Some((name, _)) => format!("{}{name}__", krate_ir::PARAM_PLACEHOLDER),
+        None => s.to_owned(),
+    };
+    route.split('/').map(segment).collect::<Vec<_>>().join("/")
+}
+
+/// Whether a fallback template's `generateMetadata` (its own or a layout's)
+/// is right only with the request's params.
+pub(crate) fn template_needs_request(
+    page: &Page,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+    hosts: Option<&dyn crate::sources::HostProvider>,
+    cfg: &crate::app::AppConfig,
+) -> bool {
+    let flags_of = |path: &Path| {
+        let name = path.to_string_lossy();
+        let Ok(source) = compiler.read(&name) else {
+            return MetadataExportFlags::default();
+        };
+        krate_frontend::graph::parse_module(&name, &compiler.prepare(&name, source))
+            .map(|info| MetadataExportFlags::from_info(&info))
+            .unwrap_or_default()
+    };
+    if !segments(page, None)
+        .iter()
+        .any(|s| s.module.is_some_and(|m| flags_of(m).generate_metadata))
+    {
+        return false;
+    }
+    let params = page
+        .props
+        .as_deref()
+        .and_then(|p| serde_json::from_str::<Value>(p).ok())
+        .and_then(|p| p.get("params").cloned())
+        .unwrap_or_else(|| serde_json::json!({}));
+    head_part_with_flags(
+        page,
+        &flags_of,
+        false,
+        &params,
+        None,
+        None,
+        tiers,
+        compiler,
+        hosts,
+        &cfg.script_env,
+        Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+    )
+    .is_none()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
