@@ -3,7 +3,14 @@
 //!
 //! Nothing here opens files, sockets or windows.
 
+pub mod chrome;
 pub mod error;
+pub mod ids;
+pub mod manifest;
+pub mod permission;
+pub mod route;
+pub mod transport;
 pub mod wire;
+pub mod worker;
 
 pub use error::HostError;

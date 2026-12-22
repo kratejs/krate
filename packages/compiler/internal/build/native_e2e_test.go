@@ -112,9 +112,14 @@ func e2eCheckBaked(t *testing.T, appDir string) {
 	}
 }
 
-// e2eBuildShell compiles cmd/krate-shell from this checkout.
+// e2eBuildShell compiles cmd/krate-shell from this checkout, or returns the
+// binary KRATE_E2E_SHELL names, which is how the same tests run against the
+// Rust shell.
 func e2eBuildShell(t *testing.T, dir string) string {
 	t.Helper()
+	if bin := os.Getenv("KRATE_E2E_SHELL"); bin != "" {
+		return bin
+	}
 	bin := filepath.Join(dir, "krate-shell")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"

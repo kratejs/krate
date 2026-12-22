@@ -30,10 +30,12 @@ it there. Such a row says `partial (mac/win: ...)`.
 | Update feed, archives, signatures | `updater`, `krate-update-v1`, `krate-patch-v1` | An app updated by the Go tooling can move to a build made by the Rust tooling. |
 | Crash report files | `crashreport` | Same JSON files and directory, because Go host children write there too. |
 
-The `KRATE_SHELL` variable selects the shell in Go's own end-to-end tests
-(`packages/compiler/internal/build/native_e2e_*_test.go`). They are the
-acceptance suite for the Rust shell: same example apps, same page scripts,
-other binary.
+Go's end-to-end tests (`packages/compiler/internal/build/native_e2e_*_test.go`)
+are the acceptance suite for the Rust shell: same example apps, same page
+scripts, other binary. They compile the Go shell in one helper, `e2eBuildShell`,
+which returns the binary named by `KRATE_E2E_SHELL` instead when that is set.
+Tests that link Go plugins or Go host code into a shell of their own do not go
+through it and need counterparts in Rust.
 
 ## 2. Crates
 
@@ -175,14 +177,14 @@ the code of its stage.
 | A stream opens only from the view that started it | `scheme::stream` | `TestStreamCannotBeOpenedByAnotherView` | open |
 | Signal gates see the native identity | `scheme::signals` | `TestSignalGateSeesTheNativeIdentity` | open |
 | Window and view ids are claimed in one step | `sdk::windows` | `TestViewCannotSquatTheNextWindowID`, `TestConcurrentViewIDsKeepTheirScope` | open |
-| A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | open |
-| Worker environments cannot inject code | `sdk::worker` | `TestStartRefusesLoaderAndShellEnv` | open |
+| A child window's scope is a subset of its opener's | `proto::permission` | `TestWindowOpenScopes`, `TestViewScopes` | partial (the rule and its test; `window.open` is open) |
+| Worker environments cannot inject code | `proto::worker` | `TestStartRefusesLoaderAndShellEnv` | partial (the rule and its test; the supervisor is open) |
 | A distributed app refuses `--dev` and other app directories | `krate-shell::cli` | `TestDistributedShellRefusesDevAndForeignApps` | open |
 | Single-instance socket is not in shared `/tmp` | `sdk::app` | `TestLongPathAvoidsTheSharedTempDir` | open |
 | Static paths cannot leave the assets | `scheme::files` | `TestStaticRejectsTraversal` | open |
 | `fs` paths are resolved before the root check | `sdk::fs` | `TestTraversalIsDenied`, `TestSymlinkEscapeIsDenied`, `TestJunctionEscapeIsDenied` | open |
 | Browser mode: token, host check, same-origin check | `krate-shell::browser` | `TestGuardRejectsCrossOriginCookieRequests` | open |
-| Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | open |
+| Loopback transport needs its token, compared in constant time | `proto::transport` | `TestTCPHandshake`, `TestGuardEmptyTokenRejects` | partial (the rule and its test; the server is open) |
 | App views navigate only on the app origin | platform layers | `TestAllowedNavigation`, `TestGUINavigationLock` | open |
 | Remote views cannot reach the app | `platform::remote`, `sdk::remote` | `TestRemoteDecide`, `TestRemoteViewsHaveNoScope`, `TestGUIRemoteCannotReachApp` | open |
 | Update files: signature binds app, target, version, hash | `proto::update` | `TestSignatureGoodBadWrongKey`, `TestRelabeledOlderArtifactRefused` | open |
@@ -199,7 +201,7 @@ the code of its stage.
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
 | Wire codec, frames, golden vectors | `wire` | `wire/*_test.go` | done (`krate-native-proto/tests/golden.rs`) |
-| `app.json` parsing and validation | `shell/manifest.go` | `shell_test`, `permissions_test`, `icon_test` | open |
+| `app.json` parsing and validation | `shell/manifest.go` | `shell_test`, `permissions_test`, `icon_test` | done (`krate-native-proto/tests/manifest.rs`) |
 | Static files, SPA fallbacks, 404, CSP | `scheme/static.go`, `shell/match.go` | `scheme/static_test.go` | open |
 | Calls: batches, errors, cancel, panics | `scheme/call.go` | `scheme/call_test.go` | open |
 | Streams | `scheme/stream.go` | `scheme/stream_test.go` | open |
@@ -311,7 +313,7 @@ the code of its stage.
    the dev control channel. First measurement against Go.
 3. The JS host, host children and the private SDK socket.
 4. SDK areas in the order of the table above, each with its Linux capability.
-   After each batch, the matching Go end-to-end test runs with `KRATE_SHELL`.
+   After each batch, the matching Go end-to-end test runs with `KRATE_E2E_SHELL`.
 5. The CLI: `init`, `check`, `build`, `dev`, `test`; then `--release`,
    packaging, signing and updates; then `doctor`, `profile`, `plugin`.
 6. macOS and Windows layers, and the CI jobs that run the GUI tests there.
