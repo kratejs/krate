@@ -288,7 +288,7 @@ system yet.
 | cookies and site data | 5 | `sdk/cookies` | `NativeE2EPageGUI` | done (`krate-native-platform/tests/it/cookies.rs`) | partial (CI) | partial (CI) |
 | page (print, PDF, find, zoom, capture) | 8 | `sdk/page` | `page_test`, `GUIPage` | done (`krate-native-platform/tests/it/contents.rs`; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) | partial (CI; the print dialog needs a hand) |
 | media and permission prompts | 12 | `sdk/media` | `manager_test`, `NativeE2EMediaGUI` | done (`krate-native-platform/tests/it/permissions.rs` with devices WebKit makes up; the camera portal against one of the test) | partial (CI; a real camera and the questions of the system need a hand) | partial (CI; the picker for the screen needs a hand) |
-| port | 5 | `sdk/port` | `broker_test` | open | open | open |
+| port | 5 | `sdk/port` | `broker_test` | done | partial (CI) | partial (CI) |
 | worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | open | open | open |
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | open | open | open |
 | automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | open | open | open |

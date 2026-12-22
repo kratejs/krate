@@ -22,6 +22,7 @@ pub mod notify;
 pub mod os;
 pub mod page;
 pub mod permission;
+pub mod port;
 pub mod shortcut;
 pub mod topic;
 pub mod tray;
@@ -37,7 +38,7 @@ use krate_native_proto::wire::{Payload, Value, from_value};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::registry::{Access, Ctx, Registration};
+use crate::registry::{Access, Ctx, Emitter, Registration};
 
 /// The arguments of one call, read in order.
 pub struct Args {
@@ -134,6 +135,19 @@ where
     Registration::func(id, access(id), move |ctx, args| {
         let f = f.clone();
         async move { f(ctx, Args::new(id, &args)?).await }
+    })
+}
+
+/// An operation that answers with many values.
+pub fn stream<F, Fut>(id: &'static str, f: F) -> Registration
+where
+    F: Fn(Ctx, Args, Emitter) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = HostResult<()>> + Send + 'static,
+{
+    let f = std::sync::Arc::new(f);
+    Registration::stream(id, access(id), move |ctx, args, out| {
+        let f = f.clone();
+        async move { f(ctx, Args::new(id, &args)?, out).await }
     })
 }
 

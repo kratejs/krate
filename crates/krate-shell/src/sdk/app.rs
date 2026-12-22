@@ -241,7 +241,7 @@ fn supports(desk: &Desk, capability: &str) -> bool {
     let wayland = cfg!(target_os = "linux")
         && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     match capability {
-        "window" => true,
+        "window" | "port" => true,
         // A Wayland compositor decides these by itself.
         "window:alwaysOnTop" | "window:position" => native && !wayland,
         "window:fullscreen" | "window:frameless" | "window:release" | "dialog" | "menu"

@@ -201,6 +201,7 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<Sdk, String> {
     areas.extend(sdk::tray::area(&tray));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
+    areas.extend(sdk::port::area(&desk.ports));
     areas.extend(app::area(&launched, &notify, &tray, &shortcuts));
     Ok((desk, launched, notify, sdk::all(areas)))
 }

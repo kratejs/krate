@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use super::downloads::Downloads;
 use super::fs::Scope;
 use super::media::Media;
+use super::port::Ports;
 use super::shortcut::Handles;
 use super::topic::Topic;
 use crate::windows::{ViewInfo, Windows};
@@ -36,6 +37,7 @@ pub struct Desk {
     pub find_events: Arc<Topic>,
     pub downloads: Downloads,
     pub media: Media,
+    pub ports: Arc<Ports>,
     pub shortcut_events: Arc<Topic>,
     pub shortcuts: Handles,
 }
@@ -95,6 +97,7 @@ impl Desk {
             find_events: Topic::new(),
             downloads: Downloads::default(),
             media,
+            ports: Ports::new(windows.clone()),
             windows,
             shortcut_events: Topic::new(),
             shortcuts: Handles::default(),
@@ -186,6 +189,7 @@ impl Desk {
     /// Drops what a window or view had that is gone.
     fn gone(&self, id: &str) {
         self.media.forget(id);
+        self.ports.drop_owner(id);
     }
 
     /// Takes the platform's events, on the main thread. Pages hear of a view
