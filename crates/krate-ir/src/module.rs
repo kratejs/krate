@@ -122,7 +122,7 @@ impl<'a> Module<'a> {
     pub fn col_of(&self, offset: u32) -> usize {
         let end = (offset as usize).min(self.source.len());
         let line_start = self.source[..end].rfind('\n').map_or(0, |i| i + 1);
-        self.source[line_start..end].chars().count() + 1
+        self.source[line_start..end].encode_utf16().count() + 1
     }
 
     /// 1-based line of an offset.

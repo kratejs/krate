@@ -2077,3 +2077,40 @@ fn a_build_reports_its_phases() {
         assert!(seen.contains(phase), "{phase} is not in {seen:?}");
     }
 }
+
+/// The message points at the specifier, not at the statement.
+#[test]
+fn an_unresolved_import_points_at_its_specifier() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("unresolved");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/about.tsx",
+        "import {\n  a,\n} from './gone';\nexport { b } from \"../gone too\";\nexport default function A() { return <h1>{a}</h1>; }\n",
+    );
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+        .0
+        .expect("config");
+    let failure = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .err()
+        .expect("the build fails");
+    let mut at: Vec<_> = failure
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR1002")
+        .map(|d| (d.line, d.col, d.message.as_str()))
+        .collect();
+    at.sort();
+    assert_eq!(
+        at,
+        [
+            (3, 8, "could not resolve \"./gone\""),
+            (4, 19, "could not resolve \"../gone too\""),
+        ]
+    );
+}

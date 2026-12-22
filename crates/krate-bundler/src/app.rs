@@ -2144,7 +2144,11 @@ fn compile_page_in<'a>(
                 };
                 let d = Diagnostic::error(format!("could not resolve {:?}", r.specifier))
                     .with_code("KR1002")
-                    .with_span(m.path, m.line_of(r.start) as i64, m.col_of(r.start) as i64)
+                    .with_span(
+                        m.path,
+                        m.line_of(r.specifier_start) as i64,
+                        m.col_of(r.specifier_start) as i64,
+                    )
                     .with_hint(hint);
                 // A lazy import that is missing fails when it runs.
                 diagnostics.push(if dynamic {
