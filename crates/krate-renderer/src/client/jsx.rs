@@ -548,6 +548,15 @@ impl<'a> Lower<'a, '_> {
                     props.push(self.g.prop(&name, self.thunk(x)));
                     continue;
                 }
+                "defaultValue" if tag == "textarea" && dynamic => {
+                    // As on an input, a new default reaches the element: a
+                    // form action resets the field to it.
+                    let x = self.lowered(x);
+                    let untrack = self.rt("untrack");
+                    text_child = Some(self.g.call(untrack, vec![self.thunk(self.clone_expr(&x))]));
+                    props.push(self.g.prop(&name, self.thunk(x)));
+                    continue;
+                }
                 "defaultValue" if tag == "textarea" || tag == "select" => {
                     let x = self.lowered(x);
                     if tag == "textarea" {
