@@ -120,6 +120,14 @@ fn use_reads_a_plain_value_as_itself() {
 }
 
 #[test]
+fn use_reads_a_plain_value_as_itself() {
+    let out = html(
+        "import { use } from 'react';\nfunction Item({ params }) { const { id } = use(params); return <b>{id}</b>; }\nexport default function P() { return <Item params={{ id: 'x' }} />; }",
+    );
+    assert_eq!(out, "<b>x</b>");
+}
+
+#[test]
 fn catch_all_params_are_lists() {
     let route = PageRoute {
         pathname: "/shop/a/b".into(),

@@ -239,6 +239,14 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page of an `error.tsx`. The server renders it without `reset`,
+    /// and answers with its prerendered file when a render fails.
+    pub(crate) fn is_error_page(&self) -> bool {
+        Path::new(&self.html_file)
+            .file_name()
+            .is_some_and(|f| f == "500.html")
+    }
+
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
     /// match no route, so no link is the current page on it.
     pub fn is_status_page(&self) -> bool {
@@ -264,6 +272,16 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
     /// Sanitized SVG for icons that can mount in the browser.
     fn client_icon(&self, _name: &str) -> Option<serde_json::Value> {
         None
+    }
+
+    /// An icon for the server bundle of `pages` (see the `server_icons`
+    /// module): Ok(None) without icons, Err when it does not exist.
+    fn server_icon(
+        &self,
+        _pages: &[&Page],
+        _name: &str,
+    ) -> Result<Option<crate::ServerIcon>, String> {
+        Ok(None)
     }
 
     /// Take responsibility for a final, minified document in this generation.

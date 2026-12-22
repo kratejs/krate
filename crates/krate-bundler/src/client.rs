@@ -563,8 +563,9 @@ pub struct ClientCompiler {
         std::sync::RwLock<rustc_hash::FxHashMap<(String, u64), Arc<crate::islands::Extracted>>>,
     /// The client components of modules outside a page's module set, by
     /// path (see `server_islands::outside_client`).
-    pub(crate) outside_clients:
-        std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<BTreeSet<String>>>>,
+    pub(crate) outside_clients: std::sync::RwLock<
+        rustc_hash::FxHashMap<String, Arc<BTreeMap<String, crate::prop_events::Needs>>>,
+    >,
 }
 
 impl ClientCompiler {

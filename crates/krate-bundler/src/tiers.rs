@@ -609,6 +609,16 @@ impl TierAnalyzer {
         self.imports_of(path).targets.clone()
     }
 
+    /// The static imports of a module: (resolved path, names imported).
+    pub(crate) fn static_imports(&self, path: &str) -> Vec<(String, Vec<String>)> {
+        self.imports_of(path).imports.clone()
+    }
+
+    /// Whether a module starts with "use client".
+    pub(crate) fn is_client_module(&self, path: &str) -> bool {
+        self.imports_of(path).client
+    }
+
     /// Reports whether `path` directly imports React/Preact or any `node_modules`
     /// package with a non-Krate tier other than `lucide-react` (which server
     /// components render directly).
