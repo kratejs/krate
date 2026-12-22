@@ -216,7 +216,8 @@ fn config_options(e: &Expression<'_>) -> Vec<String> {
             return None;
         };
         let key = p.key.static_name()?;
-        match (&*key, p.value.get_inner_expression()) {
+        let key = key.as_str()?;
+        match (key, p.value.get_inner_expression()) {
             ("ssr" | "isr" | "streaming", Expression::BooleanLiteral(b)) if b.value => {
                 Some(format!("config = {{ {key}: true }}"))
             }

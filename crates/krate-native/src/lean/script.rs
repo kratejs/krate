@@ -166,9 +166,7 @@ fn length(e: &Expression<'_>) -> Option<usize> {
 
 fn property<'o, 'a>(o: &'o ObjectExpression<'a>, name: &str) -> Option<&'o Expression<'a>> {
     o.properties.iter().find_map(|p| match p {
-        ObjectPropertyKind::ObjectProperty(p)
-            if !p.computed && p.key.is_specific_static_name(name) =>
-        {
+        ObjectPropertyKind::ObjectProperty(p) if p.key.is_specific_static_name(name) => {
             Some(&p.value)
         }
         _ => None,
@@ -178,7 +176,7 @@ fn property<'o, 'a>(o: &'o ObjectExpression<'a>, name: &str) -> Option<&'o Expre
 /// A text that is written in the code. The holes of a template are spaces.
 fn text<'e>(e: &'e Expression<'_>) -> Option<Cow<'e, str>> {
     match e.get_inner_expression() {
-        Expression::StringLiteral(s) => Some(Cow::Borrowed(&*s.value)),
+        Expression::StringLiteral(s) => s.value.as_str().map(Cow::Borrowed),
         Expression::TemplateLiteral(t) => {
             let parts: Vec<&str> = t.quasis.iter().map(|q| &*q.value.raw).collect();
             Some(Cow::Owned(parts.join(" ")))
@@ -189,7 +187,7 @@ fn text<'e>(e: &'e Expression<'_>) -> Option<Cow<'e, str>> {
 
 fn attribute_text<'e>(a: &'e JSXAttribute<'_>) -> Option<Cow<'e, str>> {
     match a.value.as_ref()? {
-        JSXAttributeValue::StringLiteral(s) => Some(Cow::Borrowed(&*s.value)),
+        JSXAttributeValue::StringLiteral(s) => s.value.as_str().map(Cow::Borrowed),
         _ => text(expression(a)?),
     }
 }
@@ -289,7 +287,9 @@ impl Scan<'_> {
             let Statement::ImportDeclaration(import) = statement else {
                 continue;
             };
-            let from = &*import.source.value;
+            let Some(from) = import.source.value.as_str() else {
+                continue;
+            };
             if from.starts_with("@fontsource") {
                 let line = line_of(&self.f.text, import.span.start as usize);
                 self.found
@@ -372,7 +372,7 @@ impl Scan<'_> {
                 continue;
             };
             let size = || match a.value.as_ref()? {
-                JSXAttributeValue::StringLiteral(s) => size_in(&s.value),
+                JSXAttributeValue::StringLiteral(s) => size_in(s.value.as_str()?),
                 _ => size_of(expression(a)?),
             };
             match a.name.as_identifier().map(|n| &*n.name) {

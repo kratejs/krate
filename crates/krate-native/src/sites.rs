@@ -76,7 +76,10 @@ impl Site<'_> {
         let Some(body) = self.fun.block() else {
             return "";
         };
-        let first = body.directives.first().map(|d| &*d.expression.value);
+        let first = body
+            .directives
+            .first()
+            .and_then(|d| d.expression.value.as_str());
         match first.map(str::trim) {
             Some("@host") => "host",
             Some("@build") => "build",

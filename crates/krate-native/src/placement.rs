@@ -29,7 +29,7 @@ use oxc_semantic::Semantic;
 use oxc_span::{GetSpan, Span};
 use rayon::prelude::*;
 
-use crate::project::{Project, SourceFile, is_go, is_host_file_name, is_script};
+use crate::project::{Project, SourceFile, is_go, is_host_file_name, is_script, names_of};
 use crate::sites::{Site, collect, is_host_mark};
 
 pub const DIRECTIVE: &str = "@host";
@@ -265,10 +265,12 @@ fn analyze_file(project: &Project<'_>, f: &SourceFile) -> Found {
         let whole = whole.map(|(source, _)| source);
         let sites = collect(parsed.program, tiers);
         let mut funcs = Vec::new();
+        let mut names = None;
         for site in &sites {
             funcs.extend(host_function(f, site, whole, &listed, &mut found));
             if !site.top && whole.is_none() && site.is_host() && !site.is_component() {
-                let errors = captures(f, &parsed.semantic, site, &sites);
+                let names = names.get_or_insert_with(|| names_of(parsed.program));
+                let errors = captures(f, names, site, &sites);
                 found.errors.extend(errors);
             }
         }

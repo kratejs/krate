@@ -8,6 +8,8 @@ use krate_diag::Diagnostic;
 use krate_frontend::parse::{ParseOptions, Parsed, locate, parse};
 use krate_jseval::tiers::{TierScan, scan_tiers};
 use oxc_allocator::Allocator;
+use oxc_ast::ast::Program;
+use oxc_semantic::{Semantic, SemanticBuilder};
 
 const SCRIPTS: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "mts"];
 const NOT_SOURCE: [&str; 5] = ["node_modules", ".krate", "dist", "dist-native", ".git"];
@@ -80,6 +82,13 @@ impl SourceFile {
             tiers.as_ref(),
         )
     }
+}
+
+/// The scopes and names of a program, with the nodes that [`Parsed`] leaves
+/// out.
+pub(crate) fn names_of<'a>(program: &'a Program<'a>) -> Semantic<'a> {
+    let builder = SemanticBuilder::new().with_build_nodes(true);
+    builder.build(program).semantic
 }
 
 /// The source of a project as it is on disk now.

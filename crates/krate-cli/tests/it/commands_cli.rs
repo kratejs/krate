@@ -9,14 +9,14 @@ use std::process::Command;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-struct Project {
+pub struct Project {
     dir: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl Project {
     /// A project whose path has a space, a non-ASCII letter, "#" and "%".
-    fn new(files: &[(&str, &str)]) -> Project {
+    pub fn new(files: &[(&str, &str)]) -> Project {
         let dir = tempfile::tempdir().unwrap();
         let root = krate_diag::paths::canonicalize(dir.path())
             .unwrap()
@@ -28,7 +28,11 @@ impl Project {
         p
     }
 
-    fn put(&self, file: &str, text: &str) {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn put(&self, file: &str, text: &str) {
         let p = self.root.join(file);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
@@ -38,7 +42,7 @@ impl Project {
         std::fs::read_to_string(self.root.join(file)).unwrap_or_default()
     }
 
-    fn krate(&self, args: &[&str]) -> (i32, String) {
+    pub fn krate(&self, args: &[&str]) -> (i32, String) {
         self.krate_with(args, &[])
     }
 

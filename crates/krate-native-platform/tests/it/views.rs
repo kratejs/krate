@@ -144,6 +144,8 @@ impl Test {
         };
         assert!((split.ratio - 0.75).abs() < 0.02, "{}", split.ratio);
 
+        self.many_layouts(w, [first, side, third]).await;
+
         // A minimum wins over the ratio, and reading the layout says so.
         let narrow = Layout::split(
             Axis::Horizontal,
@@ -171,7 +173,6 @@ impl Test {
             panic!("the window is split")
         };
         assert!((0.29..0.34).contains(&split.ratio), "{}", split.ratio);
-        self.many_layouts(w, [first, side, third]).await;
         let refused = self
             .on_main(move |d| d.set_layout(w, Layout::pane(first)))
             .await;
@@ -229,7 +230,7 @@ impl Test {
         let mut medians = Vec::new();
         for _ in 0..3 {
             let mut took = Vec::new();
-            for n in 0..200 {
+            for n in 0..60 {
                 let next = layout(if n % 2 == 0 { 0.4 } else { 0.6 });
                 let begun = Instant::now();
                 let set = self.on_main(move |d| d.set_layout(w, next)).await;

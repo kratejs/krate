@@ -235,10 +235,18 @@ impl Reader<'_> {
 /// The third and fourth length of a shadow are its blur and its spread.
 fn is_big_shadow(shadow: &str) -> bool {
     // Colors hold numbers too.
-    let plain = shadow
-        .split_whitespace()
-        .filter(|w| !w.contains(['(', ')', '#', ',']));
+    let mut depth = 0u32;
+    let plain: String = shadow
+        .chars()
+        .filter(|c| {
+            depth += u32::from(*c == '(');
+            let outside = depth == 0;
+            depth -= u32::from(*c == ')' && depth > 0);
+            outside
+        })
+        .collect();
     let lengths: Vec<f64> = plain
+        .split_whitespace()
         .filter_map(|w| {
             let c = LENGTH.captures(w).filter(|c| c[0].len() == w.len())?;
             Some(pixels(&c[1], c.get(2).map_or("", |u| u.as_str())))
