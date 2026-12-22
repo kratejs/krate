@@ -89,6 +89,19 @@ describe('--with', () => {
     expect(both.has('src/db/schema/auth.ts')).toBe(true);
   });
 
+  it('answers for install scripts, which pnpm asks about, without splitting a workspace', () => {
+    const files = (packageManager: 'npm' | 'pnpm', inPnpmWorkspace = false) => {
+      const out = projectFiles(join(root, 'templates'), { template: 'react', packageManager, vars });
+      const addons = applyAddons(out, addonsRoot, ['drizzle'], { packageManager, vars, className: true, inPnpmWorkspace });
+      return { file: out.get('pnpm-workspace.yaml'), next: addons[0].next.join('\n') };
+    };
+    expect(files('pnpm').file).toContain('allowBuilds:\n  esbuild: false\n');
+    expect(files('npm').file).toBeUndefined();
+    const inside = files('pnpm', true);
+    expect(inside.file).toBeUndefined();
+    expect(inside.next).toContain('allowBuilds: { esbuild: false }');
+  });
+
   it('reads a list in any order', () => {
     expect(parseAddons(' Vitest, auth,,auth')).toEqual({ names: ['auth', 'vitest'], unknown: [] });
     expect(parseAddons('none')).toEqual({ names: [], unknown: [] });
@@ -154,6 +167,17 @@ describe('add', () => {
     expect(todo).not.toContain('DATABASE_URL=file');
     expect(todo).toMatch(/Add these lines to \.gitignore:\n {4}\.env\n/);
     expect(todo).toContain('pnpm run db:push');
+  });
+
+  it('leaves the settings of a pnpm workspace to the user', () => {
+    writeFiles(dir, project('react', []));
+    expect(plan('drizzle').files.get('pnpm-workspace.yaml')).toContain('esbuild: false');
+    put('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    const p = plan('drizzle');
+    expect(p.files.has('pnpm-workspace.yaml')).toBe(false);
+    expect(p.todo.join('\n')).toContain('allowBuilds:\n      esbuild: false');
+    put('pnpm-workspace.yaml', 'allowBuilds:\n  esbuild: true\n');
+    expect(plan('drizzle').todo.join('\n')).not.toContain('allowBuilds');
   });
 
   it('has nothing to write the second time', () => {

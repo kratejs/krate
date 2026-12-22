@@ -3,9 +3,9 @@
 // a file of the project is printed instead.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ADDON_NAMES, addMissing, addonFiles, envLines, loadAddon, type AddonName } from './addons.js';
+import { ADDON_NAMES, addMissing, addonFiles, envLines, loadAddon, refusedBuilds, type AddonName } from './addons.js';
 import type { FileMap } from './files.js';
-import { detectPackageManager, type PackageManager } from './pm.js';
+import { detectPackageManager, findUp, type PackageManager } from './pm.js';
 import { blockerOf, missingIgnoreLines } from './target.js';
 
 const LOCKFILES: [string, PackageManager][] = [
@@ -93,6 +93,14 @@ export function planAdd(dir: string, addonsRoot: string, names: AddonName[], pac
     plan.files.set('package.json', text);
   }
   if (scripts.length > 0) plan.todo.push(`package.json has scripts of its own with these names. The add-on's are:\n${indent(scripts.join('\n'))}`);
+
+  const builds = packageManager === 'pnpm' ? addons.flatMap((a) => a.refuseBuilds) : [];
+  if (builds.length > 0) {
+    const workspace = findUp(dir, 'pnpm-workspace.yaml');
+    const unanswered = builds.filter((name) => !new RegExp(`^\\s+['"]?${name}['"]?\\s*:`, 'm').test(workspace ? (read(workspace) ?? '') : ''));
+    if (!workspace) plan.files.set('pnpm-workspace.yaml', `# These work without their install script.\n${refusedBuilds(builds)}`);
+    else if (unanswered.length > 0) plan.todo.push(`Add to ${workspace}, or \`pnpm install\` fails until you answer for these install scripts:\n${indent(refusedBuilds(unanswered))}`);
+  }
 
   const env = addons.flatMap((a) => a.env);
   if (env.length > 0) {

@@ -27,6 +27,11 @@ export interface Addon {
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
   scripts: Record<string, string>;
+  /**
+   * Packages with an install script that is not needed. pnpm fails an install
+   * until each one is allowed or refused.
+   */
+  refuseBuilds: string[];
   gitignore: string[];
   env: EnvVariable[];
   extensions: string[];
@@ -38,6 +43,8 @@ export interface AddonOptions {
   vars: Record<string, string>;
   /** Whether the project writes className (React types) or class. */
   className: boolean;
+  /** Whether the project is in a pnpm workspace, whose file holds pnpm's settings. */
+  inPnpmWorkspace?: boolean;
 }
 
 /** The add-ons in a comma-separated list, or the names that are none. */
@@ -52,7 +59,7 @@ export function parseAddons(value: string): { names: AddonName[]; unknown: strin
 export function loadAddon(addonsRoot: string, name: AddonName, opts: AddonOptions): Addon {
   let text = readFileSync(join(addonsRoot, name, 'addon.json'), 'utf-8');
   for (const [key, value] of Object.entries(opts.vars)) text = text.split(key).join(JSON.stringify(value).slice(1, -1));
-  const addon: Addon = { name, dependencies: {}, devDependencies: {}, scripts: {}, gitignore: [], env: [], extensions: [], next: [], ...JSON.parse(text) };
+  const addon: Addon = { name, dependencies: {}, devDependencies: {}, scripts: {}, refuseBuilds: [], gitignore: [], env: [], extensions: [], next: [], ...JSON.parse(text) };
   addon.next = addon.next.map((step) => rewriteCommands(step, opts.packageManager));
   return addon;
 }
@@ -87,6 +94,11 @@ export function envLines(env: EnvVariable[], fill: boolean): string {
     .join('');
 }
 
+/** The setting of pnpm-workspace.yaml that answers for install scripts. */
+export function refusedBuilds(names: string[]): string {
+  return `allowBuilds:\n${names.map((name) => `  ${name}: false\n`).join('')}`;
+}
+
 /** Adds what `into` lacks, in order when it was sorted. */
 export function addMissing(into: Record<string, string>, add: Record<string, string>): Record<string, string> {
   const keys = Object.keys(into);
@@ -116,6 +128,12 @@ export function applyAddons(files: FileMap, addonsRoot: string, names: AddonName
 
   for (const { gitignore } of addons) {
     if (gitignore.length > 0) files.set('.gitignore', `${String(files.get('.gitignore')).trimEnd()}\n\n${gitignore.join('\n')}\n`);
+  }
+  const builds = addons.flatMap((a) => a.refuseBuilds);
+  if (opts.packageManager === 'pnpm' && builds.length > 0) {
+    // A file of its own would take the project out of the workspace around it.
+    if (opts.inPnpmWorkspace) addons[0].next.unshift(`Add to the pnpm-workspace.yaml above this folder, or \`pnpm install\` fails: ${refusedBuilds(builds).trim().replace(/\n */, ' { ')} }`);
+    else files.set('pnpm-workspace.yaml', `# These work without their install script.\n${refusedBuilds(builds)}`);
   }
   const env = addons.flatMap((a) => a.env);
   if (env.length > 0) {

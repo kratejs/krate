@@ -2,6 +2,7 @@
   "title": "A database with Drizzle",
   "dependencies": { "@libsql/client": "^0.18.0", "drizzle-orm": "^0.45.0" },
   "devDependencies": { "drizzle-kit": "^0.31.0" },
+  "refuseBuilds": ["esbuild"],
   "scripts": {
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",

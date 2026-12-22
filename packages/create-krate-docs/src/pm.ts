@@ -1,6 +1,17 @@
 // Package managers: which one to use, and how its commands are written.
 
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+/** The nearest `name` in `dir` or a folder above it, or null. */
+export function findUp(dir: string, name: string): string | null {
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, name))) return join(at, name);
+    if (dirname(at) === at) return null;
+  }
+}
 
 /** The package manager that launched the scaffolder, npm when unknown. */
 export function detectPackageManager(userAgent = process.env.npm_config_user_agent ?? ''): PackageManager {

@@ -12,7 +12,7 @@ import { ADDON_NAMES, applyAddons, parseAddons, type Addon, type AddonName } fro
 import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
 import { setUpGit } from './git.js';
-import { detectPackageManager, type PackageManager } from './pm.js';
+import { detectPackageManager, findUp, type PackageManager } from './pm.js';
 import { ask, askYesNo, isInteractive } from './prompt.js';
 import { planTarget } from './target.js';
 import { commandSpec } from './spawn.js';
@@ -212,18 +212,16 @@ function promptProjectName(): Promise<string> {
   return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
 
-function installDependencies(pm: PackageManager, dir: string, done = 'The project was created'): void {
+/** Runs the install. Returns what went wrong, or null. */
+function installDependencies(pm: PackageManager, dir: string): string | null {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
   const spec = commandSpec(pm, ['install']);
   const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
-  if (result.error) {
-    fail(`Could not run \`${pm} install\` (${result.error.message}). ${done} in ${dir}; run the install there yourself.`);
-  }
-  if (result.status !== 0) {
-    fail(`Dependency installation failed. ${done} in ${dir}; fix the problem above and run \`${pm} install\` there.`);
-  }
+  if (result.error) return `Could not run \`${pm} install\` (${result.error.message}). Everything else is done; run the install in ${dir} yourself.`;
+  if (result.status !== 0) return `Dependency installation failed. Everything else is done; fix the problem above and run \`${pm} install\` in ${dir}.`;
+  return null;
 }
 
 function add(parsed: ReturnType<typeof parseArgs>): void {
@@ -237,9 +235,10 @@ function add(parsed: ReturnType<typeof parseArgs>): void {
   for (const rel of plan.files.keys()) process.stdout.write(`  ${c.green}${rel === 'package.json' ? 'changed' : 'created'}${c.reset} ${rel}\n`);
   if (plan.files.size === 0) process.stdout.write('Every file is there already.\n');
 
-  if (plan.install && !parsed.skipInstall) installDependencies(packageManager, dir, 'The files were added');
-  else if (plan.install) plan.todo.unshift(`Run \`${packageManager} install\`.`);
+  const failure = plan.install && !parsed.skipInstall ? installDependencies(packageManager, dir) : null;
+  if (plan.install && parsed.skipInstall) plan.todo.unshift(`Run \`${packageManager} install\`.`);
   process.stdout.write(`\n${c.bold}Left to do:${c.reset}\n${plan.todo.map((step) => `  - ${step}\n`).join('')}\n`);
+  if (failure) fail(failure);
 }
 
 async function main(): Promise<void> {
@@ -292,6 +291,7 @@ async function main(): Promise<void> {
     packageManager,
     vars,
     className: template === 'react',
+    inPnpmWorkspace: findUp(targetDir, 'pnpm-workspace.yaml') !== null,
   });
   const plan = planTarget(targetDir, files);
   if (plan.problem) fail(plan.problem);
@@ -299,15 +299,15 @@ async function main(): Promise<void> {
   if (plan.kept.length > 0) process.stdout.write(`Kept your ${plan.kept.join(', ')}.\n`);
   if (plan.merged.length > 0) process.stdout.write(`Added the missing lines to your ${plan.merged.join(', ')}.\n`);
 
-  const installed = !skipInstall;
-  if (installed) installDependencies(packageManager, targetDir);
+  const failure = skipInstall ? null : installDependencies(packageManager, targetDir);
+  const installed = !skipInstall && failure === null;
   const gitNote = git ? setUpGit(targetDir).note : '';
 
   const here = targetDir === process.cwd();
   const cdDir = here ? basename(targetDir) : projectName;
   const run = packageManager === 'npm' ? 'npm run' : `${packageManager} run`;
 
-  process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
+  process.stdout.write(`\n${failure ? '' : `${c.bold}${c.green}Success!${c.reset} `}Created ${cdDir}\n\n`);
   if (gitNote) process.stdout.write(`${c.yellow}Git:${c.reset} ${gitNote}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
   if (!here) process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
@@ -316,6 +316,7 @@ async function main(): Promise<void> {
   for (const addon of addons) {
     process.stdout.write(`${c.bold}${addon.title}${c.reset}\n${addon.next.map((step) => `  - ${step}\n`).join('')}\n`);
   }
+  if (failure) fail(failure);
 }
 
 main().catch((err) => fail(err instanceof Error ? err.message : String(err)));
