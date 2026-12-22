@@ -2022,9 +2022,11 @@ fn compile_page_in<'a>(
     // layout (`await` in a layout), whose layout runs on the server only.
     let is_async = |i: usize| {
         let m = set.get(i);
-        m.components
-            .entry()
-            .is_some_and(|id| m.components.get(id).function.is_async())
+        match m.components.entry() {
+            Some(id) => m.components.get(id).function.is_async(),
+            // It has no JSX: a page that only redirects.
+            None => default_is_async(m.program),
+        }
     };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
@@ -2558,6 +2560,33 @@ fn compile_page_in<'a>(
         plugin_styles,
         stylesheets: reached.stylesheets,
     }
+}
+
+/// Whether the default export of a module is an async function.
+fn default_is_async(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind as Kind, Expression, Statement};
+    let of = |e: &Expression<'_>| match e.get_inner_expression() {
+        Expression::FunctionExpression(f) => f.r#async,
+        Expression::ArrowFunctionExpression(a) => a.r#async,
+        _ => false,
+    };
+    program.body.iter().any(|s| match s {
+        Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+            Kind::FunctionDeclaration(f) => f.r#async,
+            // `const Page = async () => ...; export default Page`.
+            Kind::Identifier(id) => program.body.iter().any(|s| match s {
+                Statement::FunctionDeclaration(f) => {
+                    f.r#async && f.id.as_ref().is_some_and(|n| n.name == id.name)
+                }
+                Statement::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                    d.id.get_identifier_name() == Some(id.name) && d.init.as_ref().is_some_and(of)
+                }),
+                _ => false,
+            }),
+            other => other.as_expression().is_some_and(of),
+        },
+        _ => false,
+    })
 }
 
 /// `html` without the region and list markers of hydration

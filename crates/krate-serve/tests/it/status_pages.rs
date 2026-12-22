@@ -85,6 +85,14 @@ fn plain() -> &'static Path {
             "krate-serve-status-plain",
             &[
                 ("src/pages/_layout.tsx", "export default function L({ children }: any) { return <div><header>Site</header>{children}</div>; }\n"),
+                (
+                    "src/pages/go.tsx",
+                    "RUNTIMEexport default async function P() { redirect('/flaky/'); }\n",
+                ),
+                (
+                    "src/pages/go-arrow.tsx",
+                    "RUNTIMEconst P = async () => redirect('/flaky/');\nexport default P;\n",
+                ),
                 ("src/pages/flaky.tsx", FLAKY),
                 ("src/pages/error.tsx", "export default function E({ error, reset }: any) { return <main id=\"err\"><i id=\"m\">{error.message}</i><i id=\"d\">{error.digest}</i><button onClick={reset}>Try again</button></main>; }\n"),
             ],
@@ -244,6 +252,21 @@ async fn status_pages_of_a_node_deploy_render_for_the_request() {
         !html.contains("Hello") && is_digest(text_of(&html, "d")),
         "{html}"
     );
+}
+
+/// A page that only redirects has no JSX to know it by.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_async_page_that_only_redirects() {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start(plain()).await;
+    for path in ["/go/", "/go-arrow/"] {
+        let r = get(&s.url(path), &[]).await;
+        assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT, "{path}");
+        assert_eq!(r.header("location"), "/flaky/", "{path}");
+    }
+    s.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
