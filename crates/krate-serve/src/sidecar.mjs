@@ -27,6 +27,9 @@ const CLUSTERED = WORKERS > 1;
 // that dies. It runs nothing else.
 if (CLUSTERED && cluster.isPrimary) {
   cluster.schedulingPolicy = cluster.SCHED_RR;
+  // Not the primary's stdin: on Windows opening a pipe another process reads
+  // blocks. Workers end when the primary does (node:cluster sees to it).
+  cluster.setupPrimary({ stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   let reported = false;
   const listening = new Set();
   const fork = () => cluster.fork({ KRATE_SIDECAR_SECRET: SECRET.toString('utf8') });
@@ -72,13 +75,17 @@ if (CLUSTERED && cluster.isPrimary) {
     cluster.on('exit', () => { if (!Object.keys(cluster.workers || {}).length) process.exit(0); });
   };
   process.stdin.on('end', stop);
+  process.stdin.on('error', stop);
+  process.stdin.resume();
   process.on('SIGTERM', stop);
   await new Promise(() => {});
 }
 
-process.stdin.on('end', () => process.exit(0));
-process.stdin.on('error', () => process.exit(0));
-process.stdin.resume();
+if (!CLUSTERED) {
+  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('error', () => process.exit(0));
+  process.stdin.resume();
+}
 
 // The runtime bundled into each server bundle finds its stores on
 // globalThis under Symbol.for keys (request-context.ts, cache-scope.ts).
@@ -270,6 +277,8 @@ function requestContext(body) {
   }
   return {
     url: urlPath,
+    // The pattern of the page ("/blog/[slug]"), for useParams().
+    ...(body.route ? { route: body.route } : {}),
     method: body.method || 'GET',
     headers,
     cookies: parseCookies(headers.get('cookie')),

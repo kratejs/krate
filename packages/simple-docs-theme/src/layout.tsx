@@ -38,7 +38,7 @@ function Switcher(props: {
       </summary>
       <div class="simple-switcher-menu">
         {props.links.map((link) => (
-          <a class={link.code === props.current ? "is-active" : undefined} href={link.url}>{link.label}</a>
+          <Link prefetch={false} class={link.code === props.current ? "is-active" : undefined} href={link.url}>{link.label}</Link>
         ))}
       </div>
     </details>
@@ -85,25 +85,25 @@ export default function SimpleDocsLayout(props: DocsLayoutProps) {
       {i18n.versionBanner && (
         <div class="simple-version-banner">
           <span>You are viewing an older version ({i18n.version}).</span>
-          {currentVersionURL && <a href={currentVersionURL}>Go to the latest</a>}
+          {currentVersionURL && <Link prefetch={false} href={currentVersionURL}>Go to the latest</Link>}
         </div>
       )}
 
       <header class="simple-header">
-        <a class="simple-brand" href={routeBase + "/"}>
+        <Link prefetch={false} class="simple-brand" href={routeBase + "/"}>
           <span class="simple-brand-mark" aria-hidden="true">
             <Icon name="lucide:book-open" width="18" height="18" />
           </span>
           <span>{props.siteTitle}</span>
-        </a>
+        </Link>
 
         <div class="simple-header-actions">
           {options.searchHref && (
-            <a class="simple-search-link" href={options.searchHref}>
+            <Link prefetch={false} class="simple-search-link" href={options.searchHref}>
               <Icon name="lucide:search" width="16" height="16" />
               <span>{props.search?.placeholder || "Search"}</span>
               {props.search?.hotkey && <kbd>{props.search.hotkey}</kbd>}
-            </a>
+            </Link>
           )}
 
           <div class="simple-header-switchers">
@@ -164,12 +164,13 @@ export default function SimpleDocsLayout(props: DocsLayoutProps) {
               {heroActions.length > 0 && (
                 <div class="simple-hero-actions">
                   {heroActions.map((action) => (
-                    <a
+                    <Link
+                      prefetch={false}
                       class={`simple-hero-action${action.variant ? " simple-hero-action-" + action.variant : ""}`}
                       href={action.link}
                     >
                       {action.text}
-                    </a>
+                    </Link>
                   ))}
                 </div>
               )}
@@ -183,10 +184,10 @@ export default function SimpleDocsLayout(props: DocsLayoutProps) {
           {(tags.length > 0 || categories.length > 0) && (
             <div class="simple-taxonomy">
               {tagLinks.length > 0
-                ? tagLinks.map((tag) => <a class="simple-chip" href={tag.url}>{tag.name}</a>)
+                ? tagLinks.map((tag) => <Link prefetch={false} class="simple-chip" href={tag.url}>{tag.name}</Link>)
                 : tags.map((tag) => <span class="simple-chip">{tag}</span>)}
               {categoryLinks.length > 0
-                ? categoryLinks.map((category) => <a class="simple-chip simple-chip-category" href={category.url}>{category.name}</a>)
+                ? categoryLinks.map((category) => <Link prefetch={false} class="simple-chip simple-chip-category" href={category.url}>{category.name}</Link>)
                 : categories.map((category) => <span class="simple-chip simple-chip-category">{category}</span>)}
             </div>
           )}

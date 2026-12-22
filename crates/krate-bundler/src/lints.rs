@@ -465,7 +465,7 @@ fn unresolved_tag(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>, semantic: &Semanti
     if !resolved {
         cx.warn(
             o.span,
-            "",
+            "KR1008",
             format!("component <{name}> could not be resolved and will not render"),
             &format!(
                 "import <{name}> (or check its spelling); a component must be a function declaration or a const bound to an arrow or function expression"

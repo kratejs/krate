@@ -240,6 +240,8 @@ pub struct Images {
     limits: SourceLimits,
     /// Imported files by URL: an `<Image src={imported}>` names one.
     imported: std::sync::OnceLock<krate_bundler::client::AssetIndex>,
+    /// The variants being made, for a progress display.
+    doing: Mutex<Option<Arc<krate_diag::progress::Node>>>,
 }
 
 /// The largest image a build decodes. Decoding allocates width x height x
@@ -296,6 +298,7 @@ impl Images {
                 .min(8),
             limits: SourceLimits::default(),
             imported: std::sync::OnceLock::new(),
+            doing: Mutex::default(),
         }
     }
 
@@ -860,9 +863,18 @@ impl Images {
         // Per width: resize from the shared source, encode every format,
         // drop the resized copy. At most one resized copy per pool thread
         // is alive at a time.
+        let doing = self
+            .doing
+            .lock()
+            .expect("image progress")
+            .get_or_insert_with(|| Arc::new(krate_diag::progress::phase("images", Some(0))))
+            .clone();
+        doing.expect(widths.len());
+        let file = job.path.file_name().unwrap_or_default();
         let per_width: Vec<Vec<(Format, Vec<u8>)>> = widths
             .par_iter()
             .map(|&vw| {
+                let _item = doing.item(format_args!("{} {vw}w", file.display()));
                 let vh = scaled_height(w, h, vw);
                 let px = if vw == w && vh == h {
                     rgba.clone()
@@ -979,6 +991,7 @@ impl Images {
     }
 
     pub fn write_variants(&self, out: &Path) -> io::Result<Report> {
+        self.doing.lock().expect("image progress").take();
         let jobs = self.jobs.lock().expect("image jobs").clone();
         let mut files = BTreeSet::new();
         let mut sources = BTreeSet::new();

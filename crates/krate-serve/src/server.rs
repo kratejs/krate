@@ -371,7 +371,7 @@ impl Server {
             (None, _) => None,
         };
         if middleware.is_none() && !cfg.auth.protect.is_empty() && !opts.dev {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] auth.protect has rules, but no middleware applies them: export auth.middleware from src/middleware.ts"
             );
         }
@@ -514,7 +514,7 @@ impl Server {
             .await
             .is_err()
         {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] requests still running after {:?}; closing them",
                 self.grace
             );
@@ -574,7 +574,7 @@ fn compile_matcher(v: &serde_json::Value) -> Option<Vec<Pattern>> {
         .map(|m| {
             let p = m.as_str().and_then(Pattern::compile);
             if p.is_none() {
-                eprintln!("  [krate] unsupported middleware matcher {m}: the middleware runs for every path");
+                krate_diag::errln!("  [krate] unsupported middleware matcher {m}: the middleware runs for every path");
             }
             p
         })
@@ -719,7 +719,7 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
                 }
             }
             Ok(HookRequest::Continue) => {}
-            Err(e) => eprintln!("  \x1b[33mServeRequest plugin error:\x1b[0m {e}"),
+            Err(e) => krate_diag::errln!("  \x1b[33mServeRequest plugin error:\x1b[0m {e}"),
         }
     }
     let (res, _original, mut extra) = match preflight {
@@ -748,7 +748,7 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
         res.headers_mut().insert("x-request-id", v);
     }
     if app.log {
-        println!(
+        krate_diag::outln!(
             "  {} {} {} {:.1?}",
             method,
             raw_path,
@@ -882,11 +882,11 @@ async fn serve_response_hook(
     let out = match out {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            krate_diag::errln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
             return hyper::Response::from_parts(parts, Body::full(bytes));
         }
         Err(e) => {
-            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            krate_diag::errln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
             return hyper::Response::from_parts(parts, Body::full(bytes));
         }
     };
@@ -1379,18 +1379,59 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
 }
 
 /// Fills a dynamic route's fallback template: every `__KRATE_PARAM_<name>__`
-/// sentinel becomes the URL's value, HTML-escaped (the sentinels sit in
-/// text and attribute values).
+/// placeholder becomes the URL's value, HTML-escaped (they are in text and
+/// attribute values). The build marks those inside a JSON string
+/// (`__KRATE_PARAMJSON_<name>__`) and in a URL's path (`__KRATE_PARAMURL_`),
+/// whose value is escaped for that first. One pass: a value that looks like
+/// a placeholder stays a value.
 pub fn fill_template(html: &str, params: &crate::site::Params) -> String {
-    let mut out = html.to_owned();
-    for (k, v) in params {
-        let esc = v
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&#39;");
-        out = out.replace(&format!("__KRATE_PARAM_{k}__"), &esc);
+    const START: &str = "__KRATE_PARAM";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(START) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + START.len()..];
+        let kind = ["_", "JSON_", "URL_"]
+            .into_iter()
+            .find(|k| after.starts_with(k))
+            .unwrap_or("");
+        let named = &after[kind.len()..];
+        let param = params.iter().find_map(|(name, value)| {
+            let end = named.strip_prefix(name.as_str())?.strip_prefix("__")?;
+            Some((value, end))
+        });
+        match param {
+            Some((value, end)) if !kind.is_empty() => {
+                let text = match kind {
+                    "JSON_" => {
+                        let quoted = serde_json::Value::from(value.as_str()).to_string();
+                        quoted[1..quoted.len() - 1].to_owned()
+                    }
+                    "URL_" => path_text(value),
+                    _ => value.clone(),
+                };
+                out.push_str(&krate_diag::escape::html(&text));
+                rest = end;
+            }
+            _ => {
+                out.push_str(START);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A decoded path as a browser writes it (and a literal `%` encoded).
+fn path_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b <= b' ' || b >= 0x7f || b"\"#%<>?\\^`{}".contains(&b) {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(char::from(b));
+        }
     }
     out
 }
@@ -1488,7 +1529,7 @@ async fn proxy_api(
             hyper::Response::from_parts(parts, Body::incoming(b))
         }
         Err(e) => {
-            eprintln!("  [krate] API sidecar unavailable: {e}");
+            krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
             unavailable()
         }
     }
@@ -1521,7 +1562,7 @@ fn unavailable() -> Response {
 }
 
 fn over_budget(ctx: &Ctx, budget: Duration) -> Response {
-    eprintln!(
+    krate_diag::errln!(
         "  [krate] API route exceeded its request budget of {}s (maxDuration or KRATE_API_TIMEOUT_MS): {} {}",
         budget.as_secs_f64(),
         ctx.method,
@@ -1562,7 +1603,7 @@ async fn rust_api(
             );
         }
         Err(e) => {
-            eprintln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
+            krate_diag::errln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
             return unavailable();
         }
     };
@@ -1594,9 +1635,10 @@ async fn rust_api(
         }
         Ok(Err(SendError::TooLarge)) => too_large(),
         Ok(Err(SendError::Failed(e))) => {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] {} {}: the Rust API host failed: {e}",
-                ctx.method, ctx.path
+                ctx.method,
+                ctx.path
             );
             unavailable()
         }
@@ -1681,7 +1723,7 @@ async fn run_middleware(
     ctx: &mut Ctx,
 ) -> Option<Response> {
     let Some(sc) = app.sidecar.get() else {
-        eprintln!("  [krate] middleware unavailable: sidecar not running");
+        krate_diag::errln!("  [krate] middleware unavailable: sidecar not running");
         return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
     };
     let Some(url) = middleware_url(app, ctx) else {
@@ -1702,18 +1744,18 @@ async fn run_middleware(
     let res = match sc.post_json("/middleware", &body).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("  [krate] middleware unavailable: {e}");
+            krate_diag::errln!("  [krate] middleware unavailable: {e}");
             return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
         }
     };
     let status = res.status();
     let Some(v) = read_json(res.into_body()).await else {
-        eprintln!("  [krate] middleware returned invalid response (HTTP {status})");
+        krate_diag::errln!("  [krate] middleware returned invalid response (HTTP {status})");
         return Some(body::status(StatusCode::INTERNAL_SERVER_ERROR));
     };
     if !status.is_success() || v["error"].is_string() {
         let msg = v["error"].as_str().unwrap_or("middleware failed");
-        eprintln!("  [krate] middleware error (HTTP {status}): {msg}");
+        krate_diag::errln!("  [krate] middleware error (HTTP {status}): {msg}");
         return Some(
             app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
                 .await,
@@ -1792,7 +1834,7 @@ async fn run_middleware(
             Some(r)
         }
         _ => {
-            eprintln!(
+            krate_diag::errln!(
                 "  [krate] middleware error: {}",
                 v["error"].as_str().unwrap_or("unknown")
             );

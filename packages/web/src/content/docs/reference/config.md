@@ -406,8 +406,8 @@ logs: {
 ```
 
 With `logs.enabled`, `krate dev`, `build`, `serve`, `start`, `check` and `deploy`
-write everything they print to `<dir>/<timestamp>.log` (colors removed, each line
-stamped in UTC) and print the path when they finish. Add the directory to
+write everything they print to `<dir>/<timestamp>.log` (colors removed, the name
+and each line stamped in UTC) and print the path when they finish. Add the directory to
 `.gitignore`; the default `.krate/logs` is already inside `.krate`.
 
 ## Update notifier
@@ -422,6 +422,9 @@ line on stderr when a newer krate version exists:
 ```
 Update available: krate v0.5.0 -> v0.5.1. Run `krate upgrade` to update ...
 ```
+
+A prerelease such as `0.7.0-alpha.3` hears about its own channel (`alpha`) and
+about newer releases; a release only about `latest`.
 
 The line comes from a cached lookup, so it never slows a command down. The cache
 (`update-check.json` in your user cache directory) is refreshed from the npm

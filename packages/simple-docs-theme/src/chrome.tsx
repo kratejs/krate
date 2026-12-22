@@ -39,9 +39,9 @@ function NavItem(props: { item: DocsSidebarItem }) {
       return <span class="simple-nav-link simple-nav-text"><ItemLabel item={item} /></span>;
     }
     return (
-      <a class={`simple-nav-link${active ? " is-active" : ""}`} href={item.url} aria-current={active ? "page" : undefined}>
+      <Link prefetch={false} class={`simple-nav-link${active ? " is-active" : ""}`} href={item.url} aria-current={active ? "page" : undefined}>
         <ItemLabel item={item} />
-      </a>
+      </Link>
     );
   }
 
@@ -57,7 +57,7 @@ function NavItem(props: { item: DocsSidebarItem }) {
       </summary>
       <div class="simple-nav-children">
         {item.indexURL && (
-          <a class="simple-nav-link simple-nav-index" href={item.indexURL}>Overview</a>
+          <Link prefetch={false} class="simple-nav-link simple-nav-index" href={item.indexURL}>Overview</Link>
         )}
         {children.map((child) => <NavItem item={child} />)}
       </div>
@@ -119,7 +119,7 @@ export function Breadcrumbs(props: { items: { label: string; url: string; isLast
           <li>
             {item.isLast
               ? <span aria-current="page">{item.label}</span>
-              : <a href={item.url}>{item.label}</a>}
+              : <Link prefetch={false} href={item.url}>{item.label}</Link>}
           </li>
         ))}
       </ol>
@@ -137,16 +137,16 @@ export function PrevNext(props: {
   return (
     <nav class="simple-prevnext" aria-label="Page navigation">
       {props.prevLink ? (
-        <a class="simple-prevnext-link simple-prevnext-prev" href={props.prevLink}>
+        <Link prefetch={false} class="simple-prevnext-link simple-prevnext-prev" href={props.prevLink}>
           <span class="simple-prevnext-label">Previous</span>
           <span class="simple-prevnext-title">{props.prevTitle || "Previous"}</span>
-        </a>
+        </Link>
       ) : <span />}
       {props.nextLink ? (
-        <a class="simple-prevnext-link simple-prevnext-next" href={props.nextLink}>
+        <Link prefetch={false} class="simple-prevnext-link simple-prevnext-next" href={props.nextLink}>
           <span class="simple-prevnext-label">Next</span>
           <span class="simple-prevnext-title">{props.nextTitle || "Next"}</span>
-        </a>
+        </Link>
       ) : <span />}
     </nav>
   );

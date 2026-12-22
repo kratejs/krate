@@ -137,8 +137,8 @@ impl<T: Send + Sync + 'static> Process<T> {
     pub fn line(&self, text: &str, stderr: bool) {
         match &self.0.log {
             Some(f) => f(text, stderr),
-            None if stderr => eprintln!("{text}"),
-            None => println!("{text}"),
+            None if stderr => krate_diag::errln!("{text}"),
+            None => krate_diag::outln!("{text}"),
         }
     }
 

@@ -86,8 +86,9 @@ pub struct BuildOptions {
     /// Match the standalone Go CLI on invalid collections. Live builds
     /// keep serving the previous generation.
     pub clear_invalid_content: bool,
-    /// Measure compressed HTML for the CLI summary while writing it.
-    pub measure_html: bool,
+    /// Measure compressed HTML for the CLI summary while writing it, on
+    /// sites of at most this many pages.
+    pub measure_html: usize,
     /// Returns freed heap memory to the OS. Called between stages, where
     /// a large build has just dropped much of what it held.
     pub trim_heap: Option<fn()>,
@@ -193,6 +194,8 @@ pub struct Builder {
     /// The `--mode` the .env files are selected by (KRATE_ENV); the
     /// environment's KRATE_ENV or NODE_ENV, or the build's mode, when None.
     pub env_mode: Option<String>,
+    /// Also print what plugins log for debugging (`KRATE_VERBOSE` does too).
+    pub verbose: bool,
 }
 
 impl Builder {
@@ -210,6 +213,7 @@ impl Builder {
             given_root: given,
             dev_mode: false,
             env_mode: None,
+            verbose: false,
         }
     }
 
@@ -297,9 +301,11 @@ impl Builder {
     pub fn app_config(&self) -> Result<AppConfig, Vec<Diagnostic>> {
         let runtime_dist = runtime_dist(&self.root).ok_or_else(|| {
             vec![
-                Diagnostic::error("@krate/runtime is not installed or not built").with_hint(
-                    "install @krate/runtime, or set KRATE_RUNTIME_DIST to its dist directory",
-                ),
+                Diagnostic::error("@krate/runtime is not installed or not built")
+                    .with_code("KR1004")
+                    .with_hint(
+                        "run your package manager's install; add @krate/runtime to package.json if it is not there",
+                    ),
             ]
         })?;
         let mut cfg = AppConfig::for_project(&self.root, runtime_dist);
@@ -599,13 +605,13 @@ impl Builder {
             return Ok(Vec::new());
         };
         if rustapi::is_first_build(&self.root) {
-            eprintln!(
+            krate_diag::errln!(
                 "  > compiling the Rust API routes and their crates (later builds reuse them)"
             );
         }
         match rustapi::compile(&plan, Profile::Release, None) {
             Ok(b) => {
-                eprintln!(
+                krate_diag::errln!(
                     "  > Rust API host {} route(s) -> {}",
                     b.routes,
                     self.rel(&b.binary)
@@ -648,6 +654,7 @@ impl Builder {
             .clone()
             .map(|h| Arc::new(plugins::PageRun::new(h)));
 
+        let doing = krate_diag::progress::phase("content", None);
         // Markdown, code highlighting and content collections.
         let images = Arc::new(images::Images::new(
             &self.root,
@@ -751,13 +758,15 @@ impl Builder {
             None => None,
         };
         if let Some(h) = &plugin_host {
+            let _doing = krate_diag::progress::phase("plugins", None);
             self.run_build_hooks(h, &scan.routes, &mut route_files, &mut diagnostics);
         }
+        drop(doing);
         timings.push(("content", t.elapsed()));
         // Go API routes: the Go host is compiled before the pages, as in Go.
         let t = Instant::now();
         match goapi::build(&self.root, &self.config) {
-            Ok(Some(b)) => eprintln!(
+            Ok(Some(b)) => krate_diag::errln!(
                 "  > Go host {} route(s) -> {}",
                 b.routes,
                 self.rel(&b.binary)
@@ -790,10 +799,11 @@ impl Builder {
         }
         let planned = self.plan_pages(&route_files, &app, &mut diagnostics);
         if planned.is_empty() {
-            diagnostics.push(Diagnostic::error(format!(
-                "no pages in {}",
-                pages_dir.display()
-            )));
+            diagnostics.push(
+                Diagnostic::error(format!("no pages in {}", self.rel(&pages_dir)))
+                    .with_code("KR1007")
+                    .with_hint("create src/pages/index.tsx, or set pagesDir in krate.config.ts to the folder that has your pages"),
+            );
             return Err(diagnostics.into());
         }
         timings.push(("routes", t.elapsed()));
@@ -815,6 +825,7 @@ impl Builder {
             krate_bundler::publish::Generation::begin(&app.out_dir, &self.publish_options(opts))?;
         let staging = generation.dir().to_path_buf();
 
+        let doing = krate_diag::progress::phase("public files", None);
         // public/ first: build output of the same name wins.
         let t = Instant::now();
         let (public_files, skipped) = public::copy_public(&self.public_dir(), &staging)
@@ -832,11 +843,14 @@ impl Builder {
             write_plugin_files(&staging, h.take_files())?;
         }
         timings.push(("public", t.elapsed()));
+        drop(doing);
 
         let icons = Arc::new(icons::Icons::new(&self.root));
         // Metadata routes, before the pages: their heads take the images.
         let t = Instant::now();
+        let doing = krate_diag::progress::phase("metadata routes", None);
         let meta = self.metadata_routes(&planned, &app);
+        drop(doing);
         diagnostics.extend(meta.diagnostics);
         write_plugin_files(&staging, meta.files)?;
         if !meta.meta.by_dir.is_empty() {
@@ -866,6 +880,7 @@ impl Builder {
             };
         let size = batch_size.unwrap_or(planned.len());
         let batched = size < planned.len();
+        let measure_html = planned.len() <= opts.measure_html;
         if batched
             && (page_hooks
                 || opts.keep_going
@@ -902,7 +917,7 @@ impl Builder {
                         compress.brotli.unwrap_or(true),
                         compress.gzip.unwrap_or(true),
                     ],
-                    opts.measure_html,
+                    measure_html,
                 )
                 .map_err(|e| vec![Diagnostic::error(format!("starting page writers: {e}"))])?,
             );
@@ -1115,6 +1130,7 @@ impl Builder {
         timings.push(("images", t.elapsed()));
 
         let t = Instant::now();
+        let doing = krate_diag::progress::phase("site files", None);
 
         if let Some((site, search_js)) = &docs_site {
             let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
@@ -1175,7 +1191,9 @@ impl Builder {
                 dev_mode: self.dev_mode,
             };
             h.set_staging(Some(staging.clone()));
+            let doing = krate_diag::progress::phase("plugins", None);
             let res = h.after_build(&mut ctx);
+            drop(doing);
             h.set_staging(None);
             if let Err(e) = res {
                 diagnostics.push(Diagnostic::error(format!("AfterBuild: {e}")));
@@ -1188,6 +1206,7 @@ impl Builder {
         };
         write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
+        drop(doing);
         let t = Instant::now();
         let checks_run = if opts.skip_checks {
             None
@@ -1242,6 +1261,7 @@ impl Builder {
         };
         timings.push(("precompress", t.elapsed()));
 
+        let _doing = krate_diag::progress::phase("publishing", None);
         let t = Instant::now();
         // The change report names every file but itself; it is written
         // once the file list is final.
@@ -1261,7 +1281,7 @@ impl Builder {
                 let mut known = queue.flush(
                     dir,
                     files,
-                    opts.measure_html.then_some(&mut html_gzip),
+                    measure_html.then_some(&mut html_gzip),
                     &mut precompress,
                     compress.brotli.unwrap_or(true),
                     compress.gzip.unwrap_or(true),
@@ -1270,7 +1290,7 @@ impl Builder {
                     pipe.finish(
                         dir,
                         files,
-                        opts.measure_html.then_some(&mut html_gzip),
+                        measure_html.then_some(&mut html_gzip),
                         &mut precompress,
                         &mut known,
                     )?;
@@ -1371,7 +1391,8 @@ impl Builder {
         if !env.iter().any(|(k, v)| k == "NODE_ENV" && !v.is_empty()) {
             env.push(("NODE_ENV".into(), "production".into()));
         }
-        let verbose = std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
+        let verbose =
+            self.verbose || std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
         plugins::PluginHost::new(
             &self.config.plugins,
             plugins::HostOptions {
@@ -1801,6 +1822,44 @@ impl Builder {
         Ok(())
     }
 
+    /// Writes the type declarations a build writes, without building (`krate
+    /// types`): the routes found on disk, a dynamic one by its pattern, and
+    /// the content collections, which are validated. Plugins do not run, so
+    /// pages they generate are left out. Returns what was found wrong; the
+    /// declarations are written whatever the content holds.
+    pub fn generate_types(&self) -> Vec<Diagnostic> {
+        let scan = routes::scan(&self.pages_dir());
+        let mut diagnostics = scan.diagnostics;
+        let typed: Vec<site::TypedRoute> = scan
+            .routes
+            .iter()
+            .filter(|r| !matches!(r.kind, PageKind::Status(_)))
+            .map(|r| site::TypedRoute {
+                pattern: r.pattern.clone(),
+                source: self.rel(&r.source),
+                mode: "ssg".into(),
+            })
+            .collect();
+        let collections = content::collections(&self.config);
+        if !collections.is_empty() {
+            let env = markdown::MarkdownEnv::new(
+                &self.config,
+                &self.root,
+                Arc::new(krate_highlight::Registry::new()),
+                None,
+            );
+            let (content, found) = content::Content::load(&self.root, &collections, &env);
+            diagnostics.extend(found);
+            if let Err(e) = self.write_content_types(&content) {
+                diagnostics.extend(e.diagnostics);
+            }
+        }
+        if let Err(e) = write_route_types(&self.root, &typed, !collections.is_empty()) {
+            diagnostics.push(Diagnostic::error(e.to_string()));
+        }
+        diagnostics
+    }
+
     /// `.krate/types/content.d.ts` and the ambient `krate/content`
     /// declaration beside the sources (`src/krate-content.d.ts`).
     fn write_content_types(&self, c: &content::Content) -> Result<(), BuildFailure> {
@@ -1856,7 +1915,9 @@ impl Builder {
         // Size planning by source files, not generated routes. Avoid
         // creating a global Rayon pool that outlives the planning pass.
         let planner = std::sync::OnceLock::new();
+        let doing = krate_diag::progress::phase("routes", Some(routes.len()));
         let inspect = |r: &RouteFile| {
+            let _item = doing.item(&r.pattern);
             let info = route_module_info(r);
             // A layout can own generateStaticParams for a child page.
             let params = info
@@ -1880,6 +1941,7 @@ impl Builder {
         } else {
             routes.iter().map(inspect).collect()
         };
+        drop(doing);
         for (r, (info, params)) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
@@ -2392,6 +2454,27 @@ impl PageHooks for Hooks {
         let icon = self.icons.resolve(name).ok()?;
         let attrs: BTreeMap<_, _> = icon.base_attrs().into_iter().collect();
         Some(serde_json::json!([attrs, icon.inner]))
+    }
+
+    fn server_icon(
+        &self,
+        pages: &[&Page],
+        name: &str,
+    ) -> Result<Option<krate_bundler::ServerIcon>, String> {
+        let file = (!name.contains(':'))
+            .then(|| self.icons.local_path(name))
+            .flatten();
+        if let (Some(cache), Some(path)) = (&self.cache, &file) {
+            for page in pages {
+                cache.record_builtin_input(page, path);
+            }
+        }
+        let icon = self.icons.resolve(name)?;
+        Ok(Some(krate_bundler::ServerIcon {
+            attrs: icon.base_attrs(),
+            inner: icon.inner.clone(),
+            file,
+        }))
     }
 
     fn builtin(

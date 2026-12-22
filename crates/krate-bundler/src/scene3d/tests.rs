@@ -614,7 +614,7 @@ fn fallbacks() {
         ),
         ("text child", "<Canvas>hello</Canvas>", "", "text inside"),
     ] {
-        eprintln!("case {name}");
+        krate_diag::errln!("case {name}");
         k3d(&page(scene, pre)).fallback(reason);
     }
 }
@@ -1204,7 +1204,7 @@ fn three_ineligible_stays_jsx() {
         ("text", "text".into()),
         ("reactive in list", "{RING.map((a) => <mesh position={[a, 0, 0]} onClick={() => go(a)}><boxGeometry /><meshStandardMaterial /></mesh>)}".into()),
     ] {
-        eprintln!("case {name}");
+        krate_diag::errln!("case {name}");
         three_scene(&format!("<Canvas>{scene}</Canvas>"), pre).untouched();
     }
 }

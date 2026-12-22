@@ -220,7 +220,7 @@ impl GoHost {
         body: Body,
     ) -> Response {
         let fail = |e: String| {
-            eprintln!("  Go API proxy error {method} {path_and_query}: {e}");
+            krate_diag::errln!("  Go API proxy error {method} {path_and_query}: {e}");
             let mut r = body::json(
                 StatusCode::BAD_GATEWAY,
                 &serde_json::json!({ "error": "Bad Gateway" }),

@@ -150,7 +150,7 @@ pub fn emit(
             cfg.headers.splice(..0, headers);
             let plan = server::build_server_bundle(root, &cfg, out_dir, "node")?;
             for w in &plan.warnings {
-                eprintln!("! warning: {w}");
+                krate_diag::errln!("! warning: {w}");
             }
             files.insert(0, plan.bundle);
             return Ok(files);
@@ -180,7 +180,7 @@ pub fn emit(
         let mut plan = server::build_server_bundle(root, &cfg, out_dir, target)?;
         let files = server::emit_server(&cfg, root, out_dir, &mut plan, &auto)?;
         for w in &plan.warnings {
-            eprintln!("! warning: {w}");
+            krate_diag::errln!("! warning: {w}");
         }
         return Ok(files);
     }

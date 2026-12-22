@@ -83,7 +83,7 @@ impl Environ {
                 }
             };
             if self.verbose {
-                eprintln!("env: loaded {rel}");
+                krate_diag::errln!("env: loaded {rel}");
             }
             self.parse(&String::from_utf8_lossy(&data), &mut merged);
         }

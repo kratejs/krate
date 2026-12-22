@@ -1,5 +1,6 @@
 import './command.css';
-import { createSignal } from '@krate/runtime';
+import '../visually-hidden/visually-hidden.css';
+import { createSignal, Link } from '@krate/runtime';
 import { useId } from 'react';
 
 export interface CommandItem {
@@ -7,6 +8,8 @@ export interface CommandItem {
   label: string;
   keywords?: string;
   group?: string;
+  /** Makes the item a link: choosing it goes there, without a page load inside the site. */
+  href?: string;
 }
 
 export interface CommandProps {
@@ -16,9 +19,40 @@ export interface CommandProps {
   /** Accessible name for the input and the results list. */
   label?: string;
   class?: string;
+  /** Lists the items under a heading per `group`, in the order the groups first appear. */
+  grouped?: boolean;
+  autoFocus?: boolean;
   /** Base for the ids that link the input to its list (chosen automatically when omitted). */
   id?: string;
   onSelect?: (value: string) => void;
+}
+
+interface CommandGroup {
+  name: string;
+  /** The items with their place in the whole list, which the arrow keys use. */
+  entries: Array<{ item: CommandItem; index: number }>;
+}
+
+function groupItems(list: CommandItem[]): CommandGroup[] {
+  var groups: CommandGroup[] = [];
+  list.forEach(function (item) {
+    var name = item.group || "";
+    var group = groups.find((g) => g.name === name);
+    if (!group) groups.push((group = { name, entries: [] }));
+    group.entries.push({ item, index: 0 });
+  });
+  var n = 0;
+  groups.forEach((g) => g.entries.forEach((e) => { e.index = n++; }));
+  return groups;
+}
+
+function CommandLabel(props: { item: CommandItem }) {
+  // The option is what a screen reader sees; the link is for the pointer.
+  return props.item.href ? (
+    <Link class="krate-command-label krate-command-link" href={props.item.href} tabIndex={-1}>{props.item.label}</Link>
+  ) : (
+    <span class="krate-command-label">{props.item.label}</span>
+  );
 }
 
 // Command is a searchable list (command palette / combobox list). Filtering is
@@ -48,11 +82,25 @@ export function Command(props: CommandProps) {
   }
 
   function visible(): CommandItem[] {
-    return matchItems(items, query());
+    const list = matchItems(items, query());
+    return props.grouped ? groupItems(list).flatMap((g) => g.entries.map((e) => e.item)) : list;
   }
 
   function select(value: string) {
     if (props.onSelect) props.onSelect(value);
+  }
+
+  // Enter on a link item clicks its link, so the router, a modifier key and a
+  // target work as they do for the pointer.
+  function choose(e: KeyboardEvent) {
+    var root = (e.target as HTMLElement).closest("[data-krate-command]");
+    var link = root ? root.querySelector("[aria-selected='true'] a") : null;
+    if (link) {
+      link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey }));
+      return;
+    }
+    var item = visible()[active()];
+    if (item) select(item.value);
   }
 
   function handleInput(e: Event) {
@@ -92,7 +140,7 @@ export function Command(props: CommandProps) {
       reveal(e);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (list[active()]) select(list[active()].value);
+      choose(e);
     }
   }
 
@@ -117,27 +165,49 @@ export function Command(props: CommandProps) {
         aria-activedescendant={matchItems(items, query()).length > 0 ? listId + "-opt-" + active() : undefined}
         aria-label={props.label || props.placeholder || "Search"}
         placeholder={props.placeholder || "Type to search..."}
+        autoFocus={props.autoFocus}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
       />
-      <ul class="krate-command-list" role="listbox" id={listId} aria-label={props.label || "Results"}>
-        {matchItems(items, query()).map((item, i) => (
-          <li
-            key={item.value}
-            id={listId + "-opt-" + i}
-            class={"krate-command-item" + (i === active() ? " krate-command-item-active" : "")}
-            role="option"
-            aria-selected={i === active() ? "true" : "false"}
-            data-command-value={item.value}
-          >
-            <span class="krate-command-label">{item.label}</span>
-            {item.group ? <span class="krate-command-group">{item.group}</span> : null}
-          </li>
-        ))}
-        {matchItems(items, query()).length === 0 ? (
-          <li class="krate-command-empty">{props.emptyText || "No results."}</li>
-        ) : null}
-      </ul>
+      {props.grouped ? (
+        <div class="krate-command-list" role="listbox" id={listId} aria-label={props.label || "Results"}>
+          {groupItems(matchItems(items, query())).map((group) => (
+            <div key={group.name} class="krate-command-section" role="group" aria-label={group.name || undefined}>
+              {group.name ? <div class="krate-command-heading" aria-hidden="true">{group.name}</div> : null}
+              {group.entries.map((entry) => (
+                <div
+                  key={entry.item.value}
+                  id={listId + "-opt-" + entry.index}
+                  class={"krate-command-item" + (entry.index === active() ? " krate-command-item-active" : "")}
+                  role="option"
+                  aria-selected={entry.index === active() ? "true" : "false"}
+                  data-command-value={entry.item.value}
+                >
+                  <CommandLabel item={entry.item} />
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <ul class="krate-command-list" role="listbox" id={listId} aria-label={props.label || "Results"}>
+          {matchItems(items, query()).map((item, i) => (
+            <li
+              key={item.value}
+              id={listId + "-opt-" + i}
+              class={"krate-command-item" + (i === active() ? " krate-command-item-active" : "")}
+              role="option"
+              aria-selected={i === active() ? "true" : "false"}
+              data-command-value={item.value}
+            >
+              <CommandLabel item={item} />
+              {item.group ? <span class="krate-command-group">{item.group}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {matchItems(items, query()).length === 0 ? <div class="krate-command-empty">{props.emptyText || "No results."}</div> : null}
+      <span class="krate-visually-hidden" role="status">{query() !== "" && matchItems(items, query()).length === 0 ? props.emptyText || "No results." : ""}</span>
     </div>
   );
 }

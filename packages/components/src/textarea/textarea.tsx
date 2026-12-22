@@ -1,34 +1,34 @@
 import './textarea.css';
+import type { NativeTextareaProps } from '../native';
+import { TextareaField } from './textarea-field';
 
-export interface TextareaProps {
-  value?: string;
-  placeholder?: string;
-  name?: string;
-  id?: string;
-  rows?: number;
-  disabled?: boolean;
-  required?: boolean;
-  readonly?: boolean;
-  class?: string;
-  onInput?: (e: Event) => void;
+/**
+ * Every attribute and event of `<textarea>` is accepted and put on the
+ * element, in the React (`maxLength`) or HTML (`maxlength`) spelling.
+ */
+export interface TextareaProps extends NativeTextareaProps {
+  /**
+   * Grows with its text from `rows` up to `maxRows`. CSS does it where
+   * `field-sizing` is supported, a small script elsewhere.
+   */
+  autoGrow?: boolean;
+  /** Rows to grow to before the text scrolls. No limit when omitted. */
+  maxRows?: number;
+  /** Shows the number of characters, out of `maxLength` when it is set. */
+  showCount?: boolean;
+  /** What screen readers hear about the room left, after a pause in typing. */
+  countText?: (left: number, max: number) => string;
 }
 
 export function Textarea(props: TextareaProps) {
-  var className = "krate-textarea";
-  if (props.class) className += " " + props.class;
+  // Its own component, so a plain textarea stays free of page JavaScript.
+  if (props.autoGrow || props.showCount) return <TextareaField {...props} />;
+  const { rows, autoGrow: _grow, maxRows: _max, showCount: _count, countText: _text, class: cls, className, ...rest } = props;
   return (
     <textarea
-      class={className}
-      rows={props.rows || 3}
-      placeholder={props.placeholder}
-      name={props.name}
-      id={props.id}
-      disabled={props.disabled}
-      required={props.required}
-      readonly={props.readonly}
-      onInput={props.onInput}
-    >
-      {props.value}
-    </textarea>
+      {...rest}
+      class={"krate-textarea" + (cls ? " " + cls : "") + (className ? " " + className : "")}
+      rows={rows || 3}
+    />
   );
 }

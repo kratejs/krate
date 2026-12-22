@@ -454,6 +454,48 @@ impl TierAnalyzer {
         }))
     }
 
+    /// Whether `path` is in an installed package of components written for
+    /// the Krate runtime: compiled code, which does not tell its client
+    /// components from the others.
+    pub(crate) fn is_runtime_package(&self, path: &str) -> bool {
+        if !in_node_modules(path) || crate::client::is_krate_package_source(self, path) {
+            return false;
+        }
+        let Some(package) = self.package_of(path) else {
+            return false;
+        };
+        if package.tier != Tier::Krate
+            || matches!(
+                package.name.as_str(),
+                "@krate/runtime" | "@krate/core" | "@krate/plugin" | "@krate/auth"
+            )
+        {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![path.to_owned()];
+        while let Some(file) = pending.pop() {
+            if !is_script(&file) || !seen.insert(file.clone()) {
+                continue;
+            }
+            let imports = self.imports_of(&file);
+            if imports.specifiers.iter().any(|s| {
+                s == "@krate/runtime"
+                    || s.starts_with("@krate/runtime/") && !s.starts_with("@krate/runtime/server")
+            }) {
+                return true;
+            }
+            pending.extend(
+                imports
+                    .targets
+                    .iter()
+                    .filter(|t| self.package_of(t).is_some_and(|p| p.root == package.root))
+                    .cloned(),
+            );
+        }
+        false
+    }
+
     fn package_uses_react(&self, path: &str, root: &Path) -> bool {
         if let Some(&cached) = self
             .package_reaches
@@ -565,6 +607,16 @@ impl TierAnalyzer {
     /// The files a module's imports resolve to.
     pub fn import_targets(&self, path: &str) -> Vec<String> {
         self.imports_of(path).targets.clone()
+    }
+
+    /// The static imports of a module: (resolved path, names imported).
+    pub(crate) fn static_imports(&self, path: &str) -> Vec<(String, Vec<String>)> {
+        self.imports_of(path).imports.clone()
+    }
+
+    /// Whether a module starts with "use client".
+    pub(crate) fn is_client_module(&self, path: &str) -> bool {
+        self.imports_of(path).client
     }
 
     /// Reports whether `path` directly imports React/Preact or any `node_modules`

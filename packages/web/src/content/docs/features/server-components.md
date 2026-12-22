@@ -132,6 +132,28 @@ export default async function Home() {
 }
 ```
 
+- `"use client"` is optional. A component that has state, effects or event
+  handlers is a client component wherever it comes from: a file of the project, a
+  package such as `@krate/components`, a barrel file, a part of a compound
+  component (`<Sidebar.Trigger />`), a namespace import (`<ui.Toggle />`) or
+  `lazy(() => import("./Toggle"))`. Render it as a tag, and it is hydrated.
+- What has to be known at build time is which component a tag is. Where the build
+  cannot tell, it warns with `[KR7110]`, because the component would be HTML that
+  does not react: a component used as a value
+  (`const Tag = wide ? Toggle : Button`, `<Row action={Toggle} />`), one that the
+  file of the page declares itself, or an event handler written on an element of an
+  async component. Move that code into a component in a file of its own.
+- What a client component renders is part of it. Code behind `import()` or
+  `lazy()`, and a component with `client:visible` or `client:idle`, stays in a
+  script of its own that the page loads when it is needed.
+- A component that only puts the event handlers of its props on an element, such
+  as `<Button>`, is hydrated where a prop turns a handler on (`<Button loading={..}>`).
+  Elsewhere, a submit button of a form for example, it is plain HTML.
+- A page that has state or event handlers itself, under an async layout, is a client
+  component as a whole: the server renders it and the browser hydrates it. Its
+  `metadata` and page settings apply as usual. The props its signature names are sent
+  to the browser, so name the ones it needs (`{ params }`): a page that takes
+  `searchParams` renders per request.
 - Client components run with React semantics through Preact (the same engine
   as [external React islands](/docs/guides/react-compatibility/)), so the
   project needs `preact` installed (`pnpm add preact`).
@@ -379,8 +401,8 @@ export default async function AdminLayout({ children }) {
 ## Server-only code
 
 Inside a server tree, hooks (`useState`, `useEffect`, `useContext`, ...),
-Krate signals and event handlers are build errors (`[KR7110]`): add
-`"use client"` to the module that needs them. `import "server-only"` and
+Krate signals and event handlers do nothing, and the build reports them
+(`[KR7110]`): move them into a component in a file of its own. `import "server-only"` and
 `import "client-only"` are accepted markers; a `"use client"` module that
 reaches a `server-only` module (directly or through its imports) fails the
 build (`[KR7112]`). In every server context (SSR bundles, route handlers,

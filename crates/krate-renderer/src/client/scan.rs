@@ -10,6 +10,7 @@ use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::api::{Api, ApiImports, is_component_name, is_hook_name};
+use super::hook_exports::needed_arguments;
 
 /// What kind of render function a function is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub struct RenderFns {
     pub classes: FxHashMap<u32, bool>,
     /// Hook functions declared in the module, by symbol.
     pub hooks: FxHashSet<SymbolId>,
+    /// The arguments they need (see [`needed_arguments`]).
+    pub hook_arguments: FxHashMap<SymbolId, usize>,
     /// Bindings declared with `let` or `var` (a `ref={el}` assigns them).
     pub mutable_locals: FxHashSet<SymbolId>,
 }
@@ -73,6 +76,9 @@ impl<'a> Scan<'_> {
                 && let Some(sym) = id.symbol_id.get()
             {
                 self.out.hooks.insert(sym);
+                self.out
+                    .hook_arguments
+                    .insert(sym, needed_arguments(&f.params));
             }
         }
     }
@@ -220,6 +226,9 @@ impl<'a> Visit<'a> for Scan<'_> {
                             && let Some(sym) = id.symbol_id.get()
                         {
                             self.out.hooks.insert(sym);
+                            self.out
+                                .hook_arguments
+                                .insert(sym, needed_arguments(&a.params));
                         }
                     }
                 }
@@ -229,6 +238,9 @@ impl<'a> Visit<'a> for Scan<'_> {
                         && let Some(sym) = id.symbol_id.get()
                     {
                         self.out.hooks.insert(sym);
+                        self.out
+                            .hook_arguments
+                            .insert(sym, needed_arguments(&f.params));
                     }
                 }
                 Expression::CallExpression(_) => self.mark_wrapped(init, Some(name), false),
@@ -414,13 +426,17 @@ fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option
     out
 }
 
-/// The reactive getters a module exports, and the re-exports that may
-/// add more: `(specifier, Some([(imported, exported)]))` for a list,
+/// The reactive getters and the state creating functions a module exports,
+/// and the re-exports that may add more: `(specifier, Some([(imported, exported)]))` for a list,
 /// `(specifier, None)` for `export *`.
 #[derive(Debug, Default, Clone)]
 pub struct ReactiveExports {
+    /// Getters by name, functions that create state as `name()`.
     pub names: std::collections::BTreeSet<String>,
     pub reexports: Vec<Reexport>,
+    /// Exported functions that call an imported one, which may create
+    /// state: `(exported, specifier, imported)`.
+    pub calls: Vec<(String, String, String)>,
 }
 
 /// A re-export: the specifier, and the `(imported, exported)` names it
@@ -441,6 +457,7 @@ pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
     }
     let program = &ret.program;
     let getters = reactive_module_getters(program);
+    super::state::exports(program, &mut out);
     for stmt in &program.body {
         match stmt {
             Statement::ExportDeclaration(e) => {

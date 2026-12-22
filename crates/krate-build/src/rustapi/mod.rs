@@ -726,7 +726,7 @@ fn limit_size(target: &Path) {
     if let Some(first) = first
         && size_mb(target) > first * 2 + 512
     {
-        eprintln!("  > removing the old cargo output of the Rust API routes");
+        krate_diag::errln!("  > removing the old cargo output of the Rust API routes");
         let _ = std::fs::remove_dir_all(target);
     }
 }

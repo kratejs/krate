@@ -26,7 +26,10 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["pipe", "stdio"] }
+rustix = { version = "1", features = ["stdio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 krate-bundler.workspace = true

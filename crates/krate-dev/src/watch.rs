@@ -125,8 +125,7 @@ fn changed_paths(ev: notify::Event) -> Option<(Vec<PathBuf>, bool)> {
         _ => {}
     }
     // Windows does not say what kind of entry was created.
-    let created_dir =
-        matches!(ev.kind, EventKind::Create(_)) && paths.iter().any(|p| p.is_dir());
+    let created_dir = matches!(ev.kind, EventKind::Create(_)) && paths.iter().any(|p| p.is_dir());
     (!paths.is_empty()).then_some((paths, created_dir))
 }
 

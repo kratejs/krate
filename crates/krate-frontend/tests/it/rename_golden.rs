@@ -117,6 +117,18 @@ const KNOWN_DIFFS: &[(&str, u32, &str, &str)] = &[(
 /// later build writes other text than Go saw.
 const GENERATED: &[&str] = &["/src/krate-env.d.ts", "/src/krate-content.d.ts"];
 
+/// FNV-1a of a text, whatever its line ends.
+fn text_hash(text: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, &b) in text.iter().enumerate() {
+        if b == b'\r' && text.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 struct Counts {
     files: usize,
     compared: usize,
@@ -126,7 +138,9 @@ struct Counts {
     bails: usize,
 }
 
-fn check(golden: &Path, base: &Path) -> Counts {
+/// `sources` has the hashes of the files as Go saw them: one edited since has
+/// no expected result.
+fn check(golden: &Path, base: &Path, sources: &BTreeMap<String, String>) -> Counts {
     let want: BTreeMap<String, Value> =
         serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
     let mut failures = Vec::new();
@@ -144,6 +158,11 @@ fn check(golden: &Path, base: &Path) -> Counts {
             continue;
         }
         let path = base.join(key);
+        if sources.get(key).is_some_and(|h| {
+            std::fs::read(&path).map_or(true, |text| *h != text_hash(&text))
+        }) {
+            continue;
+        }
         let got = rename_file(&path);
         if let Some(err) = v.get("error").and_then(Value::as_str) {
             if v["stage"] == "parse" {
@@ -257,13 +276,14 @@ fn check(golden: &Path, base: &Path) -> Counts {
 fn rename_matches_go_golden() {
     let repo = repo_root();
     let golden = repo.join("crates/krate-frontend/tests/fixtures/rename/golden.json");
-    let c = check(&golden, &repo);
+    let sources = std::fs::read_to_string(golden.with_file_name("sources.json")).unwrap();
+    let c = check(&golden, &repo, &serde_json::from_str(&sources).unwrap());
     eprintln!(
         "rename golden: {} files, {} compared, {} with renames ({} sites), {} Go bails, {} Go parse errors",
         c.files, c.compared, c.renamed_files, c.renamed_sites, c.bails, c.go_unsupported
     );
     assert!(
-        c.renamed_sites > 250,
+        c.compared > 200 && c.renamed_sites > 250,
         "too few renamed sites: {}",
         c.renamed_sites
     );
@@ -285,7 +305,7 @@ fn rename_matches_go_golden() {
 fn rename_matches_extra_golden() {
     let golden = std::env::var("KRATE_RENAME_EXTRA_GOLDEN").unwrap();
     let base = PathBuf::from(std::env::var("KRATE_RENAME_EXTRA_BASE").unwrap());
-    let c = check(Path::new(&golden), &base);
+    let c = check(Path::new(&golden), &base, &BTreeMap::new());
     eprintln!(
         "extra rename golden: {} files, {} compared, {} with renames ({} sites), {} Go bails, {} Go parse errors",
         c.files, c.compared, c.renamed_files, c.renamed_sites, c.bails, c.go_unsupported

@@ -20,7 +20,7 @@ pub(crate) enum RunError {
 }
 
 /// Go's `execx.Timeout`: a duration env var (`0`/`off`/`none` disables).
-pub(crate) fn timeout(var: &str, def: Duration) -> Option<Duration> {
+pub fn timeout(var: &str, def: Duration) -> Option<Duration> {
     let v = std::env::var(var).unwrap_or_default();
     let v = v.trim();
     if v.is_empty() {

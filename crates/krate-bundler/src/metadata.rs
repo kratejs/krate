@@ -342,7 +342,7 @@ pub(crate) fn apply_all(
         }
         let d_step2 = t_step2.elapsed();
         if prof_meta {
-            eprintln!(
+            krate_diag::errln!(
                 "  [meta_batch] total={total_to_eval} static_ok={} pending_js={pending_count} (step1={d_step1:.1?}) batch_ok={batch_ok} fallbacks={fallback_count} (step2={d_step2:.1?}, fallback={d_fallback:.1?}) sample_err={:?}",
                 total_to_eval - pending_count,
                 batch_err_sample,
@@ -491,7 +491,7 @@ pub(crate) fn apply_all(
                 }
             }
             if prof_meta {
-                eprintln!(
+                krate_diag::errln!(
                     "  [meta_gen_batch] total={gen_total} ok={gen_ok} ({:.1?})",
                     t_step2b.elapsed()
                 );

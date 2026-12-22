@@ -260,12 +260,12 @@ pub fn to_diagnostic(
     match off {
         Some(off) => {
             let loc = locate(source, off);
-            Diagnostic::new(file, loc.line, loc.col, message, hint, loc.text)
+            Diagnostic::new(file, loc.line, loc.col, message, hint, loc.text).with_code("KR1001")
         }
         // Go reports position-less errors at 1:1.
         None => {
             let first = split_lines(source).next().unwrap_or("").to_string();
-            Diagnostic::new(file, 1, 1, message, hint, first)
+            Diagnostic::new(file, 1, 1, message, hint, first).with_code("KR1001")
         }
     }
 }

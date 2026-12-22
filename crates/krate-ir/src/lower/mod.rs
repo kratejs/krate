@@ -35,7 +35,7 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
-pub use host::{CssScopeUse, PageRoute, RouteParam};
+pub use host::{CssScopeUse, PageRoute, RouteParam, layout_takes_params};
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
@@ -696,7 +696,15 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             if takes_children {
                 marker
             } else {
-                self.ev(m).object(vec![("children".into(), marker)])
+                let mut props = vec![("children".into(), marker)];
+                let params = {
+                    let host = self.host.borrow();
+                    host::params_prop(host.route.as_ref(), self.mods[m].source)
+                };
+                if let Some(params) = params {
+                    props.push(("params".into(), self.ev(m).object(params)));
+                }
+                self.ev(m).object(props)
             }
         } else {
             self.ev(m).object(Vec::new())

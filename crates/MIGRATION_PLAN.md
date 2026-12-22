@@ -326,9 +326,13 @@ intact and serve as the live compatibility oracle throughout the migration.
     are `createSignal(.., krateHookState)`/`createReducer`, render values are
     `krateDerived` getters with the component's re-render triggers, effects
     are `createEffectDeps` hook effects (errors guarded to error boundaries),
-    reads of reactive bindings become getter calls, destructured props stay
+    reads of reactive bindings become getter calls, property reads on a
+    resource stay reads wherever it went (`client/live.rs` follows it through
+    aliases, functions and imports), destructured props stay
     live reads of the props object, custom hooks take getter arguments and
-    return derived values. Class components run on the runtime's class
+    return derived values. What an import is depends on the file it
+    resolves to and where the hook is defined (`ClientCompiler::compiles`,
+    `client/hook_exports.rs`), never on the text of the specifier. Class components run on the runtime's class
     controller (`__krateClass`).
   - JSX becomes `h()` calls whose changing attributes are bindings. Component
     elements are descriptions (`el`) instantiated where they are placed, so
@@ -1611,6 +1615,24 @@ Method:
     `async_islands` (request-time render), `crates/krate-serve/tests/
     islands.rs` (force-dynamic page through the server; Chromium keeps
     the server elements through hydration).
+  - Client components without a "use client" wrapper in async pages and
+    layouts: a tag whose component hydrates is a Krate island, followed
+    through barrels, renamed exports, compound parts, namespace imports,
+    `lazy()` and functions that make components. What the build cannot
+    follow is a KR7110 warning. A page with state under an async layout is
+    one island: its server entry renders the host (no alias of the page
+    module, which the island itself imports) and passes the props its
+    signature names, so a static page stays prerendered. Only modules the
+    server tree renders from start Krate islands (`server_targets`); lazy
+    and scheduled ones are `import()`ed by the page's entry; a component
+    with only the handlers of its props is one per use (`prop_events.rs`).
+    Tests: bundler `async_islands` (`client_components_*`,
+    `a_client_page_*`, `only_the_server_tree_*`, `handlers_from_props_*`).
+  - `<Icon>` in server bundles (`crates/krate-bundler/src/
+    server_icons.rs`; Go leaves an empty span): the bundle carries the
+    icons its modules can name, filled in after bundling, with the static
+    render's markup and KR8840 for a name on a tag that does not exist.
+    Test: `icons_in_pages_rendered_by_a_server_bundle`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,
@@ -2359,9 +2381,9 @@ Method:
   4. Done (2026-12-18, Stage 9 portable server): serverless deploy
      output and Go's portable Node `server.mjs`.
   5. Done (2026-12-19): scene3d (Stage 11).
-  6. Plugins in dev builds; the CLI's types, typecheck and upgrade
-     commands (the MCP tools exist). Done (2026-12-19): inspect's
+  6. Plugins in dev builds. Done (2026-12-19): inspect's
      dependency lists and the info/doctor/inspect/init differences.
+     Done (2026-12-22): the remaining commands (next section).
   7. Done (2026-12-18): krate-rs serves server actions, inline ones
      included (was: a Stage 9 gap; the MCP
      action tools list them).
@@ -2372,6 +2394,71 @@ Method:
      built as ssg where Go streams, and the examples home page leaving a
      `showIf={false}` button out of the static HTML (Go renders it
      hidden). Binary size is out of scope by decision (2026-12-18).
+
+### The npm wrapper and the scaffolders (TypeScript, not ported)
+
+- `@krate/core` starts the compiler once. The version check compares its
+  `package.json` with the platform package's; only `KRATE_BINARY` and source
+  builds are still asked with `krate version`.
+- The wrapper owns `init` and `create`. Everything else, `krate` without a
+  command included, goes to the binary, so its help is the only list of
+  commands and has to name both (`packages/core/test/start.test.ts` and
+  `scripts/smoke-install.mjs` check it).
+- `create-krate-app` and `create-krate-docs` share nine source files, kept
+  identical by a test. `scripts/smoke-install.mjs` builds what they scaffold,
+  add-ons and Tailwind included, on every system.
+
+### CLI parity (2026-12-22)
+
+`types`, `typecheck`, `upgrade`, `plugin add` and `go:init` exist, and every
+command was compared with Go's for flags, exit codes and output.
+
+- One parser: `krate_config::cli::parse_flags` returns every flag, and
+  `krate-cli/src/cli.rs` hands commands the flags, the project and its run
+  log. Unknown flags and bad values fail for every command, as in Go
+  (`krate fix --aply` used to be a dry run).
+- Shared code: `Builder::generate_types` (types, typecheck),
+  `krate_tools::typecheck` (typecheck, the MCP tool), `upgrade::execute`
+  (upgrade, `doctor --fix`), `krate-dev`'s console capture (dev.log and the
+  logs of the `logs` config, on Windows through the standard handles).
+- Package managers are found on PATH by their file (`npm.cmd` on Windows).
+- `upgrade` and the update notice follow the channel of the installed
+  prerelease (`versions::Published`); Go asks for `latest` only. The update
+  cache keeps `latest` for that tag, since older releases read it, and has the
+  other tags under `channels`.
+- `krate build` prints the page count and time; the route table is behind
+  `--table` (decided 2026-12-22; Go prints it by default). Sizes are kept
+  either way. Budget warnings are listed, not only counted. `--no-summary` is
+  accepted and does nothing.
+- Builds show a progress tree on a terminal (`--simple` turns it off).
+  `krate_diag::progress` is a fixed table of atomics the build and the bundler
+  report to, `krate-cli/src/tree.rs` renders a snapshot, `display.rs` draws it.
+  `krate_diag::term` decides once what the terminal can do, and everything
+  prints through `krate_diag::console`; a test in krate-diag rejects a direct
+  `println!` or a second terminal check in the crates of a build.
+- Every command, the dev server and the overlay show diagnostics through
+  `krate_diag::report`. KR1001 to KR1009 are new (syntax, imports, project
+  setup); the registry is kept in Rust from now on, and a test holds the codes
+  of the last Go release to what they were.
+- `krate dev` prints a header and one line per event (`krate_dev::feed`: pure
+  functions of their data, tested on their text). Edits have one line with what
+  the browser did; pages built again behind it have none. The same event in a
+  row changes its line on a terminal. Keys (o, r, c, q, ?) need stdin and stdout
+  on a terminal and the foreground; `krate_diag::term` holds the terminal's
+  modes and gives them back on every exit, Ctrl+Z and panics included. dev.log
+  and the overlay's log panel keep their old lines. Unlike Go, a config that
+  does not load leaves the server running with the previous settings.
+- On Windows `selfexe.rs` frees the running krate.exe before the package
+  manager runs; Go does not, and its upgrade cannot replace itself there.
+- On purpose not as Go: prereleases compare as semver (alpha.10 is newer than
+  alpha.9), `upgrade` leaves `workspace:`, `link:` and `file:` packages alone,
+  `typecheck` also finds tsgo, `types` fails for errors but not warnings, `os`
+  in `info` stays Go's name, run logs are named in UTC. `--cpuprofile` and
+  `--memprofile` say that they wrote Go profiles and do nothing.
+- Go binary plugins are not run (owner's decision): `plugin add` and builds
+  say so. Go component declarations are not generated for the same reason.
+- Not checked: the examples project does not type-check with either compiler
+  (127 errors in its own sources); `packages/web` does.
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
@@ -2494,6 +2581,16 @@ docs included). Every command is faster in Rust.
   (`it dev::rust_api_routes_compile_beside_the_server`), `krate-cli`
   (`it project_cli::doctor_and_build_help_with_rust_api_routes`) and
   `scripts/rust-site-smoke.mjs`.
+
+### Route params in the browser
+
+Go writes the route pattern into each dynamic page (`#__krate_page`). Here the
+page's hydration entry sets `globalThis.__KRATE_ROUTE__`, which the runtime
+reads too: the pages of a route share that entry, so their HTML carries
+nothing about the route and no param is ever written into a script. The
+entry's dispose removes it when the router replaces the page. The server's
+render context has the pattern as `route`, next to the request's own `url`.
+Layouts get `params` as well (Go gives them none).
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.

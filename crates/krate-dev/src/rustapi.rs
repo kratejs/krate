@@ -74,6 +74,7 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
             return;
         };
         let host = &app.rust;
+        let started = Instant::now();
         let builder = Builder::for_project(site.session.root(), site.session.config().clone());
         let plan = tokio::task::spawn_blocking(move || builder.rust_api_plan()).await;
         let plan = match plan {
@@ -90,7 +91,7 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
                 continue;
             }
             Ok(Err(d)) => {
-                failed(&site, host, &d);
+                failed(&site, host, &d, started);
                 continue;
             }
             Err(_) => continue,
@@ -105,7 +106,6 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
             },
             false,
         );
-        let started = Instant::now();
         let cancel = compiler.cancel.clone();
         let built = tokio::task::spawn_blocking(move || {
             rustapi::compile(&plan, Profile::Dev, Some(&cancel))
@@ -116,20 +116,17 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
             // The newer edit has kicked the loop.
             Ok(Err(CompileError::Cancelled)) => continue,
             Ok(Err(CompileError::Failed(d))) => {
-                failed(&site, host, &d);
+                failed(&site, host, &d, started);
                 continue;
             }
             Err(e) => {
-                failed(&site, host, &[Diagnostic::error(e.to_string())]);
+                failed(&site, host, &[Diagnostic::error(e.to_string())], started);
                 continue;
             }
         };
         site.watch_outside(&built.inputs);
         *compiler.inputs.lock().expect("rust inputs") = built.inputs;
-        for w in &built.warnings {
-            site.hub
-                .log("krate", &format!("  warning {}", diag_line(w)), true);
-        }
+        site.report(&built.warnings);
         let first = running.is_none();
         if running.as_ref() == Some(&built.binary) && host.active() {
             host.unchanged();
@@ -152,12 +149,12 @@ pub(crate) async fn compile_changes(site: Arc<Inner>) {
                     site.hub.reload(None, false);
                 }
             }
-            Err(e) => failed(&site, host, &[Diagnostic::error(e)]),
+            Err(e) => failed(&site, host, &[Diagnostic::error(e)], started),
         }
     }
 }
 
-fn failed(site: &Inner, host: &krate_serve::rustapi::RustHost, d: &[Diagnostic]) {
+fn failed(site: &Inner, host: &krate_serve::rustapi::RustHost, d: &[Diagnostic], started: Instant) {
     host.broken(d.first().map_or_else(String::new, diag_line));
-    site.api_errors(KEY, LABEL, d);
+    site.api_errors(KEY, LABEL, d, started.elapsed());
 }

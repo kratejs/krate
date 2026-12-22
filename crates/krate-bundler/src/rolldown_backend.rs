@@ -484,6 +484,7 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
                     "page {} has no entry module (no default export found); a page must export a default component",
                     abs(exporter).display()
                 ))
+                .with_code("KR1003")
                 .with_span(abs(exporter).to_string_lossy(), 0, 0)
                 .with_hint("export the page component as default: export default function Page() { ... }");
             }
@@ -520,7 +521,21 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
                 out = out.with_span(abs(file).to_string_lossy(), *line as i64, *col as i64 + 1);
             }
             if matches!(d.kind(), EventKind::UnresolvedImport) {
-                out.hint = "install the package, or check the path and its file extension".into();
+                let node = message
+                    .split(['\'', '"'])
+                    .nth(1)
+                    .is_some_and(krate_frontend::resolve::is_node_builtin);
+                (out.code, out.hint) = if node {
+                    (
+                        "KR1009".into(),
+                        "browsers do not have this module; move the code that uses it to a server action, an API route or an async server component".into(),
+                    )
+                } else {
+                    (
+                        "KR1002".into(),
+                        "install the package, or check the path and its file extension".into(),
+                    )
+                };
             }
         }
     }

@@ -26,9 +26,27 @@ Add it to `tsconfig.json`:
 }
 ```
 
-Language service plugins only run in editors, and only with the workspace
-TypeScript version. In VS Code, run **TypeScript: Select TypeScript Version**
-and choose the workspace version.
+Language service plugins only run in editors. VS Code looks for them next to the
+TypeScript version it runs, so tell it about your project in
+`.vscode/settings.json` (scaffolded projects have this file):
+
+```json
+{
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true,
+  "js/ts.tsserver.pluginPaths": ["."]
+}
+```
+
+`pluginPaths` finds the plugin with VS Code's own TypeScript, and the other two
+offer the version your project installs. Older versions of VS Code and editors
+built on them call these settings `typescript.tsdk`,
+`typescript.enablePromptUseWorkspaceTsdk` and `typescript.tsserver.pluginPaths`.
+In a monorepo, `pluginPaths` is relative to the folder you open: name the app
+there (`["./apps/web"]`).
+
+The native TypeScript server (the TypeScript Go extension, or TypeScript 7) does
+not load language service plugins, so it shows the errors.
 
 On the command line, `tsc` ignores language service plugins. Use
 `krate typecheck` instead, which generates route types and runs `tsc --noEmit`

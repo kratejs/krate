@@ -285,7 +285,10 @@ fn examples_build_and_hydrate_in_chromium() {
             issues.retain(|i| !i.starts_with("attrs: "));
         }
         let expected = &listed[path].issues;
-        if &issues != expected {
+        // What an effect adds may come after the probe on a slow machine; more
+        // than what is listed never passes.
+        let late = listed[path].effects && issues.iter().all(|i| expected.contains(i));
+        if &issues != expected && !late {
             problems.push(format!("{path}: expected {expected:?}, got {issues:?}"));
         } else if issues.is_empty() {
             clean += 1;

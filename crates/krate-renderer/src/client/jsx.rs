@@ -548,6 +548,15 @@ impl<'a> Lower<'a, '_> {
                     props.push(self.g.prop(&name, self.thunk(x)));
                     continue;
                 }
+                "defaultValue" if tag == "textarea" && dynamic => {
+                    // As on an input, a new default reaches the element: a
+                    // form action resets the field to it.
+                    let x = self.lowered(x);
+                    let untrack = self.rt("untrack");
+                    text_child = Some(self.g.call(untrack, vec![self.thunk(self.clone_expr(&x))]));
+                    props.push(self.g.prop(&name, self.thunk(x)));
+                    continue;
+                }
                 "defaultValue" if tag == "textarea" || tag == "select" => {
                     let x = self.lowered(x);
                     if tag == "textarea" {
@@ -1123,7 +1132,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let left = {
                     let x = l.left.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let right = {
                     let x = l.right.take_in(&self.g);
@@ -1160,7 +1169,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let test = {
                     let x = c.test.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let a = {
                     let x = c.consequent.take_in(&self.g);
@@ -1485,7 +1494,8 @@ impl<'a> Lower<'a, '_> {
                     other => {
                         let body = other.into_expression();
                         self.list_row_root = true;
-                        let body = self.child(body);
+                        // The component's setup cannot keep state per row.
+                        let body = self.runs_once(|lw| lw.child(body));
                         self.list_row_root = false;
                         a.body = ArrowFunctionBody::from(body);
                     }
