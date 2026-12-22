@@ -1,0 +1,552 @@
+/* The classes of the app. The rest of the look comes from @krate/components. */
+
+h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.muted {
+  color: var(--krate-text-muted);
+  font-size: 0.875rem;
+}
+
+.number {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  top: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 10;
+  padding: 0.5rem 1rem;
+  border-radius: var(--krate-radius);
+  background: var(--krate-primary);
+  color: var(--krate-primary-fg);
+}
+
+.skip-link:not(:focus) {
+  clip-path: inset(50%);
+}
+
+/* A link that looks like the primary button. */
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0.5rem 1rem;
+  border-radius: 6px;
+  background: var(--krate-primary);
+  color: var(--krate-primary-fg);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.button-link:hover {
+  background: var(--krate-primary-hover);
+}
+
+.button-link.quiet {
+  background: transparent;
+  color: var(--krate-text);
+}
+
+.button-link.quiet:hover {
+  background: var(--krate-surface-hover);
+}
+
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--krate-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Frame */
+
+.logo,
+.initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 8px;
+  background: var(--krate-primary);
+  color: var(--krate-primary-fg);
+  font-weight: 700;
+}
+
+.initial {
+  border-radius: 50%;
+  background: var(--krate-surface-hover);
+  color: var(--krate-text);
+  font-size: 0.8rem;
+}
+
+.profile {
+  font-size: 0.875rem;
+}
+
+.profile .krate-sidebar-text > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile .muted {
+  font-size: 0.75rem;
+}
+
+.profile-name {
+  font-weight: 600;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 3.5rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 1rem 0 0.5rem;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0.5rem 1rem 3rem;
+}
+
+.content:focus {
+  outline: none;
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2.25rem;
+}
+
+.panel {
+  min-width: 0;
+  padding: 1.25rem;
+  border: 1px solid var(--krate-border);
+  border-radius: var(--krate-radius-lg);
+  background: var(--krate-card-bg);
+}
+
+/* Overview */
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.stat {
+  padding: 1rem;
+}
+
+.stat dt {
+  font-size: 0.875rem;
+}
+
+.stat-value {
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.stat .muted {
+  font-size: 0.8rem;
+}
+
+.columns {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.newest {
+  margin-top: 0.5rem;
+  list-style: none;
+}
+
+.newest li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0;
+}
+
+.newest li + li {
+  border-top: 1px solid var(--krate-border);
+}
+
+.newest a,
+.customer {
+  display: block;
+  color: inherit;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.newest a:hover,
+.customer:hover {
+  text-decoration: underline;
+}
+
+.chart {
+  position: relative;
+  height: 13rem;
+  margin: 2rem 0 2rem 3.25rem;
+}
+
+.chart-line {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px solid var(--krate-border);
+}
+
+.chart-line span {
+  position: absolute;
+  inset-inline-end: calc(100% + 0.5rem);
+  transform: translateY(-50%);
+  color: var(--krate-text-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-columns {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.chart-column {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.chart-bar {
+  position: relative;
+  width: min(1.5rem, 70%);
+  border-radius: 4px 4px 0 0;
+  background: var(--chart);
+}
+
+.chart-column:hover .chart-bar {
+  opacity: 0.8;
+}
+
+.chart-value {
+  position: absolute;
+  bottom: calc(100% + 0.25rem);
+  inset-inline-end: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.chart-label {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  color: var(--krate-text-muted);
+  font-size: 0.75rem;
+}
+
+.chart-tip {
+  position: absolute;
+  bottom: calc(100% + 0.25rem);
+  z-index: 1;
+  visibility: hidden;
+  padding: 0.375rem 0.625rem;
+  border-radius: 6px;
+  background: var(--krate-text);
+  color: var(--krate-bg);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.chart-column:hover .chart-tip {
+  visibility: visible;
+}
+
+.chart-column:first-child .chart-tip {
+  inset-inline-start: 0;
+}
+
+.chart-column:last-child .chart-tip {
+  inset-inline-end: 0;
+}
+
+.chart-tip strong {
+  display: block;
+}
+
+.chart-table {
+  font-size: 0.875rem;
+}
+
+.chart-table summary {
+  width: fit-content;
+  color: var(--krate-text-muted);
+  cursor: pointer;
+}
+
+.chart-table table {
+  width: 100%;
+  margin-top: 0.5rem;
+  border-collapse: collapse;
+}
+
+.chart-table th,
+.chart-table td {
+  padding: 0.375rem 0;
+  border-top: 1px solid var(--krate-border);
+  font-weight: 400;
+  text-align: start;
+}
+
+.chart-table thead th {
+  font-weight: 600;
+}
+
+.chart-table tr > :last-child {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Customers */
+
+.search {
+  display: flex;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.sort {
+  display: inline-flex;
+  gap: 0.25rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.sort:hover {
+  color: var(--krate-text);
+}
+
+.customer-email {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.row-actions {
+  width: 1%;
+  text-align: end;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.pager p {
+  margin-inline-end: auto;
+}
+
+.pager a,
+.pager span {
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--krate-border);
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.pager a:hover {
+  background: var(--krate-surface);
+}
+
+.pager span {
+  color: var(--krate-text-muted);
+  opacity: 0.6;
+}
+
+/* Forms and settings */
+
+.form-panel {
+  max-width: 36rem;
+}
+
+.form-row {
+  display: grid;
+  gap: 1rem;
+}
+
+.form-group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.form-group legend {
+  margin-bottom: 0.375rem;
+  padding: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.form-error {
+  color: var(--krate-danger-text);
+  font-size: 0.8rem;
+}
+
+.actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+/* Sign-in, empty and error states */
+
+.sign-in {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 1rem;
+}
+
+.sign-in-card {
+  width: min(22rem, 100%);
+}
+
+.sign-in-card .logo {
+  margin-bottom: 1.25rem;
+}
+
+.sign-in-card .krate-form {
+  margin-top: 1.5rem;
+}
+
+.hint {
+  margin-top: 1.5rem;
+  padding: 0.75rem;
+  border-radius: var(--krate-radius);
+  background: var(--krate-surface);
+  font-size: 0.8rem;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 4rem 1rem;
+  text-align: center;
+}
+
+main.message {
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+.message > :last-child {
+  margin-top: 0.75rem;
+}
+
+.message-code {
+  color: var(--krate-text-muted);
+  font-weight: 600;
+}
+
+html[data-krate-navigating] .content {
+  opacity: 0.6;
+  transition: opacity 0.2s 0.15s;
+}
+
+@media (max-width: 39.99rem) {
+  /* Every other month, the last one included. */
+  .chart-column:nth-child(odd) .chart-label {
+    display: none;
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .wide-only {
+    display: none;
+  }
+}
+
+@media (min-width: 40rem) {
+  .form-row {
+    grid-template-columns: 2fr 1fr;
+  }
+}
+
+@media (min-width: 64rem) {
+  .content {
+    padding-inline: 2rem;
+  }
+
+  .topbar {
+    padding-inline: 1.5rem 2rem;
+  }
+
+  .stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .columns {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+}

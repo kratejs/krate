@@ -241,7 +241,9 @@ describe('template selection', () => {
     expect(parseTemplateAnswer('1')).toBe('react');
     expect(parseTemplateAnswer('2')).toBe('krate');
     expect(parseTemplateAnswer('krate')).toBe('krate');
-    expect(parseTemplateAnswer('3')).toBeUndefined();
+    expect(parseTemplateAnswer('3')).toBe('dashboard');
+    expect(parseTemplateAnswer('4')).toBeUndefined();
+    expect(parseTemplateAnswer('0')).toBeUndefined();
   });
 });
 
@@ -281,7 +283,7 @@ describe('cli', () => {
       const { dir, res } = run(['app', ...args, '--skip-install', '--no-git']);
       try {
         expect(res.status).toBe(1);
-        expect(res.stderr).toContain('react, krate');
+        expect(res.stderr).toContain('react, krate, dashboard');
         expect(existsSync(join(dir, 'app'))).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });

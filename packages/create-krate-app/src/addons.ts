@@ -3,6 +3,7 @@
 //   addon.json           what is added besides files, and what is left to do
 //   files/               files of the project
 //   files-with-<other>/  files that need the other add-on too, which win
+//   files-for-<starter>/ files that replace the ones of that starter
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,12 +18,11 @@ export interface EnvVariable {
   name: string;
   comment?: string;
   value?: string;
-  /** Gets a random value in the .env of a new project. */
-  secret?: boolean;
+  /** Gets a random value of this many bytes in the .env of a new project. */
+  secret?: number;
 }
 
 export interface Addon {
-  name: AddonName;
   title: string;
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
@@ -35,6 +35,8 @@ export interface Addon {
   gitignore: string[];
   env: EnvVariable[];
   extensions: string[];
+  /** In a starter's manifest: files of add-ons it has no use for. */
+  omit: string[];
   next: string[];
 }
 
@@ -45,6 +47,8 @@ export interface AddonOptions {
   className: boolean;
   /** Whether the project is in a pnpm workspace, whose file holds pnpm's settings. */
   inPnpmWorkspace?: boolean;
+  /** The starter of a new project, and the manifest it may have. */
+  starter?: { name: string; manifest: string | null };
 }
 
 /** The add-ons in a comma-separated list, or the names that are none. */
@@ -57,9 +61,13 @@ export function parseAddons(value: string): { names: AddonName[]; unknown: strin
 }
 
 export function loadAddon(addonsRoot: string, name: AddonName, opts: AddonOptions): Addon {
-  let text = readFileSync(join(addonsRoot, name, 'addon.json'), 'utf-8');
+  return loadManifest(join(addonsRoot, name, 'addon.json'), opts);
+}
+
+function loadManifest(path: string, opts: AddonOptions): Addon {
+  let text = readFileSync(path, 'utf-8');
   for (const [key, value] of Object.entries(opts.vars)) text = text.split(key).join(JSON.stringify(value).slice(1, -1));
-  const addon: Addon = { name, dependencies: {}, devDependencies: {}, scripts: {}, refuseBuilds: [], gitignore: [], env: [], extensions: [], next: [], ...JSON.parse(text) };
+  const addon: Addon = { title: '', dependencies: {}, devDependencies: {}, scripts: {}, refuseBuilds: [], gitignore: [], env: [], extensions: [], omit: [], next: [], ...JSON.parse(text) };
   addon.next = addon.next.map((step) => rewriteCommands(step, opts.packageManager));
   return addon;
 }
@@ -88,7 +96,7 @@ export function addonFiles(addonsRoot: string, selected: AddonName[], present: A
 export function envLines(env: EnvVariable[], fill: boolean): string {
   return env
     .map((v) => {
-      const value = v.value ?? (v.secret && fill ? randomBytes(33).toString('base64url') : '');
+      const value = v.value ?? (v.secret && fill ? randomBytes(v.secret).toString('base64url') : '');
       return `${v.comment ? `# ${v.comment}\n` : ''}${v.name}=${value}\n`;
     })
     .join('');
@@ -108,14 +116,19 @@ export function addMissing(into: Record<string, string>, add: Record<string, str
   return { ...into, ...Object.fromEntries(merged.filter(([k]) => !(k in into))) };
 }
 
-/** Puts add-ons into the files of a new project. */
+/** Puts the starter's manifest and add-ons into the files of a new project. */
 export function applyAddons(files: FileMap, addonsRoot: string, names: AddonName[], opts: AddonOptions): Addon[] {
+  const { starter } = opts;
   const addons = names.map((name) => loadAddon(addonsRoot, name, opts));
+  if (starter?.manifest) addons.unshift(loadManifest(starter.manifest, opts));
   if (addons.length === 0) return addons;
   for (const [rel, content] of addonFiles(addonsRoot, names, [], opts)) {
     if (files.has(rel)) throw new Error(`The add-ons ${names.join(', ')} would overwrite ${rel} of the template`);
     files.set(rel, content);
   }
+  const replaced = names.map((name) => join(addonsRoot, name, `files-for-${starter?.name}`)).filter(existsSync);
+  for (const [rel, content] of renderTemplates(replaced, opts.vars, opts.packageManager)) files.set(rel, content);
+  for (const rel of addons.flatMap((a) => a.omit)) files.delete(rel);
   editJson(files, 'package.json', (pkg) => {
     for (const addon of addons) {
       pkg.scripts = { ...pkg.scripts, ...addon.scripts };
@@ -140,7 +153,9 @@ export function applyAddons(files: FileMap, addonsRoot: string, names: AddonName
     files.set('.env.example', `${String(files.get('.env.example') ?? '')}\n${envLines(env, false)}`);
     files.set('.env', envLines(env, true));
   }
-  const section = `## Add-ons\n\n${addons.map((a) => `### ${a.title}\n\n${a.next.map((step) => `- ${step}`).join('\n')}\n`).join('\n')}\n`;
+  const listed = starter?.manifest ? addons.slice(1) : addons;
+  if (listed.length === 0) return addons;
+  const section = `## Add-ons\n\n${listed.map((a) => `### ${a.title}\n\n${a.next.map((step) => `- ${step}`).join('\n')}\n`).join('\n')}\n`;
   files.set('README.md', String(files.get('README.md')).replace('## Learn more', () => `${section}## Learn more`));
   return addons;
 }

@@ -21,6 +21,7 @@ import {
   parseTemplate,
   parseTemplateAnswer,
   projectFiles,
+  starterManifest,
   TEMPLATE_NAMES,
   type TemplateName,
 } from './template.js';
@@ -66,8 +67,9 @@ ${c.bold}Usage${c.reset}
   ${c.cyan}create-krate-app${c.reset} add <add-on...>   Put add-ons into the Krate project in this folder
 
 ${c.bold}Options${c.reset}
-  -t, --template <name>   Starter template: react (default) or krate
-                          react: React idioms (useState, className); krate: signals (createSignal, class)
+  -t, --template <name>   Starter template: react (default), krate or dashboard
+                          react: React idioms (useState, className); krate: signals (createSignal, class);
+                          dashboard: sign-in, sidebar, charts, a table and forms, written like react
   --tailwind              Set up Tailwind CSS: a theme and base styles
   --no-tailwind           Plain CSS (the default)
   --with <add-ons>        Add-ons, separated by commas: auth, drizzle, vitest (default: none)
@@ -127,13 +129,13 @@ async function promptAddons(): Promise<AddonName[]> {
 
 async function promptTemplate(): Promise<TemplateName> {
   process.stdout.write(
-    `${c.bold}Which starter?${c.reset}\n  1) React (recommended) - useState, className, onClick\n  2) Krate signals - createSignal, class\n`,
+    `${c.bold}Which starter?${c.reset}\n  1) React (recommended) - useState, className, onClick\n  2) Krate signals - createSignal, class\n  3) Dashboard - sign-in, sidebar, charts, table and forms\n`,
   );
   for (;;) {
-    const answer = await ask(`${c.bold}Choose 1 or 2${c.reset} [1] `, input, output);
+    const answer = await ask(`${c.bold}Choose 1, 2 or 3${c.reset} [1] `, input, output);
     const t = parseTemplateAnswer(answer);
     if (t) return t;
-    process.stdout.write(`${c.yellow}Enter 1, 2, react or krate.${c.reset}\n`);
+    process.stdout.write(`${c.yellow}Enter 1, 2, 3, react, krate or dashboard.${c.reset}\n`);
   }
 }
 
@@ -275,7 +277,9 @@ async function main(): Promise<void> {
 
   const template = parsed.template ?? (interactive ? await promptTemplate() : DEFAULT_TEMPLATE);
   const tailwind = parsed.tailwind ?? (interactive && (await askYesNo(`${c.bold}Use Tailwind CSS?${c.reset}`, input, output)));
-  const addonList = parsed.addons ?? (interactive ? await promptAddons() : []);
+  const wanted = parsed.addons ?? (interactive ? await promptAddons() : []);
+  // The dashboard has its own sign-in.
+  const addonList = template === 'dashboard' ? wanted.filter((name) => name !== 'auth') : wanted;
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate app in ${c.reset}${targetDir}\n\n`,
@@ -290,7 +294,8 @@ async function main(): Promise<void> {
   const addons: Addon[] = applyAddons(files, addonsRoot, ADDON_NAMES.filter((n) => addonList.includes(n)), {
     packageManager,
     vars,
-    className: template === 'react',
+    className: template !== 'krate',
+    starter: { name: template, manifest: starterManifest(templatesRoot, template) },
     inPnpmWorkspace: findUp(targetDir, 'pnpm-workspace.yaml') !== null,
   });
   const plan = planTarget(targetDir, files);

@@ -57,7 +57,7 @@ npx create-krate-app@latest my-app
 
 | Flag | Description |
 |------|-------------|
-| `-t`, `--template <react\|krate>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class` |
+| `-t`, `--template <react\|krate\|dashboard>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class`; `dashboard` is an [app with sign-in](#the-dashboard-starter) |
 | `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
 | `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
 | `-y`, `--yes` | Ask nothing: take the default of every option not given |
@@ -81,6 +81,25 @@ committed. When the first commit fails (git has no name and email, or a hook
 refuses it), the project is still complete and the CLI prints what to run.
 
 For a documentation site, use `create-krate-docs` instead.
+
+### The dashboard starter
+
+`--template dashboard` is a small app to start an internal tool or a product's back
+office from: sign-in, a sidebar, an overview with figures and a chart, a table with
+search, sorting and pages, forms checked on the server, deleting with undo, and a
+light and dark theme. It is written like the `react` starter, with
+[`@krate/components`](/docs/reference/component-library/) and
+[`@krate/auth`](/docs/features/authentication/).
+
+```sh
+npx create-krate-app@latest my-app --template dashboard
+```
+
+It runs without any service. The scaffolder makes a password and a secret for this
+project and writes them to `.env`, which git ignores; sign in with `ADMIN_EMAIL` and
+`ADMIN_PASSWORD` from there. Customers are kept in a JSON file. `--with drizzle` keeps
+them in a database instead: run `npm run db:push`, then put the sample customers in
+from Settings. The project's README says how to add sign-in providers and deploy.
 
 ### Add-ons
 

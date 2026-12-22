@@ -54,8 +54,8 @@ export function planAdd(dir: string, addonsRoot: string, names: AddonName[], pac
 
   const opts = { packageManager, vars: { __KRATE_VERSION__: krateVersion }, className: '@types/react' in installed };
   const every = ADDON_NAMES.map((name) => loadAddon(addonsRoot, name, opts));
-  const addons = every.filter((a) => names.includes(a.name));
-  const present = every.filter((a) => !names.includes(a.name) && Object.keys({ ...a.dependencies, ...a.devDependencies }).every((d) => d in installed)).map((a) => a.name);
+  const addons = every.filter((_, i) => names.includes(ADDON_NAMES[i]));
+  const present = ADDON_NAMES.filter((name, i) => !names.includes(name) && Object.keys({ ...every[i].dependencies, ...every[i].devDependencies }).every((d) => d in installed));
 
   const plan: AddPlan = { files: new Map(), install: false, todo: [] };
   for (const [rel, content] of addonFiles(addonsRoot, names, present, opts)) {

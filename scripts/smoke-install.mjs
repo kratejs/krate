@@ -21,8 +21,9 @@
  * CI runs it on Linux, macOS and Windows, and in node:alpine.
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +43,7 @@ const templates = [
   ['app-react', 'create-krate-app', ['--template', 'react']],
   ['app-krate', 'create-krate-app', ['--template', 'krate', '--tailwind']],
   ['app-addons', 'create-krate-app', ['--with', 'auth,drizzle,vitest']],
+  ['app-dashboard', 'create-krate-app', ['--template', 'dashboard']],
   ['docs', 'create-krate-docs', []],
 ];
 const output = 'dist/index.html';
@@ -157,6 +159,65 @@ function checkEveryPackage(work, tarballs, version, isRust) {
   }
 }
 
+// Signs in to the dashboard as a person without JavaScript does: the server
+// renders the pages, runs the actions and writes the data file.
+async function checkDashboard(app, binary) {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const env = Object.fromEntries(readFileSync(join(app, '.env'), 'utf8').split(/\r?\n/).filter((l) => /^[A-Z]/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  const server = spawn(binary, ['start', '--port', String(port)], { cwd: app, env: { ...process.env, AUTH_URL: base }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => (log += chunk));
+  const cookies = new Map();
+  const get = async (path, init = {}) => {
+    const res = await fetch(base + path, { redirect: 'manual', ...init, headers: { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; '), origin: base, referer: `${base}/`, ...init.headers } });
+    for (const line of res.headers.getSetCookie()) cookies.set(line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1).split(';')[0]);
+    return { status: res.status, location: res.headers.get('location') ?? '', text: await res.text() };
+  };
+  const signIn = async (password) => {
+    const page = await get('/');
+    const action = /<form[^>]*action="([^"]*__krate\/action[^"]*)"/.exec(page.text)?.[1].replaceAll('&amp;', '&');
+    if (!action) fail(`the sign-in page has no form for the server:\n${page.text.slice(-2000)}`);
+    return get(action, { method: 'POST', body: new URLSearchParams({ email: env.ADMIN_EMAIL, password, callbackUrl: '/dashboard' }) });
+  };
+  try {
+    for (let i = 0; i < 100; i++) {
+      try {
+        await fetch(base);
+        break;
+      } catch {
+        await new Promise((done) => setTimeout(done, 200));
+      }
+    }
+    const out = await get('/dashboard');
+    if (out.status < 300 || out.status >= 400) fail(`the dashboard answered ${out.status} without a session`);
+    const refused = await signIn('wrong');
+    if (!refused.location.includes('error=CredentialsSignin')) fail(`a wrong password led to ${refused.status} ${refused.location}`);
+    const done = await signIn(env.ADMIN_PASSWORD);
+    if (!done.location.includes('/dashboard')) fail(`signing in led to ${done.status} ${done.location}\n${done.text.slice(0, 500)}`);
+    const list = await get('/dashboard/customers?q=opal');
+    if (list.status !== 200 || !list.text.includes('Opal Eyewear') || list.text.includes('Alder Labs')) fail(`the customers page answered ${list.status}:\n${list.text.slice(-2000)}`);
+    if (!existsSync(join(app, 'data', 'customers.json'))) fail('the dashboard wrote no data/customers.json');
+  } catch (err) {
+    fail(`app-dashboard: ${err.message}\n${log.slice(-3000)}`);
+  } finally {
+    const gone = new Promise((done) => server.once('exit', done));
+    server.kill();
+    await gone;
+  }
+}
+
+function freePort() {
+  return new Promise((done, failed) => {
+    const probe = createServer();
+    probe.once('error', failed);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => done(port));
+    });
+  });
+}
+
 // `add` in an existing project, run as a user does. It changes package.json and
 // nothing else that exists.
 function checkAdd(app, version) {
@@ -171,7 +232,7 @@ function checkAdd(app, version) {
   krateDeps(join(app, 'package.json'), scaffoldRange(version), 'create-krate-app add');
 }
 
-function main() {
+async function main() {
   const target = platformFor(platforms);
   if (!target) fail(`no platform package for ${process.platform}-${process.arch}`);
   const platformDir = join(root, 'dist-platform', target.pkg);
@@ -202,7 +263,7 @@ function main() {
     for (const [template, scaffolder, options] of templates) {
       const app = join(projects, template);
       run('node', [join(root, 'packages', scaffolder, 'dist', 'index.js'), template, ...options, '--skip-install', '--no-git'], projects);
-      const tarballs = [platformTarball, ...(options.includes('--with') ? addonDirs : templateDirs).map((dir) => packed.get(dir))];
+      const tarballs = [platformTarball, ...(/addons|dashboard/.test(template) ? addonDirs : templateDirs).map((dir) => packed.get(dir))];
 
       // @krate/* are not on the registry at this version yet, so they come from
       // the tarballs. Everything else installs as it would for a user.
@@ -270,6 +331,7 @@ function main() {
       run('npx', ['--no', 'krate', 'build'], app);
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
       if (options.includes('--with')) run('npm', ['test'], app);
+      if (template === 'app-dashboard') await checkDashboard(app, binary);
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
     const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);
@@ -287,7 +349,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (err) {
   if (!(err instanceof SmokeError)) throw err;
   console.error(`smoke-install: ${err.message}`);

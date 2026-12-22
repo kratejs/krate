@@ -22,9 +22,9 @@ export function mcpConfig(platform: NodeJS.Platform): string {
   return `${JSON.stringify({ mcpServers: { krate: launch } }, null, 2)}\n`;
 }
 
-export type TemplateName = 'react' | 'krate';
+export type TemplateName = 'react' | 'krate' | 'dashboard';
 
-export const TEMPLATE_NAMES: readonly TemplateName[] = ['react', 'krate'];
+export const TEMPLATE_NAMES: readonly TemplateName[] = ['react', 'krate', 'dashboard'];
 export const DEFAULT_TEMPLATE: TemplateName = 'react';
 
 // Returns the template for a user-supplied value, or undefined when it is not
@@ -34,14 +34,12 @@ export function parseTemplate(value: string): TemplateName | undefined {
   return (TEMPLATE_NAMES as readonly string[]).includes(v) ? (v as TemplateName) : undefined;
 }
 
-// Maps an interactive answer ("", "1", "2", "react", "krate") to a template.
+// Maps an interactive answer ("", "1" to "3", or a name) to a template.
 // An empty answer picks the default; anything unrecognised returns undefined.
 export function parseTemplateAnswer(answer: string): TemplateName | undefined {
   const a = answer.trim().toLowerCase();
   if (a === '') return DEFAULT_TEMPLATE;
-  if (a === '1') return 'react';
-  if (a === '2') return 'krate';
-  return parseTemplate(a);
+  return TEMPLATE_NAMES[Number(a) - 1] ?? parseTemplate(a);
 }
 
 // templateDirs lists the directories that make up a template, in copy order:
@@ -49,7 +47,12 @@ export function parseTemplateAnswer(answer: string): TemplateName | undefined {
 // stylesheet, which win on conflict.
 export function templateDirs(templatesRoot: string, name: TemplateName, tailwind = false): string[] {
   const dirs = [join(templatesRoot, 'base'), join(templatesRoot, name)];
-  return tailwind ? [...dirs, join(templatesRoot, 'tailwind')] : dirs;
+  return tailwind ? [...dirs, join(templatesRoot, name === 'dashboard' ? 'dashboard-tailwind' : 'tailwind')] : dirs;
+}
+
+/** What a starter adds besides files, written like an add-on's addon.json, or null. */
+export function starterManifest(templatesRoot: string, name: TemplateName): string | null {
+  return name === 'dashboard' ? join(templatesRoot, 'dashboard.json') : null;
 }
 
 export interface ProjectOptions {

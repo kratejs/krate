@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { planAdd, projectPackageManager } from '../src/add.js';
 import { ADDON_NAMES, addMissing, addonFiles, applyAddons, loadAddon, parseAddons, type AddonName } from '../src/addons.js';
 import { writeFiles, type FileMap } from '../src/files.js';
-import { projectFiles, type TemplateName } from '../src/template.js';
+import { projectFiles, starterManifest, type TemplateName } from '../src/template.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const addonsRoot = join(root, 'addons');
@@ -19,7 +19,8 @@ const combinations = ADDON_NAMES.reduce<AddonName[][]>((all, name) => [...all, .
 
 function project(template: TemplateName, names: AddonName[], tailwind = false): FileMap {
   const files = projectFiles(join(root, 'templates'), { template, packageManager: 'npm', targetDir: tmpdir(), tailwind, vars });
-  applyAddons(files, addonsRoot, names, { packageManager: 'npm', vars, className: template === 'react' });
+  const starter = { name: template, manifest: starterManifest(join(root, 'templates'), template) };
+  applyAddons(files, addonsRoot, names, { packageManager: 'npm', vars, className: template !== 'krate', starter });
   return files;
 }
 const json = (files: FileMap, rel: string) => JSON.parse(String(files.get(rel)));
@@ -30,8 +31,10 @@ describe('--with', () => {
     expect(combinations).toHaveLength(2 ** ADDON_NAMES.length);
   });
 
-  describe.each(['react', 'krate'] as const)('%s', (template) => {
-    it.each(combinations.map((c) => [c.join('+') || 'none', c] as const))('%s', (_label, names) => {
+  describe.each(['react', 'krate', 'dashboard'] as const)('%s', (template) => {
+    // The dashboard has its own sign-in, so the CLI drops that add-on.
+    const possible = combinations.filter((c) => template !== 'dashboard' || !c.includes('auth'));
+    it.each(possible.map((c) => [c.join('+') || 'none', c] as const))('%s', (_label, names) => {
       for (const tailwind of [false, true]) {
         const plain = project(template, [], tailwind);
         const files = project(template, names, tailwind);
@@ -52,7 +55,7 @@ describe('--with', () => {
             expect(env.match(new RegExp(`^${variable}=`, 'gm'))).toHaveLength(1);
             if (secret) {
               expect(example).toMatch(new RegExp(`^${variable}=$`, 'm'));
-              expect(env).toMatch(new RegExp(`^${variable}=[\\w-]{40,}$`, 'm'));
+              expect(env).toMatch(new RegExp(`^${variable}=[\\w-]{${Math.floor((secret * 4) / 3)}}$`, 'm'));
             }
           }
           expect(String(files.get('README.md'))).toContain(`### ${addon.title}`);
@@ -66,7 +69,7 @@ describe('--with', () => {
             const name = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
             if (!name.startsWith('node:') && !spec.startsWith('@/') && !['react', 'server-only'].includes(name)) expect(deps, `${rel} imports ${spec}`).toHaveProperty([name]);
           }
-          if (rel.endsWith('.tsx')) expect(content, rel).not.toMatch(template === 'react' ? /\sclass=/ : /className=/);
+          if (rel.endsWith('.tsx')) expect(content, rel).not.toMatch(template === 'react' ? /\sclass=/ : template === 'krate' ? /className=/ : /<[a-z]+ class=/);
         }
       }
     });

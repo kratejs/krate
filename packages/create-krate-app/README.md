@@ -24,7 +24,7 @@ create-krate-app add <add-on...>
 
 | Option          | Description                              |
 | --------------- | ---------------------------------------- |
-| `-t`, `--template <name>` | Starter template: `react` (default) or `krate` |
+| `-t`, `--template <name>` | Starter template: `react` (default), `krate` or `dashboard` |
 | `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](https://krate.js.org/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
 | `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
 | `-y`, `--yes`   | Ask nothing: take the default of every option not given |
@@ -39,7 +39,7 @@ create-krate-app add <add-on...>
 | `-v, --version` | Show the CLI version                     |
 
 In a terminal, the CLI asks for what you did not pass: the name, the starter
-("React (recommended)" or "Krate signals"), whether to use Tailwind, and the add-ons. Without a
+("React (recommended)", "Krate signals" or "Dashboard"), whether to use Tailwind, and the add-ons. Without a
 terminal, in CI (`CI` is set) and with `--yes` it asks nothing and takes the
 defaults, so every answer has a flag. Without a
 `--use-*` flag the package manager is taken from the command that launched the
@@ -64,6 +64,25 @@ Then:
 cd my-app
 npm run dev      # dev server on http://localhost:3000
 ```
+
+## The dashboard starter
+
+`--template dashboard` is a small app to start an internal tool or a product's back
+office from: sign-in, a sidebar, an overview with figures and a chart, a table with
+search, sorting and pages, forms checked on the server, deleting with undo, and a
+light and dark theme. It is written like the `react` starter, with
+[`@krate/components`](https://krate.js.org/docs/reference/component-library/) and
+[`@krate/auth`](https://krate.js.org/docs/features/authentication/).
+
+```sh
+npx create-krate-app@latest my-app --template dashboard
+```
+
+It runs without any service. The scaffolder makes a password and a secret for this
+project and writes them to `.env`, which git ignores; sign in with `ADMIN_EMAIL` and
+`ADMIN_PASSWORD` from there. Customers are kept in a JSON file. `--with drizzle` keeps
+them in a database instead: run `npm run db:push`, then put the sample customers in
+from Settings. The project's README says how to add sign-in providers and deploy.
 
 ## Add-ons
 

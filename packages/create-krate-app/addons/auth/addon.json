@@ -2,7 +2,7 @@
   "title": "Sign-in with @krate/auth",
   "dependencies": { "@krate/auth": "__KRATE_VERSION__" },
   "env": [
-    { "name": "AUTH_SECRET", "comment": "Encrypts sessions and signs state: 32 random characters or more.", "secret": true },
+    { "name": "AUTH_SECRET", "comment": "Encrypts sessions and signs state: 32 random characters or more.", "secret": 33 },
     { "name": "AUTH_URL", "comment": "The address of the site. `krate serve` needs it, and so does production.", "value": "http://localhost:3000" },
     { "name": "AUTH_GITHUB_ID", "comment": "The GitHub OAuth app that signs people in." },
     { "name": "AUTH_GITHUB_SECRET" }
