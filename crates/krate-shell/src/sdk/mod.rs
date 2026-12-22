@@ -5,6 +5,7 @@
 //! module that returns its [`Registration`]s.
 
 pub mod app;
+pub mod automation;
 pub mod chrome;
 pub mod clipboard;
 pub mod cookies;
@@ -13,6 +14,7 @@ pub mod desk;
 pub mod dialog;
 pub mod dirs;
 pub mod downloads;
+pub mod extension;
 pub mod fs;
 pub mod instance;
 pub mod kv;

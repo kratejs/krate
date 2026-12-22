@@ -291,8 +291,8 @@ system yet.
 | port | 5 | `sdk/port` | `broker_test` | done | partial (CI) | partial (CI) |
 | worker | 7 | `sdk/worker` | `supervisor_test`, `NativeE2EProcsGUI` | done (Node, in `krate-shell/tests/it/binary.rs`; Bun and Deno have not run) | partial (CI) | partial (CI) |
 | offscreen | 3 | `sdk/offscreen` | `NativeE2EProcsGUI` | done (`krate-native-platform/tests/it/contents.rs`) | partial (CI) | partial (CI) |
-| automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | open | open | open |
-| extension | 4 | `sdk/extension` | `GUIProcs` | open | open | open |
+| automation | 3 | `sdk/automation` | `NativeE2EProcsGUI` | done (Go's end-to-end test; WebKitGTK has no DevTools protocol) | partial (CI; Safari's Develop menu needs a hand) | partial (the DevTools protocol has no test there yet) |
+| extension | 4 | `sdk/extension` | `GUIProcs` | done (WebKitGTK has no extensions: `unsupported`) | partial (written, not tested) | partial (written, not tested) |
 | remote | 17 | `sdk/remote`, `platform/caps/remote.go` | `remote_test`, `NativeE2ERemoteGUI` | open | open | open |
 | badge and progress | 5 | `sdk/badge` | `NativeE2ESystemGUI` | open | open | open |
 | screen | 5 | `sdk/screen` | `NativeE2ESystemGUI` | open | open | open |
@@ -339,6 +339,13 @@ system yet.
 | `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
 | `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | dropped (section 6); the error for `native.plugins` is open |
 | `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | open |
+
+### Go's end-to-end tests on the Rust shell (Linux, 2026-12-22)
+
+Run with `KRATE_E2E_SHELL`. They pass: `NativeE2EGUI`, `NativeE2EChromeGUI`,
+`NativeE2EFilesGUI`, `NativeE2EPageGUI`, `NativeE2EViewsGUI`, `NativeE2EMediaGUI`,
+`NativeE2EProcsGUI`. They fail because their areas are open: `NativeE2ESystemGUI`
+(badge, screen, power, login, theme, crash) and `NativeE2ERemoteGUI` (remote).
 
 ### Differences from Go on purpose
 

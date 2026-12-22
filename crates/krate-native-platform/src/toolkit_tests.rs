@@ -338,6 +338,8 @@ fn app(keep_alive: bool) -> App {
         debug: false,
         memory: Default::default(),
         features: Default::default(),
+        remote_port: None,
+        extensions: false,
         keep_alive,
         agent: false,
     };

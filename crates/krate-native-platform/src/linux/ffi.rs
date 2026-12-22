@@ -140,6 +140,9 @@ library!(GObject, "libgobject-2.0.so.0", "libglib2.0-0" {
 } optional {});
 
 library!(Gio, "libgio-2.0.so.0", "libglib2.0-0" {
+    fn g_bus_get_sync(c_int, Ptr, *mut Ptr) -> Ptr;
+    fn g_network_monitor_get_default() -> Ptr;
+    fn g_proxy_resolver_get_default() -> Ptr;
     fn g_input_stream_read(Ptr, *mut u8, usize, Ptr, *mut Ptr) -> isize;
     fn g_input_stream_close(Ptr, Ptr, *mut Ptr) -> c_int;
     fn g_unix_input_stream_new(c_int, c_int) -> Ptr;

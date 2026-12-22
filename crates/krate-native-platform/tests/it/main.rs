@@ -513,6 +513,8 @@ fn main() {
             webrtc: permissions,
             ..Features::default()
         },
+        remote_port: None,
+        extensions: false,
         keep_alive: true,
         agent: false,
     })

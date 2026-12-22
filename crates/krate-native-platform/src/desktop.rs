@@ -14,6 +14,7 @@ use crate::chrome::{
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::{ChooseDownload, Download};
+use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::{Layout, Placement};
 use crate::menu::{ContextClick, ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::page::{FindEvent, FindOptions, PdfOptions};
@@ -166,6 +167,10 @@ pub struct Options {
     pub debug: bool,
     pub memory: MemoryProfile,
     pub features: Features,
+    /// Lets tools of developers attach at this port of the machine.
+    pub remote_port: Option<u16>,
+    /// The app has extensions of the browser.
+    pub extensions: bool,
     /// Keeps the app running without a window.
     pub keep_alive: bool,
     /// Starts without a dock icon and a menu bar. macOS only.
@@ -363,6 +368,18 @@ pub trait Desktop {
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
         let _ = policy;
         Err(Feature::Dock.missing())
+    }
+
+    /// Where remote tools can attach, if the options ask for it.
+    fn endpoint(&self) -> Option<Endpoint> {
+        None
+    }
+    fn devtools(&self) -> Option<&dyn DevTools> {
+        None
+    }
+    /// `None` also when the options say that the app has none.
+    fn extensions(&self) -> Option<&dyn Extensions> {
+        None
     }
 
     /// Ends the event loop.

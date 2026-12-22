@@ -21,6 +21,7 @@ use objc2_web_kit::{
     WKUIDelegate, WKWebView, WKWebViewConfiguration,
 };
 
+use super::engine::Controller;
 use super::scheme::SchemeHandler;
 use super::window::native_rect;
 use super::{Mac, callback, downloads, media};
@@ -417,6 +418,7 @@ fn configure(
     mtm: MainThreadMarker,
     o: &Options,
     pool: &WKProcessPool,
+    extensions: Option<&Controller>,
     view: ViewRef,
 ) -> Retained<WKWebViewConfiguration> {
     // SAFETY: everything is called on the main thread. The private setters
@@ -425,6 +427,9 @@ fn configure(
         let config = WKWebViewConfiguration::new(mtm);
         #[allow(deprecated)]
         config.setProcessPool(pool);
+        if let Some(extensions) = extensions {
+            extensions.attach(&config);
+        }
         let handler = SchemeHandler::new(mtm, view);
         config.setURLSchemeHandler_forURLScheme(
             Some(ProtocolObject::from_ref(&*handler)),
@@ -463,8 +468,14 @@ fn configure(
 }
 
 impl Webview {
-    pub fn new(mtm: MainThreadMarker, o: &Options, pool: &WKProcessPool, view: ViewRef) -> Self {
-        let config = configure(mtm, o, pool, view);
+    pub fn new(
+        mtm: MainThreadMarker,
+        o: &Options,
+        pool: &WKProcessPool,
+        extensions: Option<&Controller>,
+        view: ViewRef,
+    ) -> Self {
+        let config = configure(mtm, o, pool, extensions, view);
         let delegate = PageDelegate::new(mtm, view);
         let web = Web::alloc(mtm).set_ivars(view);
         // SAFETY: the designated initializer; the delegates outlive the view.

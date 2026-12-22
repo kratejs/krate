@@ -48,6 +48,7 @@ use crate::chrome::{ChromeChange, ChromeState};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::Downloads;
+use crate::engine::Endpoint;
 use crate::layout::Layout;
 use crate::main_only::MainOnly;
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
@@ -141,6 +142,9 @@ impl App {
             )));
         }
         let api = API.get_or_init(|| loaded);
+        if options.remote_port.is_some() {
+            prepare_network();
+        }
         let id = cstr(&options.app_id);
         // SAFETY: the strings outlive the calls, which copy them.
         unsafe {
@@ -151,6 +155,9 @@ impl App {
                     "GTK found no display (is DISPLAY or WAYLAND_DISPLAY set?)",
                 ));
             }
+        }
+        if let Some(port) = options.remote_port {
+            serve_inspector(port);
         }
         let context = memory::new_context(&options)?;
         scheme::register(context);
@@ -205,6 +212,30 @@ impl App {
         }
         memory::clean_up();
         Ok(())
+    }
+}
+
+/// The inspector of WebKit is a page of its own. WebKit reads the address when
+/// it makes the first context.
+fn serve_inspector(port: u16) {
+    // SAFETY: this runs on the main thread before WebKit starts anything.
+    unsafe {
+        std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{port}"));
+    }
+}
+
+/// Makes what GIO has once for a process, before GTK has threads. With the
+/// inspector WebKit asks for the proxy while it makes its context; libproxy
+/// then waits for the session bus, which a thread of GTK is connecting while
+/// it waits for a lock of the main thread.
+fn prepare_network() {
+    const SESSION: c_int = 2;
+    let gio = &api().gio;
+    // SAFETY: GIO keeps all three. Without a session bus there is none.
+    unsafe {
+        (gio.g_bus_get_sync)(SESSION, NULL, std::ptr::null_mut());
+        (gio.g_network_monitor_get_default)();
+        (gio.g_proxy_resolver_get_default)();
     }
 }
 
@@ -409,6 +440,14 @@ impl Desktop for Gtk {
         answer: Answer<Result<()>>,
     ) -> Result<()> {
         self.print_file(view, options, to, answer)
+    }
+
+    fn endpoint(&self) -> Option<Endpoint> {
+        self.options.remote_port.map(|port| Endpoint {
+            kind: "webkit-inspector",
+            url: format!("http://127.0.0.1:{port}"),
+            port,
+        })
     }
 
     fn print(&self, view: ViewRef) -> Result<()> {

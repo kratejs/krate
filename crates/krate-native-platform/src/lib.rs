@@ -12,6 +12,7 @@ pub mod dialog;
 // WebView2 downloads from the app origin by itself.
 #[cfg_attr(windows, allow(dead_code))]
 pub mod download;
+pub mod engine;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod hit;

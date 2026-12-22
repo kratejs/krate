@@ -14,6 +14,7 @@ pub(crate) const DOWNLOAD_PAGE: &str = "https://developer.microsoft.com/microsof
 pub(crate) fn browser_arguments(
     profile: MemoryProfile,
     features: &Features,
+    remote_port: Option<u16>,
     extra: Option<&str>,
 ) -> String {
     let mut args: Vec<&str> = Vec::new();
@@ -36,6 +37,8 @@ pub(crate) fn browser_arguments(
             args.extend(["--disable-webgl", "--disable-webgl2"]);
         }
     }
+    let remote = remote_port.map(|p| format!("--remote-debugging-port={p}"));
+    args.extend(remote.as_deref());
     args.extend(extra.filter(|e| !e.is_empty()));
     args.join(" ")
 }
@@ -128,16 +131,19 @@ mod tests {
             ..Features::default()
         };
         let performance = MemoryProfile::Performance;
-        assert_eq!(browser_arguments(performance, &all, None), "");
-        assert_eq!(browser_arguments(performance, &all, Some("--x")), "--x");
-        let args = browser_arguments(MemoryProfile::Balanced, &all, Some(""));
+        assert_eq!(browser_arguments(performance, &all, None, None), "");
+        assert_eq!(
+            browser_arguments(performance, &all, Some(9222), Some("--x")),
+            "--remote-debugging-port=9222 --x"
+        );
+        let args = browser_arguments(MemoryProfile::Balanced, &all, None, Some(""));
         assert!(args.contains("BackForwardCache") && !args.contains("webgl"));
         assert!(!args.ends_with(' '), "{args}");
         let none = Features {
             webgl: false,
             ..Features::default()
         };
-        let args = browser_arguments(MemoryProfile::Minimal, &none, Some("--y"));
+        let args = browser_arguments(MemoryProfile::Minimal, &none, None, Some("--y"));
         assert!(args.contains("--disable-webgl2") && args.contains("=512"));
         assert!(args.ends_with(" --y"));
     }

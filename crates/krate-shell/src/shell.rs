@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use krate_native_platform::engine::DEFAULT_PORT;
 use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, ResponseFuture, WindowOptions,
 };
@@ -26,6 +27,7 @@ use crate::sdk::app::{self, AppArea};
 use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
+use crate::sdk::extension::ExtensionArea;
 use crate::sdk::fs::Scope;
 use crate::sdk::media::Media;
 use crate::sdk::notify::{self, NotifyArea};
@@ -66,6 +68,7 @@ pub(crate) struct Shell {
     #[cfg_attr(not(windows), allow(dead_code))]
     notify: Arc<NotifyArea>,
     workers: Arc<Workers<WorkerHost>>,
+    extensions: Arc<ExtensionArea>,
     pub queries: Queries,
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
@@ -103,7 +106,7 @@ impl Shell {
         let windows = Windows::new(permissions.clone());
         let dev = o.dev.then(DevTools::new);
 
-        let (sdk, areas) = sdk_areas(&manifest, &windows)?;
+        let (sdk, areas) = sdk_areas(&manifest, &windows, o)?;
         let registry = Arc::new(Registry::new(permissions));
         registry
             .register("sdk", areas)
@@ -130,6 +133,7 @@ impl Shell {
             app,
             notify,
             workers,
+            extensions,
         } = sdk;
         workers.run_with(WorkerHost {
             hosts: hosts.clone(),
@@ -142,6 +146,7 @@ impl Shell {
             app,
             notify,
             workers,
+            extensions,
             queries: Queries::default(),
             server: Server::new(options),
             hosts,
@@ -177,11 +182,16 @@ struct Sdk {
     app: Arc<AppArea>,
     notify: Arc<NotifyArea>,
     workers: Arc<Workers<WorkerHost>>,
+    extensions: Arc<ExtensionArea>,
 }
 
 /// The SDK of this app. Registered before any host code, which can therefore
 /// not take one of its ids.
-fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<(Sdk, Vec<Registration>), String> {
+fn sdk_areas(
+    m: &Manifest,
+    windows: &Arc<Windows>,
+    o: &RunOptions,
+) -> Result<(Sdk, Vec<Registration>), String> {
     let info = AppInfo {
         id: m.app_id.clone(),
         name: m.product_name.clone(),
@@ -219,13 +229,24 @@ fn sdk_areas(m: &Manifest, windows: &Arc<Windows>) -> Result<(Sdk, Vec<Registrat
     areas.extend(sdk::port::area(&desk.ports));
     let workers = Workers::new(&m.workers, &desk.ports);
     areas.extend(sdk::worker::area(&workers));
+    areas.extend(sdk::automation::area(&desk, o.dev || m.debug));
+    let extensions = ExtensionArea::new(&desk, &o.app_dir, &m.extensions);
+    areas.extend(sdk::extension::area(&extensions));
     let more = workers.declared().then_some("worker").into_iter().collect();
-    areas.extend(app::area(&launched, &notify, &tray, &shortcuts, more));
+    areas.extend(app::area(
+        &launched,
+        &notify,
+        &tray,
+        &shortcuts,
+        &extensions,
+        more,
+    ));
     let sdk = Sdk {
         desk,
         app: launched,
         notify,
         workers,
+        extensions,
     };
     Ok((sdk, sdk::all(areas)))
 }
@@ -404,6 +425,19 @@ fn open_main(shell: &Shell, desktop: &dyn Desktop) -> Result<(), String> {
     Ok(())
 }
 
+/// The port for tools of developers, which a released app does not open.
+fn remote_port(m: &Manifest, on: bool) -> Option<u16> {
+    let wanted = m.automation.as_ref()?;
+    if !on {
+        log("app.json asks for automation, which runs only in a dev run or with native.debug");
+        return None;
+    }
+    Some(match u16::try_from(wanted.port) {
+        Ok(port) if port > 0 => port,
+        _ => DEFAULT_PORT,
+    })
+}
+
 fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<(), String> {
     let m = &shell.manifest;
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
@@ -423,6 +457,8 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
         debug: o.dev || m.debug,
         memory: m.memory_profile(),
         features: m.webview_features(),
+        remote_port: remote_port(m, o.dev || m.debug),
+        extensions: !m.extensions.is_empty(),
         keep_alive: m.window.keep_alive,
         agent: m.mac.as_ref().is_some_and(|mac| mac.agent),
     })
@@ -452,7 +488,14 @@ fn run_windows(runtime: &Runtime, shell: &Arc<Shell>, o: &RunOptions) -> Result<
     let (first, failure) = (shell.clone(), failed.clone());
     let (rt, dev) = (runtime.handle().clone(), o.dev);
     app.run(move |desktop| match open_main(&first, desktop) {
-        Ok(()) => announce(&rt, control, dev),
+        Ok(()) => {
+            if let Some(e) = desktop.endpoint() {
+                log(format_args!("automation endpoint ({}): {}", e.kind, e.url));
+            }
+            let extensions = first.extensions.clone();
+            rt.spawn(async move { extensions.load_all().await });
+            announce(&rt, control, dev);
+        }
         Err(e) => {
             *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
             desktop.quit();

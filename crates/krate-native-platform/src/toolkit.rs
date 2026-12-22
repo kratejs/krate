@@ -25,6 +25,7 @@ use crate::chrome::{
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use crate::download::Downloads;
+use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::{Axis, Divider, Layout, Rect};
 use crate::menu::{ContextOf, ContextPolicy, MenuItem, PageCommand};
 use crate::origin;
@@ -130,6 +131,15 @@ pub(crate) trait Native: Sized + 'static {
         answer: Answer<Result<()>>,
     ) -> Result<()>;
     fn print(&self, window: &Self::Window, webview: &Self::Webview) -> Result<()>;
+    fn endpoint(&self, _: &Options) -> Option<Endpoint> {
+        None
+    }
+    fn devtools(&self) -> Option<&dyn DevTools> {
+        None
+    }
+    fn extensions(&self, _: &Options) -> Option<&dyn Extensions> {
+        None
+    }
     /// Shows a menu bar in a window, or in the app with [`Self::ONE_BAR`].
     fn set_bar(&self, window: Option<&Self::Window>, items: &[MenuItem]) -> Result<()>;
     /// Shows a menu until the user chooses. This, like the dialogs, may run
@@ -325,6 +335,11 @@ impl<N: Native> Window<N> {
 
     fn primary(&self) -> Rc<View<N>> {
         self.views.borrow()[0].clone()
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn primary_webview(&self) -> Option<N::Webview> {
+        self.primary().webview()
     }
 
     fn webviews(&self) -> Vec<N::Webview> {
@@ -1224,6 +1239,18 @@ impl<N: Native> Desktop for Core<N> {
     fn unregister_shortcut(&self, name: &str) -> Result<()> {
         self.native.give_shortcut(name);
         Ok(())
+    }
+
+    fn endpoint(&self) -> Option<Endpoint> {
+        self.native.endpoint(&self.options)
+    }
+
+    fn devtools(&self) -> Option<&dyn DevTools> {
+        self.native.devtools()
+    }
+
+    fn extensions(&self) -> Option<&dyn Extensions> {
+        self.native.extensions(&self.options)
     }
 
     fn cancel_download(&self, id: u64) -> bool {

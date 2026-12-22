@@ -13,6 +13,7 @@ mod chrome;
 mod clipboard;
 mod dialogs;
 mod downloads;
+mod engine;
 pub mod media;
 mod menus;
 pub mod notify;
@@ -50,6 +51,7 @@ use self::window::MacWindow;
 use crate::chrome::{ActivationPolicy, ChromeChange, ChromeState, Feature, Look, ShareItems};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::engine::{Endpoint, Extensions};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, ZoomKey};
@@ -87,6 +89,7 @@ pub(crate) struct Mac {
     tray: RefCell<Option<tray::Tray>>,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
+    extensions: Option<engine::Controller>,
     running: Cell<bool>,
     /// AppKit is ready for windows.
     launched: Cell<bool>,
@@ -245,6 +248,7 @@ impl App {
             app,
             _delegate: delegate,
             pool: webview::process_pool(mtm),
+            extensions: options.extensions.then(engine::Controller::new).flatten(),
             picker: RefCell::default(),
             tasks: Tasks::default(),
             tray: RefCell::default(),
@@ -360,7 +364,8 @@ impl Native for Mac {
 
     fn new_webview(&self, window: &Rc<MacWindow>, view: ViewRef) -> Result<Option<Rc<Webview>>> {
         let options = &Self::current().options;
-        let webview = Webview::new(self.mtm, options, &self.pool, view);
+        let extensions = self.extensions.as_ref();
+        let webview = Webview::new(self.mtm, options, &self.pool, extensions, view);
         window.add(&webview.web);
         Ok(Some(Rc::new(webview)))
     }
@@ -553,6 +558,18 @@ impl Native for Mac {
         found: Found,
     ) {
         webview.find(self.mtm, text, options, fresh, found);
+    }
+
+    /// Safari finds the pages by itself.
+    fn endpoint(&self, options: &Options) -> Option<Endpoint> {
+        (options.remote_port.is_some() && options.debug).then(|| Endpoint {
+            kind: "safari",
+            ..Endpoint::default()
+        })
+    }
+
+    fn extensions(&self, _: &Options) -> Option<&dyn Extensions> {
+        self.extensions.is_some().then_some(self as _)
     }
 
     fn capture(&self, webview: &Rc<Webview>, answer: Answer<Result<Bytes>>) -> Result<()> {

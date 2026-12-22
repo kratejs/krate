@@ -76,11 +76,14 @@ fn own_runtime() -> Option<HSTRING> {
 fn create_environment(core: &Rc<Core<Win>>, tuned: bool) -> ComResult<()> {
     let extra = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
     let o = &core.options;
-    let arguments = wv2::browser_arguments(o.memory, &o.features, extra.as_deref());
+    let arguments = wv2::browser_arguments(o.memory, &o.features, o.remote_port, extra.as_deref());
     let options: Option<ICoreWebView2EnvironmentOptions> = tuned.then(|| {
         let options = CoreWebView2EnvironmentOptions::default();
         // SAFETY: nobody else has the options yet.
-        unsafe { options.set_additional_browser_arguments(arguments) };
+        unsafe {
+            options.set_additional_browser_arguments(arguments);
+            options.set_are_browser_extensions_enabled(core.options.extensions);
+        }
         options.into()
     });
     let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(

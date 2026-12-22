@@ -26,11 +26,8 @@ impl Runner for Arc<Fake> {
     type Process = FakeProcess;
 
     async fn start(&self, _: &Order) -> Result<FakeProcess, String> {
-        let less = |n: u32| n.checked_sub(1);
-        let refused = self
-            .refuse
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, less);
-        if refused.is_ok() {
+        if self.refuse.load(Ordering::Relaxed) > 0 {
+            self.refuse.fetch_sub(1, Ordering::Relaxed);
             return Err("cannot start".into());
         }
         let (ask, end) = watch::channel(None);

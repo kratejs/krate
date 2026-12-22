@@ -167,6 +167,14 @@ impl Desk {
             .ok_or_else(|| HostError::not_found(format!("no view {id:?}")))
     }
 
+    /// A view, or the first one of the main window without a name.
+    pub fn view_or_main(&self, id: Option<&str>) -> HostResult<ViewInfo> {
+        match id.unwrap_or_default() {
+            "" => self.window(""),
+            id => self.view(id),
+        }
+    }
+
     /// Publishes files dropped on a view, and lets the app read them: what
     /// the user drops on it is theirs to hand over.
     pub fn dropped(&self, on: &ViewInfo, paths: &[PathBuf], x: i32, y: i32) {

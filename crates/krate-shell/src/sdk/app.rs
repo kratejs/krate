@@ -13,6 +13,7 @@ use krate_native_proto::wire::Payload;
 use serde::Serialize;
 
 use super::desk::Desk;
+use super::extension::ExtensionArea;
 use super::instance::{self, Instance, Launch};
 use super::notify::NotifyArea;
 use super::shortcut::ShortcutArea;
@@ -247,7 +248,7 @@ fn supports(desk: &Desk, capability: &str) -> bool {
         "window:fullscreen" | "window:frameless" | "window:release" | "dialog" | "menu"
         | "clipboard" | "clipboard:image" | "clipboard:files" | "clipboard:html"
         | "clipboard:rtf" | "clipboard:formats" | "cookies" | "downloads" | "page" | "media"
-        | "offscreen" => native,
+        | "offscreen" | "automation" => native,
         _ => false,
     }
 }
@@ -258,10 +259,11 @@ pub fn area(
     notify: &Arc<NotifyArea>,
     tray: &Arc<TrayArea>,
     shortcuts: &Arc<ShortcutArea>,
+    extensions: &Arc<ExtensionArea>,
     more: Vec<&'static str>,
 ) -> Vec<Registration> {
     let (notify, tray, shortcuts) = (notify.clone(), tray.clone(), shortcuts.clone());
-    let more: Arc<[&str]> = more.into();
+    let (more, extensions): (Arc<[&str]>, _) = (more.into(), extensions.clone());
     let (quit, relaunch, single, desk, opened) = (
         app.desk.clone(),
         app.clone(),
@@ -291,6 +293,7 @@ pub fn area(
         func("krate/app.supports", move |_, mut args| {
             let (desk, notify, tray) = (desk.clone(), notify.clone(), tray.clone());
             let (shortcuts, more) = (shortcuts.clone(), more.clone());
+            let extensions = extensions.clone();
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
@@ -305,6 +308,9 @@ pub fn area(
                 }
                 if capability == "notify" {
                     return encode(&notify.notifier.available().await);
+                }
+                if capability == "extension" {
+                    return encode(&extensions.available().await);
                 }
                 if capability.starts_with("chrome") {
                     return encode(&super::chrome::supports(&desk, &capability).await);

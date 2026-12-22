@@ -10,6 +10,7 @@ mod clipboard;
 mod context;
 mod dialogs;
 mod downloads;
+mod engine;
 pub mod media;
 mod menus;
 pub mod notify;
@@ -49,6 +50,7 @@ use self::window::{Extra, Hwnd, QUEUED};
 use crate::chrome::{ChromeChange, ChromeState, Feature, JumpTask, Look, ThumbButton};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use crate::engine::{DevTools, Endpoint, Extensions};
 use crate::layout::Rect;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, find_script};
@@ -87,6 +89,7 @@ pub(crate) struct Win {
     failed: RefCell<Option<Error>>,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
+    watches: engine::Watches,
     running: Cell<bool>,
 }
 
@@ -205,6 +208,7 @@ impl App {
             failed: RefCell::default(),
             shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
+            watches: engine::Watches::default(),
             running: Cell::new(false),
         };
         let core = Core::new(native, options, AppHandle::new(queue));
@@ -483,6 +487,22 @@ impl Native for Win {
 
     fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {
         self.jump_list(tasks)
+    }
+
+    fn endpoint(&self, options: &Options) -> Option<Endpoint> {
+        options.remote_port.map(|port| Endpoint {
+            kind: "cdp",
+            url: format!("http://127.0.0.1:{port}"),
+            port,
+        })
+    }
+
+    fn devtools(&self) -> Option<&dyn DevTools> {
+        Some(self)
+    }
+
+    fn extensions(&self, options: &Options) -> Option<&dyn Extensions> {
+        options.extensions.then_some(self as _)
     }
 
     fn quit(&self) {
