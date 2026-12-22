@@ -63,11 +63,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           KRATE_CI_WORKFLOW: rust-ci.yml
 
-  # One job per platform package, building the Rust `krate` compiler on native
-  # runners alongside the Go `krate-shell` binary. The packages are tarred so
-  # executable bits survive artifact upload.
+  # Builds the Rust `krate` compiler and the Go `krate-shell` binary of every
+  # platform package. Both macOS packages come from one Apple silicon runner
+  # and both Windows packages from one x64 runner (each cross-compiles the
+  # other architecture): those runners are the scarce ones. The packages are
+  # tarred so executable bits survive artifact upload.
   platforms:
-    name: Platform package (${{ matrix.pkg }})
+    name: Platform packages (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -77,50 +79,48 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `packages` pairs each package with its Rust target.
         include:
-          - pkg: core-linux-x64
+          - name: linux-x64
             runner: ubuntu-latest
-            rust_target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            packages: core-linux-x64=x86_64-unknown-linux-gnu
             ext: ""
-          - pkg: core-linux-x64-musl
+          - name: linux-x64-musl
             runner: ubuntu-latest
-            rust_target: x86_64-unknown-linux-musl
+            rust_targets: x86_64-unknown-linux-musl
+            packages: core-linux-x64-musl=x86_64-unknown-linux-musl
             ext: ""
-          - pkg: core-linux-arm64
+          - name: linux-arm64
             runner: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-gnu
+            rust_targets: aarch64-unknown-linux-gnu
+            packages: core-linux-arm64=aarch64-unknown-linux-gnu
             ext: ""
-          - pkg: core-darwin-x64
+          - name: macos
             runner: macos-latest
-            rust_target: x86_64-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            packages: core-darwin-arm64=aarch64-apple-darwin core-darwin-x64=x86_64-apple-darwin
             ext: ""
-          - pkg: core-darwin-arm64
-            runner: macos-latest
-            rust_target: aarch64-apple-darwin
-            ext: ""
-          - pkg: core-win32-x64
+          - name: windows
             runner: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            ext: ".exe"
-          - pkg: core-win32-arm64
-            runner: windows-latest
-            rust_target: aarch64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+            packages: core-win32-x64=x86_64-pc-windows-msvc core-win32-arm64=aarch64-pc-windows-msvc
             ext: ".exe"
     steps:
       - uses: actions/checkout@v4
 
       - name: Install musl toolchain
-        if: matrix.pkg == 'core-linux-x64-musl'
+        if: matrix.name == 'linux-x64-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ matrix.rust_targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.pkg }}
+          key: release-${{ matrix.name }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -154,26 +154,33 @@ jobs:
         run: pnpm sync:docs
 
       - name: Build Rust krate compiler
-        shell: bash
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --target "${{ matrix.rust_target }}" -p krate-cli
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          targets=()
+          for p in $PACKAGES; do targets+=(--target "${p#*=}"); done
+          cargo build --release "${targets[@]}" -p krate-cli
 
-      - name: Generate the platform package
-        shell: bash
-        run: node scripts/build-platform-packages.mjs
+      - name: Generate and pack the platform packages
         env:
-          KRATE_ONLY_PLATFORM: ${{ matrix.pkg }}
-          KRATE_COMPILER_BIN: target/${{ matrix.rust_target }}/release/krate-rs${{ matrix.ext }}
-
-      - name: Pack the platform package
-        shell: bash
-        run: tar -C dist-platform -czf "${{ matrix.pkg }}.tgz" "${{ matrix.pkg }}"
+          PACKAGES: ${{ matrix.packages }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          mkdir -p tarballs
+          for p in $PACKAGES; do
+            pkg="${p%%=*}"
+            KRATE_ONLY_PLATFORM="$pkg" \
+              KRATE_COMPILER_BIN="target/${p#*=}/release/krate-rs$EXT" \
+              node scripts/build-platform-packages.mjs
+            tar -C dist-platform -czf "tarballs/$pkg.tgz" "$pkg"
+          done
+          ls -l tarballs
 
       - uses: actions/upload-artifact@v4
         with:
-          name: platform-${{ matrix.pkg }}
-          path: ${{ matrix.pkg }}.tgz
+          name: platform-${{ matrix.name }}
+          path: tarballs/*.tgz
           if-no-files-found: error
           retention-days: 7
 
