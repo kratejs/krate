@@ -6,3 +6,4 @@ mod api;
 mod jsx_creation;
 mod modules;
 mod node_differential;
+mod number_format;

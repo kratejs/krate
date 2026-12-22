@@ -492,6 +492,8 @@ intact and serve as the live compatibility oracle throughout the migration.
   - `PageIr::left_out` lists content with no value at build time that waits
     for the browser; the build reports it (KR8011).
     `left_out_attrs` is the same for attributes.
+  - Numbers formatted for `en-US` have a value (`krate-eval/src/builtins/
+    intl.rs`), compared with Node's in `tests/it/number_format.rs`.
   - `?raw` and `?url` imports are modules of their own (the file's path with
     the query, `resolve::data_query`), constants in pages, islands, Node
     bundles and dev; JSON has its keys as named exports

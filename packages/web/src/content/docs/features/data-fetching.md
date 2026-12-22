@@ -60,6 +60,11 @@ output on every machine:
   (`h12`/`h23`), `timeZoneName`, `dateStyle` and `timeStyle`, with `timeZone`
   `"UTC"`; another locale, a time zone other than UTC or any other option is
   left unresolved.
+- **Numbers.** `n.toLocaleString("en-US")` and
+  `new Intl.NumberFormat("en-US").format(n)` are computed at build time, with
+  `minimumFractionDigits`, `maximumFractionDigits` and `useGrouping`. Without
+  the locale, with another one or with any other option the text is left to the
+  browser, whose result can differ from machine to machine.
 - **Client components.** An expression that depends on the environment is not
   folded into a client component's code: the build writes the UTC/en-US text
   into the HTML and the browser recomputes it for the visitor's own time zone and
