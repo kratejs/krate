@@ -527,3 +527,88 @@ export default function Page() {
     );
     assert_eq!(page["errors"], json!([]), "{page:#}");
 }
+
+/// Hooks read in the middle of an expression follow what they read: the URL,
+/// a theme context and a media query, without a variable for any of them.
+#[test]
+fn url_theme_and_media_hooks_inside_expressions() {
+    let hooks = r#"import { createContext, useContext, useState, useEffect, useSyncExternalStore } from 'react';
+const Theme = createContext({ theme: 'light', flip: () => {} });
+export function ThemeProvider({ children }: any) {
+  const [theme, set] = useState('light');
+  return <Theme.Provider value={{ theme, flip: () => set((t) => (t === 'light' ? 'dark' : 'light')) }}>{children}</Theme.Provider>;
+}
+export const useTheme = () => useContext(Theme);
+export const useMedia = (query: string) => useSyncExternalStore(
+  (f) => { const m = matchMedia(query); m.addEventListener('change', f); return () => m.removeEventListener('change', f); },
+  () => matchMedia(query).matches,
+  () => false,
+);
+export function useNarrow() {
+  const [narrow, set] = useState(false);
+  useEffect(() => {
+    const m = matchMedia('(max-width: 599px)');
+    const read = () => set(m.matches);
+    read();
+    m.addEventListener('change', read);
+    return () => m.removeEventListener('change', read);
+  }, []);
+  return narrow;
+}
+"#;
+    let page = r#"import { usePathname, useRouter, useSearchParams } from '@krate/runtime';
+import { ThemeProvider, useMedia, useNarrow, useTheme } from '../lib/hooks';
+function View() {
+  const theme = useTheme();
+  const router = useRouter();
+  return (
+    <main className={useTheme().theme === 'dark' ? 'on-dark' : 'on-light'}>
+      <p data-t="tab">{(useSearchParams().get('tab') ?? 'none').toUpperCase()}</p>
+      <p data-t="has">{useSearchParams().has('tab') ? 'has' : 'no'} {useSearchParams().get('x') ?? '-'}</p>
+      <p data-t="path">{usePathname() === '/' && 'home'}</p>
+      <p data-t="theme">{`${useTheme().theme}!`} {useTheme().theme === 'dark' ? 'moon' : 'sun'}</p>
+      <p data-t="media">{useMedia('(min-width: 600px)') ? 'wide' : 'slim'} {!useNarrow() && 'big'}</p>
+      <button id="flip" onClick={() => theme.flip()}>flip</button>
+      <button id="go" onClick={() => router.push('/?tab=b&x=1')}>go</button>
+    </main>
+  );
+}
+export default function Page() { return <ThemeProvider><View /></ThemeProvider>; }
+"#;
+    let class = json!(["eval", "document.querySelector('main').className"]);
+    // Resolves when the navigation is on the page.
+    let moved = json!([
+        "eval",
+        "new Promise((r) => { const end = Date.now() + 5000; const t = setInterval(() => { const now = document.querySelector('[data-t=tab]')?.textContent === 'B'; if (now || Date.now() > end) { clearInterval(t); r(now); } }, 20); })"
+    ]);
+    let Some(r) = run(
+        &[("src/lib/hooks.tsx", hooks), ("src/pages/index.tsx", page)],
+        json!([[
+            "/?tab=a",
+            [
+                ["read"],
+                class,
+                ["click", "#go"],
+                moved,
+                ["click", "#flip"],
+                ["read"],
+                class,
+                ["size", 500, 600],
+                ["read"],
+            ]
+        ]]),
+    ) else {
+        return;
+    };
+    let read = |tab: &str, has: &str, theme: &str, media: &str| json!({"tab": tab, "has": has, "path": "home", "theme": theme, "media": media});
+    let reads = json!([
+        read("NONE", "no -", "light! sun", "slim big"),
+        read("A", "has -", "light! sun", "wide big"),
+        "on-light",
+        true,
+        read("B", "has 1", "dark! moon", "wide big"),
+        "on-dark",
+        read("B", "has 1", "dark! moon", "slim ")
+    ]);
+    assert_eq!(r["/?tab=a"], json!({"reads": reads, "errors": []}));
+}
