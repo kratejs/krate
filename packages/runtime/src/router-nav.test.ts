@@ -690,6 +690,13 @@ describe('back/forward cache', () => {
     spy.mockRestore();
   });
 
+  it('focuses the target of a hash link, as the browser does', async () => {
+    routes['/about'] = { body: page('About', `<h1>About</h1><input id="email">`) };
+    await krateRouter.push('/about');
+    await krateRouter.push('/about#email');
+    expect(document.activeElement!.id).toBe('email');
+  });
+
   it('scrolls through a registered page scroller and natively without one', async () => {
     const calls: string[] = [];
     (globalThis as any).__krate_scroller = {

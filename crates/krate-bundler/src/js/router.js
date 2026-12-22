@@ -31,7 +31,10 @@ function restore(url, key) {
     let name = url.hash.slice(1);
     try { name = decodeURIComponent(name); } catch { /* use the literal fragment */ }
     const target = document.getElementById(name);
-    if (target) return target.scrollIntoView();
+    if (target) {
+      target.scrollIntoView();
+      return target.focus({ preventScroll: true });
+    }
   }
   scrollTo(0, 0);
 }

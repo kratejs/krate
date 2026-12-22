@@ -1170,6 +1170,7 @@ function scrollToHash(hash: string): boolean {
     const s = pageScroller();
     if (s) s.scrollTo(el, 'hash');
     else el.scrollIntoView({ block: 'start' });
+    (el as HTMLElement).focus({ preventScroll: true });
   } catch {
     /* ignore */
   }

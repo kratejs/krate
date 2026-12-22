@@ -974,7 +974,7 @@ export default function Page(){const [n,setN]=createSignal(0);return <main><a id
         &root,
         "src/pages/other.tsx",
         r#"import { createSignal } from '@krate/runtime';
-export default function Page(){const [n,setN]=createSignal(0);return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">b</div><p id="end">end</p></main>}"#,
+export default function Page(){const [n,setN]=createSignal(0);return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">b</div><p id="end" tabIndex={-1}>end</p></main>}"#,
     );
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let result = smoke(
@@ -1010,6 +1010,7 @@ export default function Page(){const [n,setN]=createSignal(0);return <main><h1 i
             {"eval":"history.forward(),true","is":true},{"wait":"#other"},
             {"eval":"scrollY","is":720},
             {"eval":"document.querySelector('#jump').click(),location.hash","is":"#end"},
+            {"eval":"document.activeElement.id","is":"end"},
             {"eval":"document.getElementById('end').getBoundingClientRect().bottom<=innerHeight","is":true},
             {"eval":"history.back(),true","is":true},
             {"eval":"new Promise(resolve=>setTimeout(()=>resolve(scrollY),100))","is":720},
