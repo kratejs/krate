@@ -99,6 +99,8 @@ pub struct DevOptions {
     pub limits: Limits,
     /// Called with the server's address once it listens.
     pub on_ready: Option<OnReady>,
+    /// `--mode`: which .env files apply.
+    pub env_mode: Option<String>,
 }
 
 impl DevOptions {
@@ -117,6 +119,7 @@ impl DevOptions {
             debounce: Duration::from_millis(75),
             limits: Limits::default(),
             on_ready: None,
+            env_mode: None,
         }
     }
 }
@@ -192,32 +195,11 @@ impl ConfigSnapshot {
     }
 }
 
-/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) that
-/// `std::fs::canonicalize` adds, which breaks Node.js and Rolldown path
-/// resolution on Windows.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = p.to_str() {
-            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    p
-}
-
 /// Runs the dev server until `shutdown` resolves or a restart is needed.
 pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
     let t0 = Instant::now();
-    let root = strip_verbatim(
-        opts.root
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", opts.root.display()))?,
-    );
+    let root = krate_diag::paths::canonicalize(&opts.root)
+        .map_err(|e| format!("{}: {e}", opts.root.display()))?;
     let out = opts
         .out_dir
         .clone()
@@ -234,6 +216,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let mut builder = Builder::for_project(&root, opts.config.clone());
     builder.dev_mode = true;
+    builder.env_mode = opts.env_mode.clone();
     let session = Arc::new(
         DevSession::open(builder, out.clone())
             .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
@@ -252,13 +235,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     ];
     let prod_out = Builder::for_project(&root, opts.config.clone()).out_dir();
     ignore.push(prod_out);
-    let runtime_dist = strip_verbatim(
-        session
-            .runtime_dist()
-            .canonicalize()
-            .unwrap_or_else(|_| session.runtime_dist().to_path_buf()),
-    );
-    let _watcher = watch::start(
+    let runtime_dist = krate_diag::paths::canonicalize(session.runtime_dist())
+        .unwrap_or_else(|_| session.runtime_dist().to_path_buf());
+    let watcher = watch::start(
         &root,
         std::slice::from_ref(&runtime_dist),
         ignore,
@@ -351,6 +330,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             verbose: opts.verbose,
         },
     );
+    site.set_watcher(watcher);
     if opts.eager {
         println!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
         let te = Instant::now();
@@ -389,6 +369,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             dev: true,
             hooks: hooks.clone(),
             image_renderer: Some(image_renderer.clone()),
+            env_mode: opts.env_mode.clone(),
         };
         match Server::bind(o, Arc::new(site.clone())).await {
             Ok(s) => break s,
@@ -452,7 +433,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     }
     let inner = site.inner().clone();
     let pages_dir = session.pages_dir();
-    let api_dir = root.join("src/api");
+    let api_dir = krate_diag::paths::native(root.join("src/api"));
+    let started_with = opts.snapshot.clone();
     let changes = tokio::spawn(async move {
         while let Some(batch) = rx.recv().await {
             if inner.verbose {
@@ -466,7 +448,17 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             {
                 inner.go_changed().await;
             }
-            if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
+            // macOS also reports edits made shortly before the watch began:
+            // only a file that differs from what the server read counts.
+            if batch
+                .paths
+                .iter()
+                .any(|p| restart_trigger(&root, p).is_some())
+                && let Some(name) = started_with
+                    .changes(&ConfigSnapshot::capture(&root))
+                    .into_iter()
+                    .next()
+            {
                 let _ = restart_tx.send(name);
                 continue;
             }

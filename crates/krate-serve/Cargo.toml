@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+krate-diag.workspace = true
 base64 = "0.23"
 brotli = "9"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

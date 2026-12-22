@@ -41,7 +41,7 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
             && d.source
                 .value
                 .as_str()
-                .is_some_and(|s| s.starts_with('.') || s.starts_with('/'))
+                .is_some_and(krate_diag::paths::is_path_specifier)
         {
             for spec in d.specifiers.iter().flatten() {
                 if let Some(sym) = spec.local().symbol_id.get() {

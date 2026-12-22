@@ -27,6 +27,9 @@ const CLUSTERED = WORKERS > 1;
 // that dies. It runs nothing else.
 if (CLUSTERED && cluster.isPrimary) {
   cluster.schedulingPolicy = cluster.SCHED_RR;
+  // Not the primary's stdin: on Windows opening a pipe another process reads
+  // blocks. Workers end when the primary does (node:cluster sees to it).
+  cluster.setupPrimary({ stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   let reported = false;
   const listening = new Set();
   const fork = () => cluster.fork({ KRATE_SIDECAR_SECRET: SECRET.toString('utf8') });
@@ -72,13 +75,17 @@ if (CLUSTERED && cluster.isPrimary) {
     cluster.on('exit', () => { if (!Object.keys(cluster.workers || {}).length) process.exit(0); });
   };
   process.stdin.on('end', stop);
+  process.stdin.on('error', stop);
+  process.stdin.resume();
   process.on('SIGTERM', stop);
   await new Promise(() => {});
 }
 
-process.stdin.on('end', () => process.exit(0));
-process.stdin.on('error', () => process.exit(0));
-process.stdin.resume();
+if (!CLUSTERED) {
+  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('error', () => process.exit(0));
+  process.stdin.resume();
+}
 
 // The runtime bundled into each server bundle finds its stores on
 // globalThis under Symbol.for keys (request-context.ts, cache-scope.ts).
@@ -498,10 +505,13 @@ function nodeHelpers(req, res, params, url) {
   };
 }
 
+// The server percent-encodes paths and params: headers carry ASCII only.
+const headerText = (v) => decodeURIComponent(String(v || ''));
+
 async function handleAPI(req, res) {
-  const bundle = req.headers['x-krate-api-bundle'];
-  const params = JSON.parse(req.headers['x-krate-api-params'] || '{}');
-  const url = new URL(req.headers['x-krate-url'] || req.url, 'http://localhost');
+  const bundle = headerText(req.headers['x-krate-api-bundle']);
+  const params = JSON.parse(headerText(req.headers['x-krate-api-params']) || '{}');
+  const url = new URL(headerText(req.headers['x-krate-url']) || req.url, 'http://localhost');
   const mod = await load(bundle);
   const method = req.method.toUpperCase();
   const exported = METHODS.filter((m) => typeof mod[m] === 'function');
@@ -1042,9 +1052,9 @@ async function runAction(req, dir, urlPath, search) {
 }
 
 async function handleAction(req, res) {
-  const dir = path.resolve(String(req.headers['x-krate-action-dir'] || ''));
-  const urlPath = String(req.headers['x-krate-action-path'] || '');
-  const url = new URL(String(req.headers['x-krate-url'] || urlPath), 'http://localhost');
+  const dir = path.resolve(headerText(req.headers['x-krate-action-dir']));
+  const urlPath = headerText(req.headers['x-krate-action-path']);
+  const url = new URL(headerText(req.headers['x-krate-url']) || urlPath, 'http://localhost');
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const headers = new Headers();

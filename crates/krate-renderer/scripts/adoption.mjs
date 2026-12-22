@@ -13,11 +13,12 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
 const [planPath, outPath] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
-const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const { chromium } = createRequire(path.join(repo, "package.json"))("playwright");
 
 const probe = `<script>(() => {
@@ -97,15 +98,16 @@ const probe = `<script>(() => {
 })();</script>`;
 
 const server = http.createServer((req, res) => {
-  let p = path.join(plan.root, decodeURIComponent(req.url.split("?")[0]));
-  if (p.endsWith("/")) p += "index.html";
+  let url = decodeURIComponent(req.url.split("?")[0]);
+  if (url.endsWith("/")) url += "index.html";
+  const p = path.join(plan.root, url);
   fs.readFile(p, (err, body) => {
     if (err) {
       res.statusCode = 404;
       res.end();
       return;
     }
-    if (p.endsWith("/app.js")) body = body.toString() + "\nwindow.__adopted = window.__kAdoption();";
+    if (url.endsWith("/app.js")) body = body.toString() + "\nwindow.__adopted = window.__kAdoption();";
     if (p.endsWith(".html")) body = body.toString().replace('<script src="./app.js">', probe + '<script src="./app.js">');
     res.setHeader("content-type", p.endsWith(".js") ? "text/javascript" : "text/html");
     res.end(body);

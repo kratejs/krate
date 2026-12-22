@@ -197,9 +197,12 @@ pub(crate) async fn handle(
         b = b.header("x-krate-return", ret.as_str());
     }
     b = b
-        .header("x-krate-url", url)
-        .header("x-krate-action-dir", dir.to_string_lossy().as_ref())
-        .header("x-krate-action-path", req.path);
+        .header("x-krate-url", crate::sidecar::header_text(&url))
+        .header(
+            "x-krate-action-dir",
+            crate::sidecar::header_text(&dir.to_string_lossy()),
+        )
+        .header("x-krate-action-path", crate::sidecar::header_text(req.path));
     let fwd = match b.body(Body::limited(incoming, limit)) {
         Ok(r) => r,
         Err(_) => return fail(StatusCode::BAD_REQUEST, "invalid server action request"),

@@ -185,6 +185,8 @@ pub struct Builder {
     pub config: Config,
     /// The project root.
     pub root: PathBuf,
+    /// The root before links were resolved.
+    given_root: PathBuf,
     pub dev_mode: bool,
     /// The `--mode` the .env files are selected by (KRATE_ENV); the
     /// environment's KRATE_ENV or NODE_ENV, or the build's mode, when None.
@@ -198,29 +200,32 @@ impl Builder {
     }
 
     pub fn for_project(root: impl Into<PathBuf>, config: Config) -> Self {
-        let root = root.into();
-        #[cfg(unix)]
-        let root = root.canonicalize().unwrap_or(root);
+        let given = krate_diag::paths::native(root);
+        let root = krate_diag::paths::canonicalize(&given).unwrap_or_else(|_| given.clone());
         Self {
             config,
             root,
+            given_root: given,
             dev_mode: false,
             env_mode: None,
         }
     }
 
+    /// A configured path. The config's absolute paths start with the root as
+    /// it was given: through a link, or a Windows short name.
     fn abs(&self, p: &str) -> PathBuf {
-        let p = Path::new(p);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.root.join(p)
+        let p = krate_diag::paths::native(p);
+        match p.strip_prefix(&self.given_root) {
+            Ok(rel) if rel.as_os_str().is_empty() => self.root.clone(),
+            Ok(rel) => self.root.join(rel),
+            // An absolute path replaces the root.
+            Err(_) => self.root.join(p),
         }
     }
 
     pub fn pages_dir(&self) -> PathBuf {
         if self.config.pages_dir.is_empty() {
-            self.root.join("src/pages")
+            self.abs("src/pages")
         } else {
             self.abs(&self.config.pages_dir)
         }
@@ -488,7 +493,7 @@ impl Builder {
     /// files are not routes) and `middleware.ts` at the root or in `src`.
     pub fn server_routes(&self) -> krate_bundler::server::ServerRoutes {
         let mut out = krate_bundler::server::ServerRoutes::default();
-        let api_dir = self.root.join("src/api");
+        let api_dir = self.abs("src/api");
         let mut files = Vec::new();
         collect_api_routes(&api_dir, &mut files);
         files.sort();
@@ -1322,7 +1327,7 @@ impl Builder {
                     continue;
                 }
                 route_files.push(RouteFile {
-                    source: PathBuf::from(&g.path),
+                    source: krate_diag::paths::native(&g.path),
                     rel: format!("krate-plugin/{route}"),
                     kind: PageKind::Page,
                     pattern: format!("/{route}"),
@@ -2661,7 +2666,7 @@ pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
         .current_dir(root)
         .output();
     let Ok(log) = log else { return out };
-    let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root_real = krate_diag::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for (date, files) in parse_git_log(&log.stdout) {
         for f in files {
             let abs = top.join(f);
@@ -2735,7 +2740,7 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     if let Ok(d) = std::env::var("KRATE_RUNTIME_DIST")
         && !d.is_empty()
     {
-        return Some(PathBuf::from(d));
+        return Some(krate_diag::paths::native(d));
     }
     if let Some(d) = workspace_runtime(root) {
         return Some(d);
@@ -2744,7 +2749,7 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     while let Some(d) = dir {
         let dist = d.join("node_modules/@krate/runtime/dist");
         if dist.join("krate-features.json").is_file() {
-            return dist.canonicalize().ok();
+            return krate_diag::paths::canonicalize(&dist).ok();
         }
         dir = d.parent();
     }
@@ -2784,7 +2789,7 @@ fn workspace_runtime(root: &Path) -> Option<PathBuf> {
                         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                         .is_some_and(|v| v["name"] == "@krate/runtime");
                     if is_runtime && c.join("dist/krate-features.json").is_file() {
-                        return c.join("dist").canonicalize().ok();
+                        return krate_diag::paths::canonicalize(c.join("dist")).ok();
                     }
                 }
             }
@@ -2817,7 +2822,7 @@ mod tests {
         std::fs::write(installed.join("krate-features.json"), "{}").unwrap();
         assert_eq!(
             workspace_runtime(&ws.join("site")),
-            Some(rt.join("dist").canonicalize().unwrap())
+            Some(krate_diag::paths::canonicalize(rt.join("dist")).unwrap())
         );
         // Outside a workspace the installed package is used.
         let lone = tempfile::tempdir().unwrap();

@@ -151,27 +151,33 @@ fixture, browser route, or CI job.
 
 ## CI
 
-`.github/workflows/ci.yml` runs, on every PR/push:
+`.github/workflows/ci.yml` runs, on every PR and push: oxlint, the docs, matrix,
+roadmap, version and release checks, `pnpm run typecheck`, `pnpm run test:js`,
+and the install smoke tests (Linux, macOS, Windows, Alpine) with the Rust
+compiler.
 
-- `go build`, `go vet`, `gofmt -l`, `golangci-lint` (config `.golangci.yml`).
-- `go test -race` with coverage on ubuntu, plus a plain `go test ./...` matrix on
-  macOS and Windows (both with `KRATE_REQUIRE_E2E=1`).
-- A parser conformance step (`internal/conformance`, see its README) that
-  appends the per-suite pass rate to the job summary; it fails if any case in
-  `testdata/baseline.json` regresses.
-- `pnpm run typecheck`, `pnpm run test:js`, `node scripts/sync-krate-docs.mjs
-  --check`, `pnpm run check:matrix`, a 30s `gofmt`/docs gate, informational
-  benchmarks, and 30s fuzzers (`FuzzLexer`, `FuzzParse`,
-  `FuzzParseTypeScript`).
-- Browser conformance in Chromium, Firefox, and WebKit, plus the minimum,
-  intermediate, and workspace Preact versions.
+`.github/workflows/rust-ci.yml` tests the compiler:
+
+- Unit tests and the integration suites on Linux, Windows and macOS, with
+  `KRATE_REQUIRE_E2E=1`.
+- `scripts/rust-site-smoke.mjs` on the three systems and on Node 20 to 26: a
+  site built, served, edited and deployed.
+- Islands and hydration in Chromium, Firefox and WebKit, and on the minimum,
+  intermediate and workspace Preact versions; 30s fuzzers.
+- Each crate has one integration test binary, `tests/it/main.rs`, with a module
+  per file: add a file there and a `mod` line, not a file in `tests/`. Run one
+  with `cargo test -p krate-serve --test it streaming::`. The tests share a
+  process, so none may set environment variables or the working directory.
+
+The Go compiler's tests no longer run in CI; run them by hand when you change it.
+
 - Jobs that build apps keep the icons fetched from the Iconify API between
   runs (`.github/actions/icon-cache-restore` and `icon-cache-save`, through
   `KRATE_ICON_CACHE_DIR`), so a rate limited API does not fail them. Add the
   pair to a new job that builds an app using `<Icon name="set:name">`.
 
-`.github/workflows/release.yml` gates publishing on `go build/vet/test` and
-`check:docs`, and syncs embedded docs before packaging binaries.
+`.github/workflows/release.yml` publishes only a commit whose full `rust-ci.yml`
+run passed, and syncs embedded docs before packaging binaries.
 
 ## Workflow
 

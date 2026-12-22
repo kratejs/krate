@@ -28,7 +28,10 @@ pub fn native_addons(errors: &[krate_diag::Diagnostic]) -> BTreeMap<String, Stri
     for d in errors {
         for text in [d.file.as_str(), d.message.as_str()] {
             for word in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
-                let file = word.split(':').next().unwrap_or(word);
+                // `file:line:col`; a Windows path has a colon of its own.
+                let drive = usize::from(word.get(1..3) == Some(":\\")) * 2;
+                let end = word[drive..].find(':').map_or(word.len(), |i| drive + i);
+                let file = &word[..end];
                 if file.ends_with(".node") {
                     out.insert(owner_package(file).unwrap_or_default(), file.to_owned());
                 }
@@ -138,7 +141,7 @@ impl Trace {
         let Some(src) = resolve_package_dir(name, from) else {
             return false;
         };
-        let Ok(real) = std::fs::canonicalize(&src) else {
+        let Ok(real) = krate_diag::paths::canonicalize(&src) else {
             return false;
         };
         let dest = nm.join(name);
@@ -243,7 +246,7 @@ fn expand_glob(root: &Path, glob: &str) -> Result<Vec<String>, String> {
     let mut visited = BTreeSet::new();
     while let Some((dir_rel, nm)) = stack.pop() {
         let abs = root.join(&dir_rel);
-        let Ok(real) = std::fs::canonicalize(&abs) else {
+        let Ok(real) = krate_diag::paths::canonicalize(&abs) else {
             continue;
         };
         if !visited.insert(real) {

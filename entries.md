@@ -408,7 +408,7 @@ Use these as correctness and capacity observations. Times are single runs.
   with large collections restored all rows. A visited set avoids repeated
   linear searches for shared values. The release build and edit took 9.45
   and 6.36 s. Run the separate file-heavy test with
-  `cargo test --locked -p krate-build --test pipeline quarter_million_entries_render_and_refresh -- --ignored`.
+  `cargo test --locked -p krate-build --test it pipeline::quarter_million_entries_render_and_refresh -- --ignored`.
 - 250,000 generated pages passed validation. Both 500,000 pages and the
   million-route run with a raised JS heap reached the local 6 GiB RSS
   guard. The default million-route attempt failed earlier in params

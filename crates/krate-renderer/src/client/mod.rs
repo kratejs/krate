@@ -174,9 +174,9 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
 /// its root-relative path (FNV-1a), so no build-machine path reaches the
 /// browser. Island builds key their copies of a module the same way.
 pub fn context_site(root: &Path, path: &str) -> String {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = krate_diag::paths::canonicalize(&root).unwrap_or_else(|_| root.to_path_buf());
     let p = Path::new(path);
-    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let p = krate_diag::paths::canonicalize(&p).unwrap_or_else(|_| p.to_path_buf());
     let rel = p.strip_prefix(&root).unwrap_or(&p);
     let rel = rel.to_string_lossy().replace('\\', "/");
     let mut h: u32 = 0x811c_9dc5;
@@ -547,7 +547,7 @@ fn import_bindings(
             continue;
         };
         let src = d.source.value.as_str().unwrap_or("");
-        let is_local = src.starts_with("./") || src.starts_with("../") || src.starts_with('/');
+        let is_local = krate_diag::paths::is_path_specifier(src);
         for spec in d.specifiers.iter().flatten() {
             if let Some(sym) = spec.local().symbol_id.get() {
                 if is_local {

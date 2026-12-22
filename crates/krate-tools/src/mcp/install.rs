@@ -333,8 +333,9 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, InstallError> {
     let p = root.join(rel);
     let mut probe = p.clone();
     loop {
-        if let Ok(real) = std::fs::canonicalize(&probe) {
-            let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if let Ok(real) = krate_diag::paths::canonicalize(&probe) {
+            let root_real =
+                krate_diag::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
             if !real.starts_with(&root_real) {
                 return Err(InstallError {
                     file: rel.into(),

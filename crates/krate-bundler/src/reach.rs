@@ -137,8 +137,8 @@ impl<'a> Walk<'_, 'a> {
                 && path.ends_with(".css")
                 && !path.ends_with(".module.css")
             {
-                let path =
-                    std::fs::canonicalize(&path).map_or(path, |p| p.to_string_lossy().into_owned());
+                let path = krate_diag::paths::canonicalize(&path)
+                    .map_or(path, |p| p.to_string_lossy().into_owned());
                 stack.push(Step::Style(path));
                 continue;
             }

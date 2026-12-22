@@ -120,7 +120,7 @@ intact and serve as the live compatibility oracle throughout the migration.
     exports with their static values (`config`, `revalidate`, `dynamic`,
     `maxDuration`, `generateStaticParams`, metadata, route handlers, ...),
     and `discover_graph` over resolved local imports.
-- **Exit gate (met):** `cargo test -p krate-frontend --test conformance` passes
+- **Exit gate (met):** `cargo test -p krate-frontend --test it conformance::` passes
   every one of the 1126 cases in Go's `internal/conformance` baseline (Rust
   passes 1139 of 1145; the 2 failures fail in Go too). The esbuild oracle is
   the Node package, proven byte-identical to Go's esbuild normalization on all
@@ -255,7 +255,7 @@ intact and serve as the live compatibility oracle throughout the migration.
     React 19 (golden from `crates/krate-ir/scripts/render-reactdiff.mjs`),
     with and without markers; the divergence list is empty and the test
     fails on any unlisted divergence or stale entry.
-  - IR snapshots (`crates/krate-ir/tests/snapshots`) for state, signals,
+  - IR snapshots (`crates/krate-ir/tests/it/snapshots`) for state, signals,
     Show/For, shadowing, props through components and slots, form controls,
     tiers, `"use client"`, built-ins and layouts.
   - The fixtures and snapshot cases compile identically on 1, 2, 4 and 8
@@ -1282,7 +1282,7 @@ Method:
     - dynamic built-in tags after hydration;
     - evaluator callback aliasing.
 
-    Warm-build tests (`crates/krate-build/tests/pipeline/warm.rs`) build
+    Warm-build tests (`crates/krate-build/tests/it/pipeline/warm.rs`) build
     twice into one cache.
   - **Gates at 1c02711a:**
     - 476 Rust tests pass (4 ignored corpus tests) with Chromium and
@@ -1424,7 +1424,7 @@ Method:
   - In-order runtime holes are written in place, not by script as Go does;
     the DOM after load is the same.
 - **Gate status (2026-12-17):**
-  - Tests: `crates/krate-serve/tests/serve.rs` (9: static files, encodings,
+  - Tests: `crates/krate-serve/tests/it/serve.rs` (9: static files, encodings,
     validators and ranges, redirects, header rules and status pages, SSR
     with request headers and on-the-fly compression, ISR
     MISS/HIT/STALE/refresh and revalidatePath from an API route, dynamic
@@ -1474,7 +1474,7 @@ Method:
     since 2026-12-18 (see below). Preact/React props unknown after IR
     evaluation are not rendered per request yet.
   - Not ported: Go API routes and `go:` regions (removed by design).
-- **Server options (2026-12-18), `crates/krate-serve/tests/options.rs`:**
+- **Server options (2026-12-18), `crates/krate-serve/tests/it/options.rs`:**
   - `cors` (Go's corsMiddleware): the same headers, `Vary` and 204
     preflights; Go comparison on one project matched header for header.
   - `server.trustProxy` (Go's forwardedHeadersMiddleware): without it
@@ -1542,7 +1542,7 @@ Method:
   answer, sealed bound arguments), and a native post that called
   notFound() gets the site's status page. The sealed `krate_flash` cookie
   is opened by the host (AES-256-GCM, `ring`) and its state rendered into
-  the next page as Go does. Tests: `crates/krate-serve/tests/actions.rs`
+  the next page as Go does. Tests: `crates/krate-serve/tests/it/actions.rs`
   (5 HTTP tests and Go's two React 19 server fixtures plus a no-JS post in
   Chromium, Firefox and WebKit). Go comparison on the examples app
   (`/react-actions`): same ids and form attributes, same direct-call JSON,
@@ -1596,7 +1596,7 @@ Method:
     `code_splitting: false`, `Platform::Worker` for Cloudflare). The node
     target writes `.krate/server/server.mjs`; vercel, netlify and
     cloudflare write Go's function layout, routes and settings. Tests:
-    `crates/krate-serve/tests/deploy.rs` (node server.mjs over HTTP plus
+    `crates/krate-serve/tests/it/deploy.rs` (node server.mjs over HTTP plus
     one Chromium hydration of the streamed page; the vercel function via
     handleRequest), deploy unit tests. The limits noted here (failing
     holes, Suspense-only pages, native addons, outputFileTracingIncludes
@@ -1620,24 +1620,24 @@ Method:
     token (AES-256-GCM, action id as AAD) the sidecar opens for that
     action only. KR7001 for captures in a prerendered component, in a
     "use client" module, class methods and `this`. Tests: unit tests and
-    `crates/krate-serve/tests/inline_actions.rs` (Go's E2E scenario).
+    `crates/krate-serve/tests/it/inline_actions.rs` (Go's E2E scenario).
     Preact island action forms and KR7001 for a capturing inline action
     in a React-package island module: done in Wave 2C.
   - Plugin serve hooks: ServeRequest and ServeResponse with Go's wire
     JSON and merge rules, complete responses only (streamed renders pass
     through), on krate-rs serve, start and dev (`krate_serve::ServeHooks`,
     bridged by `krate_dev::plugin_serve_hooks`). Test:
-    `crates/krate-serve/tests/serve_hooks.rs`. Go-runtime (binary)
+    `crates/krate-serve/tests/it/serve_hooks.rs`. Go-runtime (binary)
     plugins are not run by the Rust plugin host at all.
   - compat modes and UA siblings: `compat.mode` reaches the build (CSS
     signals styled modern, legacy or hybrid; Go's class shim and no-JS
     reveal); with `compat.userAgent` in hybrid mode pages with CSS signals
     also get `index.modern.html` and `index.legacy.html`. Test:
-    `crates/krate-serve/tests/ua_documents.rs`.
+    `crates/krate-serve/tests/it/ua_documents.rs`.
   - Dev: a new or changed `"use server"` file is discovered while the
     server runs (action bundles rebuilt, pages dropped when the set of
     actions changed; a first action without the renderer restarts with
-    one). Tests: two cases in `crates/krate-dev/tests/dev.rs`.
+    one). Tests: two cases in `crates/krate-dev/tests/it/dev.rs`.
 - **Wave 2C (2026-12-19):** portable server and serve:
   - A failing runtime component keeps its build-time markup (checked
     against Go's binary: 200 with the baked markup). server.mjs already
@@ -1834,7 +1834,7 @@ Method:
     runtime); `krate-rs build` of the 1000-page fixture went from 2.0 s
     (Stage 7 table) to 1.2 s. Event streams are no longer compressed.
 - **Gate status (2026-12-17, Linux):**
-  - Tests: `crates/krate-dev/tests/dev.rs` (10: on-demand builds and
+  - Tests: `crates/krate-dev/tests/it/dev.rs` (10: on-demand builds and
     single-flight, open-page-only rebuilds, the missed-revision catch-up,
     failed pages and recovery, SSR and API routes with edits, `--eager`,
     the LRU, the warm-up, site files, overflow rescans) and 7 unit tests;

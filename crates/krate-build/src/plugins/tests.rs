@@ -5,7 +5,7 @@ use super::*;
 
 fn project(code: &str) -> (tempfile::TempDir, PathBuf, krate_config::PluginConfig) {
     let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
     let plugin = root.join("plugins/test-plugin");
     std::fs::create_dir_all(&plugin).unwrap();
     std::fs::write(plugin.join("index.js"), code).unwrap();

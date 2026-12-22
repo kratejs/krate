@@ -1098,7 +1098,7 @@ pub struct DocsSite {
 
 /// Where generated page modules are written.
 pub fn gen_dir(root: &Path) -> PathBuf {
-    root.join(".krate/gen")
+    krate_diag::paths::native(root.join(".krate/gen"))
 }
 
 impl DocsSite {
@@ -1268,7 +1268,7 @@ impl DocsSite {
                 "" => "docs".to_owned(),
                 p => format!("docs/{p}"),
             };
-            let file = gen_root.join(format!("{route}.tsx"));
+            let file = krate_diag::paths::native(gen_root.join(format!("{route}.tsx")));
             let src = self.page_module(page, prev, next, &file, cx);
             if std::fs::read_to_string(&file).ok().as_deref() != Some(src.as_str()) {
                 if let Some(dir) = file.parent() {
@@ -1284,7 +1284,7 @@ impl DocsSite {
         }
         // A page per tag and per category, listing its pages.
         for page in self.taxonomy_pages() {
-            let file = gen_root.join(format!("docs/{}.tsx", page.path));
+            let file = krate_diag::paths::native(gen_root.join(format!("docs/{}.tsx", page.path)));
             let src = self.page_module(&page, None, None, &file, cx);
             if std::fs::read_to_string(&file).ok().as_deref() != Some(src.as_str()) {
                 if let Some(dir) = file.parent() {

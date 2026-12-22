@@ -598,7 +598,7 @@ impl Images {
         if self.opts.unoptimized || is_passthrough(&path.to_string_lossy()) {
             return Ok(None);
         }
-        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let path = krate_diag::paths::canonicalize(path).map_err(|e| e.to_string())?;
         let Some(p) = self.process(&Job {
             path,
             req: (0, 0),
@@ -714,7 +714,8 @@ impl Images {
                 .expect("asset index")
                 .get(src.split(['?', '#']).next().unwrap_or(""))
         {
-            return std::fs::canonicalize(file).map_err(|e| format!("<Image> {src:?}: {e}"));
+            return krate_diag::paths::canonicalize(file)
+                .map_err(|e| format!("<Image> {src:?}: {e}"));
         }
         let rel = src
             .split(['?', '#'])
@@ -723,13 +724,14 @@ impl Images {
             .trim_start_matches('/');
         let rel = percent_decode(rel);
         let path = self.public.join(&rel);
-        let real = std::fs::canonicalize(&path).map_err(|_| {
+        let real = krate_diag::paths::canonicalize(&path).map_err(|_| {
             format!(
                 "<Image> source {src:?} was not found (looked for {})",
                 path.strip_prefix(&self.root).unwrap_or(&path).display()
             )
         })?;
-        let public = std::fs::canonicalize(&self.public).unwrap_or_else(|_| self.public.clone());
+        let public =
+            krate_diag::paths::canonicalize(&self.public).unwrap_or_else(|_| self.public.clone());
         if !real.starts_with(&public) {
             return Err(format!("<Image> src {src:?} resolves outside public/"));
         }
@@ -745,7 +747,7 @@ impl Images {
         req_h: u32,
         quality: u32,
     ) -> Result<Option<Arc<Processed>>, String> {
-        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let path = krate_diag::paths::canonicalize(path).map_err(|e| e.to_string())?;
         self.process(&Job {
             path,
             req: (req_w, req_h),

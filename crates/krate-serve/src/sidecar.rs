@@ -30,6 +30,9 @@ use tokio::sync::watch;
 use crate::body::Body;
 
 const SCRIPT: &str = include_str!("sidecar.mjs");
+/// How long a renderer may take to start: Node on a busy Windows machine
+/// needs more than half a minute at times.
+const START_LIMIT: Duration = Duration::from_secs(60);
 const READY: &str = "KRATE_SIDECAR_READY ";
 
 /// The JavaScript runtime that runs the sidecar (`ssr.ssrRuntime`).
@@ -157,42 +160,26 @@ pub fn random_secret() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) from a path string.
-#[cfg(any(windows, test))]
-pub(crate) fn strip_verbatim_str(s: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        return std::borrow::Cow::Borrowed(rest);
-    }
-    std::borrow::Cow::Borrowed(s)
-}
-
-/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) that
-/// `std::fs::canonicalize` adds. Passing `\\?\C:\...` to Node.js fails on
-/// Windows with `EISDIR: illegal operation on a directory, lstat 'C:'`.
-pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = p.to_str() {
-            if let std::borrow::Cow::Owned(owned) = strip_verbatim_str(s) {
-                return PathBuf::from(owned);
-            }
-            let stripped = strip_verbatim_str(s);
-            if stripped.len() != s.len() {
-                return PathBuf::from(stripped.as_ref());
-            }
+/// Text for a header the sidecar reads (its `headerText`): a path or a
+/// route param may have any letter, a header only ASCII.
+pub(crate) fn header_text(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if (b' '..=b'~').contains(&b) && b != b'%' {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
         }
     }
-    p
+    out
 }
 
 impl Sidecar {
     /// Writes the script and starts the supervisor (on the current tokio
     /// runtime).
     pub fn start(mut cfg: SidecarConfig) -> std::io::Result<Sidecar> {
-        cfg.cwd = strip_verbatim(cfg.cwd);
+        cfg.cwd = krate_diag::paths::strip_verbatim(cfg.cwd);
         let base = cfg.cwd.join(".krate/sidecar");
         let dir = if !cfg.cwd.as_os_str().is_empty() && std::fs::create_dir_all(&base).is_ok() {
             tempfile::Builder::new().prefix("run-").tempdir_in(&base)?
@@ -201,7 +188,7 @@ impl Sidecar {
                 .prefix("krate-sidecar-")
                 .tempdir()?
         };
-        let script = strip_verbatim(dir.path().join("sidecar.mjs"));
+        let script = krate_diag::paths::strip_verbatim(dir.path().join("sidecar.mjs"));
         std::fs::write(&script, SCRIPT)?;
         let mut http = HttpConnector::new();
         http.set_nodelay(true);
@@ -334,7 +321,7 @@ impl Sidecar {
             });
         }
         let mut lines = BufReader::new(stdout).lines();
-        let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        let ready = tokio::time::timeout(START_LIMIT, async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(json) = line.strip_prefix(READY) {
                     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -353,7 +340,10 @@ impl Sidecar {
             }
             Err(_) => {
                 let _ = child.kill().await;
-                return Err("the sidecar did not start within 30 s".into());
+                return Err(format!(
+                    "the sidecar did not start within {} s",
+                    START_LIMIT.as_secs()
+                ));
             }
         };
         // Forward the rest of its output.
@@ -553,21 +543,9 @@ impl Frames {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_verbatim_str;
-
     #[test]
-    fn strip_verbatim_removes_windows_prefixes() {
-        assert_eq!(
-            strip_verbatim_str(r"\\?\C:\Users\dev\app\.krate\sidecar\sidecar.mjs"),
-            r"C:\Users\dev\app\.krate\sidecar\sidecar.mjs"
-        );
-        assert_eq!(
-            strip_verbatim_str(r"\\?\UNC\server\share\app\sidecar.mjs"),
-            r"\\server\share\app\sidecar.mjs"
-        );
-        assert_eq!(
-            strip_verbatim_str("/home/dev/app/sidecar.mjs"),
-            "/home/dev/app/sidecar.mjs"
-        );
+    fn header_text_is_ascii_and_reversible() {
+        let text = super::header_text("C:\\Users\\Jos\u{e9}\\100% #1");
+        assert_eq!(text, "C:\\Users\\Jos%C3%A9\\100%25 #1");
     }
 }

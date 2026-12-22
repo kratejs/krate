@@ -71,12 +71,63 @@ impl Recent {
 
 /// A running watcher; dropping it stops watching.
 pub struct Watcher {
-    _inner: Arc<Mutex<notify::RecommendedWatcher>>,
+    inner: Arc<Mutex<notify::RecommendedWatcher>>,
+    root: PathBuf,
+    outside: Mutex<BTreeSet<PathBuf>>,
+}
+
+impl Watcher {
+    /// Watches the directories of files a page read outside the project: a
+    /// folder beside the app, a workspace package linked into node_modules.
+    /// Installed packages are not watched (a lockfile change covers them).
+    pub fn watch_outside<'a>(&self, files: impl IntoIterator<Item = &'a PathBuf>) {
+        let mut dirs = BTreeSet::new();
+        for f in files {
+            if f.starts_with(&self.root) || f.components().any(|c| c.as_os_str() == "node_modules")
+            {
+                continue;
+            }
+            if let Some(d) = f.parent().filter(|d| d.is_absolute()) {
+                dirs.insert(d);
+            }
+        }
+        let mut known = self.outside.lock().expect("outside directories");
+        for d in dirs {
+            if !known.contains(d)
+                && self
+                    .inner
+                    .lock()
+                    .expect("watcher")
+                    .watch(d, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                known.insert(d.to_path_buf());
+            }
+        }
+    }
 }
 
 enum Raw {
     Paths(Vec<PathBuf>, bool),
     Rescan,
+}
+
+/// The paths an event is about, and whether it made a directory. An edit
+/// inside a directory is no edit of the directory: Windows reports both.
+fn changed_paths(ev: notify::Event) -> Option<(Vec<PathBuf>, bool)> {
+    use notify::event::ModifyKind;
+    let mut paths = ev.paths;
+    match ev.kind {
+        EventKind::Access(_) => return None,
+        EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)) => {
+            paths.retain(|p| !p.is_dir());
+        }
+        _ => {}
+    }
+    // Windows does not say what kind of entry was created.
+    let created_dir =
+        matches!(ev.kind, EventKind::Create(_)) && paths.iter().any(|p| p.is_dir());
+    (!paths.is_empty()).then_some((paths, created_dir))
 }
 
 /// Directories at the top of the project that are never watched.
@@ -95,20 +146,17 @@ pub fn start(
 ) -> notify::Result<Watcher> {
     let (tx, rx) = mpsc::channel::<Raw>();
     let root = root.to_path_buf();
+    let project = root.clone();
     let handler = {
         let tx = tx.clone();
         move |res: notify::Result<notify::Event>| {
             let raw = match res {
                 Ok(ev) if ev.need_rescan() => Raw::Rescan,
                 Ok(ev) => {
-                    if matches!(ev.kind, EventKind::Access(_)) {
+                    let Some((paths, created_dir)) = changed_paths(ev) else {
                         return;
-                    }
-                    let created_dir = matches!(
-                        ev.kind,
-                        EventKind::Create(notify::event::CreateKind::Folder)
-                    );
-                    Raw::Paths(ev.paths, created_dir)
+                    };
+                    Raw::Paths(paths, created_dir)
                 }
                 Err(_) => Raw::Rescan,
             };
@@ -207,7 +255,11 @@ pub fn start(
             }
         })
         .expect("watch thread");
-    Ok(Watcher { _inner: watcher })
+    Ok(Watcher {
+        inner: watcher,
+        root: project,
+        outside: Mutex::default(),
+    })
 }
 
 #[cfg(test)]
@@ -239,9 +291,26 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_in_a_directory_is_not_one_of_the_directory() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        let t = tempfile::tempdir().unwrap();
+        let (dir, file) = (t.path().to_path_buf(), t.path().join("a.css"));
+        std::fs::write(&file, "a").unwrap();
+        let paths = |kind, p: &PathBuf| changed_paths(notify::Event::new(kind).add_path(p.clone()));
+        let edit = EventKind::Modify(ModifyKind::Any);
+        assert_eq!(paths(edit, &dir), None);
+        assert_eq!(paths(edit, &file), Some((vec![file.clone()], false)));
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        assert_eq!(paths(renamed, &dir), Some((vec![dir.clone()], false)));
+        let created = EventKind::Create(CreateKind::Any);
+        assert_eq!(paths(created, &dir), Some((vec![dir.clone()], true)));
+        assert_eq!(paths(created, &file), Some((vec![file.clone()], false)));
+    }
+
+    #[test]
     fn edits_arrive_debounced_and_ignored_dirs_stay_quiet() {
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
+        let root = krate_diag::paths::canonicalize(t.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         let (tx, rx) = mpsc::channel();

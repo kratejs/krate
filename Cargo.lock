@@ -2243,6 +2243,7 @@ dependencies = [
 name = "krate-jseval"
 version = "0.6.0"
 dependencies = [
+ "krate-diag",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -2319,6 +2320,7 @@ dependencies = [
  "krate-bundler",
  "krate-config",
  "krate-dev",
+ "krate-diag",
  "ml-dsa",
  "ml-kem",
  "regex",

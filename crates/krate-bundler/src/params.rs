@@ -381,14 +381,14 @@ fn script_eval(
             if let Some((_, p)) = host_paths.iter().find(|(s, _)| s == spec) {
                 return Some(p.clone());
             }
-            if spec.starts_with('.') || spec.starts_with('/') {
+            if spec.starts_with('.') || krate_diag::paths::is_path_specifier(spec) {
                 return None;
             }
             // Only aliases into the project; packages resolve as Node does.
             let r = resolver
                 .as_ref()?
                 .try_resolve(&importer.to_string_lossy(), spec)?;
-            (!r.contains("/node_modules/")).then(|| r.into())
+            (!krate_frontend::resolve::in_node_modules(&r)).then(|| r.into())
         });
     krate_jseval::eval(&krate_jseval::Options {
         source,
@@ -548,13 +548,13 @@ pub(crate) fn batch_script_eval(
             if let Some((_, p)) = host_paths.iter().find(|(s, _)| s == spec) {
                 return Some(p.clone());
             }
-            if spec.starts_with('.') || spec.starts_with('/') {
+            if spec.starts_with('.') || krate_diag::paths::is_path_specifier(spec) {
                 return None;
             }
             let r = resolver
                 .as_ref()?
                 .try_resolve(&importer.to_string_lossy(), spec)?;
-            (!r.contains("/node_modules/")).then(|| r.into())
+            (!krate_frontend::resolve::in_node_modules(&r)).then(|| r.into())
         });
     let val = krate_jseval::eval(&krate_jseval::Options {
         source: imports_js,

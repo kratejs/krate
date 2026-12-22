@@ -513,12 +513,12 @@ fn imported_syntax_error(config_path: &str, err: &EvalFail) -> Option<Diagnostic
             continue;
         };
         if paths::ext(&file).eq_ignore_ascii_case(".json") {
-            if let Some(d) = json_syntax_error(&file, &src) {
+            if let Some(d) = json_syntax_error(&paths::to_slash(&file), &src) {
                 return Some(d);
             }
             continue;
         }
-        if let Some(mut d) = parse_failure(&file, &String::from_utf8_lossy(&src)) {
+        if let Some(mut d) = parse_failure(&paths::to_slash(&file), &String::from_utf8_lossy(&src)) {
             d.message = format!(
                 "syntax error in {}, imported by the config: {}",
                 paths::base(&file),

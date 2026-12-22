@@ -1459,7 +1459,10 @@ fn within_root(root: &str, cand: &str) -> bool {
     if !lexical {
         return false;
     }
-    match (std::fs::canonicalize(root), std::fs::canonicalize(cand)) {
+    match (
+        krate_diag::paths::canonicalize(root),
+        krate_diag::paths::canonicalize(cand),
+    ) {
         (Ok(r), Ok(c)) => c.starts_with(r),
         _ => true,
     }

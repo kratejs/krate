@@ -358,7 +358,7 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
 /// a stand-in cannot be made (an unexpected runtime layout).
 pub fn virtual_modules(dist: &Path, features: &BTreeSet<Feature>) -> Option<Vec<(String, String)>> {
     let mut dirs: Vec<PathBuf> = vec![dist.to_path_buf()];
-    if let Ok(c) = std::fs::canonicalize(dist)
+    if let Ok(c) = krate_diag::paths::canonicalize(dist)
         && c != dist
     {
         dirs.push(c);
@@ -369,7 +369,9 @@ pub fn virtual_modules(dist: &Path, features: &BTreeSet<Feature>) -> Option<Vec<
         let code = stand_in(f, &original)?;
         for d in &dirs {
             out.push((
-                d.join(f.file()).to_string_lossy().into_owned(),
+                krate_diag::paths::native(d.join(f.file()))
+                    .to_string_lossy()
+                    .into_owned(),
                 code.clone(),
             ));
         }

@@ -63,6 +63,34 @@ pub struct ServeOptions {
     pub hooks: Option<Arc<dyn ServeHooks>>,
     /// Internal `ImageResponse` PNG renderer (`POST /__krate/internal/image`).
     pub image_renderer: Option<ImageRenderer>,
+    /// `--mode`: which .env files the server's code gets (else KRATE_ENV,
+    /// NODE_ENV, or development and production).
+    pub env_mode: Option<String>,
+}
+
+/// The variables of the project's .env files, for the sidecar's
+/// `process.env`. Those the shell sets are left out: they win.
+fn project_env(opts: &ServeOptions) -> Vec<(String, String)> {
+    let mut env = krate_config::Environ::from_process();
+    if let Some(mode) = opts.env_mode.as_deref().filter(|m| !m.is_empty()) {
+        env.set_shell("KRATE_ENV", mode);
+    }
+    if !opts.config.env_dir.is_empty() {
+        env.dir = Some(opts.config.env_dir.clone());
+    }
+    let mode = env.mode(if opts.dev {
+        "development"
+    } else {
+        "production"
+    });
+    // A file that cannot be read was reported when the config loaded.
+    let files = env
+        .load(&opts.root.to_string_lossy(), &mode)
+        .unwrap_or_default();
+    files
+        .into_iter()
+        .filter(|(k, _)| !env.shell.contains_key(k))
+        .collect()
 }
 
 /// `trailingSlash`.
@@ -244,7 +272,8 @@ impl Server {
         let needs_sidecar = site.needs_sidecar();
         let sidecar_config = (|| -> Result<SidecarConfig, String> {
             let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
-            let mut env = vec![
+            let mut env = project_env(&opts);
+            env.extend([
                 (
                     "KRATE_HOST_URL".to_owned(),
                     format!("http://{internal_addr}"),
@@ -258,7 +287,7 @@ impl Server {
                 // is in this server's output, wherever that is.
                 (
                     "KRATE_ACTION_DIR".to_owned(),
-                    crate::sidecar::strip_verbatim(site.out_dir().join(".krate/actions"))
+                    krate_diag::paths::strip_verbatim(site.out_dir().join(".krate/actions"))
                         .to_string_lossy()
                         .into_owned(),
                 ),
@@ -290,7 +319,7 @@ impl Server {
                     }
                     .to_owned(),
                 ),
-            ];
+            ]);
             if let Some(spec) = crate::rediscache::cache_env(&cfg.cache) {
                 env.push(("KRATE_CACHE".to_owned(), spec));
             }
@@ -1414,10 +1443,11 @@ async fn proxy_api(
         .map(str::trim)
         .filter(|s| s.eq_ignore_ascii_case("https"))
         .map_or("http", |_| "https");
+    let path = crate::url::path_in_url(&ctx.path);
     let url = if ctx.query.is_empty() {
-        format!("{scheme}://{host}{}", ctx.path)
+        format!("{scheme}://{host}{path}")
     } else {
-        format!("{scheme}://{host}{}?{}", ctx.path, ctx.query)
+        format!("{scheme}://{host}{path}?{}", ctx.query)
     };
     let params: serde_json::Map<String, serde_json::Value> =
         params.into_iter().map(|(k, v)| (k, v.into())).collect();
@@ -1428,12 +1458,15 @@ async fn proxy_api(
         }
     }
     b = b
-        .header("x-krate-api-bundle", bundle.to_string_lossy().as_ref())
+        .header(
+            "x-krate-api-bundle",
+            crate::sidecar::header_text(&bundle.to_string_lossy()),
+        )
         .header(
             "x-krate-api-params",
-            serde_json::Value::Object(params).to_string(),
+            crate::sidecar::header_text(&serde_json::Value::Object(params).to_string()),
         )
-        .header("x-krate-url", url);
+        .header("x-krate-url", crate::sidecar::header_text(&url));
     let req = match b.body(Body::limited(incoming, app.max_body)) {
         Ok(r) => r,
         Err(_) => return body::status(StatusCode::BAD_REQUEST),

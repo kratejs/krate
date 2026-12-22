@@ -1,0 +1,136 @@
+//! The Rolldown backend: virtual modules, transforms, code splitting,
+//! content-hashed names and determinism.
+
+use std::sync::Arc;
+
+use krate_bundler::{
+    BundleRequest, Bundler, EntryPoint, FileKind, Platform, RolldownBundler, SourceTransform,
+};
+use krate_diag::Diagnostic;
+
+fn request() -> BundleRequest {
+    let mut req = BundleRequest::new(Platform::Browser, std::env::temp_dir());
+    req.virtual_modules.insert(
+        "v:shared".into(),
+        "export const shared = (x) => 'shared:' + x;\nexport const unused = 'UNUSED_EXPORT';"
+            .into(),
+    );
+    req.virtual_modules.insert(
+        "v:a".into(),
+        "import { shared } from 'v:shared';\ndocument.title = shared('a');".into(),
+    );
+    req.virtual_modules.insert(
+        "v:b".into(),
+        "import { shared } from 'v:shared';\nimport('v:lazy').then((m) => m.run(shared('b')));"
+            .into(),
+    );
+    req.virtual_modules.insert(
+        "v:lazy".into(),
+        "export function run(x) { console.log(x); }".into(),
+    );
+    req.entries = vec![
+        EntryPoint {
+            name: "a".into(),
+            module: "v:a".into(),
+        },
+        EntryPoint {
+            name: "b".into(),
+            module: "v:b".into(),
+        },
+    ];
+    req
+}
+
+#[test]
+fn splits_shared_code_and_hashes_names() {
+    let out = RolldownBundler.bundle(&request()).expect("bundles");
+    let a = out.entry("a").expect("entry a");
+    let b = out.entry("b").expect("entry b");
+    assert!(
+        a.path.starts_with("assets/a-") && a.path.ends_with(".js"),
+        "{}",
+        a.path
+    );
+    // The shared module is one chunk both entries import.
+    assert_eq!(a.imports.len(), 1, "{:?}", a.imports);
+    assert_eq!(a.imports, b.imports);
+    let shared = out.file(&a.imports[0]).expect("shared chunk");
+    let shared_code = String::from_utf8_lossy(&shared.contents);
+    assert!(shared_code.contains("shared:"));
+    assert!(!shared_code.contains("UNUSED_EXPORT"), "tree-shaken");
+    // The lazy module is a dynamic chunk.
+    assert_eq!(b.dynamic_imports.len(), 1);
+    assert!(matches!(
+        out.file(&b.dynamic_imports[0]).unwrap().kind,
+        FileKind::Chunk { dynamic: true }
+    ));
+    assert_eq!(
+        out.static_closure(&a.path),
+        vec![a.path.clone(), a.imports[0].clone()]
+    );
+}
+
+#[test]
+fn output_is_deterministic() {
+    let first = RolldownBundler.bundle(&request()).expect("bundles");
+    for _ in 0..3 {
+        assert_eq!(RolldownBundler.bundle(&request()).expect("bundles"), first);
+    }
+    // Also from inside a rayon pool of any size.
+    for n in [1, 2, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap();
+        let out = pool.install(|| RolldownBundler.bundle(&request()).expect("bundles"));
+        assert_eq!(out, first, "{n} threads");
+    }
+}
+
+struct Upper;
+
+impl SourceTransform for Upper {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if path.ends_with(".fail.js") {
+            return Some(Err(vec![Diagnostic::error("nope")]));
+        }
+        path.ends_with(".up.js")
+            .then(|| Ok(source.replace("lower", "UPPER")))
+    }
+}
+
+#[test]
+fn transforms_source_files_and_reports_errors() {
+    let dir = std::env::temp_dir().join(format!("krate-bundler-backend-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = krate_diag::paths::canonicalize(dir).unwrap();
+    let file = dir.join("mod.up.js");
+    std::fs::write(&file, "export const v = 'lower';").unwrap();
+    std::fs::write(dir.join("bad.fail.js"), "export {}").unwrap();
+    let mut req = BundleRequest::new(Platform::Browser, &dir);
+    req.minify = false;
+    req.transform = Some(Arc::new(Upper));
+    req.virtual_modules.insert(
+        "v:e".into(),
+        format!(
+            "import {{ v }} from {:?};\nconsole.log(v);",
+            file.to_string_lossy()
+        ),
+    );
+    req.entries = vec![EntryPoint {
+        name: "e".into(),
+        module: "v:e".into(),
+    }];
+    let out = RolldownBundler.bundle(&req).expect("bundles");
+    let code = String::from_utf8_lossy(&out.entry("e").unwrap().contents).into_owned();
+    assert!(code.contains("UPPER"), "{code}");
+    assert_eq!(out.watch_files, vec![file.to_string_lossy().into_owned()]);
+
+    req.virtual_modules.insert(
+        "v:e".into(),
+        format!("import {:?};", dir.join("bad.fail.js").to_string_lossy()),
+    );
+    let err = RolldownBundler.bundle(&req).expect_err("fails");
+    assert!(err.iter().any(|d| d.message.contains("nope")), "{err:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

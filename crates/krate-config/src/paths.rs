@@ -1,7 +1,16 @@
-//! Go's path/filepath on strings (Unix semantics), so resolved paths print
-//! byte for byte as Go prints them.
+//! Go's path/filepath on strings, with `/` separators on every platform, so
+//! resolved paths print byte for byte as Go prints them on Unix.
+//!
+//! On Windows both separators are accepted, a drive (`C:`) or share
+//! (`//server/share`) is kept as the root `..` cannot leave, and names
+//! compare without case. The rules take the platform as an argument, so the
+//! Windows ones are tested everywhere.
+
+use std::borrow::Cow;
 
 pub const SEP: char = '/';
+
+const WINDOWS: bool = cfg!(windows);
 
 /// filepath.IsAbs (Unix and Windows).
 pub fn is_abs(p: &str) -> bool {
@@ -13,8 +22,43 @@ pub fn is_abs(p: &str) -> bool {
             && matches!(p.as_bytes()[2], b'/' | b'\\'))
 }
 
+/// `p` with `/` separators, and the length of its volume name.
+fn split(p: &str, windows: bool) -> (Cow<'_, str>, usize) {
+    if !windows {
+        return (Cow::Borrowed(p), 0);
+    }
+    let p = krate_diag::paths::strip_verbatim_str(p).replace('\\', "/");
+    let b = p.as_bytes();
+    let vol = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        2
+    } else if let Some(unc) = p.strip_prefix("//").filter(|r| !r.starts_with('/')) {
+        // //server/share
+        let mut names = unc.splitn(3, '/');
+        match (names.next(), names.next()) {
+            (Some(server), Some(share)) if !share.is_empty() => 3 + server.len() + share.len(),
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    (Cow::Owned(p), vol)
+}
+
 /// filepath.Clean.
 pub fn clean(p: &str) -> String {
+    clean_on(p, WINDOWS)
+}
+
+fn clean_on(p: &str, windows: bool) -> String {
+    let (p, vol) = split(p, windows);
+    let (vol, p) = p.split_at(vol);
+    if p.is_empty() && vol.len() > 2 {
+        return vol.into();
+    }
+    format!("{vol}{}", clean_slash(p))
+}
+
+fn clean_slash(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
@@ -45,11 +89,15 @@ pub fn clean(p: &str) -> String {
 
 /// filepath.Join.
 pub fn join(parts: &[&str]) -> String {
+    join_on(parts, WINDOWS)
+}
+
+fn join_on(parts: &[&str], windows: bool) -> String {
     let non_empty: Vec<&str> = parts.iter().copied().filter(|s| !s.is_empty()).collect();
     if non_empty.is_empty() {
         return String::new();
     }
-    clean(&non_empty.join("/"))
+    clean_on(&non_empty.join("/"), windows)
 }
 
 pub fn join2(a: &str, b: &str) -> String {
@@ -58,16 +106,30 @@ pub fn join2(a: &str, b: &str) -> String {
 
 /// filepath.Dir.
 pub fn dir(p: &str) -> String {
+    dir_on(p, WINDOWS)
+}
+
+fn dir_on(p: &str, windows: bool) -> String {
+    let (p, vol) = split(p, windows);
+    let (vol, p) = p.split_at(vol);
+    if p.is_empty() && vol.len() > 2 {
+        return vol.into();
+    }
     let i = p.rfind('/').map_or(0, |i| i + 1);
-    clean(&p[..i])
+    format!("{vol}{}", clean_slash(&p[..i]))
 }
 
 /// filepath.Base.
 pub fn base(p: &str) -> String {
+    base_on(p, WINDOWS)
+}
+
+fn base_on(p: &str, windows: bool) -> String {
     if p.is_empty() {
         return ".".into();
     }
-    let t = p.trim_end_matches('/');
+    let (p, vol) = split(p, windows);
+    let t = p[vol..].trim_end_matches('/');
     if t.is_empty() {
         return "/".into();
     }
@@ -79,11 +141,15 @@ pub fn base(p: &str) -> String {
 
 /// filepath.Ext.
 pub fn ext(p: &str) -> &str {
+    ext_on(p, WINDOWS)
+}
+
+fn ext_on(p: &str, windows: bool) -> &str {
     let bytes = p.as_bytes();
     let mut i = bytes.len();
     while i > 0 {
         i -= 1;
-        if bytes[i] == b'/' {
+        if bytes[i] == b'/' || (windows && bytes[i] == b'\\') {
             break;
         }
         if bytes[i] == b'.' {
@@ -93,28 +159,40 @@ pub fn ext(p: &str) -> &str {
     ""
 }
 
-/// filepath.FromSlash / ToSlash are identity on Unix.
+/// filepath.FromSlash: `/` is the separator here on every platform.
 pub fn from_slash(p: &str) -> String {
     p.to_string()
 }
 
+/// filepath.ToSlash.
 pub fn to_slash(p: &str) -> String {
-    p.to_string()
+    if WINDOWS {
+        p.replace('\\', "/")
+    } else {
+        p.to_string()
+    }
 }
 
-/// filepath.Rel.
+/// filepath.Rel, with `/` separators.
 pub fn rel(basepath: &str, targpath: &str) -> Result<String, String> {
-    let base = clean(basepath);
-    let targ = clean(targpath);
-    if targ == base {
+    rel_on(basepath, targpath, WINDOWS)
+}
+
+fn rel_on(basepath: &str, targpath: &str, windows: bool) -> Result<String, String> {
+    let same = |a: &str, b: &str| a == b || (windows && a.eq_ignore_ascii_case(b));
+    let base = clean_on(basepath, windows);
+    let targ = clean_on(targpath, windows);
+    if same(&targ, &base) {
         return Ok(".".into());
     }
-    let base = if base == "." { String::new() } else { base };
+    let (base_vol, targ_vol) = (split(&base, windows).1, split(&targ, windows).1);
     let base_slashed = is_abs(&base);
     let targ_slashed = is_abs(&targ);
-    if base_slashed != targ_slashed {
+    if base_slashed != targ_slashed || !same(&base[..base_vol], &targ[..targ_vol]) {
         return Err(format!("Rel: can't make {targpath} relative to {basepath}"));
     }
+    let base = if base == "." { "" } else { &base[base_vol..] };
+    let targ = &targ[targ_vol..];
     let bl = base.len();
     let tl = targ.len();
     let (b, t) = (base.as_bytes(), targ.as_bytes());
@@ -126,7 +204,7 @@ pub fn rel(basepath: &str, targpath: &str) -> Result<String, String> {
         while ti < tl && t[ti] != b'/' {
             ti += 1;
         }
-        if targ[t0..ti] != base[b0..bi] {
+        if !same(&targ[t0..ti], &base[b0..bi]) {
             break;
         }
         if bi < bl {
@@ -255,5 +333,47 @@ mod tests {
         assert_eq!(rel("/a/b", "/a/b/c/d").unwrap(), "c/d");
         assert_eq!(rel("/a/b", "/a/x").unwrap(), "../x");
         assert_eq!(rel("/a/b", "/a/b").unwrap(), ".");
+    }
+
+    #[test]
+    fn windows_paths_keep_their_volume() {
+        for (p, want) in [
+            (r"C:\dev\app", "C:/dev/app"),
+            (r"C:\dev\app/../out", "C:/dev/out"),
+            (r"C:\..\..\x", "C:/x"),
+            (r"C:\", "C:/"),
+            (r"\\?\C:\dev\app", "C:/dev/app"),
+            (r"\\server\share\a\..\..\b", "//server/share/b"),
+            (r"\\server\share", "//server/share"),
+            (r".\site\", "site"),
+            ("../a", "../a"),
+        ] {
+            assert_eq!(clean_on(p, true), want, "{p}");
+        }
+        assert_eq!(join_on(&[r"C:\dev\app", "../out"], true), "C:/dev/out");
+        assert_eq!(dir_on(r"C:\dev\app\a.ts", true), "C:/dev/app");
+        assert_eq!(dir_on(r"C:\a.ts", true), "C:/");
+        assert_eq!(dir_on("C:/", true), "C:/");
+        assert_eq!(
+            base_on(r"C:\dev\app\krate.config.ts", true),
+            "krate.config.ts"
+        );
+        assert_eq!(base_on(r"C:\", true), "/");
+        assert_eq!(ext_on(r"C:\dev.d\Makefile", true), "");
+        assert_eq!(clean_on(r"a\b", false), r"a\b");
+    }
+
+    #[test]
+    fn windows_relative_paths_ignore_case_and_separators() {
+        let rel = |a, b| rel_on(a, b, true);
+        assert_eq!(
+            rel(r"C:\dev\app", "c:/Dev/app/src/pages").unwrap(),
+            "src/pages"
+        );
+        assert_eq!(rel(r"C:\dev\app", r"C:\dev\shared").unwrap(), "../shared");
+        assert_eq!(rel(r"C:\dev\app", r"c:\dev\APP").unwrap(), ".");
+        assert_eq!(rel(r"C:\", r"C:\a").unwrap(), "a");
+        assert!(rel(r"C:\dev", r"D:\dev").is_err());
+        assert!(rel_on("/dev/app", "/dev/APP", false).unwrap() == "../APP");
     }
 }

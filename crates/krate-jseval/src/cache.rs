@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn shared_modules_follow_the_files() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
         let modules = ModuleCache::default();
         let run = |spec: &str| {
             eval(&Options {

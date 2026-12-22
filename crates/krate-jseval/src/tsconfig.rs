@@ -132,7 +132,7 @@ impl TsconfigCache {
         file: &Path,
         visited: &mut Vec<PathBuf>,
     ) -> Result<Rc<TsSettings>, ParseFail> {
-        let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let file = krate_diag::paths::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
         if visited.contains(&file) {
             return Err(ParseFail::Cycle);
         }
@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn extends_chain_and_node_modules() {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
         let w = |rel: &str, body: &str| {
             let p = root.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

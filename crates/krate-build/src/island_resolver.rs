@@ -239,13 +239,13 @@ impl krate_bundler::bundler::ResolveHook for ServerPackages {
                     .replace('#', "%23")
                     .replace('?', "%3F")
                     .replace(' ', "%20");
-                return Some(
-                    self.root
-                        .join(".krate/private-node")
-                        .join(escaped.trim_start_matches('/'))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                // Not Path::join: a Windows path (`C:/...`) would replace
+                // the directory it is joined to.
+                return Some(format!(
+                    "{}/{}",
+                    self.root.join(".krate/private-node").display(),
+                    escaped.trim_start_matches('/')
+                ));
             }
             return Some(resolved);
         }
@@ -342,19 +342,14 @@ fn w5a_workspace_private_server_dependency() {
     let importer = dir.path().join("storage/index.ts");
     assert_eq!(
         resolver.resolve(&importer.to_string_lossy(), "sdk"),
-        Some(
-            resolver
-                .root
-                .join(".krate/private-node")
-                .join(
-                    pkg.join("index.js")
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .trim_start_matches('/')
-                )
+        Some(format!(
+            "{}/{}",
+            resolver.root.join(".krate/private-node").display(),
+            pkg.join("index.js")
                 .to_string_lossy()
-                .into_owned()
-        )
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
     );
     assert_eq!(
         resolver.resolve(&importer.to_string_lossy(), "node:fs"),

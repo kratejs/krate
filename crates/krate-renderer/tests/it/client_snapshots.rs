@@ -1,0 +1,281 @@
+//! Snapshots of the client JS generated for small components: the
+//! protocol the runtime sees (signals, bindings, regions, lists, hooks,
+//! classes, context, Suspense and actions).
+
+use std::path::Path;
+
+const CASES: &[&str] = &[
+    "counter",
+    "list",
+    "cond",
+    "context",
+    "effects",
+    "class",
+    "suspense",
+    "actions",
+    "refs",
+    "custom_hook",
+];
+
+#[test]
+fn client_snapshots() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/client");
+    for name in CASES {
+        let path = dir.join(format!("{name}.tsx"));
+        let src = std::fs::read_to_string(&path).expect("case");
+        let m =
+            krate_renderer::client::compile_module(&format!("{name}.tsx"), &src).expect("compile");
+        let diags: Vec<String> = m
+            .diagnostics
+            .iter()
+            .map(|d| format!("{} {}", d.code.as_str(), d.message))
+            .collect();
+        insta::assert_snapshot!(
+            *name,
+            format!(
+                "runtime: {:?}\nclient: {:?}\ndiagnostics: {diags:?}\n\n{}",
+                m.runtime, m.client, m.code
+            )
+        );
+    }
+}
+
+#[test]
+fn hydration_entry_imports_the_page() {
+    let e = krate_renderer::client::hydration_entry("./page.tsx");
+    assert_eq!(
+        e.code,
+        "import $Page from \"./page.tsx\";\nimport { hydrateRoot as $$hydrateRoot } from \"krate:client\";\n$$hydrateRoot($Page, {}, \"root\");\n"
+    );
+}
+
+#[test]
+fn static_rows_do_not_pull_in_the_keyed_reconciler() {
+    let source = "export default function Page(){const items=Array.from({length:100},(_,i)=>i);return <ul>{items.map(i=><li>Item {i}</li>)}</ul>}";
+    let module = krate_renderer::client::compile_module("page.tsx", source).unwrap();
+    assert!(!module.client.contains("list"), "{}", module.code);
+    assert!(module.code.contains(".map("));
+}
+
+#[test]
+fn id_sites_are_independent_across_partial_and_nested_hydration() {
+    let source = include_str!("../../src/client/ids.js");
+    let test = r#"
+        import assert from "node:assert/strict";
+        krateHydrateIds(["skipped:a", "row:b", "row:c", "tail:d"], () => {
+          assert.equal(krateUseId("row"), "b");
+          assert.match(krateUseId("client"), /^_r_/);
+          krateHydrateIds(["row:nested"], () => assert.equal(krateUseId("row"), "nested"));
+          assert.equal(krateUseId("tail"), "d");
+          assert.equal(krateUseId("row"), "c");
+        });
+        assert.match(krateUseId("skipped"), /^_r_/);
+    "#;
+    let status = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", &format!("{source}\n{test}")])
+        .status()
+        .expect("node");
+    assert!(status.success());
+}
+
+#[test]
+fn hook_keys_are_relative_to_the_project() {
+    let compile = |root: &str, file: &str| {
+        let path = format!("{root}/{file}");
+        krate_renderer::client::compile_module_in(Path::new(root), &path,
+            "import {useId} from 'react'; export default function Layout(){const id=useId(); return <div id={id}/>}")
+            .unwrap().code
+    };
+    let outer = compile("/one", "pages/_layout.tsx");
+    assert_eq!(outer, compile("/other/src/project", "pages/_layout.tsx"));
+    assert_ne!(outer, compile("/one", "pages/docs/_layout.tsx"));
+}
+
+#[test]
+fn nested_use_ids_keep_the_binding_site_and_ordinal() {
+    let sites = |expr: &str| {
+        let source = format!(
+            "import {{useId as nextId}} from 'react'; export default function Field(){{const id={expr}; return <input id={{id}}/>}}"
+        );
+        let code = krate_renderer::client::compile_module("field.tsx", &source)
+            .unwrap()
+            .code;
+        code.split("$$krateUseId(\"")
+            .skip(1)
+            .map(|s| s.split_once('"').unwrap().0.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let direct = sites("nextId()");
+    assert_eq!(direct.len(), 1);
+    let key = direct[0].strip_suffix(".0").unwrap();
+    assert!(!key.is_empty());
+    assert_eq!(
+        sites("String(nextId()) + String(nextId())"),
+        [format!("{key}.0"), format!("{key}.1")]
+    );
+}
+
+#[test]
+fn variable_refs_assign_the_binding() {
+    let src = r#"import { onMount } from '@krate/runtime';
+export function Box({ fwd }) {
+  let el = null;
+  const kept = { current: null };
+  onMount(() => { if (el) el.setAttribute('data-mounted', 'yes'); });
+  return <div><p ref={el}>a</p><p ref={kept}>b</p><p ref={fwd}>c</p></div>;
+}"#;
+    let m = krate_renderer::client::compile_module("box.tsx", src).expect("compile");
+    // The let binding is assigned the element (or called when it holds a
+    // function); objects and props are passed as they are.
+    assert!(
+        m.code.contains("typeof el === \"function\" ? el("),
+        "{}",
+        m.code
+    );
+    assert!(m.code.contains(": el = "), "{}", m.code);
+    assert!(!m.code.contains("typeof kept"), "{}", m.code);
+    assert!(!m.code.contains("typeof fwd"), "{}", m.code);
+}
+
+#[test]
+fn context_method_reads_use_the_owner_lookup() {
+    let src = r#"import { createContext } from '@krate/runtime';
+const Mode = createContext('a');
+export function View() {
+  const m = Mode.useContext();
+  const n = Mode.use();
+  return <span>{m}{n}</span>;
+}"#;
+    let m = krate_renderer::client::compile_module("view.tsx", src).expect("compile");
+    // Both reads go through the client's useContext (what <Mode.Provider>
+    // provides to) and stay live.
+    assert_eq!(m.code.matches("useContext(Mode)").count(), 2, "{}", m.code);
+    assert!(!m.code.contains("Mode.useContext()"), "{}", m.code);
+}
+
+#[test]
+fn typescript_enums_compile() {
+    let src = "enum Color { Red, Green = 'g' }\nexport function C() { return <b>{Color.Red}{Color.Green}</b>; }";
+    let m = krate_renderer::client::compile_module("c.tsx", src).expect("compile");
+    assert!(m.code.contains("Color"), "{}", m.code);
+}
+
+#[test]
+fn components_keep_their_source_names() {
+    let src = "export function Bomb() { return <b>x</b>; }\nexport default function Page() { return <Bomb />; }\nfunction helper() { return 1; }";
+    let m = krate_renderer::client::compile_module("p.tsx", src).expect("compile");
+    assert!(m.code.contains("named(Bomb, \"Bomb\")"), "{}", m.code);
+    assert!(m.code.contains("named(Page, \"Page\")"), "{}", m.code);
+    assert!(!m.code.contains("\"helper\""), "{}", m.code);
+}
+
+/// Module-level signals and memos, declared in the module or imported
+/// from one that exports them, are reactive reads wherever they render;
+/// a plain helper imported from a module is not.
+#[test]
+fn module_level_signals_and_memos_render_reactively() {
+    let source = "import { createSignal, createMemo } from '@krate/runtime';\nimport { shared, helper } from './store';\nconst [items, setItems] = createSignal<string[]>([], { persist: { key: 'items' } });\nconst count = createMemo(() => items().length);\nfunction Badge() { return <span>{count()} {items().length} {shared()} {helper()}</span>; }\nexport default function Page() { return <main><Badge /><button onClick={() => setItems([...items(), 'x'])}>add</button></main>; }\n";
+    let reactive = ["shared".to_owned()].into_iter().collect();
+    let m =
+        krate_renderer::client::compile_module_with(Path::new(""), "page.tsx", source, &reactive)
+            .expect("compile");
+    assert!(m.code.contains("() => count()"), "{}", m.code);
+    assert!(m.code.contains("() => items().length"), "{}", m.code);
+    assert!(m.code.contains("() => shared()"), "{}", m.code);
+    assert!(!m.code.contains("() => helper()"), "{}", m.code);
+}
+
+#[test]
+fn reactive_exports_follow_declarations_and_lists() {
+    let src = "import { createSignal, createMemo } from '@krate/runtime';\nimport { other } from './other';\nexport const [items, setItems] = createSignal([]);\nconst total = createMemo(() => items().length);\nexport { total as size, other };\nexport { deep } from './deep';\nexport * from './all';\nexport function plain() { return 1; }\n";
+    let e = krate_renderer::client::reactive_exports("store.ts", src);
+    assert_eq!(
+        e.names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["items", "size"]
+    );
+    assert_eq!(e.reexports.len(), 3, "{:?}", e.reexports);
+}
+
+/// An async (server) component in a module the client bundle reaches
+/// stays a plain async function (it renders on the server only).
+#[test]
+fn an_async_component_compiles_with_its_awaits() {
+    let src = r#"import { ShellFrame } from "./shell-frame";
+export async function Frame({ children }: { children: any }) {
+  await Promise.resolve();
+  return <ShellFrame>{children}</ShellFrame>;
+}
+export const Late = async ({ n }: { n: number }) => { const v = await Promise.resolve(n); return <p>{v}</p>; };
+"#;
+    let m = krate_renderer::client::compile_module("frame.tsx", src)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        m.code.contains("export async function Frame("),
+        "{}",
+        m.code
+    );
+    assert!(!m.code.contains("named(Frame"), "{}", m.code);
+}
+
+/// Go's routerHooks: a runtime router hook's result is read through a
+/// getter, so `params.get("q")` reads the current URL's query.
+#[test]
+fn router_hook_results_are_read_through_getters() {
+    let src = r#"import { usePathname, useSearchParams, useSelectedLayoutSegment } from "@krate/runtime";
+export function Filters() {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const seg = useSelectedLayoutSegment("modal");
+  return <p data-path={pathname}>{params.get("q") ?? ""}{seg}</p>;
+}
+"#;
+    let m = krate_renderer::client::compile_module("filters.tsx", src)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(m.code.contains("params().get(\"q\")"), "{}", m.code);
+    assert!(
+        m.code.contains("useSelectedLayoutSegment(\"modal\")"),
+        "{}",
+        m.code
+    );
+}
+
+/// Go's TestRendererDirectiveForms and TestRendererNoChildren: the
+/// children of a renderer component are one scene thunk, its function
+/// props are thunks (events stay functions), and without call-site children
+/// there is no children prop.
+#[test]
+fn renderer_children_are_a_scene_thunk() {
+    let src = r#"import { createSignal, Suspense } from "@krate/runtime";
+export default function Scene() {
+  const [n, setN] = createSignal(1);
+  return <main>
+    <Canvas mode="x" />
+    <Canvas><mesh scale={n()} attach={(p) => p} onClick={() => setN(2)} /><Suspense fallback={null}><group /></Suspense>{n() > 1 && <ring />}</Canvas>
+    <button onClick={() => setN(2)}>x</button>
+  </main>;
+}"#;
+    let renderers = std::collections::BTreeSet::from(["Canvas".to_owned()]);
+    let m = krate_renderer::client::compile_module_full(
+        Path::new(""),
+        "page.tsx",
+        src,
+        &Default::default(),
+        &renderers,
+    )
+    .expect("compile");
+    let code = m.code.replace(['\n', '\t'], "");
+    for want in [
+        "$$el(Canvas, { mode: \"x\" })",
+        "children: $$sceneChildren(() => [$$sceneH(\"mesh\", {",
+        "scale: () => n()",
+        "attach: () => (p) => p",
+        "$$suspense(",
+        "$$and(",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+    assert!(!code.contains("onClick: () =>"), "an event is not a thunk: {code}");
+    // Outside renderer children nothing changes.
+    let plain = krate_renderer::client::compile_module("page.tsx", src).unwrap();
+    assert!(!plain.code.contains("sceneChildren"), "{}", plain.code);
+}

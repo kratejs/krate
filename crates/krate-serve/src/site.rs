@@ -342,10 +342,8 @@ impl BuiltSite {
     /// files only; a corrupt one is an error (it would silently drop every
     /// request-time page).
     pub fn open(out: &Path) -> Result<BuiltSite, String> {
-        let out = crate::sidecar::strip_verbatim(
-            out.canonicalize()
-                .map_err(|e| format!("{}: {e}", out.display()))?,
-        );
+        let out =
+            krate_diag::paths::canonicalize(out).map_err(|e| format!("{}: {e}", out.display()))?;
         let path = out.join(".krate/manifest.json");
         let manifest: Manifest = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b)
@@ -526,7 +524,11 @@ fn status_dir_matches(dir: &str, path: &str) -> bool {
         return true;
     }
     let d_segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    let p_segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let p_segs: Vec<&str> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     if p_segs.len() < d_segs.len() {
         return false;
     }

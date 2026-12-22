@@ -29,8 +29,8 @@ pub fn within_root(root: &Path, p: &Path) -> bool {
 
 /// [`within_root`] with symlinks resolved on both sides where they exist.
 pub fn within_root_eval(root: &Path, p: &Path) -> bool {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = krate_diag::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let p = krate_diag::paths::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     within_root(&root, &p)
 }
 
@@ -39,7 +39,7 @@ pub fn within_root_eval(root: &Path, p: &Path) -> bool {
 fn escapes_via_symlink(root: &Path, p: &Path) -> bool {
     let mut probe = p.to_path_buf();
     loop {
-        if let Ok(resolved) = std::fs::canonicalize(&probe) {
+        if let Ok(resolved) = krate_diag::paths::canonicalize(&probe) {
             return !within_root_eval(root, &resolved);
         }
         if !probe.pop() {
@@ -208,7 +208,7 @@ mod tests {
 
     fn project() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = krate_diag::paths::canonicalize(dir.path()).unwrap();
         for (rel, text) in [
             ("src/foo.txt", "foo content"),
             ("node_modules/pkg/index.js", "module.exports = 1"),
@@ -251,12 +251,13 @@ mod tests {
             root.join("node_modules/pkg/styles/x.css")
         );
         assert_eq!(
-            std::fs::canonicalize(resolve(&root, "pkg").unwrap()).unwrap(),
-            std::fs::canonicalize(root.join("node_modules/pkg/index.js")).unwrap()
+            krate_diag::paths::canonicalize(resolve(&root, "pkg").unwrap()).unwrap(),
+            krate_diag::paths::canonicalize(root.join("node_modules/pkg/index.js")).unwrap()
         );
         assert_eq!(
-            std::fs::canonicalize(resolve(&root, "@scope/theme").unwrap()).unwrap(),
-            std::fs::canonicalize(root.join("node_modules/@scope/theme/index.ts")).unwrap()
+            krate_diag::paths::canonicalize(resolve(&root, "@scope/theme").unwrap()).unwrap(),
+            krate_diag::paths::canonicalize(root.join("node_modules/@scope/theme/index.ts"))
+                .unwrap()
         );
         assert_eq!(read_file(&root, "./src/foo.txt").unwrap(), "foo content");
         assert_eq!(resolve(&root, "").unwrap_err(), "empty path");

@@ -418,9 +418,11 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        for (name, tail, want_ok) in [
-            ("hangs.mjs", "setInterval(() => {}, 1000);", false),
-            ("exits.mjs", "process.exit(0);", true),
+        // The script that exits has long to do it (a busy machine starts node
+        // slowly), but less than the grandchild sleeps.
+        for (name, tail, want_ok, limit) in [
+            ("hangs.mjs", "setInterval(() => {}, 1000);", false, 2),
+            ("exits.mjs", "process.exit(0);", true, 30),
         ] {
             let script = dir.path().join(name);
             std::fs::write(
@@ -438,14 +440,14 @@ mod tests {
                     &s,
                     &d.join("out.json"),
                     &d,
-                    Duration::from_secs(2),
+                    Duration::from_secs(limit),
                 ));
             });
             let r = rx
-                .recv_timeout(Duration::from_secs(20))
+                .recv_timeout(Duration::from_secs(limit + 18))
                 .unwrap_or_else(|_| panic!("{name}: the render hung"));
             assert_eq!(r.is_ok(), want_ok, "{name}: {r:?}");
-            assert!(start.elapsed() < Duration::from_secs(10), "{name}");
+            assert!(start.elapsed() < Duration::from_secs(limit + 8), "{name}");
         }
     }
 }

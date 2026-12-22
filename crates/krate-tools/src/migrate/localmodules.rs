@@ -198,7 +198,7 @@ impl LocalGraph {
                 if !st.file_type().is_symlink() {
                     return;
                 }
-                let Ok(real) = std::fs::canonicalize(&link) else {
+                let Ok(real) = krate_diag::paths::canonicalize(&link) else {
                     return;
                 };
                 let real = real.to_string_lossy().into_owned();
