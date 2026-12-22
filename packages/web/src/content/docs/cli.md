@@ -345,6 +345,10 @@ krate dev --port 4000           # fails with an error if 4000 is busy
     14:06:31  ↻ Rust API                   restarted, 2 routes         1.4 s
   ```
 
+  A page that failed builds again with every edit, open in a tab or not, and says
+  `fixed` when it works. While its error stays the same the line reads
+  `still failing` and the error is not printed again.
+
   What your own code prints is shown as it is, between these lines. `--simple`,
   pipes and CI get a line for every event. `.krate/dev.log` has a format of its
   own for tools.

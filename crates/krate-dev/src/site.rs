@@ -139,8 +139,8 @@ pub struct Inner {
     /// Keys of the pages an edit is building again, with the files of the
     /// edit.
     edited: Mutex<HashMap<String, Edited>>,
-    /// Keys of the pages whose last build failed.
-    broken: Mutex<HashSet<String>>,
+    /// Keys of the pages whose last build failed, with the errors printed.
+    broken: Mutex<HashMap<String, String>>,
     pub session: Arc<DevSession>,
     pub hub: Arc<Hub>,
     sched: Scheduler,
@@ -518,7 +518,7 @@ impl Inner {
                     "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
                     r.built.mode, took
                 );
-                if self.broken.lock().expect("broken").remove(&t.key) {
+                if self.broken.lock().expect("broken").remove(&t.key).is_some() {
                     hub.event(
                         Event::new(Mark::Done, format!("{path} fixed"), "").took(took),
                         &logged,
@@ -534,12 +534,36 @@ impl Inner {
                 self.report(&r.built.warnings);
             }
             Err(f) => {
-                self.broken.lock().expect("broken").insert(t.key.clone());
+                // The errors by what and where they are: the lines around one
+                // may be what was edited.
+                let text: String = f
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("{}:{}:{} {}\n", d.file, d.line, d.col, d.message))
+                    .collect();
+                let before = self
+                    .broken
+                    .lock()
+                    .expect("broken")
+                    .insert(t.key.clone(), text.clone());
+                // An edit that leaves the error as it was does not print it
+                // again.
+                let same = edited && before.is_some_and(|b| b == text);
                 hub.event(
-                    Event::new(Mark::Failed, path, "failed").took(took),
+                    Event::new(
+                        Mark::Failed,
+                        path,
+                        if same { "still failing" } else { "failed" },
+                    )
+                    .took(took),
                     &format!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}"),
                 );
-                self.report(&f.diagnostics);
+                if same {
+                    let all = krate_diag::report::for_terminal(self.session.root(), &f.diagnostics);
+                    hub.quiet(all.trim_end());
+                } else {
+                    self.report(&f.diagnostics);
+                }
             }
         }
         // The overlay's activity panel: one record per page build.
@@ -1097,11 +1121,10 @@ impl Inner {
                 {
                     before.push((k.clone(), html));
                 }
-                let was_ready = matches!(entry.state, State::Ready(_));
                 e.map.remove(k);
                 if open.contains(k) {
                     rebuild.push(target);
-                } else if was_ready && refresh.len() < REFRESH_MAX {
+                } else if refresh.len() < REFRESH_MAX {
                     refresh.push(target);
                 }
             }
@@ -1109,9 +1132,10 @@ impl Inner {
         if patterns.is_empty() {
             return;
         }
-        // Built pages no tab shows build again in the background after the
-        // open ones, so their next request finds them ready (Go rebuilds
-        // them at edit time). Pages never requested stay unbuilt.
+        // Pages no tab shows build again in the background after the open
+        // ones, so their next request finds them ready (Go rebuilds them at
+        // edit time) and one that failed says when it is fixed. Pages never
+        // requested stay unbuilt.
         let _refresh = Refresh {
             site: self.clone(),
             targets: refresh,
@@ -1142,7 +1166,14 @@ impl Inner {
             read.retain(|f| stylesheet(f));
         }
         let shown: Vec<&PathBuf> = if read.is_empty() {
-            files.iter().collect()
+            // Not what an editor wrote and moved into place, unless a file
+            // that is gone is all there is.
+            let there: Vec<&PathBuf> = files.iter().filter(|f| f.exists()).collect();
+            if there.is_empty() {
+                files.iter().collect()
+            } else {
+                there
+            }
         } else {
             read.into_iter().collect()
         };
