@@ -73,6 +73,8 @@ impl RouteFile {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub routes: Vec<RouteFile>,
+    /// Candidate GET handlers and their URL patterns, without route groups.
+    pub handlers: Vec<(PathBuf, String)>,
     /// Markdown and MDX pages (also in `routes`).
     pub markdown: Vec<PathBuf>,
     /// Files that look like pages but are not built here (endpoints,
@@ -141,6 +143,10 @@ pub fn scan(pages_dir: &Path) -> Scan {
             continue;
         }
         if stem == "route" {
+            if !markdown && !rel_full.split('/').any(|s| s.starts_with('_')) {
+                let dir = rel_full.rsplit_once('/').map_or("", |(d, _)| d);
+                out.handlers.push((f.clone(), url_of(dir)));
+            }
             out.skipped
                 .push((f.clone(), "route handlers are not pages"));
             continue;
@@ -342,7 +348,7 @@ pub fn fill_pattern(pattern: &str, params: &Params) -> Result<String, String> {
 /// not empty, `.` or `..`; no separators, drive prefixes (`C:`) or
 /// characters Windows reserves; no trailing dot or space; not a Windows
 /// device name (`CON`, `nul.txt`, `COM1`).
-fn portable_segment(p: &str) -> bool {
+pub(crate) fn portable_segment(p: &str) -> bool {
     const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL"];
     if p.is_empty() || p == "." || p == ".." || p.ends_with(['.', ' ']) {
         return false;

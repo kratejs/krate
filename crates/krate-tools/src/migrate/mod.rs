@@ -9,12 +9,14 @@
 mod buildtools;
 mod compat;
 mod configmerge;
+mod document;
 mod env;
 mod fontmetrics;
 mod fonts;
 mod fonts_google;
 mod fonts_local;
 mod gojson;
+mod json_imports;
 mod jsscan;
 mod libmigrate;
 mod localmodules;
@@ -28,9 +30,12 @@ mod nextglobals;
 mod nextroutes;
 mod nextscript;
 mod packagedeps;
+mod page_alias;
 mod pages;
 mod preflight;
 mod relocated;
+mod rename;
+mod server_jsx;
 mod shell;
 mod staticroute;
 mod stranded;
@@ -219,7 +224,12 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     middleware::plan_middleware(&abs, &mut rep);
     middleware::inject_middleware_redirects(&abs, &mut rep, &next_cfg.middleware_redirects);
     plan_instrumentation(&abs, &mut rep);
+    page_alias::adjust(&mut rep);
     link_relative_imports(&mut rep);
+    json_imports::adjust(&mut rep);
+    if has_app {
+        server_jsx::adjust(&mut rep);
+    }
     relocated::adjust(&mut rep);
     if has_pages && !has_app {
         pages::mark_pages_router_client_modules(&mut rep);
@@ -720,6 +730,7 @@ fn scan_next_app(root: &str, app_dir: &str, prefix: &str, static_export: bool, r
 }
 
 fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) {
+    let mut documents = Vec::new();
     let mut rels = Vec::new();
     packagedeps::walk(pages_dir, &mut |rel, name, is_dir| {
         if is_dir {
@@ -754,7 +765,8 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                     continue;
                 }
                 let mut f = planned(root, &source, &layout_target, FileKind::Layout, rep);
-                match pages::pages_app_to_layout(&f.text()) {
+                match pages::pages_app_to_layout(&f.text(), matches!(ext.as_str(), ".ts" | ".tsx"))
+                {
                     Err(reason) => {
                         let asset_target = format!("src/migrated/pages/{rel}");
                         f.kind = FileKind::Asset;
@@ -776,11 +788,7 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                     }
                 }
             }
-            "_document" => rep.manual(
-                &source,
-                "Pages Router _document is not migrated",
-                "set document metadata in site config or a layout",
-            ),
+            "_document" => documents.push(source),
             "_error" | "_middleware" => rep.manual(
                 &source,
                 "special Pages Router file is not migrated",
@@ -797,6 +805,18 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                 rep.files.push(f);
             }
         }
+    }
+    if let [source] = documents.as_slice()
+        && document::plan(root, prefix, source, rep).is_some()
+    {
+        return;
+    }
+    for source in documents {
+        rep.manual(
+            &source,
+            "Pages Router _document is not migrated",
+            "set document metadata in site config or a layout",
+        );
     }
 }
 
@@ -1331,7 +1351,11 @@ fn link_relative_imports(rep: &mut Report) {
     let assets: HashMap<String, String> = rep
         .files
         .iter()
-        .filter(|f| f.kind == FileKind::Asset)
+        .filter(|f| {
+            f.kind
+                .is(&[FileKind::Asset, FileKind::Page, FileKind::MetadataRoute])
+                && !f.source.is_empty()
+        })
         .map(|f| (f.source.clone(), f.target.clone()))
         .collect();
     let mut g = LocalGraph::new(rep, assets.clone());
@@ -1486,12 +1510,26 @@ fn resolve_asset(source_dir: &str, spec: &str, assets: &HashMap<String, String>)
 
 /// The absolute path of a plan target, refusing anything outside root.
 fn target_path(root: &str, rel: &str) -> Result<String, String> {
-    if fp::is_abs(rel) {
+    if fp::is_abs(rel) || rel.contains('\\') {
         return Err(format!("migration target must be relative: {rel}"));
     }
     let clean = fp::clean(rel);
     if clean == "." || clean == ".." || clean.starts_with("../") {
         return Err(format!("migration target escapes project root: {rel}"));
+    }
+    // In-place rewrites must not traverse a link into another project or
+    // replace a symlink with a regular file that rollback cannot restore.
+    let mut path = std::path::PathBuf::from(root);
+    for part in clean.split('/') {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(format!("migration target uses a symbolic link: {rel}"));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("checking migration target {rel}: {e}")),
+        }
     }
     let target = fp::join(&[root, &clean]);
     match fp::rel(root, &target) {
@@ -1935,19 +1973,36 @@ fn plan_move_aside(abs: &str, trees: &[String], rep: &mut Report) {
 /// Moves a directory, copying when the backup is on another filesystem.
 fn move_tree(src: &str, dst: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(fp::dir(dst))?;
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match rename::vacant(src.as_ref(), dst.as_ref()) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            move_by_copy(std::path::Path::new(src), std::path::Path::new(dst))
+        }
+        other => other,
     }
-    if let Err(e) = copy_tree(std::path::Path::new(src), std::path::Path::new(dst)) {
-        let _ = std::fs::remove_dir_all(dst);
+}
+
+fn move_by_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    // Rollback treats a visible backup as complete. Stage the copy beside
+    // its destination and leave the original untouched until it succeeds.
+    let staging = tempfile::tempdir_in(dst.parent().unwrap())?;
+    let copied = staging.path().join("tree");
+    copy_tree(src, &copied)?;
+    // Retire the original by rename, never by a potentially partial delete.
+    let retired = tempfile::tempdir_in(src.parent().unwrap())?;
+    let original = retired.path().join("tree");
+    rename::vacant(src, &original)?;
+    if let Err(e) = rename::vacant(&copied, dst) {
+        if let Err(restore) = rename::vacant(&original, src) {
+            let _ = retired.keep();
+            return Err(std::io::Error::other(format!(
+                "{e}; restoring {} failed: {restore}; original retained at {}",
+                src.display(),
+                original.display()
+            )));
+        }
         return Err(e);
     }
-    let meta = std::fs::symlink_metadata(src)?;
-    if meta.is_dir() {
-        std::fs::remove_dir_all(src)
-    } else {
-        std::fs::remove_file(src)
-    }
+    Ok(())
 }
 
 fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
@@ -1962,7 +2017,13 @@ fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()
         return Ok(());
     }
     if !meta.is_file() {
-        return Ok(());
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "cannot copy link or special file {} across filesystems",
+                src.display()
+            ),
+        ));
     }
     std::fs::copy(src, dst).map(|_| ())
 }
@@ -2038,7 +2099,20 @@ pub fn apply(rep: &Report, opts: &ApplyOptions) -> Result<ApplyResult, String> {
         if !seen.insert(target.clone()) {
             return Err(format!("migration plan has duplicate target {}", f.target));
         }
-        if file_exists(&target) && !opts.force && !f.kind.is(&[FileKind::Package, FileKind::Stub]) {
+        // A directory cannot be atomically replaced by a file. Reject
+        // special files too, before opening anything for the backup.
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "migration target is not a regular file: {}",
+                    f.target
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("checking migration target {}: {e}", f.target)),
+        }
+        if !opts.force && !f.kind.is(&[FileKind::Package, FileKind::Stub]) {
             conflicts.push(f.target.clone());
         }
     }
@@ -2062,19 +2136,23 @@ pub fn apply(rep: &Report, opts: &ApplyOptions) -> Result<ApplyResult, String> {
     }
     let (stamp, created) = utc_now();
     let mut backup_dir = if opts.backup_dir.is_empty() {
-        fp::join(&[&rep.root, ".krate", "migrate", &format!("nextjs-{stamp}")])
+        target_path(&rep.root, &format!(".krate/migrate/nextjs-{stamp}"))?
     } else {
         opts.backup_dir.clone()
     };
     if !fp::is_abs(&backup_dir) {
         backup_dir = join(&rep.root, &backup_dir);
     }
-    std::fs::create_dir_all(&backup_dir).map_err(|e| {
-        format!(
-            "creating backup directory: {}",
-            go_io_error("mkdir", &backup_dir, &e)
-        )
-    })?;
+    // Rollback removes this directory. Never reuse a previous migration's
+    // backup, even when two --apply calls have the same timestamp.
+    std::fs::create_dir_all(fp::dir(&backup_dir))
+        .and_then(|()| std::fs::create_dir(&backup_dir))
+        .map_err(|e| {
+            format!(
+                "creating backup directory: {}",
+                go_io_error("mkdir", &backup_dir, &e)
+            )
+        })?;
     let mut man = Manifest {
         version: 1,
         framework: rep.framework.clone(),
@@ -2168,6 +2246,15 @@ pub fn rollback(backup_dir: &str) -> Result<(), String> {
     let root = man.root.clone();
     let files = man.files.unwrap_or_default();
     for f in files.iter().filter(|f| f.kind == FileKind::Stub.as_str()) {
+        // A failed write can trigger rollback before some or all of the
+        // original trees have moved. In that case the stub's path still
+        // holds the user's original file. This also protects rollback retries.
+        if !man.moved.iter().any(|tree| {
+            std::path::Path::new(&f.target).starts_with(tree)
+                && std::fs::symlink_metadata(fp::join(&[backup_dir, "moved", tree])).is_ok()
+        }) {
+            continue;
+        }
         let target = target_path(&root, &f.target)?;
         if let Err(e) = std::fs::remove_file(&target)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -2266,22 +2353,13 @@ pub fn applied_json(
 /// The @krate packages verification needs (the config's @krate/core plus
 /// any other a generated file imports) that do not resolve from the project.
 pub fn unresolved_krate_packages(rep: &Report) -> Vec<String> {
-    let mut need = vec!["@krate/core".to_string()];
-    for f in &rep.files {
-        let text = f.text();
-        for pkg in ["@krate/runtime", "@krate/components"] {
-            if text.contains(pkg) && !need.iter().any(|n| n == pkg) {
-                need.push(pkg.into());
-            }
-        }
-    }
+    let mut need = packagedeps::planned_krate_imports(rep);
+    need.insert("@krate/core".to_string());
     // Use the same package exports/main resolution as the build. Workspace
     // packages commonly put their entry under dist/ or src/.
     let importer = join(&rep.root, "krate.config.ts");
-    let mut missing: Vec<String> = need
-        .into_iter()
+    need.into_iter()
+        .filter(|p| packagedeps::krate_release_for(p).is_some())
         .filter(|p| krate_frontend::resolve::resolve_import(&importer, p).is_empty())
-        .collect();
-    missing.sort();
-    missing
+        .collect()
 }

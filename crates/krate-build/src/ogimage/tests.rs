@@ -187,6 +187,61 @@ fn gradient_length_and_hard_stops() {
 }
 
 #[test]
+fn layered_radial_backgrounds_keep_their_centers_and_hues() {
+    let bg = "radial-gradient(25% 20% at 25.25% 25.5%, rgba(255, 0, 0, 0.5), transparent 80%), \
+              radial-gradient(ellipse 50px 20px at 150.5px 75.5px, lime, transparent), #0000ff";
+    let img = decode(
+        &render(&spec(
+            200,
+            100,
+            el("div", json!({"background": bg}), vec![]),
+        ))
+        .unwrap(),
+    );
+    // Pixel centres sit half a pixel into each cell. The first ellipse
+    // fades over 40px horizontally and 16px vertically, preserving red.
+    for (x, y, expected) in [
+        (50, 25, [128, 0, 128]),
+        (70, 25, [64, 0, 191]),
+        (50, 33, [64, 0, 191]),
+        (90, 25, [0, 0, 255]),
+        (150, 75, [0, 255, 0]),
+        (100, 50, [0, 0, 255]),
+    ] {
+        let pixel = *img.get_pixel(x, y);
+        assert!(near(pixel, expected, 1), "({x},{y}): {pixel:?}");
+    }
+}
+
+#[test]
+fn radial_extent_and_length_stops_use_the_painted_box() {
+    let img = decode(&render(&spec(100, 80, el("div", json!({
+        "backgroundImage": "radial-gradient(circle closest-side at 20.5px 30.5px, red, transparent), radial-gradient(40px 20px, blue 10px, white 10px)"
+    }), vec![]))).unwrap());
+    assert!(near(*img.get_pixel(20, 30), [255, 0, 0], 1));
+    assert!(near(*img.get_pixel(20, 40), [255, 124, 124], 1));
+    assert!(near(*img.get_pixel(50, 44), [0, 0, 255], 1));
+    assert!(near(*img.get_pixel(50, 45), [255, 255, 255], 1));
+}
+
+#[test]
+fn invalid_radial_geometry_and_misplaced_colors_still_report_errors() {
+    for style in [
+        json!({"backgroundImage": "linear-gradient(red, blue), black"}),
+        json!({"background": "red, radial-gradient(white, blue)"}),
+        json!({"background": "radial-gradient(-20% 10%, red, blue)"}),
+        json!({"background": "radial-gradient(circle 10px 20px, red, blue)"}),
+        json!({"background": "radial-gradient(at 20% nowhere, red, blue)"}),
+    ] {
+        let spec = spec(20, 20, el("div", style.clone(), vec![]));
+        assert!(
+            matches!(render(&spec), Err(ImageError::Unsupported(_))),
+            "{style}"
+        );
+    }
+}
+
+#[test]
 fn reports_what_it_cannot_draw() {
     let s = spec(
         100,

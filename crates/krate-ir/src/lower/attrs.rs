@@ -106,6 +106,22 @@ impl<'a> Lowerer<'a, '_> {
     fn check_markup(&mut self, m: usize, tag: &str, el: &'a JSXElement<'a>) -> bool {
         let valid_tag = dom::is_valid_tag(tag);
         if !valid_tag {
+            // Server action imports fold to URLs for form submission. When one
+            // is used as a JSX tag, point to the binding instead of the URL.
+            if tag.contains("/__krate/action/") {
+                let name = el
+                    .opening_element
+                    .name
+                    .span()
+                    .source_text(self.module(m).source);
+                self.error_at(
+                    m,
+                    el.span,
+                    format!("<{name}> resolves to a server action. Render a server component instead"),
+                    "a module-level \"use server\" marks exports as actions. Move the JSX component to a separate .server.tsx module and render it from a server page or layout. Keep action functions in the original module.",
+                );
+                return false;
+            }
             self.error_at(
                 m,
                 el.span,

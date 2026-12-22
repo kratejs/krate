@@ -69,6 +69,11 @@ The dry run marks every file that already exists (`tsconfig.json`,
 `middleware.ts`, ...) and says so at the end: `--apply` then needs `--force`.
 The originals are backed up first and `krate migrate rollback` restores them.
 
+The Rust migrator refuses to overwrite an existing backup or write through
+a symlink. If a route tree must move across filesystems, the copy must
+finish before the migrator removes the original. The copy stops on links
+or special files.
+
 ### Reading the preflight summary
 
 The top of every dry run prints a `Preflight` block summarizing what the planner
@@ -277,9 +282,10 @@ The first pass:
   and `apple-icon.tsx` are manual items;
 - migrates static GET-only route handlers (`output: 'export'` in `next.config`,
   or a handler exporting `export const dynamic = "force-static"`) directly to
-  build-time static route handlers at their original URL (`src/pages/<path>/route.*`
-  for routes outside `app/api`, or `src/api/<path>.*` for routes under `app/api`),
-  preserving `generateStaticParams` and adding no `/api/` rewrite. Request-time
+  `src/pages/<path>/route.*` outside `app/api` and `src/api/<path>.*` under
+  `app/api`, preserving the URL and `generateStaticParams` without an `/api/`
+  rewrite. The Rust compiler builds the former as files and serves the latter
+  through the API server. Request-time
   route handlers outside `app/api` keep the previous behavior: they move under
   `/api/`, and the plan adds a `rewrites` entry from the old path (`/r/[code]`
   becomes `/r/:code` to `/api/r/:code`; catch-alls use `:path+` and `:path*`).
@@ -541,6 +547,22 @@ API target, or extra generated route. It leaves the backup in place so you can
 inspect the diff and roll back. The reference-app suite runs the same check for
 App Router, Pages Router, and client-island/dynamic fixtures; the complex App
 Router fixture also runs the browser conformance suite.
+
+With the Rust compiler, verification also checks the files emitted by static
+GET handlers under `src/pages`. Each path must return a 200 response.
+Dynamic paths need `generateStaticParams`. The Rust server reads the
+response headers from the build manifest. Restart the server after
+publishing a new build. Handlers under `src/api` still run on the server.
+
+The Rust migrator can wrap a page that forwards another module’s default
+export and optional metadata. It can also preserve a static Pages Router
+`_document` around a translated `_app`. Check custom documents that use
+computed values or server hooks by hand.
+
+After verification, open the generated routes in a browser. Check the
+initial HTML, interactive controls and links between translated pages.
+For pages that read cookies, exercise each language with a fresh request.
+A successful build alone cannot confirm that client components hydrate.
 
 The migrator intentionally reports manual work instead of guessing:
 async/class page defaults with `generateMetadata`, `getStaticProps`/

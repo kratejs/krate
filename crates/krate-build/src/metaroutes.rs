@@ -260,11 +260,16 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         ),
     );
     virtual_files.insert(dir.join("__krate_meta_image.js"), IMAGE_MODULE.into());
+    // These routes run at build time, like generateStaticParams. Resolve the
+    // marker without loading the package's throwing browser entry.
+    let server_only = dir.join("__krate_server_only__.js");
+    virtual_files.insert(server_only.clone(), "export {};\n".into());
     let image_module = dir.join("__krate_meta_image.js");
     let runtime_module = dir.join("__krate_meta_runtime.js");
     let quickjs_hook: krate_jseval::ResolveHook = {
         let hook = hook.clone();
         std::sync::Arc::new(move |importer: &Path, spec: &str| match spec {
+            "server-only" => Some(server_only.clone()),
             "@krate/runtime/server" | "@krate/runtime/og" => Some(runtime_module.clone()),
             "krate-meta-image"
             | "@krate/runtime/server/jsx-runtime"
@@ -293,7 +298,6 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         Ok(v) => return Ok(v),
         Err(e) => e.to_string(),
     };
-    // What only Node provides: fetch and the Node built-ins QuickJS lacks.
     if !krate_bundler::node_eval::needs_node(&err) {
         return Err(err);
     }

@@ -33,7 +33,10 @@ re!(APP_PROPS_WORD, r"\bAppProps\b");
 
 /// Turns a Pages Router _app into a Krate root layout. Err carries the
 /// reason the shape could not be translated.
-pub(crate) fn pages_app_to_layout(src: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn pages_app_to_layout(
+    src: &str,
+    typescript: bool,
+) -> Result<(String, Vec<String>), String> {
     if src.contains("extends App") || GET_INITIAL_PROPS.is_match(src) {
         return Err("a class _app or getInitialProps cannot become a layout".into());
     }
@@ -53,7 +56,11 @@ pub(crate) fn pages_app_to_layout(src: &str) -> Result<(String, Vec<String>), St
         }
     }
     let mut out = format!("{}{}{}", &src[..ts], repl, &src[te..]);
-    const PARAM: &str = "({ children }: { children?: any })";
+    let children = if typescript {
+        "({ children }: { children?: any })"
+    } else {
+        "({ children })"
+    };
     let param = APP_PROPS_PARAM.captures(&out).map(|c| {
         let g = c.get(1).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
         let whole = c.get(0).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
@@ -74,7 +81,7 @@ pub(crate) fn pages_app_to_layout(src: &str) -> Result<(String, Vec<String>), St
                     rest.join(", ")
                 ));
             }
-            out = format!("{}{}{}", &out[..whole.0], PARAM, &out[whole.1..]);
+            out = format!("{}{}{}", &out[..whole.0], children, &out[whole.1..]);
             done = true;
         }
     }
@@ -102,7 +109,7 @@ pub(crate) fn pages_app_to_layout(src: &str) -> Result<(String, Vec<String>), St
         // the offsets found before; the parameter precedes the body, so the
         // offsets still hold.
         out = line.replace_all(&out, "").into_owned();
-        out = format!("{}{}{}", &out[..ws], PARAM, &out[we..]);
+        out = format!("{}{}{}", &out[..ws], children, &out[we..]);
     }
     if COMPONENT_WORD.is_match(&out) {
         return Err(
@@ -129,6 +136,19 @@ pub(crate) fn pages_app_to_layout(src: &str) -> Result<(String, Vec<String>), St
         .replace_all(&out, "{ children?: any }")
         .into_owned();
     Ok((out, notes))
+}
+
+#[test]
+fn app_layout_keeps_javascript_parameters_untyped() {
+    for input in [
+        "function App({Component, pageProps}) { return <Component {...pageProps}/>; }",
+        "function App(props) {\n  const { Component, pageProps } = props;\n  return <Component {...pageProps}/>; }",
+    ] {
+        let js = pages_app_to_layout(input, false).unwrap().0;
+        assert!(js.contains("App({ children })"), "{js}");
+        let ts = pages_app_to_layout(input, true).unwrap().0;
+        assert!(ts.contains("App({ children }: { children?: any })"), "{ts}");
+    }
 }
 
 re!(
@@ -164,6 +184,239 @@ pub(crate) fn mark_pages_router_client_modules(rep: &mut Report) {
     if n > 0 {
         rep.note(format!("Pages Router: added \"use client\" to {n} component module(s) that use React hooks or state, since Next.js renders every Pages Router page on the client; without it a component under an async page fails with KR7110"));
     }
+    wrap_package_hook_pages(rep);
+}
+
+// Route entries always run as Krate components. A package hook that would
+// trigger KR8011 needs a separate component module even with "use client".
+// A sibling keeps relative imports intact. Its leading underscore excludes
+// it from route discovery.
+fn wrap_package_hook_pages(rep: &mut Report) {
+    use super::types::PlannedFile;
+    use super::util::join;
+    use krate_bundler::{TierAnalyzer, islands};
+    let mut cfg = krate_config::Config::default_for(std::path::Path::new(&rep.root));
+    cfg.load_tsconfig_paths(&rep.root, &mut Vec::new());
+    let tiers = TierAnalyzer::new(krate_frontend::Resolver::from_config(&cfg), vec![]);
+    for i in 0..rep.files.len() {
+        let f = &rep.files[i];
+        if f.kind != FileKind::Page || f.target.contains('[') {
+            continue;
+        }
+        let ext = fp::ext(&f.target);
+        if !matches!(ext, ".jsx" | ".tsx") {
+            continue;
+        }
+        let src = f.text();
+        if !REACT_HOOK_CALL.is_match(&src) {
+            continue;
+        }
+        let path = join(&rep.root, &f.target);
+        if !islands::extract(&path, &src, &tiers)
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "KR8011")
+            || tiers.reaches_server_only(&join(&rep.root, &f.source))
+        {
+            continue;
+        }
+        let base = fp::base(&f.target);
+        let stem = format!("_krate_{}", base.trim_end_matches(ext));
+        let target = join(&fp::dir(&f.target), &stem);
+        if super::relocated::helper_path_taken(rep, &target) {
+            continue;
+        }
+        let Some((body, head)) = split_package_page(&src) else {
+            continue;
+        };
+        let markup = if head.is_empty() {
+            "<ClientPage />".to_string()
+        } else {
+            format!("<>{head}<ClientPage /></>")
+        };
+        let spec = serde_json::to_string(&format!("./{stem}")).unwrap();
+        let mut component = PlannedFile::new(FileKind::Module, "", format!("{target}{ext}"))
+            .with_content(if has_use_client_directive(&body) {
+                body
+            } else {
+                insert_use_client(&body)
+            });
+        let f = &mut rep.files[i];
+        component.dependencies = std::mem::take(&mut f.dependencies);
+        f.dependencies.push(component.target.clone());
+        f.rewrites.push(format!(
+            "moved the React package hook into a client component at {}",
+            component.target
+        ));
+        f.set_text(format!("import ClientPage from {spec};\nexport default function Page() {{ return {markup}; }}\n"));
+        rep.files.push(component);
+    }
+}
+
+// Leave prop forwarding, async components and extra exports to the author.
+fn split_package_page(src: &str) -> Option<(String, &str)> {
+    use oxc_ast::ast::{
+        ExportDefaultDeclarationKind, Expression, JSXChild, JSXElementName, Statement,
+    };
+    if src.contains("use server")
+        || src.contains("getInitialProps")
+        || src.contains("next/")
+        || src.contains("@krate/runtime/server")
+    {
+        return None;
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&alloc, src, oxc_span::SourceType::tsx()).parse();
+    if parsed.diagnostics.has_errors() {
+        return None;
+    }
+    let mut body = None;
+    for stmt in &parsed.program.body {
+        match stmt {
+            Statement::ImportDeclaration(_)
+            | Statement::VariableDeclaration(_)
+            | Statement::EmptyStatement(_) => {}
+            Statement::ExportDefaultDeclaration(d) if body.is_none() => {
+                let ExportDefaultDeclarationKind::FunctionDeclaration(f) = &d.declaration else {
+                    return None;
+                };
+                if f.r#async || f.generator || !f.params.items.is_empty() || f.params.rest.is_some()
+                {
+                    return None;
+                }
+                body = Some(&f.body.as_ref()?.statements);
+            }
+            _ => return None,
+        }
+    }
+    let body = body?;
+    // Implicit page tags are not globals in a Preact server render. Keep
+    // a literal, unconditional Head on the route. Decline other shapes so
+    // a failed prerender cannot silently become an empty client shell.
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    let tags = krate_jseval::implicit_jsx_tags(&semantic);
+    if tags.is_empty() {
+        return Some((src.to_owned(), ""));
+    }
+    let (Statement::ReturnStatement(ret), setup) = body.split_last()? else {
+        return None;
+    };
+    if tags.len() != 1
+        || !tags.contains("Head")
+        || setup.iter().any(|s| {
+            !matches!(
+                s,
+                Statement::VariableDeclaration(_)
+                    | Statement::ExpressionStatement(_)
+                    | Statement::FunctionDeclaration(_)
+                    | Statement::EmptyStatement(_)
+            )
+        })
+    {
+        return None;
+    }
+    let Expression::JSXFragment(fragment) = ret.argument.as_ref()?.without_parentheses() else {
+        return None;
+    };
+    let JSXChild::Element(head) = fragment
+        .children
+        .iter()
+        .find(|c| !matches!(c, JSXChild::Text(t) if t.value.trim().is_empty()))?
+    else {
+        return None;
+    };
+    let JSXElementName::IdentifierReference(name) = &head.opening_element.name else {
+        return None;
+    };
+    if name.name != "Head" || !head.opening_element.attributes.is_empty()
+        || semantic.scoping().get_reference(name.reference_id.get()?).symbol_id().is_some()
+        || !head.children.iter().all(|child| match child {
+            JSXChild::Text(t) => t.value.trim().is_empty(),
+            JSXChild::Element(e) => matches!(&e.opening_element.name, JSXElementName::Identifier(id) if matches!(id.name.as_str(), "title" | "meta" | "link"))
+                && e.children.iter().all(|t| matches!(t, JSXChild::Text(_))),
+            _ => false,
+        }) {
+        return None;
+    }
+    let range = head.span.start as usize..head.span.end as usize;
+    let literal = &src[range.clone()];
+    let mut client = src.to_owned();
+    client.replace_range(range, "");
+    if literal.contains('{') || client.contains("<Head") {
+        return None;
+    }
+    Some((client, literal))
+}
+
+#[test]
+fn pages_router_package_hooks_need_a_separate_client_component() {
+    use super::types::PlannedFile;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let lib = root.join("node_modules/fake-print");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("package.json"),
+        r#"{"name":"fake-print","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("index.js"),
+        "export function usePrint(){return () => {}}",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("pages")).unwrap();
+    let page = "import { usePrint } from 'fake-print'; export default function Home(){const print = usePrint(); return <button onClick={print}>Print</button>}";
+    let migrate = |src: &str| {
+        std::fs::write(root.join("pages/index.jsx"), src).unwrap();
+        let mut rep = Report {
+            root: root.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        rep.files.push(
+            PlannedFile::new(FileKind::Page, "pages/index.jsx", "src/pages/index.jsx")
+                .with_content(src),
+        );
+        mark_pages_router_client_modules(&mut rep);
+        rep.files
+    };
+    let files = migrate(page);
+    assert_eq!(files.len(), 2);
+    assert!(files[0].text().contains("return <ClientPage />"));
+    assert_eq!(files[1].target, "src/pages/_krate_index.jsx");
+    assert_eq!(files[1].text(), insert_use_client(page));
+    let with_head = page
+        .replace(
+            "return <button",
+            "return <><Head><title>Print</title></Head><button",
+        )
+        .replace("</button>", "</button></>");
+    let split = migrate(&with_head);
+    assert_eq!(split.len(), 2);
+    assert!(
+        split[0]
+            .text()
+            .contains("<Head><title>Print</title></Head><ClientPage />")
+    );
+    assert!(!split[1].text().contains("<Head>"));
+    for excluded in [
+        with_head.replace("<title>Print", "<title>{label}"),
+        with_head.replace("return <>", "if (hidden) return null; return <>"),
+        with_head.replace("<title>Print</title>", "<link href={path} />"),
+        page.replace("Home()", "Home(props)"),
+        page.replace("default function", "default async function"),
+        page.replace("fake-print", "react"),
+        format!("import 'node:fs'; {page}"),
+        format!("{page} export const metadata = {{}}"),
+    ] {
+        assert_eq!(migrate(&excluded).len(), 1, "{excluded}");
+    }
+    std::fs::create_dir_all(root.join("src/pages")).unwrap();
+    std::fs::write(root.join("src/pages/_krate_index.ts"), "existing").unwrap();
+    assert_eq!(migrate(page).len(), 1);
 }
 
 /// Whether src starts with a "use server" directive (comments and blank

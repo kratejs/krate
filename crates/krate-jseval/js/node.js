@@ -89,7 +89,12 @@
     return r;
   }
   function existsSync(p) { return G.__krateFsExists(String(p)) === 1; }
-  function readdirSync(p) {
+  function readdirSync(p, options) {
+    // This shim returns names only. Let build-time evaluators that support
+    // Node retry there when the caller needs real Dirents or recursion.
+    if (options && (options.withFileTypes || options.recursive)) {
+      throw new Error('Node built-in fs.readdirSync needs Node.js for directory entries or recursion');
+    }
     var r = G.__krateFsReaddir(String(p));
     if (r === null || r === undefined) throw enoent('scandir', p);
     return r;

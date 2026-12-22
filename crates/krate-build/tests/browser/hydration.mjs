@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
-const { chromium } = require('playwright');
+const playwright = require('playwright');
 const dist = process.argv[2];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer((req, res) => {
@@ -20,7 +20,7 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
-const browser = await chromium.launch();
+const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch();
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));

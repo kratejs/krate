@@ -340,6 +340,8 @@
         "__rt_adoptValue": "readonly",
         "__rt_disposeNode": "readonly",
         "__rt_handleError": "readonly",
+        "__rt_createEffect": "readonly",
+        "__rt_createSignal": "readonly",
         "__rt_krateGetOwner": "readonly",
         "__rt_krateRefsEnter": "readonly",
         "__rt_krateTrackNode": "readonly",

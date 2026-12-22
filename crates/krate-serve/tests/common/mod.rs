@@ -152,10 +152,9 @@ export default async function Post({ params }) {
         "src/components/Fast.runtime.tsx",
         "export default function Fast({ label }: { label: string }) { return <p id=\"fast\">{label} at {String(Date.now())}</p>; }\n",
     );
-    write(
-        root,
-        "src/pages/stream.tsx",
-        r#"// @server
+    // Test both the per-hole cache path and the server stream that
+    // includes a hydratable client component.
+    let stream = r#"// @server
 import { Suspense } from '@krate/runtime';
 import Slow from '../components/Slow.runtime';
 import Fast from '../components/Fast.runtime';
@@ -163,7 +162,14 @@ import Inc from '../components/Inc';
 export default function Stream() {
   return <main><h1>Stream</h1><Fast label="fast" /><Suspense fallback={<p id="fallback">loading</p>}><Slow label="slow" /></Suspense><Inc /><footer>end</footer></main>;
 }
-"#,
+"#;
+    write(root, "src/pages/stream.tsx", stream);
+    write(
+        root,
+        "src/pages/holes.tsx",
+        &stream
+            .replace("import Inc from '../components/Inc';", "")
+            .replace("<Inc />", ""),
     );
     // A runtime component that fails per request: the page keeps the
     // component's build-time markup (krate start and the portable server).

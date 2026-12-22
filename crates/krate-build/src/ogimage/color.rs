@@ -16,12 +16,19 @@ impl Rgba {
         Rgba { r, g, b, a }
     }
 
+    /// CSS gradients interpolate premultiplied colours. Convert the result
+    /// back to straight alpha for Canvas::over, so fades keep their hue.
     pub fn mix(self, o: Rgba, t: f64) -> Rgba {
+        let a = self.a + (o.a - self.a) * t;
+        if a <= 0.0 {
+            return Rgba::default();
+        }
+        let t = o.a * t / a;
         Rgba::new(
             self.r + (o.r - self.r) * t,
             self.g + (o.g - self.g) * t,
             self.b + (o.b - self.b) * t,
-            self.a + (o.a - self.a) * t,
+            a,
         )
     }
 }

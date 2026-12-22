@@ -5,6 +5,51 @@ mod common;
 use common::*;
 
 #[test]
+fn sibling_index_keeps_the_parent_template_on_a_nested_layout_title() {
+    if !runtime_built() {
+        return;
+    }
+    let root = project("layout-title-template");
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "export const metadata = { title: { default: 'Home', template: '%s - Site' } }; export default function Root({children}) { return <main>{children}</main>; }",
+    );
+    write(
+        &root,
+        "src/pages/docs/_layout.tsx",
+        "export const metadata = { title: 'Documentation' }; export default function Docs({children}) { return <section>{children}</section>; }",
+    );
+    write(
+        &root,
+        "src/pages/docs/index.tsx",
+        "export default function Index() { return <p>Docs</p>; }",
+    );
+    write(
+        &root,
+        "src/pages/shop/_layout.tsx",
+        "export const metadata = { title: { default: 'Shop', template: '%s - Shop' } }; export default function Shop({children}) { return <div>{children}</div>; }",
+    );
+    for name in ["index", "product"] {
+        write(
+            &root,
+            &format!("src/pages/shop/{name}.tsx"),
+            "export const metadata = { title: 'Sale' }; export default function Page() { return <p>Sale</p>; }",
+        );
+    }
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    for (path, title) in [
+        ("docs/index.html", "Documentation - Site"),
+        ("shop/index.html", "Sale - Site"),
+        ("shop/product/index.html", "Sale - Shop"),
+    ] {
+        let html = read(&cfg.out_dir, path);
+        assert!(html.contains(&format!("<title>{title}</title>")), "{html}");
+    }
+}
+
+#[test]
 fn cross_module_page_with_layout_and_css_module() {
     if !runtime_built() {
         eprintln!("skipped: packages/runtime is not built");
@@ -618,6 +663,41 @@ fn linked_css(out_dir: &std::path::Path, html: &str) -> String {
         }
     }
     css
+}
+
+#[test]
+fn hydrated_page_keeps_css_from_inlined_layout_helpers() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("layout-helper-css");
+    write(
+        &root,
+        "src/fonts.css",
+        ".display { --display-font: sans-serif }",
+    );
+    write(
+        &root,
+        "src/fonts.ts",
+        "import './fonts.css'; export const display = 'display';",
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "import {display} from '../fonts'; export default function Layout({children}) { return <main className='display'>{children}</main>; }",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import {useState} from 'react'; export default function Page(){ const [n,setN]=useState(0); return <button onClick={() => setN(n+1)}>{n}</button> }",
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(html.contains("<script"), "{html}");
+    let css = linked_css(&cfg.out_dir, &html);
+    assert_eq!(css.matches("--display-font").count(), 1, "{css}");
 }
 
 /// Importing components from a barrel keeps only the ones the page uses:

@@ -15,6 +15,7 @@ pub(crate) fn build_app(
         ("@krate/three", "@krate/three/island"),
         ("@krate/three/drei", "@krate/three/island/drei"),
         ("@krate/konva", "@krate/konva/island"),
+        ("@krate/motion", "@krate/motion/island"),
     ]
     .into_iter()
     .filter(|(_, target)| {

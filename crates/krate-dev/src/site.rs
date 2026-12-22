@@ -41,32 +41,34 @@ fn stylesheet(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("css"))
 }
 
-// A delayed file notification can accompany a real stylesheet edit (in
-// particular, FSEvents can deliver initial writes after the first build).
-// Rebuild every affected page as usual. Only narrow the reload event when
-// a small regular module still has the bytes recorded by every reader.
-fn mixed_batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
-    if files.len() > 64 || !files.iter().any(|f| stylesheet(f)) {
+// FSEvents may deliver initial writes after the first build, either on
+// their own or alongside a stylesheet edit. Compare only small regular
+// scripts, falling back to normal invalidation on any read error.
+fn script_digest(p: &Path) -> Option<blake3::Hash> {
+    if !matches!(p.extension()?.to_str()?, "ts" | "tsx" | "js" | "jsx") {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(p).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    Some(blake3::hash(&std::fs::read(p).ok()?))
+}
+
+fn batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
+    if files.len() > 64 {
         return HashMap::new();
     }
     files
         .iter()
-        .filter_map(|p| {
-            if !matches!(p.extension()?.to_str()?, "ts" | "tsx" | "js" | "jsx") {
-                return None;
-            }
-            let meta = std::fs::symlink_metadata(p).ok()?;
-            if !meta.is_file() || meta.len() > 256 * 1024 {
-                return None;
-            }
-            Some((p, blake3::hash(&std::fs::read(p).ok()?)))
-        })
+        .filter_map(|p| script_digest(p).map(|digest| (p, digest)))
         .collect()
 }
 
 /// A page that built.
 pub struct Ready {
     pub built: Built,
+    source_before: Option<blake3::Hash>,
     /// The request-time page, for the server's renderer.
     page: Option<Arc<Page>>,
     /// Input digests when the build finished (an overflow rescan compares
@@ -347,6 +349,7 @@ impl Inner {
     /// Runs on a build slot.
     fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
         let t0 = Instant::now();
+        let source_before = script_digest(&target.route.source);
         let result = self.session.build(target);
         self.stats.builds.fetch_add(1, Ordering::Relaxed);
         let outcome: Outcome = match result {
@@ -359,6 +362,7 @@ impl Inner {
                 let page = request_time_page(&self.out, &built);
                 Ok(Arc::new(Ready {
                     built,
+                    source_before,
                     page,
                     digests,
                 }))
@@ -751,6 +755,14 @@ impl Inner {
         // Entries that read a changed file, and failed entries (a fix may
         // be in a file they did not get to read). A running build checks
         // the change log against its inputs when it finishes.
+        // An initial write can arrive on its own after the first request.
+        // Require the page source to match both sides of that build so
+        // an edit during compilation cannot be hidden by a late digest.
+        let scripts = if !rescan && !list.iter().any(|p| stylesheet(p)) {
+            batch_scripts(&list)
+        } else {
+            HashMap::new()
+        };
         let stale: Vec<String> = self
             .entries
             .lock()
@@ -758,7 +770,13 @@ impl Inner {
             .map
             .iter()
             .filter(|(_, entry)| match &entry.state {
-                State::Ready(r) => r.built.inputs.iter().any(|i| paths.contains(i)),
+                State::Ready(r) => r.digests.iter().any(|(p, after)| {
+                    paths.contains(p)
+                        && !(entry.target.route.source == *p
+                            && after.is_some()
+                            && *after == r.source_before
+                            && scripts.get(p) == after.as_ref())
+                }),
                 State::Failed(_) => true,
                 State::Building(_) => false,
             })
@@ -965,7 +983,11 @@ impl Inner {
         // The changed files the dropped pages read (an editor's temporary
         // file is not one).
         let mut read: BTreeSet<&PathBuf> = BTreeSet::new();
-        let mut unchanged = mixed_batch_scripts(&files);
+        let mut unchanged = if files.iter().any(|p| stylesheet(p)) {
+            batch_scripts(&files)
+        } else {
+            HashMap::new()
+        };
         // The documents of the open static pages before the edit, for text
         // patches (Go: at most 8 pages, one per route).
         let mut before: Vec<(String, String)> = Vec::new();
@@ -1302,6 +1324,50 @@ impl Inner {
                 .await,
             );
         }
+        if self.session.matches_handler(path) {
+            let session = self.session.clone();
+            let url = path.to_owned();
+            let generated = tokio::task::spawn_blocking(move || session.static_get(&url))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+            match generated {
+                Ok(Some(get)) => {
+                    let mut response = hyper::Response::builder()
+                        .header(header::CONTENT_LENGTH, get.body.len())
+                        .body(if req.method == Method::HEAD {
+                            Body::empty()
+                        } else {
+                            Body::full(get.body)
+                        })
+                        .expect("static response");
+                    response.headers_mut().insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static(krate_serve::files::content_type(path)),
+                    );
+                    response
+                        .headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    for (k, v) in get.headers {
+                        if let (Ok(name), Ok(value)) = (
+                            HeaderName::from_bytes(k.as_bytes()),
+                            HeaderValue::from_str(&v),
+                        ) {
+                            response.headers_mut().insert(name, value);
+                        }
+                    }
+                    return Some(response);
+                }
+                Err(e) => {
+                    eprintln!("static GET {path}: {e}");
+                    return Some(body::text(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "static GET build failed",
+                    ));
+                }
+                Ok(None) => {}
+            }
+        }
         if is_site_file(path) || (path.starts_with("/pagefind/") && self.session.wants_pagefind()) {
             self.site_files(path.starts_with("/pagefind/")).await;
             return None;
@@ -1559,6 +1625,7 @@ impl Inner {
                         let page = request_time_page(&self.out, &built);
                         State::Ready(Arc::new(Ready {
                             built,
+                            source_before: None,
                             page,
                             digests,
                         }))
@@ -1637,6 +1704,7 @@ impl Inner {
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,
+                        source_before: None,
                         page,
                         digests,
                     }))

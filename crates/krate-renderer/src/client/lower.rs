@@ -75,7 +75,8 @@ pub(crate) struct Frame<'a> {
     pub getters: Vec<Ident<'a>>,
     /// The name of the re-render trigger function.
     pub render: Ident<'a>,
-    pub uses_render: bool,
+    /// Number of initialized getters when the trigger was first requested.
+    pub first_trigger: Option<usize>,
     /// The form status of `useFormStatus`, bound to the root element.
     pub form_status: Option<Ident<'a>>,
 }
@@ -89,6 +90,8 @@ pub(crate) struct Lower<'a, 's> {
     pub contexts: &'s FxHashSet<SymbolId>,
     pub binds: FxHashMap<SymbolId, Bind<'a>>,
     pub frames: Vec<Frame<'a>>,
+    /// IDs allocated once in the current render body's setup.
+    nested_ids: Option<Vec<Statement<'a>>>,
     pub runtime: BTreeSet<&'static str>,
     pub client: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
@@ -178,6 +181,7 @@ impl<'a, 's> Lower<'a, 's> {
             contexts,
             binds: FxHashMap::default(),
             frames: Vec::new(),
+            nested_ids: None,
             runtime: BTreeSet::new(),
             client: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -444,7 +448,7 @@ impl<'a, 's> Lower<'a, 's> {
     /// The re-render triggers of the innermost render function.
     pub fn render_triggers(&mut self) -> Expression<'a> {
         let f = self.frames.last_mut().expect("in a render function");
-        f.uses_render = true;
+        f.first_trigger.get_or_insert(f.getters.len());
         let name = f.render;
         self.g.id(name.as_str())
     }
@@ -461,7 +465,7 @@ impl<'a, 's> Lower<'a, 's> {
             props: None,
             getters: Vec::new(),
             render,
-            uses_render: false,
+            first_trigger: None,
             form_status: None,
         });
         let mut out: Vec<Statement<'a>> = Vec::new();
@@ -469,13 +473,13 @@ impl<'a, 's> Lower<'a, 's> {
             RenderKind::Component | RenderKind::ForwardRef => {
                 self.bind_props(params, kind, &mut out)
             }
-            RenderKind::Hook => self.bind_hook_params(params),
+            RenderKind::Hook => self.bind_hook_params(params, &mut out),
         }
         let stmts: Vec<Statement<'a>> = body.statements.take_in(&self.g).into_iter().collect();
         self.render_body(kind, stmts, &mut out);
 
         let frame = self.frames.pop().expect("frame");
-        if frame.uses_render {
+        if let Some(initialized) = frame.first_trigger {
             let mut items: Vec<Expression<'a>> = frame
                 .getters
                 .iter()
@@ -495,7 +499,17 @@ impl<'a, 's> Lower<'a, 's> {
                 items.push(arr);
             }
             let arr = items.pop().expect("array");
-            let f = self.g.arrow(&[], arr);
+            let mut f = self.g.arrow(&[], arr);
+            if initialized < frame.getters.len() {
+                // Setup can read a derived value before later hooks bind
+                // their getters. Attach those subscriptions before rendering.
+                let wrap = self.rt("krateRenderDeps");
+                f = self.g.call(wrap, vec![f]);
+                let ready = self.g.member(self.g.id(frame.render.as_str()), "ready");
+                let end = out.len()
+                    - usize::from(matches!(out.last(), Some(Statement::ReturnStatement(_))));
+                out.insert(end, self.g.expr_stmt(self.g.call(ready, vec![])));
+            }
             out.insert(
                 0,
                 self.g.declare(
@@ -524,6 +538,7 @@ impl<'a, 's> Lower<'a, 's> {
         stmts: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
+        let outer_ids = self.nested_ids.replace(Vec::new());
         let split = stmts
             .iter()
             .position(is_render_control)
@@ -543,6 +558,40 @@ impl<'a, 's> Lower<'a, 's> {
         }
         for i in 0..setup.len() {
             let Some(s) = setup[i].take() else { continue };
+            // A single branch can compute several results. Deriving just
+            // the last one leaves earlier reads at their initial values.
+            if let Some(first) = literal_local(&s)
+                && setup
+                    .get(i + 1)
+                    .and_then(Option::as_ref)
+                    .and_then(literal_local)
+                    .is_some()
+            {
+                let mut vars = vec![first];
+                vars.extend(
+                    setup[i + 1..]
+                        .iter()
+                        .map_while(|slot| literal_local(slot.as_ref()?)),
+                );
+                let end = i + vars.len();
+                if let Some(Some(branch @ Statement::IfStatement(_))) = setup.get(end)
+                    && vars.iter().all(|&sym| {
+                        let writes = assignment_count(branch, sym, self.scoping);
+                        writes > 0
+                            && self
+                                .scoping
+                                .get_resolved_references(sym)
+                                .filter(|r| r.is_write())
+                                .count()
+                                == writes
+                    })
+                {
+                    let mut group = vec![s];
+                    group.extend(setup[i + 1..=end].iter_mut().filter_map(Option::take));
+                    self.render_variable_block(&vars, group, out);
+                    continue;
+                }
+            }
             // `let x; ...; x = ...`: a value the render computes in steps.
             if let Some(sym) = render_variable(&s)
                 && let Some(last) = (i + 1..setup.len()).rev().find(|j| {
@@ -561,12 +610,16 @@ impl<'a, 's> Lower<'a, 's> {
                         group.push(slot.take().expect("statement"));
                     }
                 }
-                self.render_variable_block(sym, group, out);
+                self.render_variable_block(&[sym], group, out);
                 continue;
             }
             self.setup_statement(s, out);
         }
         self.render_tail(kind, tail, out);
+        let ids = std::mem::replace(&mut self.nested_ids, outer_ids).expect("render body");
+        if !ids.is_empty() {
+            out.splice(0..0, ids);
+        }
     }
 
     /// KR2008: a hook inside a condition or loop of a render body.
@@ -695,15 +748,33 @@ impl<'a, 's> Lower<'a, 's> {
     /// `let x = a; if (c) x = b;` as `const x = krateDerived(() => { ...; return x; })`.
     fn render_variable_block(
         &mut self,
-        sym: SymbolId,
+        vars: &[SymbolId],
         mut group: Vec<Statement<'a>>,
         out: &mut Vec<Statement<'a>>,
     ) {
-        let name = self.scoping.symbol_name(sym).to_owned();
         for s in group.iter_mut() {
             self.visit_statement(s);
         }
-        group.push(self.g.ret(self.g.id(&name)));
+        let (name, result) = if let [sym] = vars {
+            let name = self.scoping.symbol_name(*sym);
+            self.binds.insert(*sym, Bind::Getter);
+            (name.to_owned(), self.g.id(name))
+        } else {
+            let base = self.fresh("values");
+            let mut items = Vec::with_capacity(vars.len());
+            for (index, &sym) in vars.iter().enumerate() {
+                items.push(self.g.id(self.scoping.symbol_name(sym)));
+                self.binds.insert(
+                    sym,
+                    Bind::Member {
+                        base,
+                        path: vec![PathSeg::Index(index as u32)],
+                    },
+                );
+            }
+            (base.to_string(), self.g.array(items))
+        };
+        group.push(self.g.ret(result));
         let body = self.g.arrow_block(&[], group);
         let triggers = self.render_triggers();
         let derived = self.rt("krateDerived");
@@ -711,7 +782,6 @@ impl<'a, 's> Lower<'a, 's> {
             self.g
                 .const_decl(&name, self.g.call(derived, vec![body, triggers])),
         );
-        self.binds.insert(sym, Bind::Getter);
     }
 
     /// Binds a component's props parameter: a destructured parameter
@@ -821,8 +891,37 @@ impl<'a, 's> Lower<'a, 's> {
     }
 
     /// Custom hook parameters are getters: call sites pass `() => arg`.
-    fn bind_hook_params(&mut self, params: &mut FormalParameters<'a>) {
+    fn bind_hook_params(
+        &mut self,
+        params: &mut FormalParameters<'a>,
+        out: &mut Vec<Statement<'a>>,
+    ) {
         for p in params.items.iter_mut() {
+            if let Some(initializer) = p.initializer.take() {
+                // An omitted argument needs a callable getter. Apply the
+                // default to its value so a supplied getter can also switch
+                // to and from undefined. Share one result across reads.
+                let arg = self.fresh("arg");
+                let pat = p.pattern.take_in(&self.g);
+                p.pattern = self.g.binding(arg.as_str());
+                p.initializer = Some(self.g.boxed(self.thunk(self.g.undefined())));
+                let default = self.lowered(initializer.unbox());
+                let read = self.g.call(self.g.id(arg.as_str()), vec![]);
+                let dflt = self.cl("dflt");
+                let value = self.g.call(dflt, vec![read, self.thunk(default)]);
+                let derived = self.rt("krateDerived");
+                let getter = self.g.call(derived, vec![self.thunk(value)]);
+                let base = match &pat {
+                    BindingPattern::BindingIdentifier(id) => id.name,
+                    _ => self.fresh("param"),
+                };
+                out.push(self.g.const_decl(base.as_str(), getter));
+                self.bind_pattern_from(&pat, base, Vec::new());
+                if let Some(f) = self.frames.last_mut() {
+                    f.getters.push(base);
+                }
+                continue;
+            }
             match &p.pattern {
                 BindingPattern::BindingIdentifier(id) => {
                     if let Some(sym) = id.symbol_id.get() {
@@ -1025,7 +1124,7 @@ impl<'a, 's> Lower<'a, 's> {
             };
             let value = match r.argument.take() {
                 Some(e) => match kind {
-                    RenderKind::Hook => self.hook_return(e),
+                    RenderKind::Hook => self.hook_return(e, out),
                     _ => {
                         let element = is_intrinsic_element(&e);
                         self.list_row_root = std::mem::take(&mut self.row_key_pending);
@@ -1080,7 +1179,31 @@ impl<'a, 's> Lower<'a, 's> {
 
     /// The value a custom hook returns: React computes it on every render,
     /// so anything but a constant or a function is derived.
-    fn hook_return(&mut self, e: Expression<'a>) -> Expression<'a> {
+    fn hook_return(
+        &mut self,
+        mut e: Expression<'a>,
+        out: &mut Vec<Statement<'a>>,
+    ) -> Expression<'a> {
+        // A direct return must allocate the memo once in setup, just like
+        // `const result = useCallback(...); return result`. The caller
+        // expects a marked derived getter, even when the value is callable.
+        if let Expression::CallExpression(call) = e.without_parentheses()
+            && let Some(api @ (Api::UseCallback | Api::UseMemo)) =
+                self.imports.api_of(self.scoping, &call.callee)
+        {
+            let plain = api == Api::UseCallback && call.arguments.len() < 2;
+            let name = self.fresh("result");
+            let pat = self.g.binding(name.as_str());
+            if let Some(setup) = self.hook_declarator(&pat, &mut e) {
+                out.extend(setup);
+                let result = self.g.id(name.as_str());
+                if plain {
+                    return result;
+                }
+                let derived = self.rt("krateDerived");
+                return self.g.call(derived, vec![result]);
+            }
+        }
         let constant = matches!(
             e.without_parentheses(),
             Expression::ArrowFunctionExpression(_)
@@ -1510,6 +1633,20 @@ impl<'a> Lower<'a, '_> {
                 *e = self.use_call(v);
                 true
             }
+            Some(Api::UseId) => {
+                let call = self.use_id_call(c.span.start);
+                // A surrounding expression can be a derived getter. Allocate
+                // the ID once per instance, outside any reactive reads.
+                *e = if self.nested_ids.is_some() && self.fn_depth_in_render == 0 {
+                    let id = self.fresh("id");
+                    let decl = self.g.const_decl(id.as_str(), call);
+                    self.nested_ids.as_mut().expect("render body").push(decl);
+                    self.g.id(id.as_str())
+                } else {
+                    call
+                };
+                true
+            }
             _ => {
                 // A custom hook outside a declaration (`useLogger(x);`).
                 if self.in_render() && self.is_custom_hook_callee(&c.callee) {
@@ -1698,12 +1835,35 @@ fn render_variable(s: &Statement<'_>) -> Option<SymbolId> {
     }
 }
 
+// Only move local declarations that cannot run setup work or hooks.
+fn literal_local(s: &Statement<'_>) -> Option<SymbolId> {
+    let sym = render_variable(s)?;
+    let Statement::VariableDeclaration(d) = s else {
+        return None;
+    };
+    (d.kind == VariableDeclarationKind::Let
+        && matches!(
+            d.declarations[0].init,
+            None | Some(
+                Expression::NumericLiteral(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::BooleanLiteral(_)
+                    | Expression::NullLiteral(_)
+            )
+        ))
+    .then_some(sym)
+}
+
 /// Whether a statement assigns `sym` outside nested functions.
 fn assigns(s: &Statement<'_>, sym: SymbolId, scoping: &Scoping) -> bool {
+    assignment_count(s, sym, scoping) != 0
+}
+
+fn assignment_count(s: &Statement<'_>, sym: SymbolId, scoping: &Scoping) -> usize {
     struct Finder<'s> {
         sym: SymbolId,
         scoping: &'s Scoping,
-        found: bool,
+        found: usize,
     }
     impl<'a> Visit<'a> for Finder<'_> {
         fn visit_simple_assignment_target(&mut self, t: &SimpleAssignmentTarget<'a>) {
@@ -1714,7 +1874,7 @@ fn assigns(s: &Statement<'_>, sym: SymbolId, scoping: &Scoping) -> bool {
                     .and_then(|r| self.scoping.get_reference(r).symbol_id())
                     == Some(self.sym)
             {
-                self.found = true;
+                self.found += 1;
             }
             walk::walk_simple_assignment_target(self, t);
         }
@@ -1724,7 +1884,7 @@ fn assigns(s: &Statement<'_>, sym: SymbolId, scoping: &Scoping) -> bool {
     let mut f = Finder {
         sym,
         scoping,
-        found: false,
+        found: 0,
     };
     f.visit_statement(s);
     f.found

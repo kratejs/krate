@@ -82,6 +82,20 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
+    fn lower_custom_hook(&mut self, call: &mut CallExpression<'a>) {
+        self.hook_call_args(call);
+        let callee = call.callee.take_in(&self.g);
+        call.callee = self.lowered(callee);
+    }
+
+    /// Match the server's hook site during hydration, including for calls
+    /// nested in a larger expression.
+    pub(super) fn use_id_call(&mut self, start: u32) -> Expression<'a> {
+        let site = self.fns.id_sites.get(&start).map_or("", String::as_str);
+        let f = self.cl("krateUseId");
+        self.g.call(f, vec![self.g.str(site)])
+    }
+
     /// Lowers `const <id> = <hook call>`. None when `init` is not a hook.
     pub fn hook_declarator(
         &mut self,
@@ -143,10 +157,7 @@ impl<'a> Lower<'a, '_> {
                 return None;
             }
             // `const x = useCustom(a)`: the result is read through a getter.
-            self.hook_call_args(call);
-            let callee = call.callee.take_in(&self.g);
-            let callee = self.lowered(callee);
-            call.callee = callee;
+            self.lower_custom_hook(call);
             let v = init.take_in(&self.g);
             let f = self.rt("krateHook");
             let wrapped = self.g.call(f, vec![v]);
@@ -302,14 +313,7 @@ impl<'a> Lower<'a, '_> {
                 }
             }
             Api::UseId => {
-                // ids.js: the server's id while hydrating.
-                let site = self
-                    .fns
-                    .id_sites
-                    .get(&call.span.start)
-                    .map_or("", String::as_str);
-                let f = self.cl("krateUseId");
-                let call = self.g.call(f, vec![self.g.str(site)]);
+                let call = self.use_id_call(call.span.start);
                 vec![stmt(self, call)]
             }
             Api::UseTransition => {
@@ -474,9 +478,11 @@ impl<'a> Lower<'a, '_> {
             }
             _ => {
                 if self.is_custom_hook_callee(&call.callee) {
-                    let tmp = self.fresh("u");
-                    let pat = self.g.binding(tmp.as_str());
-                    return self.hook_declarator(&pat, e);
+                    // Preserve setup order and live arguments. An ignored return
+                    // value needs no getter: earlier effects can already read
+                    // render triggers before this call has run.
+                    self.lower_custom_hook(call);
+                    return Some(vec![self.g.expr_stmt(e.take_in(&self.g))]);
                 }
                 return None;
             }

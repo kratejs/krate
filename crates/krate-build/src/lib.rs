@@ -49,6 +49,7 @@ pub mod public;
 pub mod routes;
 pub mod site;
 mod static_params;
+mod static_routes;
 mod stream;
 pub mod summary;
 
@@ -136,6 +137,8 @@ pub struct BuildReport {
     /// The quality gates, when `checks` is configured.
     pub checks: Option<ChecksRun>,
     pub routes: Vec<BuiltRoute>,
+    /// GET handlers actually emitted as files, separate from HTML pages.
+    pub static_routes: Vec<String>,
     pub app: AppOutput,
     pub diagnostics: Vec<Diagnostic>,
     pub images: images::Report,
@@ -942,7 +945,9 @@ impl Builder {
             }
             d
         }));
-        drop(app);
+        // Keep the compiler for static GET handlers only. On the common
+        // path then_some drops it before the heap trim and image processing.
+        let handler_app = (!scan.handlers.is_empty()).then_some(app);
         if let Some(trim) = opts.trim_heap {
             trim();
         }
@@ -1080,6 +1085,10 @@ impl Builder {
             }
             write_plugin_files(&staging, h.take_files())?;
         }
+        let static_routes = match handler_app {
+            Some(app) => static_routes::build(&app, &self.config, &scan.handlers)?,
+            None => Vec::new(),
+        };
         write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
         let t = Instant::now();
@@ -1199,6 +1208,7 @@ impl Builder {
             html_gzip,
             checks: checks_run,
             routes,
+            static_routes,
             app: output,
             diagnostics,
             images: image_report,
@@ -1750,14 +1760,17 @@ impl Builder {
         // creating a global Rayon pool that outlives the planning pass.
         let planner = std::sync::OnceLock::new();
         let inspect = |r: &RouteFile| {
-            let info = page_module_info(&r.source);
-            let listed =
-                info.has_static_params && r.is_dynamic() && !matches!(r.kind, PageKind::Status(_));
-            let params = listed.then(|| {
-                planner
-                    .get_or_init(|| static_params::Planner::new(app))
-                    .evaluate(&r.source)
-            });
+            let info = route_module_info(r);
+            // A layout can own generateStaticParams for a child page.
+            let params = info
+                .params_source
+                .as_deref()
+                .filter(|_| r.is_dynamic() && !matches!(r.kind, PageKind::Status(_)))
+                .map(|source| {
+                    planner
+                        .get_or_init(|| static_params::Planner::new(app))
+                        .evaluate(source)
+                });
             (info, params)
         };
         let workers = default_build_threads(routes.len());
@@ -1795,7 +1808,7 @@ impl Builder {
             // A dynamic route: its listed params, then the fallback
             // template when other params are served too.
             let mut listed = 0;
-            if let Some(params) = params {
+            if let (Some(source), Some(params)) = (&info.params_source, params) {
                 match params {
                     Ok(sets) => {
                         for params in sets {
@@ -1806,9 +1819,9 @@ impl Builder {
                                         diagnostics.push(
                                             Diagnostic::error(format!(
                                                 "generateStaticParams of {}: {e}",
-                                                self.rel(&r.source)
+                                                self.rel(source)
                                             ))
-                                            .with_span(r.source.to_string_lossy(), 0, 0),
+                                            .with_span(source.to_string_lossy(), 0, 0),
                                         );
                                         continue;
                                     }
@@ -1839,7 +1852,7 @@ impl Builder {
             }
             let serves_others = match info.dynamic_params {
                 Some(v) => v,
-                None => !info.has_static_params || info.mode != "ssg",
+                None => info.params_source.is_none() || info.mode != "ssg",
             };
             if serves_others {
                 let names = site::route_params(&r.pattern);
@@ -1861,7 +1874,7 @@ impl Builder {
                     kind: r.kind,
                     lang: info.lang.clone(),
                 });
-            } else if listed == 0 && !info.has_static_params {
+            } else if listed == 0 && info.params_source.is_none() {
                 diagnostics.push(
                     Diagnostic::error(format!(
                         "{} is a dynamic route with dynamicParams = false and no generateStaticParams: it serves no page",
@@ -2165,7 +2178,36 @@ struct ModuleInfo {
     revalidate: i64,
     lang: Option<String>,
     dynamic_params: Option<bool>,
-    has_static_params: bool,
+    params_source: Option<PathBuf>,
+}
+
+/// A layout can supply all params for its index and static descendants.
+/// A page's own generator takes precedence. Never use an ancestor's list
+/// as complete when the route adds a dynamic segment below that layout.
+fn route_module_info(route: &RouteFile) -> ModuleInfo {
+    let mut info = page_module_info(&route.source);
+    if route.is_dynamic() && info.params_source.is_none() {
+        for layout in route.layouts.iter().rev() {
+            let Some(dir) = layout.parent() else { continue };
+            let Ok(child) = route.source.strip_prefix(dir) else {
+                continue;
+            };
+            if child
+                .with_extension("")
+                .iter()
+                .any(|s| site::segment_param(&s.to_string_lossy()).is_some())
+            {
+                break;
+            }
+            let parent = page_module_info(layout);
+            if parent.params_source.is_some() {
+                info.params_source = parent.params_source;
+                info.dynamic_params = info.dynamic_params.or(parent.dynamic_params);
+                break;
+            }
+        }
+    }
+    info
 }
 
 fn page_module_info(path: &Path) -> ModuleInfo {
@@ -2192,7 +2234,7 @@ fn page_module_info(path: &Path) -> ModuleInfo {
         revalidate: route.render_mode.1,
         lang: Some(route.page_config.lang.clone()).filter(|l| !l.is_empty()),
         dynamic_params: route.page_config.dynamic_params,
-        has_static_params: route.has_generate_static_params,
+        params_source: route.has_generate_static_params.then(|| path.to_path_buf()),
     }
 }
 

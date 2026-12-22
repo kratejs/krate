@@ -64,6 +64,22 @@ pub fn preact_id_mask_attr(page: &CompiledPage, u: &crate::app::IslandUse) -> Op
     (mask != format!("{}-0", u.island.id)).then_some(mask)
 }
 
+// The browser's StyleTransform imports implicit JSX tags from the island
+// shim. Apply the same binding in project modules during Preact prerender.
+// Packages may supply their own JSX globals and must stay untouched.
+struct IslandTags;
+
+impl crate::bundler::SourceTransform for IslandTags {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if !krate_ir::modules::is_source_path(path)
+            || krate_frontend::resolve::in_node_modules(path)
+        {
+            return None;
+        }
+        crate::client::with_builtin_imports(path, source).map(Ok)
+    }
+}
+
 /// Renders the Preact islands of the pages; HTML by placeholder key.
 pub fn render_islands(
     cfg: &AppConfig,
@@ -100,6 +116,7 @@ pub fn render_islands(
         .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     let shim = crate::app::island_runtime_modules(cfg);
     if !shim.is_empty() {
+        req.transform = Some(std::sync::Arc::new(IslandTags));
         req.alias
             .push(("@krate/runtime$".into(), crate::app::ISLAND_RUNTIME.into()));
         req.virtual_modules.extend(shim);

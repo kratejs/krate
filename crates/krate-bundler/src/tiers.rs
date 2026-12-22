@@ -72,6 +72,9 @@ pub struct PackageInfo {
 /// What one module imports, resolved.
 #[derive(Clone, Debug, Default)]
 struct ModuleImports {
+    client: bool,
+    motion_island: bool,
+    server_marker: bool,
     /// Static imports: (resolved path, binding names imported, "default"
     /// and "*" included).
     imports: Vec<(String, Vec<String>)>,
@@ -113,6 +116,7 @@ pub struct TierAnalyzer {
     reaches: RwLock<FxHashMap<String, bool>>,
     package_reaches: RwLock<FxHashMap<String, bool>>,
     server_only: RwLock<FxHashMap<String, bool>>,
+    server_marker: RwLock<FxHashMap<String, bool>>,
     server_only_module: RwLock<FxHashMap<String, bool>>,
     file_cache: RwLock<FxHashMap<String, Arc<String>>>,
     /// The exports of project modules, as re-exports are followed.
@@ -148,6 +152,7 @@ impl TierAnalyzer {
             reaches: RwLock::default(),
             package_reaches: RwLock::default(),
             server_only: RwLock::default(),
+            server_marker: RwLock::default(),
             server_only_module: RwLock::default(),
             file_cache: RwLock::default(),
             exports: RwLock::default(),
@@ -176,6 +181,7 @@ impl TierAnalyzer {
         self.tiers.write().expect("tiers").clear();
         self.reaches.write().expect("reaches").clear();
         self.server_only.write().expect("server_only").clear();
+        self.server_marker.write().expect("server_marker").clear();
         self.server_only_module
             .write()
             .expect("server_only_module")
@@ -198,6 +204,7 @@ impl TierAnalyzer {
         let mut exports = self.exports.write().expect("exports");
         let mut tiers = self.tiers.write().expect("tiers");
         let mut server_only = self.server_only_module.write().expect("server_only_module");
+        let mut markers = self.server_marker.write().expect("server_marker");
         let mut generated = self
             .generated
             .as_ref()
@@ -208,6 +215,7 @@ impl TierAnalyzer {
             exports.remove(p);
             tiers.remove(p);
             server_only.remove(p);
+            markers.remove(p);
             if let Some(g) = &mut generated {
                 g.remove(p);
             }
@@ -225,12 +233,44 @@ impl TierAnalyzer {
             .expect("package reaches")
             .clear();
         self.server_only.write().expect("server_only").clear();
+        self.server_marker.write().expect("server_marker").clear();
         self.server_only_module
             .write()
             .expect("server_only_module")
             .clear();
         self.file_cache.write().expect("file_cache").clear();
         self.exports.write().expect("exports").clear();
+    }
+
+    /// Explicit server-only markers in the static graph of a page/layout
+    /// opt it into server rendering. Stop at client boundaries: a forbidden
+    /// import within a client component cannot be repaired by changing its parent.
+    pub(crate) fn reaches_server_marker(&self, path: &str) -> bool {
+        if let Some(&found) = self.server_marker.read().expect("server_marker").get(path) {
+            return found;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![path.to_owned()];
+        let mut found = false;
+        while let Some(file) = pending.pop() {
+            if !seen.insert(file.clone()) || in_node_modules(&file) || !is_script(&file) {
+                continue;
+            }
+            let imports = self.imports_of(&file);
+            if imports.client {
+                continue;
+            }
+            if imports.server_marker {
+                found = true;
+                break;
+            }
+            pending.extend(imports.imports.iter().map(|(target, _)| target.clone()));
+        }
+        self.server_marker
+            .write()
+            .expect("server_marker")
+            .insert(path.to_owned(), found);
+        found
     }
 
     /// Reports whether a local module transitively imports `server-only`,
@@ -554,6 +594,11 @@ impl TierAnalyzer {
                 let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
                 let ret = Parser::new(alloc, &source, st).parse();
                 if !ret.diagnostics.has_errors() {
+                    out.client = ret
+                        .program
+                        .directives
+                        .iter()
+                        .any(|d| d.directive == "use client");
                     let info = module_info(&ret.program, &source, path);
                     for r in &info.imports {
                         // An import only types refer to is erased, never
@@ -580,9 +625,33 @@ impl TierAnalyzer {
                         {
                             continue;
                         }
+                        out.server_marker |= r.specifier == "server-only";
                         let Some(target) = self.resolve(path, &r.specifier) else {
                             continue;
                         };
+                        // Motion's React hooks and components use its Preact adapter.
+                        // Keep vanilla engine calls and native Krate modules on signals.
+                        if out.client
+                            && r.specifier == "@krate/motion"
+                            && r.kind == ImportKind::Static
+                            && r.value_bindings().any(|b| {
+                                b.kind == BindingKind::Namespace
+                                    || is_hook_name(&b.imported)
+                                    || matches!(
+                                        b.imported.as_str(),
+                                        "motion"
+                                            | "m"
+                                            | "AnimatePresence"
+                                            | "Reorder"
+                                            | "LazyMotion"
+                                            | "LayoutGroup"
+                                            | "MotionConfig"
+                                    )
+                            })
+                        {
+                            out.motion_island =
+                                self.resolve(path, "@krate/motion/island").is_some();
+                        }
                         let names = r
                             .bindings
                             .iter()
@@ -716,7 +785,11 @@ impl TierAnalyzer {
         let mut pending = vec![path.to_owned()];
         while let Some(file) = pending.pop() {
             let from = ids[&file];
-            for (target, names) in &self.imports_of(&file).imports {
+            let imports = self.imports_of(&file);
+            if imports.motion_island {
+                graph[from] = Tier::Preact;
+            }
+            for (target, names) in &imports.imports {
                 if let Some(package) = self.package_of(target) {
                     graph[from] = graph[from].max(package.tier);
                 } else if !in_node_modules(target) && is_script(target) {
@@ -796,4 +869,34 @@ pub fn is_script(path: &str) -> bool {
         || path.ends_with(".cjs")
         || path.ends_with(".cts")
         || crate::sources::is_markdown(path)
+}
+
+#[test]
+fn server_markers_follow_only_static_value_edges_up_to_client_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("page.tsx");
+    let data = root.path().join("data.ts");
+    let barrel = root.path().join("barrel.ts");
+    std::fs::write(&entry, "export * from './barrel'").unwrap();
+    std::fs::write(&data, "import 'server-only'; export const value = 1;").unwrap();
+    let tiers = TierAnalyzer::new(Resolver::new(), vec![]);
+    for (source, expected) in [
+        ("export * from './data'", true),
+        ("'use client'; export * from './data'", false),
+        ("export type { Value } from './data'", false),
+        ("export const read = () => import('./data')", false),
+        ("export { value } from './data'", true),
+    ] {
+        std::fs::write(&barrel, source).unwrap();
+        tiers.invalidate(std::slice::from_ref(&barrel));
+        assert_eq!(
+            tiers.reaches_server_marker(entry.to_str().unwrap()),
+            expected,
+            "{source}"
+        );
+        let path = entry.to_str().unwrap();
+        tiers.release(std::iter::once(path));
+        assert!(!tiers.server_marker.read().unwrap().contains_key(path));
+        assert_eq!(tiers.reaches_server_marker(path), expected, "{source}");
+    }
 }

@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use krate_diag::{Diagnostic, Severity};
-use krate_ir::{IrContext, ModuleSet, compile_page_in};
+use krate_ir::{IrContext, ModuleSet, compile_page_routed};
 use krate_renderer::html::{Hooks, HtmlOptions};
 use oxc_allocator::Allocator;
 use rayon::prelude::*;
@@ -714,9 +714,12 @@ console.warn = (...a) => {
   if (typeof a[0] === "string" && a[0].startsWith("[krate] island ")) warned.push(a[0].slice(8));
   else warn(...a);
 };
-for (const [slug, file, props] of pages) {
+for (const [slug, file, props, route] of pages) {
   const params = props.params || {};
-  const scope = { prerender: true, url: "http://localhost/", method: "GET", headers: new Headers(), cookies: new Map(), params, searchParams: {} };
+  // Navigation hooks resolve the pattern against the request's params.
+  // Keep the raw props (including arrays) for the page component.
+  const routeParams = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, Array.isArray(v) ? v.join("/") : v]));
+  const scope = { prerender: true, url: route, method: "GET", headers: new Headers(), cookies: new Map(), params: routeParams, searchParams: {} };
   warned = [];
   try {
     const m = await import(file);
@@ -894,12 +897,15 @@ pub(crate) fn prerender(
         {
             // The props are parsed, never spliced into the script as code.
             driver.push_str(&format!(
-                "  [{:?}, {:?}, JSON.parse({})],\n",
+                "  [{:?}, {:?}, JSON.parse({}), {}],\n",
                 p.page.slug,
                 format!("./{}", f.path.replace('\\', "/")),
                 script_json(&Value::String(
                     p.page.props.clone().unwrap_or_else(|| "{}".into())
-                ))
+                )),
+                script_json(&Value::String(
+                    p.page.pattern.as_ref().unwrap_or(&p.page.route).clone()
+                )),
             ));
         }
     }
@@ -1535,7 +1541,16 @@ impl PagePrerender<'_> {
                 islands.insert((i.module.clone(), i.start), i.clone());
             }
         }
-        let ir = compile_page_in(self.ctx, &alloc, &set, entry, &[]).map_err(|e| e.to_string())?;
+        let ir = compile_page_routed(
+            self.ctx,
+            &alloc,
+            &set,
+            entry,
+            &[],
+            None,
+            crate::app::page_route(self.page),
+        )
+        .map_err(|e| e.to_string())?;
         let nested = std::cell::RefCell::new(Vec::new());
         let failed = std::cell::RefCell::new(Vec::new());
         let external = |x: &krate_ir::ir::External<'_>| {

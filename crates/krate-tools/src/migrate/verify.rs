@@ -130,6 +130,20 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
             order.push(want);
         }
     }
+    // Static GET routes produce files, not HTML pages. Only accept a route
+    // that the builder actually emitted and published at its public path.
+    for url in &report.static_routes {
+        if builder
+            .out_dir()
+            .join(url.trim_start_matches('/'))
+            .is_file()
+        {
+            let want = normalize(url);
+            if actual.insert(want.clone()) {
+                order.push(want);
+            }
+        }
+    }
     // Source routes, as Go's RouteList adds them for pages the manifest
     // does not list.
     let scan = krate_build::routes::scan(&builder.pages_dir());
@@ -178,9 +192,14 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
                     return Ok(ver);
                 }
             };
-            if let Some(spec) = browser_node_import(&source) {
+            if let Some(spec) = browser_server_import(&source) {
+                let kind = if spec == "server-only" {
+                    "server marker"
+                } else {
+                    "Node module"
+                };
                 ver.check_error = format!(
-                    "{} imports Node module {spec:?} in browser code. Move the dependency to a server module or a build-time data step.",
+                    "{} imports {kind} {spec:?} in browser code. Move the dependency to a server module or a build-time data step.",
                     file.path
                 );
                 return Ok(ver);
@@ -218,7 +237,7 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
     Ok(ver)
 }
 
-fn browser_node_import(source: &str) -> Option<String> {
+fn browser_server_import(source: &str) -> Option<String> {
     use oxc_ast::ast::Statement;
     let alloc = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&alloc, source, oxc_span::SourceType::mjs()).parse();
@@ -232,7 +251,7 @@ fn browser_node_import(source: &str) -> Option<String> {
         if let Some(name) = spec
             .value
             .as_str()
-            .filter(|s| krate_frontend::resolve::is_node_builtin(s))
+            .filter(|s| *s == "server-only" || krate_frontend::resolve::is_node_builtin(s))
         {
             return Some(name.to_owned());
         }
@@ -241,22 +260,42 @@ fn browser_node_import(source: &str) -> Option<String> {
 }
 
 #[test]
-fn browser_node_import_checks_emitted_static_dependencies() {
+fn browser_server_import_checks_emitted_static_dependencies() {
     assert_eq!(
-        browser_node_import(r#"import f from"fs";"#).as_deref(),
+        browser_server_import(r#"import f from"fs";"#).as_deref(),
         Some("fs")
     );
-    assert!(browser_node_import("export * from 'node:fs/promises'").is_some());
-    assert!(browser_node_import(r#"import './fs.js'; const text = "import 'fs'";"#).is_none());
+    assert!(browser_server_import("export * from 'node:fs/promises'").is_some());
+    assert_eq!(
+        browser_server_import("import 'server-only';").as_deref(),
+        Some("server-only")
+    );
+    assert!(browser_server_import("import './server-only';").is_none());
+    assert!(browser_server_import(r#"import './fs.js'; const text = "import 'fs'";"#).is_none());
 }
 
 fn first_error(diags: &[krate_diag::Diagnostic]) -> String {
-    let text = krate_diag::format_diagnostics(diags);
-    let line = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("the build failed");
-    line.trim().to_string()
+    // Bundling and image errors put the reason below the headline. Keep
+    // the full first error without appending other diagnostics or source.
+    diags
+        .iter()
+        .find(|d| !d.is_warning() && !d.message.trim().is_empty())
+        .map(|d| d.to_string().trim().to_owned())
+        .unwrap_or_else(|| "the build failed".into())
+}
+
+#[test]
+fn verification_preserves_the_first_failure_and_its_details() {
+    use krate_diag::{Diagnostic, Severity};
+    let warning = Diagnostic::error("unrelated warning").with_severity(Severity::Warning);
+    let error = Diagnostic::error("bundling entry:\nCould not resolve a module\n")
+        .with_span("robots.ts", 3, 2)
+        .with_code("KR7130");
+    assert_eq!(
+        first_error(&[warning, error, Diagnostic::error("second failure")]),
+        "robots.ts:3:2: [KR7130] bundling entry:\nCould not resolve a module"
+    );
+    assert_eq!(first_error(&[]), "the build failed");
 }
 
 /// A compact human-readable summary; false when the migration did not verify.

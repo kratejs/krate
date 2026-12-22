@@ -148,7 +148,11 @@ export function krateTagOwner(owner: unknown, scope: string | null): void {
 // fanning out) produce one pass instead of N synchronous effect runs.
 const pending: Array<EffectState> = [];
 
+let nextBranch = 0;
+
 interface EffectState {
+  /** Only structural JSX selections have a mount order. */
+  branch?: number;
   fn: () => void;
   cleanups: Array<() => void>;
   disposed: boolean;
@@ -1024,6 +1028,36 @@ function notifySubs(subs: Set<EffectState>, reactWrite = false): void {
 const derivedGetters = new WeakSet<object>();
 
 /**
+ * During setup a derived value or effect can request the component's render
+ * dependencies before its last hook has run. Track those readers now and
+ * subscribe them once all the getters exist, without rerunning user code.
+ */
+export function krateRenderDeps(read: () => unknown[]) {
+  let pending: Set<EffectState> | null = new Set();
+  const deps = (): unknown[] => {
+    if (!pending) return read();
+    const observer = currentEffect();
+    if (observer && !observer.disposed) pending.add(observer);
+    return [];
+  };
+  deps.ready = (): void => {
+    const readers = pending;
+    pending = null;
+    if (!readers) return;
+    for (const observer of readers) {
+      if (observer.disposed) continue;
+      context.push(observer);
+      try {
+        read();
+      } finally {
+        context.pop();
+      }
+    }
+  };
+  return deps;
+}
+
+/**
  * A lazily evaluated derived value: the compile target of a React render-body
  * value (`const total = rows.reduce(...)`). The getter recomputes on read when
  * a signal (or another derived value) it read last time has changed since, so
@@ -1188,6 +1222,12 @@ function flushEffectsInner(): void {
   let pass = 0;
   for (; pending.length > 0 && pass < MAX_UPDATE_PASSES; pass++) {
     const effects = pending.splice(0);
+    // A selection may resubscribe after its children when a second input
+    // changes. Reconcile outer branches first, before queued descendants
+    // can read props that just became invalid. Other effects retain FIFO.
+    if (effects.length > 1 && effects.some(e => e.branch !== undefined)) {
+      effects.sort((a, b) => (a.branch ?? Infinity) - (b.branch ?? Infinity));
+    }
     lastPassEffects = effects;
     for (const effect of effects) {
       if (effect.disposed) {
@@ -1386,7 +1426,17 @@ function runEffect(effect: EffectState): void {
 }
 
 export function createEffect(fn: () => void): () => void {
+  return registerEffect(fn);
+}
+
+/** Internal observer for a compiled conditional region. */
+export function krateBranchEffect(fn: () => void): () => void {
+  return registerEffect(fn, ++nextBranch);
+}
+
+function registerEffect(fn: () => void, branch?: number): () => void {
   const effect = newEffectState(fn);
+  if (branch !== undefined) effect.branch = branch;
   allEffects.add(effect);
   // An effect created while an ownership root is current is disposed with it,
   // and an effect created under a component owner is disposed when that

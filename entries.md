@@ -97,6 +97,81 @@ a shared host; peak is `memory.peak`, which includes page cache.
   `small_forwarders_can_cross_the_ordinary_module_budget` in debug builds
   (stack overflow, passes with `RUST_MIN_STACK=8388608`).
 
+## Phase 2E integration · 22 December 2026
+
+- Both CI workflows passed on `e86414c7` after rerunning the two macOS
+  jobs that were cancelled before a runner picked them up.
+- Integrated the updated Rust base `e5a1d8fb` after those runs. Parallel
+  route planning now evaluates the module that owns the static params,
+  including layout exports. Client boundary detection uses the shared
+  export cache when following re-exports.
+- The two local integration runs passed 499 tests with three ignored,
+  including the docs edit, scan and examples comparisons, forwarders,
+  re-export tests, layout params and Chromium hydration.
+
+## Rust migration and runtime review · 21 December 2026
+
+- Phase 2E found that a staged directory could replace an occupied file
+  on Windows and an empty directory on macOS. Use exclusive renames for
+  direct moves, staged publication and restoration on Windows, Apple
+  systems, Linux and Android. Other targets check the destination first
+  and still have a race with concurrent writers. The regression with an
+  empty destination failed locally before the change. All 75 tools and
+  CLI tests passed locally afterward, including recovery after a failed
+  publication and preservation of dangling links.
+- The Windows migration tests passed on `9cfe02ac`. An additional macOS
+  CLI test used a temporary APFS disk image for the backup. All 27 files
+  matched after rollback. A dangling link stopped copying safely. The
+  eleven-site trial also passed on the release CLI from this commit.
+- In the Go accessibility check, Chromium timed out loading the component
+  demo. Holding its external avatar request open reproduced the timeout.
+  Playwright now fulfills that request from the built fixture and checks
+  that the avatar decoded. The stalled-request control and all three
+  browser engines passed locally with the original layout checks.
+
+- Rebased onto `ba8c297c`. Builds without static GET handlers release the
+  compiler before trimming the heap. The server-marker cache now drops
+  entries alongside released page modules. In a 2,304-page Markdown
+  fixture with an index and a static GET, the cold and warm builds agreed
+  on all 6,916 public files. After five edits across compilation windows
+  and an endpoint change, a four-thread rebuild matched a clean eight-thread
+  build byte for byte.
+- An interrupted apply could remove an
+  original module when rollback ran before its route tree moved. Only
+  remove stubs for trees present in the backup. Preflight links and
+  non-file targets, require a fresh backup and stage cross-device copies.
+  Tests exercise copy, publication failure and recovery in temporary
+  directories. No physical two-volume move was tested.
+- Fixed overlapping document and async provider rewrites, nested index
+  titles and re-exported island detection. Exact static GET routes now
+  precede dynamic SSR matches. Conditional and byte-range responses use
+  the validators sent to the client. The build rejects static GET files
+  that would collide with a gzip or Brotli sibling and keeps the previous
+  output. A standalone download with either extension is still valid.
+- A late startup notification caused a full reload on the first CSS
+  edit once in 18 runs. The dev server now checks a small route script
+  before and after compilation and again on notification. The same test
+  passed 24 consecutive runs. Rescans still invalidate changed inputs.
+- Cross-browser runs exposed a shared fixture directory and five
+  Chromium-only checks that returned early on the other engines.
+  Isolated the fixtures and ran the hydration and island suites on
+  Chromium, Firefox and WebKit. Added runtime tests for deferred hook
+  dependencies, disposal and the order of branch and ordinary effects.
+- Reproduced four stale Go `ownJs` budgets twice on unmodified
+  `199a0581`. Set the baselines to those gzip byte counts. The candidate
+  adds 54 bytes apiece on /docs, /docs/apis, /docs/guide and /react-island.
+  The tolerance and other budgets are unchanged.
+- All 24 incremental checks passed across 10, 1,000 and 10,000 generated
+  pages plus an index. Checked failed edits, repair of missing and damaged
+  output, additions, deletions and decoded gzip and Brotli bytes. These
+  checks do not update the earlier million-page timing. The separate
+  250,000-file collection test rendered the edited final row on rebuild.
+- Repeated the eleven-site trial at `8f510c0c` with matching results.
+  Each unforced apply refused existing files. The forced runs on
+  disposable copies verified all routes and restored all 633 source
+  files on rollback. The six time-dependent comparisons below still
+  need controlled clock and random inputs.
+
 ## Authentication in the Rust server · 21 December 2026
 
 - The Rust build ignored the `auth` block of krate.config.ts, so its
@@ -114,6 +189,79 @@ a shared host; peak is `memory.peak`, which includes page cache.
   The Redis limiter speaks plain RESP2 without TLS, as the shared cache
   does, and was tested against a stub, not a live Redis. Native and
   JavaScript post-quantum speed has not been measured.
+
+## Rust Next.js migration follow-up on eleven sites · 21 December 2026
+
+- Repeated the seven-site cohort from `cb56c435` on macOS arm64 and
+  added a research profile, a loan calculator, an Italian study app
+  and a multilingual recipe site. At `390874a9`, the built-in
+  `migrate nextjs . --json --apply --force --verify` passed on 11/11
+  disposable copies. The earlier seven moved from 4/7 to 7/7. The same
+  compiler binary handled all eleven with local Krate dependencies.
+  No hand edits to migrated sites. All eleven dry runs and rollbacks
+  preserved the source file sets and hashes outside the backup directory.
+- The directory site now keeps its server data out of the browser
+  dependency graph and emits two static GET responses. The conference
+  site builds both 1200 × 630 previews and supports motion hooks. The
+  invitation keeps its async provider, lazy locale modules and cookie
+  context. Probed the sidecar in-process with English, Indonesian and
+  English requests. Two suspended islands still need JS for content.
+- The new sample caught forwarded page exports and missing parent
+  parameters, metadata and path context on prerendered pages. A language
+  switch now opens the translated recipe. Three RSS feeds and both
+  directory endpoints matched the Next.js bytes. Static handlers run
+  once per generated path and again on matching development requests.
+- Offline Chromium checked 49 HTML routes at 1366 × 850 and 390 × 850.
+  Status, title, normalized visible text and ordered link destinations
+  matched on 92/98 ordinary comparisons. The other six (TinyTinker home,
+  timestamp and glitch text) matched in separate fixed clock and random
+  runs. Krate passed 42/42 main interactions and four extra wheel checks
+  with no uncaught page errors. Screenshots still differ, particularly
+  with offline fonts and animations. External images and services were
+  blocked. No clean registry installation or live deployment was tested.
+- The checker now treats a title over 60 characters as a warning by
+  default. Missing titles remain errors and explicit rule overrides
+  take priority. The 300 warnings include SEO and accessibility findings.
+  The original timestamp hydration error and the resistor range issue
+  shared by both versions remain outside the migration changes.
+- Rechecked 633 pinned source files and 219,956 dependency files against
+  5,088 YARA rules. No detections. Lifecycle scripts were disabled at
+  installation. Site builds ran with denied networking and restricted
+  file access. Keep external applications and scan data out of this tree.
+
+## Rust Next.js migrations on seven more sites · 21 December 2026
+
+- Compared seven pinned projects on macOS arm64 with the built-in Next.js
+  migrator, before local changes at `92cfbc91` and after rebasing onto
+  `199a0581`. On fresh copies, verification passed on 3 then 4 sites. The
+  later build emitted 36 of 38 original HTML routes. Dry runs and rollback
+  on source copies preserved all 455 tracked files, excluding Krate state.
+- At 1366 and 390 pixels, Chromium matched normalized visible text and
+  ordered link destinations on 28 then 64 of 76 route/width combinations.
+  With clock and random input fixed, six more TinyTinker comparisons
+  matched. This separate control does not measure live output. Across
+  the four verified sites, 22/22 interaction checks passed. Tested edits,
+  filters, conversion tools, repeated navigation UI, wheel history and
+  local persistence. The CV preview needs static page metadata outside
+  its client component and implicit image imports during Preact prerender.
+  It still has color differences. Build the matching runtime for late
+  hook subscriptions. The controls use local dependencies, offline fonts
+  and browser interception. No production services were tested.
+- Closing the wheel result panel initially left a child reading cleared
+  props, even though history updated correctly. Reconcile enclosing JSX
+  regions in mount order before child bindings. Both views now complete
+  the spin, history and reload checks without uncaught errors. The cost of
+  sorting flushes containing structural updates has not been benchmarked.
+- AI Atlas builds but ships a server marker to the browser and misses
+  two data endpoints. Verification now catches that import. The conference
+  social card uses unsupported image features. A wedding layout's server
+  action cannot be used as a JSX element. No manual edits were made to
+  the migrated apps. The Next.js wedding control needed type annotations.
+- The wider checks also exposed stale generated docs after an edit and
+  missing hydration hosts on streamed pages. Bind module cache lifetime
+  to its Markdown environment. Stream the server tree when runtime holes
+  coexist with client islands. This gives up per-hole caching on those
+  mixed pages. Standalone holes still use the per-hole cache.
 
 ## Rust PR verification · 21 December 2026
 

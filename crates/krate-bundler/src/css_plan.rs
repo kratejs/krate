@@ -228,14 +228,9 @@ pub(crate) fn plan_and_write_all(
             .map(|e| client.static_closure(&e.path))
             .unwrap_or_default();
 
-        let mut sheets: Vec<String> = Vec::new();
-        if entry.is_none() || c.server_only || c.server_islands.is_some() {
-            for s in &c.stylesheets {
-                if !sheets.contains(s) {
-                    sheets.push(s.clone());
-                }
-            }
-        }
+        // A helper can import global CSS even when all its JavaScript
+        // exports disappear from the final bundle (e.g. an inlined font).
+        let mut sheets = c.stylesheets.clone();
         let mut add_css = |out: &BundleOutput, files: &[String]| {
             for f in files {
                 if let Some(file) = out.file(f) {

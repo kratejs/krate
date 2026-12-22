@@ -99,7 +99,22 @@ pub fn text_utility(cls: &str, theme: &TailwindTheme) -> Option<String> {
                 &leading_fallback(&fs, &lh),
             );
         }
-        return size_css(&theme.theme_ref(&format!("text-{base}"), &fs), &lh, true);
+        let mut css = size_css(&theme.theme_ref(&format!("text-{base}"), &fs), &lh, true)?;
+        // A slash modifier requests just a size and explicit line height.
+        // Otherwise preserve the rest of a named @theme typography scale.
+        if m.is_empty() && !theme.theme_vars.is_empty() {
+            for (prop, variable) in [
+                ("letter-spacing", "--tw-tracking"),
+                ("font-weight", "--tw-font-weight"),
+            ] {
+                let key = format!("text-{base}--{prop}");
+                if let Some(value) = theme.theme_vars.get(&key) {
+                    let value = theme.theme_ref(&key, value);
+                    css.push_str(&format!(" {prop}: var({variable}, {value});"));
+                }
+            }
+        }
+        return Some(css);
     }
     if let Some((inner, typ)) = arb_type(
         base,
@@ -120,6 +135,25 @@ pub fn text_utility(cls: &str, theme: &TailwindTheme) -> Option<String> {
         return color_decl("color", &inner, m);
     }
     color_value(base, m, theme).map(|v| format!("color: {v};"))
+}
+
+#[test]
+fn named_text_styles_keep_tracking_and_weight_unless_leading_is_explicit() {
+    let mut theme = super::theme::default_tailwind_theme();
+    super::theme::parse_at_theme(
+        "@theme { --text-brand: 3rem; --text-brand--line-height: 1.1;
+         --text-brand--letter-spacing: -0.03em; --text-brand--font-weight: 650; }",
+    )
+    .apply(&mut theme);
+    theme.live_vars.insert("text-brand--letter-spacing".into());
+    assert_eq!(
+        text_utility("text-brand", &theme).unwrap(),
+        "font-size: 3rem; line-height: var(--tw-leading, 1.1); letter-spacing: var(--tw-tracking, var(--text-brand--letter-spacing)); font-weight: var(--tw-font-weight, 650);"
+    );
+    assert_eq!(
+        text_utility("text-brand/[1.5]", &theme).unwrap(),
+        "font-size: 3rem; line-height: 1.5;"
+    );
 }
 
 /// colorDecl applies an optional alpha modifier to a literal color.

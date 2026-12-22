@@ -43,6 +43,10 @@ try {
   browser = await browserType.launch({ headless: true });
   const context = await browser.newContext();
   const page = await context.newPage();
+  // A slow external avatar can hold the components-demo load event open.
+  // Exercise the image and layout with the built fixture on every runner.
+  await page.route("https://github.com/shadcn.png", (route) =>
+    route.fulfill({ path: path.join(root, "hero.png"), contentType: "image/png" }));
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
   await page.goto(`${base}/zerojs-demo/`);
@@ -333,6 +337,8 @@ try {
     check(before !== null && before !== after, `${a} must mirror under dir=rtl (${before} -> ${after})`);
   }
   await page.goto(`${base}/components-demo/`);
+  check(await page.evaluate(() => document.querySelector(".krate-avatar-image")?.naturalWidth > 0),
+    "the component demo must display the loaded avatar");
   await page.evaluate(() => document.documentElement.setAttribute("dir", "rtl"));
   const stepsBorder = await page.evaluate(() => {
     const e = document.querySelector(".krate-steps");

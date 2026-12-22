@@ -152,27 +152,50 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
         .map(|target| tiers.tier_of_target(target))
         .max()
         .unwrap_or(Tier::Krate);
-    if dependency == Tier::Krate {
-        return tier;
-    }
     let Ok(source) = tiers.read_module(path) else {
         return tier;
     };
     if !source.contains("use client") {
         return tier;
     }
-    let has_use_client = krate_frontend::with_allocator(|alloc| {
+    krate_frontend::with_allocator(|alloc| {
         let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
         let program = Parser::new(alloc, &source, st).parse().program;
-        program
+        if !program
             .directives
             .iter()
             .any(|d| d.directive == "use client")
-    });
-    if !has_use_client {
-        return tier;
-    }
-    dependency
+        {
+            return tier;
+        }
+        if dependency != Tier::Krate {
+            return dependency;
+        }
+        // A client component can import a package component through a
+        // local re-export. Follow the selected binding, not its siblings.
+        let mut required = tier;
+        use krate_frontend::graph::{ImportKind, module_info};
+        for edge in module_info(&program, &source, path).imports {
+            if edge.kind != ImportKind::Static || edge.type_only || edge.elided {
+                continue;
+            }
+            let Some(target) = tiers.resolve(path, &edge.specifier) else {
+                continue;
+            };
+            if krate_frontend::resolve::in_node_modules(&target)
+                || !crate::tiers::is_script(&target)
+            {
+                continue;
+            }
+            for binding in edge.value_bindings() {
+                let (resolved, _) = resolve_reexport(tiers, &target, &binding.imported);
+                if resolved != target {
+                    required = required.max(tiers.tier_of_target(&resolved));
+                }
+            }
+        }
+        required
+    })
 }
 
 /// One export statement of a module, as far as following names needs it.
@@ -262,7 +285,9 @@ impl ModuleExports {
                 out.push(Export::Local("default".to_owned()));
             }
             Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
-                if let Some(spec) = e.source.value.as_str() {
+                if let Some(name) = &e.exported {
+                    out.push(Export::Local(name.name().as_str().to_owned()));
+                } else if let Some(spec) = e.source.value.as_str() {
                     out.push(Export::Star(spec.to_owned()));
                 }
             }
@@ -271,76 +296,55 @@ impl ModuleExports {
     }
 }
 
-/// Follows local barrel re-exports (`export { Foo } from './bar'`,
-/// `export { Foo as Bar } from './bar'`, `export * from './bar'`) to find
-/// the module that actually defines `imported`.
+/// Follow named re-exports and star barrels, including a named alias of
+/// a default export. A cycle or an unrelated star contributes no binding.
 fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
-    let mut path = start.to_owned();
-    let mut name = imported.to_owned();
-    if name == "*" {
-        return (path, name);
-    }
-    let mut visited = std::collections::BTreeSet::new();
-    for _ in 0..8 {
-        if !visited.insert(path.clone())
-            || krate_frontend::resolve::in_node_modules(&path)
-            || !crate::tiers::is_script(&path)
+    fn find(
+        tiers: &TierAnalyzer,
+        path: &str,
+        name: &str,
+        seen: &mut std::collections::BTreeSet<(String, String)>,
+        depth: usize,
+    ) -> Option<(String, String)> {
+        if depth >= 16
+            || !seen.insert((path.into(), name.into()))
+            || krate_frontend::resolve::in_node_modules(path)
+            || !crate::tiers::is_script(path)
         {
-            break;
+            return None;
         }
-        let exports = tiers.exports_of(&path);
-        // The first statement that exports the name decides.
-        let mut next: Option<(String, String)> = None;
-        let mut defined_locally = false;
+        let exports = tiers.exports_of(path);
         for export in &exports.0 {
             match export {
+                Export::Local(local) if local == name => return Some((path.into(), name.into())),
                 Export::From { source, names } => {
-                    next = names
-                        .iter()
-                        .filter(|(exported, _)| *exported == name)
-                        .find_map(|(_, local)| {
-                            Some((tiers.resolve(&path, source)?, local.clone()))
-                        });
+                    if let Some((_, imported)) = names.iter().find(|(n, _)| n == name) {
+                        let target = tiers.resolve(path, source)?;
+                        return find(tiers, &target, imported, seen, depth + 1)
+                            .or_else(|| Some((target, imported.clone())));
+                    }
                 }
-                Export::Local(n) => defined_locally = *n == name,
-                Export::Star(_) => {}
-            }
-            if next.is_some() || defined_locally {
-                break;
+                _ => {}
             }
         }
-        if let Some((np, nn)) = next {
-            path = np;
-            name = nn;
-            continue;
-        }
-        if defined_locally {
-            break;
-        }
-        // Search `export * from '...'` targets for one that exports `name`.
-        for export in &exports.0 {
-            let Export::Star(source) = export else {
-                continue;
-            };
-            let Some(star) = tiers.resolve(&path, source) else {
-                continue;
-            };
-            if visited.contains(&star) {
-                continue;
-            }
-            let (rp, rn) = resolve_reexport(tiers, &star, &name);
-            if let Ok(src) = tiers.read_module(&rp)
-                && (src.contains(&format!("function {rn}"))
-                    || src.contains(&format!("const {rn}"))
-                    || src.contains(&format!("class {rn}"))
-                    || src.contains(&format!("export {{ {rn}")))
-            {
-                return (rp, rn);
+        if name != "default" {
+            for export in &exports.0 {
+                if let Export::Star(source) = export
+                    && let Some(target) = tiers.resolve(path, source)
+                    && let Some(found) = find(tiers, &target, name, seen, depth + 1)
+                {
+                    return Some(found);
+                }
             }
         }
-        break;
+        None
     }
-    (path, name)
+    if imported != "*"
+        && let Some(found) = find(tiers, start, imported, &mut Default::default(), 0)
+    {
+        return found;
+    }
+    (start.to_owned(), imported.to_owned())
 }
 
 /// Reports whether a local module without `'use client'` should stay on the
@@ -1700,6 +1704,68 @@ fn server_island_hoists_guarded_helper_call_expressions() {
         "local helper function should not be captured: {:?}",
         out.islands[0].captures
     );
+}
+
+#[test]
+fn client_boundary_through_star_and_default_reexports() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/ui");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("index.js"), "export function Box() {return null}").unwrap();
+    for (file, source) in [
+        (
+            "index.ts",
+            "export * from './loop'; export * from './view';",
+        ),
+        ("loop.ts", "export * from './index';"),
+        ("view.ts", "export {default as Screen} from './screen';"),
+        (
+            "screen.tsx",
+            "'use client'; import { Button } from './ui'; export default function Screen() { return <Button/>; }",
+        ),
+        ("ui.ts", "export {Button} from './button';"),
+        (
+            "button.tsx",
+            "'use client'; import {Box} from 'ui'; export function Button(){return <Box/>}",
+        ),
+    ] {
+        std::fs::write(dir.path().join(file), source).unwrap();
+    }
+    let path = dir.path().join("page.tsx");
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let out = extract_with(
+        &path.to_string_lossy(),
+        "import {Screen} from './index'; export default function Page(){return <Screen/>}",
+        &tiers,
+        &|_, _| false,
+    );
+    assert_eq!(out.islands.len(), 1, "{out:?}");
+    assert_eq!(out.islands[0].tier, Tier::Preact);
+
+    // A default import can reach the same button through a default
+    // re-export. A type-only reference must not promote the boundary.
+    std::fs::write(
+        dir.path().join("default.ts"),
+        "export {Button as default} from './button';",
+    )
+    .unwrap();
+    for (name, import, body, expected) in [
+        ("default", "import Button", "<Button/>", Tier::Preact),
+        ("type", "import type Button", "<span/>", Tier::Krate),
+    ] {
+        let path = dir.path().join(format!("{name}-client.tsx"));
+        std::fs::write(
+            &path,
+            format!("'use client'; {import} from './default'; export default function Screen() {{return {body};}}"),
+        )
+        .unwrap();
+        assert_eq!(boundary_tier(&tiers, path.to_str().unwrap()), expected);
+    }
 }
 
 #[cfg(test)]

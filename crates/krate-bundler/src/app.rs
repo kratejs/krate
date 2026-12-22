@@ -487,8 +487,7 @@ pub struct CompiledPage {
     /// The rendered loading.tsx the router shows during a slow navigation.
     #[serde(default)]
     pub loading_html: String,
-    /// The stylesheets the page's modules import, in execution order (for
-    /// a page that ships no entry, whose bundle would tell).
+    /// Global stylesheets reached by the page and layouts, in import order.
     #[serde(default)]
     pub stylesheets: Vec<String>,
     /// Stylesheets plugins added to the page ([`PageHooks::rendered`]).
@@ -1981,7 +1980,9 @@ fn compile_page_in<'a>(
     };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
-        is_async(i) || component_class(m.path, m.source) == "server"
+        is_async(i)
+            || component_class(m.path, m.source) == "server"
+            || tiers.reaches_server_marker(m.path)
     };
     let server_layouts: Vec<usize> = layout_ids
         .iter()
@@ -2283,10 +2284,15 @@ fn compile_page_in<'a>(
                     per_request = true;
                     request_time = true;
                     streaming = true;
-                    if parts
-                        .holes
-                        .iter()
-                        .all(krate_renderer::html::RuntimeHole::standalone)
+                    // The IR shell inlines client components without their
+                    // island hosts. Stream the server tree in that case so
+                    // the browser has hosts and captured props to hydrate,
+                    // foregoing per-hole caching only on these mixed pages.
+                    if server_islands.as_ref().is_none_or(|a| a.islands.is_empty())
+                        && parts
+                            .holes
+                            .iter()
+                            .all(krate_renderer::html::RuntimeHole::standalone)
                     {
                         holes = parts.holes.clone();
                     }
@@ -2463,7 +2469,6 @@ fn compile_page_in<'a>(
     if client_static && uses.is_empty() && holes.is_empty() && !request_time {
         body = strip_hydration_markers(&body);
     }
-    let has_server_islands = server_islands.is_some();
     CompiledPage {
         inputs,
         signal_styles: false,
@@ -2494,11 +2499,7 @@ fn compile_page_in<'a>(
         client_static,
         loading_html,
         plugin_styles,
-        stylesheets: if client_static || server_only || has_server_islands {
-            reached.stylesheets
-        } else {
-            Vec::new()
-        },
+        stylesheets: reached.stylesheets,
     }
 }
 
@@ -3141,7 +3142,7 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
 /// The route the router hooks read while the page is built: None for a
 /// dynamic route's template (its params come from the URL) and for a
 /// status page (it answers any URL).
-fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
+pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     if (page.pattern.is_some() && page.props.is_none()) || page.is_status_page() {
         return None;
     }

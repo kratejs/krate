@@ -45,9 +45,9 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     }
     let dir = site();
     let dev = Dev::start(dir.path(), false).await;
-    // Nothing is built at startup.
-    assert_eq!(dev.builds().await, 0);
-
+    // Include the watcher's startup window in the zero-build check so
+    // delayed fixture events cannot race the first request to a page.
+    assert_eq!(settled_builds(&dev).await, 0);
     // Eight concurrent first requests share one build.
     let reqs = (0..8).map(|_| {
         let addr = dev.addr;
@@ -443,6 +443,9 @@ async fn ready_pages_stay_within_the_lru_limits() {
         }
     })
     .await;
+    // Let delayed fixture-creation events drain before the LRU sequence.
+    // An unrelated watcher rebuild would count as a second cache miss.
+    settled_builds(&dev).await;
     dev.get("/").await;
     dev.get("/about/").await;
     // "/" was used last: /about is the least recently used.
@@ -676,12 +679,23 @@ async fn mixed_notifications_preserve_css_swaps_only_for_unchanged_scripts() {
         ("src/pages/page.css", "main { color: red }"),
         ("src/pages/about.tsx", page),
     ]);
-    // Supply the two exact notification batches directly.
+    // Supply the exact notification batches directly.
     let dev = Dev::start_with(dir.path(), |opts| opts.debounce = Duration::from_secs(60)).await;
     let doc = dev.get("/about/").await;
     assert_eq!(doc.status, 200);
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
+    // FSEvents can report the fixture creation as a separate notification
+    // before the actual stylesheet save. It must not send a partial reload.
+    let before = dev.builds().await;
+    dev.site
+        .inner()
+        .changed(
+            [dev.root.join("src/pages/about.tsx")].into_iter().collect(),
+            false,
+        )
+        .await;
+    assert_eq!(dev.builds().await, before);
     for (color, css_only) in [("blue", true), ("green", false)] {
         write(
             &dev.root,
@@ -983,6 +997,30 @@ async fn the_overlay_api_answers_like_go() {
     dev.stop().await;
 }
 
+/// Wait for background builds triggered by delayed filesystem events,
+/// including notifications of fixture creation during the first requests.
+async fn settled_builds(dev: &Dev) -> u64 {
+    tokio::time::timeout(WAIT, async {
+        let mut last = dev.builds().await;
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let st = dev.state().await;
+            let n = st["builds"].as_u64().unwrap();
+            let idle = st["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["state"] == "ready");
+            if n == last && idle {
+                return n;
+            }
+            last = n;
+        }
+    })
+    .await
+    .expect("background page builds did not settle")
+}
+
 /// A collection entry edit drops only the pages that read what changed
 /// (Stage 8's per-page reads), not every page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1039,26 +1077,8 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         keys.sort();
         keys
     };
+    let b0 = settled_builds(&dev).await;
     assert_eq!(ready().await.len(), 4);
-    let settle = || async {
-        // Background rebuilds of stale pages finish.
-        let mut last = dev.builds().await;
-        loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let n = dev.builds().await;
-            let st = dev.state().await;
-            let idle = st["pages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|p| p["state"] == "ready");
-            if n == last && idle {
-                return n;
-            }
-            last = n;
-        }
-    };
-    let b0 = settle().await;
 
     // One entry's body: only that post's page builds again.
     write(
@@ -1067,7 +1087,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         &post("Alpha", "alpha edited"),
     );
     assert!(eventually(WAIT, || async { dev.builds().await > b0 }).await);
-    assert_eq!(settle().await, b0 + 1);
+    assert_eq!(settled_builds(&dev).await, b0 + 1);
     assert!(dev.get("/posts/a/").await.body.contains("alpha edited"));
     assert_eq!(dev.builds().await, b0 + 1);
 
@@ -1078,7 +1098,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         &post("Beta two", "beta body"),
     );
     assert!(eventually(WAIT, || async { dev.builds().await > b0 + 1 }).await);
-    assert_eq!(settle().await, b0 + 2);
+    assert_eq!(settled_builds(&dev).await, b0 + 2);
     assert!(dev.get("/").await.body.contains("Beta two"));
 
     // A new entry: the list and the params change; it renders.
@@ -1420,8 +1440,8 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
             .map(|p| p["key"].as_str().unwrap().to_owned())
             .collect()
     };
+    let builds = settled_builds(&dev).await;
     assert_eq!(ready(dev.state().await).len(), 3);
-    let builds = dev.builds().await;
     // A body edit changes one docs page: the others stay built.
     write(
         &dev.root,
