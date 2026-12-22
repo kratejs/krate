@@ -46,6 +46,7 @@ pub mod probe;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod queue;
 mod request;
+pub mod remote;
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)

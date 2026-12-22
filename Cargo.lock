@@ -2432,6 +2432,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "webview2-com",
  "windows",
  "zbus",

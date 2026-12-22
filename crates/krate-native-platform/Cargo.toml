@@ -23,6 +23,7 @@ png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
