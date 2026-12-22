@@ -1895,7 +1895,7 @@ pub(crate) fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
         return None;
     }
     let alloc = oxc_allocator::Allocator::default();
-    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let st = crate::islands::source_type(path);
     let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         return None;
@@ -1967,7 +1967,7 @@ fn with_global_imports(
         }
     }
     let alloc = oxc_allocator::Allocator::default();
-    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let st = crate::islands::source_type(path);
     let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         return None;
@@ -2235,6 +2235,20 @@ pub fn runtime_facade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn javascript_layouts_import_only_unbound_builtin_tags() {
+        let src = r#"export default function Layout({ children }) {
+            return <><Head><html lang="en" /></Head>{children}</>;
+        }"#;
+        let out = with_builtin_imports("_layout.js", src).unwrap();
+        assert!(
+            out.starts_with(r#"import { Head } from "@krate/runtime";"#),
+            "{out}"
+        );
+        let local = "export function Layout({ Head }) { return <Head />; }";
+        assert!(with_builtin_imports("_layout.js", local).is_none());
+    }
 
     /// Go's tagImports: `new Image()` stays the DOM constructor in a module
     /// that also renders the built-in <Image>.
