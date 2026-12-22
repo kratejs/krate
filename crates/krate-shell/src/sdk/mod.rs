@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod automation;
+pub mod badge;
 pub mod chrome;
 pub mod clipboard;
 pub mod cookies;
@@ -192,4 +193,40 @@ pub fn all(areas: Vec<Registration>) -> Vec<Registration> {
         });
     let missing: Vec<_> = missing.collect();
     areas.into_iter().chain(missing).collect()
+}
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use crate::registry::Export;
+
+    /// A desk without windows, as in browser mode.
+    pub fn desk(dir: &std::path::Path) -> std::sync::Arc<desk::Desk> {
+        let dirs = dirs::AppDirs {
+            data: dir.join("data"),
+            cache: dir.join("cache"),
+            config: dir.join("config"),
+            log: dir.join("log"),
+            temp: dir.join("temp"),
+        };
+        let scope = fs::Scope::of_app(&dirs).expect("a scope");
+        let table = std::sync::Arc::<krate_native_proto::permission::PermissionTable>::default();
+        let set = table.parse(&["*"; 0]).expect("no permissions");
+        let windows = crate::windows::Windows::new(set);
+        let media = media::Media::new("App", None, None);
+        desk::Desk::new(windows, scope.into(), media)
+    }
+
+    /// Calls an operation of an area with JSON; the error is its code.
+    pub async fn call(area: &[Registration], id: &str, args: &str) -> Result<String, String> {
+        let entry = area.iter().find(|r| r.id == id).expect(id);
+        let Export::Func(f) = &entry.export else {
+            panic!("{id} is no function");
+        };
+        let args = krate_native_proto::wire::Frame::from_json(args.to_owned());
+        match f(Ctx::default(), args.payload().clone()).await {
+            Ok(value) => Ok(value.json().to_owned()),
+            Err(e) => Err(e.code.to_string()),
+        }
+    }
 }

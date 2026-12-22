@@ -18,7 +18,7 @@ use crate::registry::Registration;
 
 pub struct TrayArea {
     desk: Arc<Desk>,
-    pub icon: Tray,
+    icon: Tray,
 }
 
 /// Everything but the image, which is binary.
@@ -100,6 +100,10 @@ impl TrayArea {
             desk: desk.clone(),
             icon: Tray::new(sender(app), on_event),
         })
+    }
+
+    pub async fn available(&self) -> bool {
+        self.icon.available(self.desk.app().ok()).await
     }
 
     async fn show(&self, icon: Option<TrayIcon>) -> HostResult<Payload> {

@@ -9,6 +9,7 @@
 // older ones that are supported do not.
 #![allow(deprecated)]
 
+mod badge;
 mod chrome;
 mod clipboard;
 mod dialogs;
@@ -48,6 +49,7 @@ use objc2_web_kit::WKProcessPool;
 use self::scheme::Tasks;
 use self::webview::Webview;
 use self::window::MacWindow;
+use crate::badge::BadgeChange;
 use crate::chrome::{ActivationPolicy, ChromeChange, ChromeState, Feature, Look, ShareItems};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
@@ -87,6 +89,7 @@ pub(crate) struct Mac {
     /// The share menu, which nobody else holds on to.
     picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
     tray: RefCell<Option<tray::Tray>>,
+    tile: badge::Tile,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
     extensions: Option<engine::Controller>,
@@ -252,6 +255,7 @@ impl App {
             picker: RefCell::default(),
             tasks: Tasks::default(),
             tray: RefCell::default(),
+            tile: badge::Tile::default(),
             shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
             running: Cell::new(false),
@@ -616,6 +620,11 @@ impl Native for Mac {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn change_badge(&self, change: &BadgeChange) -> Result<()> {
+        self.change_tile(change);
+        Ok(())
     }
 
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {

@@ -1,6 +1,8 @@
 //! The app itself: quitting, starting again, a second launch, and the files
 //! and links it is opened with.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,14 +15,10 @@ use krate_native_proto::wire::Payload;
 use serde::Serialize;
 
 use super::desk::Desk;
-use super::extension::ExtensionArea;
 use super::instance::{self, Instance, Launch};
-use super::notify::NotifyArea;
-use super::shortcut::ShortcutArea;
 use super::topic::Topic;
-use super::tray::TrayArea;
 use super::{encode, func};
-use crate::registry::Registration;
+use crate::registry::{BoxFuture, Registration};
 use crate::shell::log;
 
 const MAX_OPENED: usize = 4096;
@@ -253,17 +251,24 @@ fn supports(desk: &Desk, capability: &str) -> bool {
     }
 }
 
-/// `more` are capabilities that this app has, on whatever system.
-pub fn area(
-    app: &Arc<AppArea>,
-    notify: &Arc<NotifyArea>,
-    tray: &Arc<TrayArea>,
-    shortcuts: &Arc<ShortcutArea>,
-    extensions: &Arc<ExtensionArea>,
-    more: Vec<&'static str>,
-) -> Vec<Registration> {
-    let (notify, tray, shortcuts) = (notify.clone(), tray.clone(), shortcuts.clone());
-    let (more, extensions): (Arc<[&str]>, _) = (more.into(), extensions.clone());
+/// What `app.supports` answers for the areas that have to ask the system.
+#[derive(Default)]
+pub struct Capabilities(HashMap<&'static str, Box<dyn Fn() -> BoxFuture<bool> + Send + Sync>>);
+
+impl Capabilities {
+    pub fn add<T, F>(&mut self, name: &'static str, area: &Arc<T>, ask: fn(Arc<T>) -> F)
+    where
+        T: Send + Sync + 'static,
+        F: Future<Output = bool> + Send + 'static,
+    {
+        let area = area.clone();
+        self.0
+            .insert(name, Box::new(move || Box::pin(ask(area.clone()))));
+    }
+}
+
+pub fn area(app: &Arc<AppArea>, capabilities: Capabilities) -> Vec<Registration> {
+    let capabilities = Arc::new(capabilities);
     let (quit, relaunch, single, desk, opened) = (
         app.desk.clone(),
         app.clone(),
@@ -291,31 +296,20 @@ pub fn area(
             }
         }),
         func("krate/app.supports", move |_, mut args| {
-            let (desk, notify, tray) = (desk.clone(), notify.clone(), tray.clone());
-            let (shortcuts, more) = (shortcuts.clone(), more.clone());
-            let extensions = extensions.clone();
+            let (desk, capabilities) = (desk.clone(), capabilities.clone());
             async move {
                 let capability: String = args.required("capability")?;
                 args.done()?;
                 if capability == "os.secrets" {
                     return encode(&krate_native_platform::secrets::available().await);
                 }
-                if capability == "shortcut" {
-                    return encode(&shortcuts.keys.available(desk.app().ok()).await);
-                }
-                if capability == "tray" {
-                    return encode(&tray.icon.available(desk.app().ok()).await);
-                }
-                if capability == "notify" {
-                    return encode(&notify.notifier.available().await);
-                }
-                if capability == "extension" {
-                    return encode(&extensions.available().await);
+                if let Some(ask) = capabilities.0.get(&*capability) {
+                    return encode(&ask().await);
                 }
                 if capability.starts_with("chrome") {
                     return encode(&super::chrome::supports(&desk, &capability).await);
                 }
-                encode(&(more.contains(&&*capability) || supports(&desk, &capability)))
+                encode(&supports(&desk, &capability))
             }
         }),
         // Host code only: they are not in the table of ids.

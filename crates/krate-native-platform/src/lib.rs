@@ -5,6 +5,7 @@
 //! [`AppHandle`] and sends closures there, so no widget ever leaves the thread
 //! that owns it.
 
+pub mod badge;
 pub mod chrome;
 pub mod clipboard;
 mod desktop;

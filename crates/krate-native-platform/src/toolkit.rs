@@ -19,6 +19,7 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use self::chrome::Chrome;
+use crate::badge::BadgeChange;
 use crate::chrome::{
     ActivationPolicy, ChromeChange, ChromeState, Feature, JumpTask, Look, ShareItems, ThumbButton,
 };
@@ -207,6 +208,9 @@ pub(crate) trait Native: Sized + 'static {
     fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()>;
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()>;
+    fn change_badge(&self, _: &BadgeChange) -> Result<()> {
+        Err(Error::Unsupported("a badge on the app icon".into()))
+    }
     fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
         Err(Feature::Dock.missing())
     }
@@ -1275,6 +1279,10 @@ impl<N: Native> Desktop for Core<N> {
 
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
         self.native.set_tray(icon.as_ref())
+    }
+
+    fn change_badge(&self, change: BadgeChange) -> Result<()> {
+        self.native.change_badge(&change)
     }
 
     fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {

@@ -5,6 +5,7 @@
 //! call is still running (`SetWindowPos` sends `WM_SIZE` before it returns),
 //! so no `RefCell` is borrowed across one.
 
+mod badge;
 mod chrome;
 mod clipboard;
 mod context;
@@ -47,6 +48,7 @@ use windows::core::{HSTRING, w};
 
 use self::webview::Webview;
 use self::window::{Extra, Hwnd, QUEUED};
+use crate::badge::BadgeChange;
 use crate::chrome::{ChromeChange, ChromeState, Feature, JumpTask, Look, ThumbButton};
 use crate::clipboard::Entry;
 use crate::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
@@ -86,6 +88,7 @@ pub(crate) struct Win {
     regions: Cell<bool>,
     data: PathBuf,
     tray: tray::Tray,
+    badge: badge::Shown,
     failed: RefCell<Option<Error>>,
     shortcuts: shortcut::Keys,
     downloads: downloads::Table,
@@ -205,6 +208,7 @@ impl App {
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
             regions: Cell::new(false),
             tray: tray::Tray::default(),
+            badge: badge::Shown::default(),
             failed: RefCell::default(),
             shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
@@ -483,6 +487,10 @@ impl Native for Win {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.show_tray(icon)
+    }
+
+    fn change_badge(&self, change: &BadgeChange) -> Result<()> {
+        self.change_taskbar(change)
     }
 
     fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {

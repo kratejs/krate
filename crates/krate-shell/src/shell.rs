@@ -23,7 +23,8 @@ use crate::inject::{self, inject};
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
 use crate::scheme::{self, DirAssets, Server};
-use crate::sdk::app::{self, AppArea};
+use crate::sdk::app::{self, AppArea, Capabilities};
+use crate::sdk::badge::BadgeArea;
 use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
@@ -224,6 +225,8 @@ fn sdk_areas(
     areas.extend(notify::area(&notify));
     let tray = TrayArea::new(&info, &desk);
     areas.extend(sdk::tray::area(&tray));
+    let badge = BadgeArea::new(&info.id, &desk);
+    areas.extend(sdk::badge::area(&badge));
     let shortcuts = ShortcutArea::new(&desk);
     areas.extend(sdk::shortcut::area(&shortcuts));
     areas.extend(sdk::port::area(&desk.ports));
@@ -232,15 +235,24 @@ fn sdk_areas(
     areas.extend(sdk::automation::area(&desk, o.dev || m.debug));
     let extensions = ExtensionArea::new(&desk, &o.app_dir, &m.extensions);
     areas.extend(sdk::extension::area(&extensions));
-    let more = workers.declared().then_some("worker").into_iter().collect();
-    areas.extend(app::area(
-        &launched,
-        &notify,
-        &tray,
+    let mut has = Capabilities::default();
+    has.add("notify", &notify, |a| async move {
+        a.notifier.available().await
+    });
+    has.add("tray", &tray, |a| async move { a.available().await });
+    has.add("badge", &badge, |a| async move { a.available().await });
+    has.add(
+        "shortcut",
         &shortcuts,
+        |a| async move { a.available().await },
+    );
+    has.add(
+        "extension",
         &extensions,
-        more,
-    ));
+        |a| async move { a.available().await },
+    );
+    has.add("worker", &workers, |a| async move { a.declared() });
+    areas.extend(app::area(&launched, has));
     let sdk = Sdk {
         desk,
         app: launched,

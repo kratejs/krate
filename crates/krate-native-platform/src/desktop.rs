@@ -8,6 +8,7 @@ use krate_native_proto::manifest::{ChromeSpec, Features, MemoryProfile};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::badge::BadgeChange;
 use crate::chrome::{
     ActivationPolicy, ChromeChange, ChromeEventKind, ChromeState, Feature, JumpTask, ShareItems,
 };
@@ -328,6 +329,12 @@ pub trait Desktop {
     fn set_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
         let _ = icon;
         Err(Error::Unsupported("a tray icon".into()))
+    }
+    /// Changes the icon of the app in the dock or taskbar. See
+    /// [`crate::badge::Badge`].
+    fn change_badge(&self, change: BadgeChange) -> Result<()> {
+        let _ = change;
+        Err(Error::Unsupported("a badge on the app icon".into()))
     }
     /// Takes keys in every program. See [`crate::shortcut::Shortcuts`].
     fn register_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {

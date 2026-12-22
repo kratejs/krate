@@ -93,6 +93,10 @@ impl ShortcutArea {
         })
     }
 
+    pub async fn available(&self) -> bool {
+        self.keys.available(self.desk.app().ok()).await
+    }
+
     async fn register(&self, handle: String, keys: Shortcut) -> HostResult<()> {
         let mut all = self.desk.shortcuts.lock().await;
         if all.contains_key(&handle) {

@@ -671,7 +671,7 @@ fn handle(
         }
         m if m == core.native.taskbar_created => {
             if let Some(extra) = core.native.extra(w) {
-                chrome::taskbar_ready(w, &extra);
+                chrome::taskbar_ready(w, &extra, &core.native.badge);
             }
             return done;
         }

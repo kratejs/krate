@@ -32,6 +32,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, w};
 
+use super::badge::Shown;
 use super::window::{Extra, Hwnd};
 use super::{Win, wide};
 use crate::chrome::{
@@ -223,7 +224,7 @@ pub fn hit(w: Hwnd, extra: &Extra, x: i32, y: i32) -> Option<LRESULT> {
     Some(LRESULT(edge.map_or(HTCLIENT, hit_code) as isize))
 }
 
-/// The buttons in the thumbnail of a window.
+/// The button of a window in the taskbar, with those in its thumbnail.
 #[derive(Default)]
 pub struct Taskbar {
     list: Option<ITaskbarList3>,
@@ -243,24 +244,34 @@ impl Taskbar {
         }
     }
 
+    fn list(&mut self) -> windows::core::Result<ITaskbarList3> {
+        if let Some(list) = &self.list {
+            return Ok(list.clone());
+        }
+        // SAFETY: COM runs on this thread.
+        let list: ITaskbarList3 = unsafe {
+            let list: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+            list.HrInit()?;
+            list
+        };
+        Ok(self.list.insert(list).clone())
+    }
+
+    /// Shows the badge and the progress of the app on the button, once there
+    /// is one.
+    pub fn mark(&mut self, w: Hwnd, shown: &Shown) -> windows::core::Result<()> {
+        if !self.ready {
+            return Ok(());
+        }
+        shown.mark(&self.list()?, w)
+    }
+
     /// Tells the taskbar about the buttons, once it knows the window.
     fn apply(&mut self, w: Hwnd) -> windows::core::Result<()> {
         if !self.ready || (self.buttons.is_empty() && !self.added) {
             return Ok(());
         }
-        let list = match &self.list {
-            Some(list) => list.clone(),
-            None => {
-                // SAFETY: COM runs on this thread.
-                let list: ITaskbarList3 = unsafe {
-                    let list: ITaskbarList3 =
-                        CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
-                    list.HrInit()?;
-                    list
-                };
-                self.list.insert(list).clone()
-            }
-        };
+        let list = self.list()?;
         self.free_icons();
         let mut slots = [THUMBBUTTON::default(); MAX_THUMB_BUTTONS];
         for (n, slot) in slots.iter_mut().enumerate() {
@@ -309,12 +320,17 @@ impl Drop for Taskbar {
 
 /// `TaskbarButtonCreated`. It comes again when Explorer starts again, which
 /// has forgotten the buttons then.
-pub fn taskbar_ready(w: Hwnd, extra: &Extra) {
+pub fn taskbar_ready(w: Hwnd, extra: &Extra, shown: &Shown) {
     let mut bar = extra.taskbar.borrow_mut();
     bar.ready = true;
     bar.added = false;
     if let Err(e) = bar.apply(w) {
         eprintln!("krate: the buttons of the taskbar thumbnail: {e}");
+    }
+    if !shown.nothing()
+        && let Err(e) = bar.mark(w, shown)
+    {
+        eprintln!("krate: the badge in the taskbar: {e}");
     }
 }
 
