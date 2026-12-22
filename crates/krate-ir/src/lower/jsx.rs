@@ -731,8 +731,7 @@ impl<'a> Lowerer<'a, '_> {
                             let ok = self.lower_value(m, &v, &mut nodes);
                             let region = self.region(&deps, None, el.span);
                             if !ok {
-                                self.unresolved += 1;
-                                self.unknown_regions.push((m, el.span));
+                                self.leave_out(m, el.span);
                             }
                             let initial = if ok {
                                 Initial::Known(self.nodes(nodes))
@@ -1271,8 +1270,7 @@ impl<'a> Lowerer<'a, '_> {
         let v = self.eval(m, scope, e).filter(|v| !v.contains_unknown());
         let region = self.region(deps, Some(e), e.span());
         let Some(v) = v else {
-            self.unresolved += 1;
-            self.unknown_regions.push((m, e.span()));
+            self.leave_out(m, e.span());
             out.push(Node::DynText(self.alloc.alloc(DynText {
                 region,
                 initial: Initial::Unknown,
@@ -1301,8 +1299,7 @@ impl<'a> Lowerer<'a, '_> {
             None => {
                 self.object_child_error(m, e, &v);
                 self.unsupported(e.span(), "value cannot be rendered as a child");
-                self.unresolved += 1;
-                self.unknown_regions.push((m, e.span()));
+                self.leave_out(m, e.span());
                 Initial::Unknown
             }
         };
@@ -1359,8 +1356,7 @@ impl<'a> Lowerer<'a, '_> {
                 Initial::Known(b)
             }
             None => {
-                self.unresolved += 1;
-                self.unknown_regions.push((m, whole.span()));
+                self.leave_out(m, whole.span());
                 Initial::Unknown
             }
         };
@@ -1387,8 +1383,7 @@ impl<'a> Lowerer<'a, '_> {
         let (items, keyed) = match v.as_ref().and_then(|v| self.list_items(m, v)) {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {
-                self.unresolved += 1;
-                self.unknown_regions.push((m, e.span()));
+                self.leave_out(m, e.span());
                 (Initial::Unknown, false)
             }
         };

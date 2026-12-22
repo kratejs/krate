@@ -379,8 +379,7 @@ impl<'a> Lowerer<'a, '_> {
             return;
         }
         if taken.is_none() {
-            self.unresolved += 1;
-            self.unknown_regions.push((m, el.span));
+            self.leave_out(m, el.span);
         }
         let region = self.region(&deps, expr, expr.map_or(el.span, GetSpan::span));
         out.push(Node::Cond(self.alloc.alloc(Cond {
@@ -437,8 +436,7 @@ impl<'a> Lowerer<'a, '_> {
         let (items, keyed) = match mapped.as_ref().and_then(|v| self.list_items(m, v)) {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {
-                self.unresolved += 1;
-                self.unknown_regions.push((m, el.span));
+                self.leave_out(m, el.span);
                 (Initial::Unknown, false)
             }
         };

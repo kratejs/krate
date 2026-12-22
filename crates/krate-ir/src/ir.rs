@@ -587,6 +587,10 @@ pub struct PageIr<'a> {
     pub unsupported: Vec<Unsupported>,
     /// Regions whose value the build could not compute.
     pub unresolved: u32,
+    /// The regions the page's HTML is without, by module path: no value at
+    /// build time, and neither the server nor a Suspense fallback fills
+    /// them in.
+    pub left_out: Vec<(String, Span)>,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
     /// Each useId call site and its server id, in render order.

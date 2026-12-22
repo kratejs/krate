@@ -346,3 +346,163 @@ export default function Page() { return <main><Demo /></main>; }"#,
     assert_eq!(fors, ids, "{out}");
     assert!(names.iter().all(|n| *n == names[0]), "{out}");
 }
+
+/// Handlers and effects run after the first render, so what they write or
+/// set does not make the values that render reads unknown.
+#[test]
+fn what_runs_after_the_first_render_does_not_empty_it() {
+    let list = "{items().map((r) => <p key={r.id}>{r.id}</p>)}";
+    let rows = "<p>r0</p><p>r1</p>";
+    let page = |top: &str, body: &str, attr: &str| {
+        html(&format!(
+            "import {{ createSignal, createEffect, onMount }} from '@krate/runtime';\nconst rows = (n) => Array.from({{ length: n }}, (_, i) => ({{ id: 'r' + i }}));\n{top}\nexport default function Page() {{ {body} return <main {attr}>{list}</main>; }}"
+        ))
+    };
+    let cases = [
+        // The first value comes from a function call, the next from itself.
+        (
+            "",
+            "const [items, set] = createSignal(rows(2));",
+            "onClick={() => set(items().slice(1))}",
+        ),
+        (
+            "const DATA = rows(2);",
+            "const [items, set] = createSignal(DATA);",
+            "onClick={() => set(items().slice(1))}",
+        ),
+        // A named handler, an effect, a timer and a listener.
+        (
+            "const DATA = rows(2);",
+            "const [items, set] = createSignal(DATA); const next = () => set([...items(), DATA[0]]);",
+            "onClick={next}",
+        ),
+        (
+            "const DATA = rows(2);",
+            "const [items, set] = createSignal(DATA); createEffect(() => { document.title = 'x'; set(DATA); });",
+            "",
+        ),
+        (
+            "const DATA = rows(2);",
+            "const [items, set] = createSignal(DATA); let el; onMount(() => { el.dataset.on = '1'; setTimeout(() => { DATA.push(1); set(DATA); }); });",
+            "ref={el}",
+        ),
+        (
+            "const DATA = rows(2);",
+            "const [items] = createSignal(DATA);",
+            "ref={(e) => { if (e) e.title = 'x'; }}",
+        ),
+        (
+            "const DATA = rows(2);\nfunction Menu() { return <i/>; }\nMenu.Item = Menu;",
+            "const [items] = createSignal(DATA);",
+            "",
+        ),
+        // A helper that fills an object of its own.
+        (
+            "const DATA = rows(2);\nconst index = (xs) => { const out = {}; for (const x of xs) out[x.id] = x; return Object.values(out); };",
+            "const [items] = createSignal(index(DATA));",
+            "",
+        ),
+    ];
+    for (top, body, attr) in cases {
+        assert_eq!(
+            page(top, body, attr),
+            format!("<main>{rows}</main>"),
+            "{top}\n{body}"
+        );
+    }
+    // React: the state before the effect.
+    assert_eq!(
+        html(
+            "import { useEffect, useState } from 'react';\nexport default function Page() { const [n, setN] = useState(1); useEffect(() => { setN(2); }, []); return <p>{n}</p>; }"
+        ),
+        "<p>1</p>"
+    );
+}
+
+/// What does run before or during the render still makes a value unknown:
+/// it is left out, not rendered stale.
+#[test]
+fn writes_before_the_render_are_not_ignored() {
+    for top in [
+        "const DATA = [{ id: 'old' }]; DATA[0].id = 'new';",
+        "const DATA = [{ id: 'old' }]; const touch = (x) => { x.id = 'new'; }; DATA.forEach(touch);",
+        "const DATA = [{ id: 'old' }]; function later() { DATA[0].id = 'new'; } later();",
+        "const DATA = [{ id: 'old' }]; const later = () => { DATA[0].id = 'new'; }; const run = { later }; run.later();",
+        "const DATA = [{ id: 'old' }]; [1].forEach(() => { DATA[0].id = 'new'; });",
+    ] {
+        let out = html(&format!(
+            "import {{ createSignal }} from '@krate/runtime';\n{top}\nexport default function Page() {{ const [n, setN] = createSignal(0); return <main onClick={{() => setN(1)}}>{{DATA.map((r) => <p>{{r.id}}</p>)}}{{n()}}</main>; }}"
+        ));
+        assert!(!out.contains("old"), "{top}\n{out}");
+    }
+}
+
+/// A part written as a function where it is assigned is one like any other.
+#[test]
+fn compound_parts_can_be_written_inline() {
+    assert_eq!(
+        html(
+            "const all = { Menu };\nfunction Menu(p) { return <nav>{p.children}</nav>; }\nMenu.Item = (p) => <a>{p.children}</a>;\nMenu.End = function () { return <hr/>; };\nMenu.displayName = 'Menu';\nexport default function Page() { return <Menu><Menu.Item>1</Menu.Item><all.Menu.Item>2</all.Menu.Item><Menu.End/></Menu>; }"
+        ),
+        "<nav><a>1</a><a>2</a><hr/></nav>"
+    );
+}
+
+/// Content that only the browser can compute is listed, so the build can
+/// say what the page's HTML lacks.
+#[test]
+fn content_left_out_of_the_html_is_listed() {
+    let left_out = |src: &str| {
+        let ctx = context();
+        let alloc = oxc_allocator::Allocator::default();
+        let module = krate_ir::Module::parse(&alloc, "page.tsx", src, &ctx.tiers).expect("parse");
+        let ir = krate_ir::compile_page(&ctx, &alloc, &module, &[]).expect("compile");
+        ir.left_out
+            .iter()
+            .map(|(_, s)| s.source_text(src).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let page = |body: &str| {
+        format!(
+            "import {{ useState, Suspense }} from 'react';\nexport default function Page() {{ const [n] = useState(1); return <main>{body}</main>; }}"
+        )
+    };
+    assert_eq!(
+        left_out(&page(
+            "{n}{'a'}{typeof window === 'undefined' ? 'server' : 'browser'}"
+        )),
+        [""; 0]
+    );
+    assert_eq!(left_out(&page("{n}{location.href}")), ["location.href"]);
+    assert_eq!(
+        left_out(&page("{n > 0 && location.href}")),
+        ["location.href"]
+    );
+}
+
+/// A static component with a list needs no JavaScript because another
+/// component of its module has state and writes to things when used.
+#[test]
+fn a_static_list_beside_a_stateful_component_ships_nothing() {
+    let src = r#"import { createSignal } from '@krate/runtime';
+const norm = (o) => typeof o === 'string' ? { value: o, label: o } : o;
+function NativeSelect({ options, ...rest }) {
+  return <select {...rest}>{options.map((o) => { const x = norm(o); return <option key={x.value} value={x.value}>{x.label}</option>; })}</select>;
+}
+export function Select({ options }) {
+  const [v, setV] = createSignal(options[0].value); let root; const seen = {};
+  const pick = (o) => { seen[o.value] = 1; root.dataset.value = o.value; setV(o.value); };
+  return <div ref={root}>{options.map((o) => <button onClick={() => pick(o)}>{o.label}</button>)}{v()}</div>;
+}
+const OPTIONS = [{ value: 'a', label: 'A' }];
+export default function Page() { return <main><NativeSelect options={OPTIONS} /><NativeSelect options={['x']} /></main>; }"#;
+    let ctx = context();
+    let alloc = oxc_allocator::Allocator::default();
+    let module = krate_ir::Module::parse(&alloc, "page.tsx", src, &ctx.tiers).expect("parse");
+    let ir = krate_ir::compile_page(&ctx, &alloc, &module, &[]).expect("compile");
+    assert!(!ir.needs_client());
+    assert_eq!(
+        krate_ir::html::render_page(&ir, krate_ir::html::RenderOptions::default()),
+        "<main><select><option value=\"a\">A</option></select><select><option value=\"x\">x</option></select></main>"
+    );
+}
