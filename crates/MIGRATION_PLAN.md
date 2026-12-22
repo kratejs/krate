@@ -499,6 +499,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
     an async component or a class keeps its tier
     (`krate-build/tests/it/entries.rs`).
+  - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
+    named import (`krate-bundler/src/namespaces.rs`).
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,

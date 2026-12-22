@@ -797,7 +797,7 @@ impl ClientCompiler {
             true => crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source),
             false => source,
         };
-        Ok(source)
+        Ok(crate::namespaces::name_members(path, &source).unwrap_or(source))
     }
 
     /// Whether a module is a page or a layout.
@@ -2440,9 +2440,12 @@ impl SourceTransform for KrateTransform {
             return None;
         }
         // What the build reads for the module: a Markdown file's page
-        // module, the component a page names.
+        // module, the component a page names, named runtime imports.
         let read;
-        let source = if crate::sources::is_markdown(path) || self.compiler.is_entry(path) {
+        let source = if crate::sources::is_markdown(path)
+            || self.compiler.is_entry(path)
+            || source.contains("* as ")
+        {
             read = match self.compiler.read(path) {
                 Ok(s) => s,
                 Err(d) => return Some(Err(d)),

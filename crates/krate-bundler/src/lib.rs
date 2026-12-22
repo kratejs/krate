@@ -42,6 +42,7 @@ mod lean_runtime;
 mod links;
 mod lints;
 pub mod metadata;
+mod namespaces;
 pub mod node_eval;
 pub mod params;
 pub mod publish;

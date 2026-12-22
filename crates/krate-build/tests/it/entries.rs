@@ -1,5 +1,5 @@
-//! Pages and layouts that only name their component, in the published HTML
-//! and a browser.
+//! Pages and layouts that only name their component, and modules that use
+//! the runtime through its namespace: in the published HTML and a browser.
 
 use crate::client_state::run;
 use serde_json::json;
@@ -81,4 +81,23 @@ fn pages_and_layouts_that_reexport_their_component() {
     let plain = json!({"nav": "nav0", "c": "plain"});
     assert_eq!(r["/plain/"]["reads"], json!([plain, "Site", plain]), "{r}");
     assert_eq!(r["/script/"]["reads"], json!([plain, plain]), "{r}");
+}
+
+#[test]
+fn the_runtime_through_its_namespace() {
+    let Some(r) = run(
+        &[(
+            "src/pages/index.tsx",
+            "import * as K from '@krate/runtime';\nimport * as kit from '@krate/runtime';\nexport default function Page() {\n  const [n, set] = K.createSignal(1);\n  const twice = K.createMemo(() => n() * 2);\n  const [log, note] = kit.createSignal('');\n  K.createEffect(() => { n(); note(typeof K['createRoot'] + K.untrack(n)); });\n  return <main><button id=\"b\" data-t=\"b\" onClick={() => kit.untrack(() => set(n() + 1))}>{twice()}</button><p data-t=\"l\">{log()}</p><kit.Fragment><b data-t=\"s\">{n() > 1 ? 'more' : 'one'}</b></kit.Fragment></main>;\n}\n",
+        )],
+        json!([["/", [["read"], ["click", "#b"], ["read"]]]]),
+    ) else {
+        return;
+    };
+    let reads = json!([
+        {"b": "2", "l": "", "s": "one"},
+        {"b": "2", "l": "function1", "s": "one"},
+        {"b": "4", "l": "function2", "s": "more"}
+    ]);
+    assert_eq!(r["/"], json!({"reads": reads, "errors": []}));
 }

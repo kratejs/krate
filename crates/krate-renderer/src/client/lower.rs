@@ -1578,6 +1578,13 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
         // API imports are replaced by the runtime; other names an API module
         // exports (`cn` from @krate/runtime, say) stay imported from it.
         let imports = self.imports;
+        let mut uses = NamespaceUses {
+            imports,
+            scoping: self.scoping,
+            found: FxHashSet::default(),
+        };
+        uses.visit_program(program);
+        let namespaces = uses.found;
         program.body.retain_mut(|s| match s {
             Statement::ImportDeclaration(d) => {
                 let src = d.source.value.as_str().unwrap_or("");
@@ -1587,11 +1594,13 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
                 let Some(specs) = &mut d.specifiers else {
                     return false;
                 };
+                // The runtime as a value (`K[name]`), once its members are lowered.
+                let whole = src == "@krate/runtime";
                 specs.retain(|sp| {
-                    sp.local()
-                        .symbol_id
-                        .get()
-                        .is_some_and(|s| imports.kind(s) == Some(ImportKind::Other))
+                    sp.local().symbol_id.get().is_some_and(|s| {
+                        imports.kind(s) == Some(ImportKind::Other)
+                            || whole && namespaces.contains(&s)
+                    })
                 });
                 !specs.is_empty()
             }
@@ -2296,5 +2305,25 @@ fn take_returned<'a>(s: &mut Statement<'a>) -> Option<Expression<'a>> {
         Statement::ReturnStatement(r) => r.argument.take(),
         Statement::BlockStatement(b) if b.body.len() == 1 => take_returned(&mut b.body[0]),
         _ => None,
+    }
+}
+
+/// The API namespaces a lowered module still reads.
+struct NamespaceUses<'s> {
+    imports: &'s ApiImports,
+    scoping: &'s Scoping,
+    found: FxHashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for NamespaceUses<'_> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if let Some(sym) = it
+            .reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            && self.imports.kind(sym) == Some(ImportKind::Namespace)
+        {
+            self.found.insert(sym);
+        }
     }
 }
