@@ -357,6 +357,14 @@ full-page navigations (`refresh()` reloads, `prefetch()` resolves immediately).
   swaps in once its document, stylesheets and scripts have loaded (at most 3
   seconds of waiting on assets), so it is hydrated as it appears. A
   `loading.tsx` overlay shows only after 100ms of waiting on the network.
+- **Query and hash**: a new hash never loads anything. A new query of the current
+  page (`router.replace("?q=tea")`, a link, back/forward) does not either when the
+  build rendered that page: the address and `useSearchParams()` change, the page
+  keeps its state and focus. A page rendered per request loads its new document and
+  the focused element keeps the focus and its selection. With middleware, or
+  redirects and rewrites that have conditions, the server is asked first and a
+  static page still stays in place when it is the answer. `{ scroll: false }` keeps
+  the scroll position.
 - **View Transitions**: a change of page is wrapped in a View Transition; a
   `refresh()` or a query-only change of the current page is not.
 - **Races**: a newer navigation aborts the older fetch; a superseded response never

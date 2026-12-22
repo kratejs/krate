@@ -313,6 +313,10 @@ impl Builder {
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
+        cfg.url_rules = cfg.server_routes.middleware.is_some()
+            || (self.config.redirects.iter().map(|r| (&r.has, &r.missing)))
+                .chain(self.config.rewrites.iter().map(|r| (&r.has, &r.missing)))
+                .any(|(has, missing)| !has.is_empty() || !missing.is_empty());
         cfg.scenes = Some(Arc::new(filament::matc()));
         cfg.auth_config = self.config.auth.runtime_json();
         (cfg.env_defines, cfg.script_env) = self.env_defines(&cfg.base_path);

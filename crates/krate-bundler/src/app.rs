@@ -60,6 +60,9 @@ pub struct AppConfig {
     pub runtime_dist: PathBuf,
     pub minify: bool,
     pub spa: bool,
+    /// Middleware, redirects or rewrites may answer another query of a
+    /// page's URL differently, so the client router asks the server.
+    pub url_rules: bool,
     /// `react.islands`: packages that run on real React.
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
@@ -168,6 +171,7 @@ impl AppConfig {
             root,
             minify: true,
             spa: true,
+            url_rules: false,
             react_islands: Vec::new(),
             server_bundles: true,
             island_ssr: true,
@@ -3752,9 +3756,17 @@ fn write_page(
         let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
-                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
+                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
                 src(&boot.path),
-                src(&e.path)
+                src(&e.path),
+                // Read by js/router.js; a page the build settled has none.
+                if c.per_request {
+                    " data-krate-varies=\"page\""
+                } else if cfg.url_rules {
+                    " data-krate-varies=\"url\""
+                } else {
+                    ""
+                }
             )
         } else {
             format!(

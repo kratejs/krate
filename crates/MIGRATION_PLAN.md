@@ -2420,6 +2420,14 @@ entry's dispose removes it when the router replaces the page. The server's
 render context has the pattern as `route`, next to the request's own `url`.
 Layouts get `params` as well (Go gives them none).
 
+### State in the URL
+
+The client router changes only the address for a new hash, and for a new
+query of a page the build rendered. The boot script's `data-krate-varies`
+says when a document depends on more than its path: `page` (rendered per
+request) or `url` (middleware or conditional rules, where the server is
+asked and the same page stays). Go always loads the document.
+
 ### Dev proxy (`devServer.proxy`)
 
 `krate-dev/src/proxy.rs`, behind the dev site's `intercept`, so the
