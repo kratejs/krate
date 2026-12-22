@@ -1,5 +1,5 @@
 // Transport client for the host call protocol (see packages/native/PROTOCOL.md).
-import { KrateError } from "./errors.js";
+import { KrateError, isKrateError } from "./errors.js";
 import { findMock, mockFn, mockSignal } from "./mock.js";
 import type { CallOptions, ReadonlyHostSignal } from "./types.js";
 import { FrameReader, buildFrame, encodeFrame, encodeValue, type EncodeCtx } from "./wire.js";
@@ -52,7 +52,7 @@ function abortReason(s: AbortSignal): unknown {
 }
 
 function transport(e: unknown): KrateError {
-  if (e instanceof KrateError) return e;
+  if (isKrateError(e)) return e;
   return new KrateError("transport", e instanceof Error ? e.message : String(e));
 }
 
@@ -360,8 +360,8 @@ export function createClient(options: ClientOptions = {}): Client {
           close();
           throw reason.v;
         }
-        if (done && !(e instanceof KrateError)) return { done: true, value: undefined };
-        ended = e instanceof KrateError && e.code !== "transport";
+        if (done && !isKrateError(e)) return { done: true, value: undefined };
+        ended = isKrateError(e) && e.code !== "transport";
         close();
         throw transport(e);
       }
@@ -546,7 +546,7 @@ export function createHostClient(bridge: HostBridge): Client {
   const sigs = new Map<string, ReadonlyHostSignal<unknown>>();
   const mocked = createClient({ fetch: () => Promise.reject(new KrateError("transport", "no HTTP transport in host code")) });
   const wrapErr = (e: any): never => {
-    throw e instanceof KrateError ? e : toKrateError(e);
+    throw isKrateError(e) ? e : toKrateError(e);
   };
   return {
     call<T = unknown>(fn: string, args: unknown[] = [], opts?: CallOptions): Promise<T> {

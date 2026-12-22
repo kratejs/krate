@@ -10,6 +10,14 @@ export class KrateError extends Error {
   }
 }
 
+/**
+ * Whether `e` is a KrateError. A page can hold this module twice, once with its
+ * own code and once with the stubs of host code, so the class alone does not
+ * tell.
+ */
 export function isKrateError(e: unknown): e is KrateError {
-  return e instanceof KrateError;
+  return (
+    e instanceof KrateError ||
+    (e instanceof Error && e.name === "KrateError" && typeof (e as { code?: unknown }).code === "string")
+  );
 }
