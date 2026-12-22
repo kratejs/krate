@@ -656,7 +656,8 @@ impl Inner {
     /// Files changed: the entries that read them are stale.
     pub async fn changed(self: &Arc<Self>, paths: BTreeSet<PathBuf>, rescan: bool) {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut paths = paths;
+        let mut paths: BTreeSet<PathBuf> =
+            paths.into_iter().map(krate_diag::paths::native).collect();
         if rescan {
             paths.extend(self.rescan_digests());
         }
