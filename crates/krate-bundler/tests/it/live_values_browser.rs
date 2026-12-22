@@ -25,10 +25,17 @@ fn resource_properties_follow_the_requests() {
     write(
         &root,
         "src/load.ts",
-        r#"export const load = (name: string) => (id: unknown) =>
+        r#"// A request ends when the test marks "finish", not after a time: the
+// loading state has to be there when a busy machine gets to look at it.
+export const load = (name: string) => (id: unknown) =>
   new Promise<string>((ok, fail) => {
-    performance.mark(name);
-    setTimeout(() => (name === 'bad' ? fail(new Error('down')) : ok(name + id)), 800);
+    const start = performance.mark(name).startTime;
+    const timer = setInterval(() => {
+      if (!performance.getEntriesByName('finish').some((m) => m.startTime > start)) return;
+      clearInterval(timer);
+      if (name === 'bad') fail(new Error('down'));
+      else ok(name + id);
+    }, 10);
   });
 "#,
     );
@@ -112,13 +119,16 @@ export default function Page() {
         "[document.querySelector('#text').className, document.querySelector('#text').title].join()";
     let marks = |kind: &str| {
         format!(
-            "performance.getEntriesByType('mark').map((m) => m.name).filter((n) => {kind}n.startsWith('is ')).join()"
+            "performance.getEntriesByType('mark').map((m) => m.name).filter((n) => n !== 'finish' && {kind}n.startsWith('is ')).join()"
         )
     };
+    let finish = serde_json::json!({ "eval": "performance.mark('finish'), 0", "is": 0 });
     let r = smoke(
         &cfg,
         &browser,
         serde_json::json!([{ "path": "/", "steps": [
+            { "eval": page, "is": "on,busy true" },
+            finish,
             { "text": "#text", "is": "page1" },
             { "text": "#hook", "is": "hook1" },
             { "eval": all, "is": "text=page1; and=; error=down; keyed=keyed1; alias=whole1 ready ready; made=made1; shared=shared1; label=idle; prop=page1 false; hook=hook1" },
@@ -127,9 +137,11 @@ export default function Page() {
             { "text": "#text", "is": "loading" },
             { "eval": page, "is": "on,busy true" },
             { "eval": all, "is": "text=loading; and=wait; error=down; keyed=keyed1; alias=whole1 ready ready; made=made1; shared=shared1; label=busy; prop=loading true; hook=hook1" },
+            finish,
             { "text": "#prop", "is": "page1 false" },
             { "click": "#next" },
             { "text": "#keyed", "is": "loading" },
+            finish,
             { "text": "#keyed", "is": "keyed2" },
             { "eval": marks(""), "is": "is loading,is ready,is refreshing,is ready" },
             // The components made no resource twice.
