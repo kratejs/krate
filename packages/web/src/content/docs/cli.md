@@ -564,6 +564,10 @@ Passing a directory (`krate upgrade ./site`) targets another project. See
 
 Prints a Markdown report to paste into a bug report: the krate version, OS and
 architecture, Go and Node versions, the package manager and its version, the
+On Windows, where a running program cannot be replaced, the running `krate.exe` is
+first moved to the temporary folder and a copy left in its place. The next krate
+deletes it.
+
 installed `@krate/*` package versions, and a short config summary (output mode,
 runtime, directories, base path, plugin names).
 

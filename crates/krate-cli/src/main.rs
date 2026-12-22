@@ -16,6 +16,7 @@ mod notify;
 mod pkgmgr;
 mod plugin;
 mod proc;
+mod selfexe;
 mod serve;
 mod types;
 mod upgrade;
@@ -63,6 +64,7 @@ fn trim_heap() {}
 fn main() -> ExitCode {
     tune_allocator();
     cli::terminals();
+    selfexe::sweep();
     let argv: Vec<String> = env::args().skip(1).collect();
     // `krate native` has flags of its own.
     if argv.first().is_some_and(|c| c == "native") {

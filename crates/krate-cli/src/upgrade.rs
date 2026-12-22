@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::cli::{Cli, VERSION, fail, project_dir};
 use crate::versions::{self, CORE, Published, Version};
-use crate::{pkgmgr, proc};
+use crate::{pkgmgr, proc, selfexe};
 
 const SCOPE: &str = "@krate/";
 
@@ -230,6 +230,11 @@ pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
     }
     if o.dry_run {
         return say("  Dry run: nothing was changed.".into());
+    }
+    if let Err(e) = selfexe::step_aside() {
+        say(format!(
+            "  ! {pm} may not be able to replace this krate while it runs ({e}). If it fails, run the command above yourself."
+        ))?;
     }
     for c in &commands {
         let status = proc::run(o.root, pm, c, None)

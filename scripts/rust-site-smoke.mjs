@@ -19,7 +19,7 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -519,7 +519,24 @@ await section('types, typecheck, upgrade and plugin', async () => {
   // registry on this machine.
   const bin = join(top, 'bin dir');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'fake.cjs'), "require('fs').appendFileSync(process.env.FAKE_PM_LOG, process.argv.slice(2).join(' ') + '\\n');\n");
+  // For @krate/core it does what npm does: the package folder is moved aside,
+  // written again and the old one deleted.
+  writeFileSync(join(bin, 'fake.cjs'), `const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_PM_LOG, args.join(' ') + '\\n');
+const pkg = process.env.FAKE_PM_REPLACES;
+if (pkg) {
+  const old = pkg + '-old';
+  fs.renameSync(pkg, old);
+  if (process.env.FAKE_PM_FAILS) {
+    fs.renameSync(old, pkg);
+    process.exit(3);
+  }
+  fs.mkdirSync(pkg + '/bin', { recursive: true });
+  for (const f of fs.readdirSync(old + '/bin')) fs.writeFileSync(pkg + '/bin/' + f, 'new');
+  fs.rmSync(old, { recursive: true });
+}
+`);
   writeFileSync(join(bin, 'yarn'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
   if (windows) writeFileSync(join(bin, 'yarn.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
   const log = join(top, 'pm.log');
@@ -541,6 +558,35 @@ await section('types, typecheck, upgrade and plugin', async () => {
   check(calls === 'add @krate/runtime@9.9.9\nadd @smoke/krate-plugin@^1.0.0\n', 'upgrade and plugin add run the package manager', calls);
   put('package.json', files['package.json']);
   registry.close();
+
+  // krate from node_modules replaces its own package. Windows does not let
+  // the file of a running program be replaced.
+  const pkg = join(modules, `@krate/core-${process.platform}-${process.arch}`);
+  const own = join(pkg, 'bin', windows ? 'krate.exe' : 'krate');
+  mkdirSync(dirname(own), { recursive: true });
+  copyFileSync(krate, own);
+  const upgrade = async (ok, extra) => {
+    const p = run(own, ['upgrade', '9.9.9'], { ...env, FAKE_PM_REPLACES: pkg, ...extra });
+    await p.done;
+    check(p.code === ok, `an installed krate upgrades itself with ${ok} (${p.code})`, p.log);
+  };
+  await upgrade(1, { FAKE_PM_FAILS: '1' });
+  const still = run(own, ['version']);
+  await still.done;
+  check(still.code === 0 && still.log.includes('krate v'), 'krate still runs after a failed upgrade', still.log);
+  await upgrade(0);
+  check(statSync(own).size === 3 && !existsSync(`${pkg}-old`), 'the package manager replaced the running krate');
+  if (windows) {
+    // What the upgrades moved away is deleted by the next krate, from any
+    // place under node_modules.
+    const moved = () => (existsSync(join(tmpdir(), 'krate-old')) ? readdirSync(join(tmpdir(), 'krate-old')) : []);
+    check(moved().length > 0, 'the running file was moved away');
+    rmSync(own);
+    copyFileSync(krate, own);
+    await run(own, ['version']).done;
+    check(!moved().length, 'the next krate deletes it', moved().join('\n'));
+  }
+  rmSync(pkg, { recursive: true });
 });
 
 await section('krate deploy --target node', async () => {
