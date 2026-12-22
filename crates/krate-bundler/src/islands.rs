@@ -82,6 +82,13 @@ pub struct Extracted {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+// Match the frontend and client renderer for .js, .cjs and .mjs.
+// Preserve TSX as the fallback for virtual modules with no file extension.
+pub(crate) fn source_type(path: &str) -> SourceType {
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    st.with_jsx(st.is_jsx() || st.is_javascript())
+}
+
 /// Whether an expression contains JSX.
 fn has_jsx(e: &Expression<'_>) -> bool {
     struct Find(bool);
@@ -163,7 +170,7 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
         return tier;
     }
     krate_frontend::with_allocator(|alloc| {
-        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let st = source_type(path);
         let program = Parser::new(alloc, &source, st).parse().program;
         if !program
             .directives
@@ -227,7 +234,7 @@ impl ModuleExports {
             return Self::default();
         }
         krate_frontend::with_allocator(|alloc| {
-            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let st = source_type(path);
             let ret = Parser::new(alloc, source, st).parse();
             if ret.diagnostics.has_errors() {
                 return Self::default();
@@ -359,7 +366,7 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
 pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &str) -> bool {
     if source.contains("use client") {
         let has_use_client = krate_frontend::with_allocator(|alloc| {
-            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let st = source_type(path);
             let ret = Parser::new(alloc, source, st).parse();
             ret.program
                 .directives
@@ -384,7 +391,7 @@ pub(crate) fn async_export(path: &str, source: &str, name: &str) -> bool {
         return false;
     }
     krate_frontend::with_allocator(|alloc| {
-        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let st = source_type(path);
         let program = Parser::new(alloc, source, st).parse().program;
         if program
             .directives
@@ -456,7 +463,7 @@ fn extract_in(
     server: bool,
 ) -> Extracted {
     krate_frontend::with_allocator(|alloc| {
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let st = source_type(path);
     let ret = Parser::new(alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         // The client compiler reports syntax errors.
@@ -1622,6 +1629,40 @@ fn hoistable_server_exprs<'a>(
     };
     c.visit_jsx_element(el);
     c.out
+}
+
+#[test]
+fn javascript_jsx_imports_are_extracted_before_client_compilation() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/fake-icon");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"fake-icon","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("index.js"), "export function Icon(){return null}").unwrap();
+    let navigation = dir.path().join("Nav.js");
+    let component = "import { Icon } from 'fake-icon'; export default function Nav(){return <Link href='/'><Icon /></Link>}";
+    std::fs::write(&navigation, component).unwrap();
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    assert_eq!(
+        tiers.module_tier(navigation.to_str().unwrap()),
+        Tier::Preact
+    );
+    assert!(
+        crate::client::with_builtin_imports("Nav.js", component)
+            .unwrap()
+            .contains("import { Link }")
+    );
+    let path = dir.path().join("index.js");
+    let page = r#""use client"; import Nav from './Nav'; export default function Page(){return <main><Nav /></main>}"#;
+    let result = extract(path.to_str().unwrap(), page, &tiers);
+    assert!(result.diagnostics.is_empty());
+    assert_eq!(result.islands.len(), 1);
+    assert_eq!(result.islands[0].tier, Tier::Preact);
+    assert!(!result.code.unwrap().contains("from './Nav'"));
+    assert!(!source_type("model.ts").is_jsx());
 }
 
 #[test]

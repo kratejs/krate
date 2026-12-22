@@ -237,6 +237,11 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     fonts::migrate_next_fonts(&mut rep, &abs);
     nextroutes::rewrite_next_module_imports(&mut rep);
     nextroutes::migrate_next_router(&mut rep);
+    // Split only explicit App Router client entries after rewriting next/navigation.
+    // Server components and hybrid projects' Pages Router files stay as written.
+    if has_app {
+        pages::wrap_package_hook_pages(&mut rep, true);
+    }
     buildtools::flag_next_intl(&abs, &mut rep);
     buildtools::flag_tailwind_plugins(&abs, &mut rep);
     buildtools::flag_tailwind_v3(&abs, &mut rep);

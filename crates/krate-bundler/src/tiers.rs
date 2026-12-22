@@ -30,7 +30,6 @@ use krate_frontend::Resolver;
 use krate_frontend::graph::{BindingKind, ImportKind, module_info};
 use krate_frontend::resolve::in_node_modules;
 use oxc_parser::Parser;
-use oxc_span::SourceType;
 use rustc_hash::FxHashMap;
 
 /// A runtime tier.
@@ -591,7 +590,7 @@ impl TierAnalyzer {
         let mut out = ModuleImports::default();
         if let Ok(source) = self.read_module(path) {
             krate_frontend::with_allocator(|alloc| {
-                let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+                let st = crate::islands::source_type(path);
                 let ret = Parser::new(alloc, &source, st).parse();
                 if !ret.diagnostics.has_errors() {
                     out.client = ret
@@ -781,6 +780,7 @@ impl TierAnalyzer {
         }
         let mut graph = DiGraph::new();
         let start = graph.add_node(Tier::Krate);
+        let mut clients = FxHashMap::default();
         let mut ids = BTreeMap::from([(path.to_owned(), start)]);
         let mut pending = vec![path.to_owned()];
         while let Some(file) = pending.pop() {
@@ -800,6 +800,9 @@ impl TierAnalyzer {
                     graph.add_edge(from, to, names.iter().any(|n| is_hook_name(n) || n == "*"));
                 }
             }
+            if imports.client {
+                clients.insert(from, file);
+            }
         }
         // Dependencies first. Preact crosses only hook and namespace edges,
         // so members of a cycle can have different final tiers.
@@ -812,6 +815,21 @@ impl TierAnalyzer {
                             .edges(id)
                             .fold(graph[id], |tier, edge| match graph[edge.target()] {
                                 Tier::Preact if !edge.weight() => tier,
+                                // A "use client" provider with a local Preact child
+                                // renders in Preact (islands::boundary_tier). Its
+                                // client hook consumers must use the same renderer.
+                                Tier::Krate
+                                    if *edge.weight()
+                                        && clients.contains_key(&edge.target())
+                                        && graph
+                                            .neighbors(edge.target())
+                                            .any(|child| graph[child] == Tier::Preact)
+                                        && clients.get(&id).is_some_and(|file| {
+                                            !self.reaches_server_only(file)
+                                        }) =>
+                                {
+                                    tier.max(Tier::Preact)
+                                }
                                 t => tier.max(t),
                             });
                     changed |= tier != graph[id];
@@ -899,4 +917,47 @@ fn server_markers_follow_only_static_value_edges_up_to_client_boundaries() {
         assert!(!tiers.server_marker.read().unwrap().contains_key(path));
         assert_eq!(tiers.reaches_server_marker(path), expected, "{source}");
     }
+}
+
+#[test]
+fn client_hook_follows_providers_local_preact_child() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let lib = path.join("node_modules/fake-badge");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("package.json"),
+        r#"{"name":"fake-badge","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(lib.join("index.js"), "export function Badge(){return null}").unwrap();
+    std::fs::write(path.join("badge.tsx"), "'use client'; import { Badge } from 'fake-badge'; export function Label(){return <Badge />}").unwrap();
+    std::fs::write(path.join("provider.tsx"), r#"
+        "use client";
+        import { createContext, useContext } from "react";
+        import { Label } from "./badge";
+        const Context = createContext(false);
+        export function useFlag(){return useContext(Context)}
+        export function Provider(){return <Context.Provider value={true}><Label /></Context.Provider>}
+    "#).unwrap();
+    let consumer = "import { useFlag } from './provider'; export function Flag(){return <div>{useFlag()}</div>}";
+    let client = format!("'use client'; {consumer}");
+    let tier = |file: &str, source: &str| {
+        let file = path.join(file);
+        std::fs::write(&file, source).unwrap();
+        TierAnalyzer::new(Resolver::new(), vec![]).module_tier(file.to_str().unwrap())
+    };
+    assert_eq!(tier("client.tsx", &client), Tier::Preact);
+    assert_eq!(tier("server.tsx", consumer), Tier::Krate);
+    assert_eq!(
+        tier("private.tsx", &format!("{client} import 'node:fs';")),
+        Tier::Krate
+    );
+    assert_eq!(
+        tier(
+            "container.tsx",
+            "'use client'; import { Provider } from './provider'; export function Shell(){return <Provider />}"
+        ),
+        Tier::Krate
+    );
 }

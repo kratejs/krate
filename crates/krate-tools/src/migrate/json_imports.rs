@@ -31,9 +31,27 @@ fn segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn paths(root: &Path, prefix: &str, nested: bool) -> Option<Vec<String>> {
-    let mut dir = root.to_owned();
-    for part in prefix.strip_prefix("./")?.strip_suffix('/')?.split('/') {
+fn paths(project: &Path, source_dir: &Path, prefix: &str, nested: bool) -> Option<Vec<String>> {
+    // source_parent already checked the ancestry for links. Permit a
+    // sibling catalogue, but never walk above the project or enumerate an
+    // unnamed parent. Retain the original prefix in lazy import specifiers.
+    let mut dir = source_dir.to_owned();
+    let mut parts = prefix.strip_suffix('/')?.split('/').peekable();
+    match parts.peek().copied()? {
+        "." => {
+            parts.next();
+        }
+        ".." => {
+            while parts.next_if_eq(&"..").is_some() {
+                if !dir.pop() || !dir.starts_with(project) {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    parts.peek()?;
+    for part in parts {
         if !segment(part) {
             return None;
         }
@@ -89,6 +107,7 @@ fn paths(root: &Path, prefix: &str, nested: bool) -> Option<Vec<String>> {
 
 struct Imports<'s> {
     source: &'s str,
+    project: &'s Path,
     dir: &'s Path,
     edits: Vec<(Span, String)>,
 }
@@ -114,7 +133,7 @@ impl<'a> Visit<'a> for Imports<'_> {
             }
             _ => return,
         };
-        let Some(files) = paths(self.dir, prefix.value.raw.as_str(), nested) else {
+        let Some(files) = paths(self.project, self.dir, prefix.value.raw.as_str(), nested) else {
             return;
         };
         let mut code = String::from("((path) => { switch (path) {\n");
@@ -151,6 +170,7 @@ pub(super) fn adjust(rep: &mut Report) {
         }
         let mut imports = Imports {
             source: src,
+            project: Path::new(&rep.root),
             dir: &dir,
             edits: Vec::new(),
         };
@@ -176,7 +196,7 @@ fn uncertain_json_contexts_are_left_unchanged() {
     for name in ["en.json", "en.usa.json"] {
         std::fs::write(root.join("src/lang").join(name), "{}").unwrap();
     }
-    assert!(paths(root.join("src").as_path(), "./lang/", false).is_none());
+    assert!(paths(root, &root.join("src"), "./lang/", false).is_none());
     let root_text = root.to_string_lossy();
     assert!(source_parent(&root_text, "../src/file.ts").is_none());
     assert!(source_parent(&root_text, "/src/file.ts").is_none());
@@ -227,4 +247,52 @@ const outside = (name: string) => import(`../${name}.json`);"#;
     let alloc = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&alloc, &code, SourceType::tsx()).parse();
     assert!(!parsed.diagnostics.has_errors());
+}
+
+#[test]
+fn sibling_catalogue_imports_stay_inside_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let dir = root.join("ui/loaders");
+    std::fs::create_dir_all(&dir).unwrap();
+    for path in [
+        "project/ui/labels/es.json",
+        "project/shared/it/menu.json",
+        "outside/es.json",
+    ] {
+        let file = tmp.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "{}").unwrap();
+    }
+    let path = "ui/loaders/catalogue.ts";
+    let src = r#"const labels = code => import(`../labels/${code}.json`);
+const menus = (code, name) => import(`../../shared/${code}/${name}.json`);
+const outside = code => import(`../../../outside/${code}.json`);"#;
+    let mut rep = Report {
+        root: root.to_string_lossy().into_owned(),
+        files: vec![super::PlannedFile::new(FileKind::Module, path, path).with_content(src)],
+        ..Default::default()
+    };
+    adjust(&mut rep);
+    let text = rep.files[0].text();
+    assert!(
+        text.contains("case '../labels/es.json': return import('../labels/es.json');"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "case '../../shared/it/menu.json': return import('../../shared/it/menu.json');"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("import(`../../../outside/${code}.json`)"),
+        "{text}"
+    );
+    assert!(paths(&root, &dir, "../", false).is_none());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("ui/link")).unwrap();
+        assert!(paths(&root, &dir, "../link/", false).is_none());
+    }
 }

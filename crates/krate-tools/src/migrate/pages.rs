@@ -184,17 +184,17 @@ pub(crate) fn mark_pages_router_client_modules(rep: &mut Report) {
     if n > 0 {
         rep.note(format!("Pages Router: added \"use client\" to {n} component module(s) that use React hooks or state, since Next.js renders every Pages Router page on the client; without it a component under an async page fails with KR7110"));
     }
-    wrap_package_hook_pages(rep);
+    wrap_package_hook_pages(rep, false);
 }
 
 // Route entries always run as Krate components. A package hook that would
 // trigger KR8011 needs a separate component module even with "use client".
 // A sibling keeps relative imports intact. Its leading underscore excludes
 // it from route discovery.
-fn wrap_package_hook_pages(rep: &mut Report) {
+pub(super) fn wrap_package_hook_pages(rep: &mut Report, app_router: bool) {
     use super::types::PlannedFile;
     use super::util::join;
-    use krate_bundler::{TierAnalyzer, islands};
+    use krate_bundler::{Tier, TierAnalyzer, islands};
     let mut cfg = krate_config::Config::default_for(std::path::Path::new(&rep.root));
     cfg.load_tsconfig_paths(&rep.root, &mut Vec::new());
     let tiers = TierAnalyzer::new(krate_frontend::Resolver::from_config(&cfg), vec![]);
@@ -211,12 +211,27 @@ fn wrap_package_hook_pages(rep: &mut Report) {
         if !REACT_HOOK_CALL.is_match(&src) {
             continue;
         }
+        let original = join(&rep.root, &f.source);
+        if app_router
+            && (!(f.source.starts_with("app/") || f.source.starts_with("src/app/"))
+                || !has_use_client_directive(&src)
+                || !tiers
+                    .read_module(&original)
+                    .is_ok_and(|s| has_use_client_directive(&s)))
+        {
+            continue;
+        }
         let path = join(&rep.root, &f.target);
-        if !islands::extract(&path, &src, &tiers)
+        let extracted = islands::extract(&path, &src, &tiers);
+        let package_hook = extracted
             .diagnostics
             .iter()
-            .any(|d| d.code.as_str() == "KR8011")
-            || tiers.reaches_server_only(&join(&rep.root, &f.source))
+            .any(|d| d.code.as_str() == "KR8011");
+        if !(package_hook
+            || (app_router
+                && retains_preact_value(&path, extracted.code.as_deref().unwrap_or(&src), &tiers)))
+            || tiers.reaches_server_only(&original)
+            || (app_router && tiers.module_tier(&original) != Tier::Preact)
         {
             continue;
         }
@@ -226,7 +241,7 @@ fn wrap_package_hook_pages(rep: &mut Report) {
         if super::relocated::helper_path_taken(rep, &target) {
             continue;
         }
-        let Some((body, head)) = split_package_page(&src) else {
+        let Some((body, head)) = split_package_page(&src, app_router) else {
             continue;
         };
         let markup = if head.is_empty() {
@@ -244,8 +259,9 @@ fn wrap_package_hook_pages(rep: &mut Report) {
         let f = &mut rep.files[i];
         component.dependencies = std::mem::take(&mut f.dependencies);
         f.dependencies.push(component.target.clone());
+        let reason = if package_hook { "hook" } else { "value import" };
         f.rewrites.push(format!(
-            "moved the React package hook into a client component at {}",
+            "moved the React package {reason} into a client component at {}",
             component.target
         ));
         f.set_text(format!("import ClientPage from {spec};\nexport default function Page() {{ return {markup}; }}\n"));
@@ -253,8 +269,38 @@ fn wrap_package_hook_pages(rep: &mut Report) {
     }
 }
 
+// KR8013: a named value imported from a local Preact module (e.g. a
+// notification helper) may still be needed after JSX islands were removed.
+// Render-only imports are already pruned. Package and type imports stay out.
+fn retains_preact_value(path: &str, source: &str, tiers: &krate_bundler::TierAnalyzer) -> bool {
+    use krate_frontend::{
+        graph::{BindingKind, ImportKind, module_info},
+        resolve::in_node_modules,
+    };
+    let alloc = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&alloc, source, oxc_span::SourceType::tsx()).parse();
+    !parsed.diagnostics.has_errors()
+        && module_info(&parsed.program, source, path)
+            .imports
+            .iter()
+            .any(|edge| {
+                edge.kind == ImportKind::Static
+                    && !edge.type_only
+                    && !edge.elided
+                    && edge.value_bindings().any(|b| {
+                        b.kind == BindingKind::Named
+                            && b.imported.starts_with(|c: char| c.is_ascii_lowercase())
+                    })
+                    && tiers.resolve(path, &edge.specifier).is_some_and(|target| {
+                        !in_node_modules(&target)
+                            && krate_bundler::tiers::is_script(&target)
+                            && tiers.module_tier(&target) == krate_bundler::Tier::Preact
+                    })
+            })
+}
+
 // Leave prop forwarding, async components and extra exports to the author.
-fn split_package_page(src: &str) -> Option<(String, &str)> {
+fn split_package_page(src: &str, app_router: bool) -> Option<(String, &str)> {
     use oxc_ast::ast::{
         ExportDefaultDeclarationKind, Expression, JSXChild, JSXElementName, Statement,
     };
@@ -270,9 +316,22 @@ fn split_package_page(src: &str) -> Option<(String, &str)> {
     if parsed.diagnostics.has_errors() {
         return None;
     }
+    if app_router
+        && !parsed
+            .program
+            .directives
+            .iter()
+            .any(|d| d.directive == "use client")
+    {
+        return None;
+    }
     let mut body = None;
     for stmt in &parsed.program.body {
         match stmt {
+            Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_)
+            | Statement::FunctionDeclaration(_)
+                if app_router => {}
             Statement::ImportDeclaration(_)
             | Statement::VariableDeclaration(_)
             | Statement::EmptyStatement(_) => {}
@@ -290,15 +349,15 @@ fn split_package_page(src: &str) -> Option<(String, &str)> {
         }
     }
     let body = body?;
-    // Implicit page tags are not globals in a Preact server render. Keep
-    // a literal, unconditional Head on the route. Decline other shapes so
-    // a failed prerender cannot silently become an empty client shell.
+    // The Preact shim supplies Image and Link during prerender and hydration.
+    // Keep a literal, unconditional Head on the route. Other implicit tags
+    // are unsafe to move because a failed prerender can leave an empty shell.
     let semantic = oxc_semantic::SemanticBuilder::new()
         .with_build_nodes(true)
         .build(&parsed.program)
         .semantic;
     let tags = krate_jseval::implicit_jsx_tags(&semantic);
-    if tags.is_empty() {
+    if tags.is_empty() || (app_router && tags.iter().all(|t| matches!(*t, "Image" | "Link"))) {
         return Some((src.to_owned(), ""));
     }
     let (Statement::ReturnStatement(ret), setup) = body.split_last()? else {
@@ -416,6 +475,83 @@ fn pages_router_package_hooks_need_a_separate_client_component() {
     }
     std::fs::create_dir_all(root.join("src/pages")).unwrap();
     std::fs::write(root.join("src/pages/_krate_index.ts"), "existing").unwrap();
+    assert_eq!(migrate(page).len(), 1);
+}
+
+#[test]
+fn app_router_splits_only_static_preact_client_entries() {
+    use super::types::PlannedFile;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let lib = root.join("node_modules/fake-alerts");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("package.json"),
+        r#"{"name":"fake-alerts","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(lib.join("index.js"), "export function useAlert(){return 2} export function notify(){} export function Bell(){return null}").unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join("src/pages")).unwrap();
+    std::fs::write(
+        root.join("alerts.ts"),
+        "export { notify } from 'fake-alerts'",
+    )
+    .unwrap();
+    std::fs::write(root.join("private.ts"), "import 'node:fs';").unwrap();
+    let migrate = |src: &str| {
+        std::fs::write(root.join("app/page.tsx"), src).unwrap();
+        let mut rep = Report {
+            root: root.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        rep.files.push(
+            PlannedFile::new(FileKind::Page, "app/page.tsx", "src/pages/index.tsx").with_content(
+                src.replace("../alerts", "../../alerts")
+                    .replace("../private", "../../private"),
+            ),
+        );
+        wrap_package_hook_pages(&mut rep, true);
+        rep.files
+    };
+    let page = r#""use client";
+import { useAlert } from 'fake-alerts';
+type Count = number;
+export default function Inbox() {
+    const n: Count = useAlert();
+    return <Link href="/all"><Image src="/mail.png" alt="Mail"/>{n}</Link>
+}"#;
+    let files = migrate(page);
+    assert_eq!(files.len(), 2);
+    assert!(files[0].text().contains("return <ClientPage />"));
+    assert_eq!(files[1].text(), page);
+    let with_value = r#""use client";
+import { useState } from 'react';
+import { Bell } from 'fake-alerts';
+import {notify} from '../alerts';
+export default function Inbox() {
+    const [n] = useState(1);
+    return <><Bell /><button onClick={send}>{n}</button></>
+}
+function send(){notify()}"#;
+    assert_eq!(migrate(with_value).len(), 2);
+    for excluded in [
+        page.replace("\"use client\";", ""),
+        page.replace("Inbox()", "Inbox(props)"),
+        page.replace("default function", "default async function"),
+        page.replace("type Count", "export type Count"),
+        page.replace("<Image ", "<Script "),
+        format!("{page}\nimport '../private';"),
+        with_value
+            .replace(
+                "import {notify} from '../alerts';",
+                "import type {notify} from '../alerts';",
+            )
+            .replace("notify()", ""),
+    ] {
+        assert_eq!(migrate(&excluded).len(), 1, "{excluded}");
+    }
+    std::fs::write(root.join("src/pages/_krate_index.jsx"), "occupied").unwrap();
     assert_eq!(migrate(page).len(), 1);
 }
 

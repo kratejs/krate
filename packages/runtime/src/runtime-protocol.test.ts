@@ -118,6 +118,18 @@ describe('owner-based context', () => {
     expect(krateContextGetter(Ctx)()).toBe('default');
   });
 
+  it('renders context shorthand through the current provider', () => {
+    const Ctx = createContext('default');
+    const child = document.createElement('span');
+    let current = '';
+    Ctx.Provider = props => {
+      current = props.value;
+      return props.children;
+    };
+    expect(Ctx({ value: 'live', children: child })).toBe(child);
+    expect(current).toBe('live');
+  });
+
   it('falls back to a stack provider', () => {
     const Ctx = createContext(1);
     let got: (() => number) | null = null;
