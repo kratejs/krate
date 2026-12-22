@@ -367,17 +367,40 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         "export {{ resolveMetadata as __krateResolveMetadata, renderMetadataTags as __krateRenderMetadataTags }} from \"@krate/runtime/server\";\nexport const __krateMetadata = [{}];\n",
         segments.join(", ")
     ));
-    let mut tree = "jsx(Page, props)".to_owned();
+    // The browser finds what an error page replaces by these marks.
+    if !p.errors.is_empty() {
+        out.push_str(&format!(
+            "function KrateSegment({{ n, children }}) {{\n  return [{{ __raw: `{}` }}, children, {{ __raw: {:?} }}];\n}}\n",
+            krate_renderer::html::error_open(0).replace('0', "${n}"),
+            krate_renderer::html::ERROR_CLOSE
+        ));
+    }
+    let marked = |layouts: usize, mut tree: String| {
+        for (n, _) in p
+            .errors
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.layouts == layouts)
+        {
+            tree = format!("jsx(KrateSegment, {{ n: {n}, children: {tree} }})");
+        }
+        tree
+    };
+    let mut tree = marked(p.page.layouts.len(), "jsx(Page, props)".to_owned());
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
         out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
-        tree = format!(
-            "jsx({}, {{ children: {tree}{} }})",
-            crate::app::layout_ref(p, i),
-            if p.layout_params.get(i).copied().unwrap_or(false) {
-                ", params: props.params ?? {}"
-            } else {
-                ""
-            }
+        tree = marked(
+            i,
+            format!(
+                "jsx({}, {{ children: {tree}{} }})",
+                crate::app::layout_ref(p, i),
+                if p.layout_params.get(i).copied().unwrap_or(false) {
+                    ", params: props.params ?? {}"
+                } else {
+                    ""
+                }
+            ),
         );
     }
     out.push_str(&format!(
@@ -388,19 +411,21 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         // around it.
         let mut around = String::new();
         for i in 0..p.page.layouts.len() {
-            around.push_str(&format!(
-                "  if (n > {at}) tree = jsx({}, {{ children: tree{} }});\n",
-                crate::app::layout_ref(p, p.page.layouts.len() - 1 - i),
-                if p.layout_params.get(p.page.layouts.len() - 1 - i).copied().unwrap_or(false) {
+            let at = p.page.layouts.len() - 1 - i;
+            let layout = format!(
+                "jsx({}, {{ children: tree{} }})",
+                crate::app::layout_ref(p, at),
+                if p.layout_params.get(at).copied().unwrap_or(false) {
                     ", params: props.params ?? {}"
                 } else {
                     ""
-                },
-                at = p.page.layouts.len() - 1 - i,
-            ));
+                }
+            );
+            around.push_str(&format!("  if (n > {at}) tree = {};\n", marked(at, layout)));
         }
         out.push_str(&format!(
-            "function __krateIn(props, n) {{\n  let tree = jsx(Page, props);\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return await renderToStringAsync(__krateIn(props, n));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
+            "function __krateIn(props, n) {{\n  let tree = {};\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return await renderToStringAsync(__krateIn(props, n));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
+            marked(p.page.layouts.len(), "jsx(Page, props)".to_owned()),
             p.page.layouts.len()
         ));
     }

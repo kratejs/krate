@@ -258,6 +258,35 @@ async fn a_failed_page_shows_its_errors_and_recovers() {
     assert!(!root.join(".krate/dev-server.json").exists());
 }
 
+/// Fixed by an edit, a page no tab shows builds without a request, so the
+/// terminal can say that it works again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_page_without_a_tab_recovers_with_the_edit() {
+    if !prerequisites() {
+        return;
+    }
+    let page =
+        |body: &str| format!("export default function P() {{ return <main>{body}</main>; }}\n");
+    let dir = project(&[("src/pages/index.tsx", &page("<h1>x</h2>"))]);
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.get("/").await.status, 500);
+    // What the page's builds were, by the log.
+    let logged = |want: usize, text: &'static str| {
+        let dev = &dev;
+        eventually(WAIT, move || async move {
+            let logs = dev.get("/__krate/dev/logs?since=0").await.body;
+            logs.matches(text).count() == want
+        })
+    };
+    assert!(logged(1, "\"failed / (").await);
+    write(&dev.root, "src/pages/index.tsx", &page("<h1>y</h2>"));
+    assert!(logged(2, "\"failed / (").await);
+    write(&dev.root, "src/pages/index.tsx", &page("<h1>works</h1>"));
+    assert!(logged(1, "\"built / (").await);
+    assert!(dev.get("/").await.body.contains("works"));
+    dev.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_time_pages_and_api_routes_run_in_dev() {
     if !prerequisites() {

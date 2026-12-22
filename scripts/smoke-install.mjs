@@ -332,11 +332,12 @@ async function main() {
 
       const viaNpx = run('npx', ['--no', 'krate', 'version'], app);
       if (!viaNpx.includes(version)) fail(`npx krate version printed ${viaNpx.trim()}, expected ${version}`);
-      // The wrapper has no list of commands: a bare krate is the compiler's help.
+      // The wrapper has no list of commands: a bare krate is the compiler's help
+      // (and the exit code, in words).
       const bare = spawnSync(binary, [], { cwd: app, encoding: 'utf8' });
       const wrapped = spawnSync(process.execPath, [join(app, 'node_modules', '@krate', 'core', 'bin', 'krate.js')], { cwd: app, encoding: 'utf8' });
       const text = (r) => r.stdout + r.stderr;
-      if (text(wrapped) !== text(bare) || wrapped.status !== bare.status) fail(`krate without a command differs from the compiler's help (exit ${wrapped.status}, expected ${bare.status}):\n${text(wrapped)}`);
+      if (!text(wrapped).includes(text(bare)) || wrapped.status !== bare.status) fail(`krate without a command differs from the compiler's help (exit ${wrapped.status}, expected ${bare.status}):\n${text(wrapped)}`);
       for (const name of ['init', 'create']) if (!new RegExp(`\\b${name}\\b`).test(text(bare))) fail(`the help of krate does not list ${name}`);
       run('npx', ['--no', 'krate', 'build'], app);
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);

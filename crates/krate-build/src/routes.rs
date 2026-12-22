@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use krate_bundler::app::ErrorBoundary;
 use krate_diag::Diagnostic;
 
 use crate::site::{SegmentKind as ParamKind, segment_param};
@@ -48,6 +49,8 @@ pub struct RouteFile {
     pub pattern: String,
     /// Layouts, outermost first.
     pub layouts: Vec<PathBuf>,
+    /// The error pages that catch what the page throws, outermost first.
+    pub errors: Vec<ErrorBoundary>,
 }
 
 impl RouteFile {
@@ -85,6 +88,9 @@ pub struct Scan {
 
 const SCRIPT_EXTENSIONS: &[&str] = &["tsx", "jsx", "ts", "js"];
 const LAYOUT_NAMES: &[&str] = &["_layout.tsx", "_layout.ts", "_layout.jsx", "_layout.js"];
+/// Error pages that are also boundaries in the browser. A 500.tsx is only
+/// the server's page.
+const ERROR_NAMES: &[&str] = &["error.tsx", "error.ts", "error.jsx", "error.js"];
 fn status_of(base: &str) -> Option<u16> {
     Some(match base {
         "404" | "not-found" => 404,
@@ -105,7 +111,7 @@ pub fn scan(pages_dir: &Path) -> Scan {
     walk(pages_dir, &mut files);
     files.sort();
     let mut out = Scan::default();
-    let mut layouts = HashMap::new();
+    let mut segments = HashMap::new();
     for f in files {
         let rel_path = f.strip_prefix(pages_dir).unwrap_or(&f);
         let rel_full = rel_path.to_string_lossy().replace('\\', "/");
@@ -188,16 +194,25 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 url_of(r)
             }
         };
-        let layouts = f
+        let Segment {
+            layouts,
+            mut errors,
+        } = f
             .parent()
-            .map(|dir| layouts_of(dir, pages_dir, &mut layouts))
+            .map(|dir| segment_of(dir, pages_dir, &mut segments))
             .unwrap_or_default();
+        // An error page renders outside its own boundary: what it throws
+        // goes to the next one up.
+        if kind == PageKind::Status(500) {
+            errors.retain(|e| e.source.parent() != f.parent());
+        }
         out.routes.push(RouteFile {
             source: f,
             rel,
             kind,
             pattern,
             layouts,
+            errors,
         });
     }
     // Two files for one URL (index.tsx and home.tsx, about.tsx and
@@ -266,30 +281,36 @@ pub(crate) fn entry_is_dir(e: &std::fs::DirEntry) -> bool {
     }
 }
 
-/// `_layout` files from the pages directory down to `dir`. The files of
-/// one directory share them, so each directory is looked up once.
-fn layouts_of(
-    dir: &Path,
-    pages_dir: &Path,
-    known: &mut HashMap<PathBuf, Vec<PathBuf>>,
-) -> Vec<PathBuf> {
-    if let Some(l) = known.get(dir) {
-        return l.clone();
+/// What wraps the pages of a directory.
+#[derive(Clone, Default)]
+struct Segment {
+    layouts: Vec<PathBuf>,
+    errors: Vec<ErrorBoundary>,
+}
+
+/// The `_layout` and `error` files from the pages directory down to `dir`.
+/// The files of one directory share them, so each directory is looked up
+/// once. An error page is inside the layout next to it.
+fn segment_of(dir: &Path, pages_dir: &Path, known: &mut HashMap<PathBuf, Segment>) -> Segment {
+    if let Some(s) = known.get(dir) {
+        return s.clone();
     }
-    let mut layouts = match dir.parent() {
+    let mut segment = match dir.parent() {
         Some(parent) if dir != pages_dir && dir.starts_with(pages_dir) => {
-            layouts_of(parent, pages_dir, known)
+            segment_of(parent, pages_dir, known)
         }
-        _ => Vec::new(),
+        _ => Segment::default(),
     };
-    layouts.extend(
-        LAYOUT_NAMES
-            .iter()
-            .map(|n| dir.join(n))
-            .find(|p| p.is_file()),
-    );
-    known.insert(dir.to_path_buf(), layouts.clone());
-    layouts
+    let find = |names: &[&str]| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    segment.layouts.extend(find(LAYOUT_NAMES));
+    if let Some(source) = find(ERROR_NAMES) {
+        segment.errors.push(ErrorBoundary {
+            layouts: segment.layouts.len(),
+            source,
+        });
+    }
+    known.insert(dir.to_path_buf(), segment.clone());
+    segment
 }
 
 /// The layouts of the pages directory's root (a generated page that asks
@@ -601,10 +622,64 @@ mod tests {
         );
         assert_eq!(s.markdown.len(), 1);
         assert_eq!(s.skipped.len(), 3);
+        // The error page is around the pages of its directory, inside the
+        // layout there, and not around itself.
+        let errors: Vec<usize> = s.routes.iter().map(|r| r.errors.len()).collect();
+        assert_eq!(errors, [0, 0, 0, 1, 0, 1, 0, 0]);
+        assert_eq!(
+            s.routes[5].errors,
+            [ErrorBoundary {
+                layouts: 2,
+                source: dir.join("blog/error.tsx"),
+            }]
+        );
         let blog_error = &s.routes[4];
         assert_eq!(blog_error.html_file("/blog"), "blog/500.html");
         assert_eq!(s.routes[1].html_file("/"), "404.html");
         assert_eq!(s.routes[2].html_file("/about"), "about/index.html");
+    }
+
+    /// Go's findRouteStack: from the inside out, an error page outside its
+    /// own boundary but inside the ones above; 500.tsx is only a page.
+    #[test]
+    fn error_boundaries_of_nested_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        for f in [
+            "error.tsx",
+            "a/_layout.tsx",
+            "a/error.jsx",
+            "a/not-found.tsx",
+            "a/b/500.tsx",
+            "a/b/index.tsx",
+        ] {
+            let p = tmp.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let s = scan(tmp.path());
+        let got: Vec<(&str, Vec<(usize, String)>)> = s
+            .routes
+            .iter()
+            .map(|r| {
+                let of = |e: &ErrorBoundary| {
+                    let rel = e.source.strip_prefix(tmp.path()).unwrap();
+                    (e.layouts, rel.to_string_lossy().replace('\\', "/"))
+                };
+                (r.rel.as_str(), r.errors.iter().map(of).collect())
+            })
+            .collect();
+        let root = (0, "error.tsx".to_owned());
+        let a = (1, "a/error.jsx".to_owned());
+        assert_eq!(
+            got,
+            [
+                ("a/b/500", vec![root.clone(), a.clone()]),
+                ("a/b/index", vec![root.clone(), a.clone()]),
+                ("a/error", vec![root.clone()]),
+                ("a/not-found", vec![root, a]),
+                ("error", vec![]),
+            ]
+        );
     }
 
     #[test]

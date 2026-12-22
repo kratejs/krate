@@ -1,6 +1,6 @@
 ---
 title: Recipes
-description: Working pieces to copy into an app - a list with create, edit and delete, a search kept in the URL, an empty state, a copy button, a photo upload and a dashboard.
+description: Working pieces to copy into an app - a list with create, edit and delete, a search kept in the URL, an empty state, a copy button, an upload and a dashboard.
 ---
 
 # Recipes

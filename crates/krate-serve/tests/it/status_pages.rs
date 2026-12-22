@@ -244,14 +244,23 @@ async fn status_pages_of_a_node_deploy_render_for_the_request() {
         "{html}"
     );
     assert!(is_digest(text_of(&html, "d")), "{html}");
-    // The layout fails: the error page without it.
-    let r = get(&url("/"), &[ann, ("x-fail", "1")]).await;
-    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
-    let html = r.text();
-    assert!(
-        !html.contains("Hello") && is_digest(text_of(&html, "d")),
-        "{html}"
-    );
+    // The layout fails: the error page without it, for any URL.
+    for path in ["/", "/nope/", "/gone/"] {
+        let r = get(&url(path), &[ann, ("x-fail", "1")]).await;
+        assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        assert_eq!(r.header("x-krate-error"), "render", "{path}");
+        assert_eq!(r.header("cache-control"), "no-store", "{path}");
+        let html = r.text();
+        assert!(
+            !html.contains("Hello") && is_digest(text_of(&html, "d")),
+            "{path}: {html}"
+        );
+    }
+    // A layout that sends the visitor to sign in does so everywhere.
+    let r = get(&url("/nope/"), &[("x-anon", "1")]).await;
+    assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(r.header("location"), "/login/");
+    assert_eq!(r.header("cache-control"), "no-store");
 }
 
 /// A page that only redirects has no JSX to know it by.

@@ -1690,8 +1690,25 @@ Method:
     `sidecar.mjs`; a prerendered error page has a placeholder for it
     (`krate_diag::ERROR_DIGEST`). An error page that takes `reset` or
     `retry` hydrates, and both reload. Tests: serve `status_pages`.
-    Deploy targets do the same through `segments[].dynamic`; there a
-    not-found page whose layout fails is still its prerendered file.
+    Deploy targets do the same through `segments[].dynamic`
+    (`server-handler.ts`): a not-found page whose layout fails is the 500
+    page there too, and one whose layout redirects is that redirect.
+  - `error.tsx` in the browser (Go's generated boundary layout):
+    `Page::errors` lists the error pages around a page, and the entry puts
+    `ErrorBoundary` of `js/error-boundary.js` around the content of each.
+    The HTML has `<!--krate:error:N-->` marks where that content is
+    (`Hooks::errors` in the static render, `KrateSegment` in server
+    bundles), so no element is added. A page without an entry has neither.
+    On async pages an island that fails replaces the segment around it, by
+    the same marks (Go catches nothing there), and `reset` reloads. The
+    boundary imports the runtime's owner tree from its own modules, not
+    through the `krate:runtime` facade, or every page would load it; the
+    hooks it sets in `signal.js` and `effects.js` are in the chunk all
+    pages share (+0.17 kB gzip for the other pages of such a site, nothing
+    for a site without `error.tsx`). onMount callbacks are caught too,
+    through `krateMountGate`. Preact and React islands keep their errors,
+    as in Go. Tests: serve `error_boundary`, routes `error_boundaries_of_
+    nested_directories`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,

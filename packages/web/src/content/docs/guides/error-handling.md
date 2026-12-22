@@ -242,19 +242,27 @@ export default function DashboardError({ error, reset }) {
 }
 ```
 
-`error` is always an object with `message` and `digest`, on the server and in the
-browser, in `krate dev`, `krate start` and a deployed server. The digest is empty
-when no render failed, for example when the file is opened directly.
+`error.tsx` also catches client-side errors below it: a component that throws
+while rendering, in an effect, or in a reactive update replaces the segment's
+content with this page while the layouts stay mounted, and `reset()` mounts the
+content again. Event-handler errors are not caught; handle them where they
+happen. Nested `error.tsx` files catch from the inside out, and an error page
+that fails hands the error to the next one up. An error inside a Preact or React
+island stays in that island.
 
-`error.tsx` answers for renders that fail on the server. An error thrown in the
-browser (while a component renders again, in an effect or in an event handler)
-does not show it: put an error boundary around the part that can fail. `reset()`
-therefore always loads the page again.
+`error` is always an object with `message` and `digest`, on the server and in the
+browser, in `krate dev`, `krate start` and a deployed server. For a render that
+failed on the server the message is generic and the digest names the failure in
+the log. For an error in the browser the message is the real one and the digest is
+empty; it is also empty when no render failed, for example when the file is
+opened directly.
 
 Under an [async layout](/docs/features/server-components/#async-layouts) the
 page renders per request, the error page too: a page
 that throws renders the error page inside the layout (status `500` with
-`Cache-Control: no-store`, a generic message and a `digest`), and `reset()` reloads the page.
+`Cache-Control: no-store`, a generic message and a `digest`). A client component
+that throws in the browser puts the error page in place of the segment there
+too. `reset()` reloads the page in both cases.
 `retry` is the same function under another name. When a layout itself fails, the
 error page renders without that layout and the ones inside it. The status is
 `500` then for every URL, also for one that would be a `404`.

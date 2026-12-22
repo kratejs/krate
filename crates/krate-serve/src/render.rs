@@ -571,7 +571,7 @@ pub async fn render_status(
     let r = match render_buffered(app, page, &Params::new(), &req, &shell).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("  [krate] rendering {}: {e}", page.route);
+            krate_diag::errln!("  [krate] rendering {}: {e}", page.route);
             return Ok(None);
         }
     };

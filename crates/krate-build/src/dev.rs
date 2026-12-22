@@ -699,6 +699,7 @@ impl DevSession {
                 slug: slug_of(&r.rel, ""),
                 source: r.source.clone(),
                 layouts: r.layouts.clone(),
+                errors: r.errors.clone(),
                 html_file: r.html_file(&r.pattern),
                 props: crate::error_props(r.kind),
                 pattern: None,
@@ -772,6 +773,7 @@ impl DevSession {
                 slug: slug_of(&r.rel, if dynamic && !template { path } else { "" }),
                 source: r.source.clone(),
                 layouts: r.layouts.clone(),
+                errors: r.errors.clone(),
                 html_file: r.html_file(&crate::routes::storable_path(&page_path)),
                 props,
                 pattern: dynamic.then(|| r.pattern.clone()),
@@ -1812,6 +1814,7 @@ mod tests {
             kind: PageKind::Page,
             pattern: p.into(),
             layouts: Vec::new(),
+            errors: Vec::new(),
         };
         let mut v = vec![
             r("/blog/[slug]"),

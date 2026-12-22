@@ -42,6 +42,7 @@ const PROVIDES: &[&str] = &[
     "attachOwner",
     "componentOwner",
     "krateHandleError",
+    "krateMountGate",
 ];
 
 /// Whether the compatibility module provides `name`.

@@ -457,12 +457,16 @@ pub fn format(fs: &[Finding], color: bool) -> String {
 
 /// "N error(s) - M warning(s)".
 pub fn summary(errors: usize, warnings: usize, color: bool) -> String {
+    const DIM: &str = "\x1b[90m";
     let st = Style(color);
+    // None of a kind is nothing to look at.
+    let count =
+        |n: usize, color, what| st.wrap(if n == 0 { DIM } else { color }, &format!("{n} {what}"));
     format!(
         "{}{}{}",
-        st.wrap("\x1b[91m", &format!("{errors} error(s)")),
-        st.wrap("\x1b[90m", " - "),
-        st.wrap("\x1b[33m", &format!("{warnings} warning(s)"))
+        count(errors, "\x1b[91m", "error(s)"),
+        st.wrap(DIM, " - "),
+        count(warnings, "\x1b[33m", "warning(s)")
     )
 }
 

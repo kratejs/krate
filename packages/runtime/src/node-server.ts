@@ -8,6 +8,7 @@
 // Range, Last-Modified), hands everything else to the handler, and drains
 // in-flight requests on SIGTERM/SIGINT.
 
+import { hostname } from "node:os";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -348,10 +349,19 @@ function appendVary(cur: unknown, value: string): string {
   return parts.join(", ");
 }
 
+/**
+ * The address to listen on: HOST, or a HOSTNAME someone chose. Docker sets
+ * HOSTNAME to the container's own name, which localhost does not reach.
+ */
+export function listenHost(env: Record<string, string | undefined>, machine: string): string {
+  if (env.HOST) return env.HOST;
+  return env.HOSTNAME && env.HOSTNAME !== machine ? env.HOSTNAME : "0.0.0.0";
+}
+
 /** Starts the HTTP server; resolves with the server once it listens. */
 export async function startNodeServer(opts: NodeServerOptions): Promise<http.Server> {
   const port = parseInt(process.env.PORT || "", 10) || opts.port || 3000;
-  const host = process.env.HOST || process.env.HOSTNAME || "0.0.0.0";
+  const host = listenHost(process.env, hostname());
   const server = http.createServer(async (req, res) => {
     try {
       const request = requestFromNode(req, opts.trustProxy);
