@@ -25,6 +25,21 @@ pub struct PageRoute {
     pub params: Vec<(String, RouteParam)>,
 }
 
+/// The start of a param's placeholder in a fallback template
+/// (`__KRATE_PARAM_id__`), which the server fills per request.
+pub const PARAM_PLACEHOLDER: &str = "__KRATE_PARAM_";
+
+impl PageRoute {
+    /// Whether the page is a dynamic route's fallback template: its params
+    /// are placeholders.
+    pub fn is_template(&self) -> bool {
+        self.params.iter().any(|(_, v)| match v {
+            RouteParam::One(s) => s.starts_with(PARAM_PLACEHOLDER),
+            RouteParam::Many(list) => list.iter().any(|s| s.starts_with(PARAM_PLACEHOLDER)),
+        })
+    }
+}
+
 /// One route param value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteParam {

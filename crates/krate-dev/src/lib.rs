@@ -21,6 +21,7 @@ pub mod devlog;
 pub mod endpoints;
 pub mod feed;
 pub mod hub;
+pub mod proxy;
 pub mod qr;
 pub mod sched;
 pub mod site;
@@ -339,6 +340,10 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     };
     let hub = Arc::new(hub::Hub::default());
     let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
+    let (proxy, problems) = proxy::Proxy::new(&opts.config);
+    for p in problems {
+        eprintln!("  {C_YELLOW}warning{C_RESET} {p}; the rule is ignored");
+    }
     let site = DevSite::new(
         session.clone(),
         hub.clone(),
@@ -349,6 +354,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             limits: opts.limits,
             slots,
             verbose: opts.verbose,
+            proxy,
         },
     );
     site.set_watcher(watcher);

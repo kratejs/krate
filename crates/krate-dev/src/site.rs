@@ -146,6 +146,7 @@ pub struct Inner {
     /// URL path to the entry key that answers it.
     resolved: Mutex<HashMap<String, Option<String>>>,
     server: ServerParts,
+    proxy: Option<crate::proxy::Proxy>,
     pub server_inputs: Mutex<BTreeSet<PathBuf>>,
     pub app: OnceLock<Weak<App>>,
     out: PathBuf,
@@ -189,6 +190,8 @@ pub struct SiteOptions {
     pub limits: Limits,
     pub slots: usize,
     pub verbose: bool,
+    /// `devServer.proxy`.
+    pub proxy: Option<crate::proxy::Proxy>,
 }
 
 impl DevSite {
@@ -200,6 +203,7 @@ impl DevSite {
             entries: Mutex::default(),
             resolved: Mutex::default(),
             server: opts.server,
+            proxy: opts.proxy,
             server_inputs: Mutex::new(opts.server_inputs),
             app: OnceLock::new(),
             out,
@@ -272,6 +276,7 @@ fn is_site_file(path: &str) -> bool {
             | "/llms-full.txt"
     ) || path.starts_with("/docs/data/")
         || path.starts_with("/docs/search/")
+        || path.starts_with("/docs/") && path.ends_with("/index.md")
         || is_metadata_file(path)
 }
 
@@ -2272,7 +2277,13 @@ impl Site for DevSite {
                 | "/__krate/open"
         ) || crate::devapi::is_endpoint(path);
         if !endpoint {
-            return Intercept::Pass(req);
+            let Some(proxy) = &self.0.proxy else {
+                return Intercept::Pass(req);
+            };
+            return match proxy.answer(req) {
+                Ok(answer) => Intercept::Answer(answer),
+                Err(req) => Intercept::Pass(req),
+            };
         }
         let inner = self.0.clone();
         Intercept::Answer(Box::pin(async move {
