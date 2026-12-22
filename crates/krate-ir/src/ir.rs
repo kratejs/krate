@@ -591,6 +591,9 @@ pub struct PageIr<'a> {
     /// build time, and neither the server nor a Suspense fallback fills
     /// them in.
     pub left_out: Vec<(String, Span)>,
+    /// The attributes the page's HTML is without, for the same reason: module
+    /// path, the value's span and the attribute ("..." for a spread).
+    pub left_out_attrs: Vec<(String, Span, String)>,
     /// Where the render read `process` or `import.meta`: module path and
     /// offset in it.
     pub env_reads: Vec<(String, u32)>,

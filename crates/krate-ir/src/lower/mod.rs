@@ -115,6 +115,7 @@ pub(crate) struct Lowerer<'a, 'm> {
     unknown_regions: Vec<(usize, Span)>,
     /// The ones nothing renders before the browser does.
     left_out: Vec<(usize, Span)>,
+    left_out_attrs: Vec<(usize, Span, String)>,
     host: Shared<'a>,
     frames: Vec<Frame<'a>>,
     next_slot: u32,
@@ -319,6 +320,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             exports,
             unknown_regions: Vec::new(),
             left_out: Vec::new(),
+            left_out_attrs: Vec::new(),
             evaluator,
             host,
             frames: Vec::new(),
@@ -692,6 +694,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .iter()
                 .map(|&(m, span)| (self.mods[m].path.to_owned(), span))
                 .collect(),
+            left_out_attrs: self
+                .left_out_attrs
+                .drain(..)
+                .map(|(m, span, name)| (self.mods[m].path.to_owned(), span, name))
+                .collect(),
             env_reads: self
                 .evaluator
                 .env_reads()
@@ -856,6 +863,21 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         if self.runtime_depth == 0 && self.suspense.is_empty() && !self.left_out.contains(&(m, span))
         {
             self.left_out.push((m, span));
+        }
+    }
+
+    /// [`Lowerer::leave_out`] for the value of an attribute.
+    pub(crate) fn leave_out_attr(&mut self, span: Span, name: &str) {
+        self.unresolved += 1;
+        let Some(m) = self.frames.last().map(|f| f.module) else {
+            return;
+        };
+        let left = (m, span, name.to_owned());
+        if self.runtime_depth == 0
+            && self.suspense.is_empty()
+            && !self.left_out_attrs.contains(&left)
+        {
+            self.left_out_attrs.push(left);
         }
     }
 

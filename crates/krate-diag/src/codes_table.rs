@@ -857,7 +857,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR8011",
         title: "Expression has no build-time value and no client binding",
-        explanation: "The compiler could not compute the value of this expression while building the page (it calls a function it cannot see into, reads an unsupported built-in, or depends on data that only exists at runtime) and the component has no client code that could fill it in, so the page renders it as empty text. Move the value into component state or an effect, compute it from values the build can see, or make the component interactive so the browser evaluates it.",
+        explanation: "The compiler could not compute the value of this expression while building the page (it calls a function it cannot see into, reads an unsupported built-in, or depends on data that only exists at runtime) and the component has no client code that could fill it in, so the page renders it as empty text. Move the value into component state or an effect, compute it from values the build can see, or make the component interactive so the browser evaluates it. Content and attributes of a component with client code are reported when only the browser can compute them (they read `location`, say): the page's HTML is without them until the script has run, so a reader without JavaScript and a search engine never see them. Start from a value the build can compute, and read the browser's in an effect.",
     },
     CodeInfo {
         code: "KR8012",

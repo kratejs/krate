@@ -506,3 +506,39 @@ export default function Page() { return <main><NativeSelect options={OPTIONS} />
         "<main><select><option value=\"a\">A</option></select><select><option value=\"x\">x</option></select></main>"
     );
 }
+
+/// So is an attribute the build has no value for, by its name.
+#[test]
+fn attributes_left_out_of_the_html_are_listed() {
+    let left_out = |body: &str| {
+        let src = format!(
+            "import {{ useState, useRef }} from 'react';\nconst here = () => location.href;\nfunction Link(props) {{ return <a {{...props}}>x</a>; }}\nexport default function Page() {{ const [n, set] = useState(1); const r = useRef(null); return <main>{body}</main>; }}"
+        );
+        let ctx = context();
+        let alloc = oxc_allocator::Allocator::default();
+        let module = krate_ir::Module::parse(&alloc, "page.tsx", &src, &ctx.tiers).expect("parse");
+        let ir = krate_ir::compile_page(&ctx, &alloc, &module, &[]).expect("compile");
+        ir.left_out_attrs
+            .iter()
+            .map(|(_, s, name)| format!("{name}={}", s.source_text(&src)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        left_out(
+            "<a href={here()} className={n ? 'a' : 'b'} title={undefined} ref={r} onClick={() => set(location.href)}/>"
+        ),
+        ["href=here()"]
+    );
+    assert_eq!(
+        left_out("<p style={{ width: innerWidth }} hidden={n > 5} data-w={innerWidth}/>"),
+        ["style={ width: innerWidth }", "data-w=innerWidth"]
+    );
+    assert_eq!(
+        left_out(
+            "<input value={location.hash}/><select value={location.hash}><option>a</option></select>"
+        ),
+        ["value=location.hash", "value=location.hash"]
+    );
+    // Through a component: where the element is written.
+    assert_eq!(left_out("<Link href={here()}/>"), ["href=props"]);
+}

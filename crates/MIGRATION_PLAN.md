@@ -491,6 +491,7 @@ intact and serve as the live compatibility oracle throughout the migration.
     component, changes nothing else (`interp/lazy.rs`).
   - `PageIr::left_out` lists content with no value at build time that waits
     for the browser; the build reports it (KR8011).
+    `left_out_attrs` is the same for attributes.
   - `?raw` and `?url` imports are modules of their own (the file's path with
     the query, `resolve::data_query`), constants in pages, islands, Node
     bundles and dev; JSON has its keys as named exports

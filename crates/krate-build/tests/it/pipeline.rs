@@ -1743,6 +1743,38 @@ fn after_build_reads_the_staged_output() {
     );
 }
 
+/// KR8011 names an attribute the HTML lacks, as it names content.
+#[test]
+fn attributes_without_a_build_time_value_warn() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("attr-warn");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { createSignal } from '@krate/runtime';\nexport default function P() {\n  const [n, set] = createSignal(0);\n  return <main onClick={() => set(n() + 1)}>\n    <a href={location.origin + '/x'} class={n() ? 'on' : 'off'}>x</a>\n    {location.host}\n  </main>;\n}\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let found: Vec<String> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8011")
+        .map(|d| format!("{}:{} {}", d.line, d.col, d.message.split(':').next().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "5:14 the `href` attribute is missing from the page's HTML",
+            "6:6 `location.host` is missing from the page's HTML",
+        ]
+    );
+}
+
 /// KR8310 is about what the browser and the static HTML get, not about the
 /// modules a page can reach: server code behind barrels that a layout and
 /// client components share is quiet, a read that ships or that the static

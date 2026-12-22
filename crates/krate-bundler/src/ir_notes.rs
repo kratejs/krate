@@ -104,7 +104,12 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
             out.push(d);
         }
     }
-    for (module, span) in &ir.left_out {
+    let content = ir.left_out.iter().map(|(module, span)| (module, span, None));
+    let attrs = ir
+        .left_out_attrs
+        .iter()
+        .map(|(module, span, name)| (module, span, Some(name.as_str())));
+    for (module, span, attr) in content.chain(attrs) {
         let Some((line, col, text)) = at(set, module, *span) else {
             continue;
         };
@@ -122,11 +127,20 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
         if short.chars().count() > 60 {
             short = short.chars().take(57).collect::<String>() + "...";
         }
+        let what = match attr {
+            None => format!("`{short}` is missing from the page's HTML: it has"),
+            Some("...") => {
+                format!("the attributes of `{short}` are missing from the page's HTML: it has")
+            }
+            Some(name) => {
+                format!("the `{name}` attribute is missing from the page's HTML: `{short}` has")
+            }
+        };
         let w = warn(
             module,
             (line, col),
             "KR8011",
-            format!("`{short}` is missing from the page's HTML: it has no value at build time, so it only appears once the browser has run the page's script"),
+            format!("{what} no value at build time, so it only appears once the browser has run the page's script"),
             "compute it from values the build can run (constants, props, project functions that read no browser globals), or start from a value and read the browser's in an effect",
         );
         if !out.contains(&w) {
