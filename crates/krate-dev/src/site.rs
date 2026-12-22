@@ -1606,6 +1606,7 @@ impl Inner {
     /// (its source was deleted or renamed): the file server would answer
     /// with it. Files a plugin wrote stay.
     fn drop_page_file(&self, path: &str) {
+        let path = &*krate_build::routes::storable_path(path);
         let key = format!("{}/index.html", path.trim_matches('/'));
         let key = key.trim_start_matches('/');
         if !self.written.lock().expect("written pages").remove(key) {
@@ -2212,7 +2213,8 @@ impl Site for DevSite {
     }
 
     fn resolve(&self, path: &str) -> Option<Resolved> {
-        for dir in [&self.0.out, &self.0.public] {
+        let stored = krate_build::routes::storable_path(path);
+        for (dir, path) in [(&self.0.out, &*stored), (&self.0.public, path)] {
             let Some(file) = krate_serve::files::safe_join(dir, path) else {
                 continue;
             };
@@ -2232,7 +2234,7 @@ impl Site for DevSite {
             }
         }
         if !path.ends_with('/') && !krate_serve::url::is_file_like(path) {
-            let html = krate_serve::files::safe_join(&self.0.out, path)?.with_extension("html");
+            let html = krate_serve::files::safe_join(&self.0.out, &stored)?.with_extension("html");
             if html.is_file() {
                 return Some(Resolved::File(html));
             }

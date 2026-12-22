@@ -669,7 +669,7 @@ export function Content(props: { value?: string; children?: any }) {
 
     #[test]
     fn parts_and_roots_are_rewritten() {
-        let out = lower("tabs.tsx", TABS).expect("rewritten");
+        let out = lower("tabs.tsx", "tabs.tsx", TABS).expect("rewritten");
         assert!(out.contains("__krateCssScope as $krateCssScope"), "{out}");
         assert!(
             out.contains("$krateCssScope(createCSSChoice<string>('', { as: 'tabs' }), {"),
@@ -718,7 +718,7 @@ export function A(props) {
   const s = Ctx.use();
   return <div {...s.panel('a')}><button {...s.close()}>x</button><i {...other.trigger()} /></div>;
 }"#;
-        let out = lower("a.tsx", src).expect("rewritten");
+        let out = lower("a.tsx", "a.tsx", src).expect("rewritten");
         assert!(
             out.contains("<label {...s.$close()} class={s.$closeCls(undefined)}>x</label>"),
             "{out}"
@@ -737,7 +737,7 @@ export default function Level() {
     <button type="button" {...level.trigger(2)}>2</button></section>;
 }
 "#;
-        let out = lower("level.tsx", src).unwrap();
+        let out = lower("level.tsx", "level.tsx", src).unwrap();
         assert!(
             out.contains(r#""o":["0","1","2","3"]"#) && out.contains(r#""k":"range""#),
             "{out}"
@@ -775,7 +775,7 @@ export default function Level() {
 
     #[test]
     fn modules_without_scopes_are_left_alone() {
-        assert!(lower("a.tsx", "export const a = 1;").is_none());
-        assert!(lower("a.tsx", "import {x} from '@krate/runtime';\nconst o = {}; export const A = () => <b {...o.trigger()} />;").is_none());
+        assert!(lower("a.tsx", "a.tsx", "export const a = 1;").is_none());
+        assert!(lower("a.tsx", "a.tsx", "import {x} from '@krate/runtime';\nconst o = {}; export const A = () => <b {...o.trigger()} />;").is_none());
     }
 }
