@@ -1,5 +1,5 @@
-// createResource with options: shared cache entries, initial data and
-// retries.
+// createResource with options: shared cache entries, initial data,
+// retries and automatic refetches.
 //
 // resource.ts calls optionResource only when a call passes options. A build
 // whose code never does leaves this module and that call out, so a plain
@@ -38,6 +38,12 @@ export interface ResourceOptions<T = any> {
    * other than 408 and 429.
    */
   retry?: number | ((error: unknown, failures: number) => boolean | number);
+  /** Requests data older than `staleTime` when the visitor comes back to the page. */
+  refetchOnFocus?: boolean;
+  /** Requests data older than `staleTime` when the network comes back. */
+  refetchOnReconnect?: boolean;
+  /** Requests the data this long after the last request, in ms; not while the tab is hidden. */
+  refetchInterval?: number;
 }
 
 /** Boxed, so that undefined is a value a fetcher may return. */
@@ -108,6 +114,44 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Runs a reader's automatic refetches; returns the function that stops them. */
+function watch(entry: Entry<any>, reader: Reader<any>): () => void {
+  const { refetchOnFocus, refetchOnReconnect, refetchInterval: every } = reader.options;
+  const stop: Array<() => void> = [];
+  const on = (target: EventTarget, type: string, fn: () => void): void => {
+    target.addEventListener(type, fn);
+    stop.push(() => target.removeEventListener(type, fn));
+  };
+  const visible = (): boolean => document.visibilityState !== 'hidden';
+  const refresh = (): void => {
+    if (visible() && !entry.request && entry.old(reader)) entry.load(true);
+  };
+  if (refetchOnFocus) {
+    on(window, 'focus', refresh);
+    on(document, 'visibilitychange', refresh);
+  }
+  if (refetchOnReconnect) on(window, 'online', refresh);
+  if (every && every > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let ended = false;
+    const tick = (): void => {
+      clearTimeout(timer);
+      if (ended || !visible()) return;
+      const left = entry.at + every - Date.now();
+      if (left <= 0 && !entry.request) entry.load(true);
+      if (entry.request) void entry.request.then(tick);
+      else timer = setTimeout(tick, Math.min(left, MAX_TIMER));
+    };
+    on(document, 'visibilitychange', tick);
+    stop.push(() => {
+      ended = true;
+      clearTimeout(timer);
+    });
+    tick();
+  }
+  return () => stop.forEach((fn) => fn());
+}
+
 /** The data of one key (or of one resource without a key) and its request. */
 class Entry<T> {
   readers = new Set<Reader<T>>();
@@ -158,7 +202,7 @@ class Entry<T> {
     clearTimeout(this.timer);
     this.readers.add(reader);
     if (force) this.load(false);
-    else if (!this.request && this.stale(reader)) this.load(true);
+    else if (!this.request && (!this.box || this.old(reader))) this.load(true);
   }
 
   leave(reader: Reader<T>): void {
@@ -188,8 +232,9 @@ class Entry<T> {
     return null;
   }
 
-  private stale(reader: Reader<T>): boolean {
-    return !this.box || Date.now() - this.at >= (reader.options.staleTime ?? 5000);
+  /** Whether the last request is longer ago than the reader's staleTime. */
+  old(reader: Reader<T>): boolean {
+    return Date.now() - this.at >= (reader.options.staleTime ?? 5000);
   }
 
   private drop(): void {
@@ -305,8 +350,12 @@ export function optionResource<T, S>(
     current = next;
     setEntry(next);
     const reader: Reader<T> = { fetch: (signal) => fetcher(src, { signal }), options };
-    onCleanup(() => next.leave(reader));
     next.join(reader, forced);
+    const stop = watch(next, reader);
+    onCleanup(() => {
+      stop();
+      next.leave(reader);
+    });
   };
   // A server render has no effects to clean up after it and shares nothing
   // between requests: it shows the resource before its first request.

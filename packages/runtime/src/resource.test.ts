@@ -443,6 +443,108 @@ describe('retry', () => {
   });
 });
 
+describe('automatic refetch', () => {
+  let hidden = false;
+  const show = async (visible: boolean) => {
+    hidden = !visible;
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (visible) window.dispatchEvent(new Event('focus'));
+    await flush();
+  };
+  beforeEach(() => {
+    hidden = false;
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => (hidden ? 'hidden' : 'visible'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Counts requests; each takes 100 ms. */
+  const counted = () => {
+    const c = { n: 0 };
+    const fetcher = () => new Promise<number>((ok) => setTimeout(() => ok(++c.n), 100));
+    return { c, fetcher };
+  };
+
+  it('does nothing unless asked', async () => {
+    const { c, fetcher } = counted();
+    mount(() => createResource(undefined, fetcher, { key: 'k' }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await show(true);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(c.n).toBe(1);
+  });
+
+  it('refetches on focus and reconnect once the data is old enough', async () => {
+    const { c, fetcher } = counted();
+    const [[r], unmount] = mount(() =>
+      createResource(undefined, fetcher, { refetchOnFocus: true, refetchOnReconnect: true, staleTime: 2000 }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    await show(true);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(c.n).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await show(false);
+    expect(r.state).toBe('ready');
+    await show(true);
+    expect([r.state, r.loading]).toEqual(['refreshing', false]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r()).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r()).toBe(3);
+    unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await show(true);
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(c.n).toBe(3);
+  });
+
+  it('polls, pauses in a hidden tab and catches up when it is shown', async () => {
+    const { c, fetcher } = counted();
+    const [, unmount] = mount(() => createResource(undefined, fetcher, { refetchInterval: 1000 }));
+    await vi.advanceTimersByTimeAsync(100 + 1100 * 3);
+    expect(c.n).toBe(4);
+    await show(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(c.n).toBe(4);
+    await show(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(c.n).toBe(5);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(c.n).toBe(6);
+    unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(c.n).toBe(6);
+  });
+
+  it('goes on polling after a failure', async () => {
+    let n = 0;
+    const [[r]] = mount(() =>
+      createResource(undefined, async () => (++n === 2 ? Promise.reject(new Error('x')) : n), { refetchInterval: 1000 }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([r(), r.state]).toEqual([1, 'error']);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([r(), r.state]).toEqual([3, 'ready']);
+  });
+
+  it('shares the polling of resources with the same key', async () => {
+    const { c, fetcher } = counted();
+    const use = () => createResource(undefined, fetcher, { key: 'k', refetchInterval: 1000 });
+    mount(use);
+    await vi.advanceTimersByTimeAsync(500);
+    mount(use);
+    await vi.advanceTimersByTimeAsync(600 + 1100 * 2);
+    expect(c.n).toBe(3);
+  });
+});
+
 describe('Suspense', () => {
   it('suspends the boundary only while there is nothing to show', async () => {
     const suspended: unknown[] = [];

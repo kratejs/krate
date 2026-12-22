@@ -476,6 +476,9 @@ createResource(source, fetcher, {
   initialData: user,  // start with this data: no loading state, no first request
   refreshInitialData: false, // true: request it once in the background
   retry: 3,           // or (error, failures) => boolean | ms
+  refetchOnFocus: true,      // when older than staleTime
+  refetchOnReconnect: true,  // when older than staleTime
+  refetchInterval: 30000,    // ms after the last request; paused in hidden tabs
 })
 
 invalidateResources('user')  // request again (or forget) every matching entry

@@ -332,6 +332,21 @@ far, and returns `true`, `false` or the wait in ms:
 retry: (error, failures) => failures < 5 && 200 * failures
 ```
 
+### Keep data fresh
+
+```tsx
+createResource(undefined, fetchOrders, {
+  refetchOnFocus: true,      // the visitor comes back to the page
+  refetchOnReconnect: true,  // the network comes back
+  refetchInterval: 30_000,   // 30 seconds after the last request
+});
+```
+
+These run in the background: `loading` stays false and `state` is
+`'refreshing'`. Focus and reconnect only request data older than `staleTime` (5
+seconds unless you set it). The interval stops while the tab is hidden and
+catches up when it is shown. Resources with the same key share these requests.
+
 ## Other request-time concerns
 
 Per-request redirects and headers are handled by `middleware.ts`, which runs
