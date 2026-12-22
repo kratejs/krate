@@ -1,26 +1,22 @@
 import './label.css';
+import type { NativeLabelProps } from '../native';
 
-export interface LabelProps {
+/** Every attribute and event of `<label>` is accepted and put on the element. */
+export interface LabelProps extends NativeLabelProps {
   children?: any;
-  htmlFor?: string;
   disabled?: boolean;
   required?: boolean;
-  /** Extra classes for the root element. */
-  class?: string;
-  /** Alias of `class`. */
-  className?: string;
-  id?: string;
 }
 
 export function Label(props: LabelProps) {
+  const { disabled, required, class: cls, className, children, ...rest } = props;
   return (
     <label
-      class={"krate-label" + (props.disabled ? " krate-label-disabled" : "") + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-      id={props.id}
-      htmlFor={props.htmlFor || ""}
+      {...rest}
+      class={"krate-label" + (disabled ? " krate-label-disabled" : "") + (cls ? " " + cls : "") + (className ? " " + className : "")}
     >
-      {props.children}
-      {props.required ? <span class="krate-label-required">*</span> : null}
+      {children}
+      {required ? <span class="krate-label-required">*</span> : null}
     </label>
   );
 }

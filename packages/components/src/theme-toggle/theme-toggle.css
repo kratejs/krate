@@ -1,0 +1,77 @@
+/* Native controls and scrollbars follow the chosen theme too. */
+:where(:root[data-theme='dark']) { color-scheme: dark; }
+:where(:root[data-theme='light']) { color-scheme: light; }
+
+.krate-theme-toggle {
+  display: inline-flex;
+}
+/* The theme script sets the attribute, so this hides it without JavaScript. */
+:root:not([data-theme-choice]) .krate-theme-toggle {
+  visibility: hidden;
+}
+.krate-theme-options {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--krate-border, #e5e5e5);
+  border-radius: 999px;
+  background: var(--krate-surface, #f5f5f5);
+}
+.krate-theme-option,
+.krate-theme-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--krate-text-muted, #636363);
+  cursor: pointer;
+}
+.krate-theme-button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--krate-border, #e5e5e5);
+  border-radius: var(--krate-radius-sm, 6px);
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-theme-option:hover,
+.krate-theme-button:hover {
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-theme-button:hover {
+  background: var(--krate-surface-hover, #e5e5e5);
+}
+.krate-theme-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.krate-theme-option:has(.krate-theme-input:focus-visible),
+.krate-theme-button:focus-visible {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: 2px;
+}
+/* Styled from the attribute on <html>, which is right before hydration. */
+:root[data-theme-choice='light'] .krate-theme-option[data-theme-value='light'],
+:root[data-theme-choice='dark'] .krate-theme-option[data-theme-value='dark'],
+:root[data-theme-choice='system'] .krate-theme-option[data-theme-value='system'] {
+  background: var(--krate-bg, #ffffff);
+  color: var(--krate-text, #0a0a0a);
+  box-shadow: var(--krate-shadow-xs, 0 1px 2px rgba(23, 23, 23, 0.06));
+}
+.krate-theme-button .krate-theme-icon {
+  display: none;
+}
+:root[data-theme-choice='light'] .krate-theme-button [data-icon='light'],
+:root[data-theme-choice='dark'] .krate-theme-button [data-icon='dark'],
+:root[data-theme-choice='system'] .krate-theme-button [data-icon='system'] {
+  display: block;
+}

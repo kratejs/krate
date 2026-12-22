@@ -35,6 +35,34 @@
   transform: none;
   box-shadow: none;
 }
+/* Loading: the label is made transparent, not removed, so the button keeps its
+   width and its accessible name. The spinner takes the variant's text color. */
+.krate-button[aria-busy='true'] {
+  position: relative;
+  cursor: progress;
+  opacity: 0.8;
+  -webkit-text-fill-color: transparent;
+  text-decoration-color: transparent;
+}
+.krate-button[aria-busy='true'] > * {
+  opacity: 0;
+}
+.krate-button[aria-busy='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 1em;
+  height: 1em;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: krate-button-spin 0.7s linear infinite;
+}
+@keyframes krate-button-spin {
+  to { transform: rotate(360deg); }
+}
 .krate-button-sm {
   padding: 4px 12px;
   font-size: 0.8rem;

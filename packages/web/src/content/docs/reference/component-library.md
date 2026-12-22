@@ -22,7 +22,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `CardGrid` | Responsive grid of cards | `class`, `className`, `id` |
 | `LinkCard` | Card that renders as a link | `title`, `href`, `icon`, `class`, `className`, `id` |
 | `LinkButton` | Button that renders as a link | `href`, `variant`, `size`, `icon`, `iconPosition`, `class`, `className`, `id` |
-| `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `disabled`, `asChild`, `class`, `onClick` |
+| `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `loading`, `asChild`, and every `<button>` attribute |
 | `Badge` | Small status/label pill (variants + sizes) | `variant`, `size`, `class`, `className`, `id` |
 | `Code` | Code block with highlighting that follows light and dark, also for text that changes at run time ([guide](/docs/guides/code-highlighting/)) | `lang`, `title`, `showCopy`, `highlight` |
 | `Aside` | Callout / aside box | `type`, `title`, `icon`, `class`, `className` |
@@ -37,19 +37,22 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 
 ## Form controls
 
+These take every attribute and event of the element they render; the table lists
+only the props of their own. See [Native attributes](#native-attributes).
+
 | Component | Description | Props |
 |-----------|-------------|-------|
-| `Checkbox` | Checkbox input | `name`, `value`, `defaultChecked`, `disabled`, `required`, `id`, `class`, `className`, `label` |
-| `RadioGroup` | Grouped radio inputs | `defaultValue`, `label`, `class`, `className`, `id` |
-| `Switch` | Toggle switch | `label`, `name`, `value`, `defaultChecked`, `disabled`, `required`, `id`, `class`, `className` |
-| `Slider` | Range slider | `min`, `max`, `step`, `defaultValue`, `label`, `name`, `disabled`, `id`, `class`, `className`, `onChange`, `onInput` (optional: only a slider that passes a handler hydrates) |
-| `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `class`, `className`; NativeSelect: `name`, `label`, `placeholder`, `options`, `defaultValue`, `disabled`, `id`, `required`, `class`, `className` |
-| `Input` | Text input | `type`, `value`, `placeholder`, `name`, `id`, `disabled`, `required`, `readonly`, `autocomplete`, `class`, `onInput` |
-| `Textarea` | Multi-line text input | `value`, `placeholder`, `name`, `id`, `rows`, `disabled`, `required`, `readonly`, `class`, `onInput` |
-| `Label` | Form label | `htmlFor`, `disabled`, `required`, `class`, `className`, `id` |
-| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action`, `method`, `class`, `className`, `id` |
-| `OTPField` | One-time-password input | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
-| `PasswordToggleField` | Password input with visibility toggle | `placeholder`, `value`, `disabled`, `id`, `name`, `showToggle`, `required`, `autoComplete`, `class`, `className` |
+| `Checkbox` | Checkbox input | `label` |
+| `RadioGroup` | Native radio inputs (`RadioGroup.Item`) | `defaultValue`, `name`, `disabled`, `required`, `label`; Item: `value` |
+| `Switch` | Toggle switch | `label` |
+| `Slider` | Range slider (only one that passes a handler hydrates) | `label`, `min` (0), `max` (100), `step` (1), `defaultValue` (0) |
+| `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `onValueChange`; NativeSelect: `options` or `<option>` children, `placeholder`, `label` |
+| `Input` | Text input | - |
+| `Textarea` | Multi-line text input | `rows` (3), `autoGrow`, `maxRows`, `showCount`, `countText` |
+| `Label` | Form label | `disabled`, `required` |
+| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action` (a URL or a server action), `method` |
+| `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
+| `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
 
 ## Overlays & navigation
@@ -68,6 +71,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `ContextMenu` | Right-click menu | `class`, `className` |
 | `MenuBar` | Horizontal menu bar | `label`, `class`, `className` |
 | `NavigationMenu` | Navigation menu | `label`, `class`, `className` |
+| `Sidebar` | App sidebar (`Sidebar.Layout`/`Header`/`Content`/`Group`/`Item`/`Footer`/`Trigger`/`Inset`) | Layout: `defaultOpen`, `storageKey`, `sidebarId`, `nonce`; Sidebar: `collapsible` (`icon`, `offcanvas`); Group: `label`, `collapsible`, `defaultOpen`; Item: `href`, `icon`, `badge`, `exact` |
 | `Tooltip` | Hover tooltip | `id`, `class`, `className` |
 | `Toast` | Toast notifications | `variant` |
 
@@ -82,6 +86,7 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 | `ScrollArea` | Styled scroll container | `orientation`, `maxHeight`, `label`, `class`, `className`, `id` |
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
+| `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
 
 ## Zero-JS compound components
 
@@ -99,12 +104,12 @@ with dotted parts and literal `value`s:
 ```
 
 This applies to `Tabs`, `Accordion`/`AccordionMultiple`, `Collapsible`,
-`RadioGroup`, `ToggleGroup`/`ToggleGroupMultiple`, `DropdownMenu`, `MenuBar`,
+`ToggleGroup`/`ToggleGroupMultiple`, `DropdownMenu`, `MenuBar`,
 `NavigationMenu`, `Popover`, `Dialog`, `AlertDialog`, `Sheet`, and `Toast`. See
 [CSS Scopes](/docs/core-concepts/css-signals/) for the model.
 
-`Switch`, `Checkbox`, `Progress`, and `NativeSelect` are built on native elements
-or pure CSS. `Select`, `ContextMenu`, `Command`, `OTPField`,
+`Switch`, `Checkbox`, `RadioGroup`, `Progress`, and `NativeSelect` are built on
+native elements or pure CSS. `Select`, `ContextMenu`, `Command`, `OTPField`,
 `PasswordToggleField`, `Pagination`, `Tooltip`, and `HoverCard` use runtime
 signals or event handlers and hydrate on the page (the tooltip and the hover card
 need them for Escape dismissal).
@@ -143,6 +148,7 @@ same components are fully keyboard operable:
 | `MenuBar` | as `DropdownMenu`, plus Left/Right between menus | as `DropdownMenu` |
 | `NavigationMenu`, `Accordion`, `Collapsible` | Enter/Space toggles and keeps focus | trigger `role=button`, `aria-expanded`, `aria-controls` |
 | `Tabs` | Roving tabindex; Left/Right/Home/End select | `role=tablist` > `role=tab` with `aria-selected` |
+| `RadioGroup` | One tab stop; the arrow keys move and choose (native radios) | group `role=radiogroup`, named by `label`; `aria-required` with `required` |
 | `Switch`, `Checkbox` | Space toggles (a native checkbox) | `role=switch` on the Switch input, named by `label`; both submit under `name`/`value` |
 | `Select` | Enter, Space or the arrows on the button open it and focus the search field; Up/Down/Home/End move the active option, Enter chooses, Escape closes and returns to the button, Tab closes | button `role=combobox`; search field `role=combobox` with `aria-activedescendant`; options `role=option` |
 | `Command` | Up/Down/Home/End move the active option (kept in view), Enter chooses (ignored while an IME is composing) | input `role=combobox`, `aria-expanded` follows the results, `aria-activedescendant` |
@@ -185,9 +191,89 @@ with the same label different `id`s. `Card` renders its title as a heading (`h3`
 ## Props every component takes
 
 Every component accepts `class` (with `className` as an alias) for extra classes on
-its root element, and form-like ones accept `id`. `Checkbox` and `Switch` are native
-inputs: `name`, `value`, `defaultChecked`, `disabled`, `required` and `id` go on the
-input, so they submit with a form and pair with `<Label htmlFor>`.
+its root element, and form-like ones accept `id`.
+
+### Native attributes
+
+`Input`, `Textarea`, `Button`, `Label`, `Checkbox`, `Switch`, `RadioGroup.Item`,
+`Slider`, `NativeSelect`, `PasswordToggleField`, `Form`, `Form.Input`,
+`Form.Textarea` and `Form.Submit` pass every attribute and event of their element
+on to it: `min`, `pattern`, `autoFocus`, `aria-*`, `data-*`, `onBlur`, `ref` and the
+rest. Attributes work in the React spelling (`maxLength`, `readOnly`) and the HTML
+one (`maxlength`, `readonly`).
+
+```tsx
+<Input
+  type="number"
+  name="seats"
+  min={1}
+  max={50}
+  inputMode="numeric"
+  aria-describedby="seats-hint"
+  data-testid="seats"
+  onBlur={() => save()}
+/>
+```
+
+`Checkbox`, `Switch` and `RadioGroup.Item` put them on the input, so `name`, `value`,
+`checked`, `onChange` and `id` behave as on a native one and pair with
+`<Label htmlFor>`; `class` and the children belong to the label around it.
+`Select` puts them on the button that opens the list. It reports a choice through
+`onValueChange(value)`, and its hidden input sends native `input` and `change`
+events, which a listener on the form sees.
+
+A page stays free of JavaScript until you pass an event handler, a `ref` or a value
+that changes. A form that posts to a server route needs none of them:
+
+```tsx
+<Form action="/api/order" method="post">
+  <RadioGroup name="plan" label="Plan" defaultValue="free" required>
+    <RadioGroup.Item value="free">Free</RadioGroup.Item>
+    <RadioGroup.Item value="pro">Pro</RadioGroup.Item>
+  </RadioGroup>
+  <NativeSelect name="country" label="Country">
+    <option value="de">Germany</option>
+    <option value="nl">Netherlands</option>
+  </NativeSelect>
+  <Form.Submit>Order</Form.Submit>
+</Form>
+```
+
+### Loading buttons
+
+`loading` puts a spinner over the label and makes the button ignore clicks and
+submits, Enter in a field included. The button keeps its size, its focus and its
+accessible name, and is marked `aria-busy` and `aria-disabled`.
+
+```tsx
+const [saving, setSaving] = createSignal(false);
+
+<Form onSubmit={async (e) => {
+  e.preventDefault();
+  setSaving(true);
+  await save(new FormData(e.currentTarget));
+  setSaving(false);
+}}>
+  <Form.Input name="title" />
+  <Form.Submit loading={saving()}>Save</Form.Submit>
+</Form>
+```
+
+It guards the button, not your server: a form can still be sent twice by other
+means, so keep the handler safe to repeat.
+
+### Growing and counting textareas
+
+```tsx
+<Textarea name="bio" autoGrow rows={2} maxRows={8} showCount maxLength={280} />
+```
+
+`autoGrow` fits the field to its text, from `rows` up to `maxRows`. CSS does it
+(`field-sizing: content`) where the browser can, a script elsewhere; without either
+the field scrolls. `showCount` shows the number of characters, out of `maxLength`
+when it is set. Screen readers get the limit with the field and the room left after
+a pause in typing; `countText={(left, max) => ...}` translates that sentence. Either
+prop hydrates that textarea. A plain `Textarea` stays static.
 
 ## Controlling overlays
 
@@ -223,8 +309,7 @@ inside it). They return `false` when the target is not an overlay.
 ### Toasts
 
 `<Toast>` renders a toast in the page. For notifications from event handlers,
-call `toast()`; it appends to an `aria-live="polite"` region at the bottom
-corner and uses the same styles:
+call `toast()`; it shows them in the bottom corner with the same styles:
 
 ```tsx
 import { toast } from '@krate/components';
@@ -232,12 +317,140 @@ import { toast } from '@krate/components';
 toast({ title: 'Saved', description: 'Your changes were saved.', variant: 'success' });
 ```
 
-Options: `title`, `description`, `variant` (`default`, `success`, `destructive`),
-and `duration` in milliseconds (default 5000; `0` keeps it until closed).
-`toast()` returns `{ id, dismiss }` and is client-only; calling it during
-server rendering throws. It needs no `<Toast>` or other host on the page: it
-creates its own region and ships the toast styles itself, so importing `toast`
-is enough.
+| Option | Meaning |
+|--------|---------|
+| `title`, `description` | The text |
+| `variant` | `default`, `success`, `destructive` or `loading` (a spinner) |
+| `duration` | Milliseconds until it closes itself; `0` keeps it. Default 5000, 10000 with an `action`, and `loading` stays |
+| `action` | `{ label, onClick }`, a button such as Undo. The toast closes after it unless the handler calls `event.preventDefault()` |
+| `id` | Reuse the id of a toast to change it in place |
+| `onDismiss` | Runs once when the toast goes away |
+
+```tsx
+toast({
+  title: 'Message deleted',
+  action: { label: 'Undo', onClick: () => restore(id) },
+});
+```
+
+`toast()` returns `{ id, update, dismiss }`. `toast.promise()` shows a loading toast
+that becomes the success or error one, and returns the promise:
+
+```tsx
+const file = await toast.promise(upload(data), {
+  loading: 'Uploading',
+  success: (file) => `${file.name} uploaded`,
+  error: (e) => ({ title: 'Upload failed', description: String(e) }),
+});
+```
+
+Three toasts show at once and the rest wait for a place.
+`toast.configure({ limit, label, closeLabel })` changes the number and the texts
+for screen readers; `toast.dismiss(id?)` closes one toast or all.
+
+The time stops while the pointer or the focus is in the toasts and while the tab is
+hidden. Screen readers hear a toast politely, a `destructive` one at once. F8 moves
+the focus to the toasts, Escape closes the focused one, and the focus then goes
+back to where it was. Do not put something in a toast that cannot be reached
+elsewhere: it goes away.
+
+`toast()` is client-only; calling it during server rendering throws. It needs no
+`<Toast>` or other host on the page: it creates its own region and ships the toast
+styles itself, so importing `toast` is enough.
+
+### confirm()
+
+Asks a yes or no question from an event handler, with the look of `AlertDialog` and
+no component on the page:
+
+```tsx
+import { confirm } from '@krate/components';
+
+if (await confirm('Discard the draft?')) discard();
+
+const ok = await confirm({
+  title: 'Delete the project?',
+  description: 'This cannot be undone.',
+  confirmLabel: 'Delete',
+  destructive: true,
+});
+```
+
+`cancelLabel` names the other button. Cancel, Escape and the back button answer
+`false`; a click outside does nothing, as for any alert dialog. The focus starts on
+the confirm button, or on Cancel when the question is `destructive`, stays inside,
+and returns to the element that had it. It is a native modal `<dialog>`, so it also
+works on top of an open `Dialog` or `Sheet`. Like `toast()` it is client-only.
+
+## Theme toggle
+
+```tsx
+<ThemeToggle />
+<ThemeToggle variant="button" />
+```
+
+`segmented` shows light, dark and system side by side as a radio group; `button` is
+one button that goes to the next. The choice is kept in `localStorage`, and other
+tabs and the system setting are followed while the page is open.
+
+The component adds a small inline script to the `<head>` that sets two attributes
+on `<html>` before the first paint, so there is no flash of the other theme:
+
+- `data-theme` is `light` or `dark`, never `system`. The component tokens follow it;
+  so can your CSS and a Tailwind `dark` variant.
+- `data-theme-choice` is `light`, `dark` or `system`.
+
+Render `<ThemeScript />` on pages that have no toggle but should follow the choice,
+with the same `storageKey` and `defaultTheme`. From code, `getTheme()` and
+`setTheme('dark')` read and change it.
+
+**Content-Security-Policy.** Pass `nonce` when pages are rendered per request. On a
+static site the script text is the same for the same options, so allow it by hash:
+`themeScript({ storageKey, defaultTheme })` returns the text to hash. When a policy
+blocks the script, or without JavaScript, the page follows the system setting and
+the toggle is hidden.
+
+## App sidebar
+
+```tsx
+<Sidebar.Layout>
+  <Sidebar>
+    <Sidebar.Header>Acme</Sidebar.Header>
+    <Sidebar.Content>
+      <Sidebar.Group label="Shop">
+        <Sidebar.Item href="/" icon={<Icon name="lucide:home" />}>Overview</Sidebar.Item>
+        <Sidebar.Item href="/orders" icon={<Icon name="lucide:box" />} badge={3}>Orders</Sidebar.Item>
+      </Sidebar.Group>
+      <Sidebar.Group label="Settings" collapsible>
+        <Sidebar.Item href="/settings/team">Team</Sidebar.Item>
+      </Sidebar.Group>
+    </Sidebar.Content>
+    <Sidebar.Footer>{/* the signed-in user */}</Sidebar.Footer>
+  </Sidebar>
+  <Sidebar.Inset>
+    <header><Sidebar.Trigger /></header>
+    <main>{props.children}</main>
+  </Sidebar.Inset>
+</Sidebar.Layout>
+```
+
+From 768px wide the sidebar sits beside the page. `Sidebar.Trigger`, or Ctrl+B and
+Cmd+B, shrinks it to its icons (`collapsible="offcanvas"` hides it instead). The
+state is remembered and applied before the first paint; pass `nonce` to the layout
+when your Content-Security-Policy needs one. Below 768px it is a drawer: a native
+popover that opens, closes on Escape and closes on a tap outside without
+JavaScript, and closes when you navigate.
+
+The router marks the item of the current page with `aria-current="page"`. An item is
+highlighted on the pages below it too (`/orders/7` for `/orders`); `exact` turns that
+off. An item without `href` is a button. Text that is out of sight in the icon state
+stays in the accessible name and shows as a tooltip. The parts of the sidebar with
+the class `krate-sidebar-text` are the ones hidden then, so put it on your own text
+in the header and footer.
+
+Set `--krate-sidebar-width` (256px) and `--krate-sidebar-icon-width` (56px) on
+`.krate-sidebar-layout` to change the sizes. `Sidebar.Inset` is a plain element: bring
+your own `<main>`.
 
 ## Not yet included
 
