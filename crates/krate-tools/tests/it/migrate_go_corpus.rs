@@ -159,6 +159,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
                 Ok(s) => {
                     let mut v = Value::String(s.replace(&go_base, &base_s));
                     normalize(&mut v, &rel_path, &quoted_ref);
+                    rebase(&mut v, &format!("{base_s}/"), "@base/");
                     v.as_str().unwrap_or("").as_bytes().to_vec()
                 }
                 Err(_) => b.to_vec(),
