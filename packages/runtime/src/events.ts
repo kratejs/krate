@@ -114,7 +114,15 @@ const traps: ProxyHandler<Record<string | symbol, unknown>> = {
 
 /** Wraps a native event in a React-style synthetic event. */
 export function krateSynthetic<E extends Event>(native: E, type?: string, target?: EventTarget | null): KrateSyntheticEvent<E> {
-  const e = Object.create(proto) as KrateSyntheticEvent<E>;
+  return wrap(fields(native, type, target)) as KrateSyntheticEvent<E>;
+}
+
+type Fields = KrateSyntheticEvent & { _s?: boolean };
+
+// The object behind a synthetic event: dispatch reads and writes it directly,
+// handlers get it wrapped.
+function fields(native: Event, type?: string, target?: EventTarget | null): Fields {
+  const e = Object.create(proto) as Fields;
   let t = target === undefined ? native.target : target;
   // React reports the element for events targeted at text nodes.
   if (t && (t as Node).nodeType === 3) t = (t as Node).parentNode;
@@ -123,7 +131,11 @@ export function krateSynthetic<E extends Event>(native: E, type?: string, target
   e.currentTarget = null;
   e.nativeEvent = native;
   e.defaultPrevented = native.defaultPrevented;
-  return new Proxy(e as unknown as Record<string | symbol, unknown>, traps) as unknown as KrateSyntheticEvent<E>;
+  return e;
+}
+
+function wrap(e: Fields): KrateSyntheticEvent {
+  return new Proxy(e as unknown as Record<string | symbol, unknown>, traps) as unknown as KrateSyntheticEvent;
 }
 
 // The first error thrown by a handler is rethrown after the dispatch finishes,
@@ -151,29 +163,36 @@ function rethrow(): void {
   }
 }
 
+// Names that have had a capture handler. Without one, the capture phase does
+// not walk the path. Shared by copies of the runtime on a page, as handler
+// tables are.
+const captured: Record<string, 1> = ((globalThis as { __krateCaptured?: Record<string, 1> }).__krateCaptured ||= {});
+
 // Phases for emit(): 1 = capture handlers, 2 = bubble handlers, 3 = both.
-function emit(native: Event, name: string, target: Node | null, phases: number, type?: string): KrateSyntheticEvent | null {
-  const cap: Array<Node | Handler> = [];
-  const bub: Array<Node | Handler> = [];
+function emit(native: Event, name: string, target: Node | null, phases: number, type?: string): void {
+  const capName = phases & 1 && captured[name] ? name + '$' : '';
+  if (!capName && !(phases & 2)) return;
+  let cap: Array<Node | Handler> | undefined;
+  let bub: Array<Node | Handler> | undefined;
   // Portal content continues at its anchor, so events bubble through the
   // React tree rather than the DOM container (as in React).
   for (let n = target as KNode | null; n; n = (n.__kpp || n.parentNode) as KNode | null) {
     const m = n.__kh;
     if (!m) continue;
     let h: Handler | undefined;
-    if (phases & 1 && (h = m[name + '$'])) cap.unshift(n, h);
-    if (phases & 2 && (h = m[name])) bub.push(n, h);
+    if (capName && (h = m[capName])) (cap || (cap = [])).unshift(n, h);
+    if (phases & 2 && (h = m[name])) (bub || (bub = [])).push(n, h);
   }
-  if (!cap.length && !bub.length) return null;
-  const e = krateSynthetic(native, type, target);
-  const list = cap.concat(bub);
+  const list = cap ? (bub ? cap.concat(bub) : cap) : bub;
+  if (!list) return;
+  const own = fields(native, type, target);
+  const e = wrap(own);
   for (let i = 0; i < list.length; i += 2) {
-    if ((e as { _s?: boolean })._s) break;
-    e.currentTarget = list[i] as Node;
+    if (own._s) break;
+    own.currentTarget = list[i] as Node;
     call(list[i + 1] as Handler, e);
   }
-  e.currentTarget = null;
-  return e;
+  own.currentTarget = null;
 }
 
 // Root containers with their installed native types.
@@ -252,12 +271,16 @@ function dispatchRoot(native: Event, capture: boolean): void {
   if (n[flag]) return;
   n[flag] = 1;
   const t = native.type;
+  const name = TO_REACT[t] || t;
+  // Nothing to run in the capture phase: change and beforeinput come from the
+  // plugins after the bubble phase.
+  if (capture && (t === 'change' || t === 'beforeinput' || !captured[name])) return;
   const target = native.target as Node | null;
   // The bubble listener is the end of the delegated dispatch: a discrete
   // event's updates are flushed synchronously there, once per native event.
   krateRunEvent(t, !capture, () => {
     if (t !== 'change' && t !== 'beforeinput') {
-      emit(native, TO_REACT[t] || t, target, capture ? 1 : 2);
+      emit(native, name, target, capture ? 1 : 2);
     }
     if (!capture) {
       if (t === 'change' || t === 'input' || t === 'click') changePlugin(native);
@@ -315,6 +338,7 @@ export function krateOn(el: Element, prop: string, fn: ((e: KrateSyntheticEvent<
     return;
   }
   table[key] = fn as Handler;
+  if (capture) captured[name] = 1;
   if (DIRECT.has(name)) {
     const done = node.__kd || (node.__kd = {});
     if (!done[key]) {
