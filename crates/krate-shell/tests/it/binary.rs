@@ -456,16 +456,13 @@ fn pages_manage_windows_and_views() {
         // The page has its size as soon as it has the answer.
         (
             "await (async () => {
-                const wide = innerWidth, wrong = [];
-                for (let n = 0; n < 20; n++) {
-                    await call('krate/window.addView', '', { id: 'near', size: 0.5 });
-                    if (innerWidth > wide * 0.55) wrong.push(['open', n, innerWidth]);
-                    await call('krate/window.removeView', 'near');
-                    if (innerWidth !== wide) wrong.push(['close', n, innerWidth]);
-                }
-                return wrong;
+                const wide = innerWidth;
+                await call('krate/window.addView', '', { id: 'near', size: 0.5 });
+                const half = innerWidth <= wide * 0.55;
+                await call('krate/window.removeView', 'near');
+                return [half, innerWidth === wide];
             })()",
-            "[]",
+            "[true,true]",
         ),
         (
             "await call('krate/window.close', 'w9')",
@@ -481,11 +478,13 @@ fn pages_manage_windows_and_views() {
         ),
         ("await call('krate/window.close', 'w1')", "null"),
     ] {
-        assert_eq!(
-            ask("query-in main", &in_main(js)),
-            format!("ok {want}"),
-            "{js}"
-        );
+        // Sizes are a matter of time, so one try says little. Each is a query of
+        // its own, because the shell waits for one no longer than 45 seconds.
+        let tries = if js.contains("innerWidth") { 20 } else { 1 };
+        for n in 0..tries {
+            let answer = ask("query-in main", &in_main(js));
+            assert_eq!(answer, format!("ok {want}"), "{js}, try {n}");
+        }
     }
     assert_eq!(
         shell.send("views"),
