@@ -167,9 +167,13 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         env:
+          KRATE_NATIVE_GUI: "1"
           # Host code and API routes compile the same crates.
           KRATE_RUST_API_TARGET_DIR: ${{ runner.temp }}/rust-host-target
-        run: node scripts/rust-native-host.mjs "$KRATE_BIN"
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display node scripts/rust-native-host.mjs "$KRATE_BIN"
 
       # The docs site has over 140 pages, workspace packages and 3D scenes.
       - name: Build the docs site

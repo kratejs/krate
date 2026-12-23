@@ -15,6 +15,8 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Changed
 
+- A folder named `lib` or `main` in `src/api`, and a `Cargo.toml` with its own `tokio` features, no longer break
+  Rust API routes. `krate native build` goes on after a build whose host code did not compile.
 - `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
 
 ## 0.7.0-alpha.4 (2026-12-23)

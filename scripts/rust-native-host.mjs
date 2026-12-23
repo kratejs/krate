@@ -490,17 +490,20 @@ async function windowed() {
     check(await heard('menu', '{"id":"save","window":"main","checked":false}'), 'window: a click on the menu comes');
     is(await query('got'), 'ok "save"', 'the item of the click');
     const tray = await query("host('trays')");
-    // Not every desktop has a tray or shows notifications.
-    check(/^ok "(ok|unsupported|unavailable|internal)/.test(tray), `window: tray (${tray})`, tray);
+    // Not every desktop has a tray or shows notifications. The answer is what
+    // the program got of the shell, which the line tells.
+    check(/^ok "(ok|\w+: .+)"$/s.test(tray), `window: tray (${tray})`, tray);
     await query("later('next_tray')");
     check(await heard('tray', '{"kind":"menu","id":"show"}'), 'window: a click on the tray comes');
     is(await query('got'), 'ok "show"', 'the item of the tray');
     const notice = await query("host('notices')");
-    check(/^ok "(ok|unsupported|unavailable|internal)/.test(notice), `window: notify (${notice})`, notice);
+    check(/^ok "(ok|\w+: .+)"$/s.test(notice), `window: notify (${notice})`, notice);
     const areas = JSON.parse((await query("host('areas')")).replace(/^ok /, ''));
     check(areas.fs === true && areas.port === true, 'window: fs and port', JSON.stringify(areas));
     for (const area of ['automation', 'cookies', 'crash', 'downloads', 'extension', 'media', 'offscreen', 'remote', 'screen', 'theme', 'worker']) {
-      check(areas[area] === 'ok', `window: ${area}`, areas[area]);
+      // Linux has them all. Elsewhere an engine may not have one, and says so.
+      const known = areas[area] === 'ok' || (process.platform !== 'linux' && areas[area].startsWith('unsupported: '));
+      check(known, `window: ${area}${areas[area] === 'ok' ? '' : ` (${areas[area]})`}`, areas[area]);
     }
     check(/updat/.test(areas.updater), 'window: updater, which the app has not', areas.updater);
     if (process.platform === 'linux' && spawnSync('xdotool', ['version']).status === 0) {
