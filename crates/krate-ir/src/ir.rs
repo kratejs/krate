@@ -591,6 +591,10 @@ pub struct PageIr<'a> {
     /// a param says (it looks it up, compares or transforms it): only a
     /// render with the request's params is right.
     pub examines_params: bool,
+    /// Rendering the page read a signal, wherever it comes from: the
+    /// browser follows it. The regions only name the ones found in the
+    /// module that reads them.
+    pub reads_signals: bool,
     /// The regions the page's HTML is without, by module path: no value at
     /// build time, and neither the server nor a Suspense fallback fills
     /// them in.
@@ -750,6 +754,7 @@ impl<'a> PageIr<'a> {
     /// hydration code. (Effects are in the compiled modules, not here.)
     pub fn needs_client(&self) -> bool {
         if self.unresolved > 0
+            || self.reads_signals
             || !self.declined.is_empty()
             || !self.lazy_imports.is_empty()
             || !self.unsupported.is_empty()

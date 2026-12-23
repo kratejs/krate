@@ -347,3 +347,28 @@ export default function P() {{ const [id] = createSignal(1); const [item] = crea
     );
     assert_eq!((html.as_str(), left), ("<p></p>", vec!["w()".to_owned()]));
 }
+
+/// A signal read while the page renders makes the page the browser's,
+/// wherever the signal comes from; the HTML has its first value.
+#[test]
+fn signals_read_through_helpers_need_the_browser() {
+    let page = |setup: &str, markup: &str| {
+        routed(
+            &format!(
+                "import {{ createSignal, createMemo, untrack }} from '@krate/runtime';\nfunction shared(key, make) {{ const all = (globalThis.__s ||= {{}}); if (!(key in all)) all[key] = make(); return all[key]; }}\nconst [a, setA] = shared('a', () => createSignal('a0'));\nconst store = shared('b', () => {{ const [v, set] = createSignal('b0'); return {{ v, set }}; }});\nconst text = {{ get now() {{ return a() + ''; }} }};\nexport default function Page() {{ {setup} return <p>{markup}</p>; }}"
+            ),
+            None,
+        )
+    };
+    for (markup, html) in [
+        ("{a()}", "a0"),
+        ("{store.v()}", "b0"),
+        ("{text.now}", "a0"),
+        ("{a() === 'a0' ? <b>on</b> : null}", "<b>on</b>"),
+        ("{untrack(() => 'x') + a()}", "xa0"),
+    ] {
+        assert_eq!(page("", markup), (format!("<p>{html}</p>"), true), "{markup}");
+    }
+    // Signals the page does not read cost it nothing.
+    assert!(!page("", "x").1);
+}
