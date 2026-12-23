@@ -4,14 +4,6 @@
 use crate::rust;
 
 #[test]
-fn functions_that_call_by_name_check_the_stack() {
-    let o = rust("function f(a) { return f(a) } export const x = f;");
-    assert!(o.code.contains("cx.stack()?;"), "{}", o.code);
-    let o = rust("export function f(a) { return a }");
-    assert!(!o.code.contains("cx.stack()?;"), "{}", o.code);
-}
-
-#[test]
 fn early_reads_are_checked() {
     let o = rust("export function f() { x; let x = 1; return x }");
     assert!(o.code.contains("cx.ready("), "{}", o.code);

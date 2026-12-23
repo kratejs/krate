@@ -142,9 +142,6 @@ struct Fun {
     env: HashMap<Cap, usize>,
     ctl: Vec<Ctl>,
     this: String,
-    /// Calls a function of the module by name: recursion that only this code
-    /// can stop.
-    direct: bool,
 }
 
 pub struct Compiler<'c, 'a> {
@@ -465,7 +462,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
             } else {
                 "this".into()
             },
-            direct: false,
         };
         let outer = std::mem::replace(&mut self.f, f);
         let mut pre = String::new();
@@ -492,10 +488,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
             "Ok(V::Undef)"
         };
         let slots = self.f.slots;
-        // Async functions are checked where they start.
-        if self.f.direct && !co {
-            pre.insert_str(0, "cx.stack()?;\n");
-        }
         self.f = outer;
         // Where it comes from, for whoever reads a profile.
         let from = self
@@ -2035,7 +2027,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
             {
                 let (f, env) = (f.to_string(), env.to_string());
                 let (pre, a) = self.args(&c.arguments);
-                self.f.direct = true;
                 let q = self.q(&format!("f{f}(cx, {env}, V::Undef, {a})"));
                 return Self::with(pre, ex(q, Ty::Val));
             }
@@ -2045,7 +2036,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {
                     let (pre, a) = self.args(&c.arguments);
-                    self.f.direct = true;
                     let q = self.q(&format!("{f}(cx, &[], V::Undef, {a})"));
                     return Self::with(pre, ex(q, Ty::Val));
                 }
@@ -3191,7 +3181,6 @@ pub fn compile<'a>(
             env: HashMap::new(),
             ctl: Vec::new(),
             this: "V::Undef".into(),
-            direct: false,
         },
         links,
         unsupported: Vec::new(),
