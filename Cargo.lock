@@ -3140,6 +3140,7 @@ version = "0.6.0"
 dependencies = [
  "blitz-dom",
  "krate-doc",
+ "krate-logic-abi",
  "regress",
  "smallvec",
  "url",
@@ -3164,6 +3165,10 @@ dependencies = [
  "tempfile",
  "url",
 ]
+
+[[package]]
+name = "krate-logic-abi"
+version = "0.6.0"
 
 [[package]]
 name = "krate-markdown"

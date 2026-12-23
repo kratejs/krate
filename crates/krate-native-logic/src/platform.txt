@@ -1,0 +1,21 @@
+AbortController AbortSignal Array ArrayBuffer BigInt BigInt64Array BigUint64Array Blob
+Boolean CSS ClipboardItem CustomEvent DOMException DOMParser DOMRect DataView Date
+DocumentFragment Element Error EvalError Event FinalizationRegistry Float16Array
+Float32Array Float64Array FormData HTMLCanvasElement HTMLElement HTMLFormElement
+HTMLImageElement HTMLInputElement HTMLVideoElement Headers ImageBitmap ImageData Infinity
+Int16Array Int32Array Int8Array IntersectionObserver Iterator JSON Map Math MessageChannel
+MouseEvent MutationObserver NaN Node NodeFilter Number Object OffscreenCanvas
+ProgressEvent Promise Proxy RadioNodeList RangeError ReadableStream ReferenceError Reflect
+RegExp Request ResizeObserver Response Set ShadowRoot String Symbol SyntaxError
+TextDecoder TextEncoder TypeError URIError URL URLSearchParams Uint16Array Uint32Array
+Uint8Array Uint8ClampedArray VideoFrame WeakMap WeakRef WeakSet WebGLRenderingContext
+XRWebGLBinding XRWebGLLayer addEventListener alert atob blur caches cancelAnimationFrame
+cancelIdleCallback clearInterval clearTimeout close closed confirm console
+createImageBitmap crypto customElements decodeURI decodeURIComponent devicePixelRatio
+dispatchEvent document encodeURI encodeURIComponent escape fetch focus frames
+getComputedStyle getSelection globalThis history indexedDB innerHeight innerWidth isFinite
+isNaN localStorage location matchMedia name navigator open opener origin outerHeight
+outerWidth pageXOffset pageYOffset parent parseFloat parseInt performance postMessage
+print prompt queueMicrotask removeEventListener reportError requestAnimationFrame
+requestIdleCallback screen screenX screenY scroll scrollBy scrollTo scrollX scrollY self
+sessionStorage setInterval setTimeout status stop structuredClone top undefined window

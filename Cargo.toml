@@ -30,6 +30,7 @@ members = [
   "crates/krate-native-shell",
   "crates/krate-native-logic",
   "crates/krate-js-rt",
+  "crates/krate-logic-abi",
   "crates/krate-cli",
 ]
 
@@ -72,6 +73,9 @@ krate-shell = { path = "crates/krate-shell", default-features = false }
 krate-soft = { path = "crates/krate-soft" }
 krate-doc = { path = "crates/krate-doc" }
 krate-script = { path = "crates/krate-script" }
+krate-logic-abi = { path = "crates/krate-logic-abi" }
+krate-js-rt = { path = "crates/krate-js-rt" }
+krate-native-logic = { path = "crates/krate-native-logic" }
 krate-native-renderer = { path = "crates/krate-native-renderer", default-features = false }
 
 # oxc crates move together; keep every oxc_* on the same version.

@@ -40,6 +40,11 @@ const NEEDS_ENGINE: &[&str] = &[
     "BigInt literal",
 ];
 
+/// Names a page finds on `globalThis` without any script.
+pub fn platform() -> BTreeSet<&'static str> {
+    include_str!("platform.txt").split_whitespace().collect()
+}
+
 /// The globals of a script that no page of the platform has: what a script of
 /// another origin may define.
 fn foreign(u: &survey::Uses, platform: &BTreeSet<&str>) -> Vec<String> {
