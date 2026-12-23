@@ -587,13 +587,14 @@ pub(crate) fn draw_glyph_run(
         .skew()
         .map(|angle| Affine::skew(-angle.to_radians().tan() as f64, 0.0));
 
-    let embolden = if FONT_EMBOLDEN_ENABLED {
-        font_embolden(font_size as f64, color, transform)
-    } else if run.synthesis().embolden() {
+    let mut embolden = if run.synthesis().embolden() {
         synthetic_bold(font_size as f64)
     } else {
         kurbo::Vec2::default()
     };
+    if FONT_EMBOLDEN_ENABLED {
+        embolden += font_embolden(font_size as f64, color, transform);
+    }
 
     let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
     scene.draw_glyphs(

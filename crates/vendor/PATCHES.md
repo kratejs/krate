@@ -932,7 +932,7 @@ cover it.
 - A solid decoration line is filled as whole pixels; `auto` underlines leave
   Chrome's gap; no line under white space hanging at a line end; a colour made
   of `currentColor` (`color-mix`) keeps its alpha; a bold face that no font has
-  is made by thickening the regular one off Apple too.
+  is made by thickening the regular one, as Skia does.
 - Test: `text.rs` of `../krate-doc/tests/it`.
 
 - Upstreamable: yes.
