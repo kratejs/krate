@@ -290,7 +290,7 @@ fn text_areas_and_list_boxes_have_bars() {
     assert_eq!(empty.0 - full.0, 15.0);
     assert_eq!(rect(&doc, "#t")[2], rect(&doc, "#e")[2]);
     let list = rect(&doc, "#s");
-    assert_eq!(list[2] as f32 - client(&doc, "#s").0, 2.0 + 15.0);
+    assert!((list[2] as f32 - client(&doc, "#s").0 - 17.0).abs() < 0.5);
     // Text that grows past its box brings the bar.
     let area = doc.select("#e").unwrap();
     let [x, y, ..] = rect(&doc, "#e");

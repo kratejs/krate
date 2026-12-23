@@ -961,7 +961,7 @@ impl ElementCx<'_, '_> {
     #[cfg(feature = "scrollbars")]
     fn draw_scrollbars(&self, scene: &mut impl PaintScene) {
         // The page's bars are drawn last, by `paint_scene`.
-        if !self.node.is_scroll_container()
+        if !self.node.has_scrollbars()
             || self.context.root_element_id == Some(self.node.id)
         {
             return;

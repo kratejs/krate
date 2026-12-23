@@ -1324,7 +1324,9 @@ impl LayoutPassState<'_> {
                             },
                         });
                     } else if is_floated {
+                        let bars = self.nodes[NodeId::from_u64(ibox.id)].scrollbar_size();
                         let layout = self.nodes[NodeId::from_u64(ibox.id)].unrounded_layout_mut();
+                        layout.scrollbar_size = bars;
                         layout.padding = padding; //.map(|p| p / scale);
                         layout.border = border; //.map(|p| p / scale);
                         layout.margin = margin;
@@ -1352,7 +1354,10 @@ impl LayoutPassState<'_> {
                             taffy::Point::ZERO
                         };
 
+                        // Krate patch: as the other layouts do for their items.
+                        let bars = node.scrollbar_size();
                         let layout = node.unrounded_layout_mut();
+                        layout.scrollbar_size = bars;
                         layout.size = size;
                         layout.scrollable_overflow_rect = output.scrollable_overflow_rect;
                         layout.location.x =

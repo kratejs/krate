@@ -81,7 +81,6 @@ input[type="radio"] {
 
 input,
 textarea {
-    overflow: auto;
     border: 1px solid #999;
     padding: 2px;
     background-color: white;

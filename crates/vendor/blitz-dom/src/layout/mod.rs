@@ -226,7 +226,7 @@ impl LayoutPassState<'_> {
         self.mark_unrounded(dom_node_id(node_id));
         self.nodes.work.laid_out.add(1);
         // Krate patch: see `crate::scrollbars`.
-        if self.nodes[dom_node_id(node_id)].is_scroll_container() {
+        if self.nodes[dom_node_id(node_id)].has_scrollbars() {
             self.nodes
                 .scrollbars
                 .laid_out

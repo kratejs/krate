@@ -383,8 +383,12 @@ fn thicknesses(
 }
 
 /// The room the bars of a box take in its layout.
-fn room(style: &ComputedValues, state: BarState, platform: ScrollbarPlatform) -> Option<ScrollbarRoom> {
-    let (ox, oy) = (style.clone_overflow_x(), style.clone_overflow_y());
+fn room(
+    style: &ComputedValues,
+    (ox, oy): (Overflow, Overflow),
+    state: BarState,
+    platform: ScrollbarPlatform,
+) -> Option<ScrollbarRoom> {
     if !ox.is_scrollable() && !oy.is_scrollable() {
         return None;
     }
@@ -441,9 +445,46 @@ impl Node {
             })
     }
 
+    /// The room of the bars as `Layout::scrollbar_size` has it.
+    pub(crate) fn scrollbar_size(&self) -> taffy::Size<f32> {
+        let room = self
+            .primary_styles()
+            .and_then(|style| self.scrollbar_room(&style))
+            .unwrap_or_default();
+        taffy::Size {
+            width: if room.vertical { room.width } else { 0.0 },
+            height: if room.horizontal { room.width } else { 0.0 },
+        }
+    }
+
+    /// A text area is `overflow: auto`, without computing to it: a computed
+    /// value other than `visible` would move its baseline.
+    fn is_text_area(&self) -> bool {
+        self.data
+            .downcast_element()
+            .is_some_and(|el| el.name.local == local_name!("textarea"))
+    }
+
+    pub(crate) fn scroll_overflow(&self, style: &ComputedValues) -> (Overflow, Overflow) {
+        let (x, y) = (style.clone_overflow_x(), style.clone_overflow_y());
+        if x == Overflow::Visible && y == Overflow::Visible && self.is_text_area() {
+            return (Overflow::Auto, Overflow::Auto);
+        }
+        (x, y)
+    }
+
+    /// Whether the node can have bars of its own.
+    pub fn has_scrollbars(&self) -> bool {
+        self.primary_styles().is_some_and(|style| {
+            let (x, y) = self.scroll_overflow(&style);
+            x.is_scrollable() || y.is_scrollable()
+        })
+    }
+
     /// The room this node's bars take, for its layout.
     pub(crate) fn scrollbar_room(&self, style: &ComputedValues) -> Option<ScrollbarRoom> {
-        if !style.clone_overflow_x().is_scrollable() && !style.clone_overflow_y().is_scrollable() {
+        let overflow = self.scroll_overflow(style);
+        if !overflow.0.is_scrollable() && !overflow.1.is_scrollable() {
             return None;
         }
         if self.overflow_is_viewports() {
@@ -451,6 +492,7 @@ impl Node {
         }
         room(
             style,
+            overflow,
             self.scrollbar_state.get(),
             self.tree().scrollbars.platform(),
         )
@@ -458,7 +500,7 @@ impl Node {
 
     fn bar_frame(&self) -> Option<Frame> {
         let style = self.primary_styles()?;
-        let (ox, oy) = (style.clone_overflow_x(), style.clone_overflow_y());
+        let (ox, oy) = self.scroll_overflow(&style);
         if (!ox.is_scrollable() && !oy.is_scrollable()) || self.overflow_is_viewports() {
             return None;
         }
@@ -472,7 +514,7 @@ impl Node {
             (layout.size.height - layout.border.bottom) as f64,
         );
         let classic = platform == ScrollbarPlatform::Classic || state.custom.is_some();
-        let room = room(&style, state, platform);
+        let room = room(&style, (ox, oy), state, platform);
         let (vertical, horizontal) = thicknesses(&style, state, platform);
         let (vertical, horizontal) = if classic {
             (
@@ -821,14 +863,15 @@ impl BaseDocument {
             let (vertical, horizontal) = thicknesses(&style, new, platform);
             if vertical > 0.0 || horizontal > 0.0 {
                 let layout = node.final_layout();
-                let used = room(&style, old, platform);
+                let overflow = node.scroll_overflow(&style);
+                let used = room(&style, overflow, old, platform);
                 let cross = (
                     used.filter(|r| r.vertical).map_or(0.0, |r| r.width),
                     used.filter(|r| r.horizontal).map_or(0.0, |r| r.width),
                 );
                 (new.auto_x, new.auto_y) = self.wanted_bars(
                     old,
-                    (style.clone_overflow_x(), style.clone_overflow_y()),
+                    overflow,
                     (
                         layout.scroll_width(),
                         node.text_area_scroll()
@@ -845,7 +888,8 @@ impl BaseDocument {
             }
             node.scrollbar_state.set(new);
             // Room that did not change needs no layout.
-            if room(&style, new, platform) != room(&style, old, platform) {
+            let overflow = node.scroll_overflow(&style);
+            if room(&style, overflow, new, platform) != room(&style, overflow, old, platform) {
                 let mut at = Some(id);
                 while let Some(id) = at {
                     let node = &mut self.nodes[id];
