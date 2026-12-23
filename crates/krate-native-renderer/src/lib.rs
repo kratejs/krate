@@ -89,6 +89,7 @@ impl Backend for Renderer {
 
     fn probe(&self) -> probe::Info {
         let display = self.windows.first().map(|w| w.probe());
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut webview = probe::Webview {
             name: "Krate native renderer".into(),
             present: true,
