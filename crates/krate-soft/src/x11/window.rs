@@ -28,6 +28,20 @@ const FRAME: Duration = Duration::from_millis(16);
 /// The same for a window nobody sees, whose page may still wait for a frame.
 const HIDDEN_FRAME: Duration = Duration::from_millis(250);
 
+/// How long a window that was just shown may take to appear.
+const APPEARING: Duration = Duration::from_secs(1);
+
+/// The time between two pictures of a window that is seen or not, and was first
+/// shown this long ago. One that is about to appear is drawn like one that is
+/// seen: its first document may come before the window manager has shown it.
+fn pause(seen: bool, opened: Option<Duration>) -> Duration {
+    if seen || opened.is_some_and(|ago| ago < APPEARING) {
+        FRAME
+    } else {
+        HIDDEN_FRAME
+    }
+}
+
 type Pixels = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
 pub struct SoftWindow {
@@ -41,6 +55,8 @@ pub struct SoftWindow {
     pub seen: Cell<bool>,
     offscreen: bool,
     shown: Cell<bool>,
+    /// When it was shown first.
+    opened: Cell<Option<Instant>>,
     redraw: Cell<bool>,
     /// The server does not show what was drawn last any more.
     lost: Cell<bool>,
@@ -143,6 +159,7 @@ impl SoftWindow {
             seen: Cell::new(false),
             offscreen: spec.offscreen,
             shown: Cell::new(false),
+            opened: Cell::default(),
             redraw: Cell::new(true),
             lost: Cell::new(true),
             painted: Cell::default(),
@@ -160,11 +177,8 @@ impl SoftWindow {
         if !self.redraw.get() {
             return None;
         }
-        let pause = if self.seen.get() || self.offscreen {
-            FRAME
-        } else {
-            HIDDEN_FRAME
-        };
+        let opened = self.opened.get().map(|at| at.elapsed());
+        let pause = pause(self.seen.get() || self.offscreen, opened);
         let last = self.painted.get();
         Some(last.map_or_else(Instant::now, |at| at + pause))
     }
@@ -288,6 +302,7 @@ impl OsWindow for SoftWindow {
         if self.shown.replace(true) {
             self.server.command(self.xid, &WindowCommand::Show);
         } else {
+            self.opened.set(Some(Instant::now()));
             self.window.set_visible(true);
         }
         self.redraw();
@@ -380,5 +395,19 @@ impl OsWindow for SoftWindow {
             }),
         };
         taken.map_err(|e| Error::failed(format!("the window manager did not take the window: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_is_about_to_appear_is_drawn_without_a_pause() {
+        let ms = Duration::from_millis;
+        assert_eq!(pause(true, Some(ms(5000))), FRAME);
+        assert_eq!(pause(false, Some(ms(20))), FRAME);
+        assert_eq!(pause(false, Some(ms(5000))), HIDDEN_FRAME);
+        assert_eq!(pause(false, None), HIDDEN_FRAME);
     }
 }
