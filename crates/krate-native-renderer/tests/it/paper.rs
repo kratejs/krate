@@ -679,6 +679,7 @@ pub fn play_in(
         keep_alive,
         agent: false,
         renderer: krate_native_platform::backend::Renderer {
+            compiled: std::fs::read_to_string(app_dir.join("logic.json")).ok(),
             app_dir,
             ..Default::default()
         },

@@ -46,6 +46,14 @@ pub struct Renderer {
     pub logic: Option<LogicSpec>,
     /// Where the files of the app are.
     pub app_dir: PathBuf,
+    /// The text of the app's `logic.json`, which says which pages are compiled.
+    /// The files of a release are inside the program, its library is not.
+    pub compiled: Option<String>,
+    /// Where the library `logic.json` names was unpacked to, for a release
+    /// that carries it inside the program. Else it is under `logic/`.
+    pub library: Option<PathBuf>,
+    /// The `fallbacks` of `app.json`: pattern and file.
+    pub fallbacks: Vec<(String, String)>,
 }
 
 /// An event loop that has not started yet. It belongs to the main thread.

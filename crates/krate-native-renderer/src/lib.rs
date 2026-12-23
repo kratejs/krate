@@ -113,7 +113,7 @@ impl Backend for Renderer {
     fn start(&self, options: Options) -> Result<Box<dyn EventLoop>> {
         let chosen = &options.renderer;
         let system = self.window_system(&chosen.window)?;
-        let logic = logic::App::load(&options.renderer.app_dir);
+        let logic = logic::App::load(&options.renderer);
         if chosen.logic.is_some() && logic.is_none() && cfg!(not(feature = "script")) {
             return Err(Error::Unsupported("the compiled logic of pages".into()));
         }

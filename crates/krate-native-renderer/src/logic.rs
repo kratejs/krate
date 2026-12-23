@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use krate_doc::{BaseDocument, Doc, Event, ListenerId, NodeId, Payload, window_node};
 use krate_logic_abi::{ENTRY, Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
+use krate_native_platform::backend::Renderer;
 use krate_native_proto::route::RouteMatcher;
 
 use crate::net::PageNet;
@@ -88,13 +89,6 @@ pub struct App {
     entry: OnceCell<Option<Entry>>,
 }
 
-fn json(path: &Path) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text)
-        .map_err(|e| eprintln!("krate: {}: {e}; pages run on the engine", path.display()))
-        .ok()
-}
-
 /// The file name of a path of a URL.
 fn decode(path: &str) -> String {
     let hex = |b: u8| (b as char).to_digit(16);
@@ -112,13 +106,15 @@ fn decode(path: &str) -> String {
 }
 
 impl App {
-    /// What the app in `dir` ships. `None` when it has no compiled code, or the
-    /// engine is asked for with `KRATE_LOGIC=engine`.
-    pub fn load(dir: &Path) -> Option<Rc<Self>> {
+    /// What the app ships. `None` when it has no compiled code, or the engine is
+    /// asked for with `KRATE_LOGIC=engine`.
+    pub fn load(app: &Renderer) -> Option<Rc<Self>> {
         if std::env::var_os("KRATE_LOGIC").is_some_and(|v| v == "engine") {
             return None;
         }
-        let manifest = json(&dir.join("logic.json"))?;
+        let manifest: serde_json::Value = serde_json::from_str(app.compiled.as_deref()?)
+            .map_err(|e| eprintln!("krate: logic.json: {e}; pages run on the engine"))
+            .ok()?;
         let name = manifest["library"].as_str().unwrap_or_default();
         if manifest["version"].as_u64() != Some(MANIFEST)
             || name.is_empty()
@@ -137,13 +133,12 @@ impl App {
             };
             (page.clone(), runs)
         });
-        let app = json(&dir.join("app.json"));
-        let fallbacks = app.iter().filter_map(|a| a["fallbacks"].as_array());
-        let fallbacks = fallbacks
-            .flatten()
-            .filter_map(|f| Some((f["pattern"].as_str()?, f["file"].as_str()?)));
+        let fallbacks = app.fallbacks.iter().map(|f| (f.0.as_str(), f.1.as_str()));
         Some(Rc::new(Self {
-            library: dir.join("logic").join(name),
+            library: app
+                .library
+                .clone()
+                .unwrap_or_else(|| app.app_dir.join("logic").join(name)),
             pages: pages.collect(),
             fallbacks: RouteMatcher::new(fallbacks).unwrap_or_default(),
             entry: OnceCell::new(),
@@ -631,16 +626,15 @@ mod tests {
 
     #[test]
     fn pages_are_found_as_the_server_finds_files() {
-        let dir = std::env::temp_dir().join(format!("krate-logic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a directory");
         let manifest = r#"{"version":1,"library":"liba.so","pages":{
             "index.html":"compiled","a/index.html":"compiled","b.html":{"engine":["x"]},
             "t/[id]/index.html":"compiled","c d.html":{"beside":["https://x"]}}}"#;
-        std::fs::write(dir.join("logic.json"), manifest).expect("written");
-        let app = r#"{"fallbacks":[{"pattern":"/t/[id]","file":"t/[id]/index.html"}]}"#;
-        std::fs::write(dir.join("app.json"), app).expect("written");
-        let loaded = App::load(&dir).expect("an app");
-        std::fs::remove_dir_all(&dir).ok();
+        let app = Renderer {
+            compiled: Some(manifest.to_owned()),
+            fallbacks: vec![("/t/[id]".to_owned(), "t/[id]/index.html".to_owned())],
+            ..Renderer::default()
+        };
+        let loaded = App::load(&app).expect("an app");
         let page = |path: &str| loaded.page(&format!("{}{path}", krate_doc::ORIGIN));
         let compiled = |name: &str| Some((name.to_owned(), Runs::Compiled));
         assert_eq!(page("/"), compiled("index.html"));
