@@ -11,123 +11,87 @@ built-ins/Array/fromAsync/mapfn-sync-iterable-sync.js	Test262:AsyncTestFailure:T
 built-ins/Array/fromAsync/non-iterable-with-non-promise-thenable.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
 built-ins/Array/fromAsync/sync-iterable-with-thenable-async-mapped-callback-err.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
 built-ins/Array/isArray/15.4.3.2-0-5.js	Test262Error: Array.isArray(Array.prototype) must return true Expected SameValue(«false», «true») to
-built-ins/Array/length/15.4.5.1-3.d-1.js	ended the process (-6)
 built-ins/Array/length/S15.4.4_A1.3_T1.js	Test262Error: The value of Array.prototype.length is expected to be 0 Expected SameValue(«undefined»
 built-ins/Array/length/define-own-prop-length-coercion-order.js	Test262Error: Object.defineProperty(array, "length", {value: length, writable: true}) throws a TypeE
 built-ins/Array/of/construct-this-with-the-number-of-arguments.js	Test262Error: The value of len is expected to be 0 Expected SameValue(«undefined», «0») to be true
-built-ins/Array/of/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Array/of/return-abrupt-from-contructor.js	Test262Error: Array.of.call(T) throws a Test262Error exception Expected a Test262Error to be thrown 
 built-ins/Array/of/return-abrupt-from-data-property.js	Test262Error: Array.of.call(T1, "Bob") throws a TypeError exception Expected a TypeError to be throw
 built-ins/Array/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function values() { [na
-built-ins/Array/prototype/Symbol.iterator/not-a-constructor.js	Test262Error: isConstructor(Array.prototype[Symbol.iterator]) must return false Expected SameValue(«
 built-ins/Array/prototype/Symbol.unscopables/array-find-from-last.js	TypeError: Cannot read properties of undefined (reading '')
 built-ins/Array/prototype/Symbol.unscopables/at.js	TypeError: Cannot read properties of undefined (reading 'at')
 built-ins/Array/prototype/Symbol.unscopables/change-array-by-copy.js	Test262Error: toReversed should be an own property
 built-ins/Array/prototype/Symbol.unscopables/prop-desc.js	Test262Error: undefined should be an own property
 built-ins/Array/prototype/Symbol.unscopables/value.js	TypeError: Cannot read properties of undefined (reading '')
-built-ins/Array/prototype/at/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Array/prototype/concat/Array.prototype.concat_length-throws.js	Test262Error: [].concat(spreadablePoisonedLengthGetter) throws a Test262Error exception Expected a T
 built-ins/Array/prototype/concat/Array.prototype.concat_spreadable-sparse-object.js	Test262Error: Actual [undefined, undefined, undefined, undefined, undefined] and expected [[object O
 built-ins/Array/prototype/concat/S15.4.4.4_A3_T3.js	Test262Error: b.hasOwnProperty("2") must return true Expected SameValue(«false», «true») to be true
 built-ins/Array/prototype/concat/create-species-non-extensible-spreadable.js	Test262Error: arr.concat([1]) throws a TypeError exception Expected a TypeError to be thrown but no 
 built-ins/Array/prototype/concat/is-concat-spreadable-get-order.js	Test262Error: Actual [] and expected [constructor, isConcatSpreadable] should have the same contents
 built-ins/Array/prototype/copyWithin/call-with-boolean.js	TypeError: Array method called on null or undefined
-built-ins/Array/prototype/entries/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/entries/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.entries) must return false Expected SameValue(«true», «f
 built-ins/Array/prototype/every/15.4.4.16-7-b-13.js	Test262Error: arr.every(callbackfn) Expected SameValue(«true», «false») to be true
 built-ins/Array/prototype/every/15.4.4.16-7-c-iii-18.js	Test262Error: [11].every(callbackfn) !== true
 built-ins/Array/prototype/exotic-array.js	Test262Error: Expected SameValue(«undefined», «3») to be true
 built-ins/Array/prototype/fill/call-with-boolean.js	TypeError: Array method called on null or undefined
-built-ins/Array/prototype/fill/length-near-integer-limit.js	no end
-built-ins/Array/prototype/fill/return-abrupt-from-setting-property-value.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Array/prototype/fill/length-near-integer-limit.js	RangeError: Invalid array length
+built-ins/Array/prototype/fill/return-abrupt-from-setting-property-value.js	TypeError: Cannot change a frozen array
 built-ins/Array/prototype/filter/15.4.4.20-3-11.js	Test262Error: newArr.length Expected SameValue(«2», «1») to be true
-built-ins/Array/prototype/find/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/findIndex/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/findLast/maximum-index.js	ended the process (-6)
+built-ins/Array/prototype/findLast/maximum-index.js	RangeError: Invalid array length
 built-ins/Array/prototype/findLast/predicate-is-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/findLastIndex/maximum-index.js	no end
+built-ins/Array/prototype/findLastIndex/maximum-index.js	RangeError: Invalid array length
 built-ins/Array/prototype/findLastIndex/predicate-is-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/flat/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/flat/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.flat) must return false Expected SameValue(«true», «fals
 built-ins/Array/prototype/flatMap/this-value-ctor-object-species-custom-ctor.js	Test262Error: returned value is an instance of custom ctor
 built-ins/Array/prototype/forEach/15.4.4.18-4-15.js	Test262Error: loopAccessed Expected SameValue(«true», «false») to be true
-built-ins/Array/prototype/forEach/15.4.4.18-7-c-i-17.js	ended the process (-6)
 built-ins/Array/prototype/includes/call-with-boolean.js	TypeError: Array method called on null or undefined
 built-ins/Array/prototype/includes/get-prop.js	Test262Error: Actual [length, 0, 1, 2, 3] and expected [length, 0, 1] should have the same contents.
 built-ins/Array/prototype/indexOf/15.4.4.14-9-b-i-28.js	Test262Error: arr.indexOf(true) Expected SameValue(«-1», «1») to be true
-built-ins/Array/prototype/join/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/keys/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/keys/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.keys) must return false Expected SameValue(«true», «fals
 built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-a-16.js	Test262Error: arr.lastIndexOf(1) Expected SameValue(«-1», «1») to be true
 built-ins/Array/prototype/length.js	Test262Error: Expected SameValue(«undefined», «0») to be true
 built-ins/Array/prototype/map/15.4.4.19-8-9.js	Test262Error: typeof testResult[2] Expected SameValue(«"boolean"», «"undefined"») to be true
 built-ins/Array/prototype/methods-called-as-functions.js	TypeError: undefined is not an object
-built-ins/Array/prototype/pop/S15.4.4.6_A2_T2.js	Test262Error: #2: var obj = {}; obj.length = NaN; obj.pop = Array.prototype.pop; obj.pop(); obj.leng
-built-ins/Array/prototype/pop/S15.4.4.6_A3_T2.js	no end
+built-ins/Array/prototype/pop/S15.4.4.6_A2_T2.js	RangeError: Invalid array length
+built-ins/Array/prototype/pop/S15.4.4.6_A3_T2.js	RangeError: Invalid array length
 built-ins/Array/prototype/pop/call-with-boolean.js	TypeError: Array method called on null or undefined
-built-ins/Array/prototype/pop/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Array/prototype/pop/set-length-array-length-is-non-writable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/push/S15.4.4.7_A4_T3.js	Test262Error: #2: var obj = {}; obj.push = Array.prototype.push; obj.length = -1; obj.push("x", "y",
-built-ins/Array/prototype/push/clamps-to-integer-limit.js	ended the process (-6)
-built-ins/Array/prototype/push/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
+built-ins/Array/prototype/push/clamps-to-integer-limit.js	RangeError: Invalid array length
 built-ins/Array/prototype/push/set-length-array-length-is-non-writable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Array/prototype/reduce/15.4.4.21-9-b-22.js	Test262Error: testResult !== true
 built-ins/Array/prototype/reduceRight/15.4.4.22-9-b-23.js	Test262Error: testResult !== true
-built-ins/Array/prototype/reverse/S15.4.4.8_A2_T1.js	Test262Error: #2: var obj = {}; obj.reverse = Array.prototype.reverse; obj.length = 10; obj[0] = tru
-built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-object.js	no end
-built-ins/Array/prototype/reverse/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/shift/S15.4.4.9_A2_T2.js	Test262Error: #2: var obj = {}; obj.length = NaN; obj.shift = Array.prototype.shift; obj.shift(); ob
+built-ins/Array/prototype/reverse/S15.4.4.8_A3_T3.js	Test262Error: #2: var obj = {}; obj.reverse = Array.prototype.reverse; obj[0] = "x"; obj[1] = "y"; o
+built-ins/Array/prototype/reverse/array-has-one-entry.js	TypeError: Cannot change a frozen array
+built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-object.js	Test262Error: Expected a StopReverse but got a RangeError
 built-ins/Array/prototype/shift/call-with-boolean.js	TypeError: Array method called on null or undefined
-built-ins/Array/prototype/shift/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.shift) must return false Expected SameValue(«true», «fal
 built-ins/Array/prototype/shift/set-length-array-length-is-non-writable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/slice/create-ctor-poisoned.js	ended the process (-6)
+built-ins/Array/prototype/slice/create-ctor-poisoned.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Array/prototype/some/15.4.4.17-7-b-13.js	Test262Error: arr.some(callbackfn) !== true
 built-ins/Array/prototype/some/15.4.4.17-7-c-iii-18.js	Test262Error: [11].some(callbackfn) !== true
-built-ins/Array/prototype/sort/S15.4.4.11_A6_T2.js	Test262Error: #5: Object.prototype[1] = -1; Object.prototype.length = 2; Object.prototype.sort = Arr
-built-ins/Array/prototype/sort/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.sort) must return false Expected SameValue(«true», «fals
 built-ins/Array/prototype/sort/precise-getter-sets-successor.js	Test262Error: Expected SameValue(«"b"», «"c"») to be true
 built-ins/Array/prototype/sort/precise-setter-increases-length.js	Test262Error: Expected SameValue(«8», «10») to be true
-built-ins/Array/prototype/splice/S15.4.4.12_A2_T4.js	Test262Error: #6: var obj = {0:0,1:1,2:2,3:3}; obj.length = 4; obj.splice = Array.prototype.splice; 
 built-ins/Array/prototype/splice/create-ctor-poisoned.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Array/prototype/splice/create-species.js	Test262Error: Constructor invoked exactly once Expected SameValue(«0», «1») to be true
 built-ins/Array/prototype/toLocaleString/S15.4.4.3_A3_T1.js	Test262Error: #1: var n = 0; var obj = {toLocaleString: function() {n++}}; Array.prototype[1] = obj;
-built-ins/Array/prototype/toLocaleString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Array/prototype/toLocaleString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Array/prototype/toReversed/frozen-this-value.js	TypeError: object is not iterable
 built-ins/Array/prototype/toReversed/holes-not-preserved.js	Test262Error: Actual [4, undefined, 2, undefined, 0] and expected [4, 3, 2, undefined, 0] should hav
 built-ins/Array/prototype/toReversed/length-casted-to-zero.js	TypeError: object is not iterable
-built-ins/Array/prototype/toReversed/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Array/prototype/toReversed/this-value-boolean.js	TypeError: object is not iterable
 built-ins/Array/prototype/toSorted/comparefn-called-after-get-elements.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	Test262Error: null on an array Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Array/prototype/toSorted/length-decreased-while-iterating.js	Test262Error: Actual [1, 3, 4, 5, 6] and expected [1, 2, 4, 5, undefined] should have the same conte
-built-ins/Array/prototype/toSorted/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Array/prototype/toSpliced/frozen-this-value.js	TypeError: object is not iterable
 built-ins/Array/prototype/toSpliced/length-clamped-to-2pow53minus1.js	TypeError: object is not iterable
-built-ins/Array/prototype/toSpliced/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Array/prototype/toString/call-with-boolean.js	TypeError: undefined is not a function
-built-ins/Array/prototype/toString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.toString) must return false Expected SameValue(«true», «
-built-ins/Array/prototype/unshift/S15.4.4.13_A2_T2.js	Test262Error: #2: var obj = {}; obj.length = NaN; obj.unshift = Array.prototype.unshift; obj.unshift
 built-ins/Array/prototype/unshift/S15.4.4.13_A4_T2.js	Test262Error: #3: Array.prototype[0] = 1; x = []; x.length = 1; x.unshift(0); x[1] === 1. Actual: un
-built-ins/Array/prototype/unshift/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Array/prototype/unshift/set-length-zero-array-is-frozen.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/values/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Array/prototype/values/not-a-constructor.js	Test262Error: isConstructor(Array.prototype.values) must return false Expected SameValue(«true», «fa
-built-ins/Array/prototype/with/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/ArrayBuffer/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/ArrayBuffer/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/ArrayBuffer/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/ArrayBuffer/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
+built-ins/ArrayBuffer/prototype-from-newtarget.js	TypeError: newTarget is not a constructor
 built-ins/ArrayBuffer/prototype/byteLength/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/ArrayBuffer/prototype/byteLength/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/ArrayBuffer/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength; n
+built-ins/ArrayBuffer/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength
 built-ins/ArrayBuffer/prototype/byteLength/this-has-no-typedarrayname-internal.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/ArrayBuffer/prototype/immutable/prop-desc.js	Test262Error: ArrayBuffer.prototype.immutable getter should be a function Expected SameValue(«"undef
 built-ins/ArrayBuffer/prototype/immutable/return-immutable.js	Test262Error: Expected SameValue(«undefined», «false») to be true
 built-ins/ArrayBuffer/prototype/immutable/this-has-no-arraybufferdata-internal.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/ArrayBuffer/prototype/immutable/this-is-not-object.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/ArrayBuffer/prototype/slice/nonconstructor.js	Test262Error: ArrayBuffer.prototype.slice is not a constructor
 built-ins/ArrayBuffer/prototype/slice/species-is-not-constructor.js	Test262Error: `constructor[Symbol.species]` value is Object Expected a TypeError to be thrown but no
 built-ins/ArrayBuffer/prototype/slice/species-returns-not-arraybuffer.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/ArrayBuffer/prototype/sliceToImmutable/argument-coercion.js	TypeError: [object Object].sliceToImmutable is not a function
@@ -162,6 +126,7 @@ built-ins/AsyncFromSyncIteratorPrototype/throw/throw-undefined-get-return-undefi
 built-ins/AsyncFromSyncIteratorPrototype/throw/throw-undefined-return-not-object.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise should be rejected Expected a TypeError
 built-ins/AsyncFunction/AsyncFunction-construct.js	TypeError: compiled pages have no Function constructor
 built-ins/AsyncFunction/AsyncFunction-is-subclass.js	Test262Error: Prototype of constructor is Function Expected SameValue(«function () { [native code] }
+built-ins/AsyncFunction/AsyncFunctionPrototype-is-not-callable.js	Test262Error: length
 built-ins/AsyncFunction/instance-construct-throws.js	TypeError: compiled pages have no Function constructor
 built-ins/AsyncGeneratorPrototype/Symbol.toStringTag.js	Test262Error: Symbol(Symbol.toStringTag) should be an own property
 built-ins/AsyncGeneratorPrototype/constructor.js	Test262Error: constructor should be an own property
@@ -184,213 +149,66 @@ built-ins/AsyncIteratorPrototype/Symbol.asyncIterator/prop-desc.js	TypeError: Ca
 built-ins/AsyncIteratorPrototype/Symbol.asyncIterator/return-val.js	TypeError: Cannot read properties of null (reading 'Symbol(Symbol.asyncIterator)')
 built-ins/BigInt/asIntN/bigint-tobigint-errors.js	Test262Error: ToBigInt: Number => TypeError Expected a TypeError to be thrown but no exception was t
 built-ins/BigInt/asIntN/bits-toindex-toprimitive.js	Test262Error: ToPrimitive: throw when @@toPrimitive returns an object Expected a TypeError to be thr
-built-ins/BigInt/asIntN/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/BigInt/asUintN/bigint-tobigint-errors.js	Test262Error: ToBigInt: Number => TypeError Expected a TypeError to be thrown but no exception was t
 built-ins/BigInt/asUintN/bits-toindex-toprimitive.js	Test262Error: ToPrimitive: throw when @@toPrimitive returns an object Expected a TypeError to be thr
-built-ins/BigInt/asUintN/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/BigInt/prototype/toLocaleString/not-a-constructor.js	Test262Error: isConstructor(BigInt.prototype.toLocaleString) must return false Expected SameValue(«t
-built-ins/BigInt/prototype/toString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/BigInt/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(BigInt.prototype.toString) must return false Expected SameValue(«true», 
-built-ins/BigInt/prototype/valueOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/BigInt/prototype/valueOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/BigInt/prototype/valueOf/not-a-constructor.js	Test262Error: isConstructor(BigInt.prototype.valueOf) must return false Expected SameValue(«true», «
 built-ins/Boolean/S15.6.2.1_A2.js	Test262Error: Boolean.prototype.isPrototypeOf(x2) must return true
 built-ins/Boolean/prototype/S15.6.3.1_A1.js	Test262Error: Boolean.prototype.toString() must return "[object Boolean]" Expected SameValue(«"[obje
-built-ins/Boolean/prototype/toString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Boolean/prototype/valueOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/buffer/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/buffer/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/buffer/name.js	Test262Error: name descriptor value should be get buffer; name value should be get buffer; name desc
+built-ins/DataView/prototype/buffer/name.js	Test262Error: name descriptor value should be get buffer; name value should be get buffer
 built-ins/DataView/prototype/buffer/this-has-no-dataview-internal.js	Test262Error: TypedArray Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/DataView/prototype/byteLength/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/byteLength/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength; n
+built-ins/DataView/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength
 built-ins/DataView/prototype/byteLength/this-has-no-dataview-internal.js	Test262Error: ArrayBuffer Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/DataView/prototype/byteOffset/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/byteOffset/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/byteOffset/name.js	Test262Error: name descriptor value should be get byteOffset; name value should be get byteOffset; n
+built-ins/DataView/prototype/byteOffset/name.js	Test262Error: name descriptor value should be get byteOffset; name value should be get byteOffset
 built-ins/DataView/prototype/byteOffset/this-has-no-dataview-internal.js	Test262Error: TypedArray Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/DataView/prototype/getBigInt64/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getBigUint64/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getFloat32/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getFloat32/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getFloat64/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getFloat64/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getInt16/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getInt16/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getInt16/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getInt32/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getInt32/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getInt32/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getInt8/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getInt8/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getInt8/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getUint16/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getUint16/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getUint16/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getUint32/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getUint32/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getUint32/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/getUint8/detached-buffer-after-toindex-byteoffset.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/getUint8/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/getUint8/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/DataView/prototype/setBigInt64/detached-buffer-after-bigint-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setBigInt64/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setBigInt64/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setBigInt64/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setBigInt64) must return false Expected SameValue(«tr
 built-ins/DataView/prototype/setBigUint64/immutable-buffer.js	TypeError: [object Object].transferToImmutable is not a function
-built-ins/DataView/prototype/setBigUint64/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setBigUint64) must return false Expected SameValue(«t
 built-ins/DataView/prototype/setFloat16/immutable-buffer.js	TypeError: [object Object].transferToImmutable is not a function
 built-ins/DataView/prototype/setFloat32/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setFloat32/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setFloat32/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setFloat32/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setFloat32) must return false Expected SameValue(«tru
 built-ins/DataView/prototype/setFloat64/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setFloat64/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setFloat64/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setFloat64/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setFloat64) must return false Expected SameValue(«tru
 built-ins/DataView/prototype/setInt16/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setInt16/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setInt16/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setInt16/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setInt16) must return false Expected SameValue(«true»
 built-ins/DataView/prototype/setInt32/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setInt32/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setInt32/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setInt32/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setInt32) must return false Expected SameValue(«true»
 built-ins/DataView/prototype/setInt8/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setInt8/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setInt8/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/DataView/prototype/setUint16/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setUint16/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setUint16/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setUint16/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setUint16) must return false Expected SameValue(«true
 built-ins/DataView/prototype/setUint32/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setUint32/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setUint32/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/DataView/prototype/setUint32/not-a-constructor.js	Test262Error: isConstructor(DataView.prototype.setUint32) must return false Expected SameValue(«true
 built-ins/DataView/prototype/setUint8/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setUint8/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/DataView/prototype/setUint8/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/UTC/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/now/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/now/not-a-constructor.js	Test262Error: isConstructor(Date.now) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Date/parse/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/parse/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/parse/not-a-constructor.js	Test262Error: isConstructor(Date.parse) must return false Expected SameValue(«true», «false») to be 
 built-ins/Date/parse/year-zero.js	Test262Error: reject minus zero as extended year Expected SameValue(«-62159440500000», «NaN») to be 
 built-ins/Date/prototype/Symbol.toPrimitive/called-as-function.js	TypeError: undefined is not an object
-built-ins/Date/prototype/Symbol.toPrimitive/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getDate/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getDate/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getDate/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getDate) must return false Expected SameValue(«true», «fa
-built-ins/Date/prototype/getDay/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getDay/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getDay/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getDay) must return false Expected SameValue(«true», «fal
-built-ins/Date/prototype/getFullYear/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getFullYear/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getFullYear/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getFullYear) must return false Expected SameValue(«true»,
-built-ins/Date/prototype/getHours/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getHours/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getHours/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getHours) must return false Expected SameValue(«true», «f
-built-ins/Date/prototype/getMilliseconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getMilliseconds/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getMilliseconds/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getMilliseconds) must return false Expected SameValue(«tr
-built-ins/Date/prototype/getMinutes/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getMinutes/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getMinutes/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getMinutes) must return false Expected SameValue(«true», 
-built-ins/Date/prototype/getMonth/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getMonth/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getMonth/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getMonth) must return false Expected SameValue(«true», «f
-built-ins/Date/prototype/getSeconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getSeconds/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getSeconds/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getSeconds) must return false Expected SameValue(«true», 
-built-ins/Date/prototype/getTime/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getTime/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getTime/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getTime) must return false Expected SameValue(«true», «fa
-built-ins/Date/prototype/getTimezoneOffset/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getTimezoneOffset/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getTimezoneOffset/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getTimezoneOffset) must return false Expected SameValue(«
-built-ins/Date/prototype/getUTCDate/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCDate/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCDate/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCDate) must return false Expected SameValue(«true», 
-built-ins/Date/prototype/getUTCDay/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCDay/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCDay/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCDay) must return false Expected SameValue(«true», «
-built-ins/Date/prototype/getUTCFullYear/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCFullYear/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCFullYear/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCFullYear) must return false Expected SameValue(«tru
-built-ins/Date/prototype/getUTCHours/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCHours/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCHours/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCHours) must return false Expected SameValue(«true»,
-built-ins/Date/prototype/getUTCMilliseconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCMilliseconds/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCMilliseconds/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCMilliseconds) must return false Expected SameValue(
-built-ins/Date/prototype/getUTCMinutes/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCMinutes/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCMinutes/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCMinutes) must return false Expected SameValue(«true
-built-ins/Date/prototype/getUTCMonth/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCMonth/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCMonth/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCMonth) must return false Expected SameValue(«true»,
-built-ins/Date/prototype/getUTCSeconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/getUTCSeconds/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/getUTCSeconds/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.getUTCSeconds) must return false Expected SameValue(«true
-built-ins/Date/prototype/setDate/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setFullYear/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setHours/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/setMilliseconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setMinutes/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setMinutes/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.setMinutes) must return false Expected SameValue(«true», 
-built-ins/Date/prototype/setTime/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCDate/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/setUTCDate/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.setUTCDate) must return false Expected SameValue(«true», 
-built-ins/Date/prototype/setUTCFullYear/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCFullYear/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.setUTCFullYear) must return false Expected SameValue(«tru
-built-ins/Date/prototype/setUTCHours/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/setUTCMilliseconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCMilliseconds/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/setUTCMinutes/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCMinutes/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/setUTCMonth/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCMonth/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.setUTCMonth) must return false Expected SameValue(«true»,
-built-ins/Date/prototype/setUTCSeconds/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/setUTCSeconds/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.setUTCSeconds) must return false Expected SameValue(«true
-built-ins/Date/prototype/toDateString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/toDateString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Date/prototype/toDateString/negative-year.js	Test262Error: Date.prototype.toDateString serializes year -1 to "-0001" Expected SameValue(«"-000001
-built-ins/Date/prototype/toDateString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toDateString) must return false Expected SameValue(«true»
-built-ins/Date/prototype/toJSON/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/toJSON/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toJSON) must return false Expected SameValue(«true», «fal
-built-ins/Date/prototype/toLocaleDateString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/toLocaleDateString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/toLocaleDateString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toLocaleDateString) must return false Expected SameValue(
-built-ins/Date/prototype/toLocaleString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/toLocaleString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/toLocaleString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toLocaleString) must return false Expected SameValue(«tru
-built-ins/Date/prototype/toLocaleTimeString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/toLocaleTimeString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/toLocaleTimeString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toLocaleTimeString) must return false Expected SameValue(
-built-ins/Date/prototype/toString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Date/prototype/toString/negative-year.js	Test262Error: Date.prototype.toString serializes year -1 to "-0001" Expected SameValue(«"-000001"», 
-built-ins/Date/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toString) must return false Expected SameValue(«true», «f
-built-ins/Date/prototype/toTimeString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/toTimeString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/toTimeString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toTimeString) must return false Expected SameValue(«true»
-built-ins/Date/prototype/toUTCString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Date/prototype/toUTCString/negative-year.js	Test262Error: Date.prototype.toUTCString serializes year -1 to "-0001" Expected SameValue(«"-000001"
-built-ins/Date/prototype/toUTCString/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.toUTCString) must return false Expected SameValue(«true»,
-built-ins/Date/prototype/valueOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Date/prototype/valueOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Date/prototype/valueOf/not-a-constructor.js	Test262Error: isConstructor(Date.prototype.valueOf) must return false Expected SameValue(«true», «fa
 built-ins/Error/prototype/stack/getter-data-property-shadows.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Error/prototype/stack/getter-no-error-data.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Error/prototype/stack/setter-existing-own-property.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Error/prototype/stack/setter-not-a-constructor.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Error/prototype/stack/setter-receiver-is-null-proto.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Error/prototype/toString/invalid-receiver.js	Test262Error: Error.prototype.toString.call(1) Expected a TypeError to be thrown but no exception wa
-built-ins/Error/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(Error.prototype.toString) must return false Expected SameValue(«true», «
-built-ins/FinalizationRegistry/prototype/register/not-a-constructor.js	Test262Error: isConstructor(FinalizationRegistry.prototype.register) must return false Expected Same
-built-ins/FinalizationRegistry/prototype/unregister/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/FinalizationRegistry/prototype/unregister/not-a-constructor.js	Test262Error: isConstructor(FinalizationRegistry.prototype.unregister) must return false Expected Sa
 built-ins/Function/15.3.5-1gs.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Function/15.3.5.4_2-1gs.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Function/15.3.5.4_2-27gs.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -407,14 +225,11 @@ built-ins/Function/prototype/Symbol.hasInstance/this-val-bound-target.js	TypeErr
 built-ins/Function/prototype/Symbol.hasInstance/this-val-poisoned-prototype.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Function/prototype/Symbol.hasInstance/value-get-prototype-of-err.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Function/prototype/Symbol.hasInstance/value-non-obj.js	TypeError: undefined is not a function
-built-ins/Function/prototype/apply/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Function/prototype/arguments/prop-desc.js	Test262Error: arguments should be an own property
 built-ins/Function/prototype/bind/15.3.4.5.2-4-3.js	Test262Error: newInstance.valueOf() Expected SameValue(«[object Object]», «true») to be true
-built-ins/Function/prototype/call/S15.3.4.4_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/Function/prototype/call/S15.3.4.4_A2_T2.js	TypeError: compiled pages have no Function constructor
 built-ins/Function/prototype/caller-arguments/accessor-properties.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Function/prototype/caller/prop-desc.js	Test262Error: caller should be an own property
-built-ins/Function/prototype/length.js	Test262Error: length should be an own property
 built-ins/Function/prototype/toString/AsyncFunction.js	TypeError: compiled pages have no Function constructor
 built-ins/GeneratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Iterator"», «"Generator"») to be true
 built-ins/GeneratorPrototype/constructor.js	TypeError: Cannot read properties of undefined (reading 'constructor')
@@ -427,11 +242,7 @@ built-ins/Iterator/concat/next-method-called-with-zero-arguments.js	TypeError: f
 built-ins/Iterator/concat/prop-desc.js	Test262Error: concat should be an own property
 built-ins/Iterator/concat/return-is-not-forwarded-before-initial-start.js	TypeError: function Iterator.concat is not a function
 built-ins/Iterator/concat/throws-typeerror-when-generator-is-running-next.js	TypeError: function Iterator.concat is not a function
-built-ins/Iterator/from/get-return-method-when-call-return.js	TypeError: Cannot read properties of undefined (reading 'startsWith')
-built-ins/Iterator/from/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Iterator/from/return-method-calls-base-return-method.js	TypeError: Cannot read properties of undefined (reading 'startsWith')
-built-ins/Iterator/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Iterator/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
+built-ins/Iterator/from/return-method-calls-base-return-method.js	Test262Error: Expected SameValue(«[object Object]», «[object Object]») to be true
 built-ins/Iterator/prototype/Symbol.iterator/is-function.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
 built-ins/Iterator/prototype/Symbol.iterator/length.js	Test262Error: length should be an own property
 built-ins/Iterator/prototype/Symbol.iterator/name.js	Test262Error: name should be an own property
@@ -447,9 +258,6 @@ built-ins/Iterator/prototype/constructor/prop-desc.js	Test262Error: Expected Sam
 built-ins/Iterator/prototype/constructor/weird-setter.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/Iterator/prototype/drop/argument-effect-order.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
 built-ins/Iterator/prototype/drop/limit-rangeerror.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
-built-ins/Iterator/prototype/every/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Iterator/prototype/find/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Iterator/prototype/flatMap/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Iterator/prototype/flatMap/suspended-yield-iterator-close-calls-return-from-inner.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Iterator/prototype/includes/argument-effect-order.js	Test262Error: Actual [] and expected [return] should have the same contents. 
 built-ins/Iterator/prototype/includes/get-next-method-throws.js	Test262Error: Expected a Test262Error but got a TypeError
@@ -463,9 +271,7 @@ built-ins/Iterator/prototype/join/does-not-close-on-iterator-exhaustion.js	TypeE
 built-ins/Iterator/prototype/join/length.js	Test262Error: length should be an own property
 built-ins/Iterator/prototype/join/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/Iterator/prototype/join/results-no-separator.js	TypeError: [object Object].join is not a function
-built-ins/Iterator/prototype/some/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Iterator/prototype/take/argument-effect-order.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
-built-ins/Iterator/prototype/toArray/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Iterator/prototype/windows/argument-effect-order.js	Test262Error: Expected a RangeError but got a TypeError
 built-ins/Iterator/prototype/windows/get-next-method-throws.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Iterator/prototype/windows/next-method-returns-non-object.js	TypeError: [object Object].windows is not a function
@@ -503,20 +309,12 @@ built-ins/Map/Symbol.species/length.js	TypeError: Cannot read properties of unde
 built-ins/Map/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Map/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Map/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Map/groupBy/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Map/iterator-item-first-entry-returns-abrupt.js	no end
 built-ins/Map/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function entries() { [n
-built-ins/Map/prototype/Symbol.iterator/not-a-constructor.js	Test262Error: isConstructor(Map.prototype[Symbol.iterator]) must return false Expected SameValue(«tr
 built-ins/Map/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Map"») to be true
-built-ins/Map/prototype/clear/not-a-constructor.js	Test262Error: isConstructor(Map.prototype.clear) must return false Expected SameValue(«true», «false
-built-ins/Map/prototype/delete/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Map/prototype/entries/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/entries/does-not-have-mapdata-internal-slot-weakmap.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/entries/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Map/prototype/entries/not-a-constructor.js	Test262Error: isConstructor(Map.prototype.entries) must return false Expected SameValue(«true», «fal
-built-ins/Map/prototype/forEach/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Map/prototype/get/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/get/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Map/prototype/getOrInsert/append-new-values-normalizes-zero-key.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/Map/prototype/getOrInsert/append-value-if-key-is-not-present-different-key-types.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/Map/prototype/getOrInsert/length.js	Test262Error: length should be an own property
@@ -527,21 +325,12 @@ built-ins/Map/prototype/getOrInsertComputed/callbackfn-throws.js	Test262Error: E
 built-ins/Map/prototype/getOrInsertComputed/check-state-after-callback-fn-throws.js	Test262Error: Expected a Error but got a TypeError
 built-ins/Map/prototype/getOrInsertComputed/returns-value-if-key-is-present-different-key-types.js	TypeError: [object Object].getOrInsertComputed is not a function
 built-ins/Map/prototype/has/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/has/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Map/prototype/has/not-a-constructor.js	Test262Error: isConstructor(Map.prototype.has) must return false Expected SameValue(«true», «false»)
 built-ins/Map/prototype/keys/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/keys/does-not-have-mapdata-internal-slot-weakmap.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/keys/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Map/prototype/keys/not-a-constructor.js	Test262Error: isConstructor(Map.prototype.keys) must return false Expected SameValue(«true», «false»
-built-ins/Map/prototype/set/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Map/prototype/size/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/size/length.js	ended the process (0)
 built-ins/Map/prototype/values/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/values/does-not-have-mapdata-internal-slot-weakmap.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Map/prototype/values/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Map/prototype/values/not-a-constructor.js	Test262Error: isConstructor(Map.prototype.values) must return false Expected SameValue(«true», «fals
 built-ins/MapIteratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Map Iterator"», «"Iterator"») to be true
-built-ins/MapIteratorPrototype/next/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/MapIteratorPrototype/next/this-not-object-throw-entries.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/MapIteratorPrototype/next/this-not-object-throw-prototype-iterator.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Math/LN10/prop-desc.js	Test262Error: LN10 should be an own property
@@ -557,210 +346,61 @@ built-ins/Math/SQRT1_2/value.js	Test262Error: Expected SameValue(«"undefined"»
 built-ins/Math/SQRT2/prop-desc.js	Test262Error: SQRT2 should be an own property
 built-ins/Math/SQRT2/value.js	Test262Error: Expected SameValue(«"undefined"», «"number"») to be true
 built-ins/Math/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Math"») to be true
-built-ins/Math/abs/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/abs/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/abs/not-a-constructor.js	Test262Error: isConstructor(Math.abs) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/acos/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/acos/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/acos/not-a-constructor.js	Test262Error: isConstructor(Math.acos) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/acosh/arg-is-infinity.js	TypeError: [object Object].acosh is not a function
-built-ins/Math/acosh/arg-is-one.js	TypeError: [object Object].acosh is not a function
-built-ins/Math/acosh/length.js	Test262Error: length should be an own property
-built-ins/Math/acosh/name.js	Test262Error: name should be an own property
-built-ins/Math/acosh/nan-returns.js	TypeError: [object Object].acosh is not a function
-built-ins/Math/acosh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/asin/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/asin/not-a-constructor.js	Test262Error: isConstructor(Math.asin) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/asinh/asinh-specialVals.js	TypeError: [object Object].asinh is not a function
-built-ins/Math/asinh/length.js	Test262Error: length should be an own property
-built-ins/Math/asinh/name.js	Test262Error: name should be an own property
-built-ins/Math/asinh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/asinh/prop-desc.js	Test262Error: asinh should be an own property
-built-ins/Math/atan/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/atan/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/atan/not-a-constructor.js	Test262Error: isConstructor(Math.atan) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/atan2/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/atan2/not-a-constructor.js	Test262Error: isConstructor(Math.atan2) must return false Expected SameValue(«true», «false») to be 
-built-ins/Math/atanh/atanh-specialVals.js	TypeError: [object Object].atanh is not a function
-built-ins/Math/atanh/length.js	Test262Error: length should be an own property
-built-ins/Math/atanh/name.js	Test262Error: name should be an own property
-built-ins/Math/atanh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/atanh/prop-desc.js	Test262Error: atanh should be an own property
-built-ins/Math/cbrt/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/cbrt/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/cbrt/not-a-constructor.js	Test262Error: isConstructor(Math.cbrt) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/ceil/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/ceil/not-a-constructor.js	Test262Error: isConstructor(Math.ceil) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/clz32/Math.clz32.js	TypeError: [object Object].clz32 is not a function
-built-ins/Math/clz32/Math.clz32_1.js	TypeError: [object Object].clz32 is not a function
-built-ins/Math/clz32/infinity.js	TypeError: [object Object].clz32 is not a function
-built-ins/Math/clz32/length.js	Test262Error: length should be an own property
-built-ins/Math/clz32/name.js	Test262Error: name should be an own property
-built-ins/Math/clz32/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/cos/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/cos/not-a-constructor.js	Test262Error: isConstructor(Math.cos) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/cosh/cosh-specialVals.js	TypeError: [object Object].cosh is not a function
-built-ins/Math/cosh/length.js	Test262Error: length should be an own property
-built-ins/Math/cosh/name.js	Test262Error: name should be an own property
-built-ins/Math/cosh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/cosh/prop-desc.js	Test262Error: cosh should be an own property
-built-ins/Math/exp/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/exp/not-a-constructor.js	Test262Error: isConstructor(Math.exp) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/expm1/expm1-specialVals.js	TypeError: [object Object].expm1 is not a function
-built-ins/Math/expm1/length.js	Test262Error: length should be an own property
-built-ins/Math/expm1/name.js	Test262Error: name should be an own property
-built-ins/Math/expm1/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/expm1/prop-desc.js	Test262Error: expm1 should be an own property
-built-ins/Math/floor/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/floor/not-a-constructor.js	Test262Error: isConstructor(Math.floor) must return false Expected SameValue(«true», «false») to be 
-built-ins/Math/fround/Math.fround_Infinity.js	TypeError: [object Object].fround is not a function
-built-ins/Math/fround/Math.fround_NaN.js	TypeError: [object Object].fround is not a function
-built-ins/Math/fround/length.js	Test262Error: length should be an own property
-built-ins/Math/fround/name.js	Test262Error: name should be an own property
-built-ins/Math/fround/prop-desc.js	Test262Error: fround should be an own property
-built-ins/Math/fround/ties.js	TypeError: [object Object].fround is not a function
-built-ins/Math/hypot/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/hypot/not-a-constructor.js	Test262Error: isConstructor(Math.hypot) must return false Expected SameValue(«true», «false») to be 
-built-ins/Math/imul/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/imul/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/imul/not-a-constructor.js	Test262Error: isConstructor(Math.imul) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/log/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/log/not-a-constructor.js	Test262Error: isConstructor(Math.log) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/log10/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/log10/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/log10/not-a-constructor.js	Test262Error: isConstructor(Math.log10) must return false Expected SameValue(«true», «false») to be 
-built-ins/Math/log1p/length.js	Test262Error: length should be an own property
-built-ins/Math/log1p/name.js	Test262Error: name should be an own property
-built-ins/Math/log1p/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/log1p/prop-desc.js	Test262Error: log1p should be an own property
-built-ins/Math/log1p/specific-results.js	TypeError: [object Object].log1p is not a function
-built-ins/Math/log2/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/log2/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/log2/not-a-constructor.js	Test262Error: isConstructor(Math.log2) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/max/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/max/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/min/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/min/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Math/pow/applying-the-exp-operator_A1.js	Test262Error: 1 Expected SameValue(«1», «NaN») to be true
 built-ins/Math/prop-desc.js	Test262Error: Math should be an own property
-built-ins/Math/random/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/random/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/random/not-a-constructor.js	Test262Error: isConstructor(Math.random) must return false Expected SameValue(«true», «false») to be
-built-ins/Math/round/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/round/not-a-constructor.js	Test262Error: isConstructor(Math.round) must return false Expected SameValue(«true», «false») to be 
-built-ins/Math/sign/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/sign/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/sign/not-a-constructor.js	Test262Error: isConstructor(Math.sign) must return false Expected SameValue(«true», «false») to be t
-built-ins/Math/sin/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/sin/not-a-constructor.js	Test262Error: isConstructor(Math.sin) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/sinh/length.js	Test262Error: length should be an own property
-built-ins/Math/sinh/name.js	Test262Error: name should be an own property
-built-ins/Math/sinh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/sinh/prop-desc.js	Test262Error: sinh should be an own property
-built-ins/Math/sinh/sinh-specialVals.js	TypeError: [object Object].sinh is not a function
-built-ins/Math/sqrt/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/sqrt/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Math/sumPrecise/length.js	Test262Error: length should be an own property
 built-ins/Math/sumPrecise/name.js	Test262Error: name should be an own property
 built-ins/Math/sumPrecise/prop-desc.js	Test262Error: sumPrecise should be an own property
 built-ins/Math/sumPrecise/sum-is-infinite.js	TypeError: [object Object].sumPrecise is not a function
 built-ins/Math/sumPrecise/sum-is-minus-zero.js	TypeError: [object Object].sumPrecise is not a function
 built-ins/Math/sumPrecise/takes-iterable.js	TypeError: [object Object].sumPrecise is not a function
-built-ins/Math/tan/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Math/tan/not-a-constructor.js	Test262Error: isConstructor(Math.tan) must return false Expected SameValue(«true», «false») to be tr
-built-ins/Math/tanh/length.js	Test262Error: length should be an own property
-built-ins/Math/tanh/name.js	Test262Error: name should be an own property
-built-ins/Math/tanh/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Math/tanh/prop-desc.js	Test262Error: tanh should be an own property
-built-ins/Math/tanh/tanh-specialVals.js	TypeError: [object Object].tanh is not a function
-built-ins/Math/trunc/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Math/trunc/not-a-constructor.js	Test262Error: isConstructor(Math.trunc) must return false Expected SameValue(«true», «false») to be 
-built-ins/NativeErrors/EvalError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/EvalError/prop-desc.js	Test262Error: EvalError should be an own property
 built-ins/NativeErrors/EvalError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/EvalError/prototype/name.js	Test262Error: name descriptor value should be EvalError; name value should be EvalError
 built-ins/NativeErrors/EvalError/prototype/proto.js	Test262Error: Expected SameValue(«[object Object]», «Error») to be true
-built-ins/NativeErrors/RangeError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/RangeError/prop-desc.js	Test262Error: RangeError should be an own property
 built-ins/NativeErrors/RangeError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/RangeError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/ReferenceError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/ReferenceError/prop-desc.js	Test262Error: ReferenceError should be an own property
 built-ins/NativeErrors/ReferenceError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/ReferenceError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/SyntaxError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/SyntaxError/prop-desc.js	Test262Error: SyntaxError should be an own property
 built-ins/NativeErrors/SyntaxError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/SyntaxError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/TypeError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/TypeError/prop-desc.js	Test262Error: TypeError should be an own property
 built-ins/NativeErrors/TypeError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/TypeError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/URIError/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/NativeErrors/URIError/prop-desc.js	Test262Error: URIError should be an own property
 built-ins/NativeErrors/URIError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/URIError/prototype/name.js	Test262Error: name descriptor value should be URIError; name value should be URIError
 built-ins/NativeErrors/URIError/prototype/proto.js	Test262Error: Expected SameValue(«[object Object]», «Error») to be true
-built-ins/Number/isFinite/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/isFinite/not-a-constructor.js	Test262Error: isConstructor(Number.isFinite) must return false Expected SameValue(«true», «false») t
-built-ins/Number/isInteger/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Number/isInteger/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/isInteger/not-a-constructor.js	Test262Error: isConstructor(Number.isInteger) must return false Expected SameValue(«true», «false») 
-built-ins/Number/isNaN/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Number/isNaN/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/isNaN/not-a-constructor.js	Test262Error: isConstructor(Number.isNaN) must return false Expected SameValue(«true», «false») to b
-built-ins/Number/isSafeInteger/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/isSafeInteger/not-a-constructor.js	Test262Error: isConstructor(Number.isSafeInteger) must return false Expected SameValue(«true», «fals
 built-ins/Number/parseFloat/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/Number/parseInt.js	Test262Error: Expected SameValue(«undefined», «function parseInt() { [native code] }») to be true
 built-ins/Number/parseInt/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/Number/prototype/S15.7.3.1_A2_T2.js	Test262Error: Number.prototype.toString() must return "[object Number]" Expected SameValue(«"[object
-built-ins/Number/prototype/toExponential/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Number/prototype/toExponential/this-is-0-fractiondigits-is-0.js	TypeError: this is not a Number
 built-ins/Number/prototype/toFixed/S15.7.4.5_A1.3_T01.js	panic: Formatting argument out of range
-built-ins/Number/prototype/toFixed/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/prototype/toLocaleString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Number/prototype/toLocaleString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Number/prototype/toLocaleString/not-a-constructor.js	Test262Error: isConstructor(Number.prototype.toLocaleString) must return false Expected SameValue(«t
-built-ins/Number/prototype/toPrecision/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Number/prototype/toPrecision/not-a-constructor.js	Test262Error: isConstructor(Number.prototype.toPrecision) must return false Expected SameValue(«true
 built-ins/Number/prototype/toString/S15.7.4.2_A2_T13.js	Test262Error: (new Number(Number.NaN)).toString(15) must return "NaN" Expected SameValue(«"0"», «"Na
 built-ins/Number/prototype/toString/S15.7.4.2_A2_T28.js	Test262Error: (new Number(Number.NaN)).toString(30) must return "NaN" Expected SameValue(«"0"», «"Na
 built-ins/Number/prototype/toString/numeric-literal-tostring-radix-18.js	Test262Error: Expected SameValue(«"0"», «"NaN"») to be true
 built-ins/Number/prototype/toString/numeric-literal-tostring-radix-31.js	Test262Error: Expected SameValue(«"0"», «"NaN"») to be true
 built-ins/Number/prototype/valueOf/S15.7.4.4_A2_T02.js	Test262Error: The result of evaluating (e instanceof TypeError) is expected to be true
-built-ins/Number/prototype/valueOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Number/prototype/valueOf/not-a-constructor.js	Test262Error: isConstructor(Number.prototype.valueOf) must return false Expected SameValue(«true», «
 built-ins/Object/assign/Source-String.js	Test262Error: The value of result[0] is expected to be "1" Expected SameValue(«undefined», «"1"») to
 built-ins/Object/assign/Target-Symbol.js	Test262Error: Return value should be a symbol object. Expected SameValue(«"symbol"», «"object"») to 
-built-ins/Object/assign/not-a-constructor.js	Test262Error: isConstructor(Object.assign) must return false Expected SameValue(«true», «false») to 
 built-ins/Object/create/15.2.3.5-4-29.js	TypeError: Property description must be an object
 built-ins/Object/defineProperties/15.2.3.7-6-a-113.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/defineProperty/15.2.3.6-4-269.js	Test262Error: 0 descriptor should be configurable
-built-ins/Object/entries/function-name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/entries/getter-making-future-key-nonenumerable.js	Test262Error: result has 2 items Expected SameValue(«3», «2») to be true
 built-ins/Object/entries/observable-operations.js	Test262Error: |ownKeys|getOwnPropertyDescriptor:a|getOwnPropertyDescriptor:b|getOwnPropertyDescripto
 built-ins/Object/fromEntries/iterator-closed-for-throwing-entry-key-accessor.js	Test262Error: Expected a DummyError but got a Test262Error
-built-ins/Object/fromEntries/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Object/fromEntries/string-entry-string-object-succeeds.js	Test262Error: Expected SameValue(«undefined», «"b"») to be true
-built-ins/Object/getOwnPropertyDescriptors/not-a-constructor.js	Test262Error: isConstructor(Object.getOwnPropertyDescriptors) must return false Expected SameValue(«
 built-ins/Object/getOwnPropertyDescriptors/primitive-booleans.js	TypeError: true is not an object
 built-ins/Object/getOwnPropertyDescriptors/primitive-symbols.js	TypeError: Symbol() is not an object
 built-ins/Object/getOwnPropertyNames/15.2.3.4-4-44.js	Test262Error: Actual [5] and expected [0, 1, 2, 5, length] should have the same contents. 
-built-ins/Object/getOwnPropertySymbols/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Object/getOwnPropertySymbols/not-a-constructor.js	Test262Error: isConstructor(Object.getOwnPropertySymbols) must return false Expected SameValue(«true
 built-ins/Object/getOwnPropertySymbols/proxy-invariant-absent-not-configurable-string-key.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/getOwnPropertySymbols/proxy-invariant-not-extensible-absent-string-key.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/getPrototypeOf/15.2.3.2-2-15.js	Test262Error: Object.getPrototypeOf(SyntaxError) Expected SameValue(«function () { [native code] }»,
-built-ins/Object/groupBy/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Object/hasOwn/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Object/internals/DefineOwnProperty/consistent-value-function-arguments.js	TypeError: [object Object].defineProperty is not a function
-built-ins/Object/internals/DefineOwnProperty/consistent-value-function-caller.js	TypeError: [object Object].defineProperty is not a function
-built-ins/Object/internals/DefineOwnProperty/consistent-value-regexp-dollar1.js	TypeError: [object Object].defineProperty is not a function
-built-ins/Object/internals/DefineOwnProperty/consistent-writable-regexp-dollar1.js	TypeError: [object Object].defineProperty is not a function
-built-ins/Object/is/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Object/isFrozen/15.2.3.12-2-a-4.js	Test262Error: Object.isFrozen(obj) Expected SameValue(«true», «false») to be true
-built-ins/Object/keys/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/prototype/__defineGetter__/define-abrupt.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Object/prototype/__defineGetter__/define-existing.js	TypeError: [object Object].__defineGetter__ is not a function
 built-ins/Object/prototype/__defineGetter__/define-non-configurable.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
@@ -792,15 +432,11 @@ built-ins/Object/prototype/__proto__/set-cycle.js	Test262Error: Expected a TypeE
 built-ins/Object/prototype/__proto__/set-invalid-value.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Object/prototype/__proto__/set-non-obj-coercible.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Object/prototype/isPrototypeOf/arg-is-proxy.js	Test262Error: Expected SameValue(«false», «true») to be true
-built-ins/Object/prototype/isPrototypeOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/prototype/isPrototypeOf/null-this-and-object-arg-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/prototype/isPrototypeOf/undefined-this-and-object-arg-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A12.js	Test262Error: Object.prototype.propertyIsEnumerable.call(undefined, "foo") throws a TypeError except
-built-ins/Object/prototype/propertyIsEnumerable/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toPrimitive.js	TypeError: Cannot convert a Symbol value to a string
 built-ins/Object/prototype/setPrototypeOf-with-non-circular-values-__proto__.js	Test262Error: Object.setPrototypeOf(ObjProto, { __proto__: null }) throws a TypeError Expected a Typ
-built-ins/Object/prototype/toLocaleString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/prototype/toString/Object.prototype.toString.call-arguments.js	Test262Error: Object.prototype.toString.call(function() { return arguments; }()) returns [object Arg
 built-ins/Object/prototype/toString/proxy-function-async.js	Test262Error: async function proxy Expected SameValue(«"[object Object]"», «"[object AsyncFunction]"
 built-ins/Object/prototype/toString/symbol-tag-map-builtin.js	Test262Error: Expected SameValue(«"[object Map]"», «"[object Object]"») to be true
@@ -808,16 +444,14 @@ built-ins/Object/prototype/toString/symbol-tag-override-primitives.js	Test262Err
 built-ins/Object/prototype/valueOf/15.2.4.4-1.js	Test262Error: typeof Object.prototype.valueOf.call(true) Expected SameValue(«"boolean"», «"object"»)
 built-ins/Object/prototype/valueOf/S15.2.4.4_A14.js	Test262Error: (1, Object.prototype.valueOf)() throws a TypeError exception Expected a TypeError to b
 built-ins/Object/seal/abrupt-completion.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Object/seal/object-seal-o-is-a-function-object.js	Test262Error: Object.isSealed(fun) !== true
 built-ins/Object/seal/object-seal-p-is-own-property-of-a-boolean-object-that-uses-object-s-get-own-property.js	Test262Error: Expected true but got false
 built-ins/Object/seal/seal-arrowfunction.js	TypeError: compiled pages have no Function constructor
 built-ins/Object/seal/seal-generatorfunction.js	TypeError: compiled pages have no Function constructor
 built-ins/Object/setPrototypeOf/bigint.js	TypeError: 0 is not an object
-built-ins/Object/setPrototypeOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/setPrototypeOf/set-error.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Object/setPrototypeOf/set-failure-non-extensible.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/values/function-name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Object/values/getter-making-future-key-nonenumerable.js	Test262Error: result has 2 items Expected SameValue(«3», «2») to be true
-built-ins/Object/values/not-a-constructor.js	Test262Error: isConstructor(Object.values) must return false Expected SameValue(«true», «false») to 
 built-ins/Promise/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Promise/Symbol.species/prop-desc.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Promise/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
@@ -849,17 +483,13 @@ built-ins/Promise/any/invoke-resolve-on-promises-every-iteration-of-custom.js	Te
 built-ins/Promise/any/iter-arg-is-error-object-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: objec
 built-ins/Promise/any/iter-next-val-err-no-close.js	Test262Error: 
 built-ins/Promise/executor-function-not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Promise/property-order.js	Test262Error: The `length` property comes before the `name` property on built-in functions
 built-ins/Promise/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Promise"») to be true
 built-ins/Promise/prototype/catch/invokes-then.js	TypeError: not a promise
-built-ins/Promise/prototype/catch/not-a-constructor.js	Test262Error: isConstructor(Promise.prototype.catch) must return false Expected SameValue(«true», «f
 built-ins/Promise/prototype/finally/invokes-then-with-function.js	Test262Error: The value of `callCount` is 1 Expected SameValue(«0», «1») to be true
-built-ins/Promise/prototype/finally/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Promise/prototype/finally/rejected-observable-then-calls-argument.js	Test262:AsyncTestFailure:Test262Error: Test262Error: The value of resolve.length is expected to equa
 built-ins/Promise/prototype/finally/resolved-observable-then-calls-PromiseResolve.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«3», «5») to be true
 built-ins/Promise/prototype/finally/subclass-reject-count.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«0», «7») to be true
 built-ins/Promise/prototype/finally/this-value-proxy.js	TypeError: not a promise
-built-ins/Promise/prototype/then/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Promise/race/invoke-resolve-on-values-every-iteration-of-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: `Promise.resolve` invoked once for every item i
 built-ins/Promise/race/iter-assigned-null-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: objec
 built-ins/Promise/race/iter-step-err-no-close.js	Test262Error: 
@@ -867,14 +497,10 @@ built-ins/Promise/reject/S25.4.4.4_A3.1_T1.js	Test262Error: Expected a TypeError
 built-ins/Promise/reject/capability-invocation.js	Test262Error: Expected SameValue(«"undefined"», «"object"») to be true
 built-ins/Promise/reject/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
 built-ins/Promise/reject/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Promise/reject/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Promise/resolve-function-property-order.js	Test262Error: The `length` property comes before the `name` property on built-in functions
 built-ins/Promise/resolve/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
-built-ins/Promise/resolve/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Promise/try/avoids-wrap.js	Test262Error: Expected SameValue(«[object Promise]», «[object Promise]») to be true
 built-ins/Promise/try/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
 built-ins/Promise/try/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Promise/try/not-a-constructor.js	Test262Error: isConstructor(Promise.all) must return false Expected SameValue(«true», «false») to be
 built-ins/Promise/withResolvers/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
 built-ins/Promise/withResolvers/ctx-non-ctor.js	Test262Error: Expected a TypeError but got a ReferenceError
 built-ins/Promise/withResolvers/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -886,9 +512,9 @@ built-ins/Proxy/construct/trap-is-not-callable.js	Test262Error: Expected a TypeE
 built-ins/Proxy/construct/trap-is-undefined-no-property.js	Test262Error: target should not be called
 built-ins/Proxy/create-target-is-not-a-constructor.js	ReferenceError: eval is not defined
 built-ins/Proxy/defineProperty/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
-built-ins/Proxy/defineProperty/return-boolean-and-define-target.js	TypeError: [object Object].defineProperty is not a function
+built-ins/Proxy/defineProperty/return-boolean-and-define-target.js	Test262Error: Expected obj[attr] to equal 1, actually undefined
 built-ins/Proxy/defineProperty/targetdesc-undefined-not-configurable-descriptor.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/defineProperty/trap-is-missing-target-is-proxy.js	TypeError: [object Object].defineProperty is not a function
+built-ins/Proxy/defineProperty/trap-is-missing-target-is-proxy.js	Test262Error: Expected SameValue(«undefined», «4») to be true
 built-ins/Proxy/defineProperty/trap-is-undefined-target-is-proxy.js	Test262Error: Actual [] and expected [1] should have the same contents. 
 built-ins/Proxy/deleteProperty/targetdesc-is-not-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/deleteProperty/trap-is-missing-target-is-proxy.js	TypeError: Cannot delete property 'bar'
@@ -920,10 +546,8 @@ built-ins/Proxy/ownKeys/trap-is-missing-target-is-proxy.js	Test262Error: Actual 
 built-ins/Proxy/preventExtensions/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
 built-ins/Proxy/preventExtensions/null-handler.js	TypeError: function Proxy.revocable is not a function
 built-ins/Proxy/preventExtensions/return-is-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Proxy/preventExtensions/return-true-target-is-not-extensible.js	TypeError: [object Object].preventExtensions is not a function
 built-ins/Proxy/preventExtensions/trap-is-missing-target-is-proxy.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/preventExtensions/trap-is-null-target-is-proxy.js	Test262Error: Expected true but got false
-built-ins/Proxy/property-order.js	Test262Error: The `length` property comes before the `name` property on built-in functions
 built-ins/Proxy/revocable/builtin.js	Test262Error: Object.isExtensible(Proxy.revocable) must return true
 built-ins/Proxy/revocable/length.js	Test262Error: length should be an own property
 built-ins/Proxy/revocable/proxy.js	TypeError: function Proxy.revocable is not a function
@@ -935,63 +559,25 @@ built-ins/Proxy/set/boolean-trap-result-is-false-undefined-return-false.js	TypeE
 built-ins/Proxy/set/trap-is-missing-receiver-multiple-calls-index.js	Test262Error: Actual [] and expected [0, 0, 0] should have the same contents. getOwnPropertyDescript
 built-ins/Proxy/set/trap-is-null-receiver.js	Test262Error: Expected SameValue(«[object Object]», «[object Object]») to be true
 built-ins/Proxy/setPrototypeOf/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
+built-ins/Proxy/setPrototypeOf/not-extensible-target-not-same-target-prototype.js	Test262Error: target prototype is different Expected a TypeError to be thrown but no exception was t
 built-ins/Proxy/setPrototypeOf/return-abrupt-from-get-trap.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Proxy/setPrototypeOf/return-abrupt-from-trap.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Proxy/setPrototypeOf/toboolean-trap-result-true-target-is-extensible.js	TypeError: [object Object].setPrototypeOf is not a function
+built-ins/Proxy/setPrototypeOf/toboolean-trap-result-true-target-is-extensible.js	Test262Error: true - isExtensible is called Expected SameValue(«0», «1») to be true
 built-ins/Proxy/setPrototypeOf/trap-is-null-target-is-proxy.js	Test262Error: Expected SameValue(«[object Object]», «null») to be true
 built-ins/Reflect/Symbol.toStringTag.js	Test262Error: Symbol(Symbol.toStringTag) should be an own property
 built-ins/Reflect/apply/arguments-list-is-not-array-like.js	Test262Error: `Reflect.apply(fn, null /* empty */)` throws a TypeError exception Expected a TypeErro
-built-ins/Reflect/apply/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Reflect/apply/not-a-constructor.js	Test262Error: isConstructor(Reflect.apply) must return false Expected SameValue(«true», «false») to 
 built-ins/Reflect/construct/arguments-list-is-not-array-like.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Reflect/construct/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Reflect/construct/not-a-constructor.js	Test262Error: isConstructor(Reflect.construct) must return false Expected SameValue(«true», «false»)
-built-ins/Reflect/defineProperty/define-properties.js	TypeError: [object Object].defineProperty is not a function
-built-ins/Reflect/defineProperty/defineProperty.js	Test262Error: defineProperty should be an own property
-built-ins/Reflect/defineProperty/name.js	Test262Error: name should be an own property
-built-ins/Reflect/defineProperty/return-abrupt-from-attributes.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Reflect/defineProperty/return-abrupt-from-result.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Reflect/deleteProperty/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Reflect/deleteProperty/not-a-constructor.js	Test262Error: isConstructor(Reflect.deleteProperty) must return false Expected SameValue(«true», «fa
+built-ins/Reflect/defineProperty/return-abrupt-from-attributes.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Reflect/defineProperty/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Reflect/deleteProperty/target-is-not-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Reflect/get/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Reflect/get/not-a-constructor.js	Test262Error: isConstructor(Reflect.get) must return false Expected SameValue(«true», «false») to be
 built-ins/Reflect/get/target-is-not-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Reflect/getOwnPropertyDescriptor/getOwnPropertyDescriptor.js	Test262Error: getOwnPropertyDescriptor should be an own property
-built-ins/Reflect/getOwnPropertyDescriptor/name.js	Test262Error: name should be an own property
-built-ins/Reflect/getOwnPropertyDescriptor/return-abrupt-from-property-key.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Reflect/getOwnPropertyDescriptor/return-from-accessor-descriptor.js	TypeError: [object Object].getOwnPropertyDescriptor is not a function
-built-ins/Reflect/getOwnPropertyDescriptor/symbol-property.js	TypeError: [object Object].getOwnPropertyDescriptor is not a function
-built-ins/Reflect/getPrototypeOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Reflect/getPrototypeOf/not-a-constructor.js	Test262Error: isConstructor(Reflect.getPrototypeOf) must return false Expected SameValue(«true», «fa
 built-ins/Reflect/getPrototypeOf/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Reflect/has/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Reflect/has/not-a-constructor.js	Test262Error: isConstructor(Reflect.has) must return false Expected SameValue(«true», «false») to be
-built-ins/Reflect/isExtensible/isExtensible.js	Test262Error: isExtensible should be an own property
-built-ins/Reflect/isExtensible/length.js	Test262Error: length should be an own property
-built-ins/Reflect/isExtensible/name.js	Test262Error: name should be an own property
-built-ins/Reflect/isExtensible/return-abrupt-from-result.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Reflect/isExtensible/return-boolean.js	TypeError: [object Object].isExtensible is not a function
-built-ins/Reflect/ownKeys/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Reflect/ownKeys/not-a-constructor.js	Test262Error: isConstructor(Reflect.ownKeys) must return false Expected SameValue(«true», «false») t
-built-ins/Reflect/preventExtensions/always-return-true-from-ordinary-object.js	TypeError: [object Object].preventExtensions is not a function
-built-ins/Reflect/preventExtensions/length.js	Test262Error: length should be an own property
-built-ins/Reflect/preventExtensions/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Reflect/preventExtensions/preventExtensions.js	Test262Error: preventExtensions should be an own property
-built-ins/Reflect/preventExtensions/return-abrupt-from-result.js	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Reflect/isExtensible/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
+built-ins/Reflect/preventExtensions/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Reflect/prop-desc.js	Test262Error: Reflect should be an own property
-built-ins/Reflect/set/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Reflect/set/receiver-is-not-object.js	Test262Error: returns false Expected SameValue(«true», «false») to be true
 built-ins/Reflect/set/return-false-if-receiver-is-not-writable.js	TypeError: Cannot assign to read only property 'p' of object
 built-ins/Reflect/set/symbol-property.js	Test262Error: with a receiver, does not set a value on target Expected SameValue(«42», «43») to be t
-built-ins/Reflect/setPrototypeOf/length.js	Test262Error: length should be an own property
-built-ins/Reflect/setPrototypeOf/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Reflect/setPrototypeOf/return-false-if-target-is-not-extensible.js	TypeError: [object Object].setPrototypeOf is not a function
-built-ins/Reflect/setPrototypeOf/return-true-if-new-prototype-is-set.js	TypeError: [object Object].setPrototypeOf is not a function
-built-ins/Reflect/setPrototypeOf/setPrototypeOf.js	Test262Error: setPrototypeOf should be an own property
-built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	RangeError: Invalid code point
-built-ins/RegExp/CharacterClassEscapes/character-class-whitespace-class-escape-negative-cases.js	RangeError: Invalid code point
-built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-negative-cases.js	RangeError: Invalid code point
 built-ins/RegExp/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/RegExp/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/RegExp/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
@@ -1004,10 +590,8 @@ built-ins/RegExp/buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequ
 built-ins/RegExp/buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffer-v-mode.js	Test262Error: Expected \Z to match end-of-buffer outside of multiline mode (literal)
 built-ins/RegExp/buffer-boundaries/syntax/quantifier-v-mode.js	Test262Error: Expected \A* to be a SyntaxError in v-mode RegExp Expected a SyntaxError to be thrown 
 built-ins/RegExp/buffer-boundaries/syntax/u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
-built-ins/RegExp/dotall/with-dotall-unicode.js	not compiled: a string with half a surrogate pair at 0
-built-ins/RegExp/dotall/with-dotall.js	not compiled: a string with half a surrogate pair at 0
-built-ins/RegExp/dotall/without-dotall-unicode.js	not compiled: a string with half a surrogate pair at 0
-built-ins/RegExp/dotall/without-dotall.js	not compiled: a string with half a surrogate pair at 0
+built-ins/RegExp/dotall/with-dotall.js	Test262Error: Supplementary plane not matched by a single .
+built-ins/RegExp/dotall/without-dotall.js	Test262Error: Supplementary plane matched by a single .
 built-ins/RegExp/escape/escaped-control-characters.js	TypeError: function RegExp.escape is not a function
 built-ins/RegExp/escape/escaped-solidus-character-mixed.js	TypeError: function RegExp.escape is not a function
 built-ins/RegExp/escape/escaped-syntax-characters-mixed.js	TypeError: function RegExp.escape is not a function
@@ -1025,12 +609,7 @@ built-ins/RegExp/named-groups/duplicate-names-exec.js	Test262Error: Actual [b, u
 built-ins/RegExp/named-groups/duplicate-names-replaceall.js	Test262Error: Expected SameValue(«"[$<x>][$<x>]x[$<x>][$<x>]"», «"[a][b]x[a][b]"») to be true
 built-ins/RegExp/named-groups/groups-object-subclass-sans.js	TypeError: Cannot read properties of null (reading '')
 built-ins/RegExp/named-groups/string-replace-undefined.js	Test262Error: Expected SameValue(«""», «"$<thd>$<thd>"») to be true
-built-ins/RegExp/property-escapes/generated/ASCII.js	RangeError: Invalid code point
-built-ins/RegExp/property-escapes/generated/Logical_Order_Exception.js	RangeError: Invalid code point
-built-ins/RegExp/property-escapes/generated/Script_-_Kawi.js	RangeError: Invalid code point
-built-ins/RegExp/property-escapes/generated/Script_-_Sinhala.js	RangeError: Invalid code point
-built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Elbasan.js	RangeError: Invalid code point
-built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Ol_Onal.js	RangeError: Invalid code point
+built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js	no end
 built-ins/RegExp/prototype/Symbol.match/builtin-coerce-lastindex.js	TypeError: undefined is not a function
 built-ins/RegExp/prototype/Symbol.match/coerce-arg.js	TypeError: undefined is not a function
 built-ins/RegExp/prototype/Symbol.match/g-get-result-err.js	Test262Error: Expected a Test262Error but got a TypeError
@@ -1058,30 +637,15 @@ built-ins/RegExp/prototype/Symbol.split/species-ctor-ctor-non-obj.js	TypeError: 
 built-ins/RegExp/prototype/Symbol.split/species-ctor.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/RegExp/prototype/Symbol.split/str-get-lastindex-err.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/RegExp/prototype/Symbol.split/str-result-get-length-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/dotAll/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/RegExp/prototype/dotAll/name.js	Test262Error: Expected SameValue(«""», «"get dotAll"») to be true
 built-ins/RegExp/prototype/flags/coercion-dotall.js	TypeError: this is not a RegExp
 built-ins/RegExp/prototype/flags/coercion-hasIndices.js	TypeError: this is not a RegExp
 built-ins/RegExp/prototype/flags/coercion-sticky.js	TypeError: this is not a RegExp
-built-ins/RegExp/prototype/flags/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/global/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/hasIndices/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/RegExp/prototype/hasIndices/name.js	Test262Error: Expected SameValue(«""», «"get hasIndices"») to be true
-built-ins/RegExp/prototype/ignoreCase/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/multiline/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/source/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/source/name.js	Test262Error: name descriptor value should be get source; name value should be get source; name desc
-built-ins/RegExp/prototype/sticky/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/sticky/name.js	Test262Error: name descriptor value should be get sticky; name value should be get sticky; name desc
-built-ins/RegExp/prototype/test/S15.10.6.3_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
-built-ins/RegExp/prototype/test/S15.10.6.3_A9.js	Test262Error: RegExp.prototype.exec.hasOwnProperty('length') must return false Expected SameValue(«t
-built-ins/RegExp/prototype/toString/S15.10.6.4_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
-built-ins/RegExp/prototype/toString/S15.10.6.4_A7.js	Test262Error: isConstructor(RegExp.prototype.toString) must return false Expected SameValue(«true», 
+built-ins/RegExp/prototype/source/name.js	Test262Error: name descriptor value should be get source; name value should be get source
+built-ins/RegExp/prototype/sticky/name.js	Test262Error: name descriptor value should be get sticky; name value should be get sticky
 built-ins/RegExp/prototype/toString/called-as-function.js	TypeError: undefined is not an object
-built-ins/RegExp/prototype/toString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/RegExp/prototype/unicode/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/RegExp/prototype/unicode/name.js	Test262Error: name descriptor value should be get unicode; name value should be get unicode; name de
-built-ins/RegExp/prototype/unicodeSets/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
+built-ins/RegExp/prototype/unicode/name.js	Test262Error: name descriptor value should be get unicode; name value should be get unicode
 built-ins/RegExp/prototype/unicodeSets/name.js	Test262Error: Expected SameValue(«""», «"get unicodeSets"») to be true
 built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js	Test262Error: A folds to a and so is removed by the complement Expected SameValue(«true», «false») t
 built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js	Test262Error: U+017F LATIN SMALL LETTER LONG S folds to s Expected SameValue(«true», «false») to be 
@@ -1098,158 +662,69 @@ built-ins/Set/Symbol.species/length.js	TypeError: Cannot read properties of unde
 built-ins/Set/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Set/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Set/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Set/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/Set/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function values() { [na
-built-ins/Set/prototype/Symbol.iterator/not-a-constructor.js	Test262Error: isConstructor(Set.prototype[Symbol.iterator]) must return false Expected SameValue(«tr
 built-ins/Set/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Set"») to be true
 built-ins/Set/prototype/Symbol.toStringTag/property-descriptor.js	Test262Error: The value of `SetProto[Symbol.toStringTag]` is `'Set'` Expected SameValue(«undefined»,
-built-ins/Set/prototype/add/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Set/prototype/clear/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Set/prototype/delete/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Set/prototype/entries/does-not-have-setdata-internal-slot-array.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Set/prototype/entries/does-not-have-setdata-internal-slot-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Set/prototype/entries/not-a-constructor.js	Test262Error: isConstructor(Set.prototype.entries) must return false Expected SameValue(«true», «fal
-built-ins/Set/prototype/isDisjointFrom/not-a-constructor.js	Test262Error: isConstructor(Set.prototype.isDisjointFrom) must return false Expected SameValue(«true
-built-ins/Set/prototype/isSubsetOf/not-a-constructor.js	Test262Error: isConstructor(Set.prototype.isSubsetOf) must return false Expected SameValue(«true», «
-built-ins/Set/prototype/isSupersetOf/not-a-constructor.js	Test262Error: isConstructor(Set.prototype.isSupersetOf) must return false Expected SameValue(«true»,
 built-ins/Set/prototype/keys/keys.js	Test262Error: The value of `Set.prototype.keys` is `Set.prototype.values` Expected SameValue(«functi
-built-ins/Set/prototype/size/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Set/prototype/size/name.js	Test262Error: name descriptor value should be get size; name value should be get size; name descript
-built-ins/Set/prototype/symmetricDifference/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
+built-ins/Set/prototype/size/name.js	Test262Error: name descriptor value should be get size; name value should be get size
 built-ins/Set/prototype/values/does-not-have-setdata-internal-slot-array.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Set/prototype/values/does-not-have-setdata-internal-slot-set-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Set/prototype/values/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/SetIteratorPrototype/Symbol.toStringTag.js	Test262Error: `Set Iterator` is `SetIteratorProto[Symbol.toStringTag]` Expected SameValue(«"Set Iter
-built-ins/SetIteratorPrototype/next/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/SetIteratorPrototype/next/this-not-object-throw-entries.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/SetIteratorPrototype/next/this-not-object-throw-prototype-iterator.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/String/S15.5.5.1_A3.js	Test262Error: #1: var __str__instance = new String("globglob"); __str__instance.hasOwnProperty("leng
-built-ins/String/fromCharCode/not-a-constructor.js	Test262Error: isConstructor(String.fromCharCode) must return false Expected SameValue(«true», «false
-built-ins/String/fromCodePoint/argument-is-not-integer.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
-built-ins/String/fromCodePoint/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/fromCodePoint/not-a-constructor.js	Test262Error: isConstructor(String.fromCodePoint) must return false Expected SameValue(«true», «fals
 built-ins/String/prototype/S15.5.4_A1.js	Test262Error: #1: delete String.prototype.toString; String.prototype.toString() === "[object "+"Stri
-built-ins/String/prototype/Symbol.iterator/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/String/prototype/Symbol.iterator/name.js	Test262Error: name descriptor value should be [Symbol.iterator]; name value should be [Symbol.iterat
-built-ins/String/prototype/Symbol.iterator/not-a-constructor.js	Test262Error: isConstructor(String.prototype[Symbol.iterator]) must return false Expected SameValue(
-built-ins/String/prototype/at/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/at/returns-code-unit.js	not compiled: a string with half a surrogate pair at 0
-built-ins/String/prototype/charAt/S15.5.4.4_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/charAt/S15.5.4.4_A1_T2.js	TypeError: false.charAt is not a function
 built-ins/String/prototype/charAt/S15.5.4.4_A4_T2.js	Test262Error: #0: "ABC\u0041\u0042\u0043".charAt(-2) === "\u0041\u0042\u0043ABC".substring(-2, -1). 
-built-ins/String/prototype/charAt/not-a-constructor.js	Test262Error: isConstructor(String.prototype.charAt) must return false Expected SameValue(«true», «f
-built-ins/String/prototype/charCodeAt/S15.5.4.5_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/charCodeAt/S15.5.4.5_A1_T2.js	TypeError: false.charCodeAt is not a function
-built-ins/String/prototype/codePointAt/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/codePointAt/return-single-code-unit.js	not compiled: a string with half a surrogate pair at 0
 built-ins/String/prototype/codePointAt/returns-undefined-on-position-less-than-zero.js	Test262Error: Expected SameValue(«97», «undefined») to be true
-built-ins/String/prototype/concat/S15.5.4.6_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
-built-ins/String/prototype/concat/S15.5.4.6_A9.js	Test262Error: #2: delete String.prototype.concat.length; String.prototype.concat.hasOwnProperty('len
 built-ins/String/prototype/constructor/S15.5.4.1_A1_T2.js	Test262Error: #3: __constr = String.prototype.constructor; __instance = new __constr("choosing one")
-built-ins/String/prototype/endsWith/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/String/prototype/endsWith/searchstring-is-regexp-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/String/prototype/includes/String.prototype.includes_FailBadLocation.js	Test262Error: "word".includes("w", 5) Expected SameValue(«true», «false») to be true
-built-ins/String/prototype/includes/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/String/prototype/includes/return-false-with-out-of-bounds-position.js	Test262Error: str.includes("!", str.length + 1) returns false Expected SameValue(«true», «false») to
 built-ins/String/prototype/includes/searchstring-is-regexp-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/indexOf/S15.5.4.7_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
-built-ins/String/prototype/isWellFormed/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/isWellFormed/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/isWellFormed/not-a-constructor.js	Test262Error: isConstructor(String.prototype.isWellFormed) must return false Expected SameValue(«tru
-built-ins/String/prototype/isWellFormed/returns-boolean.js	not compiled: a string with half a surrogate pair at 0
-built-ins/String/prototype/lastIndexOf/S15.5.4.8_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/lastIndexOf/S15.5.4.8_A4_T1.js	Test262Error: #1.1: Exception === "intointeger". Actual: Test262Error: #1: var x = __str.lastIndexOf
-built-ins/String/prototype/lastIndexOf/S15.5.4.8_A9.js	Test262Error: #2: delete String.prototype.lastIndexOf.length; String.prototype.lastIndexOf.hasOwnPro
-built-ins/String/prototype/localeCompare/S15.5.4.9_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
-built-ins/String/prototype/localeCompare/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/String/prototype/match/cstm-matcher-get-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/String/prototype/match/duplicate-named-indices-groups-properties.js	TypeError: Cannot read properties of undefined (reading 'groups')
 built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	TypeError: matchAll needs a regular expression
 built-ins/String/prototype/matchAll/flags-nonglobal-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/matchAll/not-a-constructor.js	Test262Error: isConstructor(String.prototype.matchAll) must return false Expected SameValue(«true», 
 built-ins/String/prototype/matchAll/regexp-is-undefined-or-null-invokes-matchAll.js	TypeError: matchAll needs a regular expression
 built-ins/String/prototype/matchAll/regexp-matchAll-not-callable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/String/prototype/matchAll/regexp-prototype-matchAll-invocation.js	Test262Error: Expected SameValue(«[object Iterator]», «[object Object]») to be true
-built-ins/String/prototype/normalize/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/normalize/not-a-constructor.js	Test262Error: isConstructor(String.prototype.normalize) must return false Expected SameValue(«true»,
-built-ins/String/prototype/padEnd/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1; length descriptor shoul
-built-ins/String/prototype/padEnd/normal-operation.js	not compiled: a string with half a surrogate pair at 0
-built-ins/String/prototype/padStart/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1; length descriptor shoul
-built-ins/String/prototype/padStart/normal-operation.js	not compiled: a string with half a surrogate pair at 0
+built-ins/String/prototype/padEnd/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
+built-ins/String/prototype/padStart/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
 built-ins/String/prototype/repeat/count-coerced-to-zero-returns-empty-string.js	RangeError: Invalid count value
-built-ins/String/prototype/repeat/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/String/prototype/replace/S15.5.4.11_A1_T17.js	Test262Error: #1: var x; var __re = new RegExp(x,"g"); __instance = String("asdf"); __str = "1"; __i
 built-ins/String/prototype/replace/cstm-replace-get-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/String/prototype/replace/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/String/prototype/replaceAll/getSubstitution-0x0024-0x003C.js	Test262Error: Expected SameValue(«"a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a(
 built-ins/String/prototype/replaceAll/replaceValue-tostring-abrupt.js	Test262Error: Expected SameValue(«0», «1») to be true
 built-ins/String/prototype/replaceAll/searchValue-get-flags-abrupt.js	Test262Error: from custom searchValue object Thrown value was not an object!
 built-ins/String/prototype/search/S15.5.4.12_A1_T13.js	Test262Error: #1: var __obj = {toString:function(){return {};},valueOf:function(){return 1;}}; "ABB\
 built-ins/String/prototype/search/S15.5.4.12_A1_T8.js	Test262Error: #1: __obj = {toString:function(){}}; String(__obj).search(void 0) === 0. Actual: -1
-built-ins/String/prototype/search/S15.5.4.12_A9.js	Test262Error: #2: delete String.prototype.search.length; String.prototype.search.hasOwnProperty('len
 built-ins/String/prototype/search/cstm-search-on-string-primitive.js	Test262Error: Expected SameValue(«-1», «1») to be true
-built-ins/String/prototype/slice/S15.5.4.13_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/split/argument-is-new-reg-exp-and-instance-is-string-hello.js	Test262Error: The value of __split.length is expected to equal the value of __expected.length Expect
-built-ins/String/prototype/startsWith/not-a-constructor.js	Test262Error: isConstructor(String.prototype.startsWith) must return false Expected SameValue(«true»
-built-ins/String/prototype/substr/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/substr/surrogate-pairs.js	not compiled: a string with half a surrogate pair at 0
-built-ins/String/prototype/substring/S15.5.4.15_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/substring/S15.5.4.15_A2_T7.js	Test262Error: #1: __string = new String("this is a string object"); __string.substring(__string.leng
 built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A1_T2.js	TypeError: false.toLocaleLowerCase is not a function
-built-ins/String/prototype/toLocaleLowerCase/not-a-constructor.js	Test262Error: isConstructor(String.prototype.toLocaleLowerCase) must return false Expected SameValue
-built-ins/String/prototype/toLocaleUpperCase/S15.5.4.19_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/toLocaleUpperCase/S15.5.4.19_A1_T2.js	TypeError: false.toLocaleUpperCase is not a function
-built-ins/String/prototype/toLocaleUpperCase/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/String/prototype/toLowerCase/S15.5.4.16_A1_T2.js	TypeError: false.toLowerCase is not a function
-built-ins/String/prototype/toString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/toString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(String.prototype.toString) must return false Expected SameValue(«true», 
-built-ins/String/prototype/toUpperCase/S15.5.4.18_A10.js	Test262Error: Expected obj[length] NOT to be writable, but was.
 built-ins/String/prototype/toUpperCase/S15.5.4.18_A1_T2.js	TypeError: false.toUpperCase is not a function
-built-ins/String/prototype/toUpperCase/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/toWellFormed/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/toWellFormed/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/toWellFormed/not-a-constructor.js	Test262Error: isConstructor(String.prototype.toWellFormed) must return false Expected SameValue(«tru
-built-ins/String/prototype/toWellFormed/returns-well-formed-string.js	not compiled: a string with half a surrogate pair at 0
-built-ins/String/prototype/trimEnd/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/trimStart/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/valueOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/String/prototype/valueOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/String/prototype/valueOf/not-a-constructor.js	Test262Error: isConstructor(String.prototype.valueOf) must return false Expected SameValue(«true», «
-built-ins/String/raw/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/StringIteratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Iterator"», «"String Iterator"») to be true
-built-ins/StringIteratorPrototype/next/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/StringIteratorPrototype/next/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/StringIteratorPrototype/next/next-iteration-surrogate-pairs.js	not compiled: a string with half a surrogate pair at 0
 built-ins/Symbol/auto-boxing-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Symbol/for/description.js	Test262Error: Expected SameValue(«undefined», «"test262"») to be true
-built-ins/Symbol/for/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Symbol/for/not-a-constructor.js	Test262Error: isConstructor(Symbol.for) must return false Expected SameValue(«true», «false») to be 
 built-ins/Symbol/isConcatSpreadable/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/keyFor/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Symbol/keyFor/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Symbol/keyFor/not-a-constructor.js	Test262Error: isConstructor(Symbol.keyFor) must return false Expected SameValue(«true», «false») to 
 built-ins/Symbol/match/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
 built-ins/Symbol/matchAll/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/Symbol/prototype/Symbol.toPrimitive/length.js	Test262Error: length should be an own property
 built-ins/Symbol/prototype/Symbol.toPrimitive/name.js	Test262Error: name should be an own property
 built-ins/Symbol/prototype/Symbol.toPrimitive/redefined-symbol-wrapper-ordinary-toprimitive.js	TypeError: Cannot convert a Symbol value to a string
 built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	Test262Error: hint: default
 built-ins/Symbol/prototype/Symbol.toPrimitive/this-val-obj-symbol-wrapper.js	TypeError: undefined is not a function
 built-ins/Symbol/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Symbol"») to be true
-built-ins/Symbol/prototype/description/description-symboldescriptivestring.js	Test262Error: The value of symbol.description is "foo" Expected SameValue(«undefined», «"foo"») to b
-built-ins/Symbol/prototype/description/descriptor.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Symbol/prototype/description/get.js	Test262Error: The value of symbol.description is "test" Expected SameValue(«undefined», «"test"») to
-built-ins/Symbol/prototype/description/this-val-non-symbol.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Symbol/prototype/description/this-val-symbol.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Symbol/prototype/toString/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Symbol/prototype/toString/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Symbol/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(Symbol.prototype.toString) must return false Expected SameValue(«true», 
+built-ins/Symbol/prototype/description/get.js	Test262Error: The value of empty.description is `undefined` Expected SameValue(«""», «undefined») to
+built-ins/Symbol/prototype/description/this-val-symbol.js	Test262Error: getter.call(empty) returns `undefined` Expected SameValue(«""», «undefined») to be tru
 built-ins/Symbol/prototype/toString/toString-default-attributes-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Symbol/prototype/valueOf/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/Symbol/prototype/valueOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/Symbol/prototype/valueOf/not-a-constructor.js	Test262Error: isConstructor(Symbol.prototype.valueOf) must return false Expected SameValue(«true», «
 built-ins/Symbol/replace/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
 built-ins/Symbol/search/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
 built-ins/Symbol/species/basic.js	Test262Error: Symbol.species exists
@@ -1263,47 +738,30 @@ built-ins/TypedArray/Symbol.species/name.js	TypeError: Cannot read properties of
 built-ins/TypedArray/Symbol.species/prop-desc.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/TypedArray/Symbol.species/result.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/TypedArray/from/from-typedarray-into-itself-mapper-detaches-result.js	ReferenceError: $262 is not defined
-built-ins/TypedArray/from/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/from/not-a-constructor.js	Test262Error: isConstructor(TypedArray.from) must return false Expected SameValue(«true», «false») t
-built-ins/TypedArray/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArray/of/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/of/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArray/of/not-a-constructor.js	Test262Error: isConstructor(TypedArray.of) must return false Expected SameValue(«true», «false») to 
 built-ins/TypedArray/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function values() { [na
-built-ins/TypedArray/prototype/Symbol.iterator/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype[Symbol.iterator]) must return false Expected SameVa
 built-ins/TypedArray/prototype/Symbol.toStringTag/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
-built-ins/TypedArray/prototype/Symbol.toStringTag/BigInt/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/TypedArray/prototype/Symbol.toStringTag/BigInt/name.js	Test262Error: name descriptor value should be get [Symbol.toStringTag]; name value should be get [Sy
 built-ins/TypedArray/prototype/Symbol.toStringTag/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/Symbol.toStringTag/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/TypedArray/prototype/Symbol.toStringTag/name.js	Test262Error: name descriptor value should be get [Symbol.toStringTag]; name value should be get [Sy
-built-ins/TypedArray/prototype/at/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/TypedArray/prototype/buffer/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makeArrayBuffer.)
 built-ins/TypedArray/prototype/buffer/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makeArrayBuffer.)
-built-ins/TypedArray/prototype/buffer/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/TypedArray/prototype/byteLength/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/byteLength/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/byteLength/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength; n
+built-ins/TypedArray/prototype/byteLength/name.js	Test262Error: name descriptor value should be get byteLength; name value should be get byteLength
 built-ins/TypedArray/prototype/byteLength/this-has-no-typedarrayname-internal.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/TypedArray/prototype/byteOffset/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makeArrayBuffer.)
 built-ins/TypedArray/prototype/byteOffset/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makeArrayBuffer.)
-built-ins/TypedArray/prototype/byteOffset/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/prototype/byteOffset/name.js	Test262Error: name descriptor value should be get byteOffset; name value should be get byteOffset; n
+built-ins/TypedArray/prototype/byteOffset/name.js	Test262Error: name descriptor value should be get byteOffset; name value should be get byteOffset
 built-ins/TypedArray/prototype/byteOffset/this-has-no-typedarrayname-internal.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/TypedArray/prototype/copyWithin/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/entries/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/entries/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/entries/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-arguments-with-thisarg.js	Test262Error: results[0][2] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
 built-ins/TypedArray/prototype/every/BigInt/callbackfn-detachbuffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/every/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/every/callbackfn-arguments-with-thisarg.js	Test262Error: results[0][2] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
-built-ins/TypedArray/prototype/every/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/fill/coerced-end-detach.js	Test262Error: Detachment when coercing end should throw TypeError Expected a TypeError but got a Ref
 built-ins/TypedArray/prototype/fill/immutable-buffer.js	Test262Error: no arg factories match include immutable and exclude undefined
-built-ins/TypedArray/prototype/fill/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.fill) must return false Expected SameValue(«true», 
 built-ins/TypedArray/prototype/filter/BigInt/callbackfn-detachbuffer-kept-undefined.js	Test262Error: Expected a TypeError but got a Test262Error (Testing with BigInt64Array and makePassth
 built-ins/TypedArray/prototype/filter/BigInt/speciesctor-get-species-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/filter/BigInt/speciesctor-get-species-custom-ctor.js	Test262Error: ctor called once Expected SameValue(«0», «1») to be true (Testing with BigInt64Array a
@@ -1312,46 +770,37 @@ built-ins/TypedArray/prototype/filter/speciesctor-get-species-returns-throws.js	
 built-ins/TypedArray/prototype/find/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/find/BigInt/predicate-call-parameters.js	Test262Error: results[0][2] === sample, instance Expected SameValue(«39,2,62», «39,2,62») to be true
 built-ins/TypedArray/prototype/find/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/find/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.find) must return false Expected SameValue(«true», 
 built-ins/TypedArray/prototype/findIndex/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/findIndex/BigInt/predicate-call-parameters.js	Test262Error: results[0][2] === sample, instance Expected SameValue(«39,2,62», «39,2,62») to be true
 built-ins/TypedArray/prototype/findIndex/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/findIndex/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.findIndex) must return false Expected SameValue(«tr
 built-ins/TypedArray/prototype/findLast/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/findLast/BigInt/predicate-call-parameters.js	Test262Error: results[0][2] === sample, instance Expected SameValue(«39,2,62», «39,2,62») to be true
 built-ins/TypedArray/prototype/findLast/BigInt/predicate-is-not-callable-throws.js	Test262Error: object Expected a TypeError to be thrown but no exception was thrown at all (Testing w
 built-ins/TypedArray/prototype/findLast/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/findLast/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.findLast) must return false Expected SameValue(«tru
 built-ins/TypedArray/prototype/findLastIndex/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/findLastIndex/BigInt/predicate-call-parameters.js	Test262Error: results[0][2] === sample, instance Expected SameValue(«39,2,62», «39,2,62») to be true
 built-ins/TypedArray/prototype/findLastIndex/BigInt/predicate-is-not-callable-throws.js	Test262Error: {} Expected a TypeError to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/findLastIndex/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/findLastIndex/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.findLastIndex) must return false Expected SameValue
 built-ins/TypedArray/prototype/forEach/BigInt/callbackfn-arguments-without-thisarg.js	Test262Error: results[0][2] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
 built-ins/TypedArray/prototype/forEach/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/forEach/callbackfn-detachbuffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArray/prototype/forEach/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/forEach/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 built-ins/TypedArray/prototype/includes/BigInt/detached-buffer-during-fromIndex-returns-false-for-zero.js	Test262Error: Expected SameValue(«true», «false») to be true (Testing with BigInt64Array and makePas
 built-ins/TypedArray/prototype/includes/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/includes/BigInt/fromIndex-infinity.js	Test262Error: includes(43, Infinity) Expected SameValue(«true», «false») to be true (Testing with Bi
 built-ins/TypedArray/prototype/includes/BigInt/return-abrupt-tointeger-fromindex-symbol.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
 built-ins/TypedArray/prototype/includes/detached-buffer-during-fromIndex-returns-false-for-zero.js	Test262Error: Expected SameValue(«true», «false») to be true (Testing with Float64Array and makePass
 built-ins/TypedArray/prototype/includes/fromIndex-equal-or-greater-length-returns-false.js	Test262Error: Expected SameValue(«true», «false») to be true (Testing with Float64Array and makePass
-built-ins/TypedArray/prototype/includes/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/includes/return-abrupt-tointeger-fromindex.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/indexOf/BigInt/detached-buffer-during-fromIndex-returns-minus-one-for-undefined.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/indexOf/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/indexOf/BigInt/length-zero-returns-minus-one.js	Test262Error:  (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/indexOf/detached-buffer-during-fromIndex-returns-minus-one-for-undefined.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/indexOf/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/join/BigInt/detached-buffer-during-fromIndex-returns-single-comma.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/join/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/join/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/join/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/keys/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/keys/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/keys/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/lastIndexOf/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/lastIndexOf/BigInt/fromIndex-minus-zero.js	Test262Error: -0 [1] Expected SameValue(«1», «-1») to be true (Testing with BigInt64Array and makePa
 built-ins/TypedArray/prototype/lastIndexOf/BigInt/return-abrupt-tointeger-fromindex-symbol.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
@@ -1360,37 +809,30 @@ built-ins/TypedArray/prototype/lastIndexOf/fromIndex-infinity.js	Test262Error: l
 built-ins/TypedArray/prototype/lastIndexOf/return-abrupt-tointeger-fromindex-symbol.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Flo
 built-ins/TypedArray/prototype/length/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/length/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/length/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/prototype/length/name.js	Test262Error: name descriptor value should be get length; name value should be get length; name desc
+built-ins/TypedArray/prototype/length/name.js	Test262Error: name descriptor value should be get length; name value should be get length
 built-ins/TypedArray/prototype/length/this-has-no-typedarrayname-internal.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/TypedArray/prototype/map/BigInt/speciesctor-get-species-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/map/speciesctor-get-ctor.js	Test262Error: called custom ctor get accessor once Expected SameValue(«0», «1») to be true (Testing 
 built-ins/TypedArray/prototype/map/speciesctor-get-species-custom-ctor.js	Test262Error: ctor called once Expected SameValue(«0», «1») to be true (Testing with Float64Array an
 built-ins/TypedArray/prototype/reduce/BigInt/callbackfn-arguments-custom-accumulator.js	Test262Error: results[0][3] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
 built-ins/TypedArray/prototype/reduce/callbackfn-arguments-custom-accumulator.js	Test262Error: results[0][3] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
-built-ins/TypedArray/prototype/reduce/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/reduceRight/BigInt/callbackfn-arguments-custom-accumulator.js	Test262Error: results[0][3] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
 built-ins/TypedArray/prototype/reduceRight/callbackfn-arguments-custom-accumulator.js	Test262Error: results[0][3] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
-built-ins/TypedArray/prototype/reduceRight/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/reverse/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/reverse/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArray/prototype/reverse/immutable-buffer.js	Test262Error: no arg factories match include immutable and exclude undefined
-built-ins/TypedArray/prototype/reverse/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.reverse) must return false Expected SameValue(«true
 built-ins/TypedArray/prototype/set/BigInt/typedarray-arg-src-arraylength-internal.js	RangeError: offset is out of bounds (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/slice/BigInt/detached-buffer-zero-count-custom-ctor-other-targettype.js	Test262Error: The value of result.constructor is expected to equal the value of Other Expected SameV
 built-ins/TypedArray/prototype/slice/BigInt/speciesctor-get-species-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/slice/BigInt/speciesctor-get-species-custom-ctor.js	Test262Error: ctor called once Expected SameValue(«0», «1») to be true (Testing with BigInt64Array a
 built-ins/TypedArray/prototype/slice/detached-buffer-zero-count-custom-ctor-same-targettype.js	Test262Error: The value of `result` is expected to equal the value of other Expected SameValue(«», «
-built-ins/TypedArray/prototype/slice/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.slice) must return false Expected SameValue(«true»,
 built-ins/TypedArray/prototype/slice/speciesctor-get-ctor.js	Test262Error: called custom ctor get accessor once Expected SameValue(«0», «1») to be true (Testing 
 built-ins/TypedArray/prototype/slice/speciesctor-get-species-returns-throws.js	Test262Error: 0 Expected a TypeError to be thrown but no exception was thrown at all (Testing with F
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-arguments-with-thisarg.js	Test262Error: results[0][2] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
 built-ins/TypedArray/prototype/some/BigInt/callbackfn-detachbuffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/some/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/some/callbackfn-arguments-with-thisarg.js	Test262Error: results[0][2] - this Expected SameValue(«42,43,44», «42,43,44») to be true (Testing wi
-built-ins/TypedArray/prototype/some/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/sort/BigInt/comparefn-nonfunction-call-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
-built-ins/TypedArray/prototype/sort/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/sort/sort-tonumber.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArray/prototype/subarray/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/subarray/BigInt/speciesctor-get-ctor-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
@@ -1399,58 +841,37 @@ built-ins/TypedArray/prototype/subarray/BigInt/speciesctor-get-species-returns-t
 built-ins/TypedArray/prototype/subarray/byteoffset-with-detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makeArrayBuffer.)
 built-ins/TypedArray/prototype/subarray/speciesctor-get-species-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
 built-ins/TypedArray/prototype/toLocaleString/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/toLocaleString/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.toLocaleString) must return false Expected SameValu
-built-ins/TypedArray/prototype/toReversed/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArray/prototype/toReversed/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/toSorted/comparefn-not-a-function.js	Test262Error: null Expected a TypeError to be thrown but no exception was thrown at all (Testing wit
-built-ins/TypedArray/prototype/toSorted/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArray/prototype/toString.js	Test262Error: Expected SameValue(«function toString() { [native code] }», «function toString() { [na
 built-ins/TypedArray/prototype/toString/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/toString/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/toString/not-a-constructor.js	Test262Error: isConstructor(TypedArray.prototype.toString) must return false Expected SameValue(«tru
 built-ins/TypedArray/prototype/values/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/values/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArray/prototype/values/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArray/prototype/with/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/BigInt64Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArrayConstructors/BigInt64Array/prop-desc.js	Test262Error: BigInt64Array should be an own property
-built-ins/TypedArrayConstructors/BigUint64Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/TypedArrayConstructors/BigUint64Array/prop-desc.js	Test262Error: BigUint64Array should be an own property
-built-ins/TypedArrayConstructors/Float32Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Float32Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Float64Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Float64Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Int16Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Int16Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Int32Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Int32Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Int8Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Int8Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint16Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint16Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint32Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint32Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint8Array/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint8Array/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint8ClampedArray/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/TypedArrayConstructors/Uint8ClampedArray/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
+built-ins/TypedArrayConstructors/ctors-bigint/length-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
+built-ins/TypedArrayConstructors/ctors-bigint/no-args/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
+built-ins/TypedArrayConstructors/ctors-bigint/object-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
+built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
 built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/src-typedarray-not-big-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
+built-ins/TypedArrayConstructors/ctors/length-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
+built-ins/TypedArrayConstructors/ctors/no-args/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
 built-ins/TypedArrayConstructors/ctors/no-species.js	Test262Error: Expected SameValue(«undefined», «[object ArrayBuffer]») to be true
-built-ins/TypedArrayConstructors/ctors/typedarray-arg/throw-type-error-before-custom-proto-access.js	Test262Error: Expected a TypeError but got a Test262Error (Testing with Float64Array and makePassthr
+built-ins/TypedArrayConstructors/ctors/object-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
+built-ins/TypedArrayConstructors/ctors/typedarray-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
 built-ins/TypedArrayConstructors/from/BigInt/custom-ctor-returns-smaller-instance-throws.js	Test262Error: source is using iterator Expected a TypeError to be thrown but no exception was thrown
 built-ins/TypedArrayConstructors/from/custom-ctor-returns-smaller-instance-throws.js	Test262Error: source is using iterator Expected a TypeError to be thrown but no exception was thrown
 built-ins/TypedArrayConstructors/from/mapfn-is-not-callable.js	Test262Error: mapfn is null Expected a TypeError to be thrown but no exception was thrown at all (Te
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/desc-value-throws.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all (Testing with 
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-lower-than-zero.js	TypeError: [object Object].defineProperty is not a function (Testing with BigInt64Array and makePass
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-lower-than-zero.js	Test262Error: -1 Expected SameValue(«true», «false») to be true (Testing with BigInt64Array and make
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-not-numeric-index-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-numericindex-desc-configurable.js	TypeError: [object Object].defineProperty is not a function (Testing with BigInt64Array and makePass
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-numericindex-desc-not-writable-throws.js	Test262Error: partial descriptor Expected a TypeError to be thrown but no exception was thrown at al
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/non-extensible-new-key.js	TypeError: [object Object].defineProperty is not a function (Testing with BigInt64Array and makePass
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/non-extensible-new-key.js	Test262Error: return false on a non-extensible object - data descriptor Expected SameValue(«true», «
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-not-canonical-index.js	TypeError: [object Object].defineProperty is not a function (Testing with Float64Array and makePasst
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-accessor-desc.js	TypeError: [object Object].defineProperty is not a function (Testing with Float64Array and makePasst
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-desc-not-enumerable.js	TypeError: [object Object].defineProperty is not a function (Testing with Float64Array and makePasst
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/non-extensible-new-key.js	TypeError: [object Object].defineProperty is not a function (Testing with Float64Array and makePasst
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-not-canonical-index.js	Test262Error: return false defining property on a non-extensible sample Expected SameValue(«true», «
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-accessor-desc.js	Test262Error: get accessor Expected SameValue(«true», «false») to be true (Testing with Float64Array
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-desc-not-enumerable.js	Test262Error: defineProperty's result Expected SameValue(«true», «false») to be true (Testing with F
+built-ins/TypedArrayConstructors/internals/DefineOwnProperty/non-extensible-new-key.js	Test262Error: return false on a non-extensible object - data descriptor Expected SameValue(«true», «
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-not-numeric-index.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-symbol.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/indexed-value-ab-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
@@ -1498,53 +919,34 @@ built-ins/TypedArrayConstructors/of/BigInt/custom-ctor-returns-smaller-instance-
 built-ins/TypedArrayConstructors/of/custom-ctor-does-not-instantiate-ta-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Flo
 built-ins/TypedArrayConstructors/of/custom-ctor-returns-smaller-instance-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Flo
 built-ins/WeakMap/iterator-close-after-set-failure.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/WeakMap/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/WeakMap/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"WeakMap"») to be true
-built-ins/WeakMap/prototype/delete/delete-entry-with-symbol-key.js	TypeError: Invalid value used as weak map key
-built-ins/WeakMap/prototype/delete/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/WeakMap/prototype/get/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/WeakMap/prototype/get/not-a-constructor.js	Test262Error: isConstructor(WeakMap.prototype.get) must return false Expected SameValue(«true», «fal
 built-ins/WeakMap/prototype/getOrInsert/adds-object-element.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/WeakMap/prototype/getOrInsert/length.js	Test262Error: length should be an own property
 built-ins/WeakMap/prototype/getOrInsert/returns-value-if-key-is-not-present-object-key.js	TypeError: [object Object].getOrInsert is not a function
-built-ins/WeakMap/prototype/getOrInsert/returns-value-if-key-is-present-symbol-key.js	TypeError: Invalid value used as weak map key
+built-ins/WeakMap/prototype/getOrInsert/returns-value-if-key-is-present-symbol-key.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/WeakMap/prototype/getOrInsertComputed/adds-object-element.js	TypeError: [object Object].getOrInsertComputed is not a function
 built-ins/WeakMap/prototype/getOrInsertComputed/check-callback-fn-args.js	TypeError: [object Object].getOrInsertComputed is not a function
 built-ins/WeakMap/prototype/getOrInsertComputed/overwrites-mutation-from-callbackfn.js	TypeError: [object Object].getOrInsertComputed is not a function
 built-ins/WeakMap/prototype/getOrInsertComputed/returns-value-if-key-is-present-object-key.js	TypeError: [object Object].getOrInsertComputed is not a function
-built-ins/WeakMap/prototype/has/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/WeakMap/prototype/has/returns-true-when-symbol-key-present.js	TypeError: Invalid value used as weak map key
-built-ins/WeakRef/prototype/deref/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/WeakRef/prototype/deref/not-a-constructor.js	Test262Error: isConstructor(WeakRef.prototype.deref) must return false Expected SameValue(«true», «f
 built-ins/WeakSet/add-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/WeakSet/get-add-method-failure.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/WeakSet/iterable-with-object-values.js	Test262Error: Called WeakSet#add for each object Expected SameValue(«0», «2») to be true
-built-ins/WeakSet/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 built-ins/WeakSet/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"WeakSet"») to be true
-built-ins/WeakSet/prototype/add/returns-this-symbol.js	TypeError: Invalid value used as weak map key
-built-ins/WeakSet/prototype/delete/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-built-ins/WeakSet/prototype/has/length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
-built-ins/WeakSet/prototype/has/returns-false-when-symbol-value-not-present.js	TypeError: Invalid value used as weak map key
-built-ins/WeakSet/prototype/has/returns-true-when-symbol-value-present.js	TypeError: Invalid value used as weak map key
-built-ins/decodeURI/S15.1.3.1_A5.2.js	Test262Error: #2: delete decodeURI.length; decodeURI.hasOwnProperty('length') === false. Actual: tru
-built-ins/decodeURIComponent/S15.1.3.2_A5.3.js	Test262Error: Expected obj[length] NOT to be writable, but was.
+built-ins/decodeURI/S15.1.3.1_A2.5_T1.js	no end
 built-ins/encodeURI/S15.1.3.3_A1.1_T1.js	Test262Error: #DC00-DFFF 
 built-ins/encodeURIComponent/S15.1.3.4_A1.1_T1.js	Test262Error: #DC00-DFFF 
 built-ins/global/10.2.1.1.3-4-16-s.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/isFinite/not-a-constructor.js	Test262Error: isConstructor(isFinite) must return false Expected SameValue(«true», «false») to be tr
 built-ins/isFinite/toprimitive-result-is-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/isNaN/not-a-constructor.js	Test262Error: isConstructor(isNaN) must return false Expected SameValue(«true», «false») to be true
 built-ins/isNaN/toprimitive-result-is-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/computed-property-names/class/static/method-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/computed-property-names/object/accessor/getter-super.js	does not compile as Rust
-language/computed-property-names/object/accessor/setter-super.js	does not compile as Rust
-language/computed-property-names/object/method/super.js	does not compile as Rust
+language/computed-property-names/object/accessor/getter-super.js	not compiled: super in an object literal at 0
+language/computed-property-names/object/accessor/setter-super.js	not compiled: super in an object literal at 0
+language/computed-property-names/object/method/super.js	not compiled: super in an object literal at 0
 language/expressions/arrow-function/ArrowFunction_restricted-properties.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/arrow-function/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/arrow-function/lexical-super-call-from-within-constructor.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js	Test262Error: Actual [source, target, target-key, source-key, source-key-tostring, get, target-key-t
-language/expressions/assignment/dstr/obj-id-init-fn-name-cover.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-language/expressions/assignment/fn-name-lhs-cover.js	Test262Error: name descriptor value should be ; name value should be ; name descriptor should not be
+language/expressions/assignment/fn-name-lhs-cover.js	Test262Error: name descriptor value should be ; name value should be 
 language/expressions/assignmenttargettype/simple-basic-identifierreference-await.js	does not parse: Cannot use `await` as an identifier in an async context
 language/expressions/async-generator/default-proto.js	Test262Error: fn.prototype is undefined Expected SameValue(«[object Object]», «[object Object]») to 
 language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«0», «1») to be true
@@ -1575,7 +977,6 @@ language/expressions/class/gen-method-static/dflt-params-abrupt.js	Test262Error:
 language/expressions/class/gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/expressions/class/method-static/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/class/method/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
-language/expressions/class/name.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 language/expressions/class/subclass-builtins/subclass-Boolean.js	Test262Error: Expected true but got false
 language/expressions/delete/11.4.1-2-2.js	Test262Error: bIsFooCalled Expected SameValue(«false», «true») to be true
 language/expressions/delete/11.4.1-4.a-8-s.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -1594,9 +995,8 @@ language/expressions/logical-and/S11.11.1_A4_T1.js	Test262Error: #5: (var y = ne
 language/expressions/logical-or/S11.11.2_A2.1_T1.js	Test262Error: #3: var x = Boolean(false); (x || true) === x
 language/expressions/logical-or/S11.11.2_A4_T1.js	Test262Error: #5: (var x = new Boolean(false); (x || new Boolean(true)) === x
 language/expressions/object/dstr/gen-meth-ary-init-iter-get-err-array-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/expressions/object/fn-name-arrow.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
+language/expressions/object/fn-name-arrow.js	Test262Error: name descriptor value should be [test262]; name value should be [test262]
 language/expressions/object/method-definition/async-gen-meth-dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/object/method-definition/generator-length.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 language/expressions/optional-chaining/optional-call-preserves-this.js	does not compile as Rust
 language/expressions/optional-chaining/optional-chain-prod-arguments.js	Test262Error: regular Expected SameValue(«undefined», «30») to be true
 language/expressions/postfix-decrement/S11.3.2_A6_T3.js	Test262Error: Expected true but got false
@@ -1604,7 +1004,7 @@ language/expressions/postfix-increment/S11.3.1_A6_T3.js	Test262Error: Expected t
 language/expressions/prefix-increment/S11.4.4_A6_T3.js	Test262Error: Expected true but got false
 language/expressions/property-accessors/S11.2.1_A3_T3.js	Test262Error: #5: new String("abc123").length === 6. Actual: undefined
 language/expressions/property-accessors/S11.2.1_A4_T1.js	TypeError: Cannot read properties of undefined (reading 'NaN')
-language/expressions/super/prop-dot-obj-val-from-arrow.js	does not compile as Rust
+language/expressions/super/prop-dot-obj-val-from-arrow.js	not compiled: super in an object literal at 0
 language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js	not compiled: an expression at 1325
 language/expressions/tagged-template/template-object-frozen-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/this/11.1.1-1.js	Test262Error: Expected SameValue(«undefined», «undefined») to be false
@@ -1619,7 +1019,6 @@ language/identifier-resolution/assign-to-global-undefined.js	TypeError: Cannot s
 language/literals/boolean/false-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/boolean/true-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/null/null-with-unicode.js	does not parse: Keywords cannot contain escape characters
-language/literals/regexp/u-astral.js	not compiled: a string with half a surrogate pair at 0
 language/statements/async-generator/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/async-generator/dstr/ary-ptrn-elem-id-iter-val-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/async-generator/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
@@ -1628,7 +1027,7 @@ language/statements/class/async-gen-method-static/yield-promise-reject-next-yiel
 language/statements/class/async-gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/class/async-gen-method/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
 language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-expression-logical-and.js	does not compile as Rust
-language/statements/class/definition/fn-length-static-precedence-order.js	Test262Error: Actual [prototype, method, length] and expected [length, name, prototype, method] shou
+language/statements/class/definition/fn-length-static-precedence-order.js	Test262Error: Actual [prototype, method, length, name] and expected [length, name, prototype, method
 language/statements/class/definition/getters-non-configurable-err.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/elements/async-gen-private-method-static/yield-promise-reject-next-catch.js	Uncaught (in promise) Error: 
 language/statements/class/elements/async-gen-private-method-static/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
@@ -1676,25 +1075,16 @@ language/statements/class/subclass/derived-class-return-override-with-string.js	
 language/statements/class/subclass/superclass-async-function.js	Test262Error: Expected a TypeError but got a Test262Error
 language/statements/class/super/in-constructor-superproperty-evaluation.js	not compiled: an expression at 342
 language/statements/class/syntax/class-body-method-definition-super-property.js	not compiled: an expression at 291
-language/statements/const/fn-name-cover.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-language/statements/const/fn-name-gen.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
-language/statements/const/syntax/const-invalid-assignment-next-expression-for.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/const/syntax/const-invalid-assignment-statement-body-for-in.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/const/syntax/const-invalid-assignment-statement-body-for-of.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/for-await-of/async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Actual [start, tick 1, tick 2] and expected [st
-language/statements/for-of/dstr/obj-id-init-fn-name-cover.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 language/statements/generators/dstr/ary-ptrn-elem-id-iter-val-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/generators/length-property-descriptor.js	Test262Error: length descriptor should not be writable; length descriptor should be configurable
 language/statements/generators/restricted-properties.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/if/S12.5_A1.2_T1.js	Test262Error: #2: new false in expression is evaluated to true 
 language/statements/labeled/value-await-non-module-escaped.js	does not parse: Keywords cannot contain escape characters
 language/statements/labeled/value-await-non-module.js	does not parse: Unexpected token
-language/statements/let/fn-name-cover.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 language/statements/variable/12.2.1-10-s.js	ReferenceError: eval is not defined
 language/statements/variable/12.2.1-22-s.js	ReferenceError: eval is not defined
 language/statements/variable/S12.2_A11.js	TypeError: Cannot set properties of undefined (setting '__declared__var')
 language/statements/variable/S12.2_A9.js	Test262Error: #1: When using property attributes, {DontEnum} not used
-language/statements/variable/fn-name-cover.js	Test262Error: name descriptor should not be writable; name descriptor should be configurable
 language/types/object/S8.6.2_A5_T1.js	TypeError: Cannot set properties of undefined (setting 'count')
 language/types/object/S8.6.2_A5_T4.js	TypeError: Cannot set properties of undefined (setting 'beep')
 language/types/reference/S8.7.1_A1.js	TypeError: Cannot set properties of undefined (setting 'y')

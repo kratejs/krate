@@ -5,6 +5,17 @@
 //! when no Rust frame holds a value, and needs no list of the frames' values.
 //! That makes values `Copy` references without counts, barriers or handles.
 //! All `unsafe` of the crate is in this file.
+//!
+//! So nothing is freed during one task, which is one call into the `Vm`: an
+//! event or a timer with all the microtasks it starts. A temporary object costs
+//! about 130 bytes until the task ends, so a loop that makes a million of them
+//! holds about 200 MB for that long; a click of the bench page makes a few
+//! thousand. Collecting inside a task would need the values in Rust frames:
+//! either compiled code registers each one it holds, which undoes the plain
+//! references, or the stack is searched for pointers, which `unsafe` code
+//! would have to do per architecture and without the guarantee the lifetime
+//! gives. Neither is done. What would fit the rule, if a page needs it, is to
+//! return from `Vm::enter` between microtasks and collect there.
 #![allow(unsafe_code)]
 
 use crate::object::{Obj, Shape};

@@ -354,6 +354,10 @@ fn parse_words(s: &[u8]) -> Option<f64> {
 /// `Date.parse`.
 pub fn parse(s: &str) -> f64 {
     let s = s.trim().as_bytes();
+    // Minus zero is no year.
+    if s.starts_with(b"-000000") {
+        return f64::NAN;
+    }
     clip(parse_iso(s).or_else(|| parse_words(s)).unwrap_or(f64::NAN))
 }
 

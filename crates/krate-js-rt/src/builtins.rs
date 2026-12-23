@@ -196,6 +196,12 @@ impl<'g> Ctx<'g> {
         };
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
+        if old.is_none() && o.fixed.get() {
+            return self.type_error(&format!(
+                "Cannot define property {}, object is not extensible",
+                self.atom_name(a)
+            ));
+        }
         if let Some(old) = &old
             && old.flags() & C == 0
             && old.flags() & (W | ACC) != W
@@ -1175,8 +1181,10 @@ static OBJECT: List = methods! {
                 }.to_string(),
             },
             v => {
-                let t = cx.type_of(v);
-                t[..1].to_uppercase() + &t[1..]
+                match cx.type_of(v) {
+                    "bigint" => "BigInt".to_string(),
+                    t => t[..1].to_uppercase() + &t[1..],
+                }
             }
         };
         Ok(cx.str(&format!("[object {tag}]")))

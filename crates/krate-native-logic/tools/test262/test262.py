@@ -15,7 +15,7 @@ Then, with the build commands under whatever limits the machine wants:
 list.txt is what is included, expected.tsv what fails on compiled scripts.
 `run` exits 1 when a test fails that is not expected to, or passes that is.
 """
-import collections, os, queue, re, resource, subprocess, sys, threading, time
+import collections, os, queue, re, resource, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '../../../..'))
@@ -151,22 +151,22 @@ def drive(command, env):
     """Runs a runner from test to test, starting it again after one that ends
     the process or does not return."""
     results, first = {}, 0
+    errors = tempfile.TemporaryFile()
     while True:
-        p = subprocess.Popen(command(first), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+        p = subprocess.Popen(command(first), stdout=subprocess.PIPE, stderr=errors, env=env,
                              preexec_fn=bounded)
         lines = queue.Queue()
-        def read():
-            for l in p.stdout:
-                lines.put(l.decode('utf-8', 'replace').rstrip('\n'))
-            lines.put(None)
-        threading.Thread(target=read, daemon=True).start()
+        # Given, not captured: the reader of a killed runner outlives it.
+        def read(out, to):
+            for l in out:
+                to.put(l.decode('utf-8', 'replace').rstrip('\n'))
+            to.put(None)
+        threading.Thread(target=read, args=(p.stdout, lines), daemon=True).start()
         current = None
         since = time.monotonic()
         while True:
             try:
-                line = lines.get(timeout=10)
-                if time.monotonic() - since > 10:
-                    raise queue.Empty
+                line = lines.get(timeout=max(0.1, since + 10 - time.monotonic()))
             except queue.Empty:
                 p.kill()
                 results[current] = 'no end'
@@ -185,7 +185,8 @@ def drive(command, env):
             elif word in ('pass', 'fail'):
                 results[int(n)] = None if word == 'pass' else why
         if current is None:
-            sys.exit('the runner does not start')
+            errors.seek(0)
+            sys.exit(f"the runner does not start ({command(first)[0]} {p.returncode}): " + errors.read().decode(errors="replace")[-2000:])
         first = current + 1
 
 

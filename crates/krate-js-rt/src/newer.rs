@@ -212,6 +212,8 @@ fn groups<'g>(cx: Cx<'g>, args: &[V<'g>], of_object: bool) -> R<'g, Vec<(V<'g>, 
     }
     let mut from = cx.iter(arg(args, 0))?;
     let mut out: Vec<(V<'g>, Vec<V<'g>>)> = Vec::new();
+    // Keys hash by value, or by address for objects: neither changes.
+    #[allow(clippy::mutable_key_type)]
     let mut at = crate::value::FastMap::<HashKey<'g>, usize>::default();
     let mut i = 0.0;
     while let Some(x) = cx.step(&mut from)? {
