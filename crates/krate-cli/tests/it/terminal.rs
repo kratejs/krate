@@ -338,7 +338,6 @@ fn ctrl_c_leaves_a_clean_terminal() {
     assert!(text.trim_start().starts_with("Building "), "{text}");
 }
 
-/// A free port: another test may be serving the default one.
 /// A port that no other test gets: below those the systems hand out for port
 /// 0, which another test could take between here and the server's start.
 fn free_port() -> String {
