@@ -173,8 +173,16 @@ pub trait Native: Sized + 'static {
         fresh: bool,
         found: Found,
     );
+    /// Takes the highlight of a search away.
+    fn stop_find(&self, webview: &Self::Webview) {
+        self.run(webview, STOP_FIND);
+    }
     /// Makes a PNG.
     fn capture(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()>;
+    /// The same of the whole page, for a toolkit that can.
+    fn capture_whole(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.capture(webview, answer)
+    }
     fn print_pdf(
         &self,
         _: &Self::Window,
@@ -212,6 +220,10 @@ pub trait Native: Sized + 'static {
         items: &[MenuItem],
         at: Option<(i32, i32)>,
     );
+    /// An error when there is no dialog that chooses files.
+    fn can_choose_files(&self) -> Result<()> {
+        Ok(())
+    }
     fn file_dialog(
         &self,
         parent: Option<Self::Window>,
@@ -289,6 +301,11 @@ pub trait Native: Sized + 'static {
     }
     /// Dresses every window, also those that come later.
     fn set_theme(&self, _: Source) {}
+    /// The same with what the choice comes to, for a toolkit that cannot ask the
+    /// system.
+    fn set_scheme(&self, source: Source, _dark: bool) {
+        self.set_theme(source);
+    }
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
         Err(Error::Unsupported("a tray icon".into()))
@@ -1359,7 +1376,7 @@ impl<N: Native> Desktop for Core<N> {
         }
         let (_, v, webview) = self.shown(view)?;
         v.search.take();
-        self.native.run(&webview, STOP_FIND);
+        self.native.stop_find(&webview);
         Ok(())
     }
 
@@ -1374,7 +1391,12 @@ impl<N: Native> Desktop for Core<N> {
             return Ok(());
         }
         let made = move |png: Result<Bytes>| answer(png.and_then(Picture::of_png));
-        self.native.capture(&self.shown(view)?.2, Box::new(made))
+        let webview = self.shown(view)?.2;
+        if whole {
+            self.native.capture_whole(&webview, Box::new(made))
+        } else {
+            self.native.capture(&webview, Box::new(made))
+        }
     }
 
     fn print_pdf(
@@ -1410,6 +1432,7 @@ impl<N: Native> Desktop for Core<N> {
         dialog: FileDialog,
         answer: Answer<Chosen>,
     ) -> Result<()> {
+        self.native.can_choose_files()?;
         self.handle.post(move |_| {
             let core = N::current();
             core.native
@@ -1595,8 +1618,8 @@ impl<N: Native> Desktop for Core<N> {
         self.native.appearance()
     }
 
-    fn set_theme(&self, source: Source, _: bool) -> Result<()> {
-        self.native.set_theme(source);
+    fn set_theme(&self, source: Source, dark: bool) -> Result<()> {
+        self.native.set_scheme(source, dark);
         Ok(())
     }
 

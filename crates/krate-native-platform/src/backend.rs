@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use krate_native_proto::manifest::LogicSpec;
 
 pub use crate::desktop::{Job, Post};
+/// The session bus and the desktop portal, for what a backend has no toolkit for.
+#[cfg(target_os = "linux")]
+pub use crate::linux::{bus, portal};
 pub use crate::main_only::MainOnly;
 pub use crate::origin::{allowed, allowed_in_frame, route};
 pub use crate::queue::{Queue, Wake};
