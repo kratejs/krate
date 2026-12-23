@@ -1,0 +1,138 @@
+// What the benchmarks do inside a page: the same script in every engine.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const rest = (ms) => new Promise((done) => setTimeout(done, ms));
+  // The end of the next frame: a task after the animation callbacks, which
+  // comes when styles, layout and drawing in this thread are done.
+  const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+  const item = (i) => {
+    const li = document.createElement('li');
+    li.textContent = 'Item ' + i;
+    li.className = 'item';
+    return li;
+  };
+  const type = (field, c) => {
+    field.value += c;
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, data: c, inputType: 'insertText' }));
+  };
+  let was;
+  const ops = {
+    clicks: {
+      run: () => { const b = $('count'); for (let i = 0; i < 1000; i++) b.click(); },
+      check: () => Number($('counted').textContent) % 1000 === 0 && Number($('seen').textContent) === 2 * Number($('counted').textContent),
+    },
+    typing: {
+      before: () => { $('field').value = ''; type($('field'), ''); },
+      run: () => { const f = $('field'); for (let i = 0; i < 200; i++) type(f, 'a'); },
+      check: () => $('typed').textContent.length === 200,
+    },
+    nodes: {
+      before: () => { $('raw').textContent = ''; },
+      run: () => { const to = $('raw'); for (let i = 0; i < 1000; i++) to.appendChild(item(i)); },
+      check: () => $('raw').childNodes.length === 1000,
+      after: () => { $('raw').textContent = ''; },
+    },
+    rows: {
+      run: () => $('fill').click(),
+      check: () => $('rows').children.length === 1000,
+      after: () => $('empty').click(),
+    },
+    dialog: {
+      run: () => $('open').click(),
+      check: () => $('dialog').open,
+      after: () => $('dialog').close(),
+    },
+    // Changes the colours of the whole page.
+    theme: {
+      before: () => { was = getComputedStyle(document.body).backgroundColor; },
+      run: () => {
+        const root = document.documentElement;
+        root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      },
+      check: () => getComputedStyle(document.body).backgroundColor !== was,
+    },
+    // Changes what one rule gives to every paragraph and cell.
+    toggle: {
+      before: () => {
+        if (!$('bench-style')) {
+          const style = document.createElement('style');
+          style.id = 'bench-style';
+          style.textContent = '.benched p, .benched td { color: #123456 }';
+          document.head.append(style);
+        }
+        was = getComputedStyle(document.querySelector('td')).color;
+      },
+      run: () => document.body.classList.toggle('benched'),
+      check: () => getComputedStyle(document.querySelector('td')).color !== was,
+    },
+  };
+  const bench = {
+    async measure(name, times) {
+      const op = ops[name];
+      const out = [];
+      for (let i = 0; i < times; i++) {
+        op.before?.();
+        await drawn();
+        await rest(60);
+        const t0 = performance.now();
+        op.run();
+        const t1 = performance.now();
+        void document.body.offsetHeight;
+        void getComputedStyle(document.body).color;
+        const t2 = performance.now();
+        const ok = op.check();
+        const t3 = performance.now();
+        await drawn();
+        const t4 = performance.now();
+        out.push({ script: t1 - t0, layout: t2 - t1, frame: t4 - t3, total: t2 - t0 + (t4 - t3), ok });
+        op.after?.();
+      }
+      return out;
+    },
+    // Scrolls the page at `rate` pixels a second, down and up again, and keeps
+    // when the animation frames came.
+    scroll(rate, ms) {
+      const times = [];
+      const end = () => document.documentElement.scrollHeight - innerHeight;
+      const max = end();
+      let start = 0;
+      const step = () => {
+        const now = performance.now();
+        start ||= now;
+        times.push(now);
+        const way = (rate * (now - start)) / 1000;
+        const lap = Math.floor(way / max);
+        scrollTo({ top: lap % 2 ? max - (way % max) : way % max, behavior: 'instant' });
+        if (now - start < ms) requestAnimationFrame(step);
+        else bench.times = times;
+      };
+      bench.times = null;
+      requestAnimationFrame(step);
+      return max;
+    },
+    frames(ms) {
+      const times = [];
+      const step = () => {
+        times.push(performance.now());
+        if (times.at(-1) - times[0] < ms) requestAnimationFrame(step);
+        else bench.times = times;
+      };
+      bench.times = null;
+      requestAnimationFrame(step);
+    },
+    watch(count) {
+      bench.reached = 0;
+      $('field').addEventListener('input', () => {
+        if ($('field').value.length >= count && !bench.reached) {
+          setTimeout(() => { bench.reached = performance.timeOrigin + performance.now(); });
+        }
+      });
+    },
+    box(id) {
+      const r = $(id).getBoundingClientRect();
+      return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+    },
+  };
+  globalThis.krateBench = bench;
+  return true;
+})()
