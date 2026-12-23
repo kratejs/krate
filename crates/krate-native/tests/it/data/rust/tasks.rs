@@ -84,6 +84,8 @@ impl Drop for Ends {
 /// Never answers. Its future is dropped when the caller leaves.
 pub async fn forever() {
     let _ends = Ends;
+    // Tells that it runs.
+    COUNT.set(50);
     std::future::pending().await
 }
 

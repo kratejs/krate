@@ -23,6 +23,14 @@ const { chromium } = createRequire(path.join(repo, "package.json"))("playwright"
 
 const probe = `<script>(() => {
   window.__log = [];
+  // A fallback stays for at least 300 ms, then its content rightly replaces it.
+  // How long the probe takes must not decide whether it sees that: until the
+  // last snapshot the clock of the page stands, and long timers wait.
+  const started = performance.now();
+  performance.now = () => started;
+  const later = window.setTimeout.bind(window);
+  window.setTimeout = (run, ms, ...args) => (ms >= 250 ? 0 : later(run, ms, ...args));
+  window.__kSettled = () => new Promise((done) => later(() => done(window.__kAdoption(true)), 100));
   const root = document.getElementById("root");
   for (const el of root.querySelectorAll("*")) el.__kServer = 1;
   // Portal templates are inert envelopes. Keep the original element references
@@ -138,10 +146,9 @@ try {
       }
     }
     // Hydration is synchronous in app.js; effects settle in a task or two.
-    await tab.waitForTimeout(100);
-    const snapshots = await tab.evaluate(() => ({
+    const snapshots = await tab.evaluate(async () => ({
       synchronous: window.__adopted,
-      settled: window.__kAdoption?.(true),
+      settled: await window.__kSettled?.(),
     }));
     out[page] = { ...snapshots, errors, diagnostics };
     await tab.close();

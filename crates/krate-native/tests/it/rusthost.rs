@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use krate_diag::Diagnostic;
 use krate_native::app::Target;
@@ -50,6 +51,10 @@ fn errors(f: &Files) -> Vec<Diagnostic> {
     }
 }
 
+/// Only so that an answer that never comes is a failure and not a job that
+/// hangs.
+const LIMIT: Option<Duration> = Some(Duration::from_secs(300));
+
 /// The program while it runs. Dropping it closes its stdin, which ends it.
 struct Running {
     program: Child,
@@ -78,6 +83,9 @@ impl Running {
 
     fn get(&self, path: &str) -> Frames {
         let r = ureq::get(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(LIMIT)
+            .build()
             .header("x-krate-token", TOKEN)
             .call()
             .unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -93,6 +101,9 @@ impl Running {
         let calls = Value::Object(vec![("calls".into(), Value::Array(vec![call]))]);
         let body = Payload::from_value(&calls).expect("a call").into_frame();
         let r = ureq::post(format!("{}/call", self.base))
+            .config()
+            .timeout_global(LIMIT)
+            .build()
             .header("x-krate-token", TOKEN)
             .header("x-krate-window", "main")
             .send(&body.encode()[..])
@@ -314,11 +325,14 @@ fn streams_and_signals(run: &Running) {
     let at = run.base.trim_start_matches("http://");
     let mut io =
         std::net::TcpStream::connect(at.split('/').next().expect("an address")).expect("connected");
+    io.set_read_timeout(LIMIT).expect("a limit");
     std::io::Write::write_all(&mut io, &[request.as_bytes(), &frame[..]].concat()).expect("sent");
-    // The head of the answer comes when the call runs.
+    // The head of the answer may come before the call runs, and a call that has
+    // not begun has nothing to end.
     let mut head = [0; 15];
     io.read_exact(&mut head).expect("an answer");
     assert_eq!(&head, b"HTTP/1.1 200 OK");
+    assert_eq!(signals.json(), "{\"sig\":\"src/lib/tasks.COUNT\",\"v\":50}");
     drop(io);
     assert_eq!(
         signals.json(),
