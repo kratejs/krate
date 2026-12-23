@@ -195,6 +195,7 @@ spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-scope"
 affects = ""
 
 [animation-delay]
+servo_restyle_damage = "repaint"
 type = "Time"
 initial = "computed::Time::zero()"
 struct = "ui"
@@ -206,6 +207,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-direction]
+servo_restyle_damage = "repaint"
 type = "AnimationDirection"
 initial = "computed::AnimationDirection::Normal"
 struct = "ui"
@@ -217,6 +219,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-duration]
+servo_restyle_damage = "repaint"
 type = "AnimationDuration"
 initial = "computed::AnimationDuration::auto()"
 struct = "ui"
@@ -227,6 +230,7 @@ spec = "https://drafts.csswg.org/css-animations-2/#animation-duration"
 affects = ""
 
 [animation-fill-mode]
+servo_restyle_damage = "repaint"
 type = "AnimationFillMode"
 initial = "computed::AnimationFillMode::None"
 struct = "ui"
@@ -238,6 +242,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-iteration-count]
+servo_restyle_damage = "repaint"
 type = "AnimationIterationCount"
 initial = "computed::AnimationIterationCount::one()"
 struct = "ui"
@@ -249,6 +254,7 @@ spec = "https://drafts.csswg.org/css-animations/#propdef-animation-iteration-cou
 affects = ""
 
 [animation-name]
+servo_restyle_damage = "repaint"
 type = "AnimationName"
 initial = "computed::AnimationName::none()"
 struct = "ui"
@@ -260,6 +266,7 @@ spec = "https://drafts.csswg.org/css-animations/#propdef-animation-name"
 affects = ""
 
 [animation-play-state]
+servo_restyle_damage = "repaint"
 type = "AnimationPlayState"
 initial = "computed::AnimationPlayState::Running"
 struct = "ui"
@@ -271,6 +278,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-range-end]
+servo_restyle_damage = "repaint"
 type = "AnimationRangeEnd"
 initial = "computed::AnimationRangeEnd::normal()"
 struct = "ui"
@@ -283,6 +291,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-range-start]
+servo_restyle_damage = "repaint"
 type = "AnimationRangeStart"
 initial = "computed::AnimationRangeStart::normal()"
 struct = "ui"
@@ -295,6 +304,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-timeline]
+servo_restyle_damage = "repaint"
 type = "AnimationTimeline"
 initial = "computed::AnimationTimeline::auto()"
 struct = "ui"
@@ -307,6 +317,7 @@ rule_types_allowed = ["style"]
 affects = ""
 
 [animation-timing-function]
+servo_restyle_damage = "repaint"
 type = "TimingFunction"
 initial = "computed::TimingFunction::ease()"
 struct = "ui"
@@ -461,6 +472,7 @@ logical_group = "inset"
 affects = "layout"
 
 [box-shadow]
+servo_restyle_damage = "repaint"
 type = "BoxShadow"
 struct = "effects"
 vector = { simple_bindings = true, animation_type = "with_zero" }
@@ -1131,6 +1143,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [image-rendering]
+servo_restyle_damage = "repaint"
 type = "ImageRendering"
 initial = "computed::ImageRendering::Auto"
 struct = "inherited_box"
@@ -1420,6 +1433,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [object-position]
+servo_restyle_damage = "repaint"
 type = "Position"
 initial = "computed::Position::center()"
 struct = "position"
@@ -1602,6 +1616,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [overscroll-behavior-block]
+servo_restyle_damage = "repaint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
@@ -1613,6 +1628,7 @@ animation_type = "discrete"
 affects = "paint"
 
 [overscroll-behavior-inline]
+servo_restyle_damage = "repaint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
@@ -1624,6 +1640,7 @@ animation_type = "discrete"
 affects = "paint"
 
 [overscroll-behavior-x]
+servo_restyle_damage = "repaint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
@@ -1634,6 +1651,7 @@ animation_type = "discrete"
 affects = "paint"
 
 [overscroll-behavior-y]
+servo_restyle_damage = "repaint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
@@ -1867,6 +1885,7 @@ animation_type = "discrete"
 affects = "paint"
 
 [scrollbar-color]
+servo_restyle_damage = "repaint"
 type = "ScrollbarColor"
 initial = "Default::default()"
 struct = "inherited_ui"
@@ -2096,6 +2115,7 @@ logical_group = "inset"
 affects = "layout"
 
 [touch-action]
+servo_restyle_damage = "repaint"
 type = "TouchAction"
 initial = "computed::TouchAction::auto()"
 struct = "box"
@@ -2144,6 +2164,7 @@ servo_restyle_damage = "recalculate_overflow"
 affects = "overflow"
 
 [transition-behavior]
+servo_restyle_damage = "repaint"
 type = "TransitionBehavior"
 initial = "computed::TransitionBehavior::normal()"
 struct = "ui"
@@ -2153,6 +2174,7 @@ spec = "https://drafts.csswg.org/css-transitions-2/#transition-behavior-property
 affects = ""
 
 [transition-delay]
+servo_restyle_damage = "repaint"
 type = "Time"
 initial = "computed::Time::zero()"
 struct = "ui"
@@ -2163,6 +2185,7 @@ spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-delay"
 affects = ""
 
 [transition-duration]
+servo_restyle_damage = "repaint"
 type = "Time"
 initial = "computed::Time::zero()"
 struct = "ui"
@@ -2174,6 +2197,7 @@ spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-duration"
 affects = ""
 
 [transition-property]
+servo_restyle_damage = "repaint"
 type = "TransitionProperty"
 initial = "computed::TransitionProperty::all()"
 struct = "ui"
@@ -2184,6 +2208,7 @@ spec = "https://drafts.csswg.org/css-transitions/#propdef-transition-property"
 affects = ""
 
 [transition-timing-function]
+servo_restyle_damage = "repaint"
 type = "TimingFunction"
 initial = "computed::TimingFunction::ease()"
 struct = "ui"
@@ -2204,6 +2229,7 @@ servo_restyle_damage = "recalculate_overflow"
 affects = "overflow"
 
 [user-select]
+servo_restyle_damage = "repaint"
 type = "UserSelect"
 initial = "computed::UserSelect::Auto"
 struct = "ui"
@@ -2260,6 +2286,7 @@ enabled_in = "chrome"
 affects = "overflow"
 
 [animation-composition]
+servo_restyle_damage = "repaint"
 type = "AnimationComposition"
 initial = "computed::AnimationComposition::Replace"
 struct = "ui"
@@ -2382,6 +2409,7 @@ animation_type = "discrete"
 affects = "paint"
 
 [mask-position-x]
+servo_restyle_damage = "repaint"
 type = "position::HorizontalPosition"
 initial = "computed::LengthPercentage::zero_percent()"
 struct = "svg"
@@ -2392,6 +2420,7 @@ vector = { animation_type = "repeatable_list" }
 affects = "paint"
 
 [mask-position-y]
+servo_restyle_damage = "repaint"
 type = "position::VerticalPosition"
 initial = "computed::LengthPercentage::zero_percent()"
 struct = "svg"
@@ -2402,6 +2431,7 @@ vector = { animation_type = "repeatable_list" }
 affects = "paint"
 
 [mask-repeat]
+servo_restyle_damage = "repaint"
 type = "BackgroundRepeat"
 initial = "computed::BackgroundRepeat::repeat()"
 struct = "svg"
@@ -2413,6 +2443,7 @@ vector = {}
 affects = "paint"
 
 [mask-size]
+servo_restyle_damage = "repaint"
 type = "background::BackgroundSize"
 initial = "computed::BackgroundSize::auto()"
 struct = "svg"
@@ -2641,6 +2672,7 @@ spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-prop
 affects = "overflow"
 
 [text-emphasis-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "inherited_text"
@@ -2828,6 +2860,7 @@ enabled_in = ""
 affects = "layout"
 
 [border-top-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2838,6 +2871,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-right-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2848,6 +2882,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-bottom-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2858,6 +2893,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-left-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2868,6 +2904,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-block-start-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2878,6 +2915,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-block-end-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2888,6 +2926,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-inline-start-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -2899,6 +2938,7 @@ ignored_when_colors_disabled = true
 affects = "paint"
 
 [border-inline-end-color]
+servo_restyle_damage = "repaint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "border"
@@ -3086,6 +3126,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [border-top-left-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3097,6 +3138,7 @@ logical_group = "border-radius"
 affects = "paint"
 
 [border-top-right-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3108,6 +3150,7 @@ logical_group = "border-radius"
 affects = "paint"
 
 [border-bottom-right-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3119,6 +3162,7 @@ logical_group = "border-radius"
 affects = "paint"
 
 [border-bottom-left-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3130,6 +3174,7 @@ logical_group = "border-radius"
 affects = "paint"
 
 [border-start-start-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3141,6 +3186,7 @@ logical = true
 affects = "paint"
 
 [border-start-end-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3152,6 +3198,7 @@ logical = true
 affects = "paint"
 
 [border-end-start-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3163,6 +3210,7 @@ logical = true
 affects = "paint"
 
 [border-end-end-radius]
+servo_restyle_damage = "repaint"
 type = "BorderCornerRadius"
 initial = "computed::BorderCornerRadius::zero()"
 struct = "border"
@@ -3174,6 +3222,7 @@ logical = true
 affects = "paint"
 
 [corner-top-left-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3186,6 +3235,7 @@ logical_group = "corner-shape"
 affects = "paint"
 
 [corner-top-right-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3198,6 +3248,7 @@ logical_group = "corner-shape"
 affects = "paint"
 
 [corner-bottom-right-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3210,6 +3261,7 @@ logical_group = "corner-shape"
 affects = "paint"
 
 [corner-bottom-left-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3222,6 +3274,7 @@ logical_group = "corner-shape"
 affects = "paint"
 
 [corner-start-start-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3235,6 +3288,7 @@ logical = true
 affects = "paint"
 
 [corner-start-end-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3248,6 +3302,7 @@ logical = true
 affects = "paint"
 
 [corner-end-start-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3261,6 +3316,7 @@ logical = true
 affects = "paint"
 
 [corner-end-end-shape]
+servo_restyle_damage = "repaint"
 type = "CornerShape"
 initial = "computed::CornerShape::round()"
 initial_specified_value = "specified::CornerShape::round()"
@@ -3390,6 +3446,7 @@ spec = "https://drafts.csswg.org/css-box-4/#propdef-margin-trim"
 affects = "layout"
 
 [scroll-margin-top]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3400,6 +3457,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
 affects = ""
 
 [scroll-margin-right]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3410,6 +3468,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
 affects = ""
 
 [scroll-margin-bottom]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3420,6 +3479,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom
 affects = ""
 
 [scroll-margin-left]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3430,6 +3490,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
 affects = ""
 
 [scroll-margin-block-start]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3441,6 +3502,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-block-
 affects = ""
 
 [scroll-margin-block-end]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3452,6 +3514,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-block-
 affects = ""
 
 [scroll-margin-inline-start]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3463,6 +3526,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-inline
 affects = ""
 
 [scroll-margin-inline-end]
+servo_restyle_damage = "repaint"
 type = "Length"
 initial = "computed::Length::zero()"
 struct = "margin"
@@ -3564,6 +3628,7 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [scroll-padding-top]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3574,6 +3639,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
 affects = ""
 
 [scroll-padding-right]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3584,6 +3650,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right
 affects = ""
 
 [scroll-padding-bottom]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3594,6 +3661,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-botto
 affects = ""
 
 [scroll-padding-left]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3604,6 +3672,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
 affects = ""
 
 [scroll-padding-block-start]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3615,6 +3684,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-block
 affects = ""
 
 [scroll-padding-block-end]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3626,6 +3696,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-block
 affects = ""
 
 [scroll-padding-inline-start]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3637,6 +3708,7 @@ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-inlin
 affects = ""
 
 [scroll-padding-inline-end]
+servo_restyle_damage = "repaint"
 type = "NonNegativeLengthPercentageOrAuto"
 initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
 struct = "padding"
@@ -3731,6 +3803,7 @@ type = "TopLayer"
 initial = "computed::TopLayer::None"
 
 [scroll-behavior]
+servo_restyle_damage = "repaint"
 struct = "box"
 servo_pref = "layout.css.scroll-behavior.enabled"
 spec = "https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior"
@@ -4102,6 +4175,7 @@ type = "ObjectFit"
 initial = "computed::ObjectFit::Fill"
 
 [mask-type]
+servo_restyle_damage = "repaint"
 struct = "svg"
 servo_pref = "layout.css.masking.enabled"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-type"
@@ -4111,6 +4185,7 @@ type = "MaskType"
 initial = "computed::MaskType::Luminance"
 
 [mask-mode]
+servo_restyle_damage = "repaint"
 struct = "svg"
 servo_pref = "layout.css.masking.enabled"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-mode"
@@ -4121,6 +4196,7 @@ type = "MaskMode"
 initial = "computed::MaskMode::MatchSource"
 
 [mask-clip]
+servo_restyle_damage = "repaint"
 type = "BackgroundClip"
 initial = "computed::BackgroundClip::BorderBox"
 parse_method = "parse_for_mask"
@@ -4133,6 +4209,7 @@ vector = {}
 extra_prefixes = ["webkit"]
 
 [mask-origin]
+servo_restyle_damage = "repaint"
 type = "BackgroundOrigin"
 initial = "computed::BackgroundOrigin::BorderBox"
 struct = "svg"
@@ -4144,6 +4221,7 @@ vector = {}
 extra_prefixes = ["webkit"]
 
 [mask-composite]
+servo_restyle_damage = "repaint"
 struct = "svg"
 servo_pref = "layout.css.masking.enabled"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-composite"

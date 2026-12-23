@@ -170,3 +170,84 @@ where
 
     root
 }
+
+/// Krate patch: the elements waiting at one depth of the tree from which on other
+/// threads are asked to help.
+#[cfg(feature = "servo")]
+const WORTH_THREADS: usize = 48;
+
+/// Krate patch: `traverse_dom` that starts on the calling thread and goes on with
+/// the style threads only once there is enough to do. `traverse_dom` wakes a
+/// thread of the pool for every change of a class, and has to be told beforehand.
+/// The pool is made when it is first needed.
+#[cfg(feature = "servo")]
+pub fn traverse_dom_adaptive<E, D>(traversal: &D, token: PreTraverseToken<E>)
+where
+    E: TElement,
+    D: DomTraversal<E>,
+{
+    /// A thread takes part in one traversal of the pool at a time: the caches
+    /// of the threads are borrowed for as long as it lasts.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    let root = token
+        .traversal_root()
+        .expect("Should've ensured we needed to traverse");
+    let send_root = unsafe { SendNode::new(root.as_node()) };
+    let opaque_root = send_root.opaque();
+    let mut tlc = ThreadLocalStyleContext::<E>::new();
+    tlc.current_dom_depth = send_root.depth();
+    let mut discovered = VecDeque::with_capacity(2 * WORTH_THREADS);
+    discovered.push_back(send_root);
+
+    while !discovered.is_empty() && discovered.len() < WORTH_THREADS {
+        let mut context = StyleContext {
+            shared: traversal.shared_context(),
+            thread_local: &mut tlc,
+        };
+        for _ in 0..discovered.len() {
+            let node = discovered.pop_front().unwrap();
+            let mut children = 0isize;
+            traversal.process_preorder(&mut context, *node, |n| {
+                children += 1;
+                discovered.push_back(unsafe { SendNode::new(n) });
+            });
+            traversal.handle_postorder_traversal(&mut context, opaque_root, *node, children);
+        }
+        context.thread_local.current_dom_depth += 1;
+    }
+    if discovered.is_empty() {
+        return;
+    }
+
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let pool = crate::global_style_data::STYLE_THREAD_POOL.pool();
+    let pool = pool.as_ref();
+    let mut scoped_tls = ScopedTLS::<ThreadLocalStyleContext<E>>::new(pool);
+    let depth = tlc.current_dom_depth;
+    let unit = work_unit_max();
+    let on_this_thread = pool.is_none_or(|pool| pool.current_thread_index().is_some());
+    if on_this_thread {
+        let index = scoped_tls.current_thread_index();
+        *scoped_tls.slots()[index].get_mut() = Some(tlc);
+    } else {
+        drop(tlc);
+    }
+    with_pool_in_place_scope(unit, pool, |scope| {
+        let mut tlc = scoped_tls.ensure(parallel::create_thread_local_context);
+        tlc.current_dom_depth = depth;
+        let mut context = StyleContext {
+            shared: traversal.shared_context(),
+            thread_local: &mut tlc,
+        };
+        parallel::style_trees(
+            &mut context,
+            discovered,
+            opaque_root,
+            unit,
+            scope,
+            traversal,
+            &scoped_tls,
+        );
+    });
+}

@@ -7,6 +7,7 @@ mod element;
 mod node;
 pub(crate) mod scrollbar;
 mod serialize;
+mod shared;
 mod stylo_data;
 #[cfg(feature = "svg")]
 mod svg;
@@ -25,6 +26,7 @@ pub use element::{
 };
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+pub use shared::{SelectorFlags, SharedSize};
 pub use stylo_data::ComputedStyleRef;
 #[cfg(feature = "svg")]
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};

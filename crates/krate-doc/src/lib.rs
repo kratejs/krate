@@ -48,7 +48,7 @@ pub use paint::Image;
 pub use select::{SelectGroup, SelectModel, SelectOption};
 pub use shell::{CursorIcon, Effects};
 
-use blitz_dom::{DocumentConfig, RestyleHint, UserAgentStylesheet};
+use blitz_dom::{DocumentConfig, RestyleHint, StyleThreading, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::path::PathBuf;
@@ -155,6 +155,8 @@ impl Doc {
             net_provider: Some(net.clone()),
             font_ctx: Some(font_ctx),
             html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+            // The style threads help with large changes only.
+            style_threading: StyleThreading::Parallel,
             ua_stylesheets: user_agent_sheets(),
             ..Default::default()
         };

@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use crate::StyleThreading;
 use crate::node::Node;
 use style::animation::AnimationState;
-use style::global_style_data::STYLE_THREAD_POOL;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::selector_parser::RestyleDamage;
@@ -28,13 +27,6 @@ use style::{
 };
 
 use super::dom::BlitzNode;
-
-/// Serialises `Parallel` style traversals across documents. Stylo's per-worker
-/// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
-/// a traversal borrows mutably for its whole duration, so two traversals in
-/// flight on the shared pool at once panic with `already mutably borrowed`
-/// (<https://github.com/DioxusLabs/blitz/issues/430>).
-static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
@@ -123,15 +115,14 @@ impl crate::document::BaseDocument {
             // Style the elements, resolving their data
             let mut traverser = RecalcStyle::new(context);
             // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
-            let parallel = matches!(self.style_threading, StyleThreading::Parallel);
-            let _traversal_lock = parallel.then(|| {
-                PARALLEL_TRAVERSAL_LOCK
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-            let pool_guard = parallel.then(|| STYLE_THREAD_POOL.pool());
-            let rayon_pool = pool_guard.as_ref().and_then(|g| g.as_ref());
-            style::driver::traverse_dom(&traverser, token, rayon_pool);
+            // Krate patch: `Parallel` only wakes it for a change that is large
+            // enough, and takes turns with other documents only then.
+            match self.style_threading {
+                StyleThreading::Parallel => style::driver::traverse_dom_adaptive(&traverser, token),
+                StyleThreading::Sequential => {
+                    style::driver::traverse_dom(&traverser, token, None);
+                }
+            }
             nodes_needing_style_image_flush =
                 std::mem::take(traverser.nodes_needing_style_image_flush.get_mut().unwrap());
             // A subtree that becomes `display: none` skips the out-of-flow pass.

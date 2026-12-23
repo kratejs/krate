@@ -47,6 +47,7 @@ PRELUDE = "krate:prelude"
 class Symbols:
     def __init__(self, binary):
         text = subprocess.run(["nm", "-C", "--defined-only", "-n", binary], capture_output=True, text=True).stdout
+        self.file = os.path.basename(binary)
         self.at, self.names = [], []
         for line in text.splitlines():
             fields = line.split(" ", 2)
@@ -86,7 +87,7 @@ def read(path, symbols):
             known[address] = "?"
             for a, b, offset, file in maps:
                 if a <= address < b:
-                    known[address] = (symbols.name(address - a + offset) if "krate-shell" in file
+                    known[address] = (symbols.name(address - a + offset) if os.path.basename(file) == symbols.file or "krate-shell" in file
                                       else f"[{file.rsplit('/', 1)[-1]}]")
         return known[address]
 

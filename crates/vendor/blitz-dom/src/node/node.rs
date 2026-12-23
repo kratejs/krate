@@ -11,7 +11,6 @@ use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
 use markup5ever::{LocalName, local_name};
 use parley::{BreakReason, Cluster, ClusterSide};
-use selectors::matching::ElementSelectorFlags;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::ops::Deref;
@@ -42,7 +41,7 @@ use taffy::{Cache, prelude::Layout};
 use thin_vec::ThinVec;
 
 use super::stylo_data::{ComputedStyleRef, StyloData};
-use super::{Attribute, DocumentData, ElementData, LayoutData};
+use super::{Attribute, DocumentData, ElementData, LayoutData, SelectorFlags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayOuter {
@@ -190,7 +189,7 @@ universal_accessors! {
     // `apply_selector_flags` deposits `for_parent()` flags on the parent node,
     // and the parent of the root <html> element is the document -- so the
     // document has to be able to hold selector flags too.
-    selector_flags / selector_flags_mut: Cell<ElementSelectorFlags>,
+    selector_flags / selector_flags_mut: SelectorFlags,
 }
 
 impl Node {

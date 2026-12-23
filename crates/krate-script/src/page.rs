@@ -331,6 +331,7 @@ impl Page {
             return Err("scripts are off".to_string());
         };
         let virtual_clock = self.script_options.virtual_time.is_some();
+        let clock_start = self.clock_start;
         let mut turns = 0;
         let result = script.eval(&mut self.doc, source, |script, doc| {
             turns += 1;
@@ -341,6 +342,9 @@ impl Page {
             if p.tasks == 0 {
                 if p.frame_callbacks > 0 {
                     script.advance(FRAME_MS);
+                    if !virtual_clock {
+                        doc.set_time((script.now() - clock_start) / 1000.0);
+                    }
                     script.frame(doc);
                 } else if p.next_timer_ms >= 0.0 && virtual_clock {
                     script.advance(p.next_timer_ms);
