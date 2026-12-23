@@ -802,6 +802,11 @@ impl<'g> Ctx<'g> {
                         func.info.name
                     ));
                 }
+                if func.info.kind == FnKind::Ctor {
+                    // Called, not constructed: a constructor that ran before
+                    // may have left its `new.target`.
+                    self.new_target.set(V::Undef);
+                }
                 return self.run(func, this, args);
             }
             if let Kind::Proxy(target, handler) = &o.kind {
@@ -842,7 +847,10 @@ impl<'g> Ctx<'g> {
             kind: Kind::Func(func),
             ..
         }) = f
-            && !matches!(func.info.kind, FnKind::Class | FnKind::Derived)
+            && !matches!(
+                func.info.kind,
+                FnKind::Class | FnKind::Derived | FnKind::Ctor
+            )
         {
             return self.run(func, v, args);
         }

@@ -75,7 +75,15 @@ pub(super) static CONTROLLER: &[FnInfo] = methods! {
         let s = cx.get_named(this, "signal")?;
         if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s
             && !a.replace(true) {
-                r.set(if args.is_empty() { cx.error(P::Error, "signal is aborted without reason") } else { args[0] });
+                r.set(if args.first().is_none_or(|a| matches!(a, V::Undef)) {
+                    let e = cx.error(P::Error, "signal is aborted without reason");
+                    if let V::Obj(o) = e {
+                        cx.define(o, cx.names.name, cx.str("AbortError"), C);
+                    }
+                    e
+                } else {
+                    args[0]
+                });
                 fire(cx, s, H::Event, "abort", false)?;
             }
         Ok(V::Undef)

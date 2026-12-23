@@ -60,7 +60,7 @@ pub(super) fn attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
 }
 pub(super) fn set_attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
     let (id, s) = (id_of(cx, this)?, cx.to_js(v)?);
-    host(cx).set_attribute(id, name, &s.utf8());
+    put_attribute(cx, id, name, Some(&s.utf8()));
     Ok(V::Undef)
 }
 pub(super) fn flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
@@ -69,11 +69,7 @@ pub(super) fn flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
 }
 pub(super) fn set_flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
-    if v.truthy() {
-        host(cx).set_attribute(id, name, "");
-    } else {
-        host(cx).remove_attribute(id, name);
-    }
+    put_attribute(cx, id, name, v.truthy().then_some(""));
     Ok(V::Undef)
 }
 macro_rules! reflect {
@@ -121,11 +117,19 @@ pub(super) static ELEMENT_PROPS: Props = props! {
         let id = id_of(cx, this)?;
         let html = if v.nullish() { String::new() } else { cx.to_string(v)? };
         let to = host(cx).template_contents(id).unwrap_or(id);
-        remove_kids(cx, to);
+        // One record with what left and what came.
+        let removed = observed(cx).then(|| host(cx).children(to));
+        remove_kids_silently(cx, to);
         if !html.is_empty() {
             let f = host(cx).parse_fragment(Some(id), &html);
             host(cx).insert(to, f, None);
             host(cx).drop_tree(f);
+        }
+        if let Some(removed) = removed {
+            let added = host(cx).children(to);
+            if !added.is_empty() || !removed.is_empty() {
+                record(cx, Change::Children(to, &added, &removed, None, None));
+            }
         }
         Ok(V::Undef)
     };
@@ -218,7 +222,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
     "removeAttribute" 1 |cx, this, args| {
         let id = id_of(cx, this)?;
         let n = attr_name(cx, id, arg(args, 0))?;
-        host(cx).remove_attribute(id, &n);
+        put_attribute(cx, id, &n, None);
         Ok(V::Undef)
     };
     "toggleAttribute" 1 |cx, this, args| {
@@ -279,7 +283,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
             return error(cx, "InvalidStateError", "The element already has an 'open' attribute.");
         }
         let previous = host(cx).active();
-        host(cx).set_attribute(id, "open", "");
+        put_attribute(cx, id, "open", Some(""));
         host(cx).set_modal(id, true);
         host(cx).set_previous_focus(id, previous);
         let target = host(cx).dialog_focus(id);
@@ -288,7 +292,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
     "close" 0 |cx, this, _| {
         let id = id_of(cx, this)?;
         let previous = host(cx).attribute(id, "open").map(|_| {
-            host(cx).remove_attribute(id, "open");
+            put_attribute(cx, id, "open", None);
             host(cx).set_modal(id, false);
             host(cx).take_previous_focus(id)
         });
@@ -334,7 +338,7 @@ pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (NodeId, Vec<Str
 pub(super) fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
     // Removing from nothing leaves no empty attribute.
     if !names.is_empty() || host(cx).attribute(id, "class").is_some() {
-        host(cx).set_attribute(id, "class", &names.join(" "));
+        put_attribute(cx, id, "class", Some(&names.join(" ")));
     }
     Ok(V::Undef)
 }

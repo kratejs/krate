@@ -22,6 +22,13 @@ pub(super) static LINK_PROPS: Props = props! {
 };
 
 pub(super) static NODE_PROPS: Props = props! {
+    "baseURI" |cx, _this| {
+        let page = host(cx).url();
+        let base = host(cx).query(host(cx).document(), "base[href]", 1);
+        let href = base.and_then(|l| l.first().copied()).and_then(|b| host(cx).attribute(b, "href"));
+        let whole = href.map(|h| host(cx).parse_url(&h, Some(&page)));
+        Ok(cx.str(whole.as_ref().and_then(|p| p.first()).unwrap_or(&page)))
+    };
     "nodeType" |cx, this| { let id = id_of(cx, this)?; Ok(V::Num(host(cx).node_type(id) as f64)) };
     "parentNode" |cx, this| tree!(cx, this, |h, id| h.parent(id));
     "parentElement" |cx, this| tree!(cx, this, |h, id| h.parent(id).filter(|p| h.node_type(*p) == 1));
@@ -62,7 +69,7 @@ pub(super) fn set_data<'g>(cx: Cx<'g>, this: V<'g>, v: V<'g>) -> R<'g> {
     let s = if matches!(v, V::Null) { cx.str("") } else { v };
     let s = cx.to_js(s)?;
     if matches!(host(cx).node_type(id), 3 | 8) {
-        host(cx).set_data(id, &s.utf8());
+        put_data(cx, id, &s.utf8());
     }
     Ok(V::Undef)
 }
@@ -147,7 +154,7 @@ pub(super) static NODE: &[FnInfo] = methods! {
         let at = cx.to_num(arg(args, 0))? as usize;
         let text: Vec<u16> = host(cx).data(id).unwrap_or_default().encode_utf16().collect();
         let (a, b) = text.split_at(at.min(text.len()));
-        host(cx).set_data(id, &String::from_utf16_lossy(a));
+        put_data(cx, id, &String::from_utf16_lossy(a));
         let rest = new_text(cx, &String::from_utf16_lossy(b));
         before(cx, this, &[rest], true)?;
         Ok(rest)

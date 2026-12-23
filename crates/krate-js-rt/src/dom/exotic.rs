@@ -72,7 +72,7 @@ impl<'g> Ctx<'g> {
         match h {
             HostKind::Dataset(id) => {
                 let (n, v) = (data_name(&self.atom_name(a)), self.to_js(x)?);
-                host(self).set_attribute(*id, &n, &v.utf8());
+                put_attribute(self, *id, &n, Some(&v.utf8()));
                 Ok(true)
             }
             HostKind::Style(id) => {
@@ -85,7 +85,7 @@ impl<'g> Ctx<'g> {
                     },
                 );
                 if n == "cssText" {
-                    host(self).set_attribute(*id, "style", &v);
+                    put_attribute(self, *id, "style", Some(&v));
                 } else {
                     host(self).set_style(*id, &css_name(&n), &v);
                 }
@@ -103,7 +103,7 @@ impl<'g> Ctx<'g> {
     ) -> R<'g, Option<bool>> {
         if let HostKind::Dataset(id) = h {
             let n = data_name(&self.atom_name(a));
-            host(self).remove_attribute(*id, &n);
+            put_attribute(self, *id, &n, None);
             return Ok(Some(true));
         }
         Ok(None)

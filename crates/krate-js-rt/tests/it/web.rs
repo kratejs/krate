@@ -42,7 +42,15 @@ fn run(name: &str) -> Vec<String> {
         cx.loaded();
     });
     advance(&mut vm, &shared, 500.0);
-    vm.enter(|cx| cx.console.take())
+    let lines = vm.enter(|cx| cx.console.take());
+    lines
+        .iter()
+        .map(|l| {
+            let level = ["log: ", "info: ", "warn: ", "error: ", "debug: "];
+            level.iter().find_map(|p| l.strip_prefix(p)).unwrap_or(l)
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 #[track_caller]

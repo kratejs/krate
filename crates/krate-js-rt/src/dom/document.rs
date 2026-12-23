@@ -18,6 +18,7 @@ pub(super) static DOCUMENT_PROPS: Props = props! {
     "head" |cx, _this| first_tag(cx, "head");
     "documentElement" |cx, _this| first_tag(cx, "html");
     "readyState" |cx, _this| Ok(cx.str(dom(cx).ready.get()));
+    "URL" |cx, _this| Ok(cx.str(&host(cx).url()));
     "visibilityState" |cx, _this| Ok(cx.str("visible"));
     "activeElement" |cx, _this| {
         match host(cx).active() { Some(id) => Ok(node(cx, id)), None => first_tag(cx, "body") }

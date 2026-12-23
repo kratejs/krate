@@ -352,8 +352,104 @@ fn error<'g, T>(cx: Cx<'g>, name: &str, message: &str) -> R<'g, T> {
 
 /// Takes a node out of its tree. The tree it was may be garbage then.
 fn detach(cx: Cx<'_>, id: NodeId) {
+    let was = observed(cx).then(|| Neighbours::of(cx, id));
     if host(cx).remove(id) {
         dom(cx).detached.borrow_mut().insert(id);
+        if let Some(w) = was
+            && let Some(parent) = w.parent
+        {
+            record(cx, Change::Children(parent, &[], &[id], w.previous, w.next));
+        }
+    }
+}
+
+/// Whether a `MutationObserver` listens anywhere.
+fn observed(cx: Cx<'_>) -> bool {
+    !dom(cx).hooks.mutation.get().nullish()
+}
+
+struct Neighbours {
+    parent: Option<NodeId>,
+    previous: Option<NodeId>,
+    next: Option<NodeId>,
+}
+impl Neighbours {
+    fn of(cx: Cx<'_>, id: NodeId) -> Self {
+        Neighbours {
+            parent: host(cx).parent(id),
+            previous: host(cx).previous_sibling(id, false),
+            next: host(cx).next_sibling(id, false),
+        }
+    }
+}
+
+enum Change<'a> {
+    /// Parent, added, removed, and the siblings around them.
+    Children(NodeId, &'a [NodeId], &'a [NodeId], Option<NodeId>, Option<NodeId>),
+    Attribute(NodeId, &'a str, Option<String>),
+    Text(NodeId, Option<String>),
+}
+
+fn record(cx: Cx<'_>, change: Change<'_>) {
+    let to = dom(cx).hooks.mutation.get();
+    let nodes = |l: &[NodeId]| cx.array(l.iter().map(|id| node(cx, *id)).collect());
+    let none = || nodes(&[]);
+    let (kind, target, added, removed, previous, next, attribute, old) = match change {
+        Change::Children(p, a, r, previous, next) => (
+            "childList",
+            p,
+            nodes(a),
+            nodes(r),
+            maybe(cx, previous),
+            maybe(cx, next),
+            V::Null,
+            V::Null,
+        ),
+        Change::Attribute(id, name, old) => (
+            "attributes",
+            id,
+            none(),
+            none(),
+            V::Null,
+            V::Null,
+            cx.str(name),
+            str_or_null(cx, old),
+        ),
+        Change::Text(id, old) => (
+            "characterData",
+            id,
+            none(),
+            none(),
+            V::Null,
+            V::Null,
+            V::Null,
+            str_or_null(cx, old),
+        ),
+    };
+    let args = [
+        cx.str(kind),
+        node(cx, target),
+        added,
+        removed,
+        previous,
+        next,
+        attribute,
+        old,
+    ];
+    if cx.call(to, V::Undef, &args).is_err() {
+        cx.report();
+    }
+}
+
+/// Every write of an attribute goes through here, so that observers hear it.
+fn put_attribute(cx: Cx<'_>, id: NodeId, name: &str, value: Option<&str>) {
+    let old = observed(cx).then(|| host(cx).attribute(id, name));
+    match value {
+        Some(v) => host(cx).set_attribute(id, name, v),
+        None => host(cx).remove_attribute(id, name),
+    }
+    if let Some(old) = old {
+        record(cx, Change::Attribute(id, name, old));
     }
 }
 
@@ -364,9 +460,30 @@ fn insert<'g>(cx: Cx<'g>, parent: NodeId, v: V<'g>, before: V<'g>) -> R<'g> {
     } else {
         Some(id_of(cx, before)?)
     };
+    // What an observer is told: what moves, and where it was.
+    let moved = observed(cx).then(|| {
+        if host(cx).node_type(id) == 11 {
+            (host(cx).children(id), None)
+        } else {
+            (vec![id], Some(Neighbours::of(cx, id)))
+        }
+    });
     let why = match host(cx).insert(parent, id, anchor) {
         inserted::DONE => {
             dom(cx).detached.borrow_mut().remove(&id);
+            if let Some((added, was)) = moved
+                && !added.is_empty()
+            {
+                if let Some(w) = was
+                    && let Some(from) = w.parent
+                {
+                    record(cx, Change::Children(from, &[], &added, w.previous, w.next));
+                }
+                let (first, last) = (added[0], added[added.len() - 1]);
+                let previous = host(cx).previous_sibling(first, false);
+                let next = host(cx).next_sibling(last, false);
+                record(cx, Change::Children(parent, &added, &[], previous, next));
+            }
             return Ok(v);
         }
         inserted::CYCLE => "The new child element contains the parent.",
@@ -398,8 +515,14 @@ fn new_text<'g>(cx: Cx<'g>, s: &str) -> V<'g> {
 }
 
 fn remove_kids(cx: Cx<'_>, id: NodeId) {
-    for c in host(cx).children(id) {
-        detach(cx, c);
+    let all = host(cx).children(id);
+    for c in &all {
+        if host(cx).remove(*c) {
+            dom(cx).detached.borrow_mut().insert(*c);
+        }
+    }
+    if observed(cx) && !all.is_empty() {
+        record(cx, Change::Children(id, &[], &all, None, None));
     }
 }
 
@@ -411,12 +534,37 @@ fn set_text<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g> {
     };
     let host = host(cx);
     if matches!(host.node_type(id), 3 | 8) {
-        host.set_data(id, &s);
+        put_data(cx, id, &s);
+    } else if observed(cx) {
+        // As a browser does it: all children go, and one text comes.
+        let old = host.children(id);
+        remove_kids_silently(cx, id);
+        host.set_text(id, &s);
+        let new = host.children(id);
+        if !old.is_empty() || !new.is_empty() {
+            record(cx, Change::Children(id, &new, &old, None, None));
+        }
     } else if !host.set_text(id, &s) {
         remove_kids(cx, id);
         host.set_text(id, &s);
     }
     Ok(V::Undef)
+}
+
+fn remove_kids_silently(cx: Cx<'_>, id: NodeId) {
+    for c in host(cx).children(id) {
+        if host(cx).remove(c) {
+            dom(cx).detached.borrow_mut().insert(c);
+        }
+    }
+}
+
+fn put_data(cx: Cx<'_>, id: NodeId, text: &str) {
+    let old = observed(cx).then(|| host(cx).data(id));
+    host(cx).set_data(id, text);
+    if let Some(old) = old {
+        record(cx, Change::Text(id, old));
+    }
 }
 
 fn str_or_null<'g>(cx: Cx<'g>, s: Option<String>) -> V<'g> {
