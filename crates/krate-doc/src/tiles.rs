@@ -1030,6 +1030,14 @@ impl TileCache {
         self.generation += 1;
     }
 
+    /// Keeps what the last frame showed and nothing else.
+    pub fn rest(&mut self) {
+        let now = self.generation;
+        let old = self.tiles.extract_if(|_, slot| slot.used < now);
+        self.evicted.extend(old.map(|(key, _)| key));
+        self.spare = Vec::new();
+    }
+
     /// Ends a frame: drops tiles that were not used lately when the cache
     /// is over its budget.
     pub fn end(&mut self) {

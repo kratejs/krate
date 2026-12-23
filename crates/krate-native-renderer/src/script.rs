@@ -98,6 +98,8 @@ impl Embed {
 
     pub fn set_late_scripts(&mut self, _: bool) {}
 
+    pub fn collect_garbage(&mut self, _: &mut Doc) {}
+
     pub fn running(&self) -> bool {
         false
     }

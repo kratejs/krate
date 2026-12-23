@@ -326,6 +326,13 @@ impl Page {
         self.after_input();
     }
 
+    /// What the scripts made to start is mostly garbage then.
+    pub fn collect_garbage(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            self.script.collect_garbage(doc);
+        }
+    }
+
     fn answer_queries(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         for (value, asked) in std::mem::take(&mut self.queries) {

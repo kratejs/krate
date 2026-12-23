@@ -295,3 +295,23 @@ fn a_build_after_one_that_failed() {
     let hidden = left.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
     assert_eq!(hidden.count(), 0, "nothing of the failed one is left");
 }
+
+#[test]
+fn scripts_are_compiled_for_the_native_renderer_only() {
+    for renderer in ["webview", "native"] {
+        let Some(f) = project(|n| n.renderer = renderer.into()) else {
+            return;
+        };
+        let app = make(&f, &Build::new(f.root(), "")).unwrap_or_else(|e| panic!("{e:#?}"));
+        let scripts = std::fs::read_dir(app.dir.join("scripts"));
+        let count = scripts.map_or(0, Iterator::count);
+        assert_eq!(count > 0, renderer == "native", "{renderer}: {count}");
+        // An app that is developed compiles nothing ahead.
+        let build = Build {
+            develop: Some(Develop::default()),
+            ..Build::new(f.root(), "")
+        };
+        let app = make(&f, &build).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert!(!app.dir.join("scripts").exists(), "{renderer}");
+    }
+}

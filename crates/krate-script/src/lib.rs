@@ -968,12 +968,16 @@ impl Script {
     /// frees.
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         for _ in 0..3 {
-            if let Some(rt) = &self.runtime {
-                rt.run_gc();
-            }
-            // Finalizers run as jobs; they name the trees to look at.
-            self.with(doc, |_| {});
+            self.collect_once(doc);
         }
+    }
+
+    pub(crate) fn collect_once(&mut self, doc: &mut Doc) {
+        if let Some(rt) = &self.runtime {
+            rt.run_gc();
+        }
+        // Finalizers run as jobs; they name the trees to look at.
+        self.with(doc, |_| {});
     }
 
     pub fn heap(&mut self, doc: &mut Doc) -> HeapStats {

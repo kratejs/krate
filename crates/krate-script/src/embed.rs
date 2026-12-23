@@ -227,6 +227,13 @@ impl Embed {
         }
     }
 
+    /// Runs the garbage collector of the engine once.
+    pub fn collect_garbage(&mut self, doc: &mut Doc) {
+        if let Some(script) = self.script.as_mut() {
+            script.collect_once(doc);
+        }
+    }
+
     /// Before a paint: animation callbacks and layout observers. Returns
     /// whether a callback ran.
     pub fn frame(&mut self, doc: &mut Doc) -> bool {

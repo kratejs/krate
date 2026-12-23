@@ -404,6 +404,9 @@ pub trait OsWindow {
     /// The accessibility tree of the window, or changes of it. Only called after
     /// [`WindowEvent::Access`] said that somebody listens.
     fn access(&self, _access: Access) {}
+    /// A page came to rest after it was loaded: what was kept of its earlier
+    /// pictures can go.
+    fn rest(&self) {}
     /// Asks for [`WindowEvent::Paint`]. Many of them come to one.
     fn redraw(&self);
     fn present(&self, scene: &Scene);

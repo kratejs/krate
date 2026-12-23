@@ -391,3 +391,21 @@ fn a_composited_backdrop_is_that_of_the_page() {
     }
     assert!(dark > 100, "no text under the box");
 }
+
+#[test]
+fn a_cache_at_rest_keeps_what_shows() {
+    let mut d = doc(1.0);
+    let mut cache = TileCache::new();
+    let mut shown = 0;
+    for scroll in [0.0, 1000.0, 2000.0] {
+        d.scroll_viewport_to(0.0, scroll);
+        d.resolve();
+        shown = cache.page(&d.record()).len();
+    }
+    assert!(cache.stats().held > shown);
+    cache.rest();
+    let before = cache.stats();
+    assert!(before.held <= shown, "{before:?}, {shown} tiles shown");
+    cache.page(&d.record());
+    assert_eq!(cache.stats().rasterized, before.rasterized);
+}

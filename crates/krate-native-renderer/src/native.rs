@@ -44,6 +44,8 @@ use crate::{dialog, popup};
 const PATIENCE: Duration = Duration::from_secs(30);
 /// How long it does nothing else meanwhile.
 const STEP: Duration = Duration::from_millis(2);
+/// How long after a document came its memory is looked at.
+const REST: Duration = Duration::from_secs(2);
 
 thread_local! {
     static CORE: RefCell<Option<Rc<Core<Renderer>>>> = const { RefCell::new(None) };
@@ -187,6 +189,27 @@ pub fn load(view: &View, number: u64, url: String) {
                 if let Some(view) = view {
                     view.with(move |p| p.arrived(number, loaded));
                 }
+            });
+        });
+    });
+}
+
+/// Gives back the memory that loading a document took and does not need any more,
+/// a while after it came.
+pub fn trim_soon(view: ViewRef) {
+    let Some(core) = core() else { return };
+    let (runtime, handle) = (core.native.runtime.clone(), core.handle.clone());
+    core.native.runtime.spawn(async move {
+        tokio::time::sleep(REST).await;
+        handle.post(move |_| {
+            let view = crate::native::core().and_then(|c| c.native.view(view));
+            let Some(view) = view else { return };
+            if let Some(window) = crate::native::core().and_then(|c| c.native.window(view.window)) {
+                window.os.rest();
+            }
+            view.with(move |page| {
+                page.collect_garbage();
+                runtime.spawn_blocking(krate_native_platform::memstat::trim);
             });
         });
     });

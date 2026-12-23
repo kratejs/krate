@@ -136,6 +136,7 @@ impl View {
             }
             Ask::Loaded => {
                 self.fresh.set(Some(Instant::now() + FIRST_PICTURE));
+                native::trim_soon(self.id);
                 core.page_loaded(self.id);
             }
             Ask::Load(number, url) => native::load(self, number, url),

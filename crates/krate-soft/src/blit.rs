@@ -33,6 +33,11 @@ struct ShownPart {
 const MOST: usize = 12;
 
 impl Painter {
+    /// Frees the tiles that the last picture did not show.
+    pub fn rest(&mut self) {
+        self.caches.values_mut().for_each(TileCache::rest);
+    }
+
     /// Draws a scene into `0RGB` pixels, which are those the last call left
     /// unless they are `lost`. The result is where they changed.
     // The windows of macOS have several buffers in turn.

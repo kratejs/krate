@@ -332,6 +332,10 @@ impl OsWindow for SoftWindow {
         }
     }
 
+    fn rest(&self) {
+        self.painter.borrow_mut().rest();
+    }
+
     fn redraw(&self) {
         self.redraw.set(true);
     }
