@@ -123,11 +123,60 @@ fn logic_crosses_the_same_way() {
     assert_eq!(l.event("keydown", Node(3), true, &[1.0, 2.5], "a"), 3);
 }
 
+/// A panic on either side stays on its side.
+#[test]
+fn a_panic_does_not_cross() {
+    let table = serve_host(Box::new(Fake::default()));
+    // SAFETY: made in the line above and never freed.
+    let h = unsafe { RemoteHost::new(table) };
+    // An operation of the host that nobody wrote, and one that panics: the
+    // caller unwinds, with the name of the operation.
+    let failed = |f: &dyn Fn()| {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        panic_message(panic.expect_err("a panic").as_ref())
+    };
+    assert_eq!(
+        failed(&|| h.close()),
+        "in `close`: the native renderer has no `close` for compiled pages yet"
+    );
+    assert!(failed(&|| _ = h.checked(Node(7))).starts_with("in `checked`: index out of bounds"));
+    // An operation a newer library has.
+    // SAFETY: as above.
+    let reply = unsafe { &*table }.ask(9999, &[]);
+    assert!(reply.failed.expect("refused").contains("newer version"));
+    // The host still answers.
+    assert_eq!(h.now(), 12.5);
+
+    struct Broken(RefCell<u32>);
+    impl Logic for Broken {
+        fn pump(&self) -> f64 {
+            *self.0.borrow_mut() += 1;
+            panic!("broken {}", self.0.borrow())
+        }
+        fn open(&self, _: &str) -> bool {
+            true
+        }
+    }
+    // SAFETY: made here and never freed.
+    let l = unsafe { RemoteLogic::new(serve_logic(Box::new(Broken(RefCell::new(0))))) };
+    assert!(l.open("a") && l.fault().is_none());
+    assert_eq!(l.pump(), 0.0);
+    // Nothing is asked of it after that.
+    assert!(!l.open("a"));
+    assert_eq!(l.pump(), 0.0);
+    let fault = l.revive().expect("a fault");
+    assert_eq!(
+        (fault.operation, fault.message.as_str()),
+        ("pump", "broken 1")
+    );
+    assert!(l.open("a"));
+}
+
 /// The numbers of operations are part of the interface: this list only grows,
 /// at its end, and `VERSION` with it.
 #[test]
 fn numbers_stay() {
-    assert_eq!(VERSION, 1);
-    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 106));
-    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 13));
+    assert_eq!(VERSION, 2);
+    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 116));
+    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 15));
 }

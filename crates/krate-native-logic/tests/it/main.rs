@@ -49,6 +49,19 @@ fn functions_of_the_module_are_called_directly() {
     assert!(!o.code.contains("f1(cx, &[], V::Undef"), "{}", o.code);
 }
 
+/// A function that is called directly checks the stack: endless recursion of
+/// it would else end the program.
+#[test]
+fn directly_called_functions_guard_the_stack() {
+    let o = rust("export function f(n) { return f(n + 1) }");
+    let body = o.code.split("fn f1<'g>(").nth(1).expect("the function");
+    assert!(
+        body.lines().nth(1) == Some("cx.check_stack()?;"),
+        "{}",
+        o.code
+    );
+}
+
 #[test]
 fn captures_are_copied_unless_they_change() {
     let o = rust("export function f(a) { return () => a }");

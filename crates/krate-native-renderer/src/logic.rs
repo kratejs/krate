@@ -3,9 +3,12 @@
 //! names of [`Embed`], which `page.rs` calls.
 
 mod host;
+mod library;
+
+pub use library::load;
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -15,7 +18,7 @@ use krate_doc::{
     BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook,
     window_node,
 };
-use krate_logic_abi::{ENTRY, Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
+use krate_logic_abi::{Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
 use krate_native_platform::backend::Renderer;
 use krate_native_proto::route::RouteMatcher;
 
@@ -86,8 +89,12 @@ pub enum Runs {
 /// The compiled code of an app. One for all views.
 pub struct App {
     library: PathBuf,
+    /// Of the file, for a library that was unpacked from the program.
+    hash: Option<String>,
     pages: HashMap<String, Runs>,
     fallbacks: RouteMatcher,
+    /// Pages whose compiled code failed: they run on the engine from then on.
+    faulted: RefCell<HashSet<String>>,
     /// Loaded at the first compiled page; `None` when it cannot be.
     entry: OnceCell<Option<Entry>>,
 }
@@ -142,8 +149,10 @@ impl App {
                 .library
                 .clone()
                 .unwrap_or_else(|| app.app_dir.join("logic").join(name)),
+            hash: app.library_sha256.clone(),
             pages: pages.collect(),
             fallbacks: RouteMatcher::new(fallbacks).unwrap_or_default(),
+            faulted: RefCell::default(),
             entry: OnceCell::new(),
         }))
     }
@@ -170,10 +179,13 @@ impl App {
         names
             .into_iter()
             .find_map(|n| self.pages.get(&n).map(|r| (n, r.clone())))
+            .map(|(n, runs)| {
+                let failed = self.faulted.borrow().contains(&n);
+                (n, if failed { Runs::Engine } else { runs })
+            })
     }
 
     /// The function of the library that makes the logic of a document.
-    #[allow(unsafe_code)]
     fn entry(&self) -> Option<Entry> {
         *self.entry.get_or_init(|| {
             let linked = LINKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -181,17 +193,7 @@ impl App {
             if let Some((_, entry)) = linked.iter().find(|l| name == Some(l.0.as_ref())) {
                 return Some(*entry);
             }
-            let load = || -> Result<Entry, libloading::Error> {
-                // SAFETY: the library of this app, which the build put there; it
-                // only defines functions.
-                let library = unsafe { libloading::Library::new(&self.library) }?;
-                // SAFETY: the name is that of a function of this type.
-                let entry = *unsafe { library.get::<Entry>(ENTRY.as_bytes()) }?;
-                // Its code and its values live as long as the program.
-                std::mem::forget(library);
-                Ok(entry)
-            };
-            load()
+            library::load(&self.library, self.hash.as_deref())
                 .map_err(|e| {
                     eprintln!(
                         "krate: the compiled pages of {}: {e}; they run on the engine",
@@ -211,6 +213,8 @@ struct Compiled {
     listeners: Vec<ListenerId>,
     /// The engine that only answers what a test or a tool evaluates.
     idle: Option<Embed>,
+    /// The code failed and the page was asked for again.
+    failed: bool,
 }
 
 /// The scripts of a view's documents, one after another.
@@ -223,13 +227,47 @@ pub struct Scripts {
     /// What compiled pages ask, and the table that serves it to them.
     host: Option<(Rc<State>, *const Table)>,
     page: Option<Compiled>,
+    /// The navigation of the last tick takes the place of the shown document.
+    reload: bool,
 }
 
-/// A script without `defer`, `async` or `type=module` runs before the first
-/// picture in a browser.
-fn has_blocking_script(doc: &Doc) -> bool {
-    doc.select("script:not([type=module]):not([defer]):not([async]):not([type*=json]):not([type=importmap])")
-        .is_some()
+/// How many scripts of the page run before its first picture, counted as the
+/// build orders them: those without `defer` and `type=module` come first, in
+/// the order of the document, and the last one that also lacks `async` ends
+/// what a browser would wait for.
+fn before_first_picture(doc: &Doc) -> u32 {
+    let base = doc.inner().base_url().to_string();
+    let base = url::Url::parse(&base).ok();
+    let scripts = doc.inner().query_selector_all("script").unwrap_or_default();
+    let (mut order, mut first) = (0, 0);
+    for node in scripts {
+        let attribute = |name| krate_doc::dom::attribute(doc.inner(), node, name);
+        let kind = attribute("type").unwrap_or_default();
+        if !matches!(kind.as_str(), "" | "module" | "text/javascript")
+            || kind == "module"
+            || attribute("defer").is_some()
+        {
+            continue;
+        }
+        let src = attribute("src");
+        let here = src.as_ref().is_some_and(|src| {
+            let url = base.as_ref().and_then(|b| b.join(src).ok());
+            url.is_some_and(|u| u.as_str().starts_with(krate_doc::ORIGIN))
+        });
+        let text = doc.inner().get_node(node).map(|n| n.text_content());
+        let inline = src.is_none() && text.is_some_and(|t| !t.trim().is_empty());
+        if here {
+            order += 1;
+            if attribute("async").is_none() {
+                first = order;
+            }
+        }
+        if inline {
+            order += 1;
+            first = order;
+        }
+    }
+    first
 }
 
 impl Scripts {
@@ -246,6 +284,7 @@ impl Scripts {
             net,
             host: None,
             page: None,
+            reload: false,
         }
     }
 
@@ -296,13 +335,15 @@ impl Scripts {
         let replace = navigation.is_some_and(|n| n.replace);
         let traverse = navigation.and_then(|n| n.history_index);
         state.begin(&url);
+        let first = before_first_picture(doc);
         // The logic reads the document as it is made.
         // SAFETY: the table is never freed, and both sides have this version or
         // the answer is null.
         let logic = state.enter(doc, || unsafe { entry(VERSION, *table) });
-        if logic.is_null() {
+        // SAFETY: a table of logic starts with its version.
+        if logic.is_null() || unsafe { (*logic).version } != VERSION {
             eprintln!(
-                "krate: the compiled pages were built for another version of the renderer; they run on the engine"
+                "krate: the compiled pages were built for another version of the renderer, or cannot start; they run on the engine"
             );
             return false;
         }
@@ -322,9 +363,15 @@ impl Scripts {
             opened: false,
             listeners,
             idle: None,
+            failed: false,
         });
-        if has_blocking_script(doc) {
-            self.open(doc);
+        if first > 0
+            && let (Some(compiled), Some((state, _))) = (&self.page, &self.host)
+        {
+            state.enter(doc, || compiled.logic.open_first(&compiled.page, first));
+            if compiled.logic.fault().is_some() {
+                state.wake_view();
+            }
         }
         true
     }
@@ -337,7 +384,7 @@ impl Scripts {
         if std::mem::replace(&mut page.opened, true) {
             return;
         }
-        if !state.enter(doc, || page.logic.open(&page.page)) {
+        if !state.enter(doc, || page.logic.open(&page.page)) && page.logic.fault().is_none() {
             eprintln!("krate: the compiled code has no page {}", page.page);
         }
     }
@@ -355,14 +402,56 @@ impl Scripts {
         }
         if let Some((state, _)) = &self.host {
             self.session.leave(state.document(), doc.viewport_scroll());
-            state.enter(doc, || page.logic.unload());
+            if page.logic.fault().is_none() {
+                state.enter(doc, || page.logic.unload());
+            }
+            if page.logic.revive().is_some() {
+                // None of its code runs again.
+                state.enter(doc, || page.logic.discard());
+            }
             state.end();
         }
+    }
+
+    pub fn take_reload(&mut self) -> bool {
+        std::mem::take(&mut self.reload)
+    }
+
+    /// Asks for the page of a document whose compiled code failed once more,
+    /// which then runs on the engine. The document is left as any other is,
+    /// when the new one is here.
+    fn failed(&mut self) -> Option<Tick> {
+        let page = self.page.as_mut()?;
+        if page.failed {
+            return Some(Tick::default());
+        }
+        let fault = page.logic.fault()?;
+        page.failed = true;
+        eprintln!(
+            "krate: page {}: the compiled code failed in `{}`: {}; the page is loaded again on the script engine",
+            page.page, fault.operation, fault.message
+        );
+        if let Some(app) = &self.app {
+            app.faulted.borrow_mut().insert(page.page.clone());
+        }
+        let url = self.host.as_ref().map(|(state, _)| state.url())?;
+        self.reload = true;
+        Some(Tick {
+            navigation: Some(Navigation {
+                url,
+                replace: true,
+                history_index: None,
+            }),
+            ..Tick::default()
+        })
     }
 
     pub fn tick(&mut self, doc: &mut Doc) -> Tick {
         if self.page.is_none() {
             return self.engine.tick(doc);
+        }
+        if let Some(tick) = self.failed() {
+            return tick;
         }
         self.open(doc);
         let (Some(page), Some((state, _))) = (&mut self.page, &self.host) else {
@@ -383,6 +472,12 @@ impl Scripts {
             navigation: state.take_navigation(),
             again: (next >= 0.0).then(|| Duration::from_secs_f64(next / 1000.0)),
             frame: state.take_frame() || animated,
+        };
+        if let Some(tick) = self.failed() {
+            return tick;
+        }
+        let (Some(page), Some((state, _))) = (&mut self.page, &self.host) else {
+            return tick;
         };
         if animated {
             tick.again = Some(tick.again.map_or(FRAME, |a| a.min(FRAME)));
@@ -587,9 +682,13 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                     let payload = event.payload();
                     let send = |doc: &mut BaseDocument, name: &str, cancelable, data: &[f64]| {
                         let text = if name == "change" { "" } else { &payload.text };
-                        state.enter_base(doc, || {
+                        let outcome = state.enter_base(doc, || {
                             logic.event(name, host::out(target), cancelable, data, text)
-                        })
+                        });
+                        if logic.fault().is_some() {
+                            state.wake_view();
+                        }
+                        outcome
                     };
                     // The value changed since the focus came: `change` is due.
                     let changed = |doc: &BaseDocument| {
@@ -651,6 +750,35 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_up_to_the_last_blocking_one_come_first() {
+        let count = |body: &str| {
+            let options = krate_doc::Options::new("", "a/index.html");
+            before_first_picture(&Doc::load(body, &options))
+        };
+        assert_eq!(count("<p>no script</p>"), 0);
+        assert_eq!(count("<script type=module src=a.js></script>"), 0);
+        assert_eq!(
+            count("<script defer src=a.js></script><script async src=b.js></script>"),
+            0
+        );
+        assert_eq!(
+            count(
+                "<script async src=a.js></script><script src=b.js></script>\
+                 <script async src=c.js></script><script type=module>1</script>"
+            ),
+            2
+        );
+        // Data and scripts of other origins are not of the build's order.
+        assert_eq!(
+            count(
+                "<script type=application/json>1</script><script src=https://x.test/a.js></script>\
+                 <script>1</script>"
+            ),
+            1
+        );
+    }
 
     #[test]
     fn pages_are_found_as_the_server_finds_files() {

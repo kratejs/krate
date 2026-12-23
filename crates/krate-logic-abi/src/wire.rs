@@ -18,25 +18,30 @@ pub struct Table {
     pub version: u32,
     pub data: *mut c_void,
     /// Does operation `op`. The number of the answer is returned; its bytes
-    /// go to `sink`, once, when it has any.
+    /// go to `sink`, once, when it has any. When the other side panicked,
+    /// `sink` gets the message with `failed` set: no panic crosses.
     pub call: unsafe extern "C" fn(
         data: *mut c_void,
         op: u32,
         args: *const Word,
         count: usize,
-        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize, bool),
         out: *mut c_void,
     ) -> u64,
 }
 
 impl Table {
     pub fn ask(&self, op: u32, args: &[Word]) -> Reply {
-        unsafe extern "C" fn sink(out: *mut c_void, p: *const u8, n: usize) {
-            // SAFETY: `out` is the vector below, and the caller says that `n`
+        unsafe extern "C" fn sink(out: *mut c_void, p: *const u8, n: usize, failed: bool) {
+            // SAFETY: `out` is the pair below, and the caller says that `n`
             // bytes are at `p` during this call.
-            unsafe { (*out.cast::<Vec<u8>>()).extend_from_slice(std::slice::from_raw_parts(p, n)) }
+            unsafe {
+                let out = &mut *out.cast::<(Vec<u8>, bool)>();
+                out.0.extend_from_slice(std::slice::from_raw_parts(p, n));
+                out.1 |= failed;
+            }
         }
-        let mut bytes = Vec::new();
+        let mut got = (Vec::new(), false);
         // SAFETY: whoever made the table keeps `data` alive as long as it
         // (rule 1), and the arguments live until the call is over.
         let word = unsafe {
@@ -46,10 +51,21 @@ impl Table {
                 args.as_ptr(),
                 args.len(),
                 sink,
-                (&raw mut bytes).cast(),
+                (&raw mut got).cast(),
             )
         };
-        Reply { word, bytes }
+        let (bytes, failed) = got;
+        if failed {
+            return Reply {
+                failed: Some(text(bytes)),
+                ..Reply::default()
+            };
+        }
+        Reply {
+            word,
+            bytes,
+            failed: None,
+        }
     }
 }
 
@@ -58,6 +74,22 @@ impl Table {
 pub struct Reply {
     pub word: u64,
     pub bytes: Vec<u8>,
+    /// The message of the panic that ended the operation.
+    pub failed: Option<String>,
+}
+
+/// An operation that the other side did not finish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub operation: &'static str,
+    pub message: String,
+}
+
+/// What a panic was raised with.
+pub fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    let text = panic.downcast_ref::<&str>().copied();
+    let text = text.or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    text.unwrap_or("a panic without a message").to_owned()
 }
 
 const NONE: u64 = u64::MAX;
@@ -268,7 +300,7 @@ impl Give for Vec<String> {
 macro_rules! interface {
     (
         $(#[$about:meta])*
-        trait $trait:ident, $ops:ident, $remote:ident, $serve:ident {
+        trait $trait:ident, $ops:ident, $remote:ident, $serve:ident, unwinds = $unwinds:literal {
             $($(#[$doc:meta])* fn $name:ident($($arg:ident: $t:ty),* $(,)?) -> $r:ty;)*
         }
     ) => {
@@ -289,22 +321,58 @@ macro_rules! interface {
         }
 
         /// The interface over the border.
-        pub struct $remote(*const $crate::Table);
+        ///
+        /// A panic of the other side does not cross. Where `unwinds` is set
+        /// it goes on here as a panic of this side, to the next border; else
+        /// it is kept as the [`Fault`]($crate::Fault), and nothing is asked
+        /// any more until [`Self::revive`].
+        pub struct $remote {
+            table: *const $crate::Table,
+            fault: std::cell::RefCell<Option<$crate::Fault>>,
+        }
         impl $remote {
             /// # Safety
             /// The table is one that the function of the other side gave, of
             /// the same version, and lives as long as this.
             #[allow(unsafe_code)]
             pub unsafe fn new(table: *const $crate::Table) -> Self {
-                $remote(table)
+                $remote {
+                    table,
+                    fault: Default::default(),
+                }
+            }
+
+            pub fn fault(&self) -> Option<$crate::Fault> {
+                self.fault.borrow().clone()
+            }
+
+            /// Takes the fault, so that the other side can be asked again.
+            pub fn revive(&self) -> Option<$crate::Fault> {
+                self.fault.borrow_mut().take()
             }
         }
         impl $trait for $remote {
             $(fn $name(&self, $($arg: $t),*) -> $r {
+                if self.fault.borrow().is_some() {
+                    return $crate::wire::Give::get($crate::Reply::default());
+                }
                 // SAFETY: as `new` asks.
                 #[allow(unsafe_code)]
-                let table = unsafe { &*self.0 };
-                let r = table.ask($ops::$name as u32, &[$($crate::Arg::put($arg)),*]);
+                let table = unsafe { &*self.table };
+                let mut r = table.ask($ops::$name as u32, &[$($crate::Arg::put($arg)),*]);
+                if let Some(message) = r.failed.take() {
+                    if $unwinds {
+                        // The other side has printed it already.
+                        std::panic::resume_unwind(Box::new(format!(
+                            "in `{}`: {message}",
+                            stringify!($name)
+                        )));
+                    }
+                    *self.fault.borrow_mut() = Some($crate::Fault {
+                        operation: stringify!($name),
+                        message,
+                    });
+                }
                 $crate::wire::Give::get(r)
             })*
         }
@@ -318,32 +386,40 @@ macro_rules! interface {
                 op: u32,
                 args: *const $crate::Word,
                 count: usize,
-                sink: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
+                sink: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, bool),
                 out: *mut std::ffi::c_void,
             ) -> u64 {
-                // SAFETY: `data` is the box below, and `ask` gave the
-                // arguments of this operation, in order, for this call.
-                let (of, args) = unsafe {
-                    (&*data.cast::<Box<dyn $trait>>(), std::slice::from_raw_parts(args, count))
+                // Nothing unwinds into the caller, which was built apart.
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: `data` is the box below, and `ask` gave the
+                    // arguments of this operation, in order, for this call.
+                    let (of, args) = unsafe {
+                        (&*data.cast::<Box<dyn $trait>>(), std::slice::from_raw_parts(args, count))
+                    };
+                    let mut reply = $crate::Reply::default();
+                    let mut args = args.iter();
+                    let _ = &mut args;
+                    $(if op == $ops::$name as u32 {
+                        $(let $arg: $t = {
+                            let word = args.next().copied().unwrap_or_default();
+                            // SAFETY: `ask` of the same version put it there.
+                            unsafe { $crate::Arg::take(word) }
+                        };)*
+                        $crate::wire::Give::give(of.$name($($arg),*), &mut reply);
+                    } else)* {
+                        $crate::missing("operation of a newer version");
+                    }
+                    reply
+                }));
+                let (word, bytes, failed) = match done {
+                    Ok(reply) => (reply.word, reply.bytes, false),
+                    Err(panic) => (0, $crate::panic_message(panic.as_ref()).into_bytes(), true),
                 };
-                let mut reply = $crate::Reply::default();
-                let mut args = args.iter();
-                let _ = &mut args;
-                $(if op == $ops::$name as u32 {
-                    $(let $arg: $t = {
-                        let word = args.next().copied().unwrap_or_default();
-                        // SAFETY: `ask` of the same version put it there.
-                        unsafe { $crate::Arg::take(word) }
-                    };)*
-                    $crate::wire::Give::give(of.$name($($arg),*), &mut reply);
-                } else)* {
-                    $crate::missing("operation of a newer version");
-                }
-                if !reply.bytes.is_empty() {
+                if failed || !bytes.is_empty() {
                     // SAFETY: `sink` and `out` are of the caller, for this call.
-                    unsafe { sink(out, reply.bytes.as_ptr(), reply.bytes.len()) };
+                    unsafe { sink(out, bytes.as_ptr(), bytes.len(), failed) };
                 }
-                reply.word
+                word
             }
             let data = Box::into_raw(Box::new(of)).cast();
             Box::leak(Box::new($crate::Table { version: $crate::VERSION, data, call }))

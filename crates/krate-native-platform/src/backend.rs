@@ -52,6 +52,8 @@ pub struct Renderer {
     /// Where the library `logic.json` names was unpacked to, for a release
     /// that carries it inside the program. Else it is under `logic/`.
     pub library: Option<PathBuf>,
+    /// The hash of what was unpacked there, checked again before it is loaded.
+    pub library_sha256: Option<String>,
     /// The `fallbacks` of `app.json`: pattern and file.
     pub fallbacks: Vec<(String, String)>,
 }

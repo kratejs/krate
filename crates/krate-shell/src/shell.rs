@@ -1,6 +1,6 @@
 //! Loads an app directory and runs it in windows or in a browser.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +14,6 @@ use krate_native_proto::manifest::{MANIFEST_FILE, Manifest, check_icon};
 use krate_native_proto::permission::PermissionTable;
 use krate_native_proto::route::RouteMatcher;
 use tokio::runtime::Runtime;
-use krate_native_embed::sha256;
 use tokio::sync::Notify;
 
 use crate::browser::Browser;
@@ -77,27 +76,17 @@ pub struct RunOptions {
 /// the program.
 pub type Backends = &'static [&'static dyn Backend];
 
-/// The file of the compiled pages' library. A one-file release has it in the
-/// program, and a library is loaded from a file: it is written where only this
-/// user can, under the hash of what the program has.
-fn unpack_logic(m: &Manifest, o: &RunOptions, logic: &str) -> Option<PathBuf> {
-    let logic: serde_json::Value = serde_json::from_str(logic).ok()?;
-    let name = logic["library"].as_str()?;
-    if Path::new(name).file_name() != Some(name.as_ref()) {
-        return None;
-    }
-    let name = format!("logic/{name}");
-    let (hash, cache) = match &o.files {
-        AppFiles::Packed(archive, _) if archive.has(&name) => (
-            sha256(&archive.read(&name).ok()?),
-            AppDirs::find(&m.app_id).ok()?.cache.join("logic"),
-        ),
-        // It is a file already.
-        _ => (String::new(), PathBuf::new()),
-    };
+/// The library of the compiled pages, and the hash to check it by when it was
+/// unpacked from the program.
+fn unpack_logic(m: &Manifest, o: &RunOptions, logic: &str) -> Option<(PathBuf, Option<String>)> {
+    let cache = || Some(AppDirs::find(&m.app_id).ok()?.cache.join("logic"));
     o.files
-        .program(&name, &hash, &cache)
-        .map_err(|e| log(format_args!("the compiled pages: {e}; they run on the engine")))
+        .logic_library(logic, cache)?
+        .map_err(|e| {
+            log(format_args!(
+                "the compiled pages: {e}; they run on the engine"
+            ))
+        })
         .ok()
 }
 
@@ -119,7 +108,10 @@ fn choose_backend(
         .read("logic.json")
         .ok()
         .and_then(|b| String::from_utf8(b).ok());
-    let library = compiled.as_deref().and_then(|c| unpack_logic(m, o, c));
+    let (library, library_sha256) = compiled
+        .as_deref()
+        .and_then(|c| unpack_logic(m, o, c))
+        .unzip();
     let renderer = Renderer {
         name,
         window,
@@ -127,6 +119,7 @@ fn choose_backend(
         app_dir: o.files.dir().to_owned(),
         compiled,
         library,
+        library_sha256: library_sha256.flatten(),
         fallbacks: m
             .fallbacks
             .iter()

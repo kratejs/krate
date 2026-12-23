@@ -10,8 +10,8 @@ use krate_doc::editing::transfer::{Allowed, Effect, Format};
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
-    Button, CursorIcon, Doc, EditCommand, FontConfig, Generic, KeyPress, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
-    NodeId, Scheme, Swipe,
+    Button, CursorIcon, Doc, EditCommand, FontConfig, Generic, KeyPress, MOD_ALT, MOD_CTRL,
+    MOD_META, MOD_SHIFT, NodeId, Scheme, Swipe,
 };
 use krate_native_platform::dialog::Answer;
 use krate_native_platform::menu::PageCommand;
@@ -19,8 +19,8 @@ use krate_native_platform::page::{MAX_ZOOM, MIN_ZOOM, ZoomKey};
 use krate_native_platform::{Error, Queried, Result};
 
 use crate::ime::{Composer, Tell};
-use crate::net::{Loaded, PageNet, Wish, inside};
 use crate::logic::Scripts;
+use crate::net::{Loaded, PageNet, Wish, inside};
 use crate::script::{Evaluation, Navigation};
 use crate::window::Ime;
 
@@ -128,9 +128,10 @@ struct Coming {
 
 /// The scrollbars of the system this runs on.
 pub fn scrollbars() -> krate_doc::ScrollbarPlatform {
-    let classic = crate::native::core().map_or_else(crate::window::classic_scrollbars_of_system, |c| {
-        c.native.toolkit.classic_scrollbars()
-    });
+    let classic = crate::native::core()
+        .map_or_else(crate::window::classic_scrollbars_of_system, |c| {
+            c.native.toolkit.classic_scrollbars()
+        });
     if classic {
         krate_doc::ScrollbarPlatform::Classic
     } else {
@@ -401,7 +402,8 @@ impl Page {
         self.answer_queries();
         if let Some(navigation) = tick.navigation {
             let url = navigation.url.clone();
-            self.go_to(&url, Some(navigation), None);
+            let to = self.script.take_reload().then_some(self.at);
+            self.go_to(&url, Some(navigation), to);
         }
         tick.again
     }
@@ -485,7 +487,10 @@ impl Page {
         if krate_doc::verifying() {
             doc.resolve();
             let now = doc.record().fingerprint();
-            assert_eq!(self.shown, now, "KRATE_DOC_VERIFY_RESOLVE: a frame was skipped");
+            assert_eq!(
+                self.shown, now,
+                "KRATE_DOC_VERIFY_RESOLVE: a frame was skipped"
+            );
         }
     }
 
@@ -637,9 +642,18 @@ impl Page {
 
     // Dragging. What comes over the page may be its own.
 
-    pub fn drag_over(&mut self, x: f32, y: f32, mods: u32, types: &[String], allowed: Allowed) -> Effect {
+    pub fn drag_over(
+        &mut self,
+        x: f32,
+        y: f32,
+        mods: u32,
+        types: &[String],
+        allowed: Allowed,
+    ) -> Effect {
         let (x, y) = (self.css(x), self.css(y));
-        let Some(doc) = &mut self.doc else { return Effect::None };
+        let Some(doc) = &mut self.doc else {
+            return Effect::None;
+        };
         if !doc.dragging() {
             doc.drag_enter(types, allowed);
         }
@@ -657,7 +671,9 @@ impl Page {
 
     pub fn drag_drop(&mut self, x: f32, y: f32, mods: u32, data: Vec<Format>) -> Effect {
         let (x, y) = (self.css(x), self.css(y));
-        let Some(doc) = &mut self.doc else { return Effect::None };
+        let Some(doc) = &mut self.doc else {
+            return Effect::None;
+        };
         if !doc.dragging() {
             let types: Vec<String> = data.iter().map(|f| f.name.clone()).collect();
             doc.drag_enter(&types, Allowed::default());
@@ -700,10 +716,7 @@ impl Page {
         let by = if lines {
             (by.0 * wheel_step(width), by.1 * wheel_step(height))
         } else {
-            (
-                by.0 / f64::from(self.zoom),
-                by.1 / f64::from(self.zoom),
-            )
+            (by.0 / f64::from(self.zoom), by.1 / f64::from(self.zoom))
         };
         if let Some(doc) = &mut self.doc {
             doc.wheel(x, y, by.0, by.1, false, !lines, mods);

@@ -272,6 +272,16 @@ impl State {
         self.navigation.take()
     }
 
+    /// Has the view run the scripts again soon.
+    pub fn wake_view(&self) {
+        self.net.wake();
+    }
+
+    /// The address the page has now.
+    pub fn url(&self) -> String {
+        self.url.borrow().clone()
+    }
+
     pub fn take_frame(&self) -> bool {
         self.frame.take()
     }

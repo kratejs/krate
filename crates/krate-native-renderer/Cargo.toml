@@ -24,6 +24,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 http = "1"
 krate-doc.workspace = true
 krate-logic-abi.workspace = true
+krate-native-embed.workspace = true
 krate-native-platform.workspace = true
 krate-native-proto.workspace = true
 krate-script = { workspace = true, optional = true }

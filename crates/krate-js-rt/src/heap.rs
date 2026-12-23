@@ -239,7 +239,9 @@ impl Vm {
     pub fn enter<R>(&mut self, f: impl for<'g> FnOnce(&'g Ctx<'g>) -> R) -> R {
         // SAFETY: the context lives as long as `self`, and `f` accepts every
         // lifetime, so nothing it returns or stores outside can have this one.
-        f(unsafe { self.ctx.as_ref() })
+        let cx = unsafe { self.ctx.as_ref() };
+        cx.start_stack();
+        f(cx)
     }
 
     /// Frees what no root reaches.

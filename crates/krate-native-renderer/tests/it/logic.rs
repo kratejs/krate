@@ -6,10 +6,11 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
-use krate_logic_abi::{Entry, Host, Logic, Node, RemoteHost, Table, VERSION, outcome, serve_logic};
-use krate_native_renderer::provide_logic;
 use krate_doc::Button;
+use krate_logic_abi::{Entry, Host, Logic, Node, RemoteHost, Table, VERSION, outcome, serve_logic};
+use krate_native_renderer::{load_logic, provide_logic};
 
 use crate::paper::{Stage, play_in};
 
@@ -39,6 +40,10 @@ impl Scripted {
 
 impl Logic for Scripted {
     fn open(&self, page: &str) -> bool {
+        heard_in(page, "open".into());
+        if page == "broken.html" {
+            panic!("the test breaks at the start");
+        }
         self.say("out", &format!("opened {page}"));
         let kept = self.host.storage(0);
         if let Some(value) = kept.chunks(2).find(|p| p[0] == "k") {
@@ -60,17 +65,25 @@ impl Logic for Scripted {
             return 0;
         }
         match name.as_str() {
+            "boom" => panic!("the test breaks"),
             "count" => {
                 let mut clicks = self.clicks.borrow_mut();
                 *clicks += 1;
                 self.say("out", &clicks.to_string());
             }
             "stop" => return outcome::PREVENTED,
-            "get" => self.host.fetch(7, "POST", "/echo", "content-type: text/plain", Some(b"back")),
+            "get" => self.host.fetch(
+                7,
+                "POST",
+                "/echo",
+                "content-type: text/plain",
+                Some(b"back"),
+            ),
             "go" => self.host.navigate("/engine", false),
             "keep" => self.host.store(0, Some("k"), Some("stored")),
             "push" => {
-                self.host.push_state(&format!("{}#x", self.host.url()), "1", false);
+                self.host
+                    .push_state(&format!("{}#x", self.host.url()), "1", false);
                 self.say("out", &self.host.state().unwrap_or_default());
             }
             _ => {}
@@ -105,6 +118,29 @@ impl Logic for Scripted {
     fn traversed(&self, _: &str, _: &str) {}
     fn unload(&self) {}
     fn collect(&self) {}
+
+    fn open_first(&self, page: &str, count: u32) -> bool {
+        heard_in(page, format!("first {count}"));
+        true
+    }
+
+    fn discard(&self) {
+        heard_in("discarded", "once".into());
+    }
+}
+
+/// What the logic was asked, by page.
+static ASKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn heard_in(page: &str, what: String) {
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    asked.push((page.to_owned(), what));
+}
+
+fn asked(page: &str) -> Vec<String> {
+    let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let of = asked.iter().filter(|a| a.0 == page);
+    of.map(|a| a.1.clone()).collect()
 }
 
 unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {
@@ -136,7 +172,7 @@ fn app(name: &str, linked: Option<Entry>) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("krate-compiled-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a directory");
     let manifest = format!(
-        r#"{{"version":1,"library":"{library}","pages":{{"index.html":"compiled","engine.html":{{"engine":["x"]}}}}}}"#
+        r#"{{"version":1,"library":"{library}","pages":{{"index.html":"compiled","broken.html":"compiled","order.html":"compiled","engine.html":{{"engine":["x"]}}}}}}"#
     );
     std::fs::write(dir.join("logic.json"), manifest).expect("written");
     dir
@@ -144,10 +180,11 @@ fn app(name: &str, linked: Option<Entry>) -> PathBuf {
 
 /// A page whose own script says that an engine ran it.
 const PAGE: &str = r#"<button id=count>count</button> <button id=get>get</button>
-<button id=go>go</button> <button id=keep>keep</button> <button id=push>push</button>
+<button id=go>go</button> <button id=boom>boom</button> <button id=keep>keep</button> <button id=push>push</button>
 <input type=checkbox id=box> <input id=text> <p id=out></p><p id=heard></p><p id=kept></p>
 <script type=module>el("out").textContent = "engine"</script>"#;
-const ENGINE: &str = r#"<p id=out></p><script>el("out").textContent = localStorage.getItem("k") || "none"</script>"#;
+const ENGINE: &str =
+    r#"<p id=out></p><script>el("out").textContent = localStorage.getItem("k") || "none"</script>"#;
 
 fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
     let js = format!("document.getElementById('{id}').textContent");
@@ -156,12 +193,21 @@ fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
     let start = std::time::Instant::now();
     s.until(&format!("{id} is {want}"), || {
         got.replace(format!("{:?}", s.query(v, &js)));
-        assert!(start.elapsed().as_secs() < 10, "{id} is {}, not {want}", got.borrow());
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "{id} is {}, not {want}",
+            got.borrow()
+        );
         s.query(v, &js).as_deref() == Ok(&*want)
     });
 }
 
-fn press(s: &Stage, w: krate_native_platform::WindowRef, v: krate_native_platform::ViewRef, id: &str) {
+fn press(
+    s: &Stage,
+    w: krate_native_platform::WindowRef,
+    v: krate_native_platform::ViewRef,
+    id: &str,
+) {
     let at = s.middle(v, &format!("#{id}"));
     s.click(w, at, Button::Main);
 }
@@ -177,7 +223,8 @@ fn a_compiled_page_takes_real_input() {
         press(s, w, v, "count");
         text(s, v, "out", "2");
         // An engine that answers the query hears nothing twice.
-        s.query(v, "document.getElementById('count').click()").expect("a click");
+        s.query(v, "document.getElementById('count').click()")
+            .expect("a click");
         text(s, v, "out", "3");
         press(s, w, v, "count");
         text(s, v, "out", "4");
@@ -185,7 +232,8 @@ fn a_compiled_page_takes_real_input() {
         press(s, w, v, "box");
         text(s, v, "heard", "input:box;change:box;");
         // And an engine's click, as a test makes it.
-        s.query(v, "document.getElementById('box').click()").expect("a click");
+        s.query(v, "document.getElementById('box').click()")
+            .expect("a click");
         text(s, v, "heard", "input:box;change:box;input:box;change:box;");
         press(s, w, v, "text");
         s.key(w, "a", Default::default());
@@ -233,4 +281,109 @@ fn a_library_that_is_missing_or_of_another_version_leaves_the_page_to_the_engine
             text(s, v, "out", "engine");
         });
     }
+}
+
+#[test]
+fn a_fault_in_a_compiled_page_leaves_it_to_the_engine() {
+    let dir = app("fault", Some(entry));
+    play_in(dir, false, &[("/", PAGE), ("/engine", ENGINE)], |s| {
+        let (w, v) = s.open("/");
+        text(s, v, "out", "opened index.html");
+        press(s, w, v, "boom");
+        // The page is loaded again and its own script runs.
+        text(s, v, "out", "engine");
+        assert!(!asked("discarded").is_empty());
+        press(s, w, v, "boom");
+        // And it stays on the engine, also after another page.
+        s.query(v, "location.href = '/engine'").expect("left");
+        text(s, v, "out", "none");
+        s.query(v, "history.back()").expect("back");
+        text(s, v, "out", "engine");
+    });
+}
+
+#[test]
+fn a_fault_while_a_page_starts_loads_it_once_more() {
+    let dir = app("start", Some(entry));
+    let pages = [("/broken", PAGE), ("/engine", ENGINE)];
+    play_in(dir, false, &pages, |s| {
+        let (_, v) = s.open("/broken");
+        text(s, v, "out", "engine");
+        s.query(v, "location.reload()").expect("again");
+        text(s, v, "out", "engine");
+        // The blocking scripts and then the rest, one time.
+        assert_eq!(asked("broken.html"), ["first 1", "open"]);
+    });
+}
+
+#[test]
+fn only_the_blocking_scripts_run_before_the_first_picture() {
+    let dir = app("order", Some(entry));
+    let page = r#"<p id=out></p><p id=heard></p><script>1</script>
+<script type=module>2</script>"#;
+    play_in(dir, false, &[("/order", page)], |s| {
+        let (_, v) = s.open("/order");
+        text(s, v, "out", "opened order.html");
+        // The test's own helper is a blocking script before the page's.
+        assert_eq!(asked("order.html"), ["first 2", "open"]);
+    });
+}
+
+/// A library that says in a file that it was entered, and takes no version.
+fn marking_library(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let (source, library, mark) = (
+        dir.join("lib.rs"),
+        dir.join("marking.bin"),
+        dir.join("entered"),
+    );
+    let code = format!(
+        "#[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_entry(_: u32, _: *const u8) -> *const u8 {{\n\
+         let _ = std::fs::write({:?}, \"1\");\nstd::ptr::null()\n}}\n",
+        mark
+    );
+    std::fs::write(&source, code).expect("written");
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let built = std::process::Command::new(rustc)
+        .args([
+            "--edition=2024",
+            "--crate-type=cdylib",
+            "-Cstrip=debuginfo",
+            "-o",
+        ])
+        .args([&library, &source])
+        .status()
+        .expect("rustc");
+    assert!(built.success());
+    (library, mark)
+}
+
+#[test]
+fn a_cut_off_library_is_not_loaded() {
+    let work = app("cut", None);
+    let (library, mark) = marking_library(&work);
+    let whole = std::fs::read(&library).expect("the library");
+    std::fs::create_dir_all(work.join("logic")).expect("a directory");
+    let at = work.join("logic").join("libcut.so");
+    // Short of its last bytes, and most of it.
+    for length in [whole.len() - 1, whole.len() / 2, 100, 0] {
+        std::fs::write(&at, &whole[..length]).expect("written");
+        let refused = load_logic(&at, None).expect_err("refused");
+        assert!(!refused.is_empty());
+    }
+    // A file that is loaded stays mapped: it is not written again.
+    let at = work.join("logic").join("whole.so");
+    std::fs::write(&at, &whole).expect("written");
+    let other = "0".repeat(64);
+    let refused = load_logic(&at, Some(&other)).expect_err("another file");
+    assert_eq!(refused, "the file is not the one in the program");
+    assert!(!mark.exists());
+    load_logic(&at, Some(&krate_native_embed::sha256(&whole))).expect("loaded");
+    let at = work.join("logic").join("libcut.so");
+    std::fs::write(&at, &whole[..whole.len() / 2]).expect("cut");
+    let dir = work.clone();
+    play_in(dir, false, &[("/", PAGE)], |s| {
+        let (_, v) = s.open("/");
+        text(s, v, "out", "engine");
+    });
+    assert!(!mark.exists());
 }

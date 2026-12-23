@@ -123,14 +123,21 @@ impl Session {
         }
     }
 
-    pub fn enter(&self, url: &str, replace: bool, traverse: Option<usize>) -> (u64, Option<(f64, f64)>) {
+    pub fn enter(
+        &self,
+        url: &str,
+        replace: bool,
+        traverse: Option<usize>,
+    ) -> (u64, Option<(f64, f64)>) {
         let doc = self.docs.get() + 1;
         self.docs.set(doc);
         let mut h = self.history.borrow_mut();
         if let Some(index) = traverse.filter(|i| *i < h.0.len()) {
             h.1 = index;
             let old = h.0[index].doc;
-            h.0.iter_mut().filter(|e| e.doc == old).for_each(|e| e.doc = doc);
+            h.0.iter_mut()
+                .filter(|e| e.doc == old)
+                .for_each(|e| e.doc = doc);
             return (doc, Some(h.0[index].scroll));
         }
         let entry = Entry {
@@ -230,7 +237,9 @@ impl Session {
         }
         let expired = parts.any(|a| {
             let a = a.trim().to_ascii_lowercase();
-            a == "max-age=0" || a.starts_with("max-age=-") || a.starts_with("expires=thu, 01 jan 1970")
+            a == "max-age=0"
+                || a.starts_with("max-age=-")
+                || a.starts_with("expires=thu, 01 jan 1970")
         });
         let mut cookies = self.cookies.borrow_mut();
         cookies.retain(|(k, _)| *k != name);

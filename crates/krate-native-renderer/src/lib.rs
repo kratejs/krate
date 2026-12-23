@@ -41,6 +41,8 @@ use krate_native_platform::{AppHandle, Error, Options, Result, probe};
 use crate::window::{Loop, WindowSystem};
 
 #[doc(hidden)]
+#[doc(hidden)]
+pub use logic::load as load_logic;
 pub use logic::provide as provide_logic;
 
 /// The value of `renderer` in `app.json`.
@@ -78,7 +80,9 @@ fn check_libraries(out: &mut probe::Webview) {
     let (found, missing) = krate_native_platform::backend::libraries(&names);
     out.libraries = found;
     if !missing.is_empty() {
-        let wanted = RENDERER.iter().filter(|l| missing.iter().any(|m| m == l.soname));
+        let wanted = RENDERER
+            .iter()
+            .filter(|l| missing.iter().any(|m| m == l.soname));
         let packages: Vec<&str> = wanted.map(|l| l.deb).collect();
         out.ok = false;
         out.error = format!("cannot load {}", missing.join(", "));

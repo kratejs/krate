@@ -3478,6 +3478,7 @@ dependencies = [
  "http",
  "krate-doc",
  "krate-logic-abi",
+ "krate-native-embed",
  "krate-native-platform",
  "krate-native-proto",
  "krate-script",

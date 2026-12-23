@@ -7,7 +7,7 @@ use std::sync::Arc;
 use krate_native_embed::{Archive, sha256};
 
 use crate::scheme::{Asset, Assets};
-use crate::sdk::dirs::ensure_private;
+use crate::sdk::dirs::{ensure_private, ensure_unswappable};
 
 #[derive(Debug, Clone)]
 pub enum AppFiles {
@@ -70,6 +70,40 @@ impl AppFiles {
         }
     }
 
+    /// The library that `logic.json`, given as `logic`, names. A library is
+    /// loaded from a file, so one in the archive is written where only this
+    /// user can, and its hash is given for the check before it is loaded.
+    pub fn logic_library(
+        &self,
+        logic: &str,
+        cache: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<Result<(PathBuf, Option<String>), String>> {
+        let logic: serde_json::Value = serde_json::from_str(logic).ok()?;
+        let name = logic["library"].as_str()?;
+        if Path::new(name).file_name() != Some(name.as_ref()) {
+            return None;
+        }
+        let name = format!("logic/{name}");
+        let Self::Packed(archive, _) = self else {
+            return Some(Ok((self.dir().join(name), None)));
+        };
+        if !archive.has(&name) {
+            // It is a file beside the program.
+            return Some(Ok((self.dir().join(name), None)));
+        }
+        let cache = cache()?;
+        Some(
+            archive
+                .read(&name)
+                .map_err(|e| e.to_string())
+                .and_then(|data| {
+                    let hash = sha256(&data);
+                    let path = self.program(&name, &hash, &cache)?;
+                    Ok((path, Some(hash)))
+                }),
+        )
+    }
+
     /// A program of the app as a file that the system can run. One in the archive
     /// is written into a directory of the user, under the hash that the manifest
     /// has of it, and what is there is checked before each use.
@@ -86,14 +120,21 @@ impl AppFiles {
             .ok_or("app.json has no hash of its program")?;
         let dir = all.join(short);
         let path = dir.join(file);
-        if std::fs::read(&path).is_ok_and(|data| sha256(&data) == hash) {
+        // Before what is there is trusted: nobody else may be able to put
+        // another file in its place after the check.
+        for dir in [cache, &all, &dir] {
+            ensure_private(&dir.to_path_buf()).map_err(failed)?;
+        }
+        ensure_unswappable(&dir).map_err(failed)?;
+        // A link would let what it names change after the check.
+        let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        if plain && std::fs::read(&path).is_ok_and(|data| sha256(&data) == hash) {
             return Ok(path);
         }
         let data = archive.read(name).map_err(failed)?;
         if sha256(&data) != hash {
             return Err(format!("{file} in this program is damaged"));
         }
-        ensure_private(&dir).map_err(failed)?;
         let write = || {
             let mut new = tempfile::NamedTempFile::new_in(&dir)?;
             io::Write::write_all(&mut new, &data)?;

@@ -20,15 +20,19 @@
 //!    or by a later call, and the logic sends the events.
 //! 3. A node is a [`Node`] number until the host says it is gone: the logic
 //!    drops detached trees itself with `drop_tree`, and nobody else does.
-//! 4. Operations are only added, at the end of a trait, and [`VERSION`] grows
+//! 4. A panic never unwinds over the border: the function that serves an
+//!    interface catches it and says so. One of the host goes on as a panic of
+//!    the logic; one that reaches the renderer ends the compiled code of that
+//!    document, which the renderer then loads again on the script engine.
+//! 5. Operations are only added, at the end of a trait, and [`VERSION`] grows
 //!    with every change. A renderer loads logic of its own version only.
 
 mod wire;
 
-pub use wire::{Arg, Reply, Table, Word};
+pub use wire::{Arg, Fault, Reply, Table, Word, panic_message};
 
 /// Changes with every change of an interface here.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The function a library of page logic exports, by this name.
 pub const ENTRY: &str = "krate_logic_entry";
@@ -66,7 +70,7 @@ pub mod outcome {
 interface! {
     /// What page logic asks of the renderer. The implementation for a
     /// `krate_doc` document is `krate_js_rt::doc_host`.
-    trait Host, HostOp, RemoteHost, serve_host {
+    trait Host, HostOp, RemoteHost, serve_host, unwinds = true {
         // The tree.
         /// `nodeType`; 11 for a fragment, 0 for a node that is gone.
         fn node_type(node: Node) -> u32;
@@ -257,7 +261,7 @@ interface! {
 interface! {
     /// What the renderer asks of the logic of an app, in the place of
     /// `krate_script::Script`.
-    trait Logic, LogicOp, RemoteLogic, serve_logic {
+    trait Logic, LogicOp, RemoteLogic, serve_logic, unwinds = false {
         /// Starts the scripts of a page, by its path in the site. False when
         /// the library has no logic for it.
         fn open(page: &str) -> bool;
@@ -289,5 +293,12 @@ interface! {
         fn collect() -> ();
         /// Objects, strings, wrappers of nodes, detached trees.
         fn heap() -> Vec<f64>;
+        /// Runs the first `count` scripts of a page, those that come before
+        /// its first picture. `open` runs the others. False when the library
+        /// has no logic for the page.
+        fn open_first(page: &str, count: u32) -> bool;
+        /// Frees what the page holds without running any of its code: after a
+        /// fault.
+        fn discard() -> ();
     }
 }

@@ -272,6 +272,8 @@ pub struct Ctx<'g> {
     pub console: RefCell<Vec<String>>,
     pub new_target: Cell<V<'g>>,
     depth: Cell<u32>,
+    /// The address the stack of a task must stay above.
+    floor: Cell<usize>,
     /// Live objects after the last collection.
     pub live: Cell<usize>,
     #[cfg(feature = "dom")]
@@ -280,6 +282,10 @@ pub struct Ctx<'g> {
 
 /// Compiled functions call each other on the stack of the thread.
 const MAX_DEPTH: u32 = 2500;
+/// What a task may use of the stack of its thread, which is 1 MiB for the main
+/// thread on Windows and 2 MiB or more elsewhere. A function called directly is
+/// not counted by `MAX_DEPTH`, and running off the stack ends the program.
+const STACK: usize = if cfg!(windows) { 600 } else { 1536 } * 1024;
 
 impl<'g> Ctx<'g> {
     pub(crate) fn empty() -> Self {
@@ -334,6 +340,7 @@ impl<'g> Ctx<'g> {
             console: RefCell::default(),
             new_target: Cell::default(),
             depth: Cell::new(0),
+            floor: Cell::new(0),
             live: Cell::new(0),
             #[cfg(feature = "dom")]
             dom: OnceCell::new(),
@@ -822,12 +829,32 @@ impl<'g> Ctx<'g> {
         self.type_error(&format!("{what} is not a function"))
     }
 
+    /// Counts the stack from here, at the start of a task.
+    #[inline(never)]
+    pub(crate) fn start_stack(&self) {
+        let here = 0u8;
+        let at = std::hint::black_box(&here) as *const u8 as usize;
+        self.floor.set(at.saturating_sub(STACK));
+    }
+
+    /// Throws what an engine throws for endless recursion. Compiled functions
+    /// that can be called directly start with it.
+    #[inline]
+    pub fn check_stack(&'g self) -> R<'g, ()> {
+        let here = 0u8;
+        if (std::hint::black_box(&here) as *const u8 as usize) < self.floor.get() {
+            self.range_error("Maximum call stack size exceeded")?;
+        }
+        Ok(())
+    }
+
     #[inline]
     fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
         let d = self.depth.get();
         if d > MAX_DEPTH {
             return self.range_error("Maximum call stack size exceeded");
         }
+        self.check_stack()?;
         self.depth.set(d + 1);
         let r = (func.info.code)(self, &func.env, this, args);
         self.depth.set(d);

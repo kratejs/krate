@@ -283,3 +283,24 @@ mod page {
 
 #[cfg(feature = "web-parts")]
 mod web;
+
+/// Compiled code calls its own functions directly, so nothing counts them.
+#[test]
+fn endless_direct_recursion_throws() {
+    fn forever<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> krate_js_rt::R<'g> {
+        cx.check_stack()?;
+        // A frame of the size that generated code has.
+        let frame = std::hint::black_box([args.len() as u64; 32]);
+        let r = forever(cx, env, this, args);
+        std::hint::black_box(frame);
+        r
+    }
+    let mut vm = Vm::new();
+    for _ in 0..2 {
+        vm.enter(|cx| {
+            assert!(forever(cx, &[], V::Undef, &[]).is_err());
+            let name = cx.get_named(cx.caught(), "name").ok().unwrap();
+            assert_eq!(cx.show(name), "RangeError");
+        });
+    }
+}

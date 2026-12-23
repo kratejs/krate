@@ -456,9 +456,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 }
             );
         } else {
+            // Without captures it is called directly, past the count of calls.
+            let guard = if self.a.fns[fid].captures.is_empty() {
+                "cx.check_stack()?;\n"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 w,
-                "fn f{fid}<'g>({sig}) -> R<'g> {{\n{m}{pre}{body}{end}\n}}"
+                "fn f{fid}<'g>({sig}) -> R<'g> {{\n{guard}{m}{pre}{body}{end}\n}}"
             );
         }
         let kind = if generator {

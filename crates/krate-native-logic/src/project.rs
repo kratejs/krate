@@ -224,10 +224,12 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         .chain(["krate_app_logic"])
         .map(|c| format!("{c:?}"))
         .collect();
+    // Panics unwind: they are caught at the border of the library and end one
+    // page. One that aborts would end the app.
     // Small over fast for the scripts, which are most of the size; the runtime,
     // which does the work, keeps the default.
     let mut workspace = format!(
-        "[workspace]\nresolver = \"3\"\nmembers = [{}]\n\n[profile.release]\nlto = \"thin\"\nstrip = \"symbols\"\npanic = \"abort\"\n",
+        "[workspace]\nresolver = \"3\"\nmembers = [{}]\n\n[profile.release]\nlto = \"thin\"\nstrip = \"symbols\"\n",
         members.join(", ")
     );
     for c in &written.crates {

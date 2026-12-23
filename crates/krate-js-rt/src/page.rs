@@ -122,6 +122,19 @@ impl Logic for Page {
     // Not written yet; without this the default would end the app.
     fn traversed(&self, _url: &str, _state: &str) {}
 
+    fn open_first(&self, page: &str, count: u32) -> bool {
+        let Some((_, scripts)) = self.site.pages.iter().find(|p| p.0 == page) else {
+            return false;
+        };
+        let first = scripts.iter().take(count as usize);
+        first.for_each(|m| self.start(m));
+        true
+    }
+
+    fn discard(&self) {
+        *self.vm.borrow_mut() = Vm::new();
+    }
+
     fn collect(&self) {
         self.vm.borrow_mut().collect();
     }
@@ -150,9 +163,15 @@ macro_rules! logic_library {
             if version != $crate::abi::VERSION {
                 return std::ptr::null();
             }
-            // SAFETY: as the caller says, and the versions are the same.
-            let host = unsafe { $crate::abi::RemoteHost::new(host) };
-            $crate::abi::serve_logic(Box::new($crate::page::Page::new(Box::new(host), &$site)))
+            // The runtime asks for the document while it is made.
+            let page = std::panic::catch_unwind(|| {
+                // SAFETY: as the caller says, and the versions are the same.
+                let host = unsafe { $crate::abi::RemoteHost::new(host) };
+                $crate::page::Page::new(Box::new(host), &$site)
+            });
+            page.map_or(std::ptr::null(), |page| {
+                $crate::abi::serve_logic(Box::new(page))
+            })
         }
     };
 }

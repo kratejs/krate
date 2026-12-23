@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Who the app is.
 #[derive(Debug, Clone, Default)]
@@ -131,14 +131,49 @@ pub fn ensure_private(dir: &PathBuf) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let owner = std::fs::metadata(dir)?.uid();
-        if owner != rustix::process::getuid().as_raw() {
+        let found = std::fs::metadata(dir)?;
+        if found.uid() != rustix::process::getuid().as_raw() {
             return Err(io::Error::other(format!(
                 "{} belongs to another user; remove it or use another temporary directory",
                 dir.display()
             )));
         }
+        // One that was there before may be open to others.
+        if found.mode() & 0o077 != 0 {
+            let own = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(dir, own)?;
+        }
     }
+    Ok(())
+}
+
+/// Checks that no other user can rename a directory above this one, and so put
+/// files of theirs in its place. On Windows the profile of the user, where the
+/// cache is, has that from the system.
+pub fn ensure_unswappable(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let user = rustix::process::getuid().as_raw();
+        let group = rustix::process::getgid().as_raw();
+        for above in std::fs::canonicalize(dir)?.ancestors().skip(1) {
+            let found = std::fs::metadata(above)?;
+            let mode = found.mode();
+            // Root, and the number sandboxes show for users they do not map.
+            let trusted = [user, 0, 65534].contains(&found.uid());
+            // Under a sticky directory only the owner of a name can rename it.
+            // A group of the user's own is the default of several systems.
+            let others = mode & 0o002 != 0 || (mode & 0o020 != 0 && found.gid() != group);
+            if !trusted || (others && mode & 0o1000 == 0) {
+                return Err(io::Error::other(format!(
+                    "other users can change {}",
+                    above.display()
+                )));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
