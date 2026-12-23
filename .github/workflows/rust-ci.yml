@@ -488,6 +488,35 @@ jobs:
           path: shots
           if-no-files-found: ignore
 
+  # The page scripts of a native app compiled on the machine of its developer:
+  # the runtime that krate carries, built with that system's cargo and linker.
+  rust-native-logic:
+    name: Rust compiled page scripts (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: macOS Intel, os: macos-26-intel }
+          - { name: macOS Apple silicon, os: macos-15 }
+          - { name: Windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the library of an app
+        run: |
+          cargo test -p krate-native-logic
+          cargo test -p krate-native --lib logic::
+          cargo test -p krate-native --test it logic:: -- --include-ignored --nocapture
+
   # The server side of a built site (API routes, actions, SSR, the deployed
   # server.mjs) under every Node version Krate supports.
   rust-cli:
