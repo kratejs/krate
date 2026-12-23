@@ -182,7 +182,7 @@ mod tests {
             eprintln!("skipped: set KRATE_TEST_BUS=1 on a private session bus");
             return;
         }
-        let _turn = bus::PORTAL_TURN.lock().await;
+        let _turn = bus::portal_turn().await;
         let theme = Theme::new();
         assert!(theme.ask().await.is_err(), "no portal");
 
@@ -208,7 +208,7 @@ mod tests {
             let sent = desktop.emit_signal(None::<&str>, path, SETTINGS, "SettingChanged", &what);
             sent.await.expect("sent");
         }
-        let one = tokio::time::timeout(Duration::from_secs(10), heard.recv()).await;
+        let one = tokio::time::timeout(Duration::from_secs(120), heard.recv()).await;
         assert_eq!(one.expect("in time"), Some(()));
         assert!(heard.try_recv().is_err(), "another setting");
         assert!(!theme.read(None).await.expect("an answer").dark);

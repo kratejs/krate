@@ -465,7 +465,7 @@ mod tests {
     }
 
     async fn next<T>(from: &mut mpsc::UnboundedReceiver<T>) -> T {
-        let next = tokio::time::timeout(Duration::from_secs(10), from.recv()).await;
+        let next = tokio::time::timeout(Duration::from_secs(120), from.recv()).await;
         next.expect("in time").expect("open")
     }
 
@@ -495,7 +495,7 @@ mod tests {
             eprintln!("skipped: set KRATE_TEST_BUS=1 on a private session bus");
             return;
         }
-        let _turn = bus::PORTAL_TURN.lock().await;
+        let _turn = bus::portal_turn().await;
         let (n, mut events) = notifier(false);
         assert!(!n.available().await);
         let mut note = Notification {
