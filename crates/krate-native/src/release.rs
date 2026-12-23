@@ -27,6 +27,7 @@ use krate_native_proto::manifest::{HostChildSpec, MANIFEST_FILE, Manifest};
 
 use self::report::{Report, TargetReport};
 use self::runtimes::Child;
+pub(crate) use self::runtimes::is_version;
 use crate::app::shell::{Parts, copy_tree, executable, file_safe};
 use crate::app::{self, App, Build, Target, effective, io_error, workers};
 use crate::go::Purpose;
@@ -94,7 +95,7 @@ impl Release<'_> {
             work,
             meta: Meta::read(&root, &native, app.manifest.clone())?,
         };
-        let parts = making.parts();
+        let parts = parts(&app, &making.manifest);
         let mut made = Vec::new();
         let mut targets = Vec::new();
         for target in &self.targets {
@@ -146,6 +147,18 @@ fn plan(app: &App) -> (Vec<usize>, bool) {
     (children.collect(), only)
 }
 
+/// What an app needs of the shell.
+pub fn parts(app: &App, manifest: &Manifest) -> Parts {
+    let go = app.code.go.as_ref();
+    let imports = |area: &str| go.is_some_and(|(_, h)| h.areas.iter().any(|a| a == area));
+    let permits = |area: &str| crate::capability::covers(&app.manifest.permissions, area);
+    let needs = |area: &str| permits(area) || imports(area);
+    Parts {
+        typescript: manifest.host_js.is_some(),
+        sqlite: needs("kv") || needs("db"),
+    }
+}
+
 struct Making<'m> {
     release: &'m Release<'m>,
     project: &'m Project<'m>,
@@ -160,17 +173,6 @@ struct Making<'m> {
 }
 
 impl Making<'_> {
-    /// What the app needs of the shell.
-    fn parts(&self) -> Parts {
-        let go = self.app.code.go.as_ref();
-        let imports = |area: &str| go.is_some_and(|(_, h)| h.areas.iter().any(|a| a == area));
-        let needs = |area: &str| self.meta.permits(area) || imports(area);
-        Parts {
-            typescript: self.manifest.host_js.is_some(),
-            sqlite: needs("kv") || needs("db"),
-        }
-    }
-
     /// Makes the file for a target. Gives what has to stay beside it, too.
     fn target(&self, target: &Target, parts: Parts) -> Result<(Made, Vec<String>)> {
         let (os, arch) = (&target.os, &target.arch);

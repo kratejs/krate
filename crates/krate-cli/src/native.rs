@@ -4,17 +4,22 @@ mod build;
 mod dev;
 mod init;
 mod package;
+mod profile;
 mod release;
 mod test;
 mod update;
 
 use std::process::ExitCode;
 
+use krate_bundler::RolldownBundler;
+use krate_diag::Diagnostic;
+use krate_native::app::Lookup;
 use krate_native::capability::Needs;
-use krate_native::{HostModule, Project, lean, placement, target};
+use krate_native::host::coverage;
+use krate_native::{HostModule, Project, doctor, lean, placement, target};
 
 use self::package::Task;
-use crate::cli::{C_BOLD, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, report};
+use crate::cli::{C_BOLD, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail, report};
 
 const USAGE: &str = "Usage: krate native <command> [dir] [flags]
 
@@ -34,6 +39,13 @@ Commands:
   rollout    Change who gets a release, in feeds that are written (--halt stops it)
   patch      Write one signed patch between two update files
   test       Build the app and run its *.native.test.ts files against the real shell
+  profile    Run the app and keep a CPU profile of its Go host for the next release;
+             with --memory measure what its processes cost
+  doctor     Check that this machine has what the app needs
+
+Check flags:
+  --scriptc        Ask scriptc too whether it can compile the host code (experimental)
+  --scriptc-fail-on <level>   blockers (default), divergences, dynamic, dynamic-slots or type-claims
 
 Build flags:
   --release        One executable: dist-native/<os>-<arch>/<name>, and dist-native/report.json
@@ -93,10 +105,16 @@ Test flags (krate native test [dir] [patterns...]):
   --grep <re>      Run only the tests whose name matches
   --workers <n>    Test files run at once (default 1: tests open real windows)
   --list           Print the test files and stop
-";
 
-/// The commands that only the Go version has so far.
-const LATER: [&str; 3] = ["profile", "doctor", "plugin"];
+Profile flags:
+  --memory         Sample the memory of the app and of a blank page, into dist-native/report.json
+  --idle <time>    The rest before the second sample (default 30s, 0 skips it)
+  --out <path>     The profile (default native.release.pgo), or with --memory the directory of report.json
+  --browser        Profile without a window
+
+Doctor flags:
+  --json           The report as JSON
+";
 
 /// Takes the arguments after `native`.
 pub fn run(argv: Vec<String>) -> ExitCode {
@@ -130,12 +148,12 @@ pub fn run(argv: Vec<String>) -> ExitCode {
             krate_diag::err!("{USAGE}");
             ExitCode::FAILURE
         }
-        name if LATER.contains(&name) => {
-            krate_diag::errln!(
-                "{C_RED}Error:{C_RESET} krate native {name} is not part of this version yet"
-            );
-            ExitCode::FAILURE
-        }
+        "profile" => profile::run(&cli),
+        "doctor" => doctor(&cli),
+        "plugin" => fail(
+            "Error",
+            "native plugins are Go packages of the Go version, and this one has none. Move their code into Go host code (src/lib/*.go), which needs no plugin",
+        ),
         name => {
             krate_diag::errln!("{C_RED}Unknown native command:{C_RESET} {name}\n");
             krate_diag::err!("{USAGE}");
@@ -184,6 +202,9 @@ fn check(cli: &Cli) -> ExitCode {
     let refused = needs.refused(allowed);
     report(root, &refused);
     errors.extend(refused);
+    if cli.flags.native.scriptc && errors.is_empty() {
+        errors.extend(scriptc(cli, &project));
+    }
     if errors.is_empty() {
         krate_diag::outln!("\n{C_BOLD}{C_GREEN}  + Native check passed.{C_RESET}");
         ExitCode::SUCCESS
@@ -192,6 +213,54 @@ fn check(cli: &Cli) -> ExitCode {
             "\n{C_BOLD}{C_RED}  x Native check failed: {} error(s).{C_RESET}",
             errors.len()
         );
+        ExitCode::FAILURE
+    }
+}
+
+/// Asks scriptc about the host code and reports what it says. Gives the errors.
+fn scriptc(cli: &Cli, project: &Project<'_>) -> Vec<Diagnostic> {
+    let level = match &*cli.flags.native.scriptc_fail_on {
+        "" => "blockers",
+        level => level,
+    };
+    let found = if coverage::LEVELS.contains(&level) {
+        coverage::check(project, &RolldownBundler, level, cli.flags.verbose)
+    } else {
+        let levels = coverage::LEVELS.join(", ");
+        let why = format!("--scriptc-fail-on must be one of {levels}");
+        Err(vec![Diagnostic::error(why)])
+    };
+    let found = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            warn("scriptc: no TypeScript host code to check.");
+            Vec::new()
+        }
+        Err(errors) => errors,
+    };
+    report(project.root, &found);
+    found.into_iter().filter(|d| !d.is_warning()).collect()
+}
+
+fn doctor(cli: &Cli) -> ExitCode {
+    let loaded = match cli.load() {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let needs = doctor::Needs::of(&Project::read(&loaded.root, &loaded.config));
+    let machine = doctor::Here {
+        lookup: Lookup::of_process(&cli.flags.native.shell),
+    };
+    let found = doctor::run(&needs, &machine);
+    if cli.flags.json {
+        let text = serde_json::to_string_pretty(&found).unwrap_or_default();
+        krate_diag::outln!("{text}");
+    } else {
+        krate_diag::out!("{}", found.text());
+    }
+    if found.missing().is_empty() {
+        ExitCode::SUCCESS
+    } else {
         ExitCode::FAILURE
     }
 }

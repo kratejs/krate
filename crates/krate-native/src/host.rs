@@ -13,6 +13,7 @@
 //! that was in the UI. The module is the path below the root without its ending.
 //! What only host code imports is in the bundle and has no id.
 
+pub mod coverage;
 pub mod bake;
 mod bundle;
 mod compat;

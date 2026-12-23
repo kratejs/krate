@@ -42,7 +42,7 @@ fn problem(code: &'static str, message: String, hint: String) -> Vec<Diagnostic>
 }
 
 /// Whether a version is the wanted one, or one of its line: 22 has 22.4.1.
-fn is_version(wanted: &str, found: &str) -> bool {
+pub(crate) fn is_version(wanted: &str, found: &str) -> bool {
     let wanted = wanted.trim().trim_start_matches('v');
     let rest = found.strip_prefix(wanted);
     wanted.is_empty() || rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))

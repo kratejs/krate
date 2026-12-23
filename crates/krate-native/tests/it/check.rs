@@ -314,3 +314,15 @@ fn a_web_build_has_no_host_code() {
     let clean = files(&[("src/a.tsx", PAGE), ("src/b.go", "package b\n")]);
     assert!(target::check_web_build(&clean.project()).is_empty());
 }
+
+#[test]
+fn native_plugins_belong_to_the_go_version() {
+    let f = files(&[("src/pages/index.tsx", PAGE)]).with(|c| {
+        let native = c.native.get_or_insert_default();
+        native.plugins = vec!["./native-plugins/system-info".into()];
+    });
+    let found = target::check(&f.project());
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code.as_str(), "KR7256");
+    assert!(found[0].hint.contains("src/lib/*.go"));
+}

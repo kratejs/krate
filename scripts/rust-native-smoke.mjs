@@ -10,7 +10,7 @@
  * Go host code too. KRATE_NATIVE_GUI=1 also runs the app's own test, which
  * opens a window. Needs built packages/runtime and packages/app. Every check
  * runs, and all failures are listed at the end. KRATE_SMOKE_ONLY=update,dev
- * leaves out the others of build, release, install, sign, update, dev and test. KRATE_SMOKE_KEEP=1 keeps the
+ * leaves out the others of build, release, install, sign, update, measure, dev and test. KRATE_SMOKE_KEEP=1 keeps the
  * app.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -265,7 +265,7 @@ async function sign() {
   const spoiled = (path) => {
     const copy = join(dir, `spoiled-${path.split(/[\\/]/).pop()}`);
     const data = readFileSync(path);
-    data[data.length >> 1] ^= 0xff;
+    data[data.length >> 1] ^= 0xFF;
     writeFileSync(copy, data);
     return copy;
   };
@@ -465,6 +465,39 @@ async function install() {
   }
 }
 
+/** What the machine has, and what the app costs. */
+async function measure() {
+  const doctor = run(krate, ['native', 'doctor', app, '--json'], top);
+  let items = [];
+  try {
+    items = JSON.parse(doctor.out).items;
+  } catch {
+    // Said below.
+  }
+  check(items.find((i) => i.name === 'krate-shell')?.status === 'ok', 'doctor finds the shell', doctor.out);
+  if (go) {
+    // Ctrl-C ends the app and not the command, which then keeps the profile. Windows cannot send it.
+    const child = windows ? null : spawn(krate, ['native', 'profile', app, '--browser'], { cwd: top, env, detached: true });
+    let said = '';
+    for (const out of child ? [child.stdout, child.stderr] : []) out.on('data', (d) => (said += d));
+    const ended = child && new Promise((done) => child.on('exit', done));
+    for (let i = 0; child && i < 1200 && child.exitCode === null && !/http:\/\/127\.0\.0\.1/.test(said); i++) await sleep(100);
+    if (child) {
+      await sleep(1500);
+      if (child.exitCode === null) process.kill(-child.pid, 'SIGINT');
+      const code = await Promise.race([ended, sleep(30_000)]);
+      check(code === 0 && existsSync(file('native.pgo')), 'a profile of the Go host', said);
+      rmSync(file('native.pgo'), { force: true });
+    }
+  }
+  if (process.env.KRATE_NATIVE_GUI !== '1') return;
+  const memory = run(krate, ['native', 'profile', '--memory', '--idle', '0', app], top);
+  if (!check(memory.ok, 'profile --memory', memory.out)) return;
+  console.log(memory.out.slice(memory.out.indexOf('memory (')));
+  const [first] = JSON.parse(read('dist-native/report.json')).memory.samples;
+  check(first.app.total.pss > 1e7 && first.floor?.total.pss > 1e7, 'the memory in report.json', JSON.stringify(first));
+}
+
 function test() {
   const tested = run(krate, ['native', 'test', app], top);
   check(tested.ok, 'test in a real window', tested.out);
@@ -479,6 +512,7 @@ try {
     if (wants('install') && process.env.KRATE_NATIVE_INSTALL === '1') await install();
     if (wants('sign') && process.env.KRATE_NATIVE_INSTALL === '1') await sign();
     if (wants('update')) await update();
+    if (wants('measure')) await measure();
     if (wants('dev')) await develop();
     if (wants('test') && process.env.KRATE_NATIVE_GUI === '1') test();
   }

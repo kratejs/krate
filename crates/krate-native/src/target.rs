@@ -19,6 +19,7 @@ use crate::sites::collect;
 const IN_WEB_BUILD: &str = "KR7173";
 const SERVER_RENDERING: &str = "KR7174";
 const API_ROUTE: &str = "KR7175";
+const PLUGINS: &str = "KR7256";
 const MIDDLEWARE: &str = "KR7176";
 const RUNTIME_COMPONENT: &str = "KR7177";
 const SERVER_ACTION: &str = "KR7178";
@@ -64,6 +65,12 @@ pub fn check(project: &Project<'_>) -> Vec<Diagnostic> {
         if set {
             out.push(project.in_config(code, message, hint));
         }
+    }
+    let native = config.native.as_ref();
+    if native.is_some_and(|n| !n.plugins.is_empty()) {
+        let message = "native.plugins is set, but native plugins are Go packages that were linked into the shell, and this version compiles its shells ahead";
+        let hint = "move the Go code of the plugin into host code of the app (src/lib/*.go) and remove native.plugins; see https://krate.js.org/docs/native/plugins/";
+        out.push(project.in_config(PLUGINS, message, hint));
     }
     for name in [
         "middleware.ts",

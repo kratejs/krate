@@ -39,6 +39,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pgo: String,
     pub targets: Vec<TargetReport>,
+    /// What `krate native profile --memory` measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -141,6 +144,7 @@ impl Report {
             areas: Areas { linked, shaken },
             go_imports: go.map(|(_, h)| h.areas.clone()).unwrap_or_default(),
             host_js: m.host_js.is_some(),
+            memory: None,
             go_host: m.go_host.is_some(),
             pgo: profile
                 .map(|p| {

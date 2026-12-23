@@ -61,6 +61,8 @@ fn other_commands() {
             "a percentage from 0 to 100",
         ),
         (&["native", "check", "--nonsense"], "nonsense"),
+        (&["native", "plugin", "init"], "Go host code"),
+        (&["native", "profile", "--idle", "soon"], "--idle needs"),
     ] {
         let (code, out) = p.krate(args);
         assert!(code != 0 && out.contains(says), "{args:?}: {out}");
