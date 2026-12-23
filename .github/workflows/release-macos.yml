@@ -29,4 +29,5 @@ jobs:
       name: macos-${{ matrix.host }}
       runner: ${{ matrix.runner }}
       rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-      packages: core-darwin-arm64=aarch64-apple-darwin core-darwin-x64=x86_64-apple-darwin
+      packages: core-darwin-arm64 core-darwin-x64
+      version: ${{ github.ref_name }}

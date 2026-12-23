@@ -1,8 +1,8 @@
 name: Platform packages
 
-# Builds the Rust `krate` compiler and the Go `krate-shell` binary of some
-# platform packages on one runner, for release.yml and release-macos.yml. The
-# packages are tarred so executable bits survive artifact upload.
+# Builds the compiler and the four shells of Krate Native of some platform
+# packages on one runner, for release.yml and release-macos.yml. The packages
+# are tarred so executable bits survive artifact upload.
 
 on:
   workflow_call:
@@ -19,12 +19,13 @@ on:
         type: string
         required: true
       packages:
-        description: Space separated pairs of a package and its Rust target
+        description: Space separated
         type: string
         required: true
-      ext:
+      version:
+        description: With or without the v of a tag
         type: string
-        default: ""
+        required: true
 
 permissions:
   contents: read
@@ -54,12 +55,6 @@ jobs:
         with:
           key: release-${{ inputs.name }}
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/compiler/go.mod
-          cache-dependency-path: packages/*/go.sum
-
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -72,7 +67,9 @@ jobs:
           run_install: false
 
       - name: Sync package versions
-        run: node scripts/set-version.mjs "${GITHUB_REF_NAME#v}"
+        run: node scripts/set-version.mjs "${VERSION#v}"
+        env:
+          VERSION: ${{ inputs.version }}
 
       # set-version.mjs above rewrites the workspace versions, so the lockfile
       # no longer matches by design.
@@ -85,29 +82,19 @@ jobs:
       - name: Sync framework docs
         run: pnpm sync:docs
 
-      - name: Build Rust krate compiler
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          PACKAGES: ${{ inputs.packages }}
-        run: |
-          targets=()
-          for p in $PACKAGES; do targets+=(--target "${p#*=}"); done
-          cargo build --release "${targets[@]}" -p krate-cli
-
-      - name: Generate and pack the platform packages
+      # Each program is checked for what it needs of a machine
+      # (scripts/platform-links.mjs): no Visual C++ runtime, no late glibc.
+      - name: Build and pack the platform packages
         env:
           PACKAGES: ${{ inputs.packages }}
-          EXT: ${{ inputs.ext }}
         run: |
+          node scripts/build-platform-packages.mjs $PACKAGES
           mkdir -p tarballs
-          for p in $PACKAGES; do
-            pkg="${p%%=*}"
-            KRATE_ONLY_PLATFORM="$pkg" \
-              KRATE_COMPILER_BIN="target/${p#*=}/release/krate-rs$EXT" \
-              node scripts/build-platform-packages.mjs
-            tar -C dist-platform -czf "tarballs/$pkg.tgz" "$pkg"
-          done
+          for pkg in $PACKAGES; do tar -C dist-platform -czf "tarballs/$pkg.tgz" "$pkg"; done
           ls -l tarballs
+
+      - name: Report the sizes
+        run: node scripts/report-platform-sizes.mjs
 
       # Apple silicon runs signed code only: the linker signs ad hoc, and the
       # strip after it must not have broken that.
