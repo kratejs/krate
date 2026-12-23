@@ -83,7 +83,13 @@ fn main() {
         .unwrap_or_default();
     std::panic::set_hook(Box::new(|_| {}));
     let out = std::io::stdout();
+    let mut done = 0;
     for test in TABLES.iter().flat_map(|t| t.iter()).filter(|t| t.0 >= first) {
+        // A process holds so many modules; the driver starts the next one.
+        done += 1;
+        if done > 900 {
+            std::process::exit(3);
+        }
         println!("run {}", test.0);
         let _ = out.lock().flush();
         let want = negative

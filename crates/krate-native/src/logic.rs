@@ -44,7 +44,7 @@ const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logic-runtime.gz")
 const MANIFESTS: &[(&str, &str)] = &[
     (
         "krate-js-rt",
-        "[features]\ndom = [\"dep:krate-logic-abi\"]\n\n[dependencies]\nregress = { path = \"../vendor/regress\", default-features = false, features = [\"std\", \"utf16\"] }\nsmallvec = { path = \"../vendor/smallvec\" }\nkrate-logic-abi = { path = \"../krate-logic-abi\", optional = true }\n",
+        "[features]\ndom = [\"dep:krate-logic-abi\"]\n\n[dependencies]\nregress = { path = \"../vendor/regress\", default-features = false, features = [\"std\", \"utf16\"] }\nsmallvec = { path = \"../vendor/smallvec\" }\nthin-vec = { path = \"../vendor/thin-vec\" }\nnum-bigint = { path = \"../vendor/num-bigint\" }\nunicode-normalization = { path = \"../vendor/unicode-normalization\" }\nkrate-logic-abi = { path = \"../krate-logic-abi\", optional = true }\n",
     ),
     ("krate-logic-abi", ""),
     (
@@ -56,6 +56,21 @@ const MANIFESTS: &[(&str, &str)] = &[
         "[features]\nalloc = []\nstd = [\"alloc\"]\n",
     ),
     ("vendor/smallvec", ""),
+    ("vendor/thin-vec", "[features]\ndefault = [\"std\"]\nstd = []\n"),
+    (
+        "vendor/num-bigint",
+        "[features]\ndefault = [\"std\"]\nstd = [\"num-integer/std\", \"num-traits/std\"]\n\n[dependencies]\nnum-integer = { path = \"../num-integer\", default-features = false, features = [\"i128\"] }\nnum-traits = { path = \"../num-traits\", default-features = false, features = [\"i128\"] }\n",
+    ),
+    (
+        "vendor/num-integer",
+        "[features]\nstd = [\"num-traits/std\"]\ni128 = []\n\n[dependencies]\nnum-traits = { path = \"../num-traits\", default-features = false }\n",
+    ),
+    ("vendor/num-traits", "[features]\nstd = []\ni128 = []\n"),
+    (
+        "vendor/unicode-normalization",
+        "[features]\ndefault = [\"std\"]\nstd = []\n\n[dependencies]\ntinyvec = { path = \"../tinyvec\", features = [\"alloc\"] }\n",
+    ),
+    ("vendor/tinyvec", "[features]\nalloc = []\n"),
 ];
 
 /// One build of the library of an app.
@@ -511,12 +526,10 @@ pub fn unpack(to: &Path) -> io::Result<()> {
         let version = env!("CARGO_PKG_VERSION");
         let text = format!(
             "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"{}\"\n\n{more}",
-            if name == "smallvec" {
-                "2018"
-            } else if name == "memchr" {
-                "2021"
-            } else {
-                "2024"
+            match name {
+                "smallvec" | "num-integer" | "unicode-normalization" | "tinyvec" => "2018",
+                "memchr" | "num-bigint" | "num-traits" => "2021",
+                _ => "2024",
             }
         );
         let path = to.join(dir).join("Cargo.toml");

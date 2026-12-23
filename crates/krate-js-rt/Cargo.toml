@@ -38,9 +38,5 @@ url = { version = "2", optional = true }
 [build-dependencies]
 krate-native-logic = { path = "../krate-native-logic", optional = true }
 
-# The bounds of the stack, so that endless recursion throws.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [dev-dependencies]
 krate-doc.workspace = true

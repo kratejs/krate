@@ -173,6 +173,8 @@ def drive(command, env):
                 break
             if line is None:
                 p.wait()
+                if p.returncode == 3:
+                    break
                 if current is not None and current not in results:
                     results[current] = f'ended the process ({p.returncode})'
                 elif p.returncode == 0:

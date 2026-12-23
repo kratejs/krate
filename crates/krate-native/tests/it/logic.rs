@@ -118,6 +118,12 @@ fn the_packed_runtime_is_whole_and_needs_no_registry() {
         "vendor/regress/src/lib.rs",
         "vendor/memchr/src/lib.rs",
         "vendor/smallvec/src/lib.rs",
+        "vendor/thin-vec/src/lib.rs",
+        "vendor/num-bigint/src/lib.rs",
+        "vendor/num-integer/src/lib.rs",
+        "vendor/num-traits/src/lib.rs",
+        "vendor/unicode-normalization/src/lib.rs",
+        "vendor/tinyvec/src/lib.rs",
         "vendor/regress/LICENSE-MIT",
     ] {
         assert!(to.join(file).is_file(), "{file}");
@@ -137,6 +143,9 @@ fn the_packed_runtime_is_whole_and_needs_no_registry() {
             &[
                 "regress",
                 "smallvec",
+                "thin-vec",
+                "num-bigint",
+                "unicode-normalization",
                 "krate-logic-abi",
                 "krate-doc",
                 "blitz-dom",

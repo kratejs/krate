@@ -316,19 +316,57 @@ pub(crate) fn stack_floor() -> usize {
     FLOOR.with(|f| *f)
 }
 
+/// The few things asked of the system, declared here: the runtime is built
+/// with the app, and every crate it needs has to travel with the compiler.
+#[cfg(unix)]
+mod sys {
+    /// Larger than `pthread_attr_t` of any system.
+    #[repr(C, align(16))]
+    pub struct Attr(pub [u8; 256]);
+
+    /// `struct tm` of 64-bit glibc, musl and Darwin.
+    #[repr(C)]
+    pub struct Tm {
+        pub fields: [i32; 9],
+        pub gmtoff: std::ffi::c_long,
+        pub zone: *const u8,
+    }
+
+    unsafe extern "C" {
+        /// `pthread_t` is a long or a pointer; both fit.
+        pub fn pthread_self() -> usize;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn pthread_getattr_np(thread: usize, attr: *mut Attr) -> i32;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn pthread_attr_getstack(
+            attr: *const Attr,
+            low: *mut *mut u8,
+            size: *mut usize,
+        ) -> i32;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn pthread_attr_destroy(attr: *mut Attr) -> i32;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        pub fn pthread_get_stackaddr_np(thread: usize) -> *mut u8;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        pub fn pthread_get_stacksize_np(thread: usize) -> usize;
+        pub fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+}
+
 /// The lowest address of the stack of this thread and its size.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn stack_bounds() -> Option<(usize, usize)> {
-    // SAFETY: the attributes are filled by the first call before they are
-    // read, the out parameters are live locals and they are destroyed once.
+    // SAFETY: the attributes have room to spare and are filled by the first
+    // call before they are read, the out parameters are live locals and the
+    // attributes are destroyed once.
     unsafe {
-        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
-        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+        let mut attr = sys::Attr([0; 256]);
+        if sys::pthread_getattr_np(sys::pthread_self(), &mut attr) != 0 {
             return None;
         }
         let (mut low, mut size) = (std::ptr::null_mut(), 0);
-        let ok = libc::pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
-        libc::pthread_attr_destroy(&mut attr);
+        let ok = sys::pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
+        sys::pthread_attr_destroy(&mut attr);
         ok.then_some((low.addr(), size))
     }
 }
@@ -337,10 +375,10 @@ fn stack_bounds() -> Option<(usize, usize)> {
 fn stack_bounds() -> Option<(usize, usize)> {
     // SAFETY: both only read what the running thread has.
     let (top, size) = unsafe {
-        let me = libc::pthread_self();
+        let me = sys::pthread_self();
         (
-            libc::pthread_get_stackaddr_np(me),
-            libc::pthread_get_stacksize_np(me),
+            sys::pthread_get_stackaddr_np(me),
+            sys::pthread_get_stacksize_np(me),
         )
     };
     Some((top.addr().checked_sub(size)?, size))
@@ -370,17 +408,19 @@ fn stack_bounds() -> Option<(usize, usize)> {
 }
 
 /// Seconds the zone of the machine is ahead of UTC, `t` seconds after 1970.
-#[cfg(unix)]
+#[cfg(all(unix, target_pointer_width = "64"))]
 pub(crate) fn local_offset_seconds(t: i64) -> i32 {
-    // SAFETY: a time and a result of the types the function asks for.
-    unsafe {
-        let t = t as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff as i32
+    let mut tm = sys::Tm {
+        fields: [0; 9],
+        gmtoff: 0,
+        zone: std::ptr::null(),
+    };
+    // SAFETY: a time and a result of the layouts the function reads and writes
+    // on 64-bit systems, the only ones apps are built for.
+    if unsafe { sys::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
     }
+    tm.gmtoff as i32
 }
 
 #[cfg(windows)]
@@ -416,7 +456,7 @@ pub(crate) fn local_offset_seconds(t: i64) -> i32 {
     (back as i64 / 10_000_000 - EPOCH - t) as i32
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(any(all(unix, target_pointer_width = "64"), windows)))]
 pub(crate) fn local_offset_seconds(_: i64) -> i32 {
     0
 }

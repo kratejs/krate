@@ -3321,8 +3321,11 @@ dependencies = [
  "krate-doc",
  "krate-logic-abi",
  "krate-native-logic",
+ "num-bigint 0.4.8",
  "regress",
  "smallvec",
+ "thin-vec",
+ "unicode-normalization",
  "url",
 ]
 

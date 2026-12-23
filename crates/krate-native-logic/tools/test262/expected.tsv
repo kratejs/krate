@@ -198,7 +198,6 @@ built-ins/DataView/prototype/setUint32/detached-buffer-after-number-value.js	Ref
 built-ins/DataView/prototype/setUint32/detached-buffer.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setUint8/detached-buffer-after-number-value.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/setUint8/detached-buffer.js	ReferenceError: $262 is not defined
-built-ins/Date/parse/year-zero.js	Test262Error: reject minus zero as extended year Expected SameValue(«-62159440500000», «NaN») to be 
 built-ins/Date/prototype/Symbol.toPrimitive/called-as-function.js	TypeError: undefined is not an object
 built-ins/Date/prototype/toDateString/negative-year.js	Test262Error: Date.prototype.toDateString serializes year -1 to "-0001" Expected SameValue(«"-000001
 built-ins/Date/prototype/toString/negative-year.js	Test262Error: Date.prototype.toString serializes year -1 to "-0001" Expected SameValue(«"-000001"», 
@@ -609,7 +608,6 @@ built-ins/RegExp/named-groups/duplicate-names-exec.js	Test262Error: Actual [b, u
 built-ins/RegExp/named-groups/duplicate-names-replaceall.js	Test262Error: Expected SameValue(«"[$<x>][$<x>]x[$<x>][$<x>]"», «"[a][b]x[a][b]"») to be true
 built-ins/RegExp/named-groups/groups-object-subclass-sans.js	TypeError: Cannot read properties of null (reading '')
 built-ins/RegExp/named-groups/string-replace-undefined.js	Test262Error: Expected SameValue(«""», «"$<thd>$<thd>"») to be true
-built-ins/RegExp/property-escapes/generated/strings/RGI_Emoji.js	no end
 built-ins/RegExp/prototype/Symbol.match/builtin-coerce-lastindex.js	TypeError: undefined is not a function
 built-ins/RegExp/prototype/Symbol.match/coerce-arg.js	TypeError: undefined is not a function
 built-ins/RegExp/prototype/Symbol.match/g-get-result-err.js	Test262Error: Expected a Test262Error but got a TypeError
@@ -866,12 +864,9 @@ built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/desc-value-t
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-lower-than-zero.js	Test262Error: -1 Expected SameValue(«true», «false») to be true (Testing with BigInt64Array and make
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-not-numeric-index-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/key-is-numericindex-desc-not-writable-throws.js	Test262Error: partial descriptor Expected a TypeError to be thrown but no exception was thrown at al
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/non-extensible-new-key.js	Test262Error: return false on a non-extensible object - data descriptor Expected SameValue(«true», «
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-not-canonical-index.js	Test262Error: return false defining property on a non-extensible sample Expected SameValue(«true», «
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-accessor-desc.js	Test262Error: get accessor Expected SameValue(«true», «false») to be true (Testing with Float64Array
 built-ins/TypedArrayConstructors/internals/DefineOwnProperty/key-is-numericindex-desc-not-enumerable.js	Test262Error: defineProperty's result Expected SameValue(«true», «false») to be true (Testing with F
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/non-extensible-new-key.js	Test262Error: return false on a non-extensible object - data descriptor Expected SameValue(«true», «
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-not-numeric-index.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/detached-buffer-key-is-symbol.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArrayConstructors/internals/Delete/BigInt/indexed-value-ab-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big

@@ -8,7 +8,18 @@ use std::path::{Path, PathBuf};
 /// From this workspace.
 const OURS: &[&str] = &["krate-js-rt", "krate-logic-abi"];
 /// From crates.io, which cargo has downloaded for this very build.
-const OTHERS: &[&str] = &["regress", "memchr", "smallvec"];
+const OTHERS: &[&str] = &[
+    "regress",
+    "memchr",
+    "smallvec",
+    "thin-vec",
+    // The style engine has another version too.
+    "num-bigint@0.4",
+    "num-integer",
+    "num-traits",
+    "unicode-normalization",
+    "tinyvec",
+];
 
 fn main() {
     let here = PathBuf::from(var("CARGO_MANIFEST_DIR"));
@@ -32,7 +43,8 @@ fn main() {
         .expect("CARGO_HOME or a home directory")
         .join("registry/src");
     for name in OTHERS {
-        let version = version(&lock, name);
+        let (name, of) = name.split_once('@').unwrap_or((name, ""));
+        let version = version(&lock, name, of);
         let dir = std::fs::read_dir(&registry)
             .into_iter()
             .flatten()
@@ -79,8 +91,8 @@ fn read_text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The one version of a crate in the lock file.
-fn version(lock: &str, name: &str) -> String {
+/// The one version of a crate in the lock file that starts with `of`.
+fn version(lock: &str, name: &str, of: &str) -> String {
     let line = format!("name = \"{name}\"");
     let mut lines = lock.lines();
     let mut found = Vec::new();
@@ -88,7 +100,10 @@ fn version(lock: &str, name: &str) -> String {
         if l == line
             && let Some(v) = lines.next().and_then(|v| v.strip_prefix("version = \""))
         {
-            found.push(v.trim_end_matches('"').to_owned());
+            let v = v.trim_end_matches('"');
+            if v.starts_with(of) {
+                found.push(v.to_owned());
+            }
         }
     }
     assert_eq!(
