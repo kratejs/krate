@@ -34,6 +34,8 @@ pub mod login;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod macclip;
+#[cfg(any(target_os = "macos", test))]
+mod macmenu;
 mod main_only;
 pub mod memstat;
 pub mod menu;

@@ -7,16 +7,22 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
-    NSMenu, NSMenuItem,
+    NSMenu, NSMenuItem, NSView,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSString};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSString};
 
+use super::desk::{AppDelegate, host};
 use super::window::MacWindow;
-use super::{AppDelegate, callback, quit_action};
 use crate::keys::Accelerator;
-use crate::menu::{Commands, ItemKind, MenuItem, label};
+use crate::layout::Rect;
+use crate::macmenu::{Entry, Role, Top, is_of_app};
+use crate::menu::{Commands, ItemKind, ListEntry, MenuItem, label};
 use crate::tray::TrayEvent;
 use crate::{Event, WindowRef};
+
+/// Hears which item was chosen, by its number in the order of the tree without
+/// separators and items that open a menu, and the mark it has now.
+pub type Chosen = Box<dyn Fn(usize, bool)>;
 
 /// What the clicks on one menu mean.
 #[derive(Default)]
@@ -29,6 +35,8 @@ pub struct Clicks {
     window: Option<WindowRef>,
     /// The menu of the tray icon.
     tray: bool,
+    /// Gets the choice in place of the app.
+    chosen: Option<Chosen>,
 }
 
 define_class!(
@@ -46,7 +54,7 @@ define_class!(
     impl Target {
         #[unsafe(method(krateMenu:))]
         fn clicked(&self, item: &NSMenuItem) {
-            callback((), |core| {
+            host((), |h| {
                 let clicks = self.ivars();
                 let number = usize::try_from(item.tag()).unwrap_or(usize::MAX);
                 let clicked = clicks.commands.borrow_mut().click(number);
@@ -62,14 +70,22 @@ define_class!(
                         });
                     }
                 }
+                if let Some(chosen) = &clicks.chosen {
+                    chosen(number, checked);
+                    return;
+                }
                 if clicks.tray {
                     if !id.is_empty() {
-                        core.emit(Event::Tray(TrayEvent::menu(id)));
+                        h.emit(Event::Tray(TrayEvent::menu(id)));
                     }
                     return;
                 }
-                let window = clicks.window.or_else(|| core.native.key_window());
-                core.menu_clicked(id, window, checked);
+                let window = clicks.window.or_else(|| h.desk().key_window());
+                h.emit(Event::Menu {
+                    id,
+                    window,
+                    checked,
+                });
             });
         }
 
@@ -88,11 +104,11 @@ fn text(s: &str) -> Retained<NSString> {
 
 impl Target {
     fn new(mtm: MainThreadMarker, items: &[MenuItem], window: Option<WindowRef>) -> Retained<Self> {
-        Self::with(mtm, items, window, false)
+        Self::with(mtm, items, window, false, None)
     }
 
     pub fn for_tray(mtm: MainThreadMarker, items: &[MenuItem]) -> Retained<Self> {
-        Self::with(mtm, items, None, true)
+        Self::with(mtm, items, None, true, None)
     }
 
     fn with(
@@ -100,6 +116,7 @@ impl Target {
         items: &[MenuItem],
         window: Option<WindowRef>,
         tray: bool,
+        chosen: Option<Chosen>,
     ) -> Retained<Self> {
         let clicks = Clicks {
             commands: RefCell::new(Commands::new(items)),
@@ -107,6 +124,7 @@ impl Target {
             off: RefCell::default(),
             window,
             tray,
+            chosen,
         };
         // SAFETY: the initializer of NSObject.
         unsafe { msg_send![super(Self::alloc(mtm).set_ivars(clicks)), init] }
@@ -178,6 +196,44 @@ fn new_item(
     item
 }
 
+/// One of the menus every app has.
+fn build(
+    mtm: MainThreadMarker,
+    app: &NSApplication,
+    delegate: &AppDelegate,
+    of: &Top,
+) -> Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &text(&of.title));
+    for entry in &of.entries {
+        let item = match entry {
+            Entry::Separator => NSMenuItem::separatorItem(mtm),
+            Entry::Menu(inner) => {
+                let item = new_item(mtm, &inner.title, None, None);
+                item.setSubmenu(Some(&build(mtm, app, delegate, inner)));
+                item
+            }
+            Entry::Item { title, action, key } => {
+                let key = Accelerator::parse(key);
+                let item = new_item(mtm, title, Some(Sel::register(action)), key.as_ref());
+                if is_of_app(action) {
+                    let target: &AnyObject = delegate;
+                    // SAFETY: the app owns the delegate for as long as it runs.
+                    unsafe { item.setTarget(Some(target)) };
+                }
+                item
+            }
+        };
+        menu.addItem(&item);
+    }
+    match of.role {
+        Role::Plain => {}
+        Role::Windows => app.setWindowsMenu(Some(&menu)),
+        Role::Help => app.setHelpMenu(Some(&menu)),
+        Role::Services => app.setServicesMenu(Some(&menu)),
+    }
+    menu
+}
+
 pub struct Menus {
     bar: Retained<NSMenu>,
     /// The items the app added to the bar, and their target.
@@ -188,77 +244,20 @@ pub struct Menus {
 }
 
 impl Menus {
-    /// Installs the menus every app has. Without "Edit" the keys for copying
-    /// and pasting never reach a webview.
-    pub fn new(mtm: MainThreadMarker, app: &NSApplication, delegate: &AppDelegate) -> Self {
+    /// Installs the menus every app has.
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        delegate: &AppDelegate,
+        menus: &[Top],
+    ) -> Self {
         let bar = NSMenu::new(mtm);
-        let add = |title: &str, items: &[(&str, Option<Sel>, &str)]| {
-            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &text(title));
-            for (title, action, key) in items {
-                if title.is_empty() {
-                    menu.addItem(&NSMenuItem::separatorItem(mtm));
-                    continue;
-                }
-                let key = Accelerator::parse(key);
-                let item = new_item(mtm, title, *action, key.as_ref());
-                if [
-                    quit_action(),
-                    sel!(krateZoomIn:),
-                    sel!(krateZoomOut:),
-                    sel!(krateZoomReset:),
-                ]
-                .map(Some)
-                .contains(action)
-                {
-                    let target: &AnyObject = delegate;
-                    // SAFETY: the app owns the delegate for as long as it runs.
-                    unsafe { item.setTarget(Some(target)) };
-                }
-                menu.addItem(&item);
-            }
-            let top = new_item(mtm, title, None, None);
-            top.setSubmenu(Some(&menu));
+        for menu in menus {
+            let top = new_item(mtm, &menu.title, None, None);
+            top.setSubmenu(Some(&build(mtm, app, delegate, menu)));
             bar.addItem(&top);
-            menu
-        };
-        let name = NSProcessInfo::processInfo().processName().to_string();
-        let name = if name.trim().is_empty() { "App" } else { &name };
-        add(
-            name,
-            &[(&format!("Quit {name}"), Some(quit_action()), "Cmd+Q")],
-        );
-        add(
-            "Edit",
-            &[
-                ("Undo", Some(sel!(undo:)), "Cmd+Z"),
-                ("Redo", Some(sel!(redo:)), "Cmd+Shift+Z"),
-                ("", None, ""),
-                ("Cut", Some(sel!(cut:)), "Cmd+X"),
-                ("Copy", Some(sel!(copy:)), "Cmd+C"),
-                ("Paste", Some(sel!(paste:)), "Cmd+V"),
-                ("Select All", Some(sel!(selectAll:)), "Cmd+A"),
-            ],
-        );
-        add(
-            "View",
-            &[
-                ("Zoom In", Some(sel!(krateZoomIn:)), "Cmd+="),
-                // What Shift makes of that key.
-                ("Zoom In", Some(sel!(krateZoomIn:)), "Cmd+Shift+="),
-                ("Zoom Out", Some(sel!(krateZoomOut:)), "Cmd+-"),
-                ("Actual Size", Some(sel!(krateZoomReset:)), "Cmd+0"),
-            ],
-        );
-        let windows = add(
-            "Window",
-            &[
-                ("Minimize", Some(sel!(performMiniaturize:)), "Cmd+M"),
-                ("Zoom", Some(sel!(performZoom:)), ""),
-                ("Close", Some(sel!(performClose:)), "Cmd+W"),
-            ],
-        );
+        }
         app.setMainMenu(Some(&bar));
-        app.setWindowsMenu(Some(&windows));
         Self {
             bar,
             own: RefCell::default(),
@@ -320,19 +319,71 @@ impl Menus {
         items: &[MenuItem],
         at: Option<(i32, i32)>,
     ) {
-        let target = Target::new(mtm, items, Some(id));
+        self.show(mtm, Target::new(mtm, items, Some(id)), &window.content, items, at);
+    }
+
+    /// The same with somebody who hears the choice. It may come after this has
+    /// returned.
+    pub fn choose(
+        &self,
+        mtm: MainThreadMarker,
+        over: &NSView,
+        items: &[MenuItem],
+        at: Option<(i32, i32)>,
+        chosen: Chosen,
+    ) {
+        let target = Target::with(mtm, items, None, false, Some(chosen));
+        self.show(mtm, target, over, items, at);
+    }
+
+    fn show(
+        &self,
+        mtm: MainThreadMarker,
+        target: Retained<Target>,
+        over: &NSView,
+        items: &[MenuItem],
+        at: Option<(i32, i32)>,
+    ) {
         let menu = NSMenu::new(mtm);
         target.fill(&menu, items);
         self.popped.replace(Some(target));
         match at {
             Some((x, y)) => {
                 let p = NSPoint::new(x.into(), y.into());
-                menu.popUpMenuPositioningItem_atLocation_inView(None, p, Some(&window.content))
+                menu.popUpMenuPositioningItem_atLocation_inView(None, p, Some(over))
             }
             None => {
                 let p = NSEvent::mouseLocation();
                 menu.popUpMenuPositioningItem_atLocation_inView(None, p, None)
             }
         };
+    }
+
+    /// Shows the list of a select over it, with the choice there is under the
+    /// pointer, as the system does. The number is that of the entry.
+    pub fn list(
+        &self,
+        mtm: MainThreadMarker,
+        over: &NSView,
+        entries: &[ListEntry],
+        at: Rect,
+        chosen: Chosen,
+    ) {
+        let items: Vec<MenuItem> = entries.iter().map(ListEntry::item).collect();
+        let target = Target::with(mtm, &items, None, false, Some(chosen));
+        let menu = NSMenu::new(mtm);
+        target.fill(&menu, &items);
+        menu.setMinimumWidth(at.width.into());
+        let made = menu.itemArray().to_vec();
+        for (item, entry) in made.iter().zip(entries) {
+            // A label is text here, and no mark is taken out of it.
+            item.setTitle(&text(&entry.label));
+            item.setIndentationLevel(entry.indent.into());
+        }
+        let current = entries.iter().position(|e| e.selected);
+        let current = current.and_then(|n| made.get(n));
+        self.popped.replace(Some(target));
+        let p = NSPoint::new(at.x.into(), at.y.into());
+        menu.popUpMenuPositioningItem_atLocation_inView(current.map(|i| &**i), p, Some(over));
     }
 }

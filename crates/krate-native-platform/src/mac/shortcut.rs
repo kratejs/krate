@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
-use super::{Mac, callback};
+use super::desk::{Desk, host};
 use crate::hotkey::{HotKeys, carbon_key};
 use crate::shortcut::Shortcut;
 use crate::{Error, Event, Result};
@@ -104,10 +104,10 @@ unsafe extern "C" fn on_event(_: Ref, event: Ref, _: Ref) -> i32 {
         )
     };
     if read == 0 && id.signature == SIGNATURE {
-        callback((), |core| {
-            let name = core.native.shortcuts.all.borrow().name(id.id);
+        host((), |h| {
+            let name = h.desk().shortcuts.all.borrow().name(id.id);
             if let Some(id) = name {
-                core.emit(Event::Shortcut { id });
+                h.emit(Event::Shortcut { id });
             }
         });
     }
@@ -122,7 +122,7 @@ fn failed(status: i32, keys: &Shortcut) -> Error {
     })
 }
 
-impl Mac {
+impl Desk {
     pub fn add_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
         let (code, plus) = carbon_key(&keys.key)
             .ok_or_else(|| Error::failed(format!("unknown shortcut key {:?}", keys.key)))?;

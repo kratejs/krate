@@ -16,6 +16,9 @@ pub use crate::desktop::{Job, Post};
 /// The session bus and the desktop portal, for what a backend has no toolkit for.
 #[cfg(target_os = "linux")]
 pub use crate::linux::{bus, portal};
+/// Windows, menus, dialogs and the rest of AppKit, for a backend of macOS.
+#[cfg(target_os = "macos")]
+pub use crate::mac::desk as mac;
 pub use crate::main_only::MainOnly;
 pub use crate::origin::{allowed, allowed_in_frame, route};
 pub use crate::queue::{Queue, Wake};

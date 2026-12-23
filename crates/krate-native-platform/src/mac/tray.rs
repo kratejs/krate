@@ -13,7 +13,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSSize, NSString};
 
 use super::menus::Target;
-use super::{Mac, callback};
+use super::desk::{Desk, host};
 use crate::image::{Image, menu_bar_size};
 use crate::tray::{TrayEventKind, TrayIcon};
 use crate::{Error, Event, Result};
@@ -37,8 +37,8 @@ define_class!(
     unsafe impl NSMenuDelegate for Clicks {
         #[unsafe(method(menuWillOpen:))]
         fn will_open(&self, _: &NSMenu) {
-            callback((), |core| {
-                core.emit(Event::Tray(TrayEventKind::Click.into()));
+            host((), |h| {
+                h.emit(Event::Tray(TrayEventKind::Click.into()));
             });
         }
     }
@@ -54,7 +54,7 @@ define_class!(
                 }
                 _ => TrayEventKind::Click,
             };
-            callback((), |core| core.emit(Event::Tray(kind.into())));
+            host((), |h| h.emit(Event::Tray(kind.into())));
         }
     }
 );
@@ -147,7 +147,7 @@ fn image(png: &[u8]) -> Result<Option<Retained<NSImage>>> {
     Ok(Some(image))
 }
 
-impl Mac {
+impl Desk {
     pub fn show_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         let Some(icon) = icon else {
             drop(self.tray.take());

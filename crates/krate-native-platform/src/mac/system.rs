@@ -15,7 +15,7 @@ use objc2_foundation::{
 };
 use objc2_web_kit::WKWebView;
 
-use super::{AppDelegate, callback};
+use super::desk::{AppDelegate, host, soon};
 use crate::layout::Rect;
 use crate::memstat::WebProcess;
 use crate::power::{Awake, PowerEvent, Sample};
@@ -103,13 +103,10 @@ pub fn set_theme(app: &NSApplication, source: Source) {
 }
 
 pub fn theme_changed() {
-    callback((), |core| {
-        let handle = core.handle.clone();
-        // The setting itself follows the notification a moment later.
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            handle.post(|_| callback((), |core| core.emit(Event::ThemeChanged)));
-        });
+    // The setting itself follows the notification a moment later.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        soon(|| host((), |h| h.emit(Event::ThemeChanged)));
     });
 }
 
@@ -143,13 +140,13 @@ pub fn stay_awake(reason: &str, display: bool) -> Result<Awake> {
 }
 
 pub fn power_event(event: PowerEvent) {
-    callback((), |core| {
+    host((), |h| {
         match event {
-            PowerEvent::Lock => core.native.locked.set(true),
-            PowerEvent::Unlock => core.native.locked.set(false),
+            PowerEvent::Lock => h.desk().locked.set(true),
+            PowerEvent::Unlock => h.desk().locked.set(false),
             _ => {}
         }
-        core.emit(Event::Power(event));
+        h.emit(Event::Power(event));
     });
 }
 

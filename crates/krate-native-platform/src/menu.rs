@@ -58,6 +58,30 @@ impl MenuItem {
     }
 }
 
+/// A line in the list of a select.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListEntry {
+    pub label: String,
+    /// It cannot be chosen, as the name of a group.
+    pub disabled: bool,
+    pub selected: bool,
+    /// It belongs to a group.
+    pub indent: bool,
+}
+
+impl ListEntry {
+    /// The same as an item of a menu. The one with the mark is the choice.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn item(&self) -> MenuItem {
+        MenuItem {
+            kind: ItemKind::Radio,
+            disabled: self.disabled,
+            checked: self.selected,
+            ..MenuItem::default()
+        }
+    }
+}
+
 /// A label with another mark for its letter, or with none. `escape` is text
 /// that stands for a literal mark.
 pub fn label(text: &str, mark: Option<(char, &str)>) -> String {

@@ -1,13 +1,19 @@
-//! The dialogs of the system. Each runs an event loop until the user is done.
+//! The dialogs of the system. Each runs an event loop until the user is done, but
+//! for the sheets.
 
+use std::cell::Cell;
+
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{ClassType, MainThreadMarker, msg_send};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponseOK, NSOpenPanel, NSSavePanel,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponse, NSModalResponseOK,
+    NSOpenPanel, NSSavePanel, NSTextField, NSWindow,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
-use crate::dialog::{Chosen, FileDialog, FileMode, MessageDialog, MessageKind, Pressed};
+use super::desk::soon;
+use crate::dialog::{Answer, Chosen, FileDialog, FileMode, MessageDialog, MessageKind, Pressed};
 
 /// `*.png` is the extension `png`. A pattern that is anything else allows
 /// every file.
@@ -67,35 +73,84 @@ fn told<T>(panel: Option<T>) -> Option<T> {
     panel
 }
 
-pub fn files(mtm: MainThreadMarker, o: &FileDialog) -> Chosen {
-    let path = |url: &NSURL| Some(url.path()?.to_string().into());
-    if o.mode == FileMode::Save {
-        let Some(panel) = save_panel(mtm) else {
-            return Vec::new();
-        };
-        prepare(&panel, o);
-        if !o.name.is_empty() {
-            panel.setNameFieldStringValue(&NSString::from_str(&o.name));
-        }
-        if panel.runModal() != NSModalResponseOK {
-            return Vec::new();
-        }
-        return panel.URL().and_then(|u| path(&u)).into_iter().collect();
-    }
-    let Some(panel) = open_panel(mtm) else {
-        return Vec::new();
-    };
-    prepare(&panel, o);
-    panel.setCanChooseFiles(o.mode == FileMode::Open);
-    panel.setCanChooseDirectories(o.mode == FileMode::Folder);
-    panel.setAllowsMultipleSelection(o.multiple);
-    if panel.runModal() != NSModalResponseOK {
-        return Vec::new();
-    }
-    panel.URLs().iter().filter_map(|u| path(&u)).collect()
+/// A panel for what is asked, ready to be shown.
+enum Panel {
+    Save(Retained<NSSavePanel>),
+    Open(Retained<NSOpenPanel>),
 }
 
-pub fn message(mtm: MainThreadMarker, o: &MessageDialog) -> Pressed {
+impl Panel {
+    fn new(mtm: MainThreadMarker, o: &FileDialog) -> Option<Self> {
+        if o.mode == FileMode::Save {
+            let panel = save_panel(mtm)?;
+            prepare(&panel, o);
+            if !o.name.is_empty() {
+                panel.setNameFieldStringValue(&NSString::from_str(&o.name));
+            }
+            return Some(Self::Save(panel));
+        }
+        let panel = open_panel(mtm)?;
+        prepare(&panel, o);
+        panel.setCanChooseFiles(o.mode == FileMode::Open);
+        panel.setCanChooseDirectories(o.mode == FileMode::Folder);
+        panel.setAllowsMultipleSelection(o.multiple);
+        Some(Self::Open(panel))
+    }
+
+    fn panel(&self) -> &NSSavePanel {
+        match self {
+            Self::Save(p) => p,
+            Self::Open(p) => p,
+        }
+    }
+
+    /// What was chosen when it ended with this answer.
+    fn chosen(&self, answer: NSModalResponse) -> Chosen {
+        let path = |url: &NSURL| Some(url.path()?.to_string().into());
+        if answer != NSModalResponseOK {
+            return Vec::new();
+        }
+        match self {
+            Self::Save(p) => p.URL().and_then(|u| path(&u)).into_iter().collect(),
+            Self::Open(p) => p.URLs().iter().filter_map(|u| path(&u)).collect(),
+        }
+    }
+}
+
+pub fn files(mtm: MainThreadMarker, o: &FileDialog) -> Chosen {
+    let Some(panel) = Panel::new(mtm, o) else {
+        return Vec::new();
+    };
+    let answer = panel.panel().runModal();
+    panel.chosen(answer)
+}
+
+/// The same as a sheet of a window. This returns at once.
+pub fn files_on(window: &NSWindow, o: &FileDialog, answer: Answer<Chosen>) {
+    let Some(panel) = Panel::new(window.mtm(), o) else {
+        return answer(Vec::new());
+    };
+    let shown: Retained<NSSavePanel> = panel.panel().retain();
+    let waiting = Cell::new(Some((panel, answer)));
+    let done = RcBlock::new(move |response: NSModalResponse| {
+        if let Some((panel, answer)) = waiting.take() {
+            let chosen = panel.chosen(response);
+            // The app hears of it when the sheet is gone.
+            soon(move || answer(chosen));
+        }
+    });
+    shown.beginSheetModalForWindow_completionHandler(window, &done);
+}
+
+fn labels(o: &MessageDialog) -> Vec<String> {
+    if o.buttons.is_empty() {
+        vec!["OK".to_owned()]
+    } else {
+        o.buttons.clone()
+    }
+}
+
+fn alert(mtm: MainThreadMarker, o: &MessageDialog) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     let main = if o.message.is_empty() {
         &o.title
@@ -113,13 +168,7 @@ pub fn message(mtm: MainThreadMarker, o: &MessageDialog) -> Pressed {
         MessageKind::Warning | MessageKind::Question => NSAlertStyle::Warning,
         MessageKind::Error => NSAlertStyle::Critical,
     });
-    let ok = ["OK".to_owned()];
-    let labels = if o.buttons.is_empty() {
-        &ok[..]
-    } else {
-        &o.buttons
-    };
-    for (i, label) in labels.iter().enumerate() {
+    for (i, label) in labels(o).iter().enumerate() {
         let button = alert.addButtonWithTitle(&NSString::from_str(label));
         // The first button has the Return key unless it is taken away, and
         // one called "Cancel" has Escape.
@@ -129,7 +178,41 @@ pub fn message(mtm: MainThreadMarker, o: &MessageDialog) -> Pressed {
             button.setKeyEquivalent(&NSString::from_str(""));
         }
     }
-    let index = alert.runModal() - NSAlertFirstButtonReturn;
-    // A quitting app ends the dialog without a button.
-    usize::try_from(index).ok().filter(|i| *i < labels.len())
+    alert
+}
+
+/// The button an alert ended with. A quitting app ends it without one.
+fn pressed(answer: NSModalResponse, count: usize) -> Pressed {
+    let index = answer - NSAlertFirstButtonReturn;
+    usize::try_from(index).ok().filter(|i| *i < count)
+}
+
+pub fn message(mtm: MainThreadMarker, o: &MessageDialog) -> Pressed {
+    pressed(alert(mtm, o).runModal(), labels(o).len())
+}
+
+/// The same as a sheet of a window. This returns at once.
+pub fn message_on(window: &NSWindow, o: &MessageDialog, answer: Answer<Pressed>) {
+    let (alert, count) = (alert(window.mtm(), o), labels(o).len());
+    let waiting = Cell::new(Some(answer));
+    let done = RcBlock::new(move |response: NSModalResponse| {
+        if let Some(answer) = waiting.take() {
+            soon(move || answer(pressed(response, count)));
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
+}
+
+/// An alert with a text field, and what is in that at the end.
+pub fn prompt(mtm: MainThreadMarker, o: &MessageDialog, text: &str) -> (Pressed, String) {
+    let alert = alert(mtm, o);
+    let place = NSRect::new(NSPoint::ZERO, NSSize::new(230.0, 24.0));
+    let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), place);
+    field.setStringValue(&NSString::from_str(text));
+    alert.setAccessoryView(Some(&field));
+    // Typing replaces the text it starts with.
+    alert.layout();
+    alert.window().setInitialFirstResponder(Some(&field));
+    let answer = pressed(alert.runModal(), labels(o).len());
+    (answer, field.stringValue().to_string())
 }

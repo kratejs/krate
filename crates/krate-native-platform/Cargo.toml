@@ -81,6 +81,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSTextField",
     "NSView",
     "NSVisualEffectView",
     "NSWindow",

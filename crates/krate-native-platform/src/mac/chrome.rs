@@ -16,10 +16,20 @@ use objc2_foundation::{
 };
 use objc2_web_kit::WKWebView;
 
-use super::Mac;
+use super::desk::Desk;
 use super::window::{MacWindow, id_of};
-use crate::chrome::{ActivationPolicy, ChromeState, Look, ShareItems, TitleBar};
+use crate::chrome::{ActivationPolicy, ChromeState, Feature, Look, ShareItems, TitleBar};
 use crate::{Error, Result, WindowRef};
+
+/// What a window of macOS has around any page.
+pub const FEATURES: [Feature; 6] = [
+    Feature::TitleBar,
+    Feature::TrafficLights,
+    Feature::Drag,
+    Feature::Document,
+    Feature::Sheets,
+    Feature::Tabs,
+];
 
 const BUTTONS: [NSWindowButton; 3] = [
     NSWindowButton::CloseButton,
@@ -221,7 +231,7 @@ pub fn set_clear(web: &WKWebView, clear: bool) {
     }
 }
 
-impl Mac {
+impl Desk {
     /// Moves a window with the button that is down.
     pub fn drag(&self, w: &MacWindow) -> Result<()> {
         // The page hears of a press in its own process and answers later, when
