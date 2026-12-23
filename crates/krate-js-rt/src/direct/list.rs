@@ -186,14 +186,14 @@ fn in_root<'g>(
         nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
         // The row is an owner: the components it renders are its children.
         let parent = match c.v(Var::CurrentOwner) {
-            V::Obj(o) if own_slot(o, cx.atom("hooks")).is_some() => V::Obj(o),
+            V::Obj(o) if own_slot(o, c.known().hooks).is_some() => V::Obj(o),
             _ => c.v(Var::OwnerRoot),
         };
         let owner = c.call(Fun::NewOwner, &[V::Null, parent])?;
         if let V::Obj(Obj {
             kind: Kind::Array(a),
             ..
-        }) = cx.get_named(parent, "children")?
+        }) = cx.get_atom(parent, c.known().children)?
         {
             a.borrow_mut().push(owner);
         }
@@ -292,6 +292,36 @@ fn remove<'g>(c: Core<'g>, row: Row<'g>) -> R<'g, ()> {
     take_out(cx, start);
     if host.parent(end) == Some(parent) {
         take_out(cx, end);
+    }
+    Ok(())
+}
+
+/// Removes rows. The children are looked at once: finding the next one of a
+/// node takes as long as the list.
+fn remove_all<'g>(c: Core<'g>, rows: &[Row<'g>], parent: Node) -> R<'g, ()> {
+    let host = host_of(c.cx);
+    if rows.len() < 8 || c.on(Var::ExitHook) {
+        return rows.iter().try_for_each(|r| remove(c, *r));
+    }
+    let all = host.children(parent);
+    let places: FastMap<u64, usize> = all.iter().enumerate().map(|(i, n)| (n.0, i)).collect();
+    for row in rows {
+        let (start, end) = (row.node(c, START)?, row.node(c, END)?);
+        let Some(at) = places.get(&start.0) else {
+            remove(c, *row)?;
+            continue;
+        };
+        let inner = all[at + 1..].iter().take_while(|id| **id != end);
+        // A cleanup may have moved a node meanwhile.
+        for id in inner.filter(|id| host.parent(**id) == Some(parent)) {
+            nodes::end_node(c, *id)?;
+            take_out(c.cx, *id);
+        }
+        nodes::end_node(c, start)?;
+        take_out(c.cx, start);
+        if host.parent(end) == Some(parent) {
+            take_out(c.cx, end);
+        }
     }
     Ok(())
 }
@@ -454,7 +484,7 @@ fn run<'g>(l: &List<'g>, items: &[V<'g>]) -> R<'g, ()> {
     };
     // Rows that go do so first, so that their cleanups run before new ones
     // mount.
-    muted(&mut || gone.iter().try_for_each(|r| remove(c, *r)))?;
+    muted(&mut || remove_all(c, &gone, l.parent))?;
     for (i, row) in next.iter().enumerate() {
         let Some(row) = *row else { continue };
         if !row.get(c, LIVE).truthy() {

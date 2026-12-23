@@ -7,7 +7,7 @@ use super::{Core, Direct, Fun, Var, effect, effect_of, signal_of};
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj};
 use crate::rt::{Cx, FnInfo, FnKind, Job, Module, P, arg};
-use crate::value::{R, Thrown, V};
+use crate::value::{Atom, R, Thrown, V};
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 
@@ -1202,7 +1202,7 @@ static MOUNT: FnInfo = FnInfo::new(
 
 // The flush.
 
-const DISCRETE: &[&str] = &[
+pub(super) const DISCRETE: &[&str] = &[
     "auxclick", "beforeinput", "blur", "cancel", "change", "click", "close", "compositionend",
     "compositionstart", "compositionupdate", "contextmenu", "copy", "cut", "dblclick", "dragend",
     "dragstart", "drop", "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup",
@@ -1211,17 +1211,13 @@ const DISCRETE: &[&str] = &[
     "touchstart", "volumechange", "focus",
 ];
 
-pub fn is_discrete(kind: &str) -> bool {
-    DISCRETE.contains(&kind)
-}
-
 pub fn in_discrete_event(c: Core<'_>) -> bool {
     if c.num(Var::DiscreteDispatch) > 0.0 {
         return true;
     }
     #[cfg(feature = "dom")]
     if let Some(kind) = crate::dom::current_event(c.cx) {
-        return is_discrete(&c.cx.atom_name(kind));
+        return c.discrete(kind);
     }
     false
 }
@@ -1531,11 +1527,11 @@ pub fn flush_sync<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'g>]) -> R
 /// `krateRunEvent`: the handlers of one event, then the updates they made.
 pub fn during_event<'g>(
     c: Core<'g>,
-    kind: &str,
+    kind: Atom,
     flush: bool,
     f: impl FnOnce() -> R<'g, ()>,
 ) -> R<'g, ()> {
-    if !is_discrete(kind) {
+    if !c.discrete(kind) {
         return f();
     }
     c.add(Var::DiscreteDispatch, 1.0);
@@ -1554,9 +1550,9 @@ pub fn during_event<'g>(
 }
 
 pub fn run_event<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    let kind = cx.to_string(arg(args, 0))?;
+    let kind = cx.to_key(arg(args, 0))?;
     let run = || cx.call(arg(args, 2), V::Undef, &[]).map(drop);
-    during_event(core(cx, m), &kind, arg(args, 1).truthy(), run).map(|()| V::Undef)
+    during_event(core(cx, m), kind, arg(args, 1).truthy(), run).map(|()| V::Undef)
 }
 
 /// Something a memo or derived value read has changed.

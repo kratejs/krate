@@ -364,8 +364,10 @@ impl<'g> Ctx<'g> {
             return false;
         }
         let h = host(self);
-        let found = h.closest(target, "button, input").unwrap_or_default();
-        let Some(button) = found.first().copied() else {
+        // `closest("button, input")`, for every click.
+        let is = |id: &NodeId| matches!(&*h.local_name(*id), "button" | "input");
+        let around = || h.ancestors(target).into_iter().find(is);
+        let Some(button) = Some(target).filter(is).or_else(around) else {
             return false;
         };
         let on = h.attribute(button, "disabled").is_none();

@@ -79,7 +79,7 @@ impl<'g> Synthetic<'g> {
     }
 
     fn stopped(&self) -> bool {
-        let stopped = self.made.get().and_then(|m| own(m.0, self.c.cx.atom("_s")));
+        let stopped = self.made.get().and_then(|m| own(m.0, self.c.known().stopped));
         stopped.is_some_and(V::truthy)
     }
 
@@ -104,14 +104,14 @@ impl<'g> Synthetic<'g> {
             return cx.call(f, V::Undef, &[]);
         }
         let (e, seen) = self.get()?;
-        cx.define(e, cx.atom("currentTarget"), on, 7);
+        cx.define(e, self.c.known().current_target, on, 7);
         cx.call(f, V::Undef, &[seen])
     }
 
     fn end(&self) {
         if let Some((e, _)) = self.made.get() {
             let cx = self.c.cx;
-            cx.define(e, cx.atom("currentTarget"), V::Null, 7);
+            cx.define(e, self.c.known().current_target, V::Null, 7);
         }
     }
 }
@@ -140,23 +140,23 @@ fn rethrow<'g>(c: Core<'g>) -> R<'g, ()> {
 fn emit<'g>(
     c: Core<'g>,
     native: V<'g>,
-    name: &str,
+    name: Atom,
     target: V<'g>,
     phases: u8,
     kind: &'static str,
 ) -> R<'g, ()> {
     let cx = c.cx;
     let captured = match c.v(Var::Captured) {
-        o @ V::Obj(_) => cx.get_named(o, name)?.truthy(),
+        o @ V::Obj(_) => cx.get_atom(o, name)?.truthy(),
         // A runtime that does not know which names have one.
         _ => true,
     };
-    let capture = (phases & 1 != 0 && captured).then(|| cx.atom(&format!("{name}$")));
-    let bubble = (phases & 2 != 0).then(|| cx.atom(name));
+    let capture = (phases & 1 != 0 && captured).then(|| cx.atom(&format!("{}$", cx.atom_name(name))));
+    let bubble = (phases & 2 != 0).then_some(name);
     if capture.is_none() && bubble.is_none() {
         return Ok(());
     }
-    let (table, portal) = (cx.atom("__kh"), cx.atom("__kpp"));
+    let (table, portal) = (c.known().handlers, c.known().portal);
     let host = host_of(cx);
     let mut down: SmallVec<[(V<'g>, V<'g>); 4]> = SmallVec::new();
     let mut up: SmallVec<[(V<'g>, V<'g>); 4]> = SmallVec::new();
@@ -216,17 +216,22 @@ fn dispatch_root<'g>(c: Core<'g>, native: V<'g>, capture: bool) -> R<'g, ()> {
         return cx.type_error("not an event");
     };
     // Several roots can be on the path: the first takes the whole of it.
-    let flag = cx.atom(if capture { "__kdc" } else { "__kdb" });
+    let known = c.known();
+    let flag = if capture {
+        known.captured_flag
+    } else {
+        known.bubbled_flag
+    };
     if own(o, flag).is_some_and(V::truthy) {
         return Ok(());
     }
     cx.define(o, flag, V::Num(1.0), 7);
     let kind = cx.atom_name(e.kind.get());
     let name = match kind.as_str() {
-        "dblclick" => "doubleclick",
-        "focusin" => "focus",
-        "focusout" => "blur",
-        k => k,
+        "dblclick" => cx.atom("doubleclick"),
+        "focusin" => cx.atom("focus"),
+        "focusout" => cx.atom("blur"),
+        _ => e.kind.get(),
     };
     let plugin = matches!(&*kind, "change" | "beforeinput");
     if capture {
@@ -234,13 +239,13 @@ fn dispatch_root<'g>(c: Core<'g>, native: V<'g>, capture: bool) -> R<'g, ()> {
             return Ok(());
         }
         if let known @ V::Obj(_) = c.v(Var::Captured)
-            && !cx.get_named(known, name)?.truthy()
+            && !cx.get_atom(known, name)?.truthy()
         {
             return Ok(());
         }
     }
     let target = e.target();
-    during_event(c, &kind, !capture, || {
+    during_event(c, e.kind.get(), !capture, || {
         if !plugin {
             emit(c, native, name, target, if capture { 1 } else { 2 }, "")?;
         }
@@ -321,21 +326,21 @@ fn change<'g>(c: Core<'g>, native: V<'g>, kind: &str) -> R<'g, ()> {
     }
     // Once for each value it gets.
     let now = host.value(id).unwrap_or_default();
-    let known = cx.atom("__kv");
+    let known = c.known().value;
     if let Some(V::Str(s)) = own(field, known)
         && s.utf8() == now
     {
         return Ok(());
     }
     cx.define(field, known, cx.str(&now), 7);
-    emit(c, native, "change", target, 3, "change")?;
+    emit(c, native, cx.atom("change"), target, 3, "change")?;
     restore(c, field, id)
 }
 
 /// `restore`: a controlled field shows its state after `onChange`.
 fn restore<'g>(c: Core<'g>, field: &'g Obj<'g>, id: Node) -> R<'g, ()> {
     let cx = c.cx;
-    let Some(controls @ V::Obj(_)) = own(field, cx.atom("__kc")) else {
+    let Some(controls @ V::Obj(_)) = own(field, c.known().controls) else {
         return Ok(());
     };
     flush_now(c)?;

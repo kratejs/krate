@@ -200,7 +200,7 @@ fn index_of(name: &str) -> u32 {
     name.parse().unwrap_or(NO_INDEX)
 }
 
-fn intern(name: &str) -> u32 {
+pub(crate) fn intern(name: &str) -> u32 {
     intern_name(name).0
 }
 

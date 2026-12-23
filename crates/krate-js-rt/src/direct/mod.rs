@@ -131,12 +131,32 @@ names!(Fun {
 /// Shapes of objects that direct code makes, kept by the module.
 pub(crate) const RECORDS: usize = 1;
 
+macro_rules! known {
+    ($($f:ident $s:literal),* $(,)?) => {
+        /// Names that every event or row asks for, as numbers.
+        pub struct Known { $(pub $f: Atom),* }
+        impl Known {
+            fn new() -> Self {
+                Known { $($f: Atom(crate::rt::intern($s))),* }
+            }
+        }
+    };
+}
+known! {
+    handlers "__kh", portal "__kpp", captured_flag "__kdc", bubbled_flag "__kdb",
+    stopped "_s", current_target "currentTarget", value "__kv", controls "__kc",
+    hooks "hooks", children "children",
+}
+
 /// The tables of a chunk, made once when its module is registered.
 pub struct Tables {
     vars: Vec<usize>,
     fns: Vec<Option<Code>>,
     /// Variables the bundle has.
     has: Vec<bool>,
+    known: Known,
+    /// The types of discrete events, as numbers of their names.
+    discrete: Vec<u32>,
 }
 
 impl Tables {
@@ -144,6 +164,11 @@ impl Tables {
         let slot = |n: &str| info.vars.iter().find(|v| v.0 == n).map(|v| v.1);
         let named = Var::ALL.iter().enumerate();
         Tables {
+            known: Known::new(),
+            discrete: signals::DISCRETE
+                .iter()
+                .map(|n| crate::rt::intern(n))
+                .collect(),
             vars: named
                 .map(|(i, v)| slot(v.0).unwrap_or(first + i))
                 .collect(),
@@ -219,6 +244,17 @@ impl<'g> Core<'g> {
     }
     pub fn on(self, x: Var) -> bool {
         self.v(x).truthy()
+    }
+    #[inline]
+    pub fn known(self) -> &'g Known {
+        match &self.m.direct {
+            Some(t) => &t.known,
+            None => unreachable!("only a module with the runtime has direct code"),
+        }
+    }
+    pub fn discrete(self, kind: Atom) -> bool {
+        let all = self.m.direct.as_ref().map(|t| &t.discrete);
+        all.is_some_and(|d| d.contains(&kind.0))
     }
     pub fn has(self, x: Var) -> bool {
         self.m.direct.as_ref().is_some_and(|t| t.has[x as usize])
