@@ -204,6 +204,16 @@ jobs:
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      # Each closed connection keeps its port for two minutes, and Windows has
+      # 16,000 for them: browsers got ERR_NO_BUFFER_SPACE.
+      - name: More ports for connections (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          netsh int ipv4 set dynamicport tcp start=10000 num=55000
+          netsh int ipv6 set dynamicport tcp start=10000 num=55000
+          netsh int ipv4 show dynamicport tcp
+
       - name: Run the integration suites
         run: cargo test ${{ matrix.crates }} --tests --no-fail-fast
 
