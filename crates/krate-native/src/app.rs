@@ -236,8 +236,14 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         scripts::compile(&app).map_err(|e| io_error("compiling the scripts", &e))?;
     }
     let manifest::Making {
-        notes, warnings, ..
+        mut notes,
+        warnings,
+        ..
     } = made;
+    // A release compiles them for each of its targets.
+    if native.renderer == "native" && options.develop.is_none() && !options.pages_only {
+        notes.extend(crate::logic::Scripts::of(&root, &native, &app, &app, options).build()?);
+    }
     Ok(App {
         dir: app,
         manifest,

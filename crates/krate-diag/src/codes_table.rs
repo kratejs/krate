@@ -904,6 +904,11 @@ pub static CODES: &[CodeInfo] = &[
         explanation: "The Flatpak manifest, AppStream metadata and snapcraft.yaml are generated from `native.*` values; a value that breaks the format (an invalid license expression, a Flatpak runtime version that is not a number, an unknown Snap grade) is reported with the field and a hint.",
     },
     CodeInfo {
+        code: "KR7310",
+        title: "The page scripts could not be compiled",
+        explanation: "With `native.renderer` set to `native` and `native.scripts.compile` set to `always`, `krate native build` turns the page scripts into a library with cargo and fails when it cannot: no cargo or rustc, a Rust that is older than needed, no linker or no standard library for the target, or a compiler error. The message says which and the hint what to install. With `auto` the same build succeeds, says what it skipped and runs the pages on the script engine.",
+    },
+    CodeInfo {
         code: "KR8001",
         title: "React API removed in React 19",
         explanation: "The code uses an API that React 19 removed: findDOMNode, ReactDOM.render, ReactDOM.hydrate, unmountComponentAtNode, createFactory or propTypes checking. Krate follows React 19 semantics, so these have no equivalent. Use a ref instead of findDOMNode, and let Krate mount pages instead of calling render or hydrate yourself.",

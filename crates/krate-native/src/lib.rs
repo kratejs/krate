@@ -12,6 +12,7 @@ pub mod features;
 pub mod go;
 pub mod host;
 pub mod lean;
+pub mod logic;
 pub mod memory;
 pub mod package;
 pub mod placement;

@@ -18,6 +18,7 @@ krate-dev.workspace = true
 krate-diag.workspace = true
 krate-frontend.workspace = true
 krate-jseval.workspace = true
+krate-native-logic.workspace = true
 krate-native-embed.workspace = true
 krate-native-proto.workspace = true
 krate-native-update.workspace = true
@@ -39,6 +40,13 @@ syn = { version = "2", features = ["full"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# What logic.rs packs: here so that cargo has downloaded the sources.
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
+memchr = "2"
+smallvec = "1"
 
 [dev-dependencies]
 ureq = { version = "3", default-features = false }

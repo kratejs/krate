@@ -9,6 +9,7 @@ mod doctor;
 mod go;
 mod host;
 mod lean;
+mod logic;
 mod memory;
 mod package;
 mod release;

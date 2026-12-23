@@ -228,9 +228,10 @@ impl Making<'_> {
         let go = self.go(target, &build.out, &mut manifest)?;
         let rust = self.rust(target, &build.out, &mut manifest)?;
         let programs: Vec<(String, Vec<u8>)> = go.into_iter().chain(rust).collect();
+        let logic = self.logic(&build)?;
 
         let archive = self
-            .archive(&manifest, &programs)
+            .archive(&manifest, &programs, logic.as_deref())
             .map_err(|e| io_error("packing the app", &e))?;
         let program = dir.join(target.program(&file_safe(&manifest.product_name)));
         let made = std::fs::read(&shell)
@@ -257,6 +258,21 @@ impl Making<'_> {
             size,
         };
         Ok((made, beside))
+    }
+
+    /// Compiles the page scripts for a target of the native renderer, and gives
+    /// the directory with them.
+    fn logic(&self, build: &Build) -> Result<Option<PathBuf>> {
+        if self.native.renderer != "native" {
+            return Ok(None);
+        }
+        let root = self.project.root;
+        let scripts =
+            crate::logic::Scripts::of(root, self.native, &self.app.dir, &build.out, build);
+        for note in scripts.build()? {
+            krate_diag::outln!("  ! {note}");
+        }
+        Ok(Some(build.out.clone()))
     }
 
     /// Compiles the host children into the directory of the target.
@@ -346,6 +362,7 @@ impl Making<'_> {
         &self,
         manifest: &Manifest,
         programs: &[(String, Vec<u8>)],
+        logic: Option<&Path>,
     ) -> std::io::Result<Vec<u8>> {
         let mut pack = Packer::default();
         let json = serde_json::to_string_pretty(manifest)? + "\n";
@@ -366,6 +383,9 @@ impl Making<'_> {
             if wanted {
                 pack.add(&name, &std::fs::read(self.app.dir.join(&name))?)?;
             }
+        }
+        if let Some(made) = logic {
+            crate::logic::add(made, &mut pack)?;
         }
         pack.finish()
     }

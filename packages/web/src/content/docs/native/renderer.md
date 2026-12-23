@@ -77,6 +77,63 @@ directory and works the same, a little slower.
 A page is drawn before its deferred and module scripts run, as in a browser:
 what the build rendered shows first, and then the page hydrates.
 
+## Compiled page scripts
+
+The renderer can also run page scripts as a library of the app, compiled from
+Rust that `krate native build` writes. It is off unless the config asks for it,
+and no released shell loads such a library yet, so for now it only makes the app
+larger.
+
+```ts
+native: {
+  renderer: "native",
+  scripts: {
+    compile: "auto",            // "never" (default), "auto" or "always"
+    maxSize: 256,               // KiB, see below
+    overrides: { search: "engine" },
+  },
+}
+```
+
+With `auto`, a machine without a toolchain still builds the app: the build says
+that the scripts were not compiled, why, and what to install, and the pages run
+on the script engine. With `always` this is the error
+[KR7310](/docs/reference/diagnostics/#kr7310).
+
+`krate native dev` and `test` always use the engine.
+
+### What it needs
+
+- [Rust](https://rustup.rs) 1.98 or newer, with `cargo` in `PATH` or in
+  `~/.cargo/bin`.
+- A linker: a C compiler on Linux, the Xcode command line tools on macOS, the
+  Build Tools of Visual Studio on Windows.
+- No network. The runtime that the generated code uses is part of `krate`, with
+  the three crates it depends on, so it always fits the compiler.
+- For another target, its standard library (`rustup target add`) and a linker
+  for it, named by `CARGO_TARGET_<TRIPLE>_LINKER` or in your cargo config.
+  Otherwise build on that system. A library linked on Linux needs a glibc at
+  least as new as that of the machine that built it.
+
+The work is in `.krate/native/logic` of the project, which can be removed. The
+first build takes from half a minute to several minutes, later ones only what
+changed.
+
+### Which scripts are compiled
+
+A compiled script is about nine times as large as its JavaScript. A script over
+`maxSize` that at most one page in ten can reach stays on the engine, and so do
+the pages that can reach it, since a page cannot mix the two. The build names
+each large script, its size, the pages that use it and what became of it.
+`overrides` decides for one script, named without the hash in its file name.
+Pages whose scripts make code out of text (`eval`, `new Function`, `with`), or
+use something that is not compiled yet, run on the engine too.
+
+The app has the library in `app/logic` and the list of its pages in
+`app/logic.json`. A release for one target carries both in its executable;
+`krate native package` puts the library beside the program, where the signature
+of the system covers it. Updates replace it together with the shell.
+
 ## What works
 
 - Pages: the document, style sheets, scripts, fonts and images, all served by

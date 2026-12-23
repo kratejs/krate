@@ -37,6 +37,8 @@ pub struct App {
     pub renderer: bool,
     /// A file of the app.
     pub data: Vec<u8>,
+    /// The targets whose release has compiled page scripts.
+    pub logic: Vec<&'static str>,
 }
 
 /// What a release for a target leaves in `out`.
@@ -67,6 +69,7 @@ pub fn app() -> App {
         rust: false,
         renderer: false,
         data: Vec::new(),
+        logic: Vec::new(),
     }
 }
 
@@ -113,6 +116,16 @@ impl App {
             .expect("packed");
         pack.add("dist/data.bin", &self.data).expect("packed");
         pack.add("dist/index.html", b"<h1>hi</h1>").expect("packed");
+        if self.logic.contains(&arch) {
+            pack.add("logic.json", b"{}").expect("packed");
+            let ending = match os {
+                "windows" => "krate_app_logic.dll",
+                "darwin" => "libkrate_app_logic.dylib",
+                _ => "libkrate_app_logic.so",
+            };
+            pack.add(&format!("logic/{ending}"), &samples::program(os, arch))
+                .expect("packed");
+        }
         let mut program = samples::program(os, arch);
         let archive = pack.finish().expect("an archive");
         exe::attach(&mut program, &archive, "com.acme.notes").expect("attached");
