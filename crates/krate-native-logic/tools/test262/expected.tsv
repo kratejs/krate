@@ -1,35 +1,14 @@
 built-ins/Array/S15.4_A1.1_T10.js	ended the process (-6)
-built-ins/Array/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Array/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Array/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Array/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Array/from/items-is-null-throws.js	Test262Error: Array.from(null) throws a TypeError exception Expected a TypeError to be thrown but no
-built-ins/Array/fromAsync/async-iterable-async-mapped-awaits-once.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
-built-ins/Array/fromAsync/asyncitems-asynciterator-null.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
-built-ins/Array/fromAsync/asyncitems-symbol.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
-built-ins/Array/fromAsync/mapfn-sync-iterable-sync.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
-built-ins/Array/fromAsync/non-iterable-with-non-promise-thenable.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
-built-ins/Array/fromAsync/sync-iterable-with-thenable-async-mapped-callback-err.js	Test262:AsyncTestFailure:TypeError: function Array.fromAsync is not a function
 built-ins/Array/isArray/15.4.3.2-0-5.js	Test262Error: Array.isArray(Array.prototype) must return true Expected SameValue(«false», «true») to
 built-ins/Array/length/S15.4.4_A1.3_T1.js	Test262Error: The value of Array.prototype.length is expected to be 0 Expected SameValue(«undefined»
 built-ins/Array/length/define-own-prop-length-coercion-order.js	Test262Error: Object.defineProperty(array, "length", {value: length, writable: true}) throws a TypeE
-built-ins/Array/of/construct-this-with-the-number-of-arguments.js	Test262Error: The value of len is expected to be 0 Expected SameValue(«undefined», «0») to be true
-built-ins/Array/of/return-abrupt-from-contructor.js	Test262Error: Array.of.call(T) throws a Test262Error exception Expected a Test262Error to be thrown 
-built-ins/Array/of/return-abrupt-from-data-property.js	Test262Error: Array.of.call(T1, "Bob") throws a TypeError exception Expected a TypeError to be throw
-built-ins/Array/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function values() { [na
-built-ins/Array/prototype/Symbol.unscopables/array-find-from-last.js	TypeError: Cannot read properties of undefined (reading '')
-built-ins/Array/prototype/Symbol.unscopables/at.js	TypeError: Cannot read properties of undefined (reading 'at')
-built-ins/Array/prototype/Symbol.unscopables/change-array-by-copy.js	Test262Error: toReversed should be an own property
-built-ins/Array/prototype/Symbol.unscopables/prop-desc.js	Test262Error: undefined should be an own property
-built-ins/Array/prototype/Symbol.unscopables/value.js	TypeError: Cannot read properties of undefined (reading '')
+built-ins/Array/of/return-abrupt-from-data-property.js	Test262Error: Array.of.call(T2, "Bob") throws a TypeError exception Expected a TypeError to be throw
 built-ins/Array/prototype/concat/Array.prototype.concat_length-throws.js	Test262Error: [].concat(spreadablePoisonedLengthGetter) throws a Test262Error exception Expected a T
 built-ins/Array/prototype/concat/Array.prototype.concat_spreadable-sparse-object.js	Test262Error: Actual [undefined, undefined, undefined, undefined, undefined] and expected [[object O
 built-ins/Array/prototype/concat/S15.4.4.4_A3_T3.js	Test262Error: b.hasOwnProperty("2") must return true Expected SameValue(«false», «true») to be true
-built-ins/Array/prototype/concat/create-species-non-extensible-spreadable.js	Test262Error: arr.concat([1]) throws a TypeError exception Expected a TypeError to be thrown but no 
-built-ins/Array/prototype/concat/is-concat-spreadable-get-order.js	Test262Error: Actual [] and expected [constructor, isConcatSpreadable] should have the same contents
+built-ins/Array/prototype/concat/is-concat-spreadable-get-order.js	Test262Error: Actual [constructor] and expected [constructor, isConcatSpreadable] should have the sa
 built-ins/Array/prototype/copyWithin/call-with-boolean.js	TypeError: Array method called on null or undefined
 built-ins/Array/prototype/every/15.4.4.16-7-b-13.js	Test262Error: arr.every(callbackfn) Expected SameValue(«true», «false») to be true
-built-ins/Array/prototype/every/15.4.4.16-7-c-iii-18.js	Test262Error: [11].every(callbackfn) !== true
 built-ins/Array/prototype/exotic-array.js	Test262Error: Expected SameValue(«undefined», «3») to be true
 built-ins/Array/prototype/fill/call-with-boolean.js	TypeError: Array method called on null or undefined
 built-ins/Array/prototype/fill/length-near-integer-limit.js	RangeError: Invalid array length
@@ -39,7 +18,7 @@ built-ins/Array/prototype/findLast/maximum-index.js	RangeError: Invalid array le
 built-ins/Array/prototype/findLast/predicate-is-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Array/prototype/findLastIndex/maximum-index.js	RangeError: Invalid array length
 built-ins/Array/prototype/findLastIndex/predicate-is-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/flatMap/this-value-ctor-object-species-custom-ctor.js	Test262Error: returned value is an instance of custom ctor
+built-ins/Array/prototype/flatMap/this-value-ctor-object-species-custom-ctor.js	Test262Error: first argument is always 0 Expected SameValue(«4», «0») to be true
 built-ins/Array/prototype/forEach/15.4.4.18-4-15.js	Test262Error: loopAccessed Expected SameValue(«true», «false») to be true
 built-ins/Array/prototype/includes/call-with-boolean.js	TypeError: Array method called on null or undefined
 built-ins/Array/prototype/includes/get-prop.js	Test262Error: Actual [length, 0, 1, 2, 3] and expected [length, 0, 1] should have the same contents.
@@ -61,24 +40,15 @@ built-ins/Array/prototype/reverse/array-has-one-entry.js	TypeError: Cannot chang
 built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-object.js	Test262Error: Expected a StopReverse but got a RangeError
 built-ins/Array/prototype/shift/call-with-boolean.js	TypeError: Array method called on null or undefined
 built-ins/Array/prototype/shift/set-length-array-length-is-non-writable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Array/prototype/slice/create-ctor-poisoned.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Array/prototype/some/15.4.4.17-7-b-13.js	Test262Error: arr.some(callbackfn) !== true
-built-ins/Array/prototype/some/15.4.4.17-7-c-iii-18.js	Test262Error: [11].some(callbackfn) !== true
 built-ins/Array/prototype/sort/precise-getter-sets-successor.js	Test262Error: Expected SameValue(«"b"», «"c"») to be true
 built-ins/Array/prototype/sort/precise-setter-increases-length.js	Test262Error: Expected SameValue(«8», «10») to be true
-built-ins/Array/prototype/splice/create-ctor-poisoned.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Array/prototype/splice/create-species.js	Test262Error: Constructor invoked exactly once Expected SameValue(«0», «1») to be true
 built-ins/Array/prototype/toLocaleString/S15.4.4.3_A3_T1.js	Test262Error: #1: var n = 0; var obj = {toLocaleString: function() {n++}}; Array.prototype[1] = obj;
-built-ins/Array/prototype/toReversed/frozen-this-value.js	TypeError: object is not iterable
 built-ins/Array/prototype/toReversed/holes-not-preserved.js	Test262Error: Actual [4, undefined, 2, undefined, 0] and expected [4, 3, 2, undefined, 0] should hav
-built-ins/Array/prototype/toReversed/length-casted-to-zero.js	TypeError: object is not iterable
-built-ins/Array/prototype/toReversed/this-value-boolean.js	TypeError: object is not iterable
-built-ins/Array/prototype/toSorted/comparefn-called-after-get-elements.js	Test262Error: Expected a Test262Error but got a TypeError
+built-ins/Array/prototype/toReversed/this-value-boolean.js	Test262Error: Actual [] and expected [undefined, undefined, undefined] should have the same contents
 built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	Test262Error: null on an array Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Array/prototype/toSorted/length-decreased-while-iterating.js	Test262Error: Actual [1, 3, 4, 5, 6] and expected [1, 2, 4, 5, undefined] should have the same conte
-built-ins/Array/prototype/toSpliced/frozen-this-value.js	TypeError: object is not iterable
-built-ins/Array/prototype/toSpliced/length-clamped-to-2pow53minus1.js	TypeError: object is not iterable
-built-ins/Array/prototype/toString/call-with-boolean.js	TypeError: undefined is not a function
+built-ins/Array/prototype/toSpliced/length-clamped-to-2pow53minus1.js	RangeError: Invalid array length
 built-ins/Array/prototype/unshift/S15.4.4.13_A4_T2.js	Test262Error: #3: Array.prototype[0] = 1; x = []; x.length = 1; x.unshift(0); x[1] === 1. Actual: un
 built-ins/ArrayBuffer/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/ArrayBuffer/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
@@ -129,18 +99,16 @@ built-ins/AsyncFunction/AsyncFunction-is-subclass.js	Test262Error: Prototype of 
 built-ins/AsyncFunction/AsyncFunctionPrototype-is-not-callable.js	Test262Error: length
 built-ins/AsyncFunction/instance-construct-throws.js	TypeError: compiled pages have no Function constructor
 built-ins/AsyncGeneratorPrototype/Symbol.toStringTag.js	Test262Error: Symbol(Symbol.toStringTag) should be an own property
-built-ins/AsyncGeneratorPrototype/constructor.js	Test262Error: constructor should be an own property
+built-ins/AsyncGeneratorPrototype/constructor.js	TypeError: Cannot convert undefined or null to object
 built-ins/AsyncGeneratorPrototype/next/length.js	TypeError: Cannot read properties of undefined (reading 'next')
-built-ins/AsyncGeneratorPrototype/next/prop-desc.js	Test262Error: next should be an own property
-built-ins/AsyncGeneratorPrototype/next/request-queue-order-state-executing.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«1», «2») to be true
-built-ins/AsyncGeneratorPrototype/next/request-queue-promise-resolve-order.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«1», «3») to be true
+built-ins/AsyncGeneratorPrototype/next/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/AsyncGeneratorPrototype/next/this-val-not-async-generator.js	TypeError: Cannot read properties of undefined (reading 'next')
-built-ins/AsyncGeneratorPrototype/return/prop-desc.js	Test262Error: return should be an own property
+built-ins/AsyncGeneratorPrototype/return/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/AsyncGeneratorPrototype/return/return-state-completed-broken-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected rejection
 built-ins/AsyncGeneratorPrototype/return/return-suspendedStart-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Generator must not be resumed.
 built-ins/AsyncGeneratorPrototype/return/return-suspendedYield-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: AsyncGeneratorResolve(generator, resultValue, t
 built-ins/AsyncGeneratorPrototype/throw/length.js	TypeError: Cannot read properties of undefined (reading 'throw')
-built-ins/AsyncGeneratorPrototype/throw/prop-desc.js	Test262Error: throw should be an own property
+built-ins/AsyncGeneratorPrototype/throw/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/AsyncGeneratorPrototype/throw/this-val-not-async-generator.js	TypeError: Cannot read properties of undefined (reading 'throw')
 built-ins/AsyncGeneratorPrototype/throw/throw-suspendedStart-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: AsyncGeneratorReject(generator, completion.[[Va
 built-ins/AsyncIteratorPrototype/Symbol.asyncIterator/length.js	TypeError: Cannot read properties of null (reading 'Symbol(Symbol.asyncIterator)')
@@ -151,7 +119,6 @@ built-ins/BigInt/asIntN/bigint-tobigint-errors.js	Test262Error: ToBigInt: Number
 built-ins/BigInt/asIntN/bits-toindex-toprimitive.js	Test262Error: ToPrimitive: throw when @@toPrimitive returns an object Expected a TypeError to be thr
 built-ins/BigInt/asUintN/bigint-tobigint-errors.js	Test262Error: ToBigInt: Number => TypeError Expected a TypeError to be thrown but no exception was t
 built-ins/BigInt/asUintN/bits-toindex-toprimitive.js	Test262Error: ToPrimitive: throw when @@toPrimitive returns an object Expected a TypeError to be thr
-built-ins/Boolean/S15.6.2.1_A2.js	Test262Error: Boolean.prototype.isPrototypeOf(x2) must return true
 built-ins/Boolean/prototype/S15.6.3.1_A1.js	Test262Error: Boolean.prototype.toString() must return "[object Boolean]" Expected SameValue(«"[obje
 built-ins/DataView/prototype/buffer/detached-buffer.js	ReferenceError: $262 is not defined
 built-ins/DataView/prototype/buffer/name.js	Test262Error: name descriptor value should be get buffer; name value should be get buffer
@@ -213,26 +180,25 @@ built-ins/Function/15.3.5.4_2-1gs.js	Test262Error: Expected a TypeError to be th
 built-ins/Function/15.3.5.4_2-27gs.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Function/15.3.5.4_2-54gs.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Function/S15.3_A3_T2.js	TypeError: Cannot set properties of undefined (setting 'color')
-built-ins/Function/internals/Construct/base-ctor-revoked-proxy.js	TypeError: function Proxy.revocable is not a function
+built-ins/Function/internals/Construct/base-ctor-revoked-proxy.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Function/internals/Construct/derived-return-val.js	Test262Error: Expected a TypeError but got a ReferenceError
 built-ins/Function/prototype/S15.3.3.1_A1.js	Test262Error: #2.1: the Function.prototype property has the attributes ReadOnly: TypeError: [object 
 built-ins/Function/prototype/S15.3.4_A2_T1.js	Test262Error: #1.1: The Function prototype object is itself a Function object that, when invoked, ac
 built-ins/Function/prototype/S15.3.4_A2_T3.js	TypeError: [object Object] is not a function
-built-ins/Function/prototype/Symbol.hasInstance/length.js	Test262Error: length should be an own property
-built-ins/Function/prototype/Symbol.hasInstance/name.js	Test262Error: name should be an own property
+built-ins/Function/prototype/Symbol.hasInstance/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/Function/prototype/Symbol.hasInstance/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/Function/prototype/Symbol.hasInstance/this-val-bound-target.js	TypeError: undefined is not a function
 built-ins/Function/prototype/Symbol.hasInstance/this-val-poisoned-prototype.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Function/prototype/Symbol.hasInstance/value-get-prototype-of-err.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Function/prototype/Symbol.hasInstance/value-non-obj.js	TypeError: undefined is not a function
 built-ins/Function/prototype/arguments/prop-desc.js	Test262Error: arguments should be an own property
-built-ins/Function/prototype/bind/15.3.4.5.2-4-3.js	Test262Error: newInstance.valueOf() Expected SameValue(«[object Object]», «true») to be true
 built-ins/Function/prototype/call/S15.3.4.4_A2_T2.js	TypeError: compiled pages have no Function constructor
 built-ins/Function/prototype/caller-arguments/accessor-properties.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Function/prototype/caller/prop-desc.js	Test262Error: caller should be an own property
 built-ins/Function/prototype/toString/AsyncFunction.js	TypeError: compiled pages have no Function constructor
 built-ins/GeneratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Iterator"», «"Generator"») to be true
 built-ins/GeneratorPrototype/constructor.js	TypeError: Cannot read properties of undefined (reading 'constructor')
-built-ins/GeneratorPrototype/next/property-descriptor.js	Test262Error: next should be an own property
+built-ins/GeneratorPrototype/next/property-descriptor.js	TypeError: Cannot convert undefined or null to object
 built-ins/GeneratorPrototype/return/length.js	TypeError: Cannot read properties of undefined (reading 'return')
 built-ins/GeneratorPrototype/throw/length.js	TypeError: Cannot read properties of undefined (reading 'throw')
 built-ins/Iterator/concat/arguments-checked-in-order.js	Test262Error: Expected SameValue(«0», «1») to be true
@@ -243,8 +209,8 @@ built-ins/Iterator/concat/return-is-not-forwarded-before-initial-start.js	TypeEr
 built-ins/Iterator/concat/throws-typeerror-when-generator-is-running-next.js	TypeError: function Iterator.concat is not a function
 built-ins/Iterator/from/return-method-calls-base-return-method.js	Test262Error: Expected SameValue(«[object Object]», «[object Object]») to be true
 built-ins/Iterator/prototype/Symbol.iterator/is-function.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
-built-ins/Iterator/prototype/Symbol.iterator/length.js	Test262Error: length should be an own property
-built-ins/Iterator/prototype/Symbol.iterator/name.js	Test262Error: name should be an own property
+built-ins/Iterator/prototype/Symbol.iterator/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/Iterator/prototype/Symbol.iterator/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/Iterator/prototype/Symbol.iterator/prop-desc.js	Test262Error: Symbol(Symbol.iterator) should be an own property
 built-ins/Iterator/prototype/Symbol.iterator/return-val.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/Iterator/prototype/Symbol.toStringTag/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
@@ -252,7 +218,7 @@ built-ins/Iterator/prototype/Symbol.toStringTag/weird-setter.js	TypeError: Canno
 built-ins/Iterator/prototype/chunks/argument-effect-order.js	Test262Error: Expected a RangeError but got a TypeError
 built-ins/Iterator/prototype/chunks/chunkSize-out-of-range.js	Test262Error: Expected a RangeError but got a TypeError
 built-ins/Iterator/prototype/chunks/get-next-method-only-once.js	TypeError: [object Object].chunks is not a function
-built-ins/Iterator/prototype/chunks/name.js	Test262Error: name should be an own property
+built-ins/Iterator/prototype/chunks/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/Iterator/prototype/constructor/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
 built-ins/Iterator/prototype/constructor/weird-setter.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/Iterator/prototype/drop/argument-effect-order.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
@@ -260,14 +226,14 @@ built-ins/Iterator/prototype/drop/limit-rangeerror.js	Test262Error: Expected a R
 built-ins/Iterator/prototype/flatMap/suspended-yield-iterator-close-calls-return-from-inner.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Iterator/prototype/includes/argument-effect-order.js	Test262Error: Actual [] and expected [return] should have the same contents. 
 built-ins/Iterator/prototype/includes/get-next-method-throws.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Iterator/prototype/includes/length.js	Test262Error: length should be an own property
+built-ins/Iterator/prototype/includes/length.js	TypeError: Cannot convert undefined or null to object
 built-ins/Iterator/prototype/includes/object-identity.js	TypeError: [object Object].includes is not a function
 built-ins/Iterator/prototype/includes/skipped-elements-max-safe-integer.js	TypeError: [object Object].includes is not a function
 built-ins/Iterator/prototype/includes/skipped-elements-positive-infinity.js	TypeError: [object Object].includes is not a function
 built-ins/Iterator/prototype/join/closes-on-contents-coercion-exception.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/Iterator/prototype/join/contents-tostring.js	TypeError: [object Object].join is not a function
 built-ins/Iterator/prototype/join/does-not-close-on-iterator-exhaustion.js	TypeError: Cannot read properties of undefined (reading 'call')
-built-ins/Iterator/prototype/join/length.js	Test262Error: length should be an own property
+built-ins/Iterator/prototype/join/length.js	TypeError: Cannot convert undefined or null to object
 built-ins/Iterator/prototype/join/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/Iterator/prototype/join/results-no-separator.js	TypeError: [object Object].join is not a function
 built-ins/Iterator/prototype/take/argument-effect-order.js	Test262Error: Expected a RangeError to be thrown but no exception was thrown at all
@@ -291,18 +257,18 @@ built-ins/Iterator/zipKeyed/result-objects-are-fresh.js	TypeError: function Iter
 built-ins/JSON/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"JSON"») to be true
 built-ins/JSON/isRawJSON/basic.js	TypeError: [object Object].isRawJSON is not a function
 built-ins/JSON/isRawJSON/builtin.js	Test262Error: JSON.isRawJSON is extensible
-built-ins/JSON/isRawJSON/length.js	Test262Error: length should be an own property
-built-ins/JSON/isRawJSON/name.js	Test262Error: name should be an own property
+built-ins/JSON/isRawJSON/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/JSON/isRawJSON/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/JSON/isRawJSON/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/JSON/isRawJSON/prop-desc.js	Test262Error: isRawJSON should be an own property
 built-ins/JSON/parse/reviver-array-define-prop-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/JSON/parse/reviver-forward-modifies-object.js	Test262Error: Expected SameValue(«3», «0») to be true
-built-ins/JSON/prop-desc.js	Test262Error: JSON should be an own property
+built-ins/JSON/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/JSON/rawJSON/basic.js	TypeError: [object Object].rawJSON is not a function
 built-ins/JSON/rawJSON/bigint-raw-json-can-be-stringified.js	Test262Error: Expected SameValue(«9007199254740992», «9007199254740993n») to be true
 built-ins/JSON/rawJSON/illegal-empty-and-start-end-chars.js	Test262Error: Expected a SyntaxError but got a TypeError
-built-ins/JSON/rawJSON/length.js	Test262Error: length should be an own property
-built-ins/JSON/rawJSON/name.js	Test262Error: name should be an own property
+built-ins/JSON/rawJSON/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/JSON/rawJSON/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/JSON/rawJSON/prop-desc.js	Test262Error: rawJSON should be an own property
 built-ins/Map/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Map/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
@@ -310,13 +276,12 @@ built-ins/Map/Symbol.species/symbol-species-name.js	TypeError: Cannot read prope
 built-ins/Map/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Map/iterator-item-first-entry-returns-abrupt.js	no end
 built-ins/Map/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function entries() { [n
-built-ins/Map/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Map"») to be true
 built-ins/Map/prototype/entries/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/entries/does-not-have-mapdata-internal-slot-weakmap.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/get/does-not-have-mapdata-internal-slot-set.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Map/prototype/getOrInsert/append-new-values-normalizes-zero-key.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/Map/prototype/getOrInsert/append-value-if-key-is-not-present-different-key-types.js	TypeError: [object Object].getOrInsert is not a function
-built-ins/Map/prototype/getOrInsert/length.js	Test262Error: length should be an own property
+built-ins/Map/prototype/getOrInsert/length.js	TypeError: Cannot convert undefined or null to object
 built-ins/Map/prototype/getOrInsert/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
 built-ins/Map/prototype/getOrInsert/returns-value-if-key-is-present-different-key-types.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/Map/prototype/getOrInsertComputed/append-new-values-normalizes-zero-key.js	TypeError: [object Object].getOrInsertComputed is not a function
@@ -346,30 +311,30 @@ built-ins/Math/SQRT2/prop-desc.js	Test262Error: SQRT2 should be an own property
 built-ins/Math/SQRT2/value.js	Test262Error: Expected SameValue(«"undefined"», «"number"») to be true
 built-ins/Math/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Math"») to be true
 built-ins/Math/pow/applying-the-exp-operator_A1.js	Test262Error: 1 Expected SameValue(«1», «NaN») to be true
-built-ins/Math/prop-desc.js	Test262Error: Math should be an own property
-built-ins/Math/sumPrecise/length.js	Test262Error: length should be an own property
-built-ins/Math/sumPrecise/name.js	Test262Error: name should be an own property
+built-ins/Math/prop-desc.js	TypeError: Cannot convert undefined or null to object
+built-ins/Math/sumPrecise/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/Math/sumPrecise/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/Math/sumPrecise/prop-desc.js	Test262Error: sumPrecise should be an own property
 built-ins/Math/sumPrecise/sum-is-infinite.js	TypeError: [object Object].sumPrecise is not a function
 built-ins/Math/sumPrecise/sum-is-minus-zero.js	TypeError: [object Object].sumPrecise is not a function
 built-ins/Math/sumPrecise/takes-iterable.js	TypeError: [object Object].sumPrecise is not a function
-built-ins/NativeErrors/EvalError/prop-desc.js	Test262Error: EvalError should be an own property
+built-ins/NativeErrors/EvalError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/EvalError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/EvalError/prototype/name.js	Test262Error: name descriptor value should be EvalError; name value should be EvalError
 built-ins/NativeErrors/EvalError/prototype/proto.js	Test262Error: Expected SameValue(«[object Object]», «Error») to be true
-built-ins/NativeErrors/RangeError/prop-desc.js	Test262Error: RangeError should be an own property
+built-ins/NativeErrors/RangeError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/RangeError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/RangeError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/ReferenceError/prop-desc.js	Test262Error: ReferenceError should be an own property
+built-ins/NativeErrors/ReferenceError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/ReferenceError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/ReferenceError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/SyntaxError/prop-desc.js	Test262Error: SyntaxError should be an own property
+built-ins/NativeErrors/SyntaxError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/SyntaxError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/SyntaxError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/TypeError/prop-desc.js	Test262Error: TypeError should be an own property
+built-ins/NativeErrors/TypeError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/TypeError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/TypeError/prototype/message.js	Test262Error: message should be an own property
-built-ins/NativeErrors/URIError/prop-desc.js	Test262Error: URIError should be an own property
+built-ins/NativeErrors/URIError/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/NativeErrors/URIError/proto.js	Test262Error: Expected SameValue(«function () { [native code] }», «function Error() { [native code] 
 built-ins/NativeErrors/URIError/prototype/name.js	Test262Error: name descriptor value should be URIError; name value should be URIError
 built-ins/NativeErrors/URIError/prototype/proto.js	Test262Error: Expected SameValue(«[object Object]», «Error») to be true
@@ -383,186 +348,62 @@ built-ins/Number/prototype/toString/S15.7.4.2_A2_T13.js	Test262Error: (new Numbe
 built-ins/Number/prototype/toString/S15.7.4.2_A2_T28.js	Test262Error: (new Number(Number.NaN)).toString(30) must return "NaN" Expected SameValue(«"0"», «"Na
 built-ins/Number/prototype/toString/numeric-literal-tostring-radix-18.js	Test262Error: Expected SameValue(«"0"», «"NaN"») to be true
 built-ins/Number/prototype/toString/numeric-literal-tostring-radix-31.js	Test262Error: Expected SameValue(«"0"», «"NaN"») to be true
-built-ins/Number/prototype/valueOf/S15.7.4.4_A2_T02.js	Test262Error: The result of evaluating (e instanceof TypeError) is expected to be true
-built-ins/Object/assign/Source-String.js	Test262Error: The value of result[0] is expected to be "1" Expected SameValue(«undefined», «"1"») to
-built-ins/Object/assign/Target-Symbol.js	Test262Error: Return value should be a symbol object. Expected SameValue(«"symbol"», «"object"») to 
 built-ins/Object/create/15.2.3.5-4-29.js	TypeError: Property description must be an object
 built-ins/Object/defineProperties/15.2.3.7-6-a-113.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/defineProperty/15.2.3.6-4-269.js	Test262Error: 0 descriptor should be configurable
-built-ins/Object/entries/getter-making-future-key-nonenumerable.js	Test262Error: result has 2 items Expected SameValue(«3», «2») to be true
 built-ins/Object/entries/observable-operations.js	Test262Error: |ownKeys|getOwnPropertyDescriptor:a|getOwnPropertyDescriptor:b|getOwnPropertyDescripto
-built-ins/Object/fromEntries/iterator-closed-for-throwing-entry-key-accessor.js	Test262Error: Expected a DummyError but got a Test262Error
 built-ins/Object/fromEntries/string-entry-string-object-succeeds.js	Test262Error: Expected SameValue(«undefined», «"b"») to be true
-built-ins/Object/getOwnPropertyDescriptors/primitive-booleans.js	TypeError: true is not an object
-built-ins/Object/getOwnPropertyDescriptors/primitive-symbols.js	TypeError: Symbol() is not an object
 built-ins/Object/getOwnPropertyNames/15.2.3.4-4-44.js	Test262Error: Actual [5] and expected [0, 1, 2, 5, length] should have the same contents. 
 built-ins/Object/getOwnPropertySymbols/proxy-invariant-absent-not-configurable-string-key.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/getOwnPropertySymbols/proxy-invariant-not-extensible-absent-string-key.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Object/getPrototypeOf/15.2.3.2-2-15.js	Test262Error: Object.getPrototypeOf(SyntaxError) Expected SameValue(«function () { [native code] }»,
-built-ins/Object/isFrozen/15.2.3.12-2-a-4.js	Test262Error: Object.isFrozen(obj) Expected SameValue(«true», «false») to be true
-built-ins/Object/prototype/__defineGetter__/define-abrupt.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Object/prototype/__defineGetter__/define-existing.js	TypeError: [object Object].__defineGetter__ is not a function
-built-ins/Object/prototype/__defineGetter__/define-non-configurable.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
-built-ins/Object/prototype/__defineGetter__/getter-non-callable.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
-built-ins/Object/prototype/__defineGetter__/length.js	Test262Error: length should be an own property
-built-ins/Object/prototype/__defineGetter__/prop-desc.js	Test262Error: __defineGetter__ should be an own property
-built-ins/Object/prototype/__defineSetter__/define-abrupt.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Object/prototype/__defineSetter__/define-existing.js	TypeError: [object Object].__defineSetter__ is not a function
-built-ins/Object/prototype/__defineSetter__/define-non-configurable.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
-built-ins/Object/prototype/__defineSetter__/key-invalid.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Object/prototype/__defineSetter__/name.js	Test262Error: name should be an own property
-built-ins/Object/prototype/__defineSetter__/setter-non-callable.js	Test262Error: Expected SameValue(«"undefined"», «"function"») to be true
-built-ins/Object/prototype/__lookupGetter__/key-invalid.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Object/prototype/__lookupGetter__/lookup-not-found.js	TypeError: [object Object].__lookupGetter__ is not a function
-built-ins/Object/prototype/__lookupGetter__/lookup-own-data.js	TypeError: [object Object].__lookupGetter__ is not a function
-built-ins/Object/prototype/__lookupGetter__/lookup-proto-acsr-w-getter.js	TypeError: [object Object].__lookupGetter__ is not a function
-built-ins/Object/prototype/__lookupGetter__/lookup-proto-data.js	TypeError: [object Object].__lookupGetter__ is not a function
-built-ins/Object/prototype/__lookupGetter__/name.js	Test262Error: name should be an own property
-built-ins/Object/prototype/__lookupSetter__/key-invalid.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/Object/prototype/__lookupSetter__/lookup-not-found.js	TypeError: [object Object].__lookupSetter__ is not a function
-built-ins/Object/prototype/__lookupSetter__/lookup-own-data.js	TypeError: [object Object].__lookupSetter__ is not a function
-built-ins/Object/prototype/__lookupSetter__/lookup-proto-acsr-w-setter.js	TypeError: [object Object].__lookupSetter__ is not a function
-built-ins/Object/prototype/__lookupSetter__/lookup-proto-data.js	TypeError: [object Object].__lookupSetter__ is not a function
-built-ins/Object/prototype/__lookupSetter__/name.js	Test262Error: name should be an own property
-built-ins/Object/prototype/__proto__/get-abrupt.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Object/prototype/__proto__/get-ordinary-obj.js	TypeError: Cannot read properties of undefined (reading 'get')
+built-ins/Object/prototype/__defineGetter__/define-existing.js	Test262Error: descriptor `set` method Expected SameValue(«undefined», «function originalSet() { [nat
+built-ins/Object/prototype/__defineSetter__/define-existing.js	Test262Error: descriptor `get` method Expected SameValue(«undefined», «function originalGet() { [nat
+built-ins/Object/prototype/__proto__/get-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Object/prototype/__proto__/set-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Object/prototype/__proto__/set-cycle.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/prototype/__proto__/set-invalid-value.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Object/prototype/__proto__/set-non-obj-coercible.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Object/prototype/isPrototypeOf/arg-is-proxy.js	Test262Error: Expected SameValue(«false», «true») to be true
-built-ins/Object/prototype/isPrototypeOf/null-this-and-object-arg-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/prototype/isPrototypeOf/undefined-this-and-object-arg-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A12.js	Test262Error: Object.prototype.propertyIsEnumerable.call(undefined, "foo") throws a TypeError except
 built-ins/Object/prototype/propertyIsEnumerable/symbol_property_toPrimitive.js	TypeError: Cannot convert a Symbol value to a string
-built-ins/Object/prototype/setPrototypeOf-with-non-circular-values-__proto__.js	Test262Error: Object.setPrototypeOf(ObjProto, { __proto__: null }) throws a TypeError Expected a Typ
 built-ins/Object/prototype/toString/Object.prototype.toString.call-arguments.js	Test262Error: Object.prototype.toString.call(function() { return arguments; }()) returns [object Arg
-built-ins/Object/prototype/toString/proxy-function-async.js	Test262Error: async function proxy Expected SameValue(«"[object Object]"», «"[object AsyncFunction]"
-built-ins/Object/prototype/toString/symbol-tag-map-builtin.js	Test262Error: Expected SameValue(«"[object Map]"», «"[object Object]"») to be true
-built-ins/Object/prototype/toString/symbol-tag-override-primitives.js	Test262Error: Expected SameValue(«"[object Boolean]"», «"[object test262]"») to be true
-built-ins/Object/prototype/valueOf/15.2.4.4-1.js	Test262Error: typeof Object.prototype.valueOf.call(true) Expected SameValue(«"boolean"», «"object"»)
-built-ins/Object/prototype/valueOf/S15.2.4.4_A14.js	Test262Error: (1, Object.prototype.valueOf)() throws a TypeError exception Expected a TypeError to b
-built-ins/Object/seal/abrupt-completion.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Object/seal/object-seal-o-is-a-function-object.js	Test262Error: Object.isSealed(fun) !== true
-built-ins/Object/seal/object-seal-p-is-own-property-of-a-boolean-object-that-uses-object-s-get-own-property.js	Test262Error: Expected true but got false
+built-ins/Object/prototype/toString/proxy-function-async.js	Test262Error: async function proxy Expected SameValue(«"[object Function]"», «"[object AsyncFunction
+built-ins/Object/prototype/toString/symbol-tag-map-builtin.js	Test262Error: Expected SameValue(«"[object Iterator]"», «"[object Map Iterator]"») to be true
 built-ins/Object/seal/seal-arrowfunction.js	TypeError: compiled pages have no Function constructor
 built-ins/Object/seal/seal-generatorfunction.js	TypeError: compiled pages have no Function constructor
-built-ins/Object/setPrototypeOf/bigint.js	TypeError: 0 is not an object
-built-ins/Object/setPrototypeOf/set-error.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Object/setPrototypeOf/set-failure-non-extensible.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/values/getter-making-future-key-nonenumerable.js	Test262Error: result has 2 items Expected SameValue(«3», «2») to be true
-built-ins/Promise/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Promise/Symbol.species/prop-desc.js	TypeError: Cannot read properties of undefined (reading 'set')
-built-ins/Promise/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Promise/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Promise/Symbol.species/symbol-species.js	Test262Error: Promise[Symbol.species] is Promise Expected SameValue(«undefined», «function Promise()
-built-ins/Promise/all/call-resolve-element-after-return.js	Test262Error: callCount after call to all() Expected SameValue(«0», «1») to be true
-built-ins/Promise/all/invoke-resolve-on-promises-every-iteration-of-custom.js	Test262:AsyncTestFailure:Test262Error: Test262Error: `Custom.resolve` invoked once for every iterate
-built-ins/Promise/all/iter-arg-is-undefined-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: undef
-built-ins/Promise/all/iter-returns-undefined-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: Resul
-built-ins/Promise/all/resolve-element-function-name.js	Test262Error: name should be an own property
 built-ins/Promise/allKeyed/arg-is-function.js	Test262:AsyncTestFailure:TypeError: function Promise.allKeyed is not a function
 built-ins/Promise/allKeyed/extensible.js	Test262Error: Expected true but got false
 built-ins/Promise/allKeyed/invoke-resolve-error-reject.js	Test262:AsyncTestFailure:TypeError: function Promise.allKeyed is not a function
-built-ins/Promise/allKeyed/length.js	Test262Error: length should be an own property
+built-ins/Promise/allKeyed/length.js	TypeError: Cannot convert undefined or null to object
 built-ins/Promise/allKeyed/proto.js	TypeError: Cannot read properties of undefined (reading '')
 built-ins/Promise/allKeyed/resolve-before-loop-exit.js	TypeError: Cannot read properties of undefined (reading 'call')
-built-ins/Promise/allSettled/call-resolve-element-after-return.js	Test262Error: callCount after call to all() Expected SameValue(«0», «1») to be true
-built-ins/Promise/allSettled/invoke-resolve-on-promises-every-iteration-of-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: `then` invoked once for every iterated promise 
-built-ins/Promise/allSettled/iter-arg-is-undefined-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: undef
-built-ins/Promise/allSettled/iter-returns-undefined-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: Resul
 built-ins/Promise/allSettledKeyed/arg-is-function.js	Test262:AsyncTestFailure:TypeError: function Promise.allSettledKeyed is not a function
 built-ins/Promise/allSettledKeyed/element-function-properties.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/Promise/allSettledKeyed/invoke-resolve-custom.js	TypeError: Cannot read properties of undefined (reading 'call')
 built-ins/Promise/allSettledKeyed/invoke-then-not-callable-reject.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected a TypeError to be thrown asynchronousl
 built-ins/Promise/allSettledKeyed/ownkeys-throws.js	Test262:AsyncTestFailure:TypeError: function Promise.allSettledKeyed is not a function
 built-ins/Promise/allSettledKeyed/resolve-missing-reject-with-typeerror.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected a TypeError to be thrown asynchronousl
-built-ins/Promise/any/call-reject-element-after-return.js	Test262Error: callCount after call to any() Expected SameValue(«0», «1») to be true
-built-ins/Promise/any/invoke-resolve-on-promises-every-iteration-of-custom.js	Test262:AsyncTestFailure:Test262Error: Test262Error: `Custom.resolve` invoked once for every iterate
-built-ins/Promise/any/iter-arg-is-error-object-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: objec
-built-ins/Promise/any/iter-next-val-err-no-close.js	Test262Error: 
-built-ins/Promise/executor-function-not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/Promise/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Promise"») to be true
-built-ins/Promise/prototype/catch/invokes-then.js	TypeError: not a promise
-built-ins/Promise/prototype/finally/invokes-then-with-function.js	Test262Error: The value of `callCount` is 1 Expected SameValue(«0», «1») to be true
-built-ins/Promise/prototype/finally/rejected-observable-then-calls-argument.js	Test262:AsyncTestFailure:Test262Error: Test262Error: The value of resolve.length is expected to equa
-built-ins/Promise/prototype/finally/resolved-observable-then-calls-PromiseResolve.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«3», «5») to be true
-built-ins/Promise/prototype/finally/subclass-reject-count.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«0», «7») to be true
-built-ins/Promise/prototype/finally/this-value-proxy.js	TypeError: not a promise
-built-ins/Promise/race/invoke-resolve-on-values-every-iteration-of-promise.js	Test262:AsyncTestFailure:Test262Error: Test262Error: `Promise.resolve` invoked once for every item i
-built-ins/Promise/race/iter-assigned-null-reject.js	Test262:AsyncTestFailure:Test262Error: The promise should be rejected, but threw an exception: objec
-built-ins/Promise/race/iter-step-err-no-close.js	Test262Error: 
-built-ins/Promise/reject/S25.4.4.4_A3.1_T1.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Promise/reject/capability-invocation.js	Test262Error: Expected SameValue(«"undefined"», «"object"») to be true
-built-ins/Promise/reject/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
-built-ins/Promise/reject/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Promise/resolve/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
 built-ins/Promise/try/avoids-wrap.js	Test262Error: Expected SameValue(«[object Promise]», «[object Promise]») to be true
-built-ins/Promise/try/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
-built-ins/Promise/try/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Promise/withResolvers/ctx-ctor.js	Test262Error: Expected SameValue(«function Promise() { [native code] }», «function SubPromise() { [n
 built-ins/Promise/withResolvers/ctx-non-ctor.js	Test262Error: Expected a TypeError but got a ReferenceError
-built-ins/Promise/withResolvers/ctx-non-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/construct/call-parameters-new-target.js	Test262Error: Expected SameValue(«undefined», «3») to be true
-built-ins/Proxy/construct/null-handler.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/construct/return-not-object-throws-null.js	Test262Error: Expected a TypeError but got a Test262Error
-built-ins/Proxy/construct/return-not-object-throws-symbol.js	Test262Error: Expected a TypeError but got a Test262Error
-built-ins/Proxy/construct/trap-is-not-callable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/construct/trap-is-undefined-no-property.js	Test262Error: target should not be called
 built-ins/Proxy/create-target-is-not-a-constructor.js	ReferenceError: eval is not defined
-built-ins/Proxy/defineProperty/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
-built-ins/Proxy/defineProperty/return-boolean-and-define-target.js	Test262Error: Expected obj[attr] to equal 1, actually undefined
-built-ins/Proxy/defineProperty/targetdesc-undefined-not-configurable-descriptor.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/defineProperty/trap-is-missing-target-is-proxy.js	Test262Error: Expected SameValue(«undefined», «4») to be true
-built-ins/Proxy/defineProperty/trap-is-undefined-target-is-proxy.js	Test262Error: Actual [] and expected [1] should have the same contents. 
+built-ins/Proxy/defineProperty/trap-is-missing-target-is-proxy.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
+built-ins/Proxy/defineProperty/trap-is-undefined-target-is-proxy.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/deleteProperty/targetdesc-is-not-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/deleteProperty/trap-is-missing-target-is-proxy.js	TypeError: Cannot delete property 'bar'
 built-ins/Proxy/deleteProperty/trap-is-null-target-is-proxy.js	Test262Error: Expected true but got false
 built-ins/Proxy/enumerate/removed-does-not-trigger.js	Test262Error: Actual [] and expected [1, 2, 3] should have the same contents. 
 built-ins/Proxy/get/accessor-get-is-undefined-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/get/null-handler.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/get/trap-is-undefined-receiver.js	Test262Error: Expected SameValue(«[object Object]», «[object Object]») to be true
 built-ins/Proxy/getOwnPropertyDescriptor/result-is-undefined-targetdesc-is-not-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/getOwnPropertyDescriptor/result-type-is-not-object-nor-undefined.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/getOwnPropertyDescriptor/resultdesc-is-not-configurable-targetdesc-is-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/getPrototypeOf/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
 built-ins/Proxy/getPrototypeOf/instanceof-target-not-extensible-not-same-proto-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/getPrototypeOf/null-handler.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/getPrototypeOf/trap-is-not-callable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/getPrototypeOf/trap-is-undefined.js	Test262Error: Expected SameValue(«null», «») to be true
-built-ins/Proxy/getPrototypeOf/trap-result-neither-object-nor-null-throws-string.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/has/return-false-target-not-extensible.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/has/trap-is-null-target-is-proxy.js	Test262Error: Expected true but got false
-built-ins/Proxy/isExtensible/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
-built-ins/Proxy/isExtensible/null-handler.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/isExtensible/return-is-boolean.js	Test262Error: Expected SameValue(«true», «false») to be true
-built-ins/Proxy/isExtensible/return-same-result-from-target.js	Test262Error: Expected SameValue(«true», «false») to be true
-built-ins/Proxy/isExtensible/trap-is-not-callable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/isExtensible/trap-is-undefined-target-is-proxy.js	Test262Error: Expected true but got false
-built-ins/Proxy/ownKeys/null-handler.js	TypeError: function Proxy.revocable is not a function
 built-ins/Proxy/ownKeys/return-type-throws-null.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/ownKeys/trap-is-missing-target-is-proxy.js	Test262Error: Actual [Symbol()] and expected [0, 1, 2, length, Symbol()] should have the same conten
-built-ins/Proxy/preventExtensions/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
-built-ins/Proxy/preventExtensions/null-handler.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/preventExtensions/return-is-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Proxy/preventExtensions/trap-is-missing-target-is-proxy.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Proxy/preventExtensions/trap-is-null-target-is-proxy.js	Test262Error: Expected true but got false
-built-ins/Proxy/revocable/builtin.js	Test262Error: Object.isExtensible(Proxy.revocable) must return true
-built-ins/Proxy/revocable/length.js	Test262Error: length should be an own property
-built-ins/Proxy/revocable/proxy.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/revocable/revocation-function-name.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/revocable/revocation-function-prototype.js	TypeError: function Proxy.revocable is not a function
-built-ins/Proxy/revocable/revoke.js	TypeError: function Proxy.revocable is not a function
 built-ins/Proxy/set/boolean-trap-result-is-false-boolean-return-false.js	TypeError: 'set' on proxy: trap returned falsish
 built-ins/Proxy/set/boolean-trap-result-is-false-undefined-return-false.js	TypeError: 'set' on proxy: trap returned falsish
 built-ins/Proxy/set/trap-is-missing-receiver-multiple-calls-index.js	Test262Error: Actual [] and expected [0, 0, 0] should have the same contents. getOwnPropertyDescript
 built-ins/Proxy/set/trap-is-null-receiver.js	Test262Error: Expected SameValue(«[object Object]», «[object Object]») to be true
-built-ins/Proxy/setPrototypeOf/call-parameters.js	Test262Error: Expected SameValue(«undefined», «[object Object]») to be true
 built-ins/Proxy/setPrototypeOf/not-extensible-target-not-same-target-prototype.js	Test262Error: target prototype is different Expected a TypeError to be thrown but no exception was t
-built-ins/Proxy/setPrototypeOf/return-abrupt-from-get-trap.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Proxy/setPrototypeOf/return-abrupt-from-trap.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Proxy/setPrototypeOf/toboolean-trap-result-true-target-is-extensible.js	Test262Error: true - isExtensible is called Expected SameValue(«0», «1») to be true
-built-ins/Proxy/setPrototypeOf/trap-is-null-target-is-proxy.js	Test262Error: Expected SameValue(«[object Object]», «null») to be true
 built-ins/Reflect/Symbol.toStringTag.js	Test262Error: Symbol(Symbol.toStringTag) should be an own property
 built-ins/Reflect/apply/arguments-list-is-not-array-like.js	Test262Error: `Reflect.apply(fn, null /* empty */)` throws a TypeError exception Expected a TypeErro
 built-ins/Reflect/construct/arguments-list-is-not-array-like.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -570,17 +411,10 @@ built-ins/Reflect/defineProperty/return-abrupt-from-attributes.js	Test262Error: 
 built-ins/Reflect/defineProperty/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/Reflect/deleteProperty/target-is-not-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Reflect/get/target-is-not-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Reflect/getPrototypeOf/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Reflect/isExtensible/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Reflect/preventExtensions/return-abrupt-from-result.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/Reflect/prop-desc.js	Test262Error: Reflect should be an own property
+built-ins/Reflect/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/Reflect/set/receiver-is-not-object.js	Test262Error: returns false Expected SameValue(«true», «false») to be true
 built-ins/Reflect/set/return-false-if-receiver-is-not-writable.js	TypeError: Cannot assign to read only property 'p' of object
 built-ins/Reflect/set/symbol-property.js	Test262Error: with a receiver, does not set a value on target Expected SameValue(«42», «43») to be t
-built-ins/RegExp/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/RegExp/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/RegExp/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/RegExp/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
 built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-v-mode.js	Test262Error: Expected \z to match end-of-buffer outside of multiline mode (literal)
 built-ins/RegExp/buffer-boundaries/slash-upper-case-a-matches-start-of-buffer-u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
@@ -591,54 +425,10 @@ built-ins/RegExp/buffer-boundaries/syntax/quantifier-v-mode.js	Test262Error: Exp
 built-ins/RegExp/buffer-boundaries/syntax/u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
 built-ins/RegExp/dotall/with-dotall.js	Test262Error: Supplementary plane not matched by a single .
 built-ins/RegExp/dotall/without-dotall.js	Test262Error: Supplementary plane matched by a single .
-built-ins/RegExp/escape/escaped-control-characters.js	TypeError: function RegExp.escape is not a function
-built-ins/RegExp/escape/escaped-solidus-character-mixed.js	TypeError: function RegExp.escape is not a function
-built-ins/RegExp/escape/escaped-syntax-characters-mixed.js	TypeError: function RegExp.escape is not a function
-built-ins/RegExp/escape/escaped-whitespace.js	TypeError: function RegExp.escape is not a function
-built-ins/RegExp/escape/length.js	Test262Error: length should be an own property
-built-ins/RegExp/escape/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/RegExp/from-regexp-like-get-source-err.js	Test262Error: Expected a CustomError to be thrown but no exception was thrown at all
-built-ins/RegExp/match-indices/indices-array-element.js	TypeError: Cannot read properties of undefined (reading '0')
 built-ins/RegExp/match-indices/indices-array-non-unicode-match.js	deepEqual.js: ReferenceError: getOwnPropertyDescriptor is not defined
 built-ins/RegExp/match-indices/indices-array-unicode-match.js	deepEqual.js: ReferenceError: getOwnPropertyDescriptor is not defined
-built-ins/RegExp/match-indices/indices-array.js	TypeError: Cannot read properties of undefined (reading '')
-built-ins/RegExp/match-indices/indices-groups-object-unmatched.js	TypeError: Cannot read properties of undefined (reading 'groups')
-built-ins/RegExp/match-indices/indices-groups-properties.js	TypeError: Cannot read properties of undefined (reading 'groups')
 built-ins/RegExp/named-groups/duplicate-names-exec.js	Test262Error: Actual [b, undefined, b] and expected [bb, undefined, b] should have the same contents
-built-ins/RegExp/named-groups/duplicate-names-replaceall.js	Test262Error: Expected SameValue(«"[$<x>][$<x>]x[$<x>][$<x>]"», «"[a][b]x[a][b]"») to be true
-built-ins/RegExp/named-groups/groups-object-subclass-sans.js	TypeError: Cannot read properties of null (reading '')
-built-ins/RegExp/named-groups/string-replace-undefined.js	Test262Error: Expected SameValue(«""», «"$<thd>$<thd>"») to be true
-built-ins/RegExp/prototype/Symbol.match/builtin-coerce-lastindex.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.match/coerce-arg.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.match/g-get-result-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.match/g-zero-matches.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.matchAll/isregexp-called-once.js	TypeError: true.call is not a function
-built-ins/RegExp/prototype/Symbol.matchAll/not-a-constructor.js	Test262Error: isConstructor invoked with a non-function value
-built-ins/RegExp/prototype/Symbol.matchAll/species-constructor-get-species-throws.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.matchAll/species-constructor-species-throws.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.matchAll/string-tostring-throws.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.matchAll/this-lastindex-cached.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.replace/arg-1-coerce-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.replace/fn-coerce-replacement-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.replace/get-global-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.replace/replace-without-trailing.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.replace/result-coerce-matched-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.replace/subst-capture-idx-1.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.search/coerce-string-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.search/length.js	Test262Error: length should be an own property
-built-ins/RegExp/prototype/Symbol.search/prop-desc.js	Test262Error: undefined should be an own property
-built-ins/RegExp/prototype/Symbol.search/set-lastindex-restore-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.search/success-return-val.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.split/coerce-flags-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.split/last-index-exceeds-str-size.js	TypeError: undefined is not a function
-built-ins/RegExp/prototype/Symbol.split/species-ctor-ctor-non-obj.js	TypeError: Cannot read properties of undefined (reading 'call')
-built-ins/RegExp/prototype/Symbol.split/species-ctor.js	TypeError: Cannot read properties of undefined (reading 'call')
-built-ins/RegExp/prototype/Symbol.split/str-get-lastindex-err.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/RegExp/prototype/Symbol.split/str-result-get-length-err.js	Test262Error: Expected a Test262Error but got a TypeError
 built-ins/RegExp/prototype/dotAll/name.js	Test262Error: Expected SameValue(«""», «"get dotAll"») to be true
-built-ins/RegExp/prototype/flags/coercion-dotall.js	TypeError: this is not a RegExp
-built-ins/RegExp/prototype/flags/coercion-hasIndices.js	TypeError: this is not a RegExp
-built-ins/RegExp/prototype/flags/coercion-sticky.js	TypeError: this is not a RegExp
 built-ins/RegExp/prototype/hasIndices/name.js	Test262Error: Expected SameValue(«""», «"get hasIndices"») to be true
 built-ins/RegExp/prototype/source/name.js	Test262Error: name descriptor value should be get source; name value should be get source
 built-ins/RegExp/prototype/sticky/name.js	Test262Error: name descriptor value should be get sticky; name value should be get sticky
@@ -648,21 +438,12 @@ built-ins/RegExp/prototype/unicodeSets/name.js	Test262Error: Expected SameValue(
 built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js	Test262Error: A folds to a and so is removed by the complement Expected SameValue(«true», «false») t
 built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js	Test262Error: U+017F LATIN SMALL LETTER LONG S folds to s Expected SameValue(«true», «false») to be 
 built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding.js	Test262Error: U+017F folds to s and so is removed by removing ASCII Expected SameValue(«true», «fals
-built-ins/RegExpStringIteratorPrototype/Symbol.toStringTag.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/ancestry.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-call-throws.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-match-get-0-throws.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/custom-regexpexec-not-callable.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/length.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/next-iteration.js	TypeError: undefined is not a function
-built-ins/RegExpStringIteratorPrototype/next/prop-desc.js	TypeError: undefined is not a function
+built-ins/RegExpStringIteratorPrototype/ancestry.js	Test262Error: Expected SameValue(«[object Iterator]», «[object Object]») to be true
 built-ins/Set/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Set/Symbol.species/return-value.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Set/Symbol.species/symbol-species-name.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/Set/Symbol.species/symbol-species.js	TypeError: Cannot read properties of undefined (reading 'set')
 built-ins/Set/prototype/Symbol.iterator.js	Test262Error: Expected SameValue(«function @@iterator() { [native code] }», «function values() { [na
-built-ins/Set/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"Set"») to be true
-built-ins/Set/prototype/Symbol.toStringTag/property-descriptor.js	Test262Error: The value of `SetProto[Symbol.toStringTag]` is `'Set'` Expected SameValue(«undefined»,
 built-ins/Set/prototype/entries/does-not-have-setdata-internal-slot-array.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Set/prototype/entries/does-not-have-setdata-internal-slot-object.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Set/prototype/keys/keys.js	Test262Error: The value of `Set.prototype.keys` is `Set.prototype.values` Expected SameValue(«functi
@@ -675,47 +456,17 @@ built-ins/SetIteratorPrototype/next/this-not-object-throw-prototype-iterator.js	
 built-ins/String/S15.5.5.1_A3.js	Test262Error: #1: var __str__instance = new String("globglob"); __str__instance.hasOwnProperty("leng
 built-ins/String/prototype/S15.5.4_A1.js	Test262Error: #1: delete String.prototype.toString; String.prototype.toString() === "[object "+"Stri
 built-ins/String/prototype/Symbol.iterator/name.js	Test262Error: name descriptor value should be [Symbol.iterator]; name value should be [Symbol.iterat
-built-ins/String/prototype/charAt/S15.5.4.4_A1_T2.js	TypeError: false.charAt is not a function
-built-ins/String/prototype/charAt/S15.5.4.4_A4_T2.js	Test262Error: #0: "ABC\u0041\u0042\u0043".charAt(-2) === "\u0041\u0042\u0043ABC".substring(-2, -1). 
-built-ins/String/prototype/charCodeAt/S15.5.4.5_A1_T2.js	TypeError: false.charCodeAt is not a function
-built-ins/String/prototype/codePointAt/returns-undefined-on-position-less-than-zero.js	Test262Error: Expected SameValue(«97», «undefined») to be true
-built-ins/String/prototype/constructor/S15.5.4.1_A1_T2.js	Test262Error: #3: __constr = String.prototype.constructor; __instance = new __constr("choosing one")
-built-ins/String/prototype/endsWith/searchstring-is-regexp-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/includes/String.prototype.includes_FailBadLocation.js	Test262Error: "word".includes("w", 5) Expected SameValue(«true», «false») to be true
-built-ins/String/prototype/includes/return-false-with-out-of-bounds-position.js	Test262Error: str.includes("!", str.length + 1) returns false Expected SameValue(«true», «false») to
-built-ins/String/prototype/includes/searchstring-is-regexp-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/lastIndexOf/S15.5.4.8_A4_T1.js	Test262Error: #1.1: Exception === "intointeger". Actual: Test262Error: #1: var x = __str.lastIndexOf
-built-ins/String/prototype/match/cstm-matcher-get-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-built-ins/String/prototype/match/duplicate-named-indices-groups-properties.js	TypeError: Cannot read properties of undefined (reading 'groups')
-built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	TypeError: matchAll needs a regular expression
-built-ins/String/prototype/matchAll/flags-nonglobal-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/matchAll/regexp-is-undefined-or-null-invokes-matchAll.js	TypeError: matchAll needs a regular expression
-built-ins/String/prototype/matchAll/regexp-matchAll-not-callable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/String/prototype/matchAll/regexp-prototype-matchAll-invocation.js	Test262Error: Expected SameValue(«[object Iterator]», «[object Object]») to be true
+built-ins/String/prototype/matchAll/regexp-is-undefined-or-null-invokes-matchAll.js	Test262Error: Expected SameValue(«[object RegExp String Iterator]», «[object Object]») to be true
 built-ins/String/prototype/padEnd/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
 built-ins/String/prototype/padStart/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
-built-ins/String/prototype/repeat/count-coerced-to-zero-returns-empty-string.js	RangeError: Invalid count value
-built-ins/String/prototype/replace/S15.5.4.11_A1_T17.js	Test262Error: #1: var x; var __re = new RegExp(x,"g"); __instance = String("asdf"); __str = "1"; __i
-built-ins/String/prototype/replace/cstm-replace-get-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/String/prototype/replaceAll/getSubstitution-0x0024-0x003C.js	Test262Error: Expected SameValue(«"a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a(
 built-ins/String/prototype/replaceAll/replaceValue-tostring-abrupt.js	Test262Error: Expected SameValue(«0», «1») to be true
-built-ins/String/prototype/replaceAll/searchValue-get-flags-abrupt.js	Test262Error: from custom searchValue object Thrown value was not an object!
-built-ins/String/prototype/search/S15.5.4.12_A1_T13.js	Test262Error: #1: var __obj = {toString:function(){return {};},valueOf:function(){return 1;}}; "ABB\
-built-ins/String/prototype/search/S15.5.4.12_A1_T8.js	Test262Error: #1: __obj = {toString:function(){}}; String(__obj).search(void 0) === 0. Actual: -1
-built-ins/String/prototype/search/cstm-search-on-string-primitive.js	Test262Error: Expected SameValue(«-1», «1») to be true
-built-ins/String/prototype/split/argument-is-new-reg-exp-and-instance-is-string-hello.js	Test262Error: The value of __split.length is expected to equal the value of __expected.length Expect
 built-ins/String/prototype/substring/S15.5.4.15_A2_T7.js	Test262Error: #1: __string = new String("this is a string object"); __string.substring(__string.leng
-built-ins/String/prototype/toLocaleLowerCase/S15.5.4.17_A1_T2.js	TypeError: false.toLocaleLowerCase is not a function
-built-ins/String/prototype/toLocaleUpperCase/S15.5.4.19_A1_T2.js	TypeError: false.toLocaleUpperCase is not a function
-built-ins/String/prototype/toLowerCase/S15.5.4.16_A1_T2.js	TypeError: false.toLowerCase is not a function
-built-ins/String/prototype/toUpperCase/S15.5.4.18_A1_T2.js	TypeError: false.toUpperCase is not a function
 built-ins/StringIteratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Iterator"», «"String Iterator"») to be true
 built-ins/Symbol/auto-boxing-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Symbol/isConcatSpreadable/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/match/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/matchAll/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/prototype/Symbol.toPrimitive/length.js	Test262Error: length should be an own property
-built-ins/Symbol/prototype/Symbol.toPrimitive/name.js	Test262Error: name should be an own property
+built-ins/Symbol/prototype/Symbol.toPrimitive/length.js	TypeError: Cannot convert undefined or null to object
+built-ins/Symbol/prototype/Symbol.toPrimitive/name.js	TypeError: Cannot convert undefined or null to object
 built-ins/Symbol/prototype/Symbol.toPrimitive/redefined-symbol-wrapper-ordinary-toprimitive.js	TypeError: Cannot convert a Symbol value to a string
 built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	Test262Error: hint: default
 built-ins/Symbol/prototype/Symbol.toPrimitive/this-val-obj-symbol-wrapper.js	TypeError: undefined is not a function
@@ -723,14 +474,8 @@ built-ins/Symbol/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValu
 built-ins/Symbol/prototype/description/get.js	Test262Error: The value of empty.description is `undefined` Expected SameValue(«""», «undefined») to
 built-ins/Symbol/prototype/description/this-val-symbol.js	Test262Error: getter.call(empty) returns `undefined` Expected SameValue(«""», «undefined») to be tru
 built-ins/Symbol/prototype/toString/toString-default-attributes-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Symbol/replace/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/search/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/species/basic.js	Test262Error: Symbol.species exists
 built-ins/Symbol/species/builtin-getter-name.js	TypeError: Cannot read properties of undefined (reading 'get')
-built-ins/Symbol/species/subclassing.js	Test262Error: Expected SameValue(«undefined», «function MyRegExp() { [native code] }») to be true
-built-ins/Symbol/split/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
-built-ins/Symbol/symbol.js	Test262Error: Symbol should be an own property
-built-ins/Symbol/unscopables/prop-desc.js	Test262Error: Expected SameValue(«"undefined"», «"symbol"») to be true
+built-ins/Symbol/symbol.js	TypeError: Cannot convert undefined or null to object
 built-ins/TypedArray/Symbol.species/length.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/TypedArray/Symbol.species/name.js	TypeError: Cannot read properties of undefined (reading 'get')
 built-ins/TypedArray/Symbol.species/prop-desc.js	TypeError: Cannot read properties of undefined (reading 'set')
@@ -845,8 +590,8 @@ built-ins/TypedArray/prototype/toString/BigInt/detached-buffer.js	ReferenceError
 built-ins/TypedArray/prototype/toString/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
 built-ins/TypedArray/prototype/values/BigInt/detached-buffer.js	ReferenceError: $262 is not defined (Testing with BigInt64Array and makePassthrough.)
 built-ins/TypedArray/prototype/values/detached-buffer.js	ReferenceError: $262 is not defined (Testing with Float64Array and makePassthrough.)
-built-ins/TypedArrayConstructors/BigInt64Array/prop-desc.js	Test262Error: BigInt64Array should be an own property
-built-ins/TypedArrayConstructors/BigUint64Array/prop-desc.js	Test262Error: BigUint64Array should be an own property
+built-ins/TypedArrayConstructors/BigInt64Array/prop-desc.js	TypeError: Cannot convert undefined or null to object
+built-ins/TypedArrayConstructors/BigUint64Array/prop-desc.js	TypeError: Cannot convert undefined or null to object
 built-ins/TypedArrayConstructors/ctors-bigint/length-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
 built-ins/TypedArrayConstructors/ctors-bigint/no-args/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
 built-ins/TypedArrayConstructors/ctors-bigint/object-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with BigInt64Array and makePassth
@@ -854,7 +599,6 @@ built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/custom-proto-access
 built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg/src-typedarray-not-big-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Big
 built-ins/TypedArrayConstructors/ctors/length-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
 built-ins/TypedArrayConstructors/ctors/no-args/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
-built-ins/TypedArrayConstructors/ctors/no-species.js	Test262Error: Expected SameValue(«undefined», «[object ArrayBuffer]») to be true
 built-ins/TypedArrayConstructors/ctors/object-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
 built-ins/TypedArrayConstructors/ctors/typedarray-arg/custom-proto-access-throws.js	Test262Error: Expected a Test262Error but got a TypeError (Testing with Float64Array and makePassthr
 built-ins/TypedArrayConstructors/from/BigInt/custom-ctor-returns-smaller-instance-throws.js	Test262Error: source is using iterator Expected a TypeError to be thrown but no exception was thrown
@@ -914,9 +658,8 @@ built-ins/TypedArrayConstructors/of/BigInt/custom-ctor-returns-smaller-instance-
 built-ins/TypedArrayConstructors/of/custom-ctor-does-not-instantiate-ta-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Flo
 built-ins/TypedArrayConstructors/of/custom-ctor-returns-smaller-instance-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all (Testing with Flo
 built-ins/WeakMap/iterator-close-after-set-failure.js	Test262Error: Expected a Test262Error but got a TypeError
-built-ins/WeakMap/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"WeakMap"») to be true
 built-ins/WeakMap/prototype/getOrInsert/adds-object-element.js	TypeError: [object Object].getOrInsert is not a function
-built-ins/WeakMap/prototype/getOrInsert/length.js	Test262Error: length should be an own property
+built-ins/WeakMap/prototype/getOrInsert/length.js	TypeError: Cannot convert undefined or null to object
 built-ins/WeakMap/prototype/getOrInsert/returns-value-if-key-is-not-present-object-key.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/WeakMap/prototype/getOrInsert/returns-value-if-key-is-present-symbol-key.js	TypeError: [object Object].getOrInsert is not a function
 built-ins/WeakMap/prototype/getOrInsertComputed/adds-object-element.js	TypeError: [object Object].getOrInsertComputed is not a function
@@ -926,7 +669,6 @@ built-ins/WeakMap/prototype/getOrInsertComputed/returns-value-if-key-is-present-
 built-ins/WeakSet/add-not-callable-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/WeakSet/get-add-method-failure.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 built-ins/WeakSet/iterable-with-object-values.js	Test262Error: Called WeakSet#add for each object Expected SameValue(«0», «2») to be true
-built-ins/WeakSet/prototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«undefined», «"WeakSet"») to be true
 built-ins/decodeURI/S15.1.3.1_A2.5_T1.js	no end
 built-ins/encodeURI/S15.1.3.3_A1.1_T1.js	Test262Error: #DC00-DFFF 
 built-ins/encodeURIComponent/S15.1.3.4_A1.1_T1.js	Test262Error: #DC00-DFFF 
@@ -934,9 +676,6 @@ built-ins/global/10.2.1.1.3-4-16-s.js	Test262Error: Expected a TypeError to be t
 built-ins/isFinite/toprimitive-result-is-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/isNaN/toprimitive-result-is-object-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/computed-property-names/class/static/method-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/computed-property-names/object/accessor/getter-super.js	not compiled: super in an object literal at 0
-language/computed-property-names/object/accessor/setter-super.js	not compiled: super in an object literal at 0
-language/computed-property-names/object/method/super.js	not compiled: super in an object literal at 0
 language/expressions/arrow-function/ArrowFunction_restricted-properties.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/arrow-function/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/arrow-function/lexical-super-call-from-within-constructor.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
@@ -946,38 +685,19 @@ language/expressions/assignmenttargettype/simple-basic-identifierreference-await
 language/expressions/async-generator/default-proto.js	Test262Error: fn.prototype is undefined Expected SameValue(«[object Object]», «[object Object]») to 
 language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Expected SameValue(«0», «1») to be true
 language/expressions/await/await-in-nested-function.js	does not parse: Cannot use `await` as an identifier in an async context
-language/expressions/await/for-await-of-interleaved.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Actual [Promise: 6, Await: [object Promise], Pr
-language/expressions/class/async-gen-method-static/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/class/async-gen-method-static/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
-language/expressions/class/async-gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/class/async-gen-method/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-assignment-expression-assignment.js	does not compile as Rust
-language/expressions/class/elements/after-same-line-gen-computed-names.js	does not compile as Rust
-language/expressions/class/elements/async-gen-private-method-static/yield-promise-reject-next-catch.js	Uncaught (in promise) Error: 
 language/expressions/class/elements/async-gen-private-method-static/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
-language/expressions/class/elements/async-gen-private-method/yield-promise-reject-next-catch.js	Uncaught (in promise) Error: 
 language/expressions/class/elements/async-gen-private-method/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
-language/expressions/class/elements/evaluation-error/computed-name-referenceerror.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
-language/expressions/class/elements/evaluation-error/computed-name-toprimitive-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/class/elements/evaluation-error/computed-name-toprimitive-returns-noncallable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/expressions/class/elements/evaluation-error/computed-name-toprimitive-returns-nonobject.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/expressions/class/elements/evaluation-error/computed-name-tostring-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/class/elements/evaluation-error/computed-name-valueof-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/expressions/class/elements/private-methods/prod-private-async-generator.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/expressions/class/elements/private-methods/prod-private-async-method.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/expressions/class/elements/private-methods/prod-private-generator.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/expressions/class/elements/private-methods/prod-private-method.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/expressions/class/elements/private-static-method-shadowed-by-getter-on-nested-class.js	Test262Error: accessed private getter from an arbritary object Expected a TypeError to be thrown but
-language/expressions/class/gen-method-static/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/class/gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/expressions/class/method-static/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/class/method/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
-language/expressions/class/subclass-builtins/subclass-Boolean.js	Test262Error: Expected true but got false
 language/expressions/delete/11.4.1-2-2.js	Test262Error: bIsFooCalled Expected SameValue(«false», «true») to be true
 language/expressions/delete/11.4.1-4.a-8-s.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/function/named-strict-error-reassign-fn-name-in-body.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/generators/default-proto.js	Test262Error: Expected SameValue(«[object Iterator]», «undefined») to be true
-language/expressions/generators/dstr/ary-ptrn-elem-id-iter-val-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/expressions/generators/named-strict-error-reassign-fn-name-in-body.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/grouping/S11.1.6_A2_T1.js	ReferenceError: x is not defined
 language/expressions/grouping/S11.1.6_A3_T7.js	ReferenceError: x is not defined
@@ -986,25 +706,18 @@ language/expressions/import.meta/syntax/goal-async-generator-params-or-body.js	T
 language/expressions/import.meta/syntax/goal-generator-params-or-body.js	Test262Error: import.meta in GeneratorBody Expected a SyntaxError but got a TypeError
 language/expressions/instanceof/S15.3.5.3_A2_T6.js	TypeError: compiled pages have no Function constructor
 language/expressions/instanceof/prototype-getter-with-primitive.js	TypeError: Right-hand side of 'instanceof' is not callable
-language/expressions/logical-and/S11.11.1_A4_T1.js	Test262Error: #5: (var y = new Boolean(true); (new Boolean(false) &&  y) === y
-language/expressions/logical-or/S11.11.2_A2.1_T1.js	Test262Error: #3: var x = Boolean(false); (x || true) === x
-language/expressions/logical-or/S11.11.2_A4_T1.js	Test262Error: #5: (var x = new Boolean(false); (x || new Boolean(true)) === x
 language/expressions/object/dstr/gen-meth-ary-init-iter-get-err-array-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/object/fn-name-arrow.js	Test262Error: name descriptor value should be [test262]; name value should be [test262]
-language/expressions/object/method-definition/async-gen-meth-dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/expressions/optional-chaining/optional-call-preserves-this.js	does not compile as Rust
 language/expressions/optional-chaining/optional-chain-prod-arguments.js	Test262Error: regular Expected SameValue(«undefined», «30») to be true
 language/expressions/postfix-decrement/S11.3.2_A6_T3.js	Test262Error: Expected true but got false
 language/expressions/postfix-increment/S11.3.1_A6_T3.js	Test262Error: Expected true but got false
 language/expressions/prefix-increment/S11.4.4_A6_T3.js	Test262Error: Expected true but got false
 language/expressions/property-accessors/S11.2.1_A3_T3.js	Test262Error: #5: new String("abc123").length === 6. Actual: undefined
 language/expressions/property-accessors/S11.2.1_A4_T1.js	TypeError: Cannot read properties of undefined (reading 'NaN')
-language/expressions/super/prop-dot-obj-val-from-arrow.js	not compiled: super in an object literal at 0
 language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js	not compiled: an expression at 1325
 language/expressions/tagged-template/template-object-frozen-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/expressions/this/11.1.1-1.js	Test262Error: Expected SameValue(«undefined», «undefined») to be false
 language/expressions/typeof/built-in-exotic-objects-no-call.js	Test262Error: typeof this === "object" Expected SameValue(«"undefined"», «"object"») to be true
-language/expressions/typeof/proxy.js	TypeError: function Proxy.revocable is not a function
 language/expressions/yield/star-return-is-null.js	Test262Error: Expected SameValue(«0», «1») to be true
 language/expressions/yield/star-rhs-iter-rtrn-rtrn-get-err.js	Test262Error: Expected SameValue(«undefined», «Test262Error: ») to be true
 language/expressions/yield/star-rhs-iter-thrw-violation-no-rtrn.js	Test262Error: `throw` property access Expected SameValue(«0», «1») to be true
@@ -1014,44 +727,23 @@ language/identifier-resolution/assign-to-global-undefined.js	TypeError: Cannot s
 language/literals/boolean/false-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/boolean/true-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/null/null-with-unicode.js	does not parse: Keywords cannot contain escape characters
-language/statements/async-generator/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/async-generator/dstr/ary-ptrn-elem-id-iter-val-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/async-generator/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
-language/statements/class/async-gen-method-static/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/async-gen-method-static/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
-language/statements/class/async-gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/async-gen-method/yield-promise-reject-next-yield-star-async-iterator.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Promise incorrectly resolved.
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-expression-logical-and.js	does not compile as Rust
 language/statements/class/definition/fn-length-static-precedence-order.js	Test262Error: Actual [prototype, method, length, name] and expected [length, name, prototype, method
 language/statements/class/definition/getters-non-configurable-err.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/class/elements/async-gen-private-method-static/yield-promise-reject-next-catch.js	Uncaught (in promise) Error: 
 language/statements/class/elements/async-gen-private-method-static/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
-language/statements/class/elements/async-gen-private-method/yield-promise-reject-next-catch.js	Uncaught (in promise) Error: 
 language/statements/class/elements/async-gen-private-method/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
-language/statements/class/elements/evaluation-error/computed-name-referenceerror.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
-language/statements/class/elements/evaluation-error/computed-name-toprimitive-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/elements/evaluation-error/computed-name-toprimitive-returns-noncallable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/class/elements/evaluation-error/computed-name-toprimitive-returns-nonobject.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/class/elements/evaluation-error/computed-name-tostring-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/elements/evaluation-error/computed-name-valueof-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/class/elements/get-access-of-missing-private-getter.js	Test262Error: get operation on private accessor without getter should throw TypeError Expected a Typ
 language/statements/class/elements/private-methods/prod-private-async-generator.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/statements/class/elements/private-methods/prod-private-async-method.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/statements/class/elements/private-methods/prod-private-generator.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/statements/class/elements/private-methods/prod-private-method.js	Test262Error: function name inside constructor Expected SameValue(«""», «"#m"») to be true
 language/statements/class/elements/privatefieldput-primitive-receiver.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/gen-method-static/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
-language/statements/class/gen-method/dflt-params-abrupt.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/class/method-static/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/statements/class/method/dflt-params-ref-later.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/statements/class/name-binding/const.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/name-binding/in-extends-expression-assigned.js	Test262Error: Expected a ReferenceError but got a TypeError
 language/statements/class/name-binding/in-extends-expression-grouped.js	Test262Error: Expected a ReferenceError but got a TypeError
 language/statements/class/strict-mode/arguments-callee.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/class/subclass-builtins/subclass-Boolean.js	Test262Error: Expected true but got false
 language/statements/class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js	Test262Error: Expected true but got false
-language/statements/class/subclass/builtin-objects/Boolean/regular-subclassing.js	Test262Error: b1 is an Boolean object Expected SameValue(«true», «true») to be false
-language/statements/class/subclass/builtin-objects/Boolean/super-must-be-called.js	Test262Error: Expected true but got false
 language/statements/class/subclass/builtin-objects/Function/instance-length.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/Function/instance-name.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/Function/regular-subclassing.js	TypeError: compiled pages have no Function constructor
@@ -1062,7 +754,6 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-pr
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/Object/constructor-returns-non-object.js	Test262Error: Expected a TypeError but got a ReferenceError
-language/statements/class/subclass/builtin-objects/Promise/regular-subclassing.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/subclass/builtin-objects/String/length.js	Test262Error: length should be an own property
 language/statements/class/subclass/builtin-objects/Symbol/new-symbol-with-super-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -1071,9 +762,7 @@ language/statements/class/subclass/superclass-async-function.js	Test262Error: Ex
 language/statements/class/super/in-constructor-superproperty-evaluation.js	not compiled: an expression at 342
 language/statements/class/syntax/class-body-method-definition-super-property.js	not compiled: an expression at 291
 language/statements/for-await-of/async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Actual [start, tick 1, tick 2] and expected [st
-language/statements/generators/dstr/ary-ptrn-elem-id-iter-val-err.js	Test262Error: Expected a Test262Error to be thrown but no exception was thrown at all
 language/statements/generators/restricted-properties.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/statements/if/S12.5_A1.2_T1.js	Test262Error: #2: new false in expression is evaluated to true 
 language/statements/labeled/value-await-non-module-escaped.js	does not parse: Keywords cannot contain escape characters
 language/statements/labeled/value-await-non-module.js	does not parse: Unexpected token
 language/statements/variable/12.2.1-10-s.js	ReferenceError: eval is not defined
