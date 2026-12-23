@@ -12,6 +12,7 @@ use bytes::Bytes;
 use http::header::{ACCEPT, LOCATION};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use krate_native_platform::{Handler, ORIGIN, Request, ViewRef};
+use krate_native_proto::scripts;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
@@ -112,6 +113,11 @@ impl krate_doc::Source for Server {
         let loaded = crate::native::wait_for(&wait).flatten();
         task.abort();
         loaded.filter(|l| l.status.is_success()).map(|l| l.body)
+    }
+
+    fn compiled(&self, url: &str, source: &[u8], engine: &str) -> Option<Vec<u8>> {
+        let file = self.handler.compiled(&scripts::file(url, source))?;
+        scripts::open(&file, engine).map(<[u8]>::to_vec)
     }
 }
 
@@ -283,6 +289,11 @@ impl Host for PageNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_scripts_are_named_by_the_origin_of_pages() {
+        assert_eq!(scripts::ORIGIN, krate_doc::ORIGIN);
+    }
 
     #[test]
     fn addresses_change_their_origin_at_the_border() {

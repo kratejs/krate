@@ -69,6 +69,33 @@ pub struct Loader {
     pub net: Arc<DirProvider>,
 }
 
+impl Loader {
+    /// The module as a build compiled it. What it imports is loaded with it.
+    fn compiled<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        source: &[u8],
+    ) -> Option<Module<'js, Declared>> {
+        // SAFETY: the engine returns a constant string.
+        #[allow(unsafe_code)]
+        let engine = unsafe { std::ffi::CStr::from_ptr(rquickjs::qjs::JS_GetVersion()) };
+        let code = self
+            .net
+            .source()?
+            .compiled(name, source, engine.to_str().ok()?)?;
+        // SAFETY: the embedder has the code from the app, whose build made it for
+        // this version of the engine, and the engine checks its sum.
+        #[allow(unsafe_code)]
+        let module = unsafe { Module::load(ctx.clone(), &code) };
+        if module.is_err() {
+            // The source says what is wrong.
+            drop(ctx.catch());
+        }
+        module.ok()
+    }
+}
+
 impl rquickjs::loader::Loader for Loader {
     fn load<'js>(
         &mut self,
@@ -80,7 +107,10 @@ impl rquickjs::loader::Loader for Loader {
             .net
             .read_url(name)
             .ok_or_else(|| Error::new_loading(name))?;
-        let module = Module::declare(ctx.clone(), name, bytes)?;
+        let module = match self.compiled(ctx, name, &bytes) {
+            Some(module) => module,
+            None => Module::declare(ctx.clone(), name, bytes)?,
+        };
         module.meta()?.set("url", name)?;
         Ok(module)
     }

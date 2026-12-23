@@ -374,6 +374,10 @@ fn identify(windows: &Windows, r: &Request) -> Option<Arc<str>> {
 }
 
 impl Handler for Shell {
+    fn compiled(&self, file: &str) -> Option<Vec<u8>> {
+        self.files.read(file).ok()
+    }
+
     fn handle(self: Arc<Self>, r: Request) -> ResponseFuture {
         Box::pin(async move {
             // The engine has no way here for a page of the web. This is for

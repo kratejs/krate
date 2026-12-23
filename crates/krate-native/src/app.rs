@@ -8,10 +8,12 @@
 //! app/gohost/          the Go host
 //! app/rusthost/        the Rust host
 //! app/extensions/
+//! app/scripts/         scripts of the UI, compiled for the native renderer
 //! ```
 
 mod icon;
 pub(crate) mod manifest;
+mod scripts;
 pub mod shell;
 pub(crate) mod workers;
 
@@ -223,6 +225,9 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         warnings,
     };
     let (manifest, needs) = made.write(Some(&site), needs, &bundler)?;
+    if native.renderer == "native" && options.develop.is_none() {
+        scripts::compile(&app).map_err(|e| io_error("compiling the scripts", &e))?;
+    }
     let manifest::Making {
         notes, warnings, ..
     } = made;

@@ -764,3 +764,86 @@ fn class_lists_follow_the_attribute() {
         "\"a|b,2,true,false,a  b a,false,y,x y z,false,true,0,,SyntaxError,InvalidCharacterError\""
     );
 }
+
+/// A site whose build compiled its scripts, from other sources than it serves.
+struct Compiled(Vec<(&'static str, &'static str, Vec<u8>)>);
+
+impl krate_doc::Source for Compiled {
+    fn read(&self, url: &str) -> Option<Vec<u8>> {
+        let path = url.strip_prefix(krate_doc::ORIGIN)?;
+        let found = self.0.iter().find(|(p, ..)| *p == path)?;
+        Some(found.1.as_bytes().to_vec())
+    }
+
+    fn compiled(&self, url: &str, source: &[u8], engine: &str) -> Option<Vec<u8>> {
+        assert!(!engine.is_empty());
+        let path = url.strip_prefix(krate_doc::ORIGIN)?;
+        let found = self.0.iter().find(|(p, ..)| *p == path)?;
+        assert_eq!(found.1.as_bytes(), source);
+        Some(found.2.clone()).filter(|c| !c.is_empty())
+    }
+}
+
+/// The modules that one imports are declared with it, and need no exports then.
+struct Nothing;
+
+impl rquickjs::loader::Resolver for Nothing {
+    fn resolve<'js>(
+        &mut self,
+        _: &rquickjs::Ctx<'js>,
+        _: &str,
+        name: &str,
+        _: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        Ok(name.to_string())
+    }
+}
+
+impl rquickjs::loader::Loader for Nothing {
+    fn load<'js>(
+        &mut self,
+        ctx: &rquickjs::Ctx<'js>,
+        name: &str,
+        _: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        rquickjs::Module::declare(ctx.clone(), name, "")
+    }
+}
+
+#[test]
+fn modules_that_were_compiled_ahead() {
+    let compile = |path: &str, source: &str| {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        runtime.set_loader(Nothing, Nothing);
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            let name = format!("{}{path}", krate_doc::ORIGIN);
+            let module = rquickjs::Module::declare(ctx, name, source).unwrap();
+            module.write(Default::default()).unwrap()
+        })
+    };
+    let main = "import { b } from './b.js'; import { c } from './c.js'; window.got = [b, c, 'source'].join();";
+    let site = Compiled(vec![
+        (
+            "/js/a.js",
+            main,
+            compile("/js/a.js", &main.replace("'source'", "'compiled ' + import.meta.url")),
+        ),
+        ("/js/b.js", "export const b = 'b';", compile("/js/b.js", "export const b = 'compiled b';")),
+        // Nothing that the engine can read: the source runs.
+        ("/js/c.js", "export const c = 'c';", b"damaged".to_vec()),
+    ]);
+    let mut options = krate_doc::Options::new("", "index.html");
+    options.source = Some(std::sync::Arc::new(site));
+    let html = format!("{DOC}<script type=module src=/js/a.js></script>");
+    let mut doc = krate_doc::Doc::load(&html, &options);
+    let mut embed = krate_script::Embed::new(true, None);
+    embed.loaded(&mut doc, None);
+    embed.tick(&mut doc);
+    let value = embed.start(&mut doc, "window.got").unwrap();
+    assert_eq!(
+        embed.value(&mut doc, &value),
+        Some(Ok("\"compiled b,c,compiled https://app.localhost/js/a.js\"".into()))
+    );
+    drop(value);
+}

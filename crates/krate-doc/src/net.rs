@@ -26,6 +26,12 @@ pub struct NetLog {
 /// block.
 pub trait Source: Send + Sync {
     fn read(&self, url: &str) -> Option<Vec<u8>>;
+
+    /// The module behind a URL as the engine of this version compiled it from
+    /// `source`, when a build did.
+    fn compiled(&self, _url: &str, _source: &[u8], _engine: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 pub struct DirProvider {

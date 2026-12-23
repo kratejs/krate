@@ -178,6 +178,12 @@ pub type ResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// runtime.
 pub trait Handler: Send + Sync + 'static {
     fn handle(self: Arc<Self>, request: Request) -> ResponseFuture;
+
+    /// A script of a page that the build compiled
+    /// (`krate_native_proto::scripts`), by the name of its file.
+    fn compiled(&self, _file: &str) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 #[cfg(test)]

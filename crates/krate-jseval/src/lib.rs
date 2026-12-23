@@ -19,6 +19,7 @@
 //! `Bundle` output API, the React default-namespace forwarding of
 //! resolve.go, and the SourceTransform/External/Plugins options.
 
+pub mod bytecode;
 mod cache;
 pub use cache::ModuleCache;
 mod compile;
