@@ -4,7 +4,7 @@
 //!
 //! Usage: cargo run -p krate-jseval --example eval_config -- <dir|config file>
 
-#[path = "../tests/support/bootstrap.rs"]
+#[path = "../tests/it/bootstrap.rs"]
 mod bootstrap;
 
 use std::path::{Path, PathBuf};
