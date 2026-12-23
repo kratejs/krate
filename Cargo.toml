@@ -106,8 +106,10 @@ opt-level = 3
 opt-level = 3
 [profile.shell.package.zlib-rs]
 opt-level = 3
-
-# Image codecs run in tests and debug builds: unoptimized, an AVIF encode
+# With fat LTO the last crate says how all are optimized: from "s", loops over
+# pixels are not vectorized in any of them. The others keep their own level.
+[profile.shell.package.krate-native-shell]
+opt-level = 3
 # Drawing on the CPU: every pixel of a frame goes through these.
 [profile.shell.package.krate-doc]
 opt-level = 3
