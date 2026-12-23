@@ -19,7 +19,10 @@ fn width(style: &str) -> f64 {
     );
     let doc = Doc::load(&html, &options);
     let b = doc.select("b").expect("an element");
-    doc.inner().get_client_bounding_rect(b).expect("a box").width
+    doc.inner()
+        .get_client_bounding_rect(b)
+        .expect("a box")
+        .width
 }
 
 #[test]
