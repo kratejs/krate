@@ -117,3 +117,8 @@ fn pages_with_other_modules_run_side_by_side() {
         check(name);
     }
 }
+
+#[test]
+fn a_page_is_copied_as_the_docs_theme_does_it() {
+    check("copy");
+}

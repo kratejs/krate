@@ -46,6 +46,9 @@ fn passage(file: &str, from: &str, to: &str) -> String {
 /// What the passages stand on.
 const SHIM: &str = r#"
 const n = globalThis[Symbol.for('krate.native')];
+// The runtime has neither; what would be freed by them lives as long as the page.
+const FinalizationRegistry = class { register() {} unregister() {} };
+const WeakRef = class { constructor(value) { this.value = value; } deref() { return this.value; } };
 const kId = Symbol('node');
 Object.defineProperty(Node.prototype, kId, { get() { return this; }, configurable: true });
 const kLocal = Symbol('local');
@@ -115,7 +118,8 @@ expose({ MutationObserver });
 }
 
 fn walker() -> String {
-    let body = passage(DOM, "// Tree walking", "class DOMImplementation");
+    let walkers = passage(DOM, "// Tree walking", "// Ranges and the selection");
+    let body = walkers + include_str!("web_range.js");
     body + r#"
 const method = (name, value) => Object.defineProperty(Document.prototype, name, { value, writable: true, configurable: true });
 method('createTreeWalker', (root, show, filter) => new TreeWalker(root, show, filter));
@@ -161,7 +165,9 @@ fn url() -> String {
 }
 
 fn net() -> String {
-    let body = passage(NET, "// Text encoding", "");
+    // Files of the user and what is dragged are not here yet.
+    let body = passage(NET, "// Text encoding", "class UserFile")
+        + &passage(NET, "class FormData", "");
     // Forms come with their own part; without it a `FormData` starts empty.
     "const defineHandlers = () => {};
 if (!String.prototype.toWellFormed) {
@@ -226,6 +232,8 @@ class SubmitEvent extends Event {
   }
 }
 const kState = Symbol('state');
+// The selection is not told to scripts yet.
+const watched = { selection: false };
 const navigateTo = (href) => n.navigate(href);
 "#;
 
@@ -252,6 +260,9 @@ for (const cls of [HTMLInputElement, HTMLOptionElement]) {
   });
 }
 globalThis[Symbol.for('krate.formEntries')] = formEntries;
+Object.defineProperty(Document.prototype, 'forms', {
+  get() { return staticList([...this.querySelectorAll('form')]); }, configurable: true,
+});
 expose({
   SubmitEvent, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOptionElement,
   HTMLSelectElement, HTMLLabelElement, HTMLFieldSetElement, HTMLFormElement,
@@ -305,6 +316,17 @@ const Image = function Image(width, height) {{
 }};
 Image.prototype = HTMLImageElement.prototype;
 expose({{ Image, HTMLImageElement }});
+"
+    )
+}
+
+fn clipboard() -> String {
+    let item = passage(NET, "class ClipboardItem", "class FormData");
+    let board = passage(WINDOW, "const refused = ", "const navigator = ");
+    format!(
+        "{item}\n{board}
+Object.defineProperty(navigator, 'clipboard', {{ value: clipboard, enumerable: true, configurable: true }});
+expose({{ ClipboardItem }});
 "
     )
 }
@@ -403,6 +425,7 @@ pub static PARTS: &[Part] = &[
             "HTMLButtonElement",
             "HTMLOptionElement",
             "HTMLLabelElement",
+            "forms",
         ],
         needs: &["web_exception", "web_url"],
         body: forms,
@@ -438,6 +461,12 @@ pub static PARTS: &[Part] = &[
         ],
         needs: &["web_exception", "web_url"],
         body: net,
+    },
+    Part {
+        name: "web_clipboard",
+        triggers: &["clipboard", "ClipboardItem"],
+        needs: &["web_exception", "web_net"],
+        body: clipboard,
     },
     Part {
         name: "web_canvas",

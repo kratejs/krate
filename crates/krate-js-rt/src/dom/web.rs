@@ -163,6 +163,34 @@ static NATIVE: &[FnInfo] = methods! {
         let size = host(cx).image_size(&url);
         Ok(if size.is_empty() { V::Undef } else { numbers(cx, &size) })
     };
+    // Text is what the host's clipboard holds.
+    "clipMayWrite" 0 |_cx, _, _| Ok(V::Bool(true));
+    "clipWrite" 1 |cx, _, args| {
+        host(cx).set_clipboard(&cx.to_string(arg(args, 0))?);
+        Ok(V::Undef)
+    };
+    "clipRead" 0 |cx, _, _| Ok(host(cx).clipboard().map_or(V::Undef, |t| cx.str(&t)));
+    "clipFormats" 0 |cx, _, _| {
+        let formats = host(cx).clipboard().map(|_| "text/plain".to_string());
+        Ok(strings(cx, formats.into_iter().collect()))
+    };
+    "clipReadFormat" 1 |cx, _, args| {
+        let text = (cx.to_string(arg(args, 0))? == "text/plain")
+            .then(|| host(cx).clipboard())
+            .flatten();
+        Ok(text.map_or(V::Undef, |t| bytes(cx, t.as_bytes())))
+    };
+    "clipWriteFormats" 2 |cx, _, args| {
+        let names = cx.array_like(arg(args, 0))?;
+        let data = cx.array_like(arg(args, 1))?;
+        for (name, data) in names.into_iter().zip(data) {
+            if cx.to_string(name)? == "text/plain" {
+                let text = String::from_utf8_lossy(&bytes_of(cx, data)?).into_owned();
+                host(cx).set_clipboard(&text);
+            }
+        }
+        Ok(V::Undef)
+    };
     "report" 1 |cx, _, args| {
         cx.exc.set(arg(args, 0));
         cx.report();
