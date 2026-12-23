@@ -14,7 +14,7 @@ use super::exports::{Export, Others, Types, exports};
 use super::inline;
 use super::{Unit, module_id};
 use crate::placement::Placement;
-use crate::project::{Project, SourceFile, is_go, is_script, names_of, relative};
+use crate::project::{Project, SourceFile, is_compiled, is_go, is_script, names_of, relative};
 
 /// A path without `.` and `..`, which need not exist.
 pub fn plain(path: &Path) -> PathBuf {
@@ -58,9 +58,9 @@ impl Place {
     }
 }
 
-/// An import of a Go file.
+/// An import of a file in Go or Rust.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GoImport {
+pub struct CompiledImport {
     pub file: PathBuf,
     /// The names that are imported, but not a default import.
     pub names: Vec<String>,
@@ -179,7 +179,8 @@ pub struct Ui<'u> {
     /// The functions that were cut out, by the id of their new module.
     pub units: BTreeMap<String, Unit>,
     pub hosts: BTreeMap<PathBuf, Imported>,
-    pub go: Vec<GoImport>,
+    pub go: Vec<CompiledImport>,
+    pub rust: Vec<CompiledImport>,
     pub errors: Vec<Diagnostic>,
 }
 
@@ -187,6 +188,7 @@ pub struct Ui<'u> {
 enum Source {
     Host(PathBuf),
     Go(usize),
+    Rust(usize),
 }
 
 impl<'u> Ui<'u> {
@@ -205,6 +207,7 @@ impl<'u> Ui<'u> {
             units: BTreeMap::new(),
             hosts: BTreeMap::new(),
             go: Vec::new(),
+            rust: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -333,15 +336,20 @@ impl<'u> Ui<'u> {
                 let locals = named
                     .map(|b| (b.local.clone(), b.imported.clone()))
                     .collect();
-                let source = if is_go(&target) {
-                    self.go.push(GoImport {
+                let source = if is_compiled(&target) {
+                    let (all, source): (_, fn(usize) -> Source) = if is_go(&target) {
+                        (&mut self.go, Source::Go)
+                    } else {
+                        (&mut self.rust, Source::Rust)
+                    };
+                    all.push(CompiledImport {
                         file: target,
                         names: imported.into_iter().filter(|n| n != "default").collect(),
                         namespace,
                         at,
                         uses: Vec::new(),
                     });
-                    Source::Go(self.go.len() - 1)
+                    source(all.len() - 1)
                 } else if self.is_host(&target) {
                     let host = self.hosts.entry(target.clone()).or_default();
                     if namespace {
@@ -386,6 +394,7 @@ impl<'u> Ui<'u> {
             for (source, locals) in names {
                 match source {
                     Source::Go(n) => self.go[n].uses.extend(used(&locals)),
+                    Source::Rust(n) => self.rust[n].uses.extend(used(&locals)),
                     Source::Host(path) => {
                         self.hosts
                             .entry(path)

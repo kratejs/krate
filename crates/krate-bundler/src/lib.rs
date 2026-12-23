@@ -67,6 +67,12 @@ pub mod sources;
 pub mod ssr;
 pub mod tiers;
 
+/// Whether a file is host code by its language. In an app a script stands in
+/// its place.
+pub(crate) fn is_host_language(path: &str) -> bool {
+    path.ends_with(".go") || path.ends_with(".rs")
+}
+
 pub use app::{
     AppConfig, AppOutput, BuiltPage, Document, Page, PageHooks, RenderedEdit, build_app,
     build_server_routes, default_document, discover_pages,

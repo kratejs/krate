@@ -111,6 +111,7 @@ pub struct NativeFlags {
     pub patch: BTreeMap<String, String>,
     /// `init --go`.
     pub go: bool,
+    pub rust: bool,
     pub browser: bool,
     pub debug_go: bool,
     pub debug_addr: String,
@@ -343,6 +344,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--uncritical" => flags.native.uncritical = true,
             "--halt" => flags.native.halt = true,
             "--go" => flags.native.go = true,
+            "--rust" => flags.native.rust = true,
             "--browser" => flags.native.browser = true,
             "--debug-go" => flags.native.debug_go = true,
             "--debug-host" => flags.native.debug_host = true,

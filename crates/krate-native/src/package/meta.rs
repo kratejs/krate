@@ -247,6 +247,7 @@ impl Meta {
     pub fn has_host(&self) -> bool {
         self.app.host_js.is_some()
             || self.app.go_host.is_some()
+            || self.app.rust_host.is_some()
             || !self.app.host_children.is_empty()
     }
 

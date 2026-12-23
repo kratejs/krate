@@ -215,6 +215,10 @@ pub fn print(root: &Path, app: &App, program: Option<&Path>) {
         let served = served([&go.funcs, &go.streams, &go.signals]);
         line("go host", &format!("{} {served}", go.binary));
     }
+    if let Some(rust) = &m.rust_host {
+        let served = served([&rust.funcs, &rust.streams, &rust.signals]);
+        line("rust host", &format!("{} {served}", rust.binary));
+    }
     if !m.workers.is_empty() {
         let names: Vec<&str> = m.workers.iter().map(|w| &*w.name).collect();
         line("workers", &names.join(", "));

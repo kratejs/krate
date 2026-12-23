@@ -12,6 +12,7 @@ use krate_renderer::client::{self, ClientModule};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage, prelude_imports};
 
 use crate::bundler::SourceTransform;
+use crate::is_host_language;
 use crate::islands::{Extracted, Island, extract};
 use crate::tiers::{Tier, TierAnalyzer, is_script};
 
@@ -1050,8 +1051,8 @@ impl ClientCompiler {
             && Path::new(path)
                 .components()
                 .any(|c| c.as_os_str() == "dist");
-        // The host code of an app in Go has a script in its place.
-        (is_script(path) || path.ends_with(".go") && self.tiers.replaces(path))
+        // The host code of an app in Go or Rust has a script in its place.
+        (is_script(path) || is_host_language(path) && self.tiers.replaces(path))
             && !path.ends_with(".d.ts")
             && !built
             && !is_vendor_file(path)
@@ -1233,7 +1234,7 @@ impl ClientCompiler {
         }
         let mut names = BTreeSet::new();
         if depth < 8
-            && (krate_ir::modules::is_source_path(path) || path.ends_with(".go"))
+            && (krate_ir::modules::is_source_path(path) || is_host_language(path))
             && let Ok(source) = self.read(path)
         {
             let found = krate_renderer::client::reactive_exports(path, &source);

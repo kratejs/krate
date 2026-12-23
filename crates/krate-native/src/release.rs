@@ -149,8 +149,10 @@ fn plan(app: &App) -> (Vec<usize>, bool) {
 
 /// What an app needs of the shell.
 pub fn parts(app: &App, manifest: &Manifest) -> Parts {
-    let go = app.code.go.as_ref();
-    let imports = |area: &str| go.is_some_and(|(_, h)| h.areas.iter().any(|a| a == area));
+    let of_go = app.code.go.iter().flat_map(|(_, h)| &h.areas);
+    let of_rust = app.code.rust.iter().flat_map(|h| &h.areas);
+    let imported: Vec<&String> = of_go.chain(of_rust).collect();
+    let imports = |area: &str| imported.iter().any(|a| *a == area);
     let permits = |area: &str| crate::capability::covers(&app.manifest.permissions, area);
     let needs = |area: &str| permits(area) || imports(area);
     Parts {
@@ -217,9 +219,11 @@ impl Making<'_> {
         }
         build.out = self.work.join(&name);
         let go = self.go(target, &build.out, &mut manifest)?;
+        let rust = self.rust(target, &build.out, &mut manifest)?;
+        let programs: Vec<(String, Vec<u8>)> = go.into_iter().chain(rust).collect();
 
         let archive = self
-            .archive(&manifest, go.as_deref())
+            .archive(&manifest, &programs)
             .map_err(|e| io_error("packing the app", &e))?;
         let program = dir.join(target.program(&file_safe(&manifest.product_name)));
         let made = std::fs::read(&shell)
@@ -291,8 +295,13 @@ impl Making<'_> {
         Ok(beside)
     }
 
-    /// Compiles the Go host, which goes into the file.
-    fn go(&self, target: &Target, work: &Path, manifest: &mut Manifest) -> Result<Option<Vec<u8>>> {
+    /// Compiles the Go host, which goes into the file. Gives its name there.
+    fn go(
+        &self,
+        target: &Target,
+        work: &Path,
+        manifest: &mut Manifest,
+    ) -> Result<Option<(String, Vec<u8>)>> {
         let (Some((go, host)), Some(spec)) = (&self.app.code.go, &mut manifest.go_host) else {
             return Ok(None);
         };
@@ -303,16 +312,39 @@ impl Making<'_> {
         let program =
             std::fs::read(&to).map_err(|e| io_error("reading the program of the Go host", &e))?;
         spec.sha256 = krate_native_embed::sha256(&program);
-        Ok(Some(program))
+        Ok(Some((spec.binary.clone(), program)))
+    }
+
+    /// The same for the Rust host.
+    fn rust(
+        &self,
+        target: &Target,
+        work: &Path,
+        manifest: &mut Manifest,
+    ) -> Result<Option<(String, Vec<u8>)>> {
+        let (Some(host), Some(spec)) = (&self.app.code.rust, &mut manifest.rust_host) else {
+            return Ok(None);
+        };
+        spec.binary = format!("rusthost/{}", target.program("krate-rusthost"));
+        let to = work.join(&spec.binary);
+        host.compile(&to, target, Purpose::Release(None))?;
+        let program =
+            std::fs::read(&to).map_err(|e| io_error("reading the program of the Rust host", &e))?;
+        spec.sha256 = krate_native_embed::sha256(&program);
+        Ok(Some((spec.binary.clone(), program)))
     }
 
     /// Packs the files of the app that the shell reads out of itself.
-    fn archive(&self, manifest: &Manifest, go: Option<&[u8]>) -> std::io::Result<Vec<u8>> {
+    fn archive(
+        &self,
+        manifest: &Manifest,
+        programs: &[(String, Vec<u8>)],
+    ) -> std::io::Result<Vec<u8>> {
         let mut pack = Packer::default();
         let json = serde_json::to_string_pretty(manifest)? + "\n";
         pack.add(MANIFEST_FILE, json.as_bytes())?;
-        if let (Some(program), Some(spec)) = (go, &manifest.go_host) {
-            pack.add(&spec.binary, program)?;
+        for (name, program) in programs {
+            pack.add(name, program)?;
         }
         let mut files = Vec::new();
         list(&self.app.dir, "", &mut files)?;

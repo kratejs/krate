@@ -6,7 +6,6 @@
 
 mod toolchain;
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,11 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub use self::toolchain::{Go, need_go};
 use crate::app::Target;
-use crate::host::bake::{self, Table};
-use crate::host::{
-    BUILD_FAILED, BUILD_VALUE, BakedCall, CLIENT, GoImport, HostCode, Kind, Used, check_call,
-    specifier,
-};
+use crate::host::compiled::{self, Asked, Evaluated};
+use crate::host::{CLIENT, CompiledImport, HostCode, Kind, specifier};
 use crate::project::Project;
 pub(crate) use crate::step::program;
 use crate::step::{self, Step};
@@ -57,14 +53,15 @@ pub struct Glue {
     pub file: PathBuf,
 }
 
-/// A Go file or package that the UI imports.
+/// A file of Go or Rust that the UI imports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Module {
     pub id: String,
     /// The file, as the UI's imports have it.
     pub import: PathBuf,
-    /// What the UI gets in the place of the file, and its declarations.
+    /// What the UI gets in the place of the file (Rust has it nowhere else than
+    /// in the build), and its declarations.
     pub stub: PathBuf,
     pub dts: PathBuf,
     /// The names the UI imports.
@@ -104,7 +101,7 @@ struct Import<'r> {
 }
 
 impl<'r> Import<'r> {
-    fn of(i: &'r GoImport) -> Self {
+    fn of(i: &'r CompiledImport) -> Self {
         Self {
             file: &i.file,
             names: &i.names,
@@ -229,7 +226,10 @@ pub fn connect(
         let stub = stub.replacen("\"@krate/app\"", &client.to_string(), 1);
         code.overlays.insert(m.import.clone(), stub);
     }
-    let (table, calls) = go.bake(project.root, &host, &code.go, out)?;
+    let hint = "a build function runs during the build; fix the error or drop //krate:build to call it at run time";
+    let (table, calls) = compiled::bake(project.root, &host.modules, &code.go, hint, |asked| {
+        go.evaluate(&host, asked, project.root, out)
+    })?;
     for (id, values) in table.0 {
         code.baked.0.entry(id).or_default().extend(values);
     }
@@ -296,7 +296,7 @@ impl Go {
     fn bind(
         &self,
         root: &Path,
-        imports: &[GoImport],
+        imports: &[CompiledImport],
         out: &Path,
     ) -> Result<GoHost, Vec<Diagnostic>> {
         let program = self.program(out)?;
@@ -346,86 +346,12 @@ impl Go {
         Err(all.collect())
     }
 
-    /// Runs the build functions with the arguments of the UI's calls.
-    fn bake(
-        &self,
-        root: &Path,
-        host: &GoHost,
-        imports: &[GoImport],
-        out: &Path,
-    ) -> Result<(Table, Vec<BakedCall>), Vec<Diagnostic>> {
-        let mut errors = Vec::new();
-        let mut calls = Vec::new();
-        // The first use of each call is where its error is shown.
-        let mut asked: BTreeMap<(String, String), &Used> = BTreeMap::new();
-        for i in imports {
-            let Some(module) = host.modules.iter().find(|m| m.import == i.file) else {
-                continue;
-            };
-            for used in i
-                .uses
-                .iter()
-                .filter(|u| module.build.contains(&u.what.name))
-            {
-                let name = &used.what.name;
-                match check_call(name, used) {
-                    Ok(arguments) => {
-                        let (id, key) = (format!("{}.{name}", module.id), bake::key(arguments));
-                        calls.push(BakedCall {
-                            file: krate_diag::paths::native(root.join(&used.at.file)),
-                            range: used.what.range.clone(),
-                            id: id.clone(),
-                            key: key.clone(),
-                        });
-                        asked.entry((id, key)).or_insert(used);
-                    }
-                    Err(e) => errors.push(*e),
-                }
-            }
-        }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        let mut table = Table::default();
-        if asked.is_empty() {
-            return Ok((table, calls));
-        }
-        let outcomes = self.evaluate(host, &asked, root, out)?;
-        for (((id, key), used), outcome) in asked.into_iter().zip(outcomes) {
-            let call = format!("{id}({})", &key[1..key.len() - 1]);
-            if !outcome.err.is_empty() {
-                let message = format!(
-                    "build function {call} failed: {} ({})",
-                    outcome.err, outcome.code
-                );
-                let hint = "a build function runs during the build; fix the error or drop //krate:build to call it at run time";
-                errors.push(used.at.error(BUILD_FAILED, message, hint));
-                continue;
-            }
-            let json = outcome.ok.map_or("null".into(), |v| v.get().to_owned());
-            match bake::refused(&json) {
-                None => table.set(&id, &key, json),
-                Some(why) => {
-                    let message =
-                        format!("the result of build function {call} cannot be baked: {why}");
-                    let hint = "return less or plainer data";
-                    errors.push(used.at.error(BUILD_VALUE, message, hint));
-                }
-            }
-        }
-        if errors.is_empty() {
-            Ok((table, calls))
-        } else {
-            Err(errors)
-        }
-    }
-
     /// Calls the functions in a Go program that links the glue, so that values
     /// go through the same conversion as in the running app.
     fn evaluate(
         &self,
         host: &GoHost,
-        asked: &BTreeMap<(String, String), &Used>,
+        asked: &Asked<'_>,
         root: &Path,
         out: &Path,
     ) -> Result<Vec<Evaluated>, Vec<Diagnostic>> {
@@ -436,18 +362,7 @@ impl Go {
         );
         let dir = out.join("bake");
         write_new(&dir.join("main.go"), &source).map_err(|e| io_error(&e))?;
-        // The key of a call is the list of its arguments, with numbers as
-        // JavaScript writes them: Go takes no 2.0 for an integer.
-        let calls: Vec<String> = asked
-            .keys()
-            .map(|(id, key)| {
-                format!(
-                    "{{\"id\":{},\"args\":{key}}}",
-                    serde_json::Value::from(&**id)
-                )
-            })
-            .collect();
-        let input = format!("[{}]", calls.join(","));
+        let input = compiled::calls(asked);
         let mut run = self.command();
         run.arg("run").arg(package(root, &dir));
         let step = Step {
@@ -586,15 +501,6 @@ impl Go {
     }
 }
 
-/// What came of a call in the evaluator.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Evaluated {
-    ok: Option<Box<serde_json::value::RawValue>>,
-    code: String,
-    err: String,
-}
-
 /// Whether a line of `go build -v` is the name of a package.
 fn is_package(line: &str) -> bool {
     let part = |c: char| c.is_ascii_alphanumeric() || "_./~-".contains(c);
@@ -618,29 +524,40 @@ fn package(root: &Path, dir: &Path) -> String {
 /// pnpm links packages with, are links then, as they were before Go 1.23.
 const DEBUG: &str = "//go:debug winsymlink=0\n//go:debug winreadlinkvolume=0\n\n";
 
-impl GoHost {
-    /// The ids of a kind, sorted.
-    pub fn ids<'h>(&'h self, kind: Kind) -> Vec<&'h str> {
-        let of_kind = |m: &'h Module| match kind {
+/// The ids of a kind in modules, sorted.
+pub(crate) fn ids(modules: &[Module], kind: Kind) -> Vec<&str> {
+    let mut all: Vec<&str> = Vec::new();
+    for m in modules {
+        let own = match kind {
             Kind::Stream => &m.streams,
             Kind::Signal => &m.signals,
             _ => &m.funcs,
         };
-        let ids = self.modules.iter().flat_map(of_kind);
-        let mut all: Vec<&str> = ids.map(|id| &**id).collect();
-        all.sort_unstable();
-        all
+        all.extend(own.iter().map(|id| &**id));
+    }
+    all.sort_unstable();
+    all
+}
+
+pub(crate) fn served(modules: &[Module]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for m in modules {
+        let ran: Vec<String> = m.build.iter().map(|b| format!("{}.{b}", m.id)).collect();
+        all.extend(m.funcs.iter().filter(|id| !ran.contains(id)));
+    }
+    all.into_iter().map(|id| &**id).collect()
+}
+
+impl GoHost {
+    /// The ids of a kind, sorted.
+    pub fn ids(&self, kind: Kind) -> Vec<&str> {
+        ids(&self.modules, kind)
     }
 
     /// The functions that the page can call: not those that ran while the app
     /// was built.
     pub fn served(&self) -> Vec<&str> {
-        let mut all = Vec::new();
-        for m in &self.modules {
-            let ran: Vec<String> = m.build.iter().map(|b| format!("{}.{b}", m.id)).collect();
-            all.extend(m.funcs.iter().filter(|id| !ran.contains(id)));
-        }
-        all.into_iter().map(|id| &**id).collect()
+        served(&self.modules)
     }
 
     fn imports(&self) -> String {
