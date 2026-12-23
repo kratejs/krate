@@ -17,10 +17,12 @@ pub type Code = for<'g> fn(Cx<'g>, &[V<'g>], V<'g>, &[V<'g>]) -> R<'g>;
 /// of built-ins have it.
 pub type Fast = for<'g> fn(Cx<'g>, &Func<'g>, In<'g>, &[V<'g>]) -> Out<'g>;
 
-#[derive(Clone, Copy)]
-pub enum Entry {
-    Fast(Fast),
-    Code(Code),
+/// Runs a function of the slower kind.
+fn forward<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+    match me.info.slow {
+        Some(f) => Out::of(f(cx, &me.env, this.v(), args)),
+        None => Out::of(Ok(V::Undef)),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +53,8 @@ impl FnKind {
 
 pub struct FnInfo {
     pub name: &'static str,
-    pub code: Entry,
+    code: Fast,
+    slow: Option<Code>,
     pub len: u8,
     pub kind: FnKind,
     /// Does not look at its arguments.
@@ -62,7 +65,8 @@ impl FnInfo {
     pub const fn new(name: &'static str, code: Code, len: u8, kind: FnKind) -> Self {
         FnInfo {
             name,
-            code: Entry::Code(code),
+            code: forward,
+            slow: Some(code),
             len,
             kind,
         }
@@ -71,7 +75,8 @@ impl FnInfo {
     pub const fn fast(name: &'static str, code: Fast, len: u8, kind: FnKind) -> Self {
         FnInfo {
             name,
-            code: Entry::Fast(code),
+            code,
+            slow: None,
             len,
             kind,
             quiet: false,
@@ -1151,10 +1156,7 @@ impl<'g> Ctx<'g> {
         if let Err(e) = self.check_stack() {
             return Out::of(Err(e));
         }
-        match func.info.code {
-            Entry::Fast(f) => f(self, func, this, args),
-            Entry::Code(f) => Out::of(f(self, &func.env, this.v(), args)),
-        }
+        (func.info.code)(self, func, this, args)
     }
 
     fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {

@@ -2105,6 +2105,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
         'a: 'e,
     {
         let items: Vec<_> = items.collect();
+        // A copy of one list.
+        if let [(Some(e), true)] = &items[..]
+            && !(self.f.co && pauses(e))
+        {
+            let v = self.expr(e).v();
+            return self.q(&format!("cx.list({v})"));
+        }
         // The list lives in the heap when an item pauses.
         let k = (self.f.co && items.iter().any(|i| i.0.is_some_and(pauses))).then(|| self.slot());
         let mut s = match k {

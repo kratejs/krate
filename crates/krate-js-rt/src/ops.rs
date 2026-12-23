@@ -136,6 +136,8 @@ impl<'g> Ctx<'g> {
             V::Num(n) => {
                 if (0.0..10.0).contains(&n) && n.fract() == 0.0 {
                     self.unit_str(b'0' as u16 + n as u16)
+                } else if let Some(d) = crate::text::Digits::of(n) {
+                    self.text(Text::Ascii(d.text().into()))
                 } else {
                     self.str(&crate::text::number(n))
                 }
@@ -232,15 +234,24 @@ impl<'g> Ctx<'g> {
 
     /// Template literals.
     pub fn concat(&'g self, parts: &[V<'g>]) -> R<'g> {
-        // Mostly pieces of ASCII: the room is known before.
-        let ascii = |p: &V<'g>| match p {
-            V::Str(s) => s.ascii(),
+        // Mostly pieces of ASCII and whole numbers: the room is known before.
+        let room = |n: Option<usize>, p: &V<'g>| match p {
+            V::Str(s) => Some(n? + s.ascii()?.len()),
+            V::Num(_) => Some(n? + 20),
             _ => None,
         };
-        let room = |n: Option<usize>, p| Some(n? + ascii(p)?.len());
         if let Some(n) = parts.iter().fold(Some(0), room) {
             let mut all = String::with_capacity(n);
-            parts.iter().filter_map(ascii).for_each(|s| all.push_str(s));
+            for p in parts {
+                match p {
+                    V::Str(s) => all.push_str(s.ascii().unwrap_or_default()),
+                    V::Num(n) => match crate::text::Digits::of(*n) {
+                        Some(d) => all.push_str(d.text()),
+                        None => all.push_str(&crate::text::number(*n)),
+                    },
+                    _ => {}
+                }
+            }
             return Ok(self.text(Text::Ascii(all.into_boxed_str())));
         }
         let mut out = Builder::default();
@@ -440,7 +451,38 @@ impl<'g> Ctx<'g> {
         Ok(IterState::Js(it, next))
     }
 
+    #[inline(always)]
     pub fn step(&'g self, it: &mut IterState<'g>) -> R<'g, Option<V<'g>>> {
+        Ok(match self.step_in(it).r()? {
+            V::Empty => None,
+            v => Some(v),
+        })
+    }
+
+    /// The next value, `Empty` at the end.
+    fn step_in(&'g self, it: &mut IterState<'g>) -> Out<'g> {
+        let next = match it {
+            IterState::Array(o, i, 1) if let Kind::Array(a) = &o.kind => {
+                *i += 1;
+                a.borrow().get(*i - 1).map(|x| x.solid())
+            }
+            IterState::Table(o, pos, last, what @ (0 | 1))
+                if let Kind::Map(m) | Kind::Set(m) = &o.kind =>
+            {
+                let e = m.borrow().after(pos, last);
+                e.map(|(k, v)| if *what == 0 { k } else { v })
+            }
+            _ => return self.step_other(it),
+        };
+        Out::of(Ok(next.unwrap_or(V::Empty)))
+    }
+
+    #[inline(never)]
+    fn step_other(&'g self, it: &mut IterState<'g>) -> Out<'g> {
+        Out::of(self.step_slow(it).map(|x| x.map_or(V::Empty, V::solid)))
+    }
+
+    fn step_slow(&'g self, it: &mut IterState<'g>) -> R<'g, Option<V<'g>>> {
         // `what` of tables and arrays: 0 is keys, 1 values, 2 both.
         let pick = |k: V<'g>, v: V<'g>, what: u8| match what {
             0 => k,
@@ -588,6 +630,15 @@ impl<'g> Ctx<'g> {
             && let Some(a) = o.array()
         {
             return Ok(a.borrow().iter().map(|v| v.solid()).collect());
+        }
+        if let V::Obj(Obj {
+            kind: Kind::Set(t), ..
+        }) = v
+        {
+            let t = t.borrow();
+            let mut out = Vec::with_capacity(t.len());
+            out.extend(t.entries().map(|e| e.0));
+            return Ok(out);
         }
         let mut it = self.iter(v)?;
         let mut out = Vec::new();

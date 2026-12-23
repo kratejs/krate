@@ -26,10 +26,23 @@ impl<'g> Slots<'g> {
             c.set(*v);
         }
         if values.len() > INLINE {
-            // SAFETY: as in `list`.
-            unsafe { *s.more.get() = values[INLINE..].iter().copied().collect() };
+            s.fill(&values[INLINE..]);
         }
         s
+    }
+
+    /// The first values of an empty list.
+    #[inline(never)]
+    fn fill(&self, rest: &[V<'g>]) {
+        let mut list: ThinVec<V<'g>> = ThinVec::with_capacity(rest.len());
+        // SAFETY: there is room for all of them, they are `Copy`, and the list
+        // is new, so it does not overlap with them.
+        unsafe {
+            list.as_mut_ptr()
+                .copy_from_nonoverlapping(rest.as_ptr(), rest.len());
+            list.set_len(rest.len());
+        }
+        *self.list_mut() = list;
     }
 
     /// The list behind the first three.

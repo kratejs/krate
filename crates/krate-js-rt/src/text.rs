@@ -10,6 +10,41 @@ pub fn text(s: &str) -> Text {
     }
 }
 
+/// The digits of a whole number, which most numbers of a page are.
+pub struct Digits([u8; 20], usize);
+
+impl Digits {
+    /// `None` when the number needs more than digits and a sign.
+    #[inline]
+    pub fn of(n: f64) -> Option<Self> {
+        let whole = n as i64;
+        // Minus zero is "0", as its whole number is.
+        if whole as f64 != n || whole.unsigned_abs() >= 1_000_000_000_000_000 {
+            return None;
+        }
+        let mut d = Digits([b'0'; 20], 20);
+        let mut left = whole.unsigned_abs();
+        loop {
+            d.1 -= 1;
+            d.0[d.1] = b'0' + (left % 10) as u8;
+            left /= 10;
+            if left == 0 {
+                break;
+            }
+        }
+        if whole < 0 {
+            d.1 -= 1;
+            d.0[d.1] = b'-';
+        }
+        Some(d)
+    }
+
+    #[inline]
+    pub fn text(&self) -> &str {
+        str::from_utf8(&self.0[self.1..]).unwrap_or_default()
+    }
+}
+
 /// `Number::toString` for radix 10.
 pub fn number(n: f64) -> String {
     if n.is_nan() {
@@ -22,11 +57,8 @@ pub fn number(n: f64) -> String {
             "-Infinity".into()
         };
     }
-    if n == 0.0 {
-        return "0".into();
-    }
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        return (n as i64).to_string();
+    if let Some(d) = Digits::of(n) {
+        return d.text().into();
     }
     // The shortest digits that read back, as "d.ddde-x".
     let e = format!("{n:e}");
@@ -207,4 +239,32 @@ pub fn radix(n: f64, radix: u32) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_numbers() {
+        for (n, text) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (7.0, "7"),
+            (-10.0, "-10"),
+            (1234567890.0, "1234567890"),
+            (999_999_999_999_999.0, "999999999999999"),
+            (-999_999_999_999_999.0, "-999999999999999"),
+            (1e15, "1000000000000000"),
+            (1e21, "1e+21"),
+            (0.5, "0.5"),
+            (-1.25, "-1.25"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (9_223_372_036_854_775_808.0, "9223372036854776000"),
+        ] {
+            assert_eq!(number(n), text);
+        }
+    }
 }

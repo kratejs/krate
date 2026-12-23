@@ -268,8 +268,12 @@ fn arg_obj<'g>(cx: Cx<'g>, args: &[V<'g>], i: usize) -> R<'g, &'g Obj<'g>> {
 
 static ARRAY: List = methods! {
     "push" 1 |cx, this, args| cx.writing(this, |a| {
-        a.borrow_mut().extend_from_slice(args);
-        num(a.borrow().len() as f64)
+        let mut a = a.borrow_mut();
+        if a.capacity() == 0 {
+            *a = Vec::with_capacity(args.len().max(4));
+        }
+        a.extend_from_slice(args);
+        num(a.len() as f64)
     });
     "pop" 0 |cx, this, _| cx.writing(this, |a| Ok(a.borrow_mut().pop().unwrap_or_default().solid()));
     "shift" 0 |cx, this, _| cx.writing(this, |a| {
