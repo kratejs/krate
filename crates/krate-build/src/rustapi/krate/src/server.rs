@@ -9,7 +9,6 @@ use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::sync::{mpsc, watch};
 
+use crate::listen::{Io, Listener, parent_gone, terminated};
 use crate::response::ResponseBody;
 use crate::{Error, IntoResponse, Request, Response, Result};
 
@@ -160,22 +160,12 @@ async fn answer(
     }
 }
 
-enum Listener {
+async fn bind() -> std::io::Result<(Listener, u16)> {
     #[cfg(unix)]
-    Unix(tokio::net::UnixListener),
-    Tcp(tokio::net::TcpListener),
-}
-
-impl Listener {
-    async fn bind() -> std::io::Result<(Listener, u16)> {
-        #[cfg(unix)]
-        if let Some(path) = std::env::var_os("KRATE_API_HOST_SOCKET") {
-            return Ok((Listener::Unix(tokio::net::UnixListener::bind(path)?), 0));
-        }
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = l.local_addr()?.port();
-        Ok((Listener::Tcp(l), port))
+    if let Some(path) = std::env::var_os("KRATE_API_HOST_SOCKET") {
+        return Ok((Listener::Unix(tokio::net::UnixListener::bind(path)?), 0));
     }
+    Listener::loopback().await
 }
 
 /// Serves until the parent process asks it to stop (SIGTERM) or is gone
@@ -204,19 +194,14 @@ pub fn serve(routes: &'static [Route], init: Option<Init>) -> ExitCode {
 }
 
 async fn run(routes: &'static [Route], init: Option<Init>, secret: &'static str) -> ExitCode {
-    let (stop, mut stopped) = watch::channel(false);
-    // A blocking read: tokio's stdin would hold the shutdown.
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-        let _ = stop.send(true);
-    });
+    let mut stopped = parent_gone();
     if let Some(init) = init
         && let Err(e) = init().await
     {
         eprintln!("  [krate] init in src/api/_state.rs failed: {e}");
         return ExitCode::FAILURE;
     }
-    let listener = match Listener::bind().await {
+    let listener = match bind().await {
         Ok((l, port)) => {
             println!("KRATE_API_HOST_READY {port}");
             let _ = std::io::stdout().flush();
@@ -235,7 +220,7 @@ async fn run(routes: &'static [Route], init: Option<Init>, secret: &'static str)
         tokio::select! {
             _ = &mut terminate => break,
             _ = stopped.changed() => break,
-            conn = accept(&listener) => match conn {
+            conn = listener.accept() => match conn {
                 Ok(io) => {
                     let (open, stopped) = (open.clone(), stopped.clone());
                     tokio::spawn(connection(io, routes, secret, stopped, open));
@@ -248,25 +233,8 @@ async fn run(routes: &'static [Route], init: Option<Init>, secret: &'static str)
     drop(open);
     let end = tokio::time::Instant::now() + Duration::from_secs(4);
     let _ = tokio::time::timeout_at(end, closed.recv()).await;
-    while crate::state::RUNNING.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    crate::state::finish(end.saturating_duration_since(tokio::time::Instant::now())).await;
     ExitCode::SUCCESS
-}
-
-trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Io for T {}
-
-async fn accept(l: &Listener) -> std::io::Result<Box<dyn Io>> {
-    Ok(match l {
-        #[cfg(unix)]
-        Listener::Unix(l) => Box::new(l.accept().await?.0),
-        Listener::Tcp(l) => {
-            let s = l.accept().await?.0;
-            let _ = s.set_nodelay(true);
-            Box::new(s)
-        }
-    })
 }
 
 async fn connection(
@@ -287,21 +255,4 @@ async fn connection(
         _ = stopped.changed() => conn.as_mut().graceful_shutdown(),
     }
     let _ = conn.await;
-}
-
-#[cfg(unix)]
-async fn terminated() {
-    use tokio::signal::unix::{SignalKind, signal};
-    match signal(SignalKind::terminate()) {
-        Ok(mut s) => {
-            s.recv().await;
-        }
-        Err(_) => std::future::pending().await,
-    }
-}
-
-/// Elsewhere the parent closes stdin.
-#[cfg(not(unix))]
-async fn terminated() {
-    std::future::pending().await
 }

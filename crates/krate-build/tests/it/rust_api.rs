@@ -48,9 +48,9 @@ fn the_handler_crate_passes_its_tests() {
     if !cargo_ready() {
         return;
     }
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rustapi/krate");
     let t = tempfile::tempdir().unwrap();
-    let manifest = std::fs::read_to_string(from.join("Cargo.toml.in")).unwrap();
+    krate_build::cargo::write_crate(t.path()).unwrap();
+    let manifest = std::fs::read_to_string(t.path().join("Cargo.toml")).unwrap();
     write(
         t.path(),
         "Cargo.toml",
@@ -58,14 +58,8 @@ fn the_handler_crate_passes_its_tests() {
             "{manifest}\n[dev-dependencies]\ntokio = {{ version = \"1\", features = [\"macros\"] }}\n[workspace]\n"
         ),
     );
-    for e in std::fs::read_dir(from.join("src")).unwrap().flatten() {
-        let name = e.file_name().into_string().unwrap();
-        write(
-            t.path(),
-            &format!("src/{name}"),
-            &std::fs::read_to_string(e.path()).unwrap(),
-        );
-    }
+    cargo(t.path(), &["test", "--quiet", "--features", "native"]);
+    // Each use alone.
     cargo(t.path(), &["test", "--quiet"]);
 }
 
@@ -93,7 +87,11 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
         "libs/greet/src/lib.rs",
         "pub fn hi() -> &'static str { \"hi\" }\n",
     );
-    write(&root, "src/api/_text.rs", "pub fn hi() -> &'static str { greet::hi() }\n");
+    write(
+        &root,
+        "src/api/_text.rs",
+        "pub fn hi() -> &'static str { greet::hi() }\n",
+    );
     write(
         &root,
         "src/api/users/[id].rs",
@@ -109,7 +107,11 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
     assert!(built.compiled && built.binary.is_file());
     for f in ["libs/greet/src/lib.rs", "src/api/users/[id].rs"] {
         let p = f.split('/').fold(root.clone(), |p, s| p.join(s));
-        assert!(built.inputs.contains(&p), "{f} is not in {:?}", built.inputs);
+        assert!(
+            built.inputs.contains(&p),
+            "{f} is not in {:?}",
+            built.inputs
+        );
     }
     let m = rustapi::load_manifest(&root, Profile::Dev).unwrap();
     assert_eq!(m.routes[0].pattern, "/api/users/[id]");
@@ -133,4 +135,74 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
     assert!(d[0].file.ends_with("[id].rs"), "{d:?}");
     assert_eq!(d[0].line, 1);
     assert!(d[0].message.contains("a handler cannot return"), "{d:?}");
+}
+
+/// The generated package has a `lib.rs` and a `main.rs`, and folders of routes
+/// may have these names too.
+#[test]
+fn folders_and_files_named_like_the_roots_of_the_package() {
+    if !cargo_ready() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = krate_diag::paths::canonicalize(t.path()).unwrap();
+    let get = "pub async fn GET() -> &'static str { crate::lib::_shared::name() }\n";
+    for route in ["lib/index", "lib/deep/[id]", "main/a", "lib", "main"] {
+        if !route.contains('/') {
+            // `lib.rs` beside `lib/index.rs` would serve the same route.
+            write(&root, &format!("src/api/v1/{route}.rs"), get);
+            continue;
+        }
+        write(&root, &format!("src/api/{route}.rs"), get);
+    }
+    write(
+        &root,
+        "src/api/lib/_shared.rs",
+        "pub fn name() -> &'static str { \"shared\" }\n",
+    );
+    write(&root, "src/api/other.rs", get);
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    match rustapi::compile(&plan, Profile::Dev, None) {
+        Ok(b) => assert_eq!(b.routes, 6),
+        Err(CompileError::Failed(d)) => panic!("{}", krate_diag::format_diagnostics(&d)),
+        Err(CompileError::Cancelled) => panic!("cancelled"),
+    }
+    // One file alone, at the top.
+    std::fs::remove_dir_all(root.join("src/api")).unwrap();
+    write(&root, "src/api/lib.rs", "pub fn GET() {}\n");
+    write(&root, "src/api/main.rs", "pub fn GET() {}\n");
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    assert!(rustapi::compile(&plan, Profile::Dev, None).is_ok());
+}
+
+/// The forms that the page on Rust API routes shows, as somebody has them in a
+/// project: a change of the crate must not break them.
+#[test]
+fn what_the_docs_show_compiles() {
+    if !cargo_ready() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = krate_diag::paths::canonicalize(t.path()).unwrap();
+    write(&root, "src/api/docs.rs", include_str!("data/docs_route.rs"));
+    write(
+        &root,
+        "src/api/_state.rs",
+        "pub struct State { pub db: u64 }\npub async fn init() -> krate::Result<State> {\n    let db = std::env::var(\"NOPE\").map_or(1, |v| v.len() as u64);\n    Ok(State { db })\n}\n",
+    );
+    // A project's own choice of features: the crate has what it needs itself.
+    write(
+        &root,
+        "Cargo.toml",
+        &rustapi::STARTER.replace(
+            "features = [\"fs\", \"io-util\", \"macros\", \"sync\", \"time\"]",
+            "features = [\"time\"]",
+        ),
+    );
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    match rustapi::compile(&plan, Profile::Dev, None) {
+        Ok(b) => assert!(b.warnings.is_empty(), "{:?}", b.warnings),
+        Err(CompileError::Failed(d)) => panic!("{}", krate_diag::format_diagnostics(&d)),
+        Err(CompileError::Cancelled) => panic!("cancelled"),
+    }
 }

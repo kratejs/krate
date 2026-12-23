@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use super::desk::Desk;
 use super::{blocking, encode, func};
+use crate::child::Death;
 use crate::registry::Registration;
 use crate::reports::{Report, Reports, Summary};
 use crate::shell::log;
@@ -117,6 +118,29 @@ impl CrashArea {
             Err(e) => log(format_args!("the report of a crash: {e}")),
         }
         self.desk.crash_events.publish(&told);
+    }
+
+    /// Reports a program of host code that ended by itself.
+    pub fn host_died(&self, death: &Death) {
+        let mut lines = death.words.lines().filter(|l| !l.trim().is_empty());
+        // What the runtime says, or else the last line of all.
+        let told = |l: &&str| l.trim().starts_with("thread '");
+        let first = lines.clone().find(told).or_else(|| lines.next_back());
+        let report = Report {
+            kind: "fatal".into(),
+            reason: match first {
+                Some(line) => line.trim().into(),
+                None => format!("the program ended with the code {}", death.code),
+            },
+            process: "host".into(),
+            stack: death.words.clone(),
+            ..Report::default()
+        };
+        log(format_args!("the Rust host has ended: {}", report.reason));
+        match self.reports.write(report, SystemTime::now()) {
+            Ok(written) => self.tell(vec![written]),
+            Err(e) => log(format_args!("the report of a crash: {e}")),
+        }
     }
 
     fn tell(&self, new: Vec<Summary>) {

@@ -6,6 +6,7 @@
 //! app/dist/            the UI
 //! app/host/            TypeScript host code and workers
 //! app/gohost/          the Go host
+//! app/rusthost/        the Rust host
 //! app/extensions/
 //! ```
 
@@ -30,10 +31,13 @@ use crate::capability::Needs;
 use crate::features::{self, Uses};
 use crate::go::Purpose;
 use crate::project::is_script;
-use crate::{Code, Project, lean};
+use crate::{Before, Code, Project, lean};
 
 /// The output of native builds below the root.
 pub const OUT: &str = "dist-native";
+/// Is in an app directory until its manifest is written. A build that failed,
+/// such as one whose host code does not compile, leaves it for the next one.
+pub(crate) const UNFINISHED: &str = ".krate-unfinished";
 const TARGET: &str = "KR7204";
 const FAILED: &str = "KR7192";
 
@@ -44,8 +48,8 @@ pub struct Build {
     pub out: PathBuf,
     pub target: Target,
     pub verbose: bool,
-    /// Leaves out the programs that are compiled for a target: the Go host and
-    /// the workers. A release makes them for each.
+    /// Leaves out the programs that are compiled for a target: the Go and Rust
+    /// hosts and the workers. A release makes them for each.
     pub pages_only: bool,
     /// Set by `krate native dev` and `test`.
     pub develop: Option<Develop>,
@@ -56,7 +60,7 @@ pub struct Build {
 pub struct Develop {
     /// Where debuggers attach to the host children, one after the other.
     pub inspect: Vec<String>,
-    /// Compiles the Go host for a debugger.
+    /// Compiles the Go and Rust hosts for a debugger.
     pub debug_go: bool,
 }
 
@@ -131,14 +135,17 @@ pub(crate) fn check_out(app: &Path) -> Result<(), Vec<Diagnostic>> {
     let Ok(entries) = std::fs::read_dir(app) else {
         return Ok(());
     };
-    // A build that failed left nothing but the UI.
+    // A build that failed early left nothing but the UI.
     let ours =
         |name: &std::ffi::OsStr| name == "dist" || name.to_string_lossy().starts_with(".dist.");
     let mut other = entries
         .flatten()
         .map(|e| e.file_name())
         .filter(|n| !ours(n));
-    if app.join(MANIFEST_FILE).is_file() || other.next().is_none() {
+    let begun = [MANIFEST_FILE, UNFINISHED]
+        .iter()
+        .any(|f| app.join(f).is_file());
+    if begun || other.next().is_none() {
         return Ok(());
     }
     let message = format!("{} exists and is no app directory", app.display());
@@ -176,7 +183,7 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
     let project = Project::read(&root, &config);
     let native = effective(&config);
     let bundler = RolldownBundler;
-    let code = Code::read(&project, &bundler, options.verbose, None)?;
+    let code = Code::read(&project, &bundler, options.verbose, Before::default())?;
     let mut warnings = code.host.warnings.clone();
     let needs = options.develop.is_none().then(|| {
         warnings.extend(lean::check(&project, &code.placement));
@@ -208,6 +215,10 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
             kept: options.pages_only,
             ..manifest::GoBinary::default()
         },
+        rust: manifest::GoBinary {
+            kept: options.pages_only,
+            ..manifest::GoBinary::rust()
+        },
         notes: Vec::new(),
         warnings,
     };
@@ -231,7 +242,7 @@ pub(crate) fn build_without_ui(
     project: &Project<'_>,
     code: &Code,
     options: &Build,
-    go: manifest::GoBinary,
+    [go, rust]: [manifest::GoBinary; 2],
 ) -> Result<(Manifest, Vec<String>), Vec<Diagnostic>> {
     let (app, native) = (options.app(), effective(project.config));
     let texts = project.files.iter().filter(|f| is_script(&f.path));
@@ -245,6 +256,7 @@ pub(crate) fn build_without_ui(
         code,
         uses: &uses,
         go,
+        rust,
         notes: Vec::new(),
         warnings: Vec::new(),
     };
@@ -261,7 +273,7 @@ fn fail(errors: Vec<Diagnostic>) -> Result<(), Vec<Diagnostic>> {
     }
 }
 
-/// How a Go host is compiled in a build.
+/// How a Go or Rust host is compiled in a build.
 fn purpose(build: &Build) -> Purpose<'_> {
     match &build.develop {
         Some(d) if d.debug_go => Purpose::Debug,

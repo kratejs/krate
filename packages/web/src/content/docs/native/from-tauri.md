@@ -18,10 +18,11 @@ unchanged.
 
 The differences are in the native side and the tooling:
 
-- The native side is **Go** (or TypeScript on an embedded QuickJS, Node, Bun or
-  Deno), not Rust. The shell is written in Rust, but it is compiled ahead and an
-  app cannot link crates into it; port the code to Go, or run it as a separate
-  program.
+- The native side can stay in **Rust**: a command becomes a public function of a
+  `.rs` file that the page imports ([Rust host code](/docs/native/rust-host/)), and
+  your crates keep working. Go and TypeScript are there too. The shell is compiled
+  ahead, so host code is a program of its own beside it, without `AppHandle` or
+  access to the windows of `tao` and `wry`; it calls the shell with `krate::sdk`.
 - The UI is TSX compiled by Krate, prerendered to static HTML with a small signal
   runtime, not an arbitrary frontend served by a dev server. A React, Vue or
   Svelte frontend has to be rewritten as Krate pages (or kept as a web app and
@@ -43,18 +44,18 @@ desktop pieces, `krate native test` for tests. The repository example is
 
 | Tauri v2 | Krate Native |
 |----------|--------------|
-| Rust core (`src-tauri/src`) | **Host code**: Go (`.go` files, always host code) or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Go host code](/docs/native/go-host/)) |
-| `#[tauri::command]` and `invoke()` | An exported Go function or host function; the page imports and calls it |
+| Rust core (`src-tauri/src`) | **Host code**: Rust or Go (`.rs` and `.go` files, always host code) or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Rust host code](/docs/native/rust-host/), [Go host code](/docs/native/go-host/)) |
+| `#[tauri::command]` and `invoke()` | A `pub fn` in Rust, an exported Go function or a host function; the page imports and calls it |
 | `invoke_handler(generate_handler![...])` | Nothing. Exported functions of host modules the UI imports are registered by the build. |
 | Events (`emit`, `listen`, `emit_to`) | A host **signal** for state, a host **stream** for a sequence, `view.post` between views; see [Events](#events-and-channels) |
-| `tauri::ipc::Channel` | A stream: a Go function that returns `<-chan T`, or a TypeScript `async function*` |
-| `State<T>`, `app.manage()` | Package-level variables in Go (guard them with a mutex); module-level variables in TypeScript host code |
-| `AppHandle`, `Manager` | Package functions: `window.Open`, `menu.SetApp`, `app.Quit` ... in Go; `@krate/app/<area>` in the UI |
+| `tauri::ipc::Channel` | A stream: a Rust function that returns `impl Stream<Item = T>`, a Go function that returns `<-chan T`, or a TypeScript `async function*` |
+| `State<T>`, `app.manage()` | `krate::state::<T>()` with an `init` in `src/_state.rs`, or a `static`, in Rust; package-level variables in Go (guard them with a mutex); module-level variables in TypeScript host code |
+| `AppHandle`, `Manager` | Package functions: `window.Open`, `menu.SetApp`, `app.Quit` ... in Go; `krate::sdk::window::open` ... in Rust; `@krate/app/<area>` in the UI |
 | Webview window labels (`main`) | Window ids: the first window is `main`; `open()` returns a handle with the new id |
 | `WebviewWindow` | A window; extra webviews in a window are [views](/docs/native/views/) |
 | `tauri.conf.json` | The `native` block of `krate.config.ts` ([The native config block](/docs/native/#the-native-config-block)) |
 | Capabilities and permissions (`capabilities/*.json`) | [Derived permissions](/docs/native/release/#derived-permissions) plus an optional allowlist, `native.permissions`, and per-window `permissions` |
-| Plugins (crates with guest JS bindings) | The built-in SDK areas, and [Go host code](/docs/native/go-host/) for what they do not have. Plugins of its own are [missing](/docs/native/plugins/) |
+| Plugins (crates with guest JS bindings) | The built-in SDK areas, and host code in [Rust](/docs/native/rust-host/) or [Go](/docs/native/go-host/) for what they do not have. Plugins of its own are [missing](/docs/native/plugins/) |
 | Sidecars (`externalBin`) | Go host code starting a program with `os/exec`, or a [worker](/docs/native/processes/#workers) for programs that speak the host child protocol |
 | `tauri dev` | `krate native dev` ([Development](/docs/native/dev/)) |
 | `tauri build` | `krate native build`, `krate native package` ([Packaging](/docs/native/packaging/)) |
@@ -108,9 +109,9 @@ export async function addTask(title: string): Promise<Task> { /* ... */ }
 | Tauri | Krate Native |
 |-------|--------------|
 | Arguments as one object of named fields | Positional arguments; a struct or object for several values |
-| `Result<T, E>` with `E: Serialize` | `(T, error)` in Go; a thrown `Error` in TypeScript. The page receives a rejected `KrateError` with a `code`, a `message` and optional `data`; `krate.Errorf(code, ...)` sets the code |
+| `Result<T, E>` with `E: Serialize` | The same in Rust, with `krate::Error` for a code and data; `(T, error)` in Go; a thrown `Error` in TypeScript. The page receives a rejected `KrateError` with a `code`, a `message` and optional `data`; `krate.Errorf(code, ...)` sets the code |
 | `async fn` command | Every call is already asynchronous in the page |
-| `serde` types | Go structs map to objects (honoring `json` tags), slices to arrays, `map[string]T` to records, `[]byte` to `Uint8Array`, `time.Time` to `Date`, pointers to `T \| null` |
+| `serde` types | The same types in Rust, with their attributes. Go structs map to objects (honoring `json` tags), slices to arrays, `map[string]T` to records, `[]byte` to `Uint8Array`, `time.Time` to `Date`, pointers to `T \| null` |
 | Generated bindings (`tauri-specta`) | Generated for you: `.krate/native/types/*.d.ts` |
 | `window: tauri::Window` parameter | An optional first parameter `ctx krate.Ctx`; it identifies the calling window |
 | Command in a plugin | An exported function of [Go host code](/docs/native/go-host/) |
@@ -126,7 +127,7 @@ a handler or an effect sets.
 
 | Tauri | Krate Native |
 |-------|--------------|
-| `app.emit("count", n)` to all windows, `listen("count", fn)` | A host signal: `var Count = krate.NewSignal(0)` and `Count.Set(n)` in Go, `hostSignal(0)` in TypeScript. The page reads `Count()`, which is tracked like a runtime signal, and updates when the host sets a new value. Before the first value arrives a signal reads as `undefined`. |
+| `app.emit("count", n)` to all windows, `listen("count", fn)` | A host signal: `pub static COUNT: Signal<u32> = Signal::new(0)` and `COUNT.set(n)` in Rust, `var Count = krate.NewSignal(0)` and `Count.Set(n)` in Go, `hostSignal(0)` in TypeScript. The page reads `Count()`, which is tracked like a runtime signal, and updates when the host sets a new value. Before the first value arrives a signal reads as `undefined`. |
 | A stream of events | A stream: Go `func Watch(ctx krate.Ctx) <-chan int`, TypeScript `async function*`. The page consumes it with `for await`, and stops by breaking out or aborting. |
 | `emit_to("label", ...)` to one window | None for host-to-one-window pushes. Signals are shared. Between views use [`view.post`](/docs/native/views/#messages) (`from` is set by the shell); a message from host code has `from` `""`. |
 | `window.emit` from page to page | `view.post(data)` to another view, or a [port](/docs/native/processes/#message-ports) |
@@ -209,10 +210,10 @@ its permission rejects with `permission_denied` and `data.permission`.
 | Menu (`MenuBuilder`) | `setApp(items)`, `popup`, `setContextMenu` from `@krate/app/menu`; no predefined items, so write Edit entries yourself |
 | Window API (`getCurrentWindow()`) | `main()`, `get(id)`, `open()` from `@krate/app/window` |
 | Webview printing, zoom, find | `@krate/app/page`; `@krate/app/downloads`; `@krate/app/cookies` |
-| Custom plugin in Rust | Port it to [Go host code](/docs/native/go-host/), or run it as a [worker process](/docs/native/processes/). [Native plugins](/docs/native/plugins/) are missing |
+| Custom plugin in Rust | Move its commands into [Rust host code](/docs/native/rust-host/), or run it as a [worker process](/docs/native/processes/). [Native plugins](/docs/native/plugins/) are missing |
 
 A Tauri plugin has a Rust half (commands, permissions TOML) and a guest
-JavaScript half. In Krate the first is Go host code in the app or in a Go module
+JavaScript half. In Krate the first is Rust or Go host code in the app or in a Go module
 it requires, and the second is generated from its exported functions. There is no
 permission for each command: host code belongs to the app.
 
@@ -244,7 +245,7 @@ permission for each command: host code belongs to the app.
 | `plugins.updater.pubkey`, `endpoints` | `native.updater.publicKey`, `url` |
 | `plugins.deep-link.desktop.schemes` | `native.deepLinks` |
 | file associations (`bundle.fileAssociations`) | `native.fileAssociations` |
-| Cargo features, `Cargo.toml` | `go.mod` (needs `github.com/kratejs/krate/packages/native`) |
+| Cargo features, `Cargo.toml` | The `Cargo.toml` in the root of the project for Rust host code; for Go `go.mod` (needs `github.com/kratejs/krate/packages/native`) |
 
 Krate warns about config keys it does not know, so a pasted `tauri.conf.json`
 section shows up at once. Memory is configured separately (`native.memory`:
@@ -306,12 +307,12 @@ or as a final Tauri release that opens a download page.
 | universal macOS | `--target darwin/universal` |
 | Mac App Store | `--target mas` ([Stores](/docs/native/distribution/#mac-app-store)) |
 | Microsoft Store | `msix-store` |
-| cross-compilation | `krate native build --release --target <os>/<arch>` downloads the shell of that platform, and Go cross-compiles Go host code; formats that need a platform tool still need it |
+| cross-compilation | `krate native build --release --target <os>/<arch>` downloads the shell of that platform, and Go cross-compiles Go host code; Rust host code needs the rustup target and a linker for the platform, so build it there; formats that need a platform tool still need it |
 | signing and notarization | `krate native sign`, `notarize`, `package --sign --notarize` ([Signing](/docs/native/signing/)) |
 
 A release is one executable with the app embedded (`krate native build
 --release`), or the prebuilt `krate-shell` renamed to the product name with an
-`app/` directory next to it. A TypeScript-only app needs no Go toolchain to build
+`app/` directory next to it. A TypeScript-only app needs no Go or Rust toolchain to build
 or package once a shell is available (`@krate/core-<platform>` packages ship one).
 
 ## Testing and debugging
@@ -320,15 +321,15 @@ or package once a shell is available (`@krate/core-<platform>` packages ship one
 |-------|--------------|
 | `tauri-driver` with WebdriverIO or Selenium (Linux and Windows) | `krate native test` (Linux, macOS, Windows) with `launch()` from `@krate/app/driver` and Node's test runner |
 | `mockIPC`, `mockWindows` | Call the real app; `page.call("src/lib/tasks.Add", ...)` calls a host function or an SDK id as the page would. Inject tray, menu and shortcut events with `app.emit` |
-| `cargo test` for commands | `go test` for Go host code; the shell loads the same package |
+| `cargo test` for commands | `cargo test` with the project's `Cargo.toml` for Rust host code, `go test` for Go host code; the shell loads the same package |
 | Right-click, Inspect Element / `devtools` feature | F12 or Ctrl+Shift+I (Cmd+Option+I) in dev builds; `native.debug: true` for release |
 | `RUST_BACKTRACE`, `lldb` | `krate native dev --debug-go` runs the Go host under Delve; `--debug-host` attaches the Node inspector |
-| Hot reload of the frontend | The same, and Go and TypeScript host code reload in place |
+| Hot reload of the frontend | The same, and Go, Rust and TypeScript host code reload in place |
 
 ## Things that are different
 
-- **No Rust.** Port commands to Go (typed, compiled into the shell in a release)
-  or TypeScript. Crates have no equivalent; most have a Go library.
+- **Rust beside the shell, not in it.** Commands and crates move over, but code
+  that uses `tauri::`, `tao` or `wry` has to call `krate::sdk` instead.
 - **Prerendered TSX pages, not an arbitrary frontend.** There is no
   `frontendDist`. Server rendering, API routes, middleware and server actions
   are errors in a native build.
@@ -354,11 +355,11 @@ or package once a shell is available (`@krate/core-<platform>` packages ship one
 ## Migration checklist
 
 1. Run `krate native init` and move your UI into `src/pages`.
-2. For every `#[tauri::command]`, write a Go function or a TypeScript host function
-   with the same behavior; replace each `invoke` with an import.
+2. For every `#[tauri::command]`, make it a `pub fn` of a `.rs` file below `src` (or port it
+   to Go or TypeScript); replace each `invoke` with an import.
 3. Replace `emit`/`listen` with host signals and streams.
-4. Replace plugin calls using the [plugin table](#plugins); port custom plugins to
-   Go host code.
+4. Replace plugin calls using the [plugin table](#plugins); move custom plugins into
+   host code.
 5. Move `tauri.conf.json` values into `native` in `krate.config.ts`.
 6. Run `krate native check` and set `native.permissions` to the reviewed list.
 7. Decide how each sidecar runs ([Sidecars](#sidecars)).

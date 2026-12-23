@@ -9,7 +9,16 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
+  the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
+  ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
 - Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
+
+### Changed
+
+- A folder named `lib` or `main` in `src/api`, and a `Cargo.toml` with its own `tokio` features, no longer break
+  Rust API routes. `krate native build` goes on after a build whose host code did not compile.
+- `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
 
 ### Fixed
 
@@ -20,6 +29,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   that wait is no longer part of an API route's `maxDuration`.
 - Native apps on Windows keep a cookie that a remote page set right before its window was released and shown again.
 - Native apps on Linux run a script that is sent to a window while its page is still coming back.
+- Native apps on Windows: the zoom of a window, and a search in it, right after it was opened were refused.
 
 ## 0.7.0-alpha.4 (2026-12-23)
 

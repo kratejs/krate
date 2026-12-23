@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Project;
 use crate::app::{Lookup, Target, effective};
 use crate::placement::{self, Source};
+use crate::rusthost::MIN_RUST;
 use crate::step::program;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -51,6 +52,7 @@ pub struct Report {
 #[derive(Debug, Clone, Default)]
 pub struct Needs {
     pub go_host: bool,
+    pub rust_host: bool,
     /// `native.host.runtime` and `native.host.version`.
     pub runtime: String,
     pub version: String,
@@ -67,10 +69,12 @@ impl Needs {
         let native = effective(project.config);
         let modules = placement::analyze(project).modules;
         let go = |m: &crate::HostModule| m.whole == Some(Source::GoFile);
+        let rust = |m: &crate::HostModule| m.whole == Some(Source::RustFile);
         let mut islands: Vec<String> = native.host.islands.iter().map(|(_, r)| r.clone()).collect();
         islands.sort();
         Self {
             go_host: modules.iter().any(go),
+            rust_host: modules.iter().any(rust),
             runtime: native.host.runtime.clone(),
             version: native.host.version.clone(),
             islands,
@@ -187,6 +191,7 @@ pub fn run(needs: &Needs, machine: &dyn Machine) -> Report {
         items: Vec::new(),
     };
     checker.go();
+    checker.rust();
     checker.shell();
     checker.runtimes();
     checker.packaging();
@@ -248,6 +253,41 @@ impl Checker<'_> {
             format!("{detail}; {why}"),
             "",
         );
+    }
+
+    fn rust(&mut self) {
+        let why = if self.needs.rust_host {
+            "the app has Rust host code, which is compiled with cargo"
+        } else {
+            "only Rust host code needs it, and the app has none"
+        };
+        let (missing, hint) = if self.needs.rust_host {
+            (Status::Fail, "install Rust from https://rustup.rs")
+        } else {
+            (Status::Skip, "")
+        };
+        let Some(path) = self.machine.program("cargo") else {
+            let detail = format!("not found on PATH; {why}");
+            return self.add("toolchain", "Rust", missing, detail, hint);
+        };
+        let said = self.machine.output(&path, &["--version"]);
+        let shown = path.display();
+        let (status, detail, hint) = match &said {
+            Ok(text) => {
+                let found = version(text);
+                let mut numbers = found.split('.').map(|n| n.parse().unwrap_or(0));
+                let have = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+                let (major, minor) = MIN_RUST;
+                if have < MIN_RUST {
+                    let detail = format!("{found} ({shown}) is older than {major}.{minor}; {why}");
+                    (missing, detail, "run `rustup update stable`")
+                } else {
+                    (Status::Ok, format!("{found} ({shown}); {why}"), "")
+                }
+            }
+            Err(e) => (missing, format!("{shown} does not run: {e}; {why}"), hint),
+        };
+        self.add("toolchain", "Rust", status, detail, hint);
     }
 
     fn shell(&mut self) {

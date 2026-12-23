@@ -41,8 +41,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What lines of the shell start with that tell where they are from.
-const TAGS: [&str; 7] = [
+const TAGS: [&str; 8] = [
     "[gohost] ",
+    "[rusthost] ",
     "[host] ",
     "[node] ",
     "[bun] ",

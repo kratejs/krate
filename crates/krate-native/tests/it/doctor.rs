@@ -31,6 +31,7 @@ impl Machine for Fake {
     fn output(&self, program: &Path, args: &[&str]) -> Result<String, String> {
         match (&*program.to_string_lossy().replace('\\', "/"), args) {
             ("/bin/go", ["version"]) => Ok("go version go1.26.1 linux/amd64\n".into()),
+            ("/bin/cargo", ["--version"]) => Ok("cargo 1.90.0 (840b83a10 2025-07-30)\n".into()),
             ("/bin/node", ["--version"]) => Ok("v22.4.1\n".into()),
             ("/bin/deno", ["--version"]) => Ok("deno 2.1.4 (stable)\nv8 13\n".into()),
             ("/shell", ["--doctor"]) => Ok(REPORT.into()),
@@ -82,6 +83,7 @@ fn an_app_without_wishes_needs_only_the_shell() {
 fn what_the_config_asks_for_is_required() {
     let needs = Needs {
         go_host: true,
+        rust_host: true,
         runtime: "node".into(),
         version: "22".into(),
         islands: vec!["deno".into(), "node".into()],
@@ -90,15 +92,17 @@ fn what_the_config_asks_for_is_required() {
     };
     assert_eq!(
         run(&needs, &PLAIN).missing(),
-        ["Go", "node", "deno", "appimagetool"]
+        ["Go", "Rust", "node", "deno", "appimagetool"]
     );
     let has = Fake {
-        programs: &["go", "node", "deno", "appimagetool"],
+        programs: &["go", "cargo", "node", "deno", "appimagetool"],
         ..PLAIN
     };
     assert_eq!(run(&needs, &has).missing(), Vec::<&str>::new());
     let (_, go) = status(&needs, &has, "Go");
     assert!(go.starts_with("go1.26.1 ("), "{go}");
+    let (_, rust) = status(&needs, &has, "Rust");
+    assert!(rust.starts_with("1.90.0 ("), "{rust}");
     let (_, deno) = status(&needs, &has, "deno");
     assert!(deno.starts_with("2.1.4 ("), "{deno}");
 

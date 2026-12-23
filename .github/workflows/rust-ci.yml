@@ -132,7 +132,7 @@ jobs:
         run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox rpm'
 
       - name: Install NSIS
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $dir = 'C:\Program Files (x86)\NSIS'
@@ -152,6 +152,18 @@ jobs:
           display=
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display node scripts/rust-native-smoke.mjs "$KRATE_BIN"
+
+      - name: Develop, build and release an app with Rust host code
+        if: ${{ !cancelled() }}
+        timeout-minutes: 50
+        env:
+          KRATE_NATIVE_GUI: "1"
+          # Host code and API routes compile the same crates.
+          KRATE_RUST_API_TARGET_DIR: ${{ runner.temp }}/rust-host-target
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display node scripts/rust-native-host.mjs "$KRATE_BIN"
 
       # The docs site has over 140 pages, workspace packages and 3D scenes.
       - name: Build the docs site

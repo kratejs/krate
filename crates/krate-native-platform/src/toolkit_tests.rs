@@ -512,14 +512,28 @@ fn a_webview_may_come_late() {
     let answer = Box::new(move |p: Result<Picture>| told.send(p.is_ok()).expect("a listener"));
     app.core.capture(view, false, answer).expect("asked");
     assert!(drawn.try_recv().is_err());
+    // A zoom is kept for it, and a search waits for the page.
+    assert_eq!(app.core.zoom(view), Ok(1.0));
+    app.core.set_zoom(view, 1.5).expect("kept");
+    assert_eq!(app.core.zoom(view), Ok(1.5));
+    let options = FindOptions::default();
+    app.core.find(view, "first", options).expect("kept");
+    app.core.stop_find(view).expect("dropped");
+    app.core.find(view, "second", options).expect("kept");
+    app.core.find(view, "word", options).expect("kept");
     app.core.webview_ready(view, Ok(7));
+    assert_eq!(app.core.native.zoomed.borrow().get(&7), Some(&1.5));
+    app.core.set_zoom(view, 1.0).expect("a webview");
     app.did(&["place 7 0 0 900 600", "load 7 /other"]);
     assert!(drawn.try_recv().is_err());
     app.core.page_loaded(view);
     assert!(drawn.try_recv().is_ok());
     app.core.eval(view, "late()").expect("run");
-    app.did(&["run 7 early()", "run 7 late()"]);
-    app.told(&["Navigated v1 /other"]);
+    app.did(&["run 7 early()", "find word 7 true", "run 7 late()"]);
+    let found = format!(
+        "Find(FindEvent {{ view: {view:?}, text: \"word\", matches: 3, active: 1, last: true }})"
+    );
+    app.told(&[&found, "Navigated v1 /other"]);
     // One too many, and one for a view that is gone.
     app.core.webview_ready(view, Ok(8));
     let side = app.core.add_view(w, on_the_right(view)).expect("a view");

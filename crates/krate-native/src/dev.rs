@@ -26,8 +26,8 @@ use self::shell::Shell;
 use crate::app::manifest::GoBinary;
 use crate::app::{self, Build};
 use crate::host::{CLIENT, QUICKJS};
-use crate::project::{is_go, is_script};
-use crate::{Code, Project, runtime};
+use crate::project::{is_compiled, is_go, is_rust, is_script};
+use crate::{Before, Code, Project, runtime};
 
 const RELOAD: Duration = Duration::from_secs(30);
 /// A Go host may have to leave first.
@@ -55,9 +55,23 @@ struct State {
     builds: usize,
     /// The client of the stubs, with the values of build functions.
     client: Option<Vec<u8>>,
+    /// The same as `glue` and `builds` for the Rust host.
+    rust_glue: Option<Vec<u8>>,
+    rust_builds: usize,
+    /// The files that the Rust host was compiled of.
+    rust_inputs: BTreeSet<PathBuf>,
+    /// Edited, but not compiled since: the edit was broken.
+    stale: Stale,
     /// Built, but the shell did not take it.
     reload: bool,
     restart: bool,
+    restart_rust: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Stale {
+    go: bool,
+    rust: bool,
 }
 
 /// A digest of the bundles that run while an app is developed.
@@ -89,6 +103,25 @@ fn has_go(code: &Code) -> bool {
     code.go.as_ref().is_some_and(|(_, h)| !h.glue.is_empty())
 }
 
+fn serves(code: &Code) -> bool {
+    code.rust.as_ref().is_some_and(|h| h.serves())
+}
+
+fn rust_glue(code: &Code) -> Option<Vec<u8>> {
+    code.rust.as_ref()?.glue()
+}
+
+/// The name of the program of an app after some builds.
+fn named(first: GoBinary, builds: usize, compile: bool) -> GoBinary {
+    GoBinary {
+        name: match builds {
+            0 => first.name,
+            n => format!("{}-{n}", first.name),
+        },
+        kept: !compile,
+    }
+}
+
 impl Dev {
     /// Builds everything but the UI. Gives the remarks of the build too.
     pub fn start(
@@ -100,13 +133,13 @@ impl Dev {
         let config = builder.config.clone();
         let root = builder.root.clone();
         let project = Project::read(&root, &config);
-        let code = Code::read(&project, &RolldownBundler, build.verbose, None)?;
+        let code = Code::read(&project, &RolldownBundler, build.verbose, Before::default())?;
         // The shell wants the directory of the UI, also with nothing in it.
         std::fs::create_dir_all(dir.join("dist"))
             .and_then(|()| app::clean(&dir))
             .map_err(|e| app::io_error("cleaning the app directory", &e))?;
-        let go = GoBinary::default();
-        let (manifest, notes) = app::build_without_ui(&project, &code, &build, go)?;
+        let programs = [GoBinary::default(), GoBinary::rust()];
+        let (manifest, notes) = app::build_without_ui(&project, &code, &build, programs)?;
         let overlays = app::prepare(builder, &dir);
         overlays.set(code.host.overlays.clone());
         let warnings = code.host.warnings.clone();
@@ -115,10 +148,15 @@ impl Dev {
             scripts: scripts(&code),
             glue: glue(&code),
             client: client(&code),
+            rust_glue: rust_glue(&code),
+            rust_inputs: code.rust.as_ref().map(|h| h.inputs()).unwrap_or_default(),
             code,
             builds: 0,
+            rust_builds: 0,
+            stale: Stale::default(),
             reload: false,
             restart: false,
+            restart_rust: false,
         };
         let dev = Self {
             root,
@@ -147,16 +185,29 @@ impl Dev {
 
     /// Whether a batch can change host code, or how the UI is split from it.
     fn concerns(&self, batch: &Batch) -> bool {
-        let module = |p: &Path| {
-            p.parent() == Some(&self.root)
-                && p.file_name()
-                    .is_some_and(|n| n == "go.mod" || n == "go.sum")
-        };
+        let module = |p: &Path| self.is_root_file(p, &["go.mod", "go.sum"]);
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         batch.rescan
-            || batch
-                .paths
-                .iter()
-                .any(|p| is_script(p) || is_go(p) || module(p))
+            || batch.paths.iter().any(|p| {
+                is_script(p) || is_go(p) || module(p) || self.is_rust_edit(&state.rust_inputs, p)
+            })
+    }
+
+    fn is_root_file(&self, path: &Path, names: &[&str]) -> bool {
+        path.parent() == Some(&self.root)
+            && path
+                .file_name()
+                .is_some_and(|n| names.iter().any(|name| n == *name))
+    }
+
+    /// Whether an edit may change the Rust host. API routes are a program of
+    /// their own.
+    fn is_rust_edit(&self, inputs: &BTreeSet<PathBuf>, path: &Path) -> bool {
+        let api = krate_build::rustapi::api_dir(&self.root);
+        let settings = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
+        is_rust(path) && !path.starts_with(api)
+            || self.is_root_file(path, &settings)
+            || inputs.contains(path)
     }
 
     fn tell(&self, line: &str, within: Duration) -> Result<(), Vec<Diagnostic>> {
@@ -167,6 +218,7 @@ impl Dev {
         shell.send(line, within).map(drop).map_err(|why| {
             let what = match line {
                 "restart-gohost" => "restarting the Go host",
+                "restart-rusthost" => "restarting the Rust host",
                 _ => "reloading the host code",
             };
             let error = Diagnostic::error(format!("{what}: {why}"));
@@ -187,30 +239,47 @@ impl Dev {
             || batch.paths.iter().any(|p| {
                 !is_script(p)
                     && !p.to_string_lossy().ends_with("_test.go")
-                    && (is_go(p) || p.parent() == Some(&self.root))
+                    && (is_go(p) || p.parent() == Some(&self.root) && !is_rust(p))
             });
-        let last = (!go_edited).then_some(&state.code);
+        let rust_edited =
+            batch.rescan || (batch.paths.iter()).any(|p| self.is_rust_edit(&state.rust_inputs, p));
+        state.stale.go |= go_edited;
+        state.stale.rust |= rust_edited;
+        let last = Before {
+            go: (!state.stale.go).then_some(&state.code),
+            rust: (!state.stale.rust).then_some(&state.code),
+        };
         let code = Code::read(&project, &RolldownBundler, self.build.verbose, last)?;
         let (scripts, glue) = (scripts(&code), glue(&code));
         let reload = scripts != state.scripts || state.reload;
-        let compile = has_go(&code) && (go_edited || glue != state.glue || !has_go(&state.code));
+        let compile =
+            has_go(&code) && (state.stale.go || glue != state.glue || !has_go(&state.code));
         let gone = has_go(&state.code) && !has_go(&code);
-        if reload || compile || gone {
+        let new_glue = rust_glue(&code);
+        let rust = serves(&code)
+            && (state.stale.rust || new_glue != state.rust_glue || !serves(&state.code));
+        let rust_gone = serves(&state.code) && !serves(&code);
+        if reload || compile || gone || rust || rust_gone {
             let builds = state.builds + usize::from(compile);
-            let go = GoBinary {
-                name: match builds {
-                    0 => GoBinary::default().name,
-                    n => format!("krate-gohost-{n}"),
-                },
-                kept: !compile,
-            };
-            let made = app::build_without_ui(&project, &code, &self.build, go)?;
+            let rust_builds = state.rust_builds + usize::from(rust);
+            let programs = [
+                named(GoBinary::default(), builds, compile),
+                named(GoBinary::rust(), rust_builds, rust),
+            ];
+            let made = app::build_without_ui(&project, &code, &self.build, programs)?;
             state.manifest = made.0;
-            state.builds = builds;
+            (state.builds, state.rust_builds) = (builds, rust_builds);
             state.reload |= reload;
             state.restart |= compile || gone;
+            state.restart_rust |= rust || rust_gone;
         }
+        state.stale = Stale::default();
         (state.scripts, state.glue) = (scripts, glue);
+        state.rust_glue = new_glue;
+        if rust || rust_gone {
+            let read = code.rust.as_ref().map(|h| h.inputs());
+            state.rust_inputs = read.unwrap_or_default();
+        }
         let (changed, client) = (self.overlays.set(code.host.overlays.clone()), client(&code));
         let other_client = client != state.client;
         state.client = client;
@@ -223,11 +292,11 @@ impl Dev {
             all.iter().any(|o| o.contains_key(p))
         };
         // A file that was split is a change for the UI when its text there is
-        // another one, and a file of the Go host never is.
+        // another one, and a file of the Go or Rust host never is.
         let mut ui: BTreeSet<PathBuf> = batch
             .paths
             .iter()
-            .filter(|p| !split(p) && !is_go(p))
+            .filter(|p| !split(p) && !is_compiled(p))
             .cloned()
             .collect();
         ui.extend(changed);
@@ -259,17 +328,25 @@ impl Dev {
             self.remove_old_hosts(&state.manifest);
             done("Go host", "restarted", Mark::Restart);
         }
+        if state.restart_rust {
+            self.tell("restart-rusthost", RESTART)?;
+            state.restart_rust = false;
+            self.remove_old_hosts(&state.manifest);
+            done("Rust host", "restarted", Mark::Restart);
+        }
         Ok(())
     }
 
     /// Removes the programs of earlier builds. One that something still holds
     /// goes with a later one.
     fn remove_old_hosts(&self, now: &Manifest) {
-        let dir = self.app().join("gohost");
-        let current = now.go_host.as_ref().map(|g| self.app().join(&g.binary));
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if current.as_ref() != Some(&entry.path()) {
-                let _ = std::fs::remove_file(entry.path());
+        for (dir, host) in [("gohost", &now.go_host), ("rusthost", &now.rust_host)] {
+            let current = host.as_ref().map(|h| self.app().join(&h.binary));
+            let all = std::fs::read_dir(self.app().join(dir));
+            for entry in all.into_iter().flatten().flatten() {
+                if current.as_ref() != Some(&entry.path()) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
     }
@@ -282,5 +359,10 @@ impl krate_dev::HostChanges for Dev {
         } else {
             Ok(batch.paths.clone())
         }
+    }
+
+    fn inputs(&self) -> BTreeSet<PathBuf> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.rust_inputs.clone()
     }
 }

@@ -12,6 +12,7 @@ pub fn run(cli: &Cli) -> ExitCode {
     let dir = PathBuf::from(krate_config::paths::abs(cli.dir()));
     let options = scaffold::Options {
         go: cli.flags.native.go,
+        rust: cli.flags.native.rust,
         version: VERSION,
         native: checkout(&dir),
     };

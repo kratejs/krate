@@ -178,7 +178,7 @@ impl ClientCompiler {
             if is_data(&path) {
                 return Some((path, name));
             }
-            if !krate_ir::modules::is_source_path(&path) && !path.ends_with(".go") {
+            if !krate_ir::modules::is_source_path(&path) && !crate::is_host_language(&path) {
                 continue;
             }
             let exports = self.inert_exports_of(&path);

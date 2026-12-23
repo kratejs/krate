@@ -2797,6 +2797,11 @@ Windows uses WebView2 and macOS WKWebView, both through one tested core. The job
   [crates/krate-native/DESIGN.md](krate-native/DESIGN.md), which replaces the
   outline below where they differ (GTK 3 with WebKitGTK 4.1 loaded at run time;
   Go host code stays supported, as a child process; Go plugins are dropped).
+- **Rust host code** (`crates/krate-native/src/rusthost*`), which Go never had: `.rs` files that the UI
+  imports are read with `syn` for the TypeScript types, and compiled into a program next to the shell. Its
+  glue names no types, so rustc decides what is right. The program is linked with the crate `krate` that API
+  routes use (`krate-build/src/rustapi/krate`, feature `native`), which has the wire format of
+  `krate-native-proto` as the same source files. `krate-build/src/cargo` has what both share of running cargo.
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
 - **Go reference:** `packages/native/*`.
 - **Dependencies:**

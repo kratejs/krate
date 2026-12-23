@@ -18,12 +18,13 @@ pub mod placement;
 pub mod project;
 pub mod release;
 mod runtime;
+pub mod rusthost;
 pub mod scaffold;
 mod sites;
 mod step;
 pub mod target;
 pub mod testing;
 
-pub use code::Code;
+pub use code::{Before, Code};
 pub use placement::{HostFunc, HostModule, Placement, Source};
 pub use project::Project;

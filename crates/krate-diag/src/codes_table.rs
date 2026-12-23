@@ -814,6 +814,36 @@ pub static CODES: &[CodeInfo] = &[
         explanation: "Each op in `krate-plugin.json` (not marked `manual`) must be an exported function or an exported `*krate.Signal[T]` variable of the plugin's Go package, with a signature the host-call bindings support (see Go host code). The Go error is shown with the position in the plugin.",
     },
     CodeInfo {
+        code: "KR7260",
+        title: "The page cannot use this name of a Rust file",
+        explanation: "The UI imports functions and signals of a `.rs` file by name: `import { list, COUNT } from \"./tasks.rs\"`. Each has to be a `pub fn` or a `pub static` with a `krate::Signal`; a constant or another static is read through a function. `import * as tasks` and `export *` hide the names that the compiler has to bind. Two files that differ only in their language cannot both give the page the same name. Without a native app there is no host code: on the web, serve the function as an API route in `src/api`.",
+    },
+    CodeInfo {
+        code: "KR7261",
+        title: "The page cannot call this Rust function",
+        explanation: "A host function takes owned values (`String`, not `&str`; `Vec<T>`, not `&[T]`), after an optional first `Ctx`, and returns nothing, a value, a stream, or a `Result` of one. It cannot be generic, unsafe or a method. `init` in `src/_state.rs` is `pub async fn init() -> krate::Result<State>`. Write a small function with such a signature around the code you want to call.",
+    },
+    CodeInfo {
+        code: "KR7262",
+        title: "Unknown TypeScript type of a Rust type",
+        explanation: "The declarations for the editor are made from the source of the host code: structs, enums and aliases of the project with serde's derives and attributes, and well-known types of other crates. What another crate, a hand-written `Serialize` or a macro makes of a type cannot be told, so the page sees it as `unknown`. The app works; only the type is missing. Return a type of your own that derives `Serialize`, or check the value in the page.",
+    },
+    CodeInfo {
+        code: "KR7263",
+        title: "Rust host failed to compile",
+        explanation: "`cargo build` failed for the Rust host code of the app. An error of rustc is shown at the line in your file. Values for the page derive `Serialize`, and parameters `Deserialize`. An error without a place comes from cargo: a crate that does not exist, a version that does not fit, or no network.",
+    },
+    CodeInfo {
+        code: "KR7264",
+        title: "Rust is needed to build this app",
+        explanation: "The UI imports a `.rs` file, and Rust host code is compiled with cargo, version 1.88 or newer. Install Rust from https://rustup.rs and open a new terminal. For `--target` the standard library of that target has to be installed too (`rustup target add <triple>`), and a linker for it; building on the system itself is simpler. An app without `.rs` imports needs no Rust.",
+    },
+    CodeInfo {
+        code: "KR7265",
+        title: "Rust file is no module of the host code",
+        explanation: "Every `.rs` file below `src` is a module by its path: `src/lib/tasks.rs` is `crate::lib::tasks`. Files do not declare each other with `mod x;`, except in a folder with a `mod.rs`, which is an ordinary module. API routes (`src/api`), `src/bin` and folders with a `Cargo.toml` of their own are not part of it. The code is also reported for a file that is not valid Rust.",
+    },
+    CodeInfo {
         code: "KR7270",
         title: "Image much larger than its rendered size",
         explanation: "An `<img>` has literal `width`/`height` (or an inline style size) that is several times smaller than the image file's pixel size. The webview decodes the whole bitmap and keeps it in memory, so a 2000 px photo shown at 100 px costs about 16 MB of decoded pixels for a 100 px picture. Resize the file to at most about twice its rendered size (the factor is `native.lean.imageRatio`, default 2). The check only runs when the file is a local PNG, JPEG, GIF or WebP and the rendered size is a literal.",

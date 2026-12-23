@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -49,9 +50,27 @@ pub struct Exit {
     pub code: i32,
 }
 
+/// What is known of the newest process, also after it is gone.
+#[derive(Clone)]
+struct Last {
+    exit: watch::Receiver<Option<Exit>>,
+    /// Set when the shell ends it.
+    asked: Arc<AtomicBool>,
+    tail: Arc<Tail>,
+}
+
+/// A process that ended by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Death {
+    pub code: i32,
+    /// The last lines it wrote.
+    pub words: String,
+}
+
 /// A running process.
 struct Run {
     pid: u32,
+    asked: Arc<AtomicBool>,
     /// Closing it asks the child to exit.
     stdin: Option<ChildStdin>,
     exit: watch::Receiver<Option<Exit>>,
@@ -65,8 +84,7 @@ pub struct Child {
     dir: Arc<RunDir>,
     remote: Arc<Remote>,
     run: tokio::sync::Mutex<Option<Run>>,
-    /// The exit of the newest run, also after it is gone.
-    last: Mutex<Option<watch::Receiver<Option<Exit>>>>,
+    last: Mutex<Option<Last>>,
 }
 
 #[derive(Default)]
@@ -128,14 +146,31 @@ impl Child {
 
     /// Resolves when the newest process ended, by itself or not.
     pub async fn exited(&self) -> Option<Exit> {
-        let exit = self
-            .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let mut exit = exit?;
+        let mut exit = self.last()?.exit;
         let ended = exit.wait_for(Option::is_some).await.ok()?.clone();
         ended
+    }
+
+    fn last(&self) -> Option<Last> {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.clone()
+    }
+
+    /// Resolves when the newest process ended. Gives nothing when the shell
+    /// wanted that, or when it was no failure.
+    pub async fn died(&self) -> Option<Death> {
+        let mut last = self.last()?;
+        let code = last
+            .exit
+            .wait_for(Option::is_some)
+            .await
+            .ok()?
+            .as_ref()?
+            .code;
+        (code != 0 && !last.asked.load(Ordering::SeqCst)).then(|| Death {
+            code,
+            words: last.tail.text().trim_start().to_owned(),
+        })
     }
 
     /// Starts the process, after ending the one before it, and waits until it
@@ -158,6 +193,7 @@ impl Child {
         // Nothing more is sent to a child that is about to exit.
         self.remote.set_target(None);
         let Some(mut run) = run else { return };
+        run.asked.store(true, Ordering::SeqCst);
         drop(run.stdin.take());
         let ended = run.exit.wait_for(Option::is_some);
         if tokio::time::timeout(GRACE, ended).await.is_err() {
@@ -229,7 +265,12 @@ impl Child {
         }
         let (exit_tx, exit) = watch::channel(None);
         let (kill, killed) = oneshot::channel();
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(exit.clone());
+        let asked = Arc::new(AtomicBool::new(false));
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Last {
+            exit: exit.clone(),
+            asked: asked.clone(),
+            tail: tail.clone(),
+        });
         tokio::spawn(async move {
             let status = tokio::select! {
                 status = process.wait() => status,
@@ -248,6 +289,7 @@ impl Child {
         });
         let mut run = Run {
             pid,
+            asked,
             stdin,
             exit,
             kill: Some(kill),

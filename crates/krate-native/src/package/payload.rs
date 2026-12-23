@@ -113,7 +113,7 @@ impl Payload {
         })
     }
 
-    /// Takes the Go host out of the file of a release.
+    /// Takes the Go and Rust hosts out of the file of a release.
     fn of_release(
         mut program: Vec<u8>,
         archive: &Archive,
@@ -124,13 +124,15 @@ impl Payload {
         let json = archive.read(MANIFEST_FILE).map_err(shown)?;
         let mut app: Manifest = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
         let mut changed = store && for_store(&mut app);
-        let mut out = String::new();
-        if let Some(go) = app.go_host.as_mut().filter(|go| archive.has(&go.binary)) {
-            out = std::mem::take(&mut go.binary);
-            let name = out.rsplit('/').next().unwrap_or(&out);
-            go.binary = format!("{HOST}/{name}");
-            go.sha256.clear();
-            beside.program(&go.binary, archive.read(&out).map_err(shown)?);
+        let mut out = Vec::new();
+        let hosts = app.go_host.iter_mut().chain(&mut app.rust_host);
+        for host in hosts.filter(|h| archive.has(&h.binary)) {
+            let inside = std::mem::take(&mut host.binary);
+            let name = inside.rsplit('/').next().unwrap_or(&inside);
+            host.binary = format!("{HOST}/{name}");
+            host.sha256.clear();
+            beside.program(&host.binary, archive.read(&inside).map_err(shown)?);
+            out.push(inside);
             changed = true;
         }
         if changed {
@@ -138,7 +140,7 @@ impl Payload {
             let json = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())? + "\n";
             pack.add(MANIFEST_FILE, json.as_bytes()).map_err(shown)?;
             for name in archive.names() {
-                if name != out && name != MANIFEST_FILE {
+                if name != MANIFEST_FILE && !out.iter().any(|o| o == name) {
                     let data = archive.read(name).map_err(shown)?;
                     pack.add(name, &data).map_err(shown)?;
                 }

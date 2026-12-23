@@ -16,6 +16,7 @@
 pub mod bake;
 mod bundle;
 mod compat;
+pub mod compiled;
 pub mod coverage;
 mod exports;
 mod inline;
@@ -38,11 +39,12 @@ use self::bundle::{Bundles, Script};
 use self::exports::Export;
 pub use self::exports::Kind;
 use self::inline::Split;
+pub(crate) use self::stub::Needs;
 pub(crate) use self::ui::plain;
-pub use self::ui::{GoImport, Used};
+pub use self::ui::{CompiledImport, Used};
 use self::ui::{Modules, Place, Ui};
 use crate::placement::Placement;
-use crate::project::{Project, SourceFile};
+use crate::project::{Project, SourceFile, is_compiled};
 
 /// The runtime in the shell.
 pub const QUICKJS: &str = "quickjs";
@@ -145,7 +147,9 @@ pub struct HostCode {
     pub baked: Table,
     pub calls: Vec<BakedCall>,
     /// The Go files the UI imports.
-    pub go: Vec<GoImport>,
+    pub go: Vec<CompiledImport>,
+    /// The Rust files it imports.
+    pub rust: Vec<CompiledImport>,
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -192,7 +196,7 @@ impl HostCode {
 }
 
 /// The id of the module at a path below the root.
-fn module_id(rel: &str) -> String {
+pub(crate) fn module_id(rel: &str) -> String {
     let name = rel.rfind('/').map_or(0, |n| n + 1);
     match rel[name..].rfind('.') {
         Some(dot) if dot > 0 => rel[..name + dot].to_owned(),
@@ -250,6 +254,7 @@ pub fn split(
         baked,
         calls,
         go: ui.go,
+        rust: ui.rust,
         ..HostCode::default()
     };
     let bundles = Bundles {
@@ -258,9 +263,9 @@ pub fn split(
         resolver: &resolver,
         units: &ui.units,
     };
-    // An app whose host code is all Go has no bundle.
+    // An app whose host code is all Go or Rust has no bundle.
     let has_host =
-        !registered.is_empty() || placement.modules.iter().any(|m| !m.rel.ends_with(".go"));
+        !registered.is_empty() || placement.modules.iter().any(|m| !is_compiled(&m.path));
     if has_host {
         write_bundles(&bundles, registered, options, &mut out)?;
         write_types(&types, &options.out.join("types")).map_err(|e| vec![io_error(&e)])?;

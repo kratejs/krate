@@ -27,7 +27,7 @@ Build desktop apps from a Krate project (experimental).
 
 Commands:
   check      Check host code placement, permissions and native target restrictions
-  init       Create a native app in a directory (--go adds Go host code)
+  init       Create a native app in a directory (--go or --rust adds host code in it)
   dev        Run the app with hot reload (--browser serves it on a loopback port)
   build      Build the app directory (dist-native/app) that the shell runs, and with the shell
              of this machine a runnable dist-native/<os>-<arch>/<name> with app/ next to it;

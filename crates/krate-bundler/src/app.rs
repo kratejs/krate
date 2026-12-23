@@ -2330,6 +2330,23 @@ fn compile_page_in<'a>(
                     d
                 });
             }
+            let rust = |p: &str| p.ends_with(".rs");
+            if !cfg.native
+                && (rust(&r.specifier)
+                    || tiers
+                        .resolve(m.path, &r.specifier)
+                        .is_some_and(|p| rust(&p)))
+            {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{} is Rust host code, which only a native app has",
+                        r.specifier
+                    ))
+                    .with_code("KR7260")
+                    .with_span(m.path, m.line_of(r.start) as i64, 0)
+                    .with_hint("build the app with `krate native`, or serve the function on the web as an API route in src/api/*.rs"),
+                );
+            }
             // In an app it is host code, which has a stub in its place.
             if !cfg.native
                 && (r.specifier.ends_with(".go")
