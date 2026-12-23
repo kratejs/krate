@@ -53,17 +53,27 @@ export function useOptimistic<T>(passthrough: T, _reducer?: unknown): [T, (actio
 
 /**
  * Until the page hydrates, the form posts to a server action itself. The
- * initial state goes with it in the open, as prerendered pages write it: the
- * action treats it as client input.
+ * initial state goes with it in the open, as prerendered pages write it, after
+ * what an inline action captured: the action treats it as client input.
  */
-export function useActionState<S>(action: unknown, initialState: S, _permalink?: string): [S, () => void, boolean] {
+export function useActionState<S>(action: unknown, initialState: S, permalink?: string): [S, () => void, boolean] {
   const dispatch = () => {};
-  const url = typeof action === 'function' ? (action as { actionUrl?: unknown }).actionUrl : undefined;
-  if (typeof url === 'string') {
-    const args = encodeURIComponent(JSON.stringify([initialState ?? null]));
-    Object.defineProperty(dispatch, 'actionUrl', { value: `${url}?__krate_args=${args}` });
-  }
+  const target = nativeTarget(action, initialState, permalink);
+  if (target) Object.defineProperty(dispatch, 'actionUrl', { value: target });
   return [initialState, dispatch, false];
+}
+
+function nativeTarget(action: unknown, initial: unknown, permalink: unknown): string {
+  if (typeof action !== 'function') return '';
+  const { actionUrl, $$krateBound: bound } = action as { actionUrl?: unknown; $$krateBound?: unknown };
+  if (typeof actionUrl !== 'string') return '';
+  const [path, query = ''] = actionUrl.split('?');
+  const captured = new URLSearchParams(query).get('__krate_args');
+  if (!captured && Array.isArray(bound) && bound.length > 0) return '';
+  const args = JSON.stringify([...(captured ? JSON.parse(captured) : []), initial ?? null]);
+  const target = path + '?__krate_args=' + encodeURIComponent(args);
+  const back = typeof permalink === 'string' && permalink.startsWith('/') && !permalink.startsWith('//');
+  return back ? target + '&__krate_return=' + encodeURIComponent(permalink) : target;
 }
 
 /**
