@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use krate_doc::{
-    UserEvent, UserHook,
+    UserEvent, UserHook, UserKind,
     BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook,
     window_node,
 };
@@ -417,7 +417,9 @@ impl Scripts {
             .filter_map(|s| Some(base.as_ref()?.join(s).ok()?.to_string()))
             .collect();
         self.engine.set_join(Some(page.number));
+        let told = doc.user_hook();
         page.beside = self.engine.loaded_only(doc, None, &names);
+        heard_by_both(doc, told);
         page.engine_at = at(&self.session);
     }
 
@@ -663,7 +665,7 @@ impl Scripts {
             engine.set_host(self.net.clone());
             let told = doc.user_hook();
             let started = engine.loaded_only(doc, None, &[]);
-            doc.set_user_hook(told);
+            heard_by_both(doc, told);
             if !started {
                 return None;
             }
@@ -791,6 +793,30 @@ fn control(doc: &BaseDocument, node: NodeId) -> Option<Control> {
         },
         _ => None,
     }
+}
+
+/// After an engine started on a compiled page: the events of editing stay the
+/// compiled code's, and the listeners of the engine hear them too.
+fn heard_by_both(doc: &mut Doc, compiled: Option<UserHook>) {
+    let engine = doc.user_hook().filter(|e| {
+        compiled
+            .as_ref()
+            .is_none_or(|c| !std::rc::Rc::ptr_eq(c, e))
+    });
+    let (Some(compiled), Some(engine)) = (compiled.clone(), engine) else {
+        doc.set_user_hook(compiled);
+        return;
+    };
+    doc.set_user_hook(Some(Rc::new(
+        move |event: &UserEvent<'_>, doc: &mut BaseDocument| {
+            let prevented = compiled(event, doc);
+            // The compiled code submits the form.
+            if matches!(event.kind, UserKind::Submit) {
+                return prevented;
+            }
+            engine(event, doc) || prevented
+        },
+    )));
 }
 
 /// Tells the logic the events of editing, the clipboard, dragging and the
