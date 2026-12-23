@@ -78,6 +78,59 @@ enum Ctl {
     },
 }
 
+/// Where an iterator that may have to be closed is.
+enum Iter {
+    /// A Rust variable.
+    Local(String),
+    /// A slot of the coroutine.
+    Heap(usize),
+    /// Of `for await`: its slot, and one for a result.
+    Async(usize, usize),
+}
+
+/// The number `krate_js_rt::bigint` has for an operator.
+fn operator(op: BinaryOperator) -> Option<u8> {
+    use BinaryOperator as B;
+    Some(match op {
+        B::Subtraction => 0,
+        B::Multiplication => 1,
+        B::Division => 2,
+        B::Remainder => 3,
+        B::Exponential => 4,
+        B::BitwiseOR => 5,
+        B::BitwiseXOR => 6,
+        B::BitwiseAnd => 7,
+        B::ShiftLeft => 8,
+        B::ShiftRight => 9,
+        B::ShiftRightZeroFill => 10,
+        _ => return None,
+    })
+}
+
+/// Whether running `e` can change anything a method lookup before it saw.
+fn inert(e: &Expression<'_>) -> bool {
+    match e {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::Identifier(_)
+        | Expression::ThisExpression(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => true,
+        Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        Expression::ParenthesizedExpression(p) => inert(&p.expression),
+        Expression::ArrayExpression(a) => a
+            .elements
+            .iter()
+            .all(|e| e.as_expression().is_some_and(inert)),
+        Expression::ObjectExpression(o) => o.properties.iter().all(|p| {
+            matches!(p, ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some() && inert(&p.value))
+        }),
+        _ => false,
+    }
+}
+
 /// The function being written.
 struct Fun {
     id: usize,
@@ -89,6 +142,9 @@ struct Fun {
     env: HashMap<Cap, usize>,
     ctl: Vec<Ctl>,
     this: String,
+    /// Calls a function of the module by name: recursion that only this code
+    /// can stop.
+    direct: bool,
 }
 
 pub struct Compiler<'c, 'a> {
@@ -233,10 +289,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
         (store, format!("v{}", sym.index()))
     }
 
+    /// Whether the variable holds `Empty` until its declaration runs.
+    fn early(&self, sym: SymbolId) -> bool {
+        self.a.syms.get(&sym).is_some_and(|s| s.early)
+    }
+
     fn read_sym(&mut self, sym: SymbolId) -> String {
         if let Some((from, name)) = self.a.syms.get(&sym).and_then(|s| s.import.clone()) {
             return self.read_import(&from, &name);
         }
+        let v = self.peek_sym(sym);
+        if self.early(sym) {
+            self.q(&format!("cx.ready({v})"))
+        } else {
+            v
+        }
+    }
+
+    /// The value without that check.
+    fn peek_sym(&mut self, sym: SymbolId) -> String {
         let in_env = self.f.env.contains_key(&Cap::Sym(sym));
         let co = self.f.co;
         match self.place(sym) {
@@ -390,6 +461,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             } else {
                 "this".into()
             },
+            direct: false,
         };
         let outer = std::mem::replace(&mut self.f, f);
         let mut pre = String::new();
@@ -416,6 +488,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             "Ok(V::Undef)"
         };
         let slots = self.f.slots;
+        // Async functions are checked where they start.
+        if self.f.direct && !co {
+            pre.insert_str(0, "cx.stack()?;\n");
+        }
         self.f = outer;
         // Where it comes from, for whoever reads a profile.
         let from = self
@@ -626,7 +702,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 .get(&id)
                 .is_some_and(|s| s.owner == self.f.id && s.import.is_none());
             if mine && !except.contains(&id) {
-                let d = self.declare(id, "V::Undef");
+                let v = if self.early(id) { "V::Empty" } else { "V::Undef" };
+                let d = self.declare(id, v);
                 out.push_str(&d);
             }
         }
@@ -978,7 +1055,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 }
                 // Each round of a loop starts with nothing in it.
                 (BindingPattern::BindingIdentifier(id), None) => {
-                    if self.f.co {
+                    if self.f.co || self.early(id.symbol_id()) {
                         let w = self.write_sym(id.symbol_id(), "V::Undef");
                         let _ = writeln!(out, "{w};");
                     }
@@ -1018,7 +1095,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         let mut renew = String::new();
         for id in fresh {
-            let v = self.read_sym(id);
+            let v = self.peek_sym(id);
             let (_, p) = self.place(id);
             let _ = if self.f.co {
                 writeln!(renew, "{p}.set(cx.var({v}));")
@@ -1067,8 +1144,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             _ => String::new(),
         };
         let mut out = String::from("{\n");
+        let iter;
         let next = if how == 2 {
             let k = self.slot();
+            iter = Some(Iter::Async(k, self.slot()));
             let i = self.q(&format!("cx.async_iter({v})"));
             let _ = writeln!(out, "let it = {i}; co.set({k}, it);");
             let call = self.q(&format!("cx.call_named(co.s({k}), \"next\", &[])"));
@@ -1082,33 +1161,43 @@ impl<'c, 'a> Compiler<'c, 'a> {
             )
         } else if in_heap {
             let k = self.slot();
+            iter = (how == 1).then_some(Iter::Heap(k));
             let _ = writeln!(out, "let it = {list}; co.set({k}, cx.iter_object(it));");
             let s = self.q(&format!("cx.step_object(co.s({k}))"));
             format!("let Some(x) = {s} else {{ break; }};\n")
         } else {
+            iter = (how == 1).then(|| Iter::Local("it".into()));
             let _ = writeln!(out, "let mut it = {list};");
             let s = self.q("cx.step(&mut it)");
             format!("let Some(x) = {s} else {{ break; }};\n")
         };
         let id = self.target(labels, true, true);
-        let mut inner = String::new();
-        if let Some(s) = scope {
-            inner.push_str(&self.declare_scope(s, &[]));
-        }
-        match left {
-            ForStatementLeft::VariableDeclaration(d) => {
-                if let Some(d) = d.declarations.first() {
-                    inner.push_str(&self.bind(&d.id, "x"));
+        let one = |c: &mut Self| {
+            let mut inner = String::new();
+            if let Some(s) = scope {
+                inner.push_str(&c.declare_scope(s, &[]));
+            }
+            match left {
+                ForStatementLeft::VariableDeclaration(d) => {
+                    if let Some(d) = d.declarations.first() {
+                        inner.push_str(&c.bind(&d.id, "x"));
+                    }
+                }
+                l => {
+                    if let Some(t) = l.as_assignment_target() {
+                        let a = c.assign(t, "x");
+                        let _ = writeln!(inner, "{a};");
+                    }
                 }
             }
-            l => {
-                if let Some(t) = l.as_assignment_target() {
-                    let a = self.assign(t, "x");
-                    let _ = writeln!(inner, "{a};");
-                }
-            }
-        }
-        inner.push_str(&self.stmt(body));
+            inner.push_str(&c.stmt(body));
+            inner
+        };
+        // Leaving the loop early tells the iterator.
+        let inner = match iter {
+            Some(i) => self.closing(i, Some(id), one),
+            None => one(self),
+        };
         self.f.ctl.pop();
         let _ = writeln!(out, "'l{id}: loop {{\n{next}'c{id}: {{\n{inner}}}\n}}\n}}");
         out
@@ -1190,22 +1279,43 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             BindingPattern::ArrayPattern(a) => {
                 let (mut out, it) = self.open_iter(v);
-                for e in &a.elements {
-                    let next = self.next_of(&it);
-                    match e.as_binding_pattern() {
-                        None => {
-                            let _ = writeln!(out, "{next};");
-                        }
-                        Some(p) => {
-                            let b = self.bind(p, &next);
-                            out.push_str(&b);
+                let take = |c: &mut Self| {
+                    let mut out = String::new();
+                    for e in &a.elements {
+                        let next = c.next_of(&it);
+                        match e.as_binding_pattern() {
+                            None => {
+                                let _ = writeln!(out, "{next};");
+                            }
+                            Some(p) => {
+                                let b = c.bind(p, &next);
+                                out.push_str(&b);
+                            }
                         }
                     }
-                }
-                if let Some(r) = &a.rest {
-                    let rest = self.rest_of(&it);
-                    let b = self.bind(&r.argument, &rest);
-                    out.push_str(&b);
+                    if let Some(r) = &a.rest {
+                        let rest = c.rest_of(&it);
+                        let b = c.bind(&r.argument, &rest);
+                        out.push_str(&b);
+                    }
+                    out
+                };
+                // Plain names cannot fail between the steps.
+                let plain = a.rest.is_none()
+                    && a.elements.iter().all(|e| {
+                        e.as_binding_pattern()
+                            .is_none_or(|p| matches!(p, BindingPattern::BindingIdentifier(_)))
+                    });
+                let body = if plain {
+                    take(self)
+                } else {
+                    let i = self.pattern_iter(&it);
+                    self.closing(i, None, take)
+                };
+                out.push_str(&body);
+                if a.rest.is_none() {
+                    let c = self.close_of(&it);
+                    let _ = writeln!(out, "{c};");
                 }
                 out
             }
@@ -1259,6 +1369,71 @@ impl<'c, 'a> Compiler<'c, 'a> {
         )
     }
 
+    fn pattern_iter(&mut self, it: &str) -> Iter {
+        match it.strip_prefix("co.s(").and_then(|k| k.strip_suffix(')')) {
+            Some(k) => Iter::Heap(k.parse().unwrap_or_default()),
+            None => Iter::Local(it.to_string()),
+        }
+    }
+
+    fn close_of(&mut self, it: &str) -> String {
+        let s = if self.f.co {
+            format!("cx.close_object({it})")
+        } else {
+            format!("cx.close(&{it})")
+        };
+        self.q(&s)
+    }
+
+    /// Runs `body`, which steps through `it`, and closes the iterator when the
+    /// body is left in any way but its end or the next round of loop `own`.
+    fn closing(
+        &mut self,
+        it: Iter,
+        own: Option<usize>,
+        body: impl FnOnce(&mut Self) -> String,
+    ) -> String {
+        let (body, jumps) = self.guarded(body);
+        let thrown = match &it {
+            Iter::Local(n) => format!("cx.close_thrown(&{n});"),
+            Iter::Heap(k) => format!("cx.close_thrown_object(co.s({k}));"),
+            Iter::Async(k, _) => {
+                let e = self.slot();
+                format!(
+                    "let e = cx.caught(); co.set({e}, e);\nif let Ok(Some(r)) = cx.iter_return(co.s({k})) {{ let _ = co.wait(cx, r).await; }}\ncx.caught(); cx.exc.set(co.s({e}));"
+                )
+            }
+        };
+        let close = match &it {
+            Iter::Local(n) => format!("{};", self.q(&format!("cx.close(&{n})"))),
+            Iter::Heap(k) => format!("{};", self.q(&format!("cx.close_object(co.s({k}))"))),
+            Iter::Async(k, _) => {
+                let r = self.q(&format!("cx.iter_return(co.s({k}))"));
+                let w = self.q("co.wait(cx, r).await");
+                format!("if let Some(r) = {r} {{ {w}; }}")
+            }
+        };
+        let rethrow = self.rethrow();
+        let mut out = format!(
+            "{{ let flow: Flow<'g> = {body};\nmatch flow {{\nFlow::Next => {{}}\nFlow::Throw => {{ {thrown} {rethrow} }}\n"
+        );
+        // The result waits in a slot while the iterator is awaited.
+        let (keep, v) = match it {
+            Iter::Async(_, k) => (format!("co.set({k}, v); "), format!("co.s({k})")),
+            _ => (String::new(), "v".to_string()),
+        };
+        let back = self.give_back(&v);
+        let _ = writeln!(out, "Flow::Return(v) => {{ {keep}{close} {back} }}");
+        for (t, c) in jumps {
+            let stays = c && own == Some(t);
+            let close = if stays { "" } else { &close };
+            let leave = self.leave(t, c);
+            let _ = writeln!(out, "Flow::Jump({}) => {{ {close} {leave} }}", t * 2 + c as usize);
+        }
+        out.push_str("Flow::Jump(_) => {}\n}\n}\n");
+        out
+    }
+
     fn pattern_get(&mut self, d: &str, key: &PropertyKey<'a>, keep: bool) -> (String, String) {
         if let Some(n) = key.static_name()
             && let Some(n) = n.as_str()
@@ -1306,18 +1481,28 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             AssignmentTarget::ArrayAssignmentTarget(a) => {
                 let (mut out, it) = self.open_iter(v);
-                for e in &a.elements {
-                    let next = self.next_of(&it);
-                    let s = match e.as_assignment_target_maybe_default() {
-                        Some(e) => self.assign_default(e, &next),
-                        None => next,
-                    };
-                    let _ = writeln!(out, "{s};");
-                }
-                if let Some(r) = &a.rest {
-                    let rest = self.rest_of(&it);
-                    let s = self.assign(&r.target, &rest);
-                    let _ = writeln!(out, "{s};");
+                let i = self.pattern_iter(&it);
+                let body = self.closing(i, None, |c| {
+                    let mut out = String::new();
+                    for e in &a.elements {
+                        let next = c.next_of(&it);
+                        let s = match e.as_assignment_target_maybe_default() {
+                            Some(e) => c.assign_default(e, &next),
+                            None => next,
+                        };
+                        let _ = writeln!(out, "{s};");
+                    }
+                    if let Some(r) = &a.rest {
+                        let rest = c.rest_of(&it);
+                        let s = c.assign(&r.target, &rest);
+                        let _ = writeln!(out, "{s};");
+                    }
+                    out
+                });
+                out.push_str(&body);
+                if a.rest.is_none() {
+                    let c = self.close_of(&it);
+                    let _ = writeln!(out, "{c};");
                 }
                 format!("{{ {out} }}")
             }
@@ -1811,7 +1996,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             return Some(format!("{path}::{}", e.direct?));
         }
         let f = *self.a.at.get(&s.direct?)?;
-        (self.a.fns[f].captures.is_empty()).then(|| format!("f{f}"))
+        // A call that stands before the declaration has to fail.
+        if s.early && id.span.start < s.direct?.start {
+            return None;
+        }
+        // `new.target` is cleared where a value is called.
+        let data = &self.a.fns[f];
+        (data.captures.is_empty() && !data.target).then(|| format!("f{f}"))
     }
 
     fn call(&mut self, c: &CallExpression<'a>) -> Ex {
@@ -1839,6 +2030,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             {
                 let (f, env) = (f.to_string(), env.to_string());
                 let (pre, a) = self.args(&c.arguments);
+                self.f.direct = true;
                 let q = self.q(&format!("f{f}(cx, {env}, V::Undef, {a})"));
                 return Self::with(pre, ex(q, Ty::Val));
             }
@@ -1848,6 +2040,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {
                     let (pre, a) = self.args(&c.arguments);
+                    self.f.direct = true;
                     let q = self.q(&format!("{f}(cx, &[], V::Undef, {a})"));
                     return Self::with(pre, ex(q, Ty::Val));
                 }
@@ -1880,8 +2073,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let o = self.expr(&m.object).v();
                 let (a, ic) = (self.atom(m.property.name.as_str()), self.ic());
                 let (_, args) = self.args(&c.arguments);
+                if c.arguments.iter().all(|a| a.as_expression().is_some_and(inert)) {
+                    let q = self.q(&format!("cx.call_method({o}, {a}, {ic}, {args})"));
+                    return ex(q, Ty::Val);
+                }
+                // The method is looked up before the arguments run.
+                let get = self.q(&format!("cx.get(o, {a}, {ic})"));
+                let call = self.q(&format!("cx.invoke(f, o, {a}, {args})"));
                 ex(
-                    self.q(&format!("cx.call_method({o}, {a}, {ic}, {args})")),
+                    format!("{{ let o = {o}; let f = {get}; {call} }}"),
                     Ty::Val,
                 )
             }
@@ -2060,6 +2260,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let (x, y) = (x.v(), y.v());
                 ex(self.q(&format!("cx.instance_of({x}, {y})")), Ty::Bool)
             }
+            // With neither a number, both may be BigInts.
+            op if x.t != Ty::Num && y.t != Ty::Num && operator(op).is_some() => {
+                let (x, y) = (x.v(), y.v());
+                let n = operator(op).unwrap_or_default();
+                ex(self.q(&format!("cx.arith({x}, {y}, {n})")), Ty::Val)
+            }
             op => {
                 let (x, y) = (self.as_num(x), self.as_num(y));
                 self.arith(op, &x, &y)
@@ -2086,7 +2292,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             B::Multiplication => format!("({x} * {y})"),
             B::Division => format!("({x} / {y})"),
             B::Remainder => format!("({x} % {y})"),
-            B::Exponential => format!("({x}).powf({y})"),
+            B::Exponential => format!("krate_js_rt::bigint::pow({x}, {y})"),
             B::BitwiseOR => int("|"),
             B::BitwiseXOR => int("^"),
             B::BitwiseAnd => int("&"),
@@ -2203,30 +2409,30 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// `x++` and `--x`; the value is the old number unless it is a prefix.
     fn update(&mut self, u: &UpdateExpression<'a>, value: bool) -> Ex {
-        let op = if u.operator == UpdateOperator::Increment {
-            "+"
+        let by = if u.operator == UpdateOperator::Increment {
+            1
         } else {
-            "-"
+            -1
         };
         let result = match (value, u.prefix) {
             (false, _) => "",
             (true, true) => "n",
             (true, false) => "old",
         };
-        let new = format!("let n = old {op} 1.0;");
+        let new = format!("let n = {};", self.q(&format!("cx.bump(old, {by})")));
         let s = match &u.argument {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-                let v = self.ident(id);
-                let old = self.as_num(v);
-                let w = self.assign_id(id, "V::Num(n)");
+                let v = self.ident(id).v();
+                let old = self.q(&format!("cx.numeric({v})"));
+                let w = self.assign_id(id, "n");
                 format!("{{ let old = {old}; {new} {w}; {result} }}")
             }
             SimpleAssignmentTarget::StaticMemberExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let (a, i, j) = (self.atom(m.property.name.as_str()), self.ic(), self.ic());
                 let g = self.q(&format!("cx.get(o, {a}, {i})"));
-                let old = self.q(&format!("cx.to_num({g})"));
-                let w = self.q(&format!("cx.set(o, {a}, V::Num(n), {j})"));
+                let old = self.q(&format!("cx.numeric({g})"));
+                let w = self.q(&format!("cx.set(o, {a}, n, {j})"));
                 format!("{{ let o = {o}; let old = {old}; {new} {w}; {result} }}")
             }
             SimpleAssignmentTarget::ComputedMemberExpression(m) => {
@@ -2241,13 +2447,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             t => return self.todo("an update", t.span()),
         };
-        ex(s, if value { Ty::Num } else { Ty::Val })
+        ex(s, Ty::Val)
     }
 
     fn update_index(&mut self, o: &str, k: &str, new: &str, result: &str) -> String {
         let g = self.q("cx.index(o, k)");
-        let old = self.q(&format!("cx.to_num({g})"));
-        let w = self.q("cx.set_index(o, k, V::Num(n))");
+        let old = self.q(&format!("cx.numeric({g})"));
+        let w = self.q("cx.set_index(o, k, n)");
         format!("{{ let (o, k) = ({o}, {k}); let old = {old}; {new} {w}; {result} }}")
     }
 
@@ -2359,6 +2565,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let r = r.v();
                 ex(self.q(&format!("cx.add_values({old}, {r})")), Ty::Val)
             }
+        } else if let (Some(n), false) = (operator(op), r.t == Ty::Num) {
+            let r = r.v();
+            ex(self.q(&format!("cx.arith({old}, {r}, {n})")), Ty::Val)
         } else {
             let x = self.q(&format!("cx.to_num({old})"));
             let y = self.as_num(r);
@@ -2535,7 +2744,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Expression::NullLiteral(_) => ex("V::Null", Ty::Val),
             Expression::NumericLiteral(n) => ex(rust_num(n.value), Ty::Num),
             Expression::StringLiteral(s) => self.js_str(oxc_str_like::JsText(s.value.as_str())),
-            Expression::BigIntLiteral(b) => self.todo("a BigInt", b.span),
+            Expression::BigIntLiteral(b) => {
+                let e = format!("cx.bigint({})", rust_str(b.value.as_str()));
+                ex(e, Ty::Val)
+            }
             Expression::RegExpLiteral(r) => {
                 let t = r.span.source_text(self.source);
                 let end = t.rfind('/').unwrap_or(1).max(1);
@@ -2832,15 +3044,27 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let e = self.effect(&u.argument);
                 ex(format!("{{ {e}; V::Undef }}"), Ty::Val)
             }
-            UnaryOperator::UnaryNegation => ex(format!("(-({}))", self.num(&u.argument)), Ty::Num),
+            // Both may be given a BigInt when the type is not known.
+            UnaryOperator::UnaryNegation => {
+                let a = self.expr(&u.argument);
+                if a.t == Ty::Num {
+                    return ex(format!("(-({}))", a.s), Ty::Num);
+                }
+                let a = a.v();
+                ex(self.q(&format!("cx.negate({a})")), Ty::Val)
+            }
             UnaryOperator::UnaryPlus => ex(self.num(&u.argument), Ty::Num),
-            UnaryOperator::BitwiseNot => ex(
-                format!(
-                    "((!krate_js_rt::ops::to_int32({})) as f64)",
-                    self.num(&u.argument)
-                ),
-                Ty::Num,
-            ),
+            UnaryOperator::BitwiseNot => {
+                let a = self.expr(&u.argument);
+                if a.t == Ty::Num {
+                    return ex(
+                        format!("((!krate_js_rt::ops::to_int32({})) as f64)", a.s),
+                        Ty::Num,
+                    );
+                }
+                let a = a.v();
+                ex(self.q(&format!("cx.bit_not({a})")), Ty::Val)
+            }
             UnaryOperator::Delete => {
                 let arg = match &u.argument {
                     Expression::ParenthesizedExpression(p) => &p.expression,
@@ -2889,7 +3113,7 @@ pub fn exports(program: &Program<'_>, s: &Scoping, path: String) -> Exports {
             let direct = d
                 .direct
                 .and_then(|s| a.at.get(&s))
-                .filter(|f| a.fns[**f].captures.is_empty());
+                .filter(|f| a.fns[**f].captures.is_empty() && !a.fns[**f].target);
             out.names.insert(
                 name.clone(),
                 Export {
@@ -2944,6 +3168,7 @@ pub fn compile<'a>(
             env: HashMap::new(),
             ctl: Vec::new(),
             this: "V::Undef".into(),
+            direct: false,
         },
         links,
         unsupported: Vec::new(),
@@ -2954,6 +3179,12 @@ pub fn compile<'a>(
         .map(|e| e.names.iter().map(|(n, e)| (n.clone(), e.slot)).collect())
         .unwrap_or_default();
     let mut hoist = String::new();
+    // Variables of the module that may be read before their declarations.
+    for (id, d) in &c.a.syms {
+        if d.early && let Some(Store::Module(i)) = c.a.stores.get(id) {
+            let _ = writeln!(hoist, "m.s({i}, V::Empty);");
+        }
+    }
     for st in &program.body {
         let f = match st {
             Statement::FunctionDeclaration(f) => f,
@@ -2967,7 +3198,9 @@ pub fn compile<'a>(
         let value =
             c.a.syms
                 .get(&id.symbol_id())
-                .is_none_or(|s| s.as_value || s.written);
+                .is_none_or(|s| s.as_value || s.written)
+                // Not called by name: it reads `new.target`.
+                || c.a.at.get(&f.span).is_some_and(|f| c.a.fns[*f].target);
         let e = c.func_expr(f, "", "Function");
         // Functions that are only called need no object.
         if value {

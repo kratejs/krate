@@ -73,3 +73,17 @@ order.push('end');
   out('timers', order.at(-1));
   for (const l of lines) console.log(l);
 })();
+
+async function closing() {
+  const log = [];
+  const src = () => ({ [Symbol.asyncIterator]() { let i = 0; return { next: async () => ({ done: i > 2, value: i++ }), return: async () => { await 0; log.push("return"); return {} } } } });
+  for await (const x of src()) break;
+  log.push("after break");
+  const r = await (async () => { for await (const x of src()) return "value " + x })();
+  log.push(r);
+  try { for await (const x of src()) throw new Error("body") } catch (e) { log.push(e.message) }
+  const s = (function () { let i = 0; return { [Symbol.iterator]() { return this }, next: () => ({ value: i++ }), return() { log.push("sync return"); return {} } } })();
+  for (const x of s) { await 0; if (x) break }
+  console.log(log.join());
+}
+closing();

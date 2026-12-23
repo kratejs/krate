@@ -76,7 +76,7 @@ fn captures_are_copied_unless_they_change() {
 
 #[test]
 fn what_is_not_compiled_is_said() {
-    let o = rust("export const x = 1n;");
+    let o = rust("export function f(o) { with (o) { x } }");
     assert_eq!(o.unsupported.len(), 1);
 }
 
@@ -98,4 +98,5 @@ fn tables_of_constants_are_parsed() {
 }
 
 mod plan;
+mod language;
 mod web;

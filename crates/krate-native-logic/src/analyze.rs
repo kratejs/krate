@@ -54,6 +54,12 @@ pub enum Store {
 pub struct SymData {
     pub owner: usize,
     declared_until: u32,
+    /// `let`, `const` or `class`: reading it too early is an error.
+    lexical: bool,
+    /// Where it is first named.
+    first_use: Option<u32>,
+    /// Whether a read may come before the declaration ran.
+    pub early: bool,
     pub written: bool,
     /// Read other than as the callee of a call.
     pub as_value: bool,
@@ -161,6 +167,7 @@ impl<'a> Walk<'_, 'a> {
         let called = self.callee == Some(id.span);
         let top = self.top();
         let s = self.sym(sym);
+        s.first_use = Some(s.first_use.map_or(id.span.start, |a| a.min(id.span.start)));
         s.written |= write;
         s.as_value |= read && !called;
         s.used_in.insert(top);
@@ -263,6 +270,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
     fn visit_class(&mut self, c: &Class<'a>) {
         if let Some(id) = &c.id {
             self.declare(id.symbol_id(), c.span.end);
+            self.sym(id.symbol_id()).lexical = c.r#type == ClassType::ClassDeclaration;
         }
         if let Some(h) = &c.heritage {
             self.visit_expression(&h.expression);
@@ -410,6 +418,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 .get(&id.symbol_id())
                 .is_some_and(|s| s.declared_until > 0);
             self.declare(id.symbol_id(), d.span.end);
+            self.sym(id.symbol_id()).lexical = !var;
             if known || var {
                 // `var` more than once, or a function of the same name.
                 self.sym(id.symbol_id()).written = true;
@@ -598,8 +607,21 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             a.fns[p].uses.insert(c);
         }
     }
-    for (id, s) in &a.syms {
+    for (id, s) in &mut a.syms {
         let inner = s.used_in.iter().any(|f| *f != s.owner);
+        // A closure that is made before the declaration ran, or a name that
+        // stands before it.
+        let before = s.used_in.iter().any(|f| {
+            let mut f = *f;
+            if f == s.owner || f == usize::MAX {
+                return false;
+            }
+            while a.fns[f].parent != s.owner && f != 0 {
+                f = a.fns[f].parent;
+            }
+            a.fns[f].made_at < s.declared_until
+        });
+        s.early = s.lexical && (before || s.first_use.is_some_and(|u| u < s.declared_until));
         let store = if s.root {
             if inner || s.hoisted {
                 a.vars += 1;
@@ -611,17 +633,7 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             Store::Local
         } else {
             // A copy is enough when nothing writes it after the closure.
-            let early = s.used_in.iter().any(|f| {
-                let mut f = *f;
-                if f == s.owner {
-                    return false;
-                }
-                while a.fns[f].parent != s.owner && f != 0 {
-                    f = a.fns[f].parent;
-                }
-                a.fns[f].made_at < s.declared_until
-            });
-            if s.written || early {
+            if s.written || before {
                 Store::Cell
             } else {
                 Store::Local
