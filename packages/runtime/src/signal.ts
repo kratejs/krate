@@ -1584,6 +1584,8 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
   const dispose = (): void => {
     if (root.dead) return;
     root.dead = true;
+    // Made under a component, it is listed with that owner's effects.
+    if (root.owner !== null) ownerEffects.get(root.owner)?.delete(root);
     const cleanups = root.cleanups.splice(0);
     for (const cleanup of cleanups) {
       try {

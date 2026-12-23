@@ -9,12 +9,21 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
+  the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
+  ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
 - `@krate/tsconfig` and `@krate/eslint-plugin`: shared TypeScript settings, and rules for common signal mistakes.
 - `create-krate-app --ci` adds a GitHub Actions workflow. Both scaffolders check the Node version first.
 - Components: `EmptyState` and `CopyButton`.
 - `mockRouter` in `@krate/runtime/testing`, for components that use the router.
 - A Playwright fixture in `@krate/core` that builds, serves and stops the app.
 - Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
+
+### Changed
+
+- A folder named `lib` or `main` in `src/api`, and a `Cargo.toml` with its own `tokio` features, no longer break
+  Rust API routes. `krate native build` goes on after a build whose host code did not compile.
+- `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
 
 ### Fixed
 
@@ -23,6 +32,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 - `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.
 - A hash link moves focus to its target.
 - `onClose` and `onCancel` are typed on `<dialog>`.
+- Rows that leave a keyed list no longer stay in memory.
 - `krate dev`: Ctrl+C or SIGTERM right after the start or during a restart was lost, and Ctrl+Z right after the
   start left the shell a terminal that does not show what is typed. A config that broke while the server started
   ended it instead of being reported.
@@ -30,6 +40,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   that wait is no longer part of an API route's `maxDuration`.
 - Native apps on Windows keep a cookie that a remote page set right before its window was released and shown again.
 - Native apps on Linux run a script that is sent to a window while its page is still coming back.
+- Native apps on Windows: the zoom of a window, and a search in it, right after it was opened were refused.
 
 ## 0.7.0-alpha.4 (2026-12-23)
 

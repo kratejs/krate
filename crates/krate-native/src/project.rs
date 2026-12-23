@@ -22,6 +22,15 @@ pub fn is_go(path: &Path) -> bool {
     extension(path) == "go"
 }
 
+pub fn is_rust(path: &Path) -> bool {
+    extension(path) == "rs"
+}
+
+/// Whether a file is host code by its language.
+pub fn is_compiled(path: &Path) -> bool {
+    is_go(path) || is_rust(path)
+}
+
 pub fn is_script(path: &Path) -> bool {
     SCRIPTS.contains(&extension(path)) && !path.to_string_lossy().ends_with(".d.ts")
 }
@@ -95,7 +104,7 @@ pub(crate) fn names_of<'a>(program: &'a Program<'a>) -> Semantic<'a> {
 pub struct Project<'a> {
     pub root: &'a Path,
     pub config: &'a Config,
-    /// Scripts and Go files below `src`, the pages and the host directories,
+    /// Scripts, Go and Rust files below `src`, the pages and the host directories,
     /// in the order of their paths.
     pub files: Vec<SourceFile>,
 }
@@ -135,7 +144,7 @@ impl<'a> Project<'a> {
         let mut roots = vec![root.join("src")];
         let dirs = config.host_dirs.iter().chain([&config.pages_dir]);
         roots.extend(dirs.filter(|d| !d.is_empty()).map(|d| below(root, d)));
-        let paths = walk(&roots, |p| is_script(p) || is_go(p));
+        let paths = walk(&roots, |p| is_script(p) || is_compiled(p));
         Self {
             root,
             config,

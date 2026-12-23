@@ -34,12 +34,19 @@ const GO: [(&str, &str); 2] = [
     ),
 ];
 const GO_PAGE: &str = include_str!("scaffold/go/index.tsx.tmpl");
+const RUST: (&str, &str) = (
+    "src/lib/tasks.rs",
+    include_str!("scaffold/rust/tasks.rs.tmpl"),
+);
+const RUST_PAGE: &str = include_str!("scaffold/rust/index.tsx.tmpl");
 
 /// What to write.
 #[derive(Debug, Clone, Default)]
 pub struct Options<'o> {
     /// Also host code in Go.
     pub go: bool,
+    /// Or in Rust.
+    pub rust: bool,
     /// The version of the packages of Krate.
     pub version: &'o str,
     /// A checkout of the Go package for host code, relative to the app.
@@ -111,13 +118,23 @@ pub fn init(dir: &Path, options: &Options<'_>) -> Result<Vec<&'static str>, Box<
             .replace("{{native}}", &native)
     };
     let mut files = APP.to_vec();
-    if options.go {
-        files.extend(GO);
-    }
-    files.push((
-        "src/pages/index.tsx",
-        if options.go { GO_PAGE } else { PAGE },
-    ));
+    let cargo = krate_build::cargo::starter(false, true);
+    let page = match (options.go, options.rust) {
+        (true, true) => {
+            let hint = "choose one; an app can get host code in the other language later";
+            return Err(error("--go", "--go and --rust are both given", hint));
+        }
+        (true, false) => {
+            files.extend(GO);
+            GO_PAGE
+        }
+        (false, true) => {
+            files.extend([("Cargo.toml", &*cargo), RUST]);
+            RUST_PAGE
+        }
+        (false, false) => PAGE,
+    };
+    files.push(("src/pages/index.tsx", page));
     if let Some((there, _)) = files.iter().find(|(f, _)| dir.join(f).exists()) {
         return Err(error(
             there,
@@ -146,6 +163,7 @@ mod tests {
         let dir = top.path().join("my-first_app");
         let options = Options {
             go: true,
+            rust: false,
             version: "1.2.3",
             native: Some("../../packages/native".into()),
         };
@@ -167,6 +185,27 @@ mod tests {
         assert!(read("src/pages/index.tsx").contains("tasks.go"));
         let again = init(&dir, &options).expect_err("there already");
         assert_eq!((again.code.as_str(), &*again.file), (CODE, "package.json"));
+    }
+
+    #[test]
+    fn a_starter_app_with_rust() {
+        let top = tempfile::tempdir().expect("a directory");
+        let options = Options {
+            rust: true,
+            version: "1.2.3",
+            ..Options::default()
+        };
+        let files = init(top.path(), &options).expect("written");
+        assert!(files.contains(&"Cargo.toml") && files.contains(&"src/lib/tasks.rs"));
+        let read = |file: &str| std::fs::read_to_string(top.path().join(file)).expect(file);
+        assert!(read("src/pages/index.tsx").contains("tasks.rs"));
+        assert!(read("Cargo.toml").contains(".krate/native/rusthost/src/lib.rs"));
+        let both = Options {
+            go: true,
+            ..options
+        };
+        let other = top.path().join("other");
+        assert!(init(&other, &both).is_err() && !other.exists());
     }
 
     #[test]

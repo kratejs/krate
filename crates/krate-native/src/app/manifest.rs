@@ -14,7 +14,7 @@ use krate_native_proto::manifest::{
 };
 use krate_native_proto::permission::PermissionTable;
 
-use super::{Build, icon, io_error, purpose, shell, workers};
+use super::{Build, UNFINISHED, icon, io_error, purpose, shell, workers};
 use crate::capability::{Needs, covers};
 use crate::features::Uses;
 use crate::host::{Kind, QUICKJS};
@@ -23,7 +23,7 @@ use crate::{Code, Project, runtime};
 const USAGE: &str = "KR7290";
 const MANIFEST: &str = "KR7192";
 
-/// The program of the Go host.
+/// The program of the Go or the Rust host.
 #[derive(Debug, Clone)]
 pub struct GoBinary {
     /// Its name without an ending. While an app is developed each new build has
@@ -31,6 +31,16 @@ pub struct GoBinary {
     pub name: String,
     /// It is there already.
     pub kept: bool,
+}
+
+impl GoBinary {
+    /// The program of the Rust host.
+    pub fn rust() -> Self {
+        Self {
+            name: "krate-rusthost".into(),
+            kept: false,
+        }
+    }
 }
 
 impl Default for GoBinary {
@@ -51,6 +61,7 @@ pub struct Making<'m> {
     pub code: &'m Code,
     pub uses: &'m Uses,
     pub go: GoBinary,
+    pub rust: GoBinary,
     pub notes: Vec<String>,
     pub warnings: Vec<Diagnostic>,
 }
@@ -65,6 +76,8 @@ impl Making<'_> {
         needs: Option<Needs>,
         bundler: &dyn Bundler,
     ) -> Result<(Manifest, Option<Needs>), Errors> {
+        std::fs::write(self.app.join(UNFINISHED), "")
+            .map_err(|e| io_error("writing the app directory", &e))?;
         let develop = self.build.develop.is_some();
         let mut m = self.names();
         m.assets = "dist".into();
@@ -106,6 +119,7 @@ impl Making<'_> {
             confirm: u.confirm.clone(),
         });
         self.compile_go(&mut m)?;
+        self.compile_rust(&mut m)?;
         self.save(&m)?;
         Ok((m, needs))
     }
@@ -361,6 +375,30 @@ impl Making<'_> {
         )
     }
 
+    /// Compiles the Rust host.
+    fn compile_rust(&self, m: &mut Manifest) -> Result<(), Errors> {
+        let Some(host) = &self.code.rust else {
+            return Ok(());
+        };
+        // Everything the UI imports may have run already.
+        if !host.serves() {
+            return Ok(());
+        }
+        let binary = format!("rusthost/{}", self.build.target.program(&self.rust.name));
+        m.rust_host = Some(GoHostSpec {
+            binary: binary.clone(),
+            sha256: String::new(),
+            funcs: owned(host.served()),
+            streams: owned(host.ids(Kind::Stream)),
+            signals: owned(host.ids(Kind::Signal)),
+        });
+        if self.rust.kept {
+            return Ok(());
+        }
+        let to = self.app.join(binary);
+        host.compile(&to, &self.build.target, purpose(self.build))
+    }
+
     /// Writes the manifest after the shell's own checks of it.
     fn save(&self, m: &Manifest) -> Result<(), Errors> {
         let json = serde_json::to_string_pretty(m).unwrap_or_default() + "\n";
@@ -370,6 +408,7 @@ impl Making<'_> {
             return Err(vec![self.project.in_config(MANIFEST, &why, hint)]);
         }
         std::fs::write(self.app.join(MANIFEST_FILE), json)
+            .and_then(|()| std::fs::remove_file(self.app.join(UNFINISHED)))
             .map_err(|e| io_error("writing app.json", &e))
     }
 }

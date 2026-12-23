@@ -12,5 +12,6 @@ mod lean;
 mod memory;
 mod package;
 mod release;
+mod rusthost;
 mod sign;
 mod updates;

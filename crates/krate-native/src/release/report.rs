@@ -35,6 +35,11 @@ pub struct Report {
     pub go_imports: Vec<String>,
     pub host_js: bool,
     pub go_host: bool,
+    /// The same of Rust host code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rust_imports: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rust_host: bool,
     /// The profile that the Go host was compiled with.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pgo: String,
@@ -146,6 +151,8 @@ impl Report {
             host_js: m.host_js.is_some(),
             memory: None,
             go_host: m.go_host.is_some(),
+            rust_imports: app.code.rust.iter().flat_map(|h| h.areas.clone()).collect(),
+            rust_host: m.rust_host.is_some(),
             pgo: profile
                 .map(|p| {
                     p.strip_prefix(root)

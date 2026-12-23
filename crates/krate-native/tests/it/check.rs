@@ -247,6 +247,8 @@ fn what_needs_a_server() {
         ("src/middleware.ts", ""),
         ("src/api/tasks.ts", DB),
         ("src/api/_shared.ts", DB),
+        // Of the site that the project also is.
+        ("src/api/rusty.rs", "pub fn GET() {}\n"),
         ("src/api/a_test.go", "package a\n"),
         ("src/pages/a.tsx", "export const dynamic = \"force-dynamic\";\nexport const revalidate = 60;\nexport default () => <p/>;\n"),
         ("src/pages/b.tsx", "export const revalidate = false;\nexport const config = { ssr: true, isr: false, revalidate: 5 };\nexport default () => <p/>;\n"),

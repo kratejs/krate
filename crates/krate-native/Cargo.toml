@@ -29,11 +29,13 @@ oxc_semantic.workspace = true
 oxc_sourcemap = "11"
 oxc_span.workspace = true
 oxc_syntax.workspace = true
+proc-macro2 = { version = "1", features = ["span-locations"] }
 rayon = "1"
 regex = "1"
 ring = "0.17"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+syn = { version = "2", features = ["full"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

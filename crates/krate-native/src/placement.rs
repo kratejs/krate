@@ -12,7 +12,7 @@
 //! 4. `hostFunctions` in the config: names of functions or paths
 //! 5. `hostDirs` in the config
 //!
-//! A Go file is always host code. The mark on a function overrides its file for
+//! A Go or Rust file is always host code. The mark on a function overrides its file for
 //! that function only.
 
 use std::collections::BTreeSet;
@@ -29,7 +29,9 @@ use oxc_semantic::Semantic;
 use oxc_span::{GetSpan, Span};
 use rayon::prelude::*;
 
-use crate::project::{Project, SourceFile, is_go, is_host_file_name, is_script, names_of};
+use crate::project::{
+    Project, SourceFile, is_compiled, is_go, is_host_file_name, is_rust, is_script, names_of,
+};
 use crate::sites::{Site, collect, is_host_mark};
 
 pub const DIRECTIVE: &str = "@host";
@@ -47,6 +49,7 @@ pub enum Source {
     HostFunctions,
     HostDirs,
     GoFile,
+    RustFile,
 }
 
 impl Source {
@@ -59,6 +62,7 @@ impl Source {
             Self::HostFunctions => "hostFunctions",
             Self::HostDirs => "hostDirs",
             Self::GoFile => "go file",
+            Self::RustFile => "rust file",
         }
     }
 }
@@ -71,7 +75,7 @@ pub struct HostFunc {
     /// It is in a module of the UI, so the build has to take it out.
     pub inline: bool,
     /// The declaration in the text of the file, with its decorator and
-    /// `export`. Empty for Go.
+    /// `export`. Empty for Go and Rust.
     pub range: std::ops::Range<usize>,
     pub line: usize,
     /// Marked with `@build`: it also runs while the app is built.
@@ -137,7 +141,7 @@ struct Found {
 
 fn names_a_file(entry: &str) -> bool {
     let path = Path::new(entry);
-    entry.contains(['/', '\\']) || is_script(path) || is_go(path)
+    entry.contains(['/', '\\']) || is_script(path) || is_compiled(path)
 }
 
 fn is_entry_for(root: &Path, entry: &str, path: &Path) -> bool {
@@ -153,6 +157,9 @@ fn whole_file(project: &Project<'_>, f: &SourceFile) -> Option<(Source, &'static
     if is_go(&f.path) {
         let what = "a `.go` file (Go files are always host code)";
         Some((Source::GoFile, what))
+    } else if is_rust(&f.path) {
+        let what = "a `.rs` file (Rust files are always host code)";
+        Some((Source::RustFile, what))
     } else if has_directive(&f.text, DIRECTIVE) {
         Some((Source::Directive, "the `// @host` comment"))
     } else if is_host_file_name(&f.path) {
@@ -212,6 +219,20 @@ fn go_functions(text: &str) -> Vec<HostFunc> {
     text.lines().enumerate().filter_map(exported).collect()
 }
 
+fn rust_functions(text: &str) -> Vec<HostFunc> {
+    let all = krate_build::rustapi::scan::top_level(text).functions;
+    let exported = all.into_iter().filter(|f| f.public).map(|f| HostFunc {
+        name: f.name,
+        source: Source::RustFile,
+        exported: true,
+        inline: false,
+        range: 0..0,
+        line: usize::try_from(f.line).unwrap_or(1),
+        build: false,
+    });
+    exported.collect()
+}
+
 fn analyze_file(project: &Project<'_>, f: &SourceFile) -> Found {
     let mut found = Found::default();
     let config = project.config;
@@ -228,6 +249,22 @@ fn analyze_file(project: &Project<'_>, f: &SourceFile) -> Found {
             rel: f.rel.clone(),
             whole: Some(Source::GoFile),
             funcs: go_functions(&f.text),
+        });
+        return found;
+    }
+    if is_rust(&f.path) {
+        // API routes are a program of their own.
+        if f.rel.starts_with("src/api/") {
+            return found;
+        }
+        if let (Some((_, what)), Some(tier)) = (whole, tiers_of(config, f).first()) {
+            found.errors.push(conflict(f, what, "file", tier));
+        }
+        found.module = Some(HostModule {
+            path: f.path.clone(),
+            rel: f.rel.clone(),
+            whole: Some(Source::RustFile),
+            funcs: rust_functions(&f.text),
         });
         return found;
     }

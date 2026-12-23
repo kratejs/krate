@@ -13,6 +13,7 @@ description: Create a Krate Native app with krate native init, build its app dir
 ```sh
 krate native init my-app          # a TypeScript host function and a page
 krate native init my-app --go     # adds go.mod and src/lib/tasks.go
+krate native init my-app --rust   # adds Cargo.toml and src/lib/tasks.rs
 cd my-app
 npm install
 ```
@@ -78,6 +79,8 @@ krate native doctor [dir] [--shell <path>] [--json]
 
 `doctor` reads the config and reports what the app needs and what is there:
 
+- **Rust** (cargo 1.88 or newer): required only for
+  [Rust host code](/docs/native/rust-host/).
 - the **Go toolchain**: required only for Go host code. Everything else, a
   release too, needs no toolchain;
 - the **shell binary** and where it is (see

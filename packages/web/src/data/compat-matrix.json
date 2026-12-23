@@ -919,6 +919,25 @@
       ]
     },
     {
+      "id": "native-rust-host",
+      "area": "Native: Rust host code",
+      "native": {
+        "linux": "supported",
+        "macos": "untested",
+        "windows": "untested"
+      },
+      "target": "Krate Native v1",
+      "summary": "Rust host code (functions, streams and signals in .rs files that the UI imports) runs in a child process of the shell, in development and in a release, whose one executable carries the program of the host. Crates come from the project's Cargo.toml, and the native API is krate::sdk.",
+      "tests": [
+        "fixture:scripts/rust-native-host.mjs"
+      ],
+      "knownLimits": [
+        "Needs cargo 1.88 or newer on the build machine (krate native doctor reports it). Another target needs its rustup target and a linker.",
+        "The CI job runs the fixture on macOS and Windows too, but it has not passed there yet.",
+        "The type of a value whose Serialize is not derived, or that is of an unknown crate, is unknown in the editor (KR7262)."
+      ]
+    },
+    {
       "id": "native-ts-quickjs",
       "area": "Native: TypeScript host code on QuickJS",
       "native": {

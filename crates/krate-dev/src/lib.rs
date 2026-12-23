@@ -239,6 +239,12 @@ pub trait HostChanges: Send + Sync {
         batch: &watch::Batch,
         hub: &hub::Hub,
     ) -> Result<BTreeSet<PathBuf>, Vec<krate_diag::Diagnostic>>;
+
+    /// Files that the host code was made of. Those outside of the project are
+    /// watched too.
+    fn inputs(&self) -> BTreeSet<PathBuf> {
+        BTreeSet::new()
+    }
 }
 
 /// The error of host code in the tabs.
@@ -254,6 +260,7 @@ async fn host_changed(native: &Native, inner: &Arc<site::Inner>, batch: &mut wat
     match done {
         Ok(Ok(paths)) => {
             batch.paths = paths;
+            inner.watch_outside(&native.host.inputs());
             if inner.hub.has_server_error(HOST) {
                 inner.hub.clear_server_error(HOST);
                 // Takes the error away in every window. No route has this
@@ -421,6 +428,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         },
     );
     site.set_watcher(watcher);
+    if let Some(native) = &opts.native {
+        site.inner().watch_outside(&native.host.inputs());
+    }
     if opts.eager {
         hub.quiet("  Building every page (--eager)...");
         let te = Instant::now();

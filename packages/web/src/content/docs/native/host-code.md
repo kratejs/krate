@@ -1,7 +1,7 @@
 ---
 title: Host Code
 order: 3
-description: Mark Go and TypeScript code that runs in the native process of a Krate Native app - markers, precedence, conflicts, inline functions and target restrictions.
+description: Go, Rust and TypeScript code that runs in the native process of a Krate Native app - markers, precedence, conflicts, inline functions and target restrictions.
 ---
 
 # Host Code
@@ -14,7 +14,8 @@ compiler generates the plumbing between them.
 
 Host code is:
 
-- Go (`.go` files). Always host code.
+- Go ([`.go` files](/docs/native/go-host/)). Always host code.
+- Rust ([`.rs` files](/docs/native/rust-host/)). Always host code.
 - TypeScript, when you mark it with one of the markers below.
 
 ## The six markers
@@ -28,7 +29,7 @@ Listed from highest to lowest precedence.
 | 3 | File name `*.host.ts` or `*.host.tsx` | The whole file |
 | 4 | `hostFunctions` in the config: function names or file paths | A function (name) or a file (path) |
 | 5 | `hostDirs` in the config: every module in the directory | The whole file |
-| always | `.go` files | The whole file |
+| always | `.go` and `.rs` files | The whole file |
 
 ```tsx
 // src/pages/index.tsx
@@ -56,8 +57,8 @@ export default defineConfig({
 ```
 
 A name in `hostFunctions` marks top-level functions with that name in any
-module. An entry that contains a `/`, or ends in a script extension or `.go`, is
-a path. A name that matches no function is reported as a warning.
+module. An entry that contains a `/`, or ends in a script extension, `.go` or `.rs`,
+is a path. A name that matches no function is reported as a warning.
 
 `@build` (and `"@build"`) is a function-level marker too: the function is host
 code that also runs during the build and is baked into the UI. See
@@ -83,7 +84,7 @@ conflicts reported are:
 |------|---------|
 | A host file source and a tier file source | `// @host` with `// @server` or `// @runtime`; a `.host.ts` file in `serverDirs`; `hostDirs` overlapping `runtimeDirs`; a `hostFunctions` path listed in `runtimeComponents` |
 | A host file source and a tier decorator on the default export (or the only exported component) | `// @host` with `@server export default ...` |
-| A `.go` file and a tier source | A Go file in `serverDirs` |
+| A `.go` or `.rs` file and a tier source | A Go file in `serverDirs` |
 | A decorator and a body string on one function | `@host` with `"@server"` in the body |
 | A `hostFunctions` name and a function-level tier marker | `hostFunctions: ["addTask"]` with `@client` on `addTask` |
 

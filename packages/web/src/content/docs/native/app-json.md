@@ -18,6 +18,7 @@ app/
   host/host.js(.map)  only with TypeScript host code on the embedded runtime
   host/<runtime>/host.mjs(.map)  host code that runs on Node, Bun or Deno
   gohost/krate-gohost[.exe]  only with Go host code
+  rusthost/krate-rusthost[.exe]  only with Rust host code
 ```
 
 The shell runs it with `krate-shell dist-native/app`. Everything the shell needs
@@ -63,6 +64,7 @@ is in the directory; paths in `app.json` are relative to it.
 | `hostjs` | Present with TypeScript host code: the host bundle (one script, run in the embedded JavaScript runtime) and its source map. |
 | `hostchildren` | One entry per TypeScript host program that runs in a child process on `node`, `bun` or `deno` (see [Host runtimes](/docs/native/runtimes/)): the `entry` script (and its `map`), the `command` that starts it and the ids it serves. In `command`, `{entry}` is the absolute path of the entry and `{sockdir}` the shell's socket directory; a first element without a path separator is looked up on `PATH`. A release replaces the script by an executable: `entry` names it and `command` is absent. The child may also report ids at run time, which the shell registers too. A reload restarts the child. |
 | `gohost` | Present with Go host code: the binary, and the registry ids it serves by kind. An id is `<module id>.<export>`. |
+| `rusthost` | The same for Rust host code. |
 | `strictPermissions` | `true` in a build that derived `permissions` from the code: an empty list then means nothing instead of the defaults. |
 | `permissions` | Optional list that gates the SDK ids the UI may call: `os:info`, `kv`, `db`, `fs`, `fs:read`, `os:secrets`, `os:secrets.read`, `shell:openExternal`, `net`, `window`, `app`, `menu`, `dialog`, `notify`, `clipboard`, `clipboard:read`, `tray`, `shortcut`, `updater`, `page`, `downloads`, `cookies`, `remote`, `remote:intercept`, `remote:network`. Empty means `os:info`, `kv`, `db`, `window`, `app`, `menu`, `dialog`, `notify` and `clipboard`; unknown names are an error when the app loads. See [Native SDK](/docs/native/sdk/#permissions). |
 | `plugins` | Missing: the [native plugins](/docs/native/plugins/) of the Go version. The shell runs without them and says so. |

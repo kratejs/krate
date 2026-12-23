@@ -154,7 +154,7 @@ pub fn clean(cli: &Cli) -> ExitCode {
     }
     // Cargo's output of a project whose path the linker cannot take.
     if (cache || all)
-        && let Some(d) = krate_build::rustapi::outside_cache(&root).filter(|d| d.is_dir())
+        && let Some(d) = krate_build::cargo::outside_cache(&root).filter(|d| d.is_dir())
     {
         let size = dir_size(&d);
         if let Err(e) = std::fs::remove_dir_all(&d) {
@@ -517,6 +517,15 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             );
         }
     }
+    // Built once, so its sources are host code and not something else.
+    let host_rs =
+        root.join(".krate/native/rusthost").is_dir() && krate_native::rusthost::has_sources(&root);
+    if host_rs && api_rs == 0 && !root.join("Cargo.toml").is_file() {
+        krate_diag::outln!(
+            "  {C_YELLOW}! Cargo.toml{C_RESET} none: the Rust host code builds, but rust-analyzer and `cargo add` need one"
+        );
+        fixes.push(cargo_toml_fix(&root, false, true));
+    }
     if api_rs > 0 {
         krate_diag::outln!("  rust api     {api_rs} file(s) under src/api");
         let has = |d: &Path| d.join("Cargo.toml").is_file();
@@ -526,7 +535,7 @@ pub fn doctor(cli: &Cli) -> ExitCode {
             krate_diag::outln!(
                 "  {C_YELLOW}! Cargo.toml{C_RESET} none: the routes build, but rust-analyzer and `cargo add` need one"
             );
-            fixes.push(cargo_toml_fix(&root));
+            fixes.push(cargo_toml_fix(&root, true, host_rs));
         }
     }
     if !node.is_empty() {
@@ -688,15 +697,21 @@ fn gitignore_fix(root: &Path, missing: Vec<String>) -> Fix<'_> {
     }
 }
 
-/// The manifest rust-analyzer finds the Rust API routes through.
-fn cargo_toml_fix(root: &Path) -> Fix<'_> {
+/// The manifest rust-analyzer finds the Rust sources through: the API routes
+/// and the host code of a native app.
+fn cargo_toml_fix(root: &Path, api: bool, host: bool) -> Fix<'_> {
     Fix {
         name: "Cargo.toml",
-        problem: "write one for the routes in src/api/*.rs".into(),
+        problem: if host {
+            "write one for the Rust host code"
+        } else {
+            "write one for the routes in src/api/*.rs"
+        }
+        .into(),
         apply: Box::new(move || {
             // Never over a file that appeared meanwhile.
             std::fs::File::create_new(root.join("Cargo.toml"))
-                .and_then(|mut f| f.write_all(krate_build::rustapi::STARTER.as_bytes()))
+                .and_then(|mut f| f.write_all(krate_build::cargo::starter(api, host).as_bytes()))
                 .map_err(|e| e.to_string())?;
             Ok("written; run `krate build`, then `cargo add` works and rust-analyzer finds the routes".into())
         }),

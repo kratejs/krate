@@ -24,6 +24,7 @@
 //! nothing.
 
 pub mod cache;
+pub mod cargo;
 pub mod changes;
 pub mod check;
 pub mod content;

@@ -13,7 +13,7 @@ use oxc_span::GetSpan;
 use rayon::prelude::*;
 
 use crate::placement::{DIRECTIVE, has_marks, host_comment_line, tiers_of};
-use crate::project::{Project, SourceFile, is_host_file_name, is_script};
+use crate::project::{Project, SourceFile, is_host_file_name, is_rust, is_script};
 use crate::sites::collect;
 
 const IN_WEB_BUILD: &str = "KR7173";
@@ -91,6 +91,11 @@ pub fn check(project: &Project<'_>) -> Vec<Diagnostic> {
 }
 
 fn check_file(project: &Project<'_>, f: &SourceFile, pages: Option<&Path>) -> Vec<Diagnostic> {
+    // Routes in Rust are a program of their own, for the site that the project
+    // also is. Nothing of them is in the app.
+    if is_rust(&f.path) {
+        return Vec::new();
+    }
     if f.rel.starts_with(API_DIR) {
         let name = f.rel.rsplit('/').next().unwrap_or_default();
         if name.starts_with('_') || name.ends_with("_test.go") {
@@ -100,7 +105,7 @@ fn check_file(project: &Project<'_>, f: &SourceFile, pages: Option<&Path>) -> Ve
             "API route {} has nothing to serve it: a native build has no HTTP server",
             f.rel
         );
-        let hint = "move the logic into host code (a .go file or an @host function) and call it from the UI";
+        let hint = "move the logic into host code (a .rs or .go file or an @host function) and call it from the UI";
         return vec![Diagnostic::new(&f.rel, 1, 1, message, hint, "").with_code(API_ROUTE)];
     }
     if !is_script(&f.path) {

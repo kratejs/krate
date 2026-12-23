@@ -1,7 +1,7 @@
 ---
 title: Krate Native (Labs)
 order: 1
-description: Build a desktop app from a Krate project - TSX UI in a system webview, host code in Go or TypeScript.
+description: Build a desktop app from a Krate project - TSX UI in a system webview, host code in Go, Rust or TypeScript.
 sidebar:
   label: Native (Labs)
   order: 6
@@ -17,7 +17,7 @@ sidebar:
 
 Krate Native compiles a Krate app into a desktop app. The UI is TSX shown in the
 system webview. Code that must run in the native process, such as file access,
-a database or the operating system, is **host code**: Go files, or TypeScript
+a database or the operating system, is **host code**: Go or Rust files, or TypeScript
 functions you mark. The UI imports host code and calls it like an async function.
 
 There is no server in a native app, so there is no SSR: every route is
@@ -30,6 +30,8 @@ prerendered at build time.
   restrictions.
 - [Go host code](/docs/native/go-host/) - call exported Go functions, streams
   and signals from the UI.
+- [Rust host code](/docs/native/rust-host/) - call Rust functions, streams and
+  signals from the UI, with your crates.
 - [Host runtimes](/docs/native/runtimes/) - run TypeScript host code on Node,
   Bun, Deno or scriptc, islands, release bundling.
 - [Build functions](/docs/native/build-functions/) - run a function at build

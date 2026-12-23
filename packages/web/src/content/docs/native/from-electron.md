@@ -31,7 +31,7 @@ repository: [`examples/native-from-electron`](https://github.com/kratejs/krate/t
 
 | Electron | Krate Native |
 |----------|--------------|
-| Main process (`main.js`) | **Host code**: Go files, or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Go host code](/docs/native/go-host/)). It runs in the native process. There is no `app.on('ready')`; startup work runs from Go `init`/`main` code or from the first page. |
+| Main process (`main.js`) | **Host code**: Go or Rust files, or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Go host code](/docs/native/go-host/)). It runs in the native process. There is no `app.on('ready')`; startup work runs from Go `init`/`main` code or from the first page. |
 | Renderer process | A page: a route of your app, prerendered at build time and shown in the system webview. Pages are TSX (`src/pages`). |
 | Preload script and `contextBridge.exposeInMainWorld` | Nothing to write. The page `import`s a host module and calls its functions; the compiler generates the stubs and the `.d.ts` types ([Splitting host code from the UI](/docs/native/host-code/#splitting-host-code-from-the-ui)). The page always runs isolated, with no Node. |
 | `ipcMain.handle` and `ipcRenderer.invoke` | An exported host function and a call to it. Rejections arrive as a `KrateError` with a `code`. |
@@ -292,7 +292,7 @@ async function saveAs() {
 (`reason: "outside_scope"`) for every other path outside the app directories.
 That is stricter than Electron, where the main process reads whatever path the
 renderer sends it. If you want Electron's shape (the page only passes a request),
-put the dialog and the read in a Go or TypeScript host function; host code is
+put the dialog and the read in a host function; host code is
 trusted and is not scoped. Filters use glob patterns (`*.txt`), not extensions.
 Cancelling gives `[]` or `null`, not `{ canceled: true }`.
 

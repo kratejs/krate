@@ -20,7 +20,7 @@ use super::{
     Check, FONT_SERVICE, Found, IMAGE, LAYER, LONG_LIST, NO_BACKDROP, NO_BLUR, blurs, size_text,
 };
 use crate::placement::line_of;
-use crate::project::{SourceFile, is_go, is_host_file_name, is_script, relative};
+use crate::project::{SourceFile, is_compiled, is_host_file_name, is_script, relative};
 
 /// Smaller pictures are icons and do not matter.
 const SMALL: usize = 256;
@@ -309,7 +309,7 @@ impl Scan<'_> {
         let Some(file) = self.imported_file(from) else {
             return false;
         };
-        if is_go(&file) || is_host_file_name(&file) {
+        if is_compiled(&file) || is_host_file_name(&file) {
             return true;
         }
         let module = self.check.placement.module(&file);
@@ -322,14 +322,14 @@ impl Scan<'_> {
             return None;
         }
         let base = self.beside(from);
-        let endings = ["ts", "tsx", "js", "jsx", "mjs", "mts", "go"];
+        let endings = ["ts", "tsx", "js", "jsx", "mjs", "mts", "go", "rs"];
         let with = |e: &&str| PathBuf::from(format!("{}.{e}", base.display()));
         let index = |e: &&str| base.join(format!("index.{e}"));
         let mut all = [base.clone()]
             .into_iter()
             .chain(endings.iter().map(with))
             .chain(endings.iter().map(index));
-        all.find(|p| (is_script(p) || is_go(p)) && p.is_file())
+        all.find(|p| (is_script(p) || is_compiled(p)) && p.is_file())
     }
 
     /// A path relative to this file, without its dots.

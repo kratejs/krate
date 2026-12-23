@@ -33,7 +33,7 @@ console.log(await appDataDir(), (await info()).os);
 ## Permissions
 
 
-`app.json` has a `permissions` list. Go and TypeScript host code are trusted and
+`app.json` has a `permissions` list. Go, Rust and TypeScript host code are trusted and
 never checked (a TypeScript call through `__krateHost.call` reaches the ungated
 implementation); permissions decide which ids the UI may call.
 
