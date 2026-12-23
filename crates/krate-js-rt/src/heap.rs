@@ -192,6 +192,11 @@ impl<T> Pool<T> {
         runs
     }
 
+    /// How many values its chunks have room for.
+    pub fn capacity(&self) -> usize {
+        self.chunks.borrow().len() * CHUNK
+    }
+
     pub(crate) fn each(&self, mut f: impl FnMut(&T)) {
         let mut runs = self.runs.borrow().clone();
         runs.push((self.next.get(), self.end.get()));
@@ -208,9 +213,9 @@ impl<T> Pool<T> {
         );
     }
 
-    /// Frees the values without a mark, and chunks that are all free when
-    /// there are many.
-    fn sweep<'g>(&self)
+    /// Frees the values without a mark, and chunks that are all free but for
+    /// `keep` of them.
+    fn sweep<'g>(&self, keep: usize)
     where
         T: Trace<'g>,
     {
@@ -244,7 +249,7 @@ impl<T> Pool<T> {
                 if let Some(start) = open.take() {
                     if start == all.0 {
                         spare += 1;
-                        if spare > SPARE {
+                        if spare > keep {
                             return false;
                         }
                     }
@@ -434,7 +439,6 @@ impl Vm {
         f(cx)
     }
 
-    /// Frees what no root reaches.
     /// Why a node outside of the document is kept: the way to one from a root,
     /// each step with the property that has the next. For tests and tools.
     #[cfg(feature = "doc")]
@@ -469,7 +473,7 @@ impl Vm {
         }
         // Everything reachable is marked now; what the nodes keep follows, as
         // in a collection.
-        self.collect_marked(Tracer::default());
+        self.sweep(SPARE, Tracer::default());
         let mut path = Vec::new();
         let mut now = found;
         while let Some(o) = now {
@@ -481,12 +485,19 @@ impl Vm {
         found.map(|_| path.join(" > "))
     }
 
+    /// Frees what no root reaches.
     pub fn collect(&mut self) {
-        self.collect_marked(Tracer::default());
+        self.sweep(SPARE, Tracer::default());
+    }
+
+    /// The same, and gives back the memory kept for the next task: for a page
+    /// that came to rest.
+    pub fn rest(&mut self) {
+        self.sweep(0, Tracer::default());
     }
 
     /// Collects, with what `t` has met so far marked already.
-    fn collect_marked(&mut self, mut t: Tracer<'static>) {
+    fn sweep(&mut self, keep: usize, mut t: Tracer<'static>) {
         // SAFETY: as in `enter`. `&mut self` shows that no `enter` runs, so
         // the only references are in the heap and in the roots traced here.
         let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
@@ -507,11 +518,11 @@ impl Vm {
         }
         cx.sweep_host();
         cx.sweep_shapes();
-        cx.pools.objs.sweep();
-        cx.pools.strs.sweep();
-        cx.pools.bigs.sweep();
-        cx.pools.cells.sweep();
-        cx.pools.shapes.sweep();
+        cx.pools.objs.sweep(keep);
+        cx.pools.strs.sweep(keep);
+        cx.pools.bigs.sweep(keep);
+        cx.pools.cells.sweep(keep);
+        cx.pools.shapes.sweep(keep);
         cx.collected();
     }
 }

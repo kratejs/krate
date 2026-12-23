@@ -161,7 +161,7 @@ impl Logic for Page {
     }
 
     fn collect(&self) {
-        self.vm.borrow_mut().collect();
+        self.vm.borrow_mut().rest();
     }
 
     fn heap(&self) -> Vec<f64> {

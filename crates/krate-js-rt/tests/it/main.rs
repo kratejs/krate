@@ -595,3 +595,17 @@ fn a_shape_shared_with_an_open_kind_is_noticed() {
         let _ = cx.get_atom(V::Obj(open), a);
     });
 }
+
+#[test]
+fn a_page_at_rest_keeps_no_empty_chunks() {
+    let mut vm = Vm::new();
+    vm.rest();
+    let before = vm.enter(|cx| cx.pools.objs.capacity());
+    let work = |vm: &mut Vm| vm.enter(|cx| (0..20_000).for_each(|_| _ = cx.object()));
+    work(&mut vm);
+    vm.collect();
+    assert!(vm.enter(|cx| cx.pools.objs.capacity()) > before + 5000);
+    vm.rest();
+    assert!(vm.enter(|cx| cx.pools.objs.capacity()) <= before + 256);
+    work(&mut vm);
+}
