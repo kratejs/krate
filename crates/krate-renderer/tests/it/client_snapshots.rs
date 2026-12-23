@@ -169,16 +169,24 @@ fn components_keep_their_source_names() {
     assert!(!m.code.contains("\"helper\""), "{}", m.code);
 }
 
-/// Module-level signals and memos, declared in the module or imported
-/// from one that exports them, are reactive reads wherever they render;
-/// a plain helper imported from a module is not.
+/// Module-level signals and memos, declared in the module or imported, are
+/// reactive reads wherever they render, and so is what an import gives
+/// that is not shown to be fixed.
 #[test]
 fn module_level_signals_and_memos_render_reactively() {
     let source = "import { createSignal, createMemo } from '@krate/runtime';\nimport { shared, helper } from './store';\nconst [items, setItems] = createSignal<string[]>([], { persist: { key: 'items' } });\nconst count = createMemo(() => items().length);\nfunction Badge() { return <span>{count()} {items().length} {shared()} {helper()}</span>; }\nexport default function Page() { return <main><Badge /><button onClick={() => setItems([...items(), 'x'])}>add</button></main>; }\n";
     let reactive = ["shared".to_owned()].into_iter().collect();
-    let m =
-        krate_renderer::client::compile_module_with(Path::new(""), "page.tsx", source, &reactive)
-            .expect("compile");
+    let compile = |inert: &[&str]| {
+        let imports = krate_renderer::client::ImportFacts {
+            reactive: std::collections::BTreeSet::clone(&reactive),
+            inert: inert.iter().map(|n| ((*n).to_owned(), None)).collect(),
+            ..Default::default()
+        };
+        krate_renderer::client::compile_module_full(Path::new(""), "page.tsx", source, &imports)
+            .expect("compile")
+    };
+    assert!(compile(&[]).code.contains("() => helper()"));
+    let m = compile(&["helper"]);
     assert!(m.code.contains("() => count()"), "{}", m.code);
     assert!(m.code.contains("() => items().length"), "{}", m.code);
     assert!(m.code.contains("() => shared()"), "{}", m.code);
@@ -527,4 +535,98 @@ export function C() { return <div><Ctx.Provider value={1}><i/></Ctx.Provider><Sh
         "import { createContext } from 'react';\nexport const Shared = createContext(0);\n",
     );
     assert!(e.names.contains("<Shared>"), "{:?}", e.names);
+}
+
+/// What a function the compiler cannot see through gives is kept when it
+/// was made there, and a creating call in markup runs once.
+#[test]
+fn unknown_values_are_read_again_and_state_is_made_once() {
+    let src = r#"import { createSignal, createMemo } from "@krate/runtime";
+import { shared, format, View } from "./other";
+const [a] = shared("a", () => createSignal(0));
+const make = () => createSignal(1);
+const LIST = [{ label: "x" }];
+export default function Page(props: { b?: string }) {
+  const text = format(1);
+  let copy = a();
+  var size = props.b || "m";
+  const row = LIST[0];
+  const model = new View();
+  return <main {...shared("attrs", () => ({}))} title={text} class={size}>
+    {copy}{row.label}{LIST.length}{make()[0]()}{model.name}<View item={format(2)} fixed={LIST} />
+  </main>;
+}
+"#;
+    let code = krate_renderer::client::compile_module("page.tsx", src)
+        .expect("compile")
+        .code;
+    for want in [
+        "const text = $$now(() => format(1));",
+        "title: () => text()",
+        "let copy = $$now(() => a());",
+        "() => copy()",
+        "class: () => size()",
+        "const model = new View();",
+        "() => model.name",
+        "$$liveProps($$now(() => shared(",
+        "return $$nowProp(this, \"item\", () => format(2));",
+        "fixed: LIST",
+    ] {
+        assert!(code.contains(want), "missing {want} in\n{code}");
+    }
+    for never in ["() => row.label", "() => LIST.length", "() => make()"] {
+        assert!(!code.contains(never), "{never} in\n{code}");
+    }
+}
+
+/// A variable that a loop reassigns is read where the markup is made.
+#[test]
+fn variables_of_loops_are_not_read_later() {
+    let src = r#"import { useState } from "react";
+import { store } from "./store";
+function split(text: string) {
+  const out = [];
+  let at = 0, token;
+  while ((token = /x/.exec(text.slice(at)))) { out.push(<b title={token[0]}>{token[0]}</b>); at += token.index; }
+  return out;
+}
+export default function Page() {
+  const rows = [];
+  for (let i = 0; i < 2; i++) rows.push(<i title={store.name(i)}>{store.label(i)}</i>);
+  return <main>{rows}{split("axb")}</main>;
+}
+"#;
+    let code = krate_renderer::client::compile_module("page.tsx", src)
+        .expect("compile")
+        .code;
+    for want in [
+        "{ title: token[0] }, token[0]",
+        "title: ((i) => () => store.name(i))(i)",
+        "$$dyn(((i) => () => store.label(i))(i))",
+    ] {
+        assert!(code.contains(want), "missing {want} in\n{code}");
+    }
+}
+
+/// A field owns its edits when its value is a `var` or `let` computed once;
+/// what else such a variable is in follows it.
+#[test]
+fn a_variable_is_the_first_value_of_a_field() {
+    let src = r#"import { store } from "./store";
+export default function Code(props: { value?: string }) {
+  var first = (props.value || "").split("");
+  return <p title={first.join()}><input value={first[0] || ""} /><input value={store.v()} /><input value={props.value} /></p>;
+}
+"#;
+    let code = krate_renderer::client::compile_module("code.tsx", src)
+        .expect("compile")
+        .code;
+    for want in [
+        "title: () => first().join()",
+        "value: $untrack(() => first()[0] || \"\")",
+        "value: () => store.v()",
+        "value: () => props.value",
+    ] {
+        assert!(code.contains(want), "missing {want} in\n{code}");
+    }
 }

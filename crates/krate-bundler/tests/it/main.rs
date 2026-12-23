@@ -17,6 +17,7 @@ mod hook_values_browser;
 mod hydration_drift;
 mod island_browser;
 mod island_ssr;
+mod live_default_browser;
 mod live_values_browser;
 mod parity;
 mod publication;

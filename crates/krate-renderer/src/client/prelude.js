@@ -27,6 +27,7 @@ import {
   insertAt,
   krateAttachRef,
   krateContextGetter,
+  krateDerived,
   krateEventRoot,
   krateGetOwner,
   krateList,
@@ -627,6 +628,31 @@ export function once(obj, key, fn) {
   if (!m) onceCache.set(obj, (m = new Map()));
   if (!m.has(key)) m.set(key, fn());
   return m.get(key);
+}
+
+// Whether a value was made for its caller: a function, an instance, or an
+// object that holds functions or getters.
+const isMade = (v) => {
+  if (typeof v === 'function') return true;
+  if (!v || typeof v !== 'object' || [Array, Date, Map, Set].some((t) => v instanceof t)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return !!proto && proto !== Object.prototype;
+};
+
+/**
+ * What a call the compiler cannot see through gives, as a getter: something
+ * it made is kept, data is read again when what the call read changes.
+ */
+export function now(read) {
+  const get = krateDerived(read);
+  const v = untrack(get);
+  const parts = v && typeof v === 'object' ? Object.values(Object.getOwnPropertyDescriptors(v)) : [];
+  return isMade(v) || parts.some((p) => p.get || isMade(p.value)) ? () => v : get;
+}
+
+/** A prop such a call gives, read first when the component does. */
+export function nowProp(obj, key, read) {
+  return once(obj, key, () => now(read))();
 }
 
 /** The props of `src` except `omit`, read live (`{ a, ...rest }`). */
@@ -1573,8 +1599,25 @@ function iconTag(props, find) {
     attrs.dangerouslySetInnerHTML = { __html: asset[1] };
     return h('svg', attrs);
   };
+  // The server's icon stays until another one, or another size, shows. An
+  // empty span stands for one the build did not know.
+  const bind = (el) => {
+    let shown;
+    const dispose = createEffect(() => {
+      const next = withDOM(make);
+      if (shown ? !next.isEqualNode(shown) : next.localName === 'svg' && el.localName !== 'svg') {
+        el.replaceWith(next);
+        el = next;
+        // The first run ends before there is a dispose: tracked below.
+        if (shown) krateTrackNode(el, dispose);
+      }
+      shown = next;
+    });
+    krateTrackNode(el, dispose);
+  };
+  const plain = !Object.keys(props).some((key) => key === 'ref' || /^on[A-Z]/.test(key));
   return builtTag(props, 'svg', hasBindings(props) ? () => dyn(() => withDOM(make)) : make,
-    undefined, () => find(props.name));
+    plain ? bind : undefined, () => find(props.name));
 }
 
 // An <Icon> whose names are written on it: the build puts the sanitized SVG

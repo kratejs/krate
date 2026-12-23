@@ -2734,6 +2734,29 @@ a route stays a file and the build warns with its name.
 navigation, and has `mark(el)`, which the runtime's `<Link>` and the islands' one
 call for each link they make.
 
+### Live unless shown to be fixed
+
+`krate-renderer/src/client/inert.rs` decides which expressions of a client
+module can change. It collects what each binding mentions (its initializer,
+later writes, what is stored into it, the arguments its function is called
+with) and calls it inert when all of that is; anything it does not know is
+live. `inert_exports` gives the same per module, and `krate-bundler/src/inert.rs`
+follows the mentions through imports and packages. There is no list of ways to
+make a signal, unlike Go's `referencesSignal`; `scan.rs` still finds signals
+and creators for what must run once.
+
+`Lower::liveness` has three answers. `State` (state, props, a function of the
+component) is derived with the component's render triggers as before; `Unknown`
+becomes a binding, and in a declaration or a prop goes through `now`/`nowProp`
+of prelude.js, which keep what a call made and read data again; `Fixed` is
+written as it is. A call known to create state is never part of a live read.
+
+At build time the getter of every signal notes that it was read
+(`PageIr::reads_signals`), so a page that only reads signals of other modules
+hydrates. The evaluator has a `globalThis` object, on which `||=` and `??=` make
+a missing property; other missing properties are unknown. Go leaves out such
+values.
+
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 
 **Status (2026-12-22):** in progress; the Go shell still ships. The inventory,

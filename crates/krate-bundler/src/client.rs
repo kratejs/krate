@@ -474,7 +474,7 @@ type PreparedSource = (u64, usize, String);
 /// that needs them (`Send + Sync`).
 pub struct ClientCompiler {
     root: std::path::PathBuf,
-    tiers: Arc<TierAnalyzer>,
+    pub(crate) tiers: Arc<TierAnalyzer>,
     /// The runtime's manifest: names it lists are imported through the
     /// trimmed facade, not @krate/runtime's index.
     manifest: Option<Arc<RuntimeManifest>>,
@@ -520,6 +520,8 @@ pub struct ClientCompiler {
     /// exports, by path, and whether its imports can lead to one.
     live_exports: Mutex<BTreeMap<String, Arc<BTreeMap<String, client::Live>>>>,
     leads_to_live: Mutex<BTreeMap<String, bool>>,
+    /// The exports that are shown not to change (see `crate::inert`).
+    pub(crate) inert: crate::inert::Found,
     /// The custom hooks each module compiled here exports, by path.
     hook_exports: Mutex<BTreeMap<String, Arc<client::HookExports>>>,
     /// Exported renderer components of a module (see `renderer_exports_of`).
@@ -600,6 +602,7 @@ impl ClientCompiler {
             reactive_exports: Default::default(),
             live_exports: Default::default(),
             leads_to_live: Default::default(),
+            inert: Default::default(),
             hook_exports: Default::default(),
             renderer_exports: Default::default(),
             vendor_globals: Default::default(),
@@ -850,6 +853,7 @@ impl ClientCompiler {
     /// same result.
     pub(crate) fn release<'p>(&self, paths: impl Iterator<Item = &'p str> + Clone) {
         self.tiers.release(paths.clone());
+        self.inert.release(paths.clone());
         let mut modules = self.modules.lock().expect("modules");
         let mut prepared = self.prepared.write().expect("prepared");
         let mut infos = self.module_infos.write().expect("module_infos");
@@ -1550,6 +1554,7 @@ impl ClientCompiler {
         let reactive = self.reactive_imports(path, source);
         let live = self.live_imports(path, source, 0);
         let resolved = self.resolved_imports(path, source);
+        let inert = self.inert_imports(path, source);
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);
@@ -1559,6 +1564,9 @@ impl ClientCompiler {
             }
             for (name, live) in &live {
                 key.push_str(&format!("\0live:{name}:{live:?}"));
+            }
+            for (name, keys) in &inert {
+                key.push_str(&format!("\0inert:{name}:{keys:?}"));
             }
             if !resolved.hooks.is_empty() {
                 key.push_str(&format!("\0hooks:{:?}", resolved.hooks));
@@ -1631,6 +1639,7 @@ impl ClientCompiler {
             reactive: reactive.clone(),
             live: live.clone(),
             resolved: Some(resolved.clone()),
+            inert: inert.clone(),
         };
         let mut client = match client::compile_module_full(&self.root, path, &code, &imports) {
             Ok(mut m) => {

@@ -180,6 +180,8 @@ pub struct ApiImports {
     /// Functions that create state, imported from the runtime or another
     /// Krate package.
     creators: FxHashMap<SymbolId, Creates>,
+    /// Everything imported from React or the runtime.
+    runtime: rustc_hash::FxHashSet<SymbolId>,
 }
 
 /// The runtime hooks whose results follow the URL (Go's routerHooks).
@@ -241,6 +243,9 @@ impl ApiImports {
                 };
                 if let Some(sym) = local.symbol_id.get() {
                     out.by_symbol.insert(sym, kind);
+                    if runtime {
+                        out.runtime.insert(sym);
+                    }
                     if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
                         && let imported = s.imported.name()
                         && let Some(c) = if runtime {
@@ -280,6 +285,11 @@ impl ApiImports {
     /// Whether `sym` is a runtime router hook ([`ROUTER_HOOKS`]).
     pub fn is_router_hook(&self, sym: SymbolId) -> bool {
         self.router_hooks.contains(&sym)
+    }
+
+    /// Whether `sym` is imported from React or the runtime.
+    pub fn is_runtime(&self, sym: SymbolId) -> bool {
+        self.runtime.contains(&sym)
     }
 
     /// What a function imported from a Krate package creates.

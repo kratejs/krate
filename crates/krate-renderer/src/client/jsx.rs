@@ -9,7 +9,7 @@
 
 use oxc_allocator::TakeIn;
 use oxc_ast::ast::*;
-use oxc_ast_visit::VisitMut;
+use oxc_ast_visit::{Visit, VisitMut};
 use oxc_span::SPAN;
 use oxc_str::Ident;
 
@@ -19,7 +19,7 @@ use oxc_allocator::CloneIn;
 
 use super::LAZY_HTML_PREFIX;
 use super::api::{Api, is_component_name};
-use super::lower::{Bind, Lower, PathSeg};
+use super::lower::{Bind, Liveness, Lower, PathSeg};
 
 /// The tag of an element.
 enum Tag<'a> {
@@ -385,13 +385,13 @@ impl<'a> Lower<'a, '_> {
                         parts.push(self.g.object(std::mem::take(&mut props)));
                     }
                     let arg = s.argument.take_in(&self.g);
-                    let dynamic = self.is_dynamic(&arg);
-                    let arg = self.lowered(arg);
-                    if dynamic {
+                    if self.is_dynamic(&arg) || self.holds_live(&arg) {
                         live_spread = true;
+                        let get = self.spread_source(arg);
                         let f = self.cl("liveProps");
-                        parts.push(self.g.call(f, vec![self.thunk(arg)]));
+                        parts.push(self.g.call(f, vec![get]));
                     } else {
+                        let arg = self.lowered(arg);
                         parts.push(arg);
                     }
                     continue;
@@ -425,7 +425,9 @@ impl<'a> Lower<'a, '_> {
                 x.without_parentheses(),
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
             );
-            let dynamic = !literal && !is_fn && self.is_dynamic(&x);
+            let dynamic = !literal
+                && !is_fn
+                && (self.is_dynamic(&x) || name == "style" && self.holds_live(&x));
             if name == "ref" && literal && is_string(&x) {
                 self.error(
                     "KR5003",
@@ -436,7 +438,7 @@ impl<'a> Lower<'a, '_> {
             }
             match name.as_str() {
                 "ref" => {
-                    if is_fn && self.in_render() && self.is_dynamic_fn(&x) {
+                    if is_fn && self.in_render() && self.function_follows_state(&x) {
                         // An inline callback is a new ref on every render,
                         // closing over that render's values.
                         let body = self.capture_render_values(x);
@@ -454,6 +456,16 @@ impl<'a> Lower<'a, '_> {
                         // to the binding (a function in it is called).
                         let name = id.name.as_str().to_owned();
                         refs.push(self.assign_ref(&name));
+                    } else if match x.get_inner_expression() {
+                        Expression::ConditionalExpression(c) => self.is_dynamic(&c.test),
+                        Expression::LogicalExpression(l) => self.is_dynamic(&l.left),
+                        _ => false,
+                    } {
+                        // Another ref when the test changes.
+                        let x = self.lowered(x);
+                        let get = self.thunk(x);
+                        let f = self.cl("bindRef");
+                        refs.push(self.g.call(f, vec![get]));
                     } else {
                         let x = self.lowered(x);
                         refs.push(x);
@@ -521,8 +533,8 @@ impl<'a> Lower<'a, '_> {
                 }
                 "value" | "checked"
                     if form_control
-                        && !dynamic
                         && !literal
+                        && !self.controls_field(&x)
                         && !matches!(
                             x.without_parentheses(),
                             Expression::StringLiteral(_)
@@ -533,7 +545,11 @@ impl<'a> Lower<'a, '_> {
                     // A value that reads nothing that can change (computed
                     // once, as in a loop over the initial digits) is the
                     // field's initial value: the field owns its edits.
-                    let x = self.lowered(x);
+                    let mut x = self.lowered(x);
+                    if dynamic {
+                        let untrack = self.rt("untrack");
+                        x = self.g.call(untrack, vec![self.thunk(x)]);
+                    }
                     if tag == "textarea" {
                         text_child = Some(self.clone_expr(&x));
                     }
@@ -622,6 +638,13 @@ impl<'a> Lower<'a, '_> {
             } else if dynamic {
                 let x = self.lowered(x);
                 self.thunk(x)
+            } else if !literal
+                && !event
+                && let locals = self.captured_locals(&x)
+                && !locals.is_empty()
+            {
+                let x = self.lowered(x);
+                self.thunk_with(&locals, x)
             } else {
                 self.lowered(x)
             };
@@ -874,14 +897,14 @@ impl<'a> Lower<'a, '_> {
         self.g.arrow_block(&[], stmts)
     }
 
-    /// Whether a function's body reads anything that can change.
-    pub fn is_dynamic_fn(&self, f: &Expression<'a>) -> bool {
+    /// Whether a function's body reads state (see [`Self::follows_state`]).
+    pub fn function_follows_state(&self, f: &Expression<'a>) -> bool {
         match f.without_parentheses() {
-            Expression::ArrowFunctionExpression(a) => self.is_dynamic_body(&a.body),
+            Expression::ArrowFunctionExpression(a) => self.body_follows_state(&a.body),
             Expression::FunctionExpression(func) => func
                 .body
                 .as_ref()
-                .is_some_and(|b| self.is_dynamic_function_body(b)),
+                .is_some_and(|b| self.function_body_follows_state(b)),
             _ => false,
         }
     }
@@ -968,13 +991,12 @@ impl<'a> Lower<'a, '_> {
                         parts.push(self.g.object(std::mem::take(&mut props)));
                     }
                     let arg = s.argument.take_in(&self.g);
-                    let dynamic = self.is_dynamic(&arg);
-                    let arg = self.lowered(arg);
-                    if dynamic && !self.is_live_object(&arg) {
+                    if self.is_dynamic(&arg) && !self.is_live_object(&arg) {
+                        let get = self.spread_source(arg);
                         let f = self.cl("liveProps");
-                        let t = self.thunk(arg);
-                        parts.push(self.g.call(f, vec![t]));
+                        parts.push(self.g.call(f, vec![get]));
                     } else {
+                        let arg = self.lowered(arg);
                         parts.push(arg);
                     }
                 }
@@ -1031,7 +1053,14 @@ impl<'a> Lower<'a, '_> {
                                 let v = self.once(&name, v);
                                 props.push(self.g.getter(&name, v));
                             } else if !is_fn && self.is_dynamic(&x) {
-                                let v = self.lowered(x);
+                                let made = self.may_make(&x);
+                                let mut v = self.lowered(x);
+                                if made {
+                                    let this = Expression::new_this_expression(SPAN, &self.g);
+                                    let f = self.cl("nowProp");
+                                    let args = vec![this, self.g.str(&name), self.thunk(v)];
+                                    v = self.g.call(f, args);
+                                }
                                 props.push(self.g.getter(&name, v));
                             } else {
                                 let v = self.lowered(x);
@@ -1110,6 +1139,28 @@ impl<'a> Lower<'a, '_> {
         }
         let f = self.cl("spread");
         (self.g.call(f, parts), key)
+    }
+
+    /// Whether a live expression calls something the compiler cannot see
+    /// through, which may make a new object on every call.
+    fn may_make(&self, e: &Expression<'a>) -> bool {
+        self.liveness(|d| d.visit_expression(e)) == Liveness::Unknown
+            && !matches!(
+                e.get_inner_expression(),
+                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+            )
+    }
+
+    /// The getter of a live spread's object, called for every property.
+    fn spread_source(&mut self, e: Expression<'a>) -> Expression<'a> {
+        let made = self.may_make(&e);
+        let e = self.lowered(e);
+        let get = self.thunk(e);
+        if !made {
+            return get;
+        }
+        let f = self.cl("now");
+        self.g.call(f, vec![get])
     }
 
     /// `once(this, key, () => v)`: a prop value computed on first read.
@@ -1298,17 +1349,14 @@ impl<'a> Lower<'a, '_> {
                 self.g.array(items)
             }
             other => {
-                if self.is_dynamic(&other) {
-                    let locals = self.method_child_locals(&other);
+                let mut locals = self.captured_locals(&other);
+                if !locals.is_empty() || self.is_dynamic(&other) {
+                    if locals.is_empty() {
+                        locals = self.method_child_locals(&other);
+                    }
                     let x = self.lowered(other);
                     let f = self.cl("dyn");
-                    let t = self.thunk(x);
-                    let t = if locals.is_empty() {
-                        t
-                    } else {
-                        let args = locals.iter().map(|n| self.g.id(n)).collect();
-                        self.g.call(self.g.arrow(&locals, t), args)
-                    };
+                    let t = self.thunk_with(&locals, x);
                     self.g.call(f, vec![t])
                 } else {
                     self.lowered(other)
