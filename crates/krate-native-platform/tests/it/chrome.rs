@@ -13,7 +13,7 @@ use krate_native_proto::manifest::{ChromeSpec, PointSpec};
 use crate::{Test, input};
 
 /// Tells of presses, as the script of the shell does.
-const PRESSES: &str = "addEventListener('mousedown', e => { e.preventDefault(); fetch('/report', {method: 'POST', body: JSON.stringify('pressed')}) }, true)";
+const PRESSES: &str = "addEventListener('mousedown', e => { e.preventDefault(); fetch('/report', {method: 'POST', body: JSON.stringify('pressed')}) }, true); window.listens = 1";
 
 impl Test {
     async fn change(&self, w: WindowRef, change: C) -> Result<()> {
@@ -53,6 +53,7 @@ impl Test {
         .await;
         input::wait_for(&self.app, "test /blank").await;
         self.eval(view, PRESSES).await;
+        self.until_page(view, "window.listens", 1).await;
 
         self.control(w, WindowCommand::SetPosition(100, 100)).await;
         self.until(w, "in its place", |s| (s.x, s.y) == (100, 100))

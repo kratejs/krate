@@ -112,6 +112,8 @@ impl Test {
             let js = capture("getDisplayMedia({video: true})");
             let js = format!("onmousedown = () => {{ onmousedown = null; {js} }}; 0");
             self.eval(view, &js).await;
+            self.until_page(view, "typeof onmousedown", "function")
+                .await;
             input::press(&self.app, "test /blank", 60, 60).await;
             input::release(&self.app).await;
             let gets = if *allow { "video" } else { "NotAllowedError" };

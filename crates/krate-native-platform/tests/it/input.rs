@@ -49,6 +49,12 @@ pub async fn has_panels(_: &AppHandle) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub async fn first_icon() {}
 
+/// Asks the system for an icon, which takes long the first time.
+#[cfg(not(target_os = "macos"))]
+pub fn ask_for_icon() -> f64 {
+    0.0
+}
+
 /// The keys of the scenarios are named as in X11. A chord such as
 /// `ctrl+shift+k` has its modifiers first.
 #[cfg(not(target_os = "linux"))]
@@ -59,7 +65,7 @@ fn chord(name: &str) -> (Vec<&str>, &str) {
 }
 
 #[cfg(not(target_os = "linux"))]
-const APPEAR: std::time::Duration = std::time::Duration::from_secs(10);
+const APPEAR: std::time::Duration = crate::PATIENCE;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -76,7 +82,7 @@ mod linux {
             .args(args)
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), run).await {
+        match tokio::time::timeout(crate::PATIENCE, run).await {
             Ok(Ok(out)) => out.status.success(),
             _ => false,
         }
@@ -142,6 +148,22 @@ mod linux {
 
     pub async fn release(_: &AppHandle) {
         assert!(xdotool(&["mouseup", "1"]).await);
+    }
+
+    /// Waits until a menu is open and takes the keys.
+    pub async fn menu_opens(_: &AppHandle) {
+        let end = std::time::Instant::now() + crate::PATIENCE;
+        while !menu_is_open().await {
+            assert!(std::time::Instant::now() < end, "no menu opens");
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// A menu is a window with a class right on the screen. The window manager
+    /// has put the others into frames of its own.
+    async fn menu_is_open() -> bool {
+        let args = ["search", "--maxdepth", "1", "--onlyvisible", "--class", "."];
+        xdotool(&args).await
     }
 
     pub async fn describe(_: &AppHandle) -> String {
@@ -238,7 +260,7 @@ mod windows_input {
     }
 
     async fn to_front(w: isize) -> bool {
-        for _ in 0..20 {
+        for _ in 0..100 {
             if step_forward(w) {
                 return true;
             }
@@ -397,6 +419,26 @@ mod windows_input {
         send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0)]);
     }
 
+    fn state() -> GUITHREADINFO {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..GUITHREADINFO::default()
+        };
+        // SAFETY: the structure has its size.
+        let _ = unsafe { GetGUIThreadInfo(MAIN.load(Ordering::SeqCst), &raw mut info) };
+        info
+    }
+
+    /// Waits until a menu is open and takes the keys. The menu of WebView2 is
+    /// in another process, so nobody insists on it.
+    pub async fn menu_opens(_: &AppHandle) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !state().flags.contains(GUI_INMENUMODE) && Instant::now() < end {
+            sleep(Duration::from_millis(30)).await;
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+
     pub async fn describe(_: &AppHandle) -> String {
         let mut out = String::new();
         // SAFETY: the questions take any handle, and the structures have
@@ -418,11 +460,7 @@ mod windows_input {
                     r.bottom
                 ));
             }
-            let mut info = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..GUITHREADINFO::default()
-            };
-            let _ = GetGUIThreadInfo(MAIN.load(Ordering::SeqCst), &raw mut info);
+            let info = state();
             let front = GetForegroundWindow();
             out.push_str(&format!(
                 "in front: {:?} class {}; keyboard: class {}; menu open: {}",
@@ -622,6 +660,11 @@ mod mac {
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
     }
 
+    /// Nothing tells that a menu is open.
+    pub async fn menu_opens(_: &AppHandle) {
+        sleep(Duration::from_millis(1500)).await;
+    }
+
     /// How many constraints hold the views of all windows.
     pub async fn constraints(handle: &AppHandle) -> usize {
         fn below(view: &NSView) -> usize {
@@ -683,12 +726,14 @@ mod mac {
         asked.await.expect("running")
     }
 
+    pub fn ask_for_icon() -> f64 {
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
+        icon.size().width
+    }
+
     pub async fn first_icon() {
         let begun = Instant::now();
-        let asked = tokio::task::spawn_blocking(|| {
-            let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
-            icon.size().width
-        });
+        let asked = tokio::task::spawn_blocking(ask_for_icon);
         let width = asked.await.expect("an icon");
         println!(
             "  an icon of {width} after {} ms",
