@@ -1965,6 +1965,14 @@ impl Node {
                 .is_some_and(|cb| cb.is_root_box())
     }
 
+    /// Krate patch: whether this is a sticky box that sticks to the viewport
+    /// now.
+    pub fn is_stuck_to_viewport(&self) -> bool {
+        let sticky = self.element_data().and_then(|el| el.sticky.get());
+        sticky.is_some_and(|sticky| sticky.stuck)
+            && self.taffy_position() == taffy::Position::Sticky
+    }
+
     /// Krate patch: whether this is the box of the root element: its layout
     /// parent is the document node, or it has none.
     pub fn is_root_box(&self) -> bool {

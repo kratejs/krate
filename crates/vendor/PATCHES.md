@@ -630,3 +630,33 @@ cover it.
   rounded, hit tested, painted and so on, for tests that a change does not cost
   the size of the document.
 - Upstreamable: no.
+
+### 32. Boxes that stick to the viewport
+
+- What: `StickyState::stuck`, `Node::is_stuck_to_viewport`; `blitz-paint`
+  `render_node` puts the marker of patch 22 around such a box too;
+  `BaseDocument::snap_sticky_box`.
+- While a sticky box keeps its distance from the edge of the viewport, it is
+  painted into a layer of its own like a fixed one, so that its tiles stay
+  valid while the page scrolls. The tile cache makes the backdrop of a layer
+  with a `backdrop-filter` out of the tiles under it.
+- Layout rounds to CSS pixels, the viewport scrolls by pixels of the device.
+  A stuck box is put on the pixel of the device, or at two pixels for one of
+  CSS it would step to and fro by one while it sticks.
+- Why: on the docs pages the header with its blurred backdrop and the two
+  sidebars were rasterized again with every scroll step, 30 percent of the
+  processor time of all threads for the blur alone.
+- Changes pixels: colors mixed in a layer and then put over the page differ by
+  one level here and there from those mixed at once, as they do for fixed
+  boxes; the blur no longer sees what is above the viewport.
+- Repro: tests `a_bar_that_sticks_keeps_its_tiles`,
+  `a_composited_backdrop_is_that_of_the_page` (`../krate-doc/tests/it/tiles.rs`).
+- Upstreamable: no; it belongs with patch 22.
+
+### 33. Whether anything moved
+
+- What: `NodeTree::moves`, `verifying`.
+- The window skips a frame when nothing was styled, laid out, moved or asked
+  for a redraw since the last one. `moves` is the geometry generation without
+  the steps of the resolves that `KRATE_DOC_VERIFY_RESOLVE` adds.
+- Upstreamable: no.

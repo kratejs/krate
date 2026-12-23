@@ -33,6 +33,11 @@ impl Rounding {
         own: Point { x: 0.0, y: 0.0 },
         current: false,
     };
+
+    /// The unrounded places of the parent and of the box in the page.
+    pub(crate) fn places(&self) -> (Point<f32>, Point<f32>) {
+        (self.parent, self.own)
+    }
 }
 
 fn round(value: f32) -> f32 {
@@ -95,7 +100,7 @@ impl BaseDocument {
     }
 
     fn verify_rounding(&mut self) {
-        if !crate::resolve::verify_skipped_resolves() {
+        if !crate::resolve::verifying() {
             return;
         }
         let all = |doc: &Self| -> Vec<(NodeId, Layout)> {
@@ -105,7 +110,15 @@ impl BaseDocument {
         let before = all(self);
         let root = taffy_node_id(self.root_element().id);
         taffy::round_layout(&mut LayoutPassState::new(self), root);
-        for ((id, a), (_, b)) in before.iter().zip(&all(self)) {
+        let after = all(self);
+        // Sticky boxes are not left where rounding puts them.
+        for (id, layout) in &before {
+            *self.nodes[*id].final_layout_mut() = *layout;
+        }
+        for ((id, a), (_, b)) in before.iter().zip(&after) {
+            if self.nodes[*id].element_data().is_some_and(|el| el.sticky.get().is_some()) {
+                continue;
+            }
             assert!(
                 a == b,
                 "KRATE_DOC_VERIFY_RESOLVE: rounding left out {id:?} {}:\n  {a:?}\n  {b:?}",

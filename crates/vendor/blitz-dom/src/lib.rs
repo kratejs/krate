@@ -108,6 +108,7 @@ pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
 pub use stylo::UserAgentStylesheet;
 pub use tree::NodeTree;
 pub use work::Work;
+pub use resolve::verifying;
 
 /// Convert a Blitz [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).
 #[inline]

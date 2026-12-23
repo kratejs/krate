@@ -65,6 +65,7 @@ pub struct Navigation {
 pub struct Tick {
     pub navigation: Option<Navigation>,
     pub again: Option<Duration>,
+    pub frame: bool,
 }
 
 pub enum Evaluation {}

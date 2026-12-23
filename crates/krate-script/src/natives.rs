@@ -1484,11 +1484,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("value", |s, id: f64| -> Option<String> {
         text_input(s.doc(), nid(id)).map(|d| d.editor.raw_text().to_string())
     });
-    def!("setValue", |s, id: f64, text: String| set_value(
-        &s,
-        nid(id),
-        &text
-    ));
+    def!("setValue", |s, id: f64, text: String| {
+        s.redraw();
+        set_value(&s, nid(id), &text)
+    });
     def!("checked", |s, id: f64| -> Option<i32> {
         s.doc()
             .get_node(nid(id))?
@@ -1496,15 +1495,15 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             .checkbox_input_checked()
             .map(|c| c as i32)
     });
-    def!("setChecked", |s, id: f64, checked: i32| set_checked(
-        &s,
-        nid(id),
-        checked != 0
-    ));
+    def!("setChecked", |s, id: f64, checked: i32| {
+        s.redraw();
+        set_checked(&s, nid(id), checked != 0)
+    });
     def!("selected", |s, id: f64| -> Option<i32> {
         krate_doc::select::option_state(s.doc(), nid(id)).map(|c| c as i32)
     });
     def!("setSelected", |s, id: f64, on: i32| {
+        s.redraw();
         krate_doc::select::set_option_selected(s.doc(), nid(id), on != 0)
     });
     def!("setSel", |_s, _id: i32, _start: i32, _end: i32| {});
@@ -1804,6 +1803,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     // The top layer (`krate_doc::toplayer`): the state of popovers and modal
     // dialogs; the platform layer runs their algorithms and events.
     def!("setModal", |s, id: f64, on: i32| {
+        s.redraw();
         krate_doc::toplayer::set_modal(s.doc(), nid(id), on != 0);
     });
     def!("popKind", |s, id: f64| -> Option<String> {
@@ -1821,6 +1821,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         |s, id: f64| krate_doc::toplayer::popover_open(s.doc(), nid(id)) as i32
     );
     def!("popSet", |s, id: f64, open: i32, invoker: f64| {
+        s.redraw();
         krate_doc::toplayer::set_popover_open(
             s.doc(),
             nid(id),
@@ -1832,6 +1833,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         krate_doc::toplayer::popover_ancestor(s.doc(), nid(id))
     ));
     def!("popHideUntil", |s, id: f64| -> Vec<f64> {
+        s.redraw();
         krate_doc::toplayer::hide_until(s.doc(), (id >= 0.0).then(|| nid(id)))
             .into_iter()
             .map(num)
@@ -2356,10 +2358,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         }
     });
     def!("clipWrite", |s, text: String| s.host.clipboard_write(&text));
-    def!("selectAll", |s, id: f64| krate_doc::dom::select_all(
-        s.doc(),
-        nid(id)
-    ));
+    def!("selectAll", |s, id: f64| {
+        s.redraw();
+        krate_doc::dom::select_all(s.doc(), nid(id))
+    });
     // `execCommand('copy')`: the selection of the focused text control.
     def!("copySelection", |s| {
         let doc = s.doc();

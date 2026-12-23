@@ -83,6 +83,8 @@ pub struct Page {
     zoom: f32,
     scheme: Scheme,
     dirty: bool,
+    /// What the last frame shows, when skipped ones are verified.
+    shown: u64,
     asks: Vec<Ask>,
     queries: Vec<(Evaluation, Asked)>,
 }
@@ -126,6 +128,7 @@ impl Page {
             zoom: 1.0,
             scheme,
             dirty: true,
+            shown: 0,
             asks: Vec::new(),
             queries: Vec::new(),
         }
@@ -325,7 +328,12 @@ impl Page {
             let _span = logged(Phase::Events);
             self.script.tick(doc)
         };
-        self.redraw();
+        self.note_changes();
+        // The callbacks of an animation run before a frame, which need not
+        // change anything.
+        if tick.frame {
+            self.ask(Ask::Redraw);
+        }
         self.answer_queries();
         if let Some(navigation) = tick.navigation {
             let url = navigation.url.clone();
@@ -393,25 +401,50 @@ impl Page {
         if self.script.running() || animating {
             doc.set_time(self.since.elapsed().as_secs_f64());
         }
-        if self.script.running() && self.script.frame(doc) {
-            self.dirty = true;
+        if self.script.running() {
+            self.script.frame(doc);
         }
         self.dirty |= animating;
+    }
+
+    /// Whether the document looks other than the last frame of it.
+    fn outdated(&mut self) -> bool {
+        self.take_effects();
+        let doc = self.doc.as_ref();
+        self.dirty |= doc.is_some_and(Doc::outdated);
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// A frame that was skipped would have shown the same.
+    fn verify_skipped(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        if krate_doc::verifying() {
+            doc.resolve();
+            let now = doc.record().fingerprint();
+            assert_eq!(self.shown, now, "KRATE_DOC_VERIFY_RESOLVE: a frame was skipped");
+        }
     }
 
     /// What to draw next, or nothing when what was drawn last still stands.
     pub fn frame(&mut self) -> Option<Frame> {
         self.animate();
         self.answer_queries();
-        let doc = self.doc.as_mut()?;
-        if !std::mem::take(&mut self.dirty) {
+        if !self.outdated() {
+            self.verify_skipped();
             return None;
         }
+        let doc = self.doc.as_mut()?;
         doc.resolve();
         let frame = doc.record();
-        if doc.animating() {
+        let more = doc.animating();
+        if krate_doc::verifying() {
+            self.shown = frame.fingerprint();
+        }
+        if more {
             self.ask(Ask::Redraw);
         }
+        // The element that came under the pointer is styled by the next one.
+        self.take_effects();
         Some(frame)
     }
 
@@ -430,8 +463,15 @@ impl Page {
 
     // Input. Positions are in pixels of the window, from the corner of the view.
 
-    /// Acts on what the document asked for while it handled something.
+    /// Notes what an event or a call did.
     fn after_input(&mut self) {
+        self.note_changes();
+        // The scripts have work now, and it is not done under the event.
+        self.net.wake();
+    }
+
+    /// Acts on what the document asked for while it or a script did something.
+    fn take_effects(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         let effects = doc.take_effects();
         if let Some(text) = effects.clipboard_write {
@@ -461,8 +501,14 @@ impl Page {
         if let Some(url) = effects.navigate.into_iter().next() {
             self.navigate(&url);
         }
-        // The scripts have work now, and it is not done under the event.
-        self.net.wake();
+    }
+
+    /// The same, after which the document may look other than it is shown.
+    fn note_changes(&mut self) {
+        self.take_effects();
+        if self.doc.as_ref().is_some_and(Doc::outdated) {
+            self.redraw();
+        }
     }
 
     pub fn pointer_move(&mut self, x: f32, y: f32, mods: u32) {

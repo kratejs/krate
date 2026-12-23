@@ -312,3 +312,45 @@ fn an_offscreen_window_is_only_for_pictures() {
         assert!(s.windows()[0].log.borrow().is_empty(), "never shown");
     });
 }
+
+/// Work of a page that changes nothing makes no picture, and work that does
+/// makes one.
+#[test]
+fn only_what_changes_is_drawn() {
+    let page = r#"<p id=out>a</p><input id=i><div id=tall style='height:2000px'></div><script>
+        globalThis.ticks = 0; globalThis.frames = 0;
+        setInterval(() => { ticks++; el('out').getBoundingClientRect() }, 2);
+        const frame = () => { frames++; if (globalThis.loop) requestAnimationFrame(frame) };
+        new IntersectionObserver(() => {}).observe(el('out'));
+        </script>"#;
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let window = s.windows().into_iter().find(|x| x.id == w).expect("window");
+        let ran = |what: &str, n: u32| {
+            let from: u32 = s.query(v, what).expect("count").parse().expect("number");
+            s.until("more of it", || {
+                s.query(v, what).expect("count").parse::<u32>().expect("number") > from + n
+            });
+        };
+        ran("ticks", 20);
+        let before = window.pictures.get();
+        ran("ticks", 30);
+        assert_eq!(window.pictures.get(), before, "a timer");
+        s.query(v, "(globalThis.loop = 1, requestAnimationFrame(frame), 1)").expect("loop");
+        ran("frames", 10);
+        assert_eq!(window.pictures.get(), before, "animation callbacks");
+
+        for change in [
+            "el('out').textContent = 'b'",
+            "el('out').style.color = 'red'",
+            "el('i').value = 'typed'",
+            "el('i').focus()",
+            "scrollTo(0, 50)",
+        ] {
+            let before = window.pictures.get();
+            s.query(v, &format!("({change}, 1)")).expect("change");
+            s.until(change, || window.pictures.get() > before);
+            ran("frames", 5);
+        }
+    });
+}

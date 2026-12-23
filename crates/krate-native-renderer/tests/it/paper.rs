@@ -82,6 +82,9 @@ pub struct PaperWindow {
     redraw: Cell<bool>,
     pub cursor: Cell<CursorIcon>,
     pub picture: RefCell<Vec<u8>>,
+    /// How often another picture came.
+    pub pictures: Cell<usize>,
+    last: RefCell<Vec<Rc<krate_doc::tiles::Frame>>>,
     pub log: RefCell<Vec<String>>,
 }
 
@@ -121,6 +124,12 @@ impl OsWindow for PaperWindow {
         self.redraw.set(true);
     }
     fn present(&self, scene: &Scene) {
+        let frames: Vec<_> = scene.parts.iter().map(|p| p.frame.clone()).collect();
+        let last = self.last.replace(frames.clone());
+        let same = last.iter().zip(&frames).all(|(a, b)| Rc::ptr_eq(a, b));
+        if !same || last.len() != frames.len() {
+            self.pictures.set(self.pictures.get() + 1);
+        }
         let (width, height) = self.size.get();
         let mut out = vec![0u8; (width * height * 4) as usize];
         let empty = scene.empty.to_be_bytes();
@@ -191,6 +200,8 @@ impl Toolkit for Kit {
             redraw: Cell::new(true),
             cursor: Cell::new(CursorIcon::Default),
             picture: RefCell::default(),
+            pictures: Cell::default(),
+            last: RefCell::default(),
             log: RefCell::default(),
         });
         self.windows.borrow_mut().push(Rc::downgrade(&window));

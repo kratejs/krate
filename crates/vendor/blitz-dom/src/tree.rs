@@ -47,6 +47,8 @@ pub struct NodeTree {
     /// transform, but not by scrolling. What is kept about the boxes of a node
     /// (see `layout::paint_index`) is valid for one generation.
     layout_generation: AtomicU64,
+    /// Krate patch: see `moves`.
+    pub(crate) verified: u64,
     /// Krate patch: nodes that were styled `position: sticky`, for
     /// `BaseDocument::sticky_boxes`. Some may not be any more.
     pub(crate) sticky: Mutex<Vec<NodeId>>,
@@ -61,9 +63,17 @@ impl NodeTree {
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
             layout_generation: AtomicU64::new(1),
+            verified: 0,
             sticky: Mutex::default(),
             work: Work::default(),
         }
+    }
+
+    /// Krate patch: a number that is another one after anything moved. The
+    /// geometry generation, without the steps of resolves that were only to
+    /// verify that nothing does.
+    pub fn moves(&self) -> u64 {
+        self.geometry_generation() - self.verified
     }
 
     /// See the `layout_generation` field.

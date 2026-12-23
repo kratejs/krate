@@ -128,6 +128,8 @@ pub struct Doc {
     /// Where the pointer was last seen, in viewport coordinates.
     pointer: Option<(f32, f32)>,
     find: find::FindState,
+    /// `NodeTree::moves` when the last frame was recorded.
+    drawn: Option<u64>,
     /// What was typed at a closed select, and when the last key came.
     typeahead: (String, Option<Instant>),
 }
@@ -204,6 +206,7 @@ impl Doc {
             buttons: 0,
             pointer: None,
             find: find::FindState::default(),
+            drawn: None,
             typeahead: (String::new(), None),
         };
         // Images and fonts requested during the first pass.
@@ -486,13 +489,29 @@ impl Doc {
     /// Records the drawing commands for the viewport (see `tiles`).
     pub fn record(&mut self) -> tiles::Frame {
         let s = self.scale as f64;
-        tiles::Frame::record(
+        let frame = tiles::Frame::record(
             &mut self.doc,
             (self.size.0 as f64 * s).round() as u32,
             (self.size.1 as f64 * s).round() as u32,
             s,
-        )
+        );
+        self.drawn = Some(self.doc.tree().moves());
+        frame
     }
+
+    /// Whether the document is not as the last recorded frame shows it: there
+    /// is something to style or lay out, or a box or a scroll offset moved.
+    /// Changes of nothing else ask for a redraw (`Effects::redraw`).
+    pub fn outdated(&self) -> bool {
+        self.doc.needs_resolve_at(self.now)
+            || self.drawn != Some(self.doc.tree().moves())
+    }
+}
+
+/// Whether work that is skipped is done all the same, to see that it changes
+/// nothing (`KRATE_DOC_VERIFY_RESOLVE`).
+pub fn verifying() -> bool {
+    blitz_dom::verifying()
 }
 
 /// Turns on the CSS features Stylo implements but leaves off by default and

@@ -182,6 +182,12 @@ impl Shared {
         unsafe { &mut *ptr }
     }
 
+    /// A script changes something that shows and that neither style, layout
+    /// nor a scroll offset tells of, such as the text of a field.
+    pub(crate) fn redraw(&self) {
+        self.doc().shell_provider.request_redraw();
+    }
+
     /// Restyles and lays out what changed, as a script's layout read does.
     pub(crate) fn flush(&self) {
         let doc = self.doc();

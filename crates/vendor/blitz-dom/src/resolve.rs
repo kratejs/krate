@@ -65,7 +65,7 @@ impl std::fmt::Debug for StyleValues {
 
 /// Krate patch: `KRATE_DOC_VERIFY_RESOLVE` runs the whole resolve after
 /// every one that was skipped and panics if it changed anything.
-pub(crate) fn verify_skipped_resolves() -> bool {
+pub fn verifying() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KRATE_DOC_VERIFY_RESOLVE").is_some())
 }
@@ -117,11 +117,11 @@ impl BaseDocument {
             }
             // A change of the hovered element is restyled by the next
             // resolve, as after a whole one.
-            if !verify_skipped_resolves() || self.needs_resolve_at(current_time_for_animations) {
+            if !verifying() || self.needs_resolve_at(current_time_for_animations) {
                 return;
             }
             // The whole resolve follows and must change nothing.
-            skipped = Some(self.resolve_digest());
+            skipped = Some((self.resolve_digest(), self.nodes.geometry_generation()));
         }
 
         self.resolve_scroll_animation();
@@ -250,7 +250,8 @@ impl BaseDocument {
         self.subdoc_is_animating = subdoc_is_animating;
         self.resolved_geometry = Some(self.nodes.geometry_generation());
         self.resolved_time = current_time_for_animations;
-        if let Some(before) = skipped {
+        if let Some((before, generation)) = skipped {
+            self.nodes.verified += self.nodes.geometry_generation() - generation;
             let after = self.resolve_digest();
             if let Some((a, b)) = before.iter().zip(&after).find(|(a, b)| a != b) {
                 panic!(

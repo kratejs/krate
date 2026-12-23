@@ -27,6 +27,9 @@ pub struct StickyState {
     location: taffy::Point<f32>,
     /// The offset that is part of `location`.
     applied: taffy::Point<f32>,
+    /// It keeps its place in the viewport while the viewport scrolls up and
+    /// down a little.
+    pub(crate) stuck: bool,
 }
 
 fn is_sticky(node: &Node) -> bool {
@@ -41,7 +44,22 @@ impl BaseDocument {
             if self.update_sticky_position(id) {
                 self.round_moved_box(id);
             }
+            self.snap_sticky_box(id);
         }
+    }
+
+    /// Layout rounds to CSS pixels and the viewport scrolls by those of the
+    /// device: a box that sticks to it would step to and fro between them.
+    fn snap_sticky_box(&mut self, id: NodeId) {
+        let sticky = self.nodes[id].element_data().and_then(|el| el.sticky.get());
+        if !sticky.is_some_and(|sticky| sticky.stuck) {
+            return;
+        }
+        let scale = self.viewport.scale();
+        let data = self.nodes[id].layout_data_mut();
+        let (parent, own) = data.rounding.places();
+        let snapped = (own.y * scale).round() / scale;
+        data.final_layout.location.y = snapped - (parent.y + 0.5).floor();
     }
 
     /// The sticky boxes of the document, outer ones first: an inner one is
@@ -60,7 +78,7 @@ impl BaseDocument {
         let in_document = |id: &NodeId| self.nodes[*id].flags.is_in_document();
         let mut boxes: Vec<NodeId> = styled.iter().copied().filter(in_document).collect();
         boxes.sort_by_cached_key(|id| depth(*id));
-        if crate::resolve::verify_skipped_resolves() {
+        if crate::resolve::verifying() {
             let all = self.nodes.iter().filter(|(_, n)| n.flags.is_in_document() && is_sticky(n));
             let missing = all.map(|(id, _)| id).find(|id| !boxes.contains(id));
             assert_eq!(missing, None, "KRATE_DOC_VERIFY_RESOLVE: a sticky box is not known");
@@ -229,10 +247,9 @@ impl BaseDocument {
             // Inside the containing block
             let max = (room_end - (start + size + margin_end)).max(0.0);
             let min = (room_start - (start - margin_start)).min(0.0);
-            offset.clamp(min, max)
+            (offset.clamp(min, max), offset != 0.0 && min < offset && offset < max)
         };
-        let offset = taffy::Point {
-            x: axis(
+        let (offset_x, _) = axis(
                 position.x,
                 layout.size.width,
                 layout.margin.left,
@@ -244,8 +261,8 @@ impl BaseDocument {
                 scroll.x,
                 content_start.x,
                 content_end.x,
-            ),
-            y: axis(
+        );
+        let (offset_y, sticks) = axis(
                 position.y,
                 layout.size.height,
                 layout.margin.top,
@@ -257,8 +274,12 @@ impl BaseDocument {
                 scroll.y,
                 content_start.y,
                 content_end.y,
-            ),
+        );
+        let offset = taffy::Point {
+            x: offset_x,
+            y: offset_y,
         };
+        let stuck = sticks && scroller.is_none() && !in_fixed;
 
         let new_location = taffy::Point {
             x: static_location.x + offset.x,
@@ -271,6 +292,7 @@ impl BaseDocument {
             element.sticky.set(Some(StickyState {
                 location: new_location,
                 applied: offset,
+                stuck,
             }));
         }
         moved

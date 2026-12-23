@@ -17,7 +17,8 @@ pub struct Tick {
     /// Tick again after this long (a timer is due then); `None` when
     /// nothing is scheduled.
     pub again: Option<Duration>,
-    /// The page wants a frame (animation callbacks, layout observers).
+    /// The page wants a frame: it has animation callbacks or a new observer
+    /// of the layout.
     pub frame: bool,
 }
 
@@ -200,7 +201,7 @@ impl Embed {
         };
         let pending = script.pump(doc);
         let navigation = script.take_navigation();
-        let frame = script.frame_wanted() || pending.frame_callbacks > 0 || pending.observers > 0;
+        let frame = script.frame_wanted() || pending.frame_callbacks > 0;
         let again = if pending.tasks > 0 {
             Some(Duration::ZERO)
         } else if pending.next_timer_ms >= 0.0 {
