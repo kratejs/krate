@@ -86,6 +86,18 @@ impl Logic for Page {
         self.with(|cx| cx.wants_frame() && cx.turn(true).is_some())
     }
 
+    fn tell(&self, object: &str, method: &str, arguments: &str) -> bool {
+        self.with(|cx| {
+            let r = cx.tell(object, method, arguments);
+            let told = r.unwrap_or_else(|_| {
+                cx.report();
+                true
+            });
+            cx.run_jobs();
+            told
+        })
+    }
+
     fn unload(&self) {
         self.with(|cx| {
             let window = crate::V::Obj(cx.global());

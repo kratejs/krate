@@ -718,6 +718,18 @@ impl<'g> Ctx<'g> {
         }
     }
 
+    /// Calls a method of the object at `Symbol.for(object)`, if there is one.
+    pub fn tell(&'g self, object: &str, method: &str, arguments: &str) -> R<'g, bool> {
+        let of = self.get_atom(V::Obj(self.global()), self.symbol_for(object.to_string()))?;
+        if of.nullish() {
+            return Ok(false);
+        }
+        let list = crate::builtins::json_parse(self, arguments)?;
+        let list = self.list(list)?;
+        self.call_named(of, method, &list)?;
+        Ok(true)
+    }
+
     pub fn wants_frame(&'g self) -> bool {
         !dom(self).frames.borrow().is_empty()
     }
@@ -2016,26 +2028,27 @@ impl<'g> Ctx<'g> {
                 .map(|(i, t)| (i, t.at))
         };
         if let Some((i, at)) = next
-            && at <= now {
-                let (f, args) = {
-                    let mut timers = dm.timers.borrow_mut();
-                    match timers[i].every {
-                        Some(ms) => {
-                            timers[i].at = now + ms;
-                            (timers[i].f, timers[i].args.clone())
-                        }
-                        None => {
-                            let t = timers.remove(i);
-                            (t.f, t.args)
-                        }
+            && at <= now
+        {
+            let (f, args) = {
+                let mut timers = dm.timers.borrow_mut();
+                match timers[i].every {
+                    Some(ms) => {
+                        timers[i].at = now + ms;
+                        (timers[i].f, timers[i].args.clone())
                     }
-                };
-                if self.call(f, V::Obj(self.global()), &args).is_err() {
-                    self.report();
+                    None => {
+                        let t = timers.remove(i);
+                        (t.f, t.args)
+                    }
                 }
-                self.run_jobs();
-                return Some(0.0);
+            };
+            if self.call(f, V::Obj(self.global()), &args).is_err() {
+                self.report();
             }
+            self.run_jobs();
+            return Some(0.0);
+        }
         if frame && !dm.frames.borrow().is_empty() {
             for (_, f) in dm.frames.take() {
                 if self.call(f, V::Undef, &[V::Num(now)]).is_err() {

@@ -25,3 +25,6 @@ krate-logic-abi = { workspace = true, optional = true }
 krate-doc = { workspace = true, optional = true }
 blitz-dom = { version = "=0.3.0-beta.6", default-features = false, optional = true }
 url = { version = "2", optional = true }
+
+[dev-dependencies]
+krate-doc.workspace = true

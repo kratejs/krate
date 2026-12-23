@@ -238,13 +238,15 @@ pub enum Job<'g> {
     Resume(&'g Obj<'g>, Result<V<'g>, V<'g>>),
 }
 
+/// Shape, name, where, epoch: an entry of the cache all places share.
+pub(crate) type Seen = (u32, u32, u32, u32);
+
 pub struct Ctx<'g> {
     pub pools: Pools<'g>,
     pub names: Names,
     /// Moves when an object that is a prototype changes.
     pub epoch: Cell<u32>,
-    /// Shape, name, where, epoch: one cache for all places.
-    pub(crate) shared: Box<[Cell<(u32, u32, u32, u32)>]>,
+    pub(crate) shared: Box<[Cell<Seen>]>,
     /// By `P::at`, which is below `PROTOS`.
     protos: Box<[Cell<Option<&'g Obj<'g>>>; PROTOS]>,
     roots: Box<[Cell<Option<&'g Shape<'g>>>; PROTOS]>,
@@ -478,9 +480,10 @@ impl<'g> Ctx<'g> {
     fn atom_entry(&'g self, a: Atom) -> (Option<&'g JsStr>, u32) {
         let i = a.0 as usize;
         if let Some(e) = self.atoms.borrow().get(i)
-            && e.0.is_some() {
-                return *e;
-            }
+            && e.0.is_some()
+        {
+            return *e;
+        }
         let (name, index) = {
             let guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
             guard
@@ -763,9 +766,10 @@ impl<'g> Ctx<'g> {
         if let Some(func) = o.func() {
             func.home.set(Some(home));
             if func.info.name.is_empty()
-                && let V::Str(s) = self.atom_value(a) {
-                    func.name.set(Some(s));
-                }
+                && let V::Str(s) = self.atom_value(a)
+            {
+                func.name.set(Some(s));
+            }
         }
         match kind {
             0 => self.define(home, a, f, HIDDEN),
@@ -838,9 +842,10 @@ impl<'g> Ctx<'g> {
             kind: Kind::Func(func),
             ..
         }) = f
-            && !matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
-                return self.run(func, v, args);
-            }
+            && !matches!(func.info.kind, FnKind::Class | FnKind::Derived)
+        {
+            return self.run(func, v, args);
+        }
         if f.obj().is_none() {
             return self.type_error(&format!(
                 "{}.{} is not a function",
@@ -1006,13 +1011,14 @@ impl<'g> Ctx<'g> {
 
     pub fn describe(&'g self, v: V<'g>) -> String {
         if let V::Obj(o) = v
-            && matches!(o.kind, Kind::Error) {
-                let get = |a| match self.get_atom(v, a) {
-                    Ok(x) => self.show(x),
-                    Err(_) => String::new(),
-                };
-                return format!("{}: {}", get(self.names.name), get(self.names.message));
-            }
+            && matches!(o.kind, Kind::Error)
+        {
+            let get = |a| match self.get_atom(v, a) {
+                Ok(x) => self.show(x),
+                Err(_) => String::new(),
+            };
+            return format!("{}: {}", get(self.names.name), get(self.names.message));
+        }
         self.show(v)
     }
 

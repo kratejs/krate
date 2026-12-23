@@ -158,10 +158,11 @@ impl<'g> Ctx<'g> {
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
         if let Some(old) = &old
-            && old.flags() & C == 0 && old.flags() & (W | ACC) != W {
-                return self
-                    .type_error(&format!("Cannot redefine property: {}", self.atom_name(a)));
-            }
+            && old.flags() & C == 0
+            && old.flags() & (W | ACC) != W
+        {
+            return self.type_error(&format!("Cannot redefine property: {}", self.atom_name(a)));
+        }
         // What the description does not say stays as it was.
         let mut flags = new.flags();
         for (name, bit) in [("enumerable", E), ("configurable", C), ("writable", W)] {

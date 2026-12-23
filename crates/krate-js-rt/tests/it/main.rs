@@ -100,6 +100,26 @@ fn caches_see_changes_of_prototypes() {
 }
 
 #[test]
+fn tables_keep_order_and_have_one_zero() {
+    let mut t = krate_js_rt::object::Table::default();
+    t.set(V::Num(-0.0), V::Bool(false));
+    for i in 0..40 {
+        t.set(V::Num(i as f64), V::Num(i as f64));
+    }
+    let (mut pos, mut last) = (0, 0);
+    let mut seen = Vec::new();
+    // An iteration goes on where it was while entries before it go away.
+    while let Some((k, _)) = t.after(&mut pos, &mut last) {
+        let V::Num(n) = k else { panic!() };
+        assert!(n.is_sign_positive());
+        seen.push(n as i32);
+        t.delete(k);
+    }
+    assert_eq!(seen, (0..40).collect::<Vec<_>>());
+    assert!(t.is_empty());
+}
+
+#[test]
 fn jobs_run_in_order_and_errors_are_reported() {
     static LATER: FnInfo = FnInfo::new(
         "later",
@@ -124,4 +144,139 @@ fn jobs_run_in_order_and_errors_are_reported() {
         );
         assert_eq!(cx.show(v), "1x");
     });
+}
+
+#[cfg(feature = "doc")]
+mod page {
+    //! The DOM over a real document, driven as the renderer does it.
+
+    use krate_js_rt::abi::{Host, outcome};
+    use krate_js_rt::builtins::json_text;
+    use krate_js_rt::doc_host::DocHost;
+    use krate_js_rt::rt::{FnInfo, FnKind};
+    use krate_js_rt::{Cx, V, Vm};
+
+    fn page(html: &str, f: impl for<'g> FnOnce(Cx<'g>, V<'g>)) -> Vm {
+        let doc = krate_doc::Doc::load(html, &krate_doc::Options::new(".", "index.html"));
+        let host: Box<dyn Host> = Box::new(DocHost::new(doc, "http://localhost/a/").unwrap());
+        let mut vm = Vm::new();
+        vm.enter(|cx| {
+            cx.open(host, &[]);
+            let document = cx.get_named(V::Obj(cx.global()), "document").ok().unwrap();
+            f(cx, document);
+        });
+        vm
+    }
+
+    fn by_id<'g>(cx: Cx<'g>, document: V<'g>, id: &str) -> V<'g> {
+        cx.call_named(document, "getElementById", &[cx.str(id)])
+            .ok()
+            .unwrap()
+    }
+
+    #[test]
+    fn events_go_down_and_up_and_can_be_prevented() {
+        static LOG: FnInfo = FnInfo::new(
+            "log",
+            |cx, env, this, a| {
+                fn part<'g>(cx: Cx<'g>, v: V<'g>, n: &str) -> String {
+                    cx.get_named(v, n)
+                        .ok()
+                        .map(|v| cx.show(v))
+                        .unwrap_or_default()
+                }
+                cx.log(format!(
+                    "{} {} {}",
+                    cx.show(env[0]),
+                    part(cx, this, "id"),
+                    part(cx, a[0], "clientX")
+                ));
+                if part(cx, this, "id") == "outer" {
+                    cx.call_named(a[0], "preventDefault", &[])?;
+                }
+                Ok(V::Undef)
+            },
+            1,
+            FnKind::Arrow,
+        );
+        page("<div id=outer><p id=inner>x</p></div>", |cx, document| {
+            for (id, capture) in [("outer", true), ("outer", false), ("inner", false)] {
+                let f = cx.func(&LOG, &[cx.str(if capture { "down" } else { "up" })]);
+                let args = [cx.str("click"), f, V::Bool(capture)];
+                cx.call_named(by_id(cx, document, id), "addEventListener", &args)
+                    .ok()
+                    .unwrap();
+            }
+            let inner = by_id(cx, document, "inner");
+            let V::Obj(o) = inner else { panic!() };
+            let krate_js_rt::object::Kind::Host(krate_js_rt::dom::HostKind::Node(n)) = &o.kind
+            else {
+                panic!()
+            };
+            assert_eq!(
+                cx.user_event("click", *n, true, &[7.0, 8.0], ""),
+                outcome::PREVENTED
+            );
+            assert_eq!(
+                cx.console.take(),
+                ["down outer 7", "up inner 7", "up outer 7"]
+            );
+            assert_eq!(cx.user_event("keydown", *n, true, &[], "a"), 0);
+        });
+    }
+
+    #[test]
+    fn detached_trees_live_as_long_as_an_object_of_them() {
+        let mut vm = page(
+            "<main id=m><ul id=l><li>1</li><li id=k>2</li></ul></main>",
+            |cx, document| {
+                let list = by_id(cx, document, "l");
+                cx.set_global("kept", by_id(cx, document, "k"));
+                cx.call_named(list, "remove", &[]).ok().unwrap();
+            },
+        );
+        vm.collect();
+        // The item is held, and with it the whole tree.
+        vm.enter(|cx| {
+            let kept = cx.get_named(V::Obj(cx.global()), "kept").ok().unwrap();
+            let list = cx.get_named(kept, "parentNode").ok().unwrap();
+            let html = cx.get_named(list, "outerHTML").ok().unwrap();
+            assert_eq!(
+                cx.show(html),
+                "<ul id=\"l\"><li>1</li><li id=\"k\">2</li></ul>"
+            );
+            assert_eq!(cx.node_count().1, 1);
+            cx.set_global("kept", V::Undef);
+        });
+        vm.collect();
+        assert_eq!(vm.enter(|cx| cx.node_count().1), 0);
+    }
+
+    #[test]
+    fn the_renderer_tells_a_script_without_making_code() {
+        static GOT: FnInfo = FnInfo::new(
+            "changed",
+            |cx, _, _, a| {
+                let list = cx.array(a.to_vec());
+                let text = json_text(cx, &[list])?;
+                cx.log(cx.show(text));
+                Ok(V::Undef)
+            },
+            2,
+            FnKind::Arrow,
+        );
+        page("<p></p>", |cx, _| {
+            assert!(!cx.tell("krate.user", "changed", "[]").ok().unwrap());
+            let o = cx.object();
+            cx.define(o, cx.atom("changed"), cx.func(&GOT, &[]), 7);
+            let at = cx.symbol_for("krate.user".into());
+            cx.define(cx.global(), at, V::Obj(o), 7);
+            assert!(
+                cx.tell("krate.user", "changed", "[12, {\"a\": [null]}]")
+                    .ok()
+                    .unwrap()
+            );
+            assert_eq!(cx.console.take(), ["[12,{\"a\":[null]}]"]);
+        });
+    }
 }

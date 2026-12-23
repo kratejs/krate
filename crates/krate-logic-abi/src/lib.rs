@@ -254,6 +254,11 @@ interface! {
         /// 1 chunk, 2 end, 3 error (`text`).
         fn answer(id: u32, part: u32, status: u32, text: &str, bytes: &[u8]) -> ();
         fn traversed(url: &str, state: &str) -> ();
+        /// Calls a method of the object a script of the page or the shell put
+        /// at `Symbol.for(object)`, with the arguments in a JSON list: what the
+        /// renderer does with a line of script on an engine. False when there is
+        /// none.
+        fn tell(object: &str, method: &str, arguments: &str) -> bool;
         /// The document goes away.
         fn unload() -> ();
         /// Collects what nothing reaches; between tasks only.

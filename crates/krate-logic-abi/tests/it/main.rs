@@ -129,5 +129,5 @@ fn logic_crosses_the_same_way() {
 fn numbers_stay() {
     assert_eq!(VERSION, 1);
     assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 106));
-    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 12));
+    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 13));
 }
