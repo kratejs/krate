@@ -88,6 +88,46 @@ impl<'g> Ctx<'g> {
         }
     }
 
+    /// Runs a method that changes its array. For something that is only like
+    /// one, on a copy whose elements and length are then written back.
+    fn writing(
+        &'g self,
+        this: V<'g>,
+        f: impl FnOnce(&'g RefCell<Vec<V<'g>>>) -> R<'g>,
+    ) -> R<'g> {
+        let V::Obj(o) = this else {
+            return f(self.items(this)?);
+        };
+        if let Kind::Array(a) = &o.kind {
+            if o.fixed.get() {
+                return self.type_error("Cannot change a frozen array");
+            }
+            return f(a);
+        }
+        let list = self.array_like(this)?;
+        let before = list.len();
+        let V::Obj(copy) = self.array(list) else {
+            return Ok(V::Undef);
+        };
+        let Some(items) = copy.array() else {
+            return Ok(V::Undef);
+        };
+        let out = f(items)?;
+        let after = items.borrow().clone();
+        for i in 0..after.len().max(before) {
+            match after.get(i) {
+                Some(x) if !matches!(x, V::Empty) => {
+                    self.set_index(this, V::Num(i as f64), *x)?;
+                }
+                _ => {
+                    self.delete_key(this, V::Num(i as f64))?;
+                }
+            }
+        }
+        self.set_atom(this, self.names.length, V::Num(after.len() as f64))?;
+        Ok(out)
+    }
+
     /// Calls `f` for each item, reading the array anew each time.
     fn each(
         &'g self,
@@ -191,21 +231,19 @@ fn arg_obj<'g>(cx: Cx<'g>, args: &[V<'g>], i: usize) -> R<'g, &'g Obj<'g>> {
 }
 
 static ARRAY: List = methods! {
-    "push" 1 |cx, this, args| {
-        let a = cx.items(this)?;
+    "push" 1 |cx, this, args| cx.writing(this, |a| {
         a.borrow_mut().extend_from_slice(args);
         num(a.borrow().len() as f64)
-    };
-    "pop" 0 |cx, this, _| Ok(cx.items(this)?.borrow_mut().pop().unwrap_or_default().solid());
-    "shift" 0 |cx, this, _| {
-        let mut a = cx.items(this)?.borrow_mut();
+    });
+    "pop" 0 |cx, this, _| cx.writing(this, |a| Ok(a.borrow_mut().pop().unwrap_or_default().solid()));
+    "shift" 0 |cx, this, _| cx.writing(this, |a| {
+        let mut a = a.borrow_mut();
         Ok(if a.is_empty() { V::Undef } else { a.remove(0).solid() })
-    };
-    "unshift" 1 |cx, this, args| {
-        let a = cx.items(this)?;
+    });
+    "unshift" 1 |cx, this, args| cx.writing(this, |a| {
         a.borrow_mut().splice(0..0, args.iter().copied());
         num(a.borrow().len() as f64)
-    };
+    });
     "slice" 2 |cx, this, args| {
         let a = cx.items(this)?;
         let n = a.borrow().len();
@@ -213,8 +251,7 @@ static ARRAY: List = methods! {
         let list = a.borrow().get(from..to.max(from)).unwrap_or(&[]).to_vec();
         Ok(cx.array(list))
     };
-    "splice" 2 |cx, this, args| {
-        let a = cx.items(this)?;
+    "splice" 2 |cx, this, args| cx.writing(this, |a| {
         let n = a.borrow().len();
         let from = cx.relative(arg(args, 0), n, 0)?;
         let count = match args.len() {
@@ -224,7 +261,7 @@ static ARRAY: List = methods! {
         };
         let gone = a.borrow_mut().splice(from..from + count, args.get(2..).unwrap_or(&[]).iter().copied()).collect();
         Ok(cx.array(gone))
-    };
+    });
     "concat" 1 |cx, this, args| {
         // Holes stay holes.
         let mut out = cx.items(this)?.borrow().clone();
@@ -297,16 +334,15 @@ static ARRAY: List = methods! {
         out
     };
     "toString" 0 |cx, this, _| cx.call_named(this, "join", &[]);
-    "reverse" 0 |cx, this, _| {
-        cx.items(this)?.borrow_mut().reverse();
+    "reverse" 0 |cx, this, _| cx.writing(this, |a| {
+        a.borrow_mut().reverse();
         Ok(this)
-    };
-    "sort" 1 |cx, this, args| {
-        let a = cx.items(this)?;
+    });
+    "sort" 1 |cx, this, args| cx.writing(this, |a| {
         let sorted = sort(cx, a.borrow().clone(), arg(args, 0))?;
         *a.borrow_mut() = sorted;
         Ok(this)
-    };
+    });
     "toSorted" 1 |cx, this, args| {
         let sorted = sort(cx, cx.list(this)?, arg(args, 0))?;
         Ok(cx.array(sorted))
@@ -340,8 +376,7 @@ static ARRAY: List = methods! {
         list[i as usize] = arg(args, 1);
         Ok(cx.array(list))
     };
-    "copyWithin" 2 |cx, this, args| {
-        let a = cx.items(this)?;
+    "copyWithin" 2 |cx, this, args| cx.writing(this, |a| {
         let n = a.borrow().len();
         let to = cx.relative(arg(args, 0), n, 0)?;
         let from = cx.relative(arg(args, 1), n, 0)?;
@@ -352,7 +387,7 @@ static ARRAY: List = methods! {
             a.copy_within(from..from + count, to);
         }
         Ok(this)
-    };
+    });
     "toLocaleString" 0 |cx, this, _| {
         let mut out = Builder::default();
         for (i, v) in cx.array_like(this)?.into_iter().enumerate() {
@@ -366,15 +401,14 @@ static ARRAY: List = methods! {
         }
         Ok(cx.text(out.finish()))
     };
-    "fill" 1 |cx, this, args| {
-        let a = cx.items(this)?;
+    "fill" 1 |cx, this, args| cx.writing(this, |a| {
         let n = a.borrow().len();
         let (from, to) = (cx.relative(arg(args, 1), n, 0)?, cx.relative(arg(args, 2), n, n)?);
         if let Some(s) = a.borrow_mut().get_mut(from..to) {
             s.fill(arg(args, 0));
         }
         Ok(this)
-    };
+    });
     "at" 1 |cx, this, args| {
         let a = cx.items(this)?.borrow();
         let n = cx.to_num(arg(args, 0))?.trunc();
@@ -819,8 +853,8 @@ fn pad<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], start: bool) -> R<'g> {
 }
 
 static STRING: List = methods! {
-    "toString" 0 |cx, this, _| cx.to_prim(this, "string");
-    "valueOf" 0 |cx, this, _| cx.to_prim(this, "string");
+    "toString" 0 |cx, this, _| this_value(cx, this, "string", "String");
+    "valueOf" 0 |cx, this, _| this_value(cx, this, "string", "String");
     "charCodeAt" 1 |cx, this, args| {
         let s = units(cx, this)?;
         let i = cx.to_num(arg(args, 0))?;
@@ -1089,7 +1123,7 @@ static WEAK: List = methods! {
 };
 
 fn weak_set<'g>(cx: Cx<'g>, this: V<'g>, k: V<'g>, v: V<'g>) -> R<'g> {
-    if k.obj().is_none() {
+    if !crate::weak::can_be_weak(cx, k) {
         return cx.type_error("Invalid value used as weak map key");
     }
     weak(cx, this)?.borrow_mut().insert(HashKey(k), v);
@@ -1299,6 +1333,18 @@ fn bound<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
 }
 static BOUND: FnInfo = FnInfo::new("bound", bound, 0, FnKind::Arrow);
 
+/// The function a bound one calls and all its arguments.
+pub(crate) fn unbind<'g>(
+    func: &crate::object::Func<'g>,
+    args: &[V<'g>],
+) -> Option<(V<'g>, Vec<V<'g>>)> {
+    std::ptr::eq(func.info, &BOUND).then(|| {
+        let mut all = func.env[2..].to_vec();
+        all.extend_from_slice(args);
+        (func.env[0], all)
+    })
+}
+
 static FUNCTION: List = methods! {
     "call" 1 |cx, this, args| cx.call(this, arg(args, 0), args.get(1..).unwrap_or(&[]));
     "apply" 2 |cx, this, args| {
@@ -1306,9 +1352,25 @@ static FUNCTION: List = methods! {
         cx.call(this, arg(args, 0), &list)
     };
     "bind" 1 |cx, this, args| {
+        if cx.type_of(this) != "function" {
+            return cx.type_error("Bind must be called on a function");
+        }
         let mut env = vec![this, arg(args, 0)];
         env.extend_from_slice(args.get(1..).unwrap_or(&[]));
-        Ok(cx.func(&BOUND, &env))
+        let f = cx.func(&BOUND, &env);
+        if let V::Obj(o) = f && let Some(func) = o.func() {
+            let name = match cx.get_atom(this, cx.names.name)? {
+                V::Str(s) => s.utf8().into_owned(),
+                _ => String::new(),
+            };
+            if let V::Str(s) = cx.str(&format!("bound {name}")) {
+                func.extra().name.set(Some(s));
+            }
+            let len = cx.get_atom(this, cx.names.length)?;
+            let len = (cx.to_num(len)? - args.len().saturating_sub(1) as f64).max(0.0);
+            cx.define(o, cx.names.length, V::Num(len), C);
+        }
+        Ok(f)
     };
     "toString" 0 |cx, this, _| {
         let name = match cx.get_atom(this, cx.names.name)? { V::Str(s) => s.utf8().into_owned(), _ => String::new() };
@@ -1316,8 +1378,28 @@ static FUNCTION: List = methods! {
     };
 };
 
+/// The primitive a method of its wrapper is called on.
+fn this_value<'g>(cx: Cx<'g>, this: V<'g>, kind: &str, name: &str) -> R<'g> {
+    let v = match this {
+        V::Obj(Obj {
+            kind: Kind::Boxed(v),
+            ..
+        }) => *v,
+        // The prototype is a wrapper of its own.
+        V::Obj(o) if std::ptr::eq(o, cx.proto(P::String)) && kind == "string" => cx.str(""),
+        V::Obj(o) if std::ptr::eq(o, cx.proto(P::Number)) && kind == "number" => V::Num(0.0),
+        V::Obj(o) if std::ptr::eq(o, cx.proto(P::Boolean)) && kind == "boolean" => V::Bool(false),
+        v => v,
+    };
+    if cx.type_of(v) != kind {
+        return cx.type_error(&format!("{name}.prototype method called on incompatible receiver"));
+    }
+    Ok(v)
+}
+
 fn this_num<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, f64> {
-    cx.to_num(this)
+    let v = this_value(cx, this, "number", "Number")?;
+    cx.to_num(v)
 }
 
 static NUMBER: List = methods! {
@@ -1370,11 +1452,18 @@ static NUMBER_STATIC: List = methods! {
 };
 
 static BOOLEAN: List = methods! {
-    "toString" 0 |cx, this, _| Ok(cx.str(&cx.to_prim(this, "string")?.truthy().to_string()));
-    "valueOf" 0 |cx, this, _| cx.to_prim(this, "number");
+    "toString" 0 |cx, this, _| {
+        let v = this_value(cx, this, "boolean", "Boolean")?;
+        Ok(cx.str(&v.truthy().to_string()))
+    };
+    "valueOf" 0 |cx, this, _| this_value(cx, this, "boolean", "Boolean");
 };
 static SYMBOL: List = methods! {
-    "toString" 0 |cx, this, _| Ok(cx.str(&cx.show(this)));
+    "toString" 0 |cx, this, _| {
+        let v = this_value(cx, this, "symbol", "Symbol")?;
+        Ok(cx.str(&cx.show(v)))
+    };
+    "valueOf" 0 |cx, this, _| this_value(cx, this, "symbol", "Symbol");
 };
 static SYMBOL_STATIC: List = methods! {
     "for" 1 |cx, _, args| Ok(V::Sym(cx.symbol_for(cx.to_string(arg(args, 0))?)));
@@ -1593,7 +1682,61 @@ static REFLECT: List = methods! {
     };
     "construct" 2 |cx, _, args| {
         let list = cx.array_like(arg(args, 1))?;
-        cx.construct_as(arg(args, 0), &list, *args.get(2).unwrap_or(&args[0]))
+        let target = *args.get(2).unwrap_or(&args[0]);
+        let constructs = target.obj().and_then(|t| t.func()).is_some_and(|f| {
+            !matches!(f.info.kind, FnKind::Arrow | FnKind::Generator)
+        });
+        if !constructs && !matches!(target.obj().map(|t| &t.kind), Some(Kind::Proxy(..))) {
+            return cx.type_error("newTarget is not a constructor");
+        }
+        cx.construct_as(arg(args, 0), &list, target)
+    };
+    "defineProperty" 3 |cx, _, args| {
+        let o = arg_obj(cx, args, 0)?;
+        let a = cx.to_key(arg(args, 1))?;
+        match cx.define_from(o, a, arg(args, 2)) {
+            Ok(()) => boolean(true),
+            // Refused is `false` here; a bad description still throws.
+            Err(_) if arg(args, 2).obj().is_some() => {
+                cx.caught();
+                boolean(false)
+            }
+            Err(e) => Err(e),
+        }
+    };
+    "getOwnPropertyDescriptor" 2 |cx, _, args| {
+        let o = arg_obj(cx, args, 0)?;
+        let a = cx.to_key(arg(args, 1))?;
+        Ok(cx.own(o, a)?.map_or(V::Undef, |p| cx.descriptor(p)))
+    };
+    "isExtensible" 1 |cx, _, args| boolean(!arg_obj(cx, args, 0)?.fixed.get());
+    "preventExtensions" 1 |cx, _, args| {
+        arg_obj(cx, args, 0)?;
+        freeze(cx, args, 0)?;
+        boolean(true)
+    };
+    "setPrototypeOf" 2 |cx, _, args| {
+        let o = arg_obj(cx, args, 0)?;
+        let proto = match arg(args, 1) {
+            V::Null => None,
+            V::Obj(p) => Some(p),
+            _ => return cx.type_error("Object prototype may only be an Object or null"),
+        };
+        if o.proto().map(std::ptr::from_ref) == proto.map(std::ptr::from_ref) {
+            return boolean(true);
+        }
+        let mut at = proto;
+        while let Some(p) = at {
+            if std::ptr::eq(p, o) {
+                return boolean(false);
+            }
+            at = p.proto();
+        }
+        if o.fixed.get() {
+            return boolean(false);
+        }
+        cx.set_proto(o, proto);
+        boolean(true)
     };
     "get" 2 |cx, _, args| cx.index(arg(args, 0), arg(args, 1));
     "set" 3 |cx, _, args| cx.set_index(arg(args, 0), arg(args, 1), arg(args, 2)).map(|_| V::Bool(true));
@@ -2084,6 +2227,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     let f = cx.names.name;
     cx.add_methods(cx.proto(P::Object), OBJECT);
     cx.add_methods(cx.proto(P::Function), FUNCTION);
+    // What a function shows that has lost its own.
+    cx.define(cx.proto(P::Function), cx.names.name, cx.str(""), C);
+    cx.define(cx.proto(P::Function), cx.names.length, V::Num(0.0), C);
     cx.add_methods(cx.proto(P::Array), ARRAY);
     cx.add_methods(cx.proto(P::String), STRING);
     cx.add_methods(cx.proto(P::Number), NUMBER);
@@ -2167,9 +2313,14 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         "fromCodePoint" 1 |cx, _, args| {
             let mut out = Builder::default();
             for a in args {
-                match char::from_u32(cx.to_num(*a)? as u32) {
+                let n = cx.to_num(*a)?;
+                if !(0.0..=1_114_111.0).contains(&n) || n.fract() != 0.0 {
+                    return cx.range_error("Invalid code point");
+                }
+                // Half of a surrogate pair is a code point too.
+                match char::from_u32(n as u32) {
                     Some(c) => out.str(c.encode_utf8(&mut [0; 4])),
-                    None => return cx.range_error("Invalid code point"),
+                    None => out.units(&[n as u16]),
                 }
             }
             Ok(cx.text(out.finish()))
@@ -2339,6 +2490,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.set_global("Proxy", cx.func(&PROXY, &[]));
     cx.install_buffers();
     cx.install_weak();
+    cx.install_iterator();
     static TEXT_ENCODER: FnInfo = FnInfo::new(
         "TextEncoder",
         |cx, _, _, _| {
@@ -2370,4 +2522,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.set_global("undefined", V::Undef);
     cx.set_global("NaN", V::Num(f64::NAN));
     cx.set_global("Infinity", V::Num(f64::INFINITY));
+    // Last: it adds to what is made above.
+    cx.install_newer();
 }

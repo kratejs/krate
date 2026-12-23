@@ -10,6 +10,8 @@ pub mod buffer;
 pub mod builtins;
 pub mod co;
 mod date;
+mod iterator;
+mod newer;
 #[cfg(feature = "doc")]
 pub mod doc_host;
 #[cfg(feature = "dom")]

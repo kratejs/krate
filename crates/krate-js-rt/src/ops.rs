@@ -256,8 +256,11 @@ impl<'g> Ctx<'g> {
         if !own.nullish() {
             return Ok(self.call(own, class, &[v])?.truthy());
         }
-        if c.func().is_none() {
+        let Some(func) = c.func() else {
             return self.type_error("Right-hand side of 'instanceof' is not callable");
+        };
+        if let Some((bound, _)) = crate::builtins::unbind(func, &[]) {
+            return self.instance_of(v, bound);
         }
         let (V::Obj(o), V::Obj(proto)) = (v, self.get_atom(class, self.names.prototype)?) else {
             return Ok(false);
@@ -397,6 +400,7 @@ impl<'g> Ctx<'g> {
                 }
                 Some(self.get_atom(r, self.names.value)?)
             }
+            IterState::Helper(h) => self.helper_step(h)?,
             IterState::Matches(re, s) => {
                 let m = crate::builtins::regex_exec(self, re, s)?;
                 if let V::Obj(m) = m {
@@ -415,6 +419,15 @@ impl<'g> Ctx<'g> {
 
     /// Tells an iterator that nobody asks for more.
     pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
+        match it {
+            IterState::Helper(h) => return self.helper_close(h),
+            IterState::Js(o, _) if let Kind::Iter(inner) = &o.kind => {
+                if let Ok(inner) = inner.try_borrow() {
+                    return self.close(&inner);
+                }
+            }
+            _ => {}
+        }
         if let IterState::Js(o, _) = it
             && !matches!(o.kind, Kind::Iter(_))
         {
@@ -499,6 +512,10 @@ impl<'g> Ctx<'g> {
             }
             let n = self.get_atom(v, self.names.length)?;
             let n = self.to_num(n)?;
+            // An object may claim any length.
+            if n > 16_777_216.0 {
+                return self.range_error("Invalid array length");
+            }
             return (0..n as usize)
                 .map(|i| self.index(v, V::Num(i as f64)))
                 .collect();

@@ -56,6 +56,7 @@ pub struct SymData {
     declared_until: u32,
     /// `let`, `const` or `class`: reading it too early is an error.
     lexical: bool,
+    pub constant: bool,
     /// Where it is first named.
     first_use: Option<u32>,
     /// Whether a read may come before the declaration ran.
@@ -98,6 +99,7 @@ struct Walk<'s, 'a> {
     callee: Option<Span>,
     exported: HashSet<String>,
     var: bool,
+    constant: bool,
     _p: std::marker::PhantomData<&'a ()>,
 }
 
@@ -403,8 +405,13 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
 
     fn visit_variable_declaration(&mut self, d: &VariableDeclaration<'a>) {
         let outer = std::mem::replace(&mut self.var, d.kind == VariableDeclarationKind::Var);
+        let constant = std::mem::replace(
+            &mut self.constant,
+            d.kind == VariableDeclarationKind::Const,
+        );
         walk::walk_variable_declaration(self, d);
         self.var = outer;
+        self.constant = constant;
     }
 
     fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
@@ -419,6 +426,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 .is_some_and(|s| s.declared_until > 0);
             self.declare(id.symbol_id(), d.span.end);
             self.sym(id.symbol_id()).lexical = !var;
+            self.sym(id.symbol_id()).constant = self.constant;
             if known || var {
                 // `var` more than once, or a function of the same name.
                 self.sym(id.symbol_id()).written = true;
@@ -556,6 +564,7 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
         callee: None,
         exported: HashSet::new(),
         var: false,
+        constant: false,
         _p: std::marker::PhantomData,
     };
     for d in &program.body {

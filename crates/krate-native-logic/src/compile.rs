@@ -162,6 +162,9 @@ pub struct Compiler<'c, 'a> {
     links: &'c HashMap<String, Exports>,
     unsupported: Vec<String>,
     class: Vec<(u32, Vec<(String, u32)>)>,
+    /// Functions that are static parts of classes, where `super` is the
+    /// parent class and not its prototype.
+    statics: std::collections::HashSet<usize>,
 }
 
 /// Whether running `it` can pause the function around it.
@@ -393,7 +396,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         let p = self.capture(Cap::This(f));
         if self.a.fns[f].derived {
-            format!("cell({p}).v.get()")
+            // Not set until `super` was called.
+            self.q(&format!("cx.ready(cell({p}).v.get())"))
         } else {
             p
         }
@@ -483,7 +487,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         let body = body(self);
         let end = if derived {
-            "Ok(cell(this).v.get())"
+            "cx.ready(cell(this).v.get())"
         } else {
             "Ok(V::Undef)"
         };
@@ -791,7 +795,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         if self.a.fns[self.f.id].derived {
             return format!(
-                "return Ok(match {v} {{ v @ V::Obj(_) => v, _ => cell(this).v.get() }});\n"
+                "return Ok(match {v} {{ v @ V::Obj(_) => v, _ => cx.ready(cell(this).v.get())? }});\n"
             );
         }
         format!("return Ok({v});\n")
@@ -1556,7 +1560,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     fn assign_id(&mut self, id: &IdentifierReference<'a>, v: &str) -> String {
         match self.s.get_reference(id.reference_id()).symbol_id() {
-            Some(s) if self.a.syms.get(&s).is_some_and(|s| s.import.is_none()) => {
+            Some(s) if self.a.syms.get(&s).is_some_and(|s| s.import.is_none() && !s.constant) => {
                 self.write_sym(s, v)
             }
             Some(_) => {
@@ -1682,6 +1686,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     .static_name()
                     .and_then(|n| n.as_str().map(str::to_string))
                     .unwrap_or_default();
+                if m.r#static {
+                    self.statics.insert(self.a.at[&m.value.span]);
+                }
                 let f = self.func_expr(&m.value, &fname, "Arrow");
                 let k = match m.kind {
                     MethodDefinitionKind::Get => 1,
@@ -1711,21 +1718,19 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let _ = writeln!(out, "{{ let f = {f}; cx.set_fields(c, f); }}");
         }
         for e in &c.body.body {
-            let (fid, f) = match e {
+            let f = match e {
                 ClassElement::PropertyDefinition(p) if p.r#static => {
                     let fid = self.a.at[&p.span];
-                    (fid, self.closure(fid, "", 0, "Arrow", |c| c.field(p)))
+                    self.statics.insert(fid);
+                    self.closure(fid, "", 0, "Arrow", |c| c.field(p))
                 }
                 ClassElement::StaticBlock(b) => {
                     let fid = self.a.at[&b.span];
-                    (
-                        fid,
-                        self.closure(fid, "", 0, "Arrow", |c| c.block(&b.body, b.scope_id.get())),
-                    )
+                    self.statics.insert(fid);
+                    self.closure(fid, "", 0, "Arrow", |c| c.block(&b.body, b.scope_id.get()))
                 }
                 _ => continue,
             };
-            let _ = fid;
             let call = self.q(&format!("cx.call({f}, c, &[])"));
             let _ = writeln!(out, "{call};");
         }
@@ -2047,6 +2052,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let f = self.ident(id).v();
                 self.call_value(&f, "V::Undef", &c.arguments, false, paused)
             }
+            Expression::Super(e) if self.class.is_empty() => {
+                self.todo("super in an object literal", e.span)
+            }
             Expression::Super(_) => {
                 let r = self.receiver();
                 let class = self.class.last().map_or(0, |c| c.0);
@@ -2155,9 +2163,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn super_get(&mut self, name: &str) -> String {
+        if self.class.is_empty() {
+            return self.todo("super in an object literal", Span::default()).s;
+        }
         let class = self.class.last().map_or(0, |c| c.0);
         // In a static method `super` is the parent class.
-        let home = self.capture(Cap::Proto(class));
+        let home = if self.statics.contains(&self.receiver()) {
+            self.capture(Cap::Class(class))
+        } else {
+            self.capture(Cap::Proto(class))
+        };
         let this = self.this();
         let a = self.atom(name);
         self.q(&format!("cx.super_get(cell({home}).v.get(), {a}, {this})"))
@@ -2743,7 +2758,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Expression::BooleanLiteral(b) => ex(b.value.to_string(), Ty::Bool),
             Expression::NullLiteral(_) => ex("V::Null", Ty::Val),
             Expression::NumericLiteral(n) => ex(rust_num(n.value), Ty::Num),
-            Expression::StringLiteral(s) => self.js_str(oxc_str_like::JsText(s.value.as_str())),
+            Expression::StringLiteral(s) => match s.value.as_str() {
+                Some(t) => self.js_str(oxc_str_like::JsText(Some(t))),
+                // Half of a surrogate pair: not text Rust can hold.
+                None => {
+                    let units: Vec<String> =
+                        s.value.encode_utf16().map(|u| u.to_string()).collect();
+                    ex(format!("cx.utf16(&[{}])", units.join(", ")), Ty::Str)
+                }
+            },
             Expression::BigIntLiteral(b) => {
                 let e = format!("cx.bigint({})", rust_str(b.value.as_str()));
                 ex(e, Ty::Val)
@@ -3173,6 +3196,7 @@ pub fn compile<'a>(
         links,
         unsupported: Vec::new(),
         class: Vec::new(),
+        statics: Default::default(),
     };
     let slots: BTreeMap<String, usize> = links
         .get(url)

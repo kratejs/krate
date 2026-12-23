@@ -36,3 +36,17 @@ fn loops_and_patterns_close_their_iterators() {
     let o = rust("export async function f(a) { for await (const x of a) break }");
     assert!(o.code.contains("cx.iter_return("), "{}", o.code);
 }
+
+#[test]
+fn this_of_a_derived_constructor_is_checked() {
+    let o = rust("export class A extends B { constructor() { this.x = 1; super() } }");
+    assert!(o.code.contains("cx.ready(cell("), "{}", o.code);
+}
+
+#[test]
+fn super_in_a_static_part_is_the_parent_class() {
+    let o = rust("export class A extends B { static f() { return super.g() } }");
+    let body = o.code.split("cx.super_get(cell(").nth(1).unwrap_or_default();
+    // The first capture is the class, the second its prototype.
+    assert!(body.starts_with("env[0]"), "{}", o.code);
+}

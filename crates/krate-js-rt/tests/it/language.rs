@@ -178,3 +178,37 @@ fn names_made_while_running_are_freed() {
         assert!(matches!(by_name, V::Num(n) if n == 1.0));
     });
 }
+
+#[test]
+fn built_ins_of_later_editions() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let g = V::Obj(cx.global());
+        let set = cx.get_named(g, "Set").ok().unwrap();
+        let of = |values: &[f64]| {
+            let list = cx.array(values.iter().map(|n| V::Num(*n)).collect());
+            cx.construct(set, &[list]).ok().unwrap()
+        };
+        let both = cx
+            .call_named(of(&[1.0, 2.0]), "union", &[of(&[2.0, 3.0])])
+            .ok()
+            .unwrap();
+        let size = cx.get_named(both, "size").ok().unwrap();
+        assert!(matches!(size, V::Num(n) if n == 3.0));
+        // Iterator helpers, over the iterator of an array.
+        let it = cx.array(vec![V::Num(1.0), V::Num(2.0), V::Num(3.0)]);
+        let it = cx.call_named(it, "values", &[]).ok().unwrap();
+        let it = cx.call_named(it, "drop", &[V::Num(1.0)]).ok().unwrap();
+        let rest = cx.call_named(it, "toArray", &[]).ok().unwrap();
+        assert_eq!(cx.show(rest), "2,3");
+        // A method that changes an array writes through to something like one.
+        let like = V::Obj(cx.object());
+        cx.set_named(like, "length", V::Num(0.0)).ok().unwrap();
+        let array = cx.get_named(g, "Array").ok().unwrap();
+        let proto = cx.get_named(array, "prototype").ok().unwrap();
+        let push = cx.get_named(proto, "push").ok().unwrap();
+        cx.call(push, like, &[cx.str("a")]).ok().unwrap();
+        let first = cx.get_named(like, "0").ok().unwrap();
+        assert_eq!(cx.show(first), "a");
+    });
+}

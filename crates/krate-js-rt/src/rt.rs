@@ -84,10 +84,12 @@ pub enum P {
     DataView,
     WeakRef,
     FinalizationRegistry,
+    Helper,
+    AggregateError,
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 28;
+const BUILTINS: usize = 30;
 /// Powers of two, so that a masked number needs no check.
 const PROTOS: usize = 128;
 const MODULES: usize = 1024;
@@ -125,6 +127,8 @@ impl P {
             P::DataView => 25,
             P::WeakRef => 26,
             P::FinalizationRegistry => 27,
+            P::Helper => 28,
+            P::AggregateError => 29,
         }
     }
 }
@@ -691,6 +695,12 @@ impl<'g> Ctx<'g> {
         self.registry.borrow().values().any(|r| *r == a)
     }
 
+    /// The name a symbol was registered under.
+    pub(crate) fn key_for(&self, a: Atom) -> Option<String> {
+        let registry = self.registry.borrow();
+        registry.iter().find(|r| *r.1 == a).map(|r| r.0.clone())
+    }
+
     pub fn symbol_for(&'g self, name: String) -> Atom {
         if let Some(a) = self.registry.borrow().get(&name) {
             return *a;
@@ -713,6 +723,13 @@ impl<'g> Ctx<'g> {
             return V::Str(self.unit_text(s.as_bytes()[0]));
         }
         self.text(crate::text::text(s))
+    }
+
+    /// A string of code units, which need not be whole characters.
+    pub fn utf16(&'g self, units: &[u16]) -> V<'g> {
+        let mut out = Builder::default();
+        out.units(units);
+        self.text(out.finish())
     }
 
     pub fn text(&'g self, t: Text) -> V<'g> {
@@ -1054,6 +1071,11 @@ impl<'g> Ctx<'g> {
         let Some(func) = o.func() else {
             return self.type_error("object is not a constructor");
         };
+        if let Some((bound, args)) = crate::builtins::unbind(func, args) {
+            // `new` of a bound function makes what the function it binds does.
+            let target = if target.strict_eq(f) { bound } else { target };
+            return self.construct_as(bound, &args, target);
+        }
         match func.info.kind {
             FnKind::Arrow | FnKind::Generator => {
                 self.type_error(&format!("{} is not a constructor", func.info.name))

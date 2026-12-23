@@ -45,7 +45,7 @@ pub(crate) fn alive(v: V<'_>) -> bool {
 }
 
 /// Objects and symbols nobody registered can be held weakly.
-fn can_be_weak<'g>(cx: Cx<'g>, v: V<'g>) -> bool {
+pub(crate) fn can_be_weak<'g>(cx: Cx<'g>, v: V<'g>) -> bool {
     match v {
         V::Obj(_) => true,
         V::Sym(a) => !cx.is_registered(a),

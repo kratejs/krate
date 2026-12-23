@@ -290,3 +290,30 @@ out('date set', d.getMonth(), d.getDate(), d.getHours(), d.toDateString(), Date.
 out('date text', Date.parse('2024-03-07'), Date.parse('2024-03-07T10:00:00Z'), Date.parse('2024-03-07T10:00:00.5+02:30'), Date.parse('Thu, 07 Mar 2024 10:00:00 GMT'), Date.parse('7 March 2024 10:00 GMT+0200'), Date.parse('not a date'), Date.parse('2024-03-07T10:00') === new Date(2024, 2, 7, 10).getTime(), Date.parse('March 7, 2024') === new Date(2024, 2, 7).getTime(), Date.parse(d.toString()) === Math.floor(d / 1000) * 1000, Date.parse(d.toUTCString()) === Math.floor(d / 1000) * 1000);
 out('date prim', typeof (d + 1), typeof (d - 1), d < new Date(), JSON.stringify({ d: new Date(0) }), errors(() => new Date(NaN).toISOString()), new Date(2024, 0).getMonth(), new Date(99, 0).getFullYear());
 out('normalize', 'é'.normalize('NFD').length, 'é'.normalize().length, '①'.normalize('NFKC'), 'abc'.normalize('NFD'), errors(() => 'a'.normalize('x')));
+
+// Classes: `this` before `super`, `super` in static parts, `new` of a bound.
+class Parent { static x = 2; static who() { return 'parent'; } constructor(a, b) { this.sum = a + b; } }
+class Early extends Parent { constructor() { try { this.x = 1; } catch (e) { out('before super', e.constructor.name); } super(1, 2); } }
+class Never extends Parent { constructor() {} }
+class Statics extends Parent { static get x() { return super.x + 1; } static who() { return 'child of ' + super.who(); } }
+new Early();
+const Half = Parent.bind(null, 10), half = new Half(5);
+out('class corners', errors(() => new Never()), Statics.x, Statics.who(), half.sum, half instanceof Parent, half instanceof Half, Half.name, Half.length);
+
+// Iterator helpers and set methods.
+function* upto(n) { for (let i = 0; i < n; i++) yield i; }
+out('helpers', upto(10).filter((x) => x % 2).map((x) => x * 10).take(3).toArray(), upto(5).drop(3).toArray(), upto(3).flatMap((x) => [x, x]).toArray(), upto(5).reduce((a, b) => a + b), upto(5).some((x) => x > 3), upto(5).every((x) => x > 3), upto(5).find((x) => x > 1), [1, 2].values().map((x) => x + 1).toArray(), Iterator.from([4, 5]).toArray(), Array.from(new Set([1, 2]).union(new Set([2, 3]))), Array.from(new Set([1, 2]).intersection(new Set([2]))), Array.from(new Set([1, 2]).symmetricDifference(new Set([2, 3]))), new Set([1]).isSubsetOf(new Set([1, 2])));
+{ const log = []; const g = (function* () { try { yield 1; yield 2; } finally { log.push('closed'); } })(); for (const x of g.map((v) => v)) break; out('helper closes', log); }
+out('newer', Object.groupBy([1, 2, 3], (x) => x % 2 ? 'odd' : 'even'), [...Map.groupBy([1, 2, 3], (x) => x > 1).values()], Math.clz32(1), Math.fround(5.5), (123.456).toPrecision(4), (0.000001234).toPrecision(2), (12345).toExponential(2), 'abc'.substr(-2), 'a\uD800'.isWellFormed(), /a.b/gi.source, /a.b/gi.flags, /x/y.sticky, Symbol.keyFor(Symbol.for('k')), Object.isSealed(Object.seal({ a: 1 })), Object.getPrototypeOf(Int8Array).name, errors(() => Boolean.prototype.valueOf.call({})));
+(async () => { out('any', await Promise.any([Promise.reject(1), Promise.resolve(2)]), await Promise.any([Promise.reject(1)]).catch((e) => e.constructor.name + e.errors)); })();
+
+// Array methods on what is only like an array, and frozen arrays.
+const like = { 0: 'b', 1: 'a', length: 2 };
+Array.prototype.push.call(like, 'c'); Array.prototype.sort.call(like); Array.prototype.splice.call(like, 0, 1);
+out('array like', like, errors(() => Object.freeze([1]).push(2)));
+const fixed = 1; const reassign = () => { fixed = 2; };
+out('constants', errors(reassign), errors(() => { const c = 0; c++; }), errors(() => { for (const x of [1]) x += 1; }), errors(() => { const [a] = [1]; [a] = [2]; }), fixed);
+function named(a, b) {}
+const desc = Object.getOwnPropertyDescriptor(named, 'name');
+delete named.name; Object.defineProperty(named, 'length', { value: 7 });
+out('function props', desc, named.name, named.length, errors(() => { (() => 0).length = 1; }), Reflect.defineProperty(Object.freeze({}), 'a', { value: 1 }), errors(() => Reflect.construct(function () {}, [], () => 0)), String.fromCodePoint(0xd800).length, errors(() => { [].length = -1; }));

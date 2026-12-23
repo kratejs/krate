@@ -691,6 +691,13 @@ impl<'g> Ctx<'g> {
         let f = self.func(&TAG, &[]);
         self.define_acc(typed, self.names.to_string_tag, Some(f), None, C);
 
+        // What all of them inherit from, for code that looks there.
+        let base = self.func(&TYPED_BASE, &[]);
+        if let V::Obj(base) = base {
+            self.add(base, self.names.prototype, V::Obj(typed), 0);
+            self.define(typed, self.names.constructor, V::Obj(base), crate::object::HIDDEN);
+            self.add_methods(base, STATICS);
+        }
         for (e, info) in constructors!(I8 U8 Clamped I16 U16 I32 U32 F32 F64 I64 U64) {
             let proto = self.alloc_with(typed, Kind::Plain);
             proto.is_proto.set(true);
@@ -710,11 +717,20 @@ impl<'g> Ctx<'g> {
             self.define(proto, self.names.constructor, V::Obj(f), crate::object::HIDDEN);
             self.define(f, self.atom("BYTES_PER_ELEMENT"), size, 0);
             self.define(proto, self.atom("BYTES_PER_ELEMENT"), size, 0);
-            self.add_methods(f, STATICS);
+            if let V::Obj(base) = base {
+                self.set_proto(f, Some(base));
+            }
             self.set_global(e.name(), V::Obj(f));
         }
     }
 }
+
+static TYPED_BASE: FnInfo = FnInfo::new(
+    "TypedArray",
+    |cx, _, _, _| cx.type_error("Abstract class TypedArray not directly constructable"),
+    0,
+    FnKind::Ctor,
+);
 
 static STATICS: &[FnInfo] = methods! {
     "from" 1 |cx, this, args| {

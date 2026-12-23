@@ -346,6 +346,8 @@ pub struct Extra<'g> {
     /// Sets the fields of an instance of a class.
     pub fields: Cell<Option<&'g Obj<'g>>>,
     pub name: Cell<Option<&'g JsStr>>,
+    /// `name` and `length` are properties of the shape by now.
+    pub settled: Cell<bool>,
 }
 
 impl<'g> Func<'g> {
@@ -375,6 +377,10 @@ impl<'g> Func<'g> {
 
     pub fn name(&self) -> Option<&'g JsStr> {
         self.extra.get().and_then(|e| e.name.get())
+    }
+
+    fn settled(&self) -> bool {
+        self.extra.get().is_some_and(|e| e.settled.get())
     }
 }
 
@@ -411,6 +417,7 @@ pub enum IterState<'g> {
     /// Any object with `next`.
     Js(&'g Obj<'g>, V<'g>),
     Matches(&'g Obj<'g>, &'g JsStr),
+    Helper(Box<crate::iterator::Helper<'g>>),
 }
 
 /// What an object is besides its properties.
@@ -506,6 +513,7 @@ impl<'g> Trace<'g> for Obj<'g> {
                     t.obj(o);
                     t.str(s);
                 }
+                IterState::Helper(h) => h.trace(t),
             },
             Kind::Proxy(a, b) => {
                 t.obj(a);
@@ -569,7 +577,7 @@ impl<'g> Obj<'g> {
         match &self.kind {
             Kind::Weak(w) => w
                 .borrow_mut()
-                .retain(|k, _| k.0.obj().is_some_and(|k| k.mark.get())),
+                .retain(|k, _| crate::weak::alive(k.0)),
             Kind::WeakRef(target) => {
                 if !crate::weak::alive(target.get()) {
                     target.set(V::Undef);
@@ -1264,6 +1272,9 @@ impl<'g> crate::rt::Ctx<'g> {
                     self.add(o, a, V::Obj(p), W);
                     return Ok(None);
                 }
+                if f.settled() {
+                    return Ok(None);
+                }
                 if a == self.names.name {
                     let n = f.name().map_or_else(|| self.str(f.info.name), V::Str);
                     return Ok(Some(Prop::Data(n, C)));
@@ -1286,12 +1297,35 @@ impl<'g> crate::rt::Ctx<'g> {
         })
     }
 
+    /// Makes `name` and `length` of a function properties like others, before
+    /// something changes or lists them: until then they take no room.
+    fn settle_function(&'g self, o: &'g Obj<'g>, f: &Func<'g>) {
+        if f.extra().settled.replace(true) {
+            return;
+        }
+        if o.shape.get().find(self.names.length).is_none() {
+            self.add(o, self.names.length, V::Num(f.info.len as f64), C);
+        }
+        if o.shape.get().find(self.names.name).is_none() {
+            let n = f.name().map_or_else(|| self.str(f.info.name), V::Str);
+            self.add(o, self.names.name, n, C);
+        }
+    }
+
     /// Whether the write was to one of the own properties outside the shape.
     fn exotic_set(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> R<'g, bool> {
         match &o.kind {
             Kind::Array(items) => {
                 if a == self.names.length {
-                    let n = self.to_num(x)? as usize;
+                    let n = self.to_num(x)?;
+                    if !(0.0..=4_294_967_295.0).contains(&n) || n.fract() != 0.0 {
+                        return self.range_error("Invalid array length");
+                    }
+                    // Arrays are dense; a far longer one is not held.
+                    let n = n as usize;
+                    if n > items.borrow().len() + (1 << 24) {
+                        return self.range_error("Invalid array length");
+                    }
                     items.borrow_mut().resize(n, V::Empty);
                     return Ok(true);
                 }
@@ -1307,6 +1341,12 @@ impl<'g> crate::rt::Ctx<'g> {
                 };
                 v.set(self, i, x)?;
                 Ok(true)
+            }
+            Kind::Func(f) => {
+                if a == self.names.name || a == self.names.length {
+                    self.settle_function(o, f);
+                }
+                Ok(false)
             }
             #[cfg(feature = "dom")]
             Kind::Host(h) => self.host_set(o, h, a, x),
@@ -1338,6 +1378,12 @@ impl<'g> crate::rt::Ctx<'g> {
 
     fn exotic_delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<bool>> {
         match &o.kind {
+            Kind::Func(f) => {
+                if a == self.names.name || a == self.names.length {
+                    self.settle_function(o, f);
+                }
+                Ok(None)
+            }
             Kind::Array(items) => {
                 let Some(i) = self.place(a) else {
                     return Ok(None);
@@ -1369,6 +1415,10 @@ impl<'g> crate::rt::Ctx<'g> {
                     .collect()
             }
             Kind::Module(_, exports) => exports.iter().map(|e| self.atom(e.0)).collect(),
+            Kind::Func(f) => {
+                self.settle_function(o, f);
+                Vec::new()
+            }
             Kind::Typed(v) => (0..v.len as usize).map(|i| self.index_atom(i)).collect(),
             #[cfg(feature = "dom")]
             Kind::Host(h) => self.host_keys(o, h),
