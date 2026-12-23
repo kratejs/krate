@@ -27,7 +27,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { platforms, shells } from './platform-package.mjs';
+import { nativeShell, platforms, shells } from './platform-package.mjs';
 import { releasePackages } from './release-packages.mjs';
 import { platformFor, spawnPlan } from './smoke-helpers.mjs';
 import { removeDir } from './smoke-cleanup.mjs';
@@ -306,7 +306,7 @@ async function main() {
       if (!direct.includes(version)) fail(`the binary reports ${direct.trim()}, expected ${version}`);
 
       // The shells sit next to the compiler, and the compiler finds them there.
-      for (const { name } of shells) {
+      for (const name of [...shells.map((s) => s.name), nativeShell]) {
         const shell = join(app, 'node_modules', '@krate', target.pkg, 'bin', name + target.ext);
         if (!existsSync(shell)) fail(`${shell} is missing from the platform package`);
         if (!isWindows) {

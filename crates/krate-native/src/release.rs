@@ -39,6 +39,8 @@ use crate::{Project, runtime};
 /// The directory of the programs beside the app.
 const HOST: &str = "host";
 const NO_SHELL: &str = "KR7215";
+/// The app needs the shell with the native renderer.
+const NO_NATIVE_SHELL: &str = "KR7323";
 
 /// Finds the shell for a target with what the app needs of it.
 pub type FindShell<'f> = &'f dyn Fn(&Target, Parts) -> Result<PathBuf, String>;
@@ -179,11 +181,16 @@ impl Making<'_> {
     fn target(&self, target: &Target, parts: Parts) -> Result<(Made, Vec<String>)> {
         let (os, arch) = (&target.os, &target.arch);
         let shell = (self.release.shell)(target, parts).map_err(|why| {
+            let (code, name) = if self.native.renderer == "native" {
+                (NO_NATIVE_SHELL, "krate-shell-native")
+            } else {
+                (NO_SHELL, "krate-shell")
+            };
             let hint =
-                format!("pass --shell <path>, or set KRATE_SHELL to a krate-shell for {os}/{arch}");
+                format!("pass --shell <path>, or set KRATE_SHELL to a {name} for {os}/{arch}");
             vec![
                 Diagnostic::error(format!("no shell to build the app for {os}/{arch}: {why}"))
-                    .with_code(NO_SHELL)
+                    .with_code(code)
                     .with_hint(hint),
             ]
         })?;

@@ -105,7 +105,12 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         Err(why) => {
             krate_diag::outln!("  {C_YELLOW}! {why}{C_RESET}");
-            krate_diag::outln!("  run it with: krate-shell {}", rel_path(&root, &app.dir));
+            let name = if app.manifest.renderer == "native" {
+                "krate-shell-native"
+            } else {
+                "krate-shell"
+            };
+            krate_diag::outln!("  run it with: {name} {}", rel_path(&root, &app.dir));
         }
     }
     ExitCode::SUCCESS

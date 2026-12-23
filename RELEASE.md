@@ -184,7 +184,8 @@ docs site build and the install smoke test of the tarballs it publishes.
 
 `scripts/build-platform-packages.mjs [package...]` builds a package: `krate` with the
 cargo profile `release`, and the four shells of Krate Native (`krate-shell`, `-ts`,
-`-db` and `-lean`) with the profile `shell`. It stops when a program needs more than
+`-db` and `-lean`) and `krate-shell-native`, the shell with the native renderer,
+with the profile `shell`. It stops when a program needs more than
 a user has (`scripts/platform-links.mjs`): the Visual C++ runtime on Windows, a glibc
 later than 2.35, or on musl a loader of glibc. `linux-arm64` with musl has no package.
 macOS programs are signed ad hoc and not notarized, which npm installs do not need.

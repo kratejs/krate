@@ -182,7 +182,8 @@ impl Lookup {
         if self.native {
             return beside(NATIVE).ok_or_else(|| {
                 format!(
-                    "the app asks for the native renderer, and no {NATIVE} is next to the krate executable. The packages for macOS and Windows have it. For Linux build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and pass it with --shell or ${VAR}, or use --renderer webview"
+                    "the app asks for the native renderer, and no {NATIVE} for {}/{} is next to the krate executable. The @krate/core-<platform> package of the same version has it: reinstall @krate/core. In a checkout of Krate build it with `cargo build --release -p krate-native-shell` and pass it with --shell or ${VAR}. Or use --renderer webview",
+                    target.os, target.arch
                 )
             });
         }

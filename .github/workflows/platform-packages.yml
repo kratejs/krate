@@ -1,7 +1,7 @@
 name: Platform packages
 
-# Builds the compiler and the four shells of Krate Native of some platform
-# packages on one runner, for release.yml and release-macos.yml. The packages
+# Builds the compiler and the shells of Krate Native (four with a webview, and
+# the one with the native renderer) of some platform packages on one runner, for release.yml and release-macos.yml. The packages
 # are tarred so executable bits survive artifact upload.
 
 on:

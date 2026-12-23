@@ -11,13 +11,13 @@ export const repo = {
 };
 
 export const platforms = [
-  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', rust: 'x86_64-pc-windows-msvc', ext: '.exe', native: true },
-  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', rust: 'aarch64-pc-windows-msvc', ext: '.exe', native: true },
+  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', rust: 'x86_64-pc-windows-msvc', ext: '.exe' },
+  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', rust: 'aarch64-pc-windows-msvc', ext: '.exe' },
   { pkg: 'core-linux-x64', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-gnu', ext: '' },
   { pkg: 'core-linux-x64-musl', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-musl', ext: '', musl: true },
   { pkg: 'core-linux-arm64', os: 'linux', cpu: 'arm64', rust: 'aarch64-unknown-linux-gnu', ext: '' },
-  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', rust: 'x86_64-apple-darwin', ext: '', native: true },
-  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', rust: 'aarch64-apple-darwin', ext: '', native: true },
+  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', rust: 'x86_64-apple-darwin', ext: '' },
+  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', rust: 'aarch64-apple-darwin', ext: '' },
 ];
 
 /**
@@ -32,14 +32,11 @@ export const shells = [
   { name: 'krate-shell-lean', features: [] },
 ];
 
-/** The shell with the native renderer, for the platforms with `native`. */
+/** The shell with the native renderer, which shows pages without a webview. */
 export const nativeShell = 'krate-shell-native';
 
 /** The programs that every platform package has, without their ending. */
-export const programs = ['krate', ...shells.map((s) => s.name)];
-
-/** All programs of one platform package. */
-export const programsOf = (target) => (target.native ? [...programs, nativeShell] : programs);
+export const programs = ['krate', ...shells.map((s) => s.name), nativeShell];
 
 /**
  * The package.json of one platform package.
@@ -72,7 +69,7 @@ export function platformManifest(target, version) {
     bugs: { url: repo.bugs },
     keywords: ['krate', 'ssg', 'compiler', target.os, target.cpu],
     files: ['bin', 'NOTICE'],
-    publishConfig: { executableFiles: programsOf(target).map((name) => `./bin/${name}${target.ext}`) },
+    publishConfig: { executableFiles: programs.map((name) => `./bin/${name}${target.ext}`) },
   };
 }
 
