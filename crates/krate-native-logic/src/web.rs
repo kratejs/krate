@@ -269,6 +269,18 @@ fn parser() -> String {
         + "expose({ DOMParser });\n"
 }
 
+fn svg() -> String {
+    let geometry = passage(HTML, "// Path measuring", "class SVGPathElement extends");
+    format!(
+        "const SVGGraphicsElement = SVGElement;\n{geometry}
+for (const [name, member] of Object.entries(Object.getOwnPropertyDescriptors(SVGGeometryElement.prototype))) {{
+  if (name !== 'constructor') Object.defineProperty(SVGElement.prototype, name, member);
+}}
+expose({{ SVGGeometryElement }});
+"
+    )
+}
+
 /// In the order they have to run.
 pub static PARTS: &[Part] = &[
     Part {
@@ -294,6 +306,12 @@ pub static PARTS: &[Part] = &[
         triggers: &["DOMParser"],
         needs: &[],
         body: parser,
+    },
+    Part {
+        name: "web_svg",
+        triggers: &["getTotalLength", "getPointAtLength"],
+        needs: &[],
+        body: svg,
     },
     Part {
         name: "web_observers",

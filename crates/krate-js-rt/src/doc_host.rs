@@ -55,6 +55,14 @@ fn out(id: NodeId) -> Node {
     Node(id.as_u64())
 }
 
+fn client_size(n: &blitz_dom::Node) -> (f32, f32) {
+    let u = n.unrounded_layout();
+    (
+        u.size.width - u.border.left - u.border.right - u.scrollbar_size.width,
+        u.size.height - u.border.top - u.border.bottom - u.scrollbar_size.height,
+    )
+}
+
 /// The engine keeps the label of an input as a child; pages see none.
 fn kids(doc: &BaseDocument, id: NodeId) -> &[NodeId] {
     match doc.get_node(id) {
@@ -769,14 +777,21 @@ impl Host for DocHost {
                 ];
             }
             let at = *found.scroll_offset();
-            let l = found.final_layout();
-            let cw = l.size.width - l.border.left - l.border.right;
-            let ch = l.size.height - l.border.top - l.border.bottom;
+            // Without overflow the extent is the padding box, which browsers
+            // round from its unsnapped size.
+            let (w, h) = client_size(found);
+            let extent = |scroll: f32, snapped: f32, exact: f32| {
+                if scroll <= snapped + 1.0 {
+                    exact.round() as f64
+                } else {
+                    scroll.round() as f64
+                }
+            };
             vec![
                 at.x,
                 at.y,
-                sw.max(cw).round() as f64,
-                sh.max(ch).round() as f64,
+                extent(found.scroll_width(), found.client_width(), w),
+                extent(found.scroll_height(), found.client_height(), h),
             ]
         })
     }
@@ -796,15 +811,11 @@ impl Host for DocHost {
             let Some(node) = doc.get_node(id(n)) else {
                 return Vec::new();
             };
-            let l = node.final_layout();
-            let w = l.size.width - l.border.left - l.border.right - l.scrollbar_size.width;
-            let h = l.size.height - l.border.top - l.border.bottom - l.scrollbar_size.height;
-            vec![
-                l.border.left as f64,
-                l.border.top as f64,
-                w.max(0.0) as f64,
-                h.max(0.0) as f64,
-            ]
+            let (w, h) = client_size(node);
+            let border = node.final_layout().border;
+            [border.left, border.top, w, h]
+                .map(|v| v.round() as f64)
+                .to_vec()
         })
     }
     fn content_box(&self, n: Node) -> Vec<f64> {
