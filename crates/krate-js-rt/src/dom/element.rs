@@ -1,0 +1,411 @@
+use super::*;
+
+pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let off = host(cx).attribute(id, "disabled").is_some();
+    let checked = host(cx).checked(id);
+    if off {
+        return Ok(V::Undef);
+    }
+    if let Some(on) = checked {
+        host(cx).set_checked(id, !on);
+    }
+    let go = fire(cx, this, H::UiEvent, "click", true)?;
+    if let Some(on) = checked {
+        if go {
+            fire(cx, this, H::UiEvent, "input", true)?;
+            fire(cx, this, H::Event, "change", true)?;
+        } else {
+            host(cx).set_checked(id, on);
+        }
+    }
+    Ok(V::Undef)
+}
+
+pub(super) fn focus<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
+    let id = id_of(cx, this)?;
+    flush(cx);
+    let old = host(cx).active();
+    if host(cx).focus(id) == 1 {
+        if let Some(old) = old {
+            let old = node(cx, old);
+            fire(cx, old, H::UiEvent, "blur", false)?;
+            fire(cx, old, H::UiEvent, "focusout", true)?;
+        }
+        fire(cx, this, H::UiEvent, "focus", false)?;
+        fire(cx, this, H::UiEvent, "focusin", true)?;
+    }
+    Ok(V::Undef)
+}
+
+
+/// The name of an attribute as an element of HTML keeps it.
+pub(super) fn attr_name<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g, String> {
+    let s = cx.to_js(v)?;
+    let upper = s
+        .ascii()
+        .is_none_or(|s| s.bytes().any(|b| b.is_ascii_uppercase()));
+    let html = || host(cx).node_type(id) == 1 && host(cx).namespace(id) == HTML;
+    Ok(if upper && html() {
+        s.utf8().to_ascii_lowercase()
+    } else {
+        s.utf8().into_owned()
+    })
+}
+
+pub(super) fn attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let v = host(cx).attribute(id, name);
+    Ok(cx.str(&v.unwrap_or_default()))
+}
+pub(super) fn set_attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
+    let (id, s) = (id_of(cx, this)?, cx.to_js(v)?);
+    host(cx).set_attribute(id, name, &s.utf8());
+    Ok(V::Undef)
+}
+pub(super) fn flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
+    let id = id_of(cx, this)?;
+    Ok(V::Bool(host(cx).attribute(id, name).is_some()))
+}
+pub(super) fn set_flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
+    let id = id_of(cx, this)?;
+    if v.truthy() {
+        host(cx).set_attribute(id, name, "");
+    } else {
+        host(cx).remove_attribute(id, name);
+    }
+    Ok(V::Undef)
+}
+macro_rules! reflect {
+    ($($name:literal = $attr:literal)* ; $($flag:literal = $fattr:literal)*) => {
+        props! {
+            $($name |cx, this| attr(cx, this, $attr), set |cx, this, v| set_attr(cx, this, $attr, v);)*
+            $($flag |cx, this| flag(cx, this, $fattr), set |cx, this, v| set_flag(cx, this, $fattr, v);)*
+        }
+    };
+}
+pub(super) static REFLECTED: Props = reflect! {
+    "id" = "id" "className" = "class" "title" = "title" "name" = "name" "type" = "type"
+    "rel" = "rel" "lang" = "lang" "defaultValue" = "value" "htmlFor" = "for" "placeholder" = "placeholder";
+    "disabled" = "disabled" "hidden" = "hidden" "multiple" = "multiple" "open" = "open" "defaultChecked" = "checked"
+    "defaultSelected" = "selected" "required" = "required" "readOnly" = "readonly"
+};
+
+
+pub(super) static ELEMENT_PROPS: Props = props! {
+    "localName" |cx, this| { let id = id_of(cx, this)?; Ok(cx.atom_value(cx.atom(&host(cx).local_name(id)))) };
+    "tagName" |cx, this| {
+        let id = id_of(cx, this)?;
+        let tag = host(cx).local_name(id);
+        Ok(cx.atom_value(cx.atom(&tag.to_uppercase())))
+    };
+    "namespaceURI" |cx, this| {
+        let id = id_of(cx, this)?;
+        let ns = Some(host(cx).namespace(id)).filter(|n| !n.is_empty());
+        Ok(str_or_null(cx, ns))
+    };
+    "attributes" |cx, this| {
+        let id = id_of(cx, this)?;
+        let all = host(cx).attributes(id);
+        Ok(cx.array(all.as_chunks::<2>().0.iter().map(|a| {
+            let o = cx.object();
+            cx.define(o, cx.names.name, cx.str(&a[0]), 7);
+            cx.define(o, cx.names.value, cx.str(&a[1]), 7);
+            V::Obj(o)
+        }).collect()))
+    };
+    "innerHTML" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(cx.str(&host(cx).inner_html(host(cx).template_contents(id).unwrap_or(id))))
+    }, set |cx, this, v| {
+        let id = id_of(cx, this)?;
+        let html = if v.nullish() { String::new() } else { cx.to_string(v)? };
+        let to = host(cx).template_contents(id).unwrap_or(id);
+        remove_kids(cx, to);
+        if !html.is_empty() {
+            let f = host(cx).parse_fragment(Some(id), &html);
+            host(cx).insert(to, f, None);
+            host(cx).drop_tree(f);
+        }
+        Ok(V::Undef)
+    };
+    "outerHTML" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(cx.str(&host(cx).outer_html(id)))
+    };
+    "content" |cx, this| {
+        let id = id_of(cx, this)?;
+        if let Some(c) = host(cx).template_contents(id) {
+            return Ok(node(cx, c));
+        }
+        attr(cx, this, "content")
+    }, set |cx, this, v| set_attr(cx, this, "content", v);
+    "dataset" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::Dataset), Kind::Host(HostKind::Dataset(id_of(cx, this)?)))));
+    "style" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::Style), Kind::Host(HostKind::Style(id_of(cx, this)?))))),
+        set |cx, this, v| set_attr(cx, this, "style", v);
+    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?)))));
+    "value" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(host(cx).value(id).map_or(V::Undef, |v| cx.str(&v)))
+    }, set |cx, this, v| {
+        let (id, s) = (id_of(cx, this)?, if v.nullish() { cx.str("") } else { v });
+        let s = cx.to_js(s)?;
+        host(cx).set_value(id, &s.utf8());
+        Ok(V::Undef)
+    };
+    "checked" |cx, this| {
+        let id = id_of(cx, this)?;
+        let on = host(cx).checked(id).unwrap_or_else(|| host(cx).attribute(id, "checked").is_some());
+        Ok(V::Bool(on))
+    }, set |cx, this, v| { let id = id_of(cx, this)?; host(cx).set_checked(id, v.truthy()); Ok(V::Undef) };
+    "selected" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(V::Bool(host(cx).option_selected(id).unwrap_or(false)))
+    }, set |cx, this, v| {
+        let id = id_of(cx, this)?;
+        host(cx).set_option_selected(id, v.truthy());
+        Ok(V::Undef)
+    };
+    "elements" |cx, this| {
+        let controls = cx.str("button, fieldset, input, object, output, select, textarea");
+        selected(cx, this, &[controls], true)
+    };
+    "form" |cx, this| cx.call_named(this, "closest", &[cx.str("form")]);
+    "tabIndex" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(V::Num(host(cx).tab_index(id).unwrap_or(-1) as f64))
+    }, set |cx, this, v| set_attr(cx, this, "tabindex", v);
+    "selectionStart" |cx, this| selection(cx, this, 0);
+    "selectionEnd" |cx, this| selection(cx, this, 1);
+    "selectionDirection" |cx, _this| Ok(cx.str("none"));
+    "offsetHeight" |cx, this| rect(cx, this).map(|r| V::Num(r[3].round()));
+    "offsetWidth" |cx, this| rect(cx, this).map(|r| V::Num(r[2].round()));
+};
+
+pub(super) fn selection<'g>(cx: Cx<'g>, this: V<'g>, end: usize) -> R<'g> {
+    let id = id_of(cx, this)?;
+    Ok(host(cx)
+        .selection(id)
+        .get(end)
+        .map_or(V::Null, |n| V::Num(*n)))
+}
+
+pub(super) fn rect<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, [f64; 4]> {
+    let id = id_of(cx, this)?;
+    let r = host(cx).rect(id);
+    Ok(<[f64; 4]>::try_from(r).unwrap_or_default())
+}
+
+pub(super) static ELEMENT: &[FnInfo] = methods! {
+    "getAttribute" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        Ok(str_or_null(cx, host(cx).attribute(id, &n)))
+    };
+    "hasAttribute" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        Ok(V::Bool(host(cx).attribute(id, &n).is_some()))
+    };
+    "setAttribute" 2 |cx, this, args| {
+        let n = attr_name(cx, id_of(cx, this)?, arg(args, 0))?;
+        set_attr(cx, this, &n, arg(args, 1))
+    };
+    "setAttributeNS" 3 |cx, this, args| {
+        let n = cx.to_string(arg(args, 1))?;
+        set_attr(cx, this, &n, arg(args, 2))
+    };
+    "removeAttribute" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        host(cx).remove_attribute(id, &n);
+        Ok(V::Undef)
+    };
+    "toggleAttribute" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        let has = host(cx).attribute(id, &n).is_some();
+        let on = args.get(1).map_or(!has, |v| v.truthy());
+        set_flag(cx, this, &n, V::Bool(on))?;
+        Ok(V::Bool(on))
+    };
+    "matches" 1 |cx, this, args| {
+        let (id, s) = (id_of(cx, this)?, cx.to_string(arg(args, 0))?);
+        Ok(V::Bool(matches(cx, id, &s)?))
+    };
+    "closest" 1 |cx, this, args| {
+        let (id, s) = (id_of(cx, this)?, cx.to_string(arg(args, 0))?);
+        match host(cx).closest(id, &s) {
+            Some(found) => Ok(maybe(cx, found.first().copied())),
+            None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
+        }
+    };
+    "click" 0 |cx, this, _| click(cx, this);
+    "focus" 0 |cx, this, _| focus(cx, this);
+    "blur" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        let had = host(cx).active() == Some(id);
+        if had {
+            host(cx).blur();
+        }
+        if had {
+            fire(cx, this, H::UiEvent, "blur", false)?;
+            fire(cx, this, H::UiEvent, "focusout", true)?;
+        }
+        Ok(V::Undef)
+    };
+    "setSelectionRange" 2 |_cx, _, _| Ok(V::Undef);
+    "scrollIntoView" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        host(cx).scroll_into_view(id, "start", "nearest");
+        Ok(V::Undef)
+    };
+    "getBoundingClientRect" 0 |cx, this, _| {
+        let r = rect(cx, this)?;
+        let o = cx.alloc(P::Host(H::Rect), Kind::Plain);
+        for (n, v) in [("x", r[0]), ("y", r[1]), ("width", r[2]), ("height", r[3]), ("left", r[0]), ("top", r[1]),
+            ("right", r[0] + r[2]), ("bottom", r[1] + r[3])] {
+            cx.define(o, cx.atom(n), V::Num(v), 7);
+        }
+        Ok(V::Obj(o))
+    };
+    "getClientRects" 0 |cx, this, _| {
+        let r = cx.call_named(this, "getBoundingClientRect", &[])?;
+        Ok(cx.array(vec![r]))
+    };
+    "showModal" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        if host(cx).attribute(id, "open").is_some() {
+            return error(cx, "InvalidStateError", "The element already has an 'open' attribute.");
+        }
+        let previous = host(cx).active();
+        host(cx).set_attribute(id, "open", "");
+        host(cx).set_modal(id, true);
+        host(cx).set_previous_focus(id, previous);
+        let target = host(cx).dialog_focus(id);
+        focus(cx, node(cx, target))
+    };
+    "close" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        let previous = host(cx).attribute(id, "open").map(|_| {
+            host(cx).remove_attribute(id, "open");
+            host(cx).set_modal(id, false);
+            host(cx).take_previous_focus(id)
+        });
+        if let Some(p) = previous {
+            if let Some(p) = p {
+                focus(cx, node(cx, p))?;
+            }
+            let f = cx.func(&CLOSED, &[this]);
+            dom(cx).tasks.borrow_mut().push_back((f, V::Undef, Vec::new()));
+        }
+        Ok(V::Undef)
+    };
+};
+pub(super) static CLOSED: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| fire(cx, env[0], H::Event, "close", false).map(V::Bool),
+    0,
+    FnKind::Arrow,
+);
+
+pub(super) fn matches<'g>(cx: Cx<'g>, id: NodeId, s: &str) -> R<'g, bool> {
+    match host(cx).matches(id, s) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
+    }
+}
+
+pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (NodeId, Vec<String>)> {
+    let V::Obj(Obj {
+        kind: Kind::Host(HostKind::ClassList(id)),
+        ..
+    }) = this
+    else {
+        return cx.type_error("not a DOMTokenList");
+    };
+    let c = host(cx).attribute(*id, "class").unwrap_or_default();
+    Ok((
+        *id,
+        c.split_ascii_whitespace().map(str::to_string).collect(),
+    ))
+}
+pub(super) fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
+    // Removing from nothing leaves no empty attribute.
+    if !names.is_empty() || host(cx).attribute(id, "class").is_some() {
+        host(cx).set_attribute(id, "class", &names.join(" "));
+    }
+    Ok(V::Undef)
+}
+pub(super) static CLASS_LIST: &[FnInfo] = methods! {
+    "add" 1 |cx, this, args| {
+        let (id, mut names) = class_names(cx, this)?;
+        for a in args {
+            let s = cx.to_string(*a)?;
+            if !names.contains(&s) { names.push(s); }
+        }
+        put_class(cx, id, &names)
+    };
+    "remove" 1 |cx, this, args| {
+        let (id, mut names) = class_names(cx, this)?;
+        for a in args {
+            let s = cx.to_string(*a)?;
+            names.retain(|n| *n != s);
+        }
+        put_class(cx, id, &names)
+    };
+    "contains" 1 |cx, this, args| {
+        let s = cx.to_string(arg(args, 0))?;
+        Ok(V::Bool(class_names(cx, this)?.1.contains(&s)))
+    };
+    "toggle" 1 |cx, this, args| {
+        let s = cx.to_string(arg(args, 0))?;
+        let (id, mut names) = class_names(cx, this)?;
+        let on = args.get(1).map_or(!names.contains(&s), |v| v.truthy());
+        names.retain(|n| *n != s);
+        if on { names.push(s); }
+        put_class(cx, id, &names)?;
+        Ok(V::Bool(on))
+    };
+};
+
+pub(super) fn style_id<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, NodeId> {
+    match this {
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Style(id)),
+            ..
+        }) => Ok(*id),
+        _ => cx.type_error("not a CSSStyleDeclaration"),
+    }
+}
+pub(super) static STYLE: &[FnInfo] = methods! {
+    "setProperty" 2 |cx, this, args| {
+        let (id, n, v) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        host(cx).set_style(id, &n, &v);
+        Ok(V::Undef)
+    };
+    "removeProperty" 1 |cx, this, args| {
+        let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
+        host(cx).set_style(id, &n, "");
+        Ok(cx.str(""))
+    };
+    "getPropertyValue" 1 |cx, this, args| {
+        let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
+        Ok(cx.str(&host(cx).style(id, &n)))
+    };
+};
+
+pub(super) static LIST: &[FnInfo] = methods! {
+    "item" 1 |cx, this, args| { let v = cx.index(this, arg(args, 0))?; Ok(if v.nullish() { V::Null } else { v }) };
+    "forEach" 1 |cx, this, args| {
+        for (i, v) in cx.array_like(this)?.into_iter().enumerate() {
+            cx.call(arg(args, 0), arg(args, 1), &[v, V::Num(i as f64), this])?;
+        }
+        Ok(V::Undef)
+    };
+    "@@iterator" 0 |cx, this, _| match this {
+        V::Obj(o) => Ok(cx.iter_object(IterState::Array(o, 0, 1))),
+        _ => cx.type_error("not a NodeList"),
+    };
+};

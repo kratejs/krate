@@ -1,0 +1,158 @@
+use super::*;
+
+impl<'g> Ctx<'g> {
+    /// Opens the document the realm's scripts work on.
+    pub fn open(&'g self, over: Box<dyn Host>, modules: &[&'static ModInfo]) {
+        let _ = self.dom.set(Box::new(Dom {
+            host: over,
+            wrappers: RefCell::default(),
+            listeners: RefCell::default(),
+            targets: RefCell::default(),
+            detached: RefCell::default(),
+            seen: RefCell::default(),
+            timers: RefCell::default(),
+            frames: RefCell::default(),
+            tasks: RefCell::default(),
+            next: Cell::new(0),
+            event: Cell::default(),
+            known: RefCell::new(modules.to_vec()),
+            state: Cell::default(),
+            ready: Cell::new("loading"),
+            on: RefCell::default(),
+        }));
+        self.set_global("document", node(self, host(self).document()));
+    }
+
+    /// `import(...)` of a module that was compiled in.
+    pub fn import(&'g self, v: V<'g>) -> R<'g> {
+        let p = self.promise();
+        let s = self.to_string(v)?;
+        let path = host(self)
+            .parse_url(&s, Some(&host(self).url()))
+            .into_iter()
+            .nth(5)
+            .unwrap_or(s);
+        let m = dom(self)
+            .known
+            .borrow()
+            .iter()
+            .copied()
+            .find(|m| m.url == path);
+        match m {
+            None => {
+                let e = self.error(
+                    P::TypeError,
+                    &format!("Failed to fetch dynamically imported module: {path}"),
+                );
+                self.settle(p, crate::promise::State::Failed(e));
+            }
+            Some(m) => match self.run_module(m) {
+                Ok(()) => self.settle(p, crate::promise::State::Done(self.namespace(m))),
+                Err(_) => {
+                    let e = self.caught();
+                    self.settle(p, crate::promise::State::Failed(e));
+                }
+            },
+        }
+        Ok(V::Obj(p))
+    }
+
+    pub fn import_meta(&'g self, url: &crate::rt::Lit) -> V<'g> {
+        let o = self.object();
+        let u = self.atom_name(url.a());
+        let u = host(self)
+            .parse_url(&u, Some(&host(self).url()))
+            .into_iter()
+            .next()
+            .unwrap_or(u);
+        self.define(o, self.atom("url"), self.str(&u), 7);
+        V::Obj(o)
+    }
+
+    /// The document is parsed and its scripts ran.
+    pub fn loaded(&'g self) {
+        let doc = V::Obj(self.global());
+        dom(self).ready.set("interactive");
+        if let Ok(document) = self.get_named(doc, "document") {
+            let _ = fire(self, document, H::Event, "DOMContentLoaded", true);
+        }
+        self.run_jobs();
+        dom(self).ready.set("complete");
+        let _ = fire(self, doc, H::Event, "load", false);
+        self.run_jobs();
+    }
+
+    /// Runs one task that is due, or the animation callbacks when `frame` is
+    /// set. Returns how long until the next task, in milliseconds, 0 after
+    /// one, and nothing when none is left.
+    pub fn turn(&'g self, frame: bool) -> Option<f64> {
+        let dm = dom(self);
+        self.run_jobs();
+        let task = dm.tasks.borrow_mut().pop_front();
+        if let Some((f, this, args)) = task {
+            if self.call(f, this, &args).is_err() {
+                self.report();
+            }
+            self.run_jobs();
+            return Some(0.0);
+        }
+        let now = dm.time();
+        let next = {
+            let timers = dm.timers.borrow();
+            timers
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.at.total_cmp(&b.1.at))
+                .map(|(i, t)| (i, t.at))
+        };
+        if let Some((i, at)) = next
+            && at <= now
+        {
+            let (f, args) = {
+                let mut timers = dm.timers.borrow_mut();
+                match timers[i].every {
+                    Some(ms) => {
+                        timers[i].at = now + ms;
+                        (timers[i].f, timers[i].args.clone())
+                    }
+                    None => {
+                        let t = timers.remove(i);
+                        (t.f, t.args)
+                    }
+                }
+            };
+            if self.call(f, V::Obj(self.global()), &args).is_err() {
+                self.report();
+            }
+            self.run_jobs();
+            return Some(0.0);
+        }
+        if frame && !dm.frames.borrow().is_empty() {
+            for (_, f) in dm.frames.take() {
+                if self.call(f, V::Undef, &[V::Num(now)]).is_err() {
+                    self.report();
+                }
+                self.run_jobs();
+            }
+            flush(self);
+            return Some(0.0);
+        }
+        next.map(|(_, at)| at - now)
+    }
+
+    /// The whole document as HTML.
+    pub fn html(&'g self) -> String {
+        host(self)
+            .root_element()
+            .map_or(String::new(), |r| host(self).outer_html(r))
+    }
+
+    pub fn node_count(&'g self) -> (usize, usize, usize) {
+        let dm = dom(self);
+        (
+            dm.wrappers.borrow().len(),
+            dm.detached.borrow().len(),
+            dm.listeners.borrow().len(),
+        )
+    }
+}

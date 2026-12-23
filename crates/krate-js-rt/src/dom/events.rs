@@ -1,0 +1,388 @@
+use super::*;
+
+// Listeners, event objects and dispatch.
+
+// Events.
+
+pub(super) fn who<'g>(cx: Cx<'g>, v: V<'g>) -> Who {
+    match v {
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Node(id)),
+            ..
+        }) => Who::Node(*id),
+        V::Obj(o) => Who::Object(std::ptr::from_ref(o) as usize),
+        // A bare `addEventListener` means the window.
+        _ => Who::Object(std::ptr::from_ref(cx.global()) as usize),
+    }
+}
+
+pub(super) fn listen<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], on: bool) -> R<'g> {
+    let kind = cx.to_key(arg(args, 0))?;
+    let f = arg(args, 1);
+    if f.nullish() {
+        return Ok(V::Undef);
+    }
+    let options = arg(args, 2);
+    let flag = |name: &str| match options {
+        V::Obj(_) => cx.get_named(options, name).map(|v| v.truthy()),
+        v => Ok(name == "capture" && v.truthy()),
+    };
+    let (capture, once, passive) = (flag("capture")?, flag("once")?, flag("passive")?);
+    let dm = dom(cx);
+    let who = who(cx, this);
+    let same = |l: &Listener<'g>| l.kind == kind && l.capture == capture && l.f.strict_eq(f);
+    if !on {
+        if let Some(l) = dm.listeners.borrow_mut().get_mut(&who) {
+            l.retain(|l| !same(l));
+        }
+        return Ok(V::Undef);
+    }
+    if let V::Obj(_) = options {
+        let signal = cx.get_named(options, "signal")?;
+        if let V::Obj(Obj {
+            kind: Kind::Host(HostKind::Signal(aborted, _)),
+            ..
+        }) = signal
+        {
+            if aborted.get() {
+                return Ok(V::Undef);
+            }
+            let off = cx.func(&OFF, &[this, arg(args, 0), f, V::Bool(capture)]);
+            listen(cx, signal, &[cx.str("abort"), off], true)?;
+        }
+    }
+    if let Who::Object(at) = who {
+        dm.targets
+            .borrow_mut()
+            .insert(at, this.obj().unwrap_or(cx.global()));
+    }
+    let mut all = dm.listeners.borrow_mut();
+    let l = all.entry(who).or_default();
+    if !l.iter().any(same) {
+        l.push(Listener {
+            kind,
+            f,
+            capture,
+            once,
+            passive,
+            id: dm.id() as u64,
+        });
+    }
+    Ok(V::Undef)
+}
+pub(super) static OFF: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| listen(cx, env[0], &env[1..], false),
+    0,
+    FnKind::Arrow,
+);
+
+pub(super) fn event_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g EventData<'g>> {
+    match v {
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Event(e)),
+            ..
+        }) => Ok(e),
+        _ => cx.type_error("parameter 1 is not of type 'Event'"),
+    }
+}
+
+pub fn new_event<'g>(cx: Cx<'g>, h: H, kind: Atom, init: V<'g>) -> R<'g> {
+    let flag = |name: &str| match init {
+        V::Obj(_) => cx.get_named(init, name).map(|v| v.truthy()),
+        _ => Ok(false),
+    };
+    make_event(cx, h, kind, flag("bubbles")?, flag("cancelable")?, init)
+}
+
+pub(super) fn make_event<'g>(
+    cx: Cx<'g>,
+    h: H,
+    kind: Atom,
+    bubbles: bool,
+    cancelable: bool,
+    init: V<'g>,
+) -> R<'g> {
+    let e = EventData {
+        kind: Cell::new(kind),
+        bubbles: Cell::new(bubbles),
+        cancelable: Cell::new(cancelable),
+        prevented: Cell::new(false),
+        stop: Cell::new(0),
+        phase: Cell::new(0),
+        passive: Cell::new(false),
+        target: Cell::new(V::Null),
+        current: Cell::new(V::Null),
+        time: dom(cx).time(),
+    };
+    let o = cx.alloc_new(P::Host(h), Kind::Host(HostKind::Event(Box::new(e))))?;
+    // What the constructor was given and `Event` does not have, as members
+    // of the object: `detail`, `key`, `inputType`.
+    if let V::Obj(init) = init {
+        for a in cx.own_keys(init)? {
+            if cx.proto(P::Host(H::Event)).shape.get().find(a).is_none() {
+                cx.define(o, a, cx.get_atom(V::Obj(init), a)?, E | C);
+            }
+        }
+    }
+    Ok(V::Obj(o))
+}
+
+/// Calls the listeners of one target for a phase: 1 capture, 2 target, 3 bubble.
+pub(super) fn invoke<'g>(cx: Cx<'g>, w: Who, ev: V<'g>, e: &EventData<'g>, phase: u8) {
+    let dm = dom(cx);
+    let on = match w {
+        Who::Object(_) => true,
+        // A handler property (`onclick`) is on the object of the node.
+        Who::Node(id) => dm
+            .wrappers
+            .borrow()
+            .get(&id)
+            .is_some_and(|o| !o.slots.is_empty()),
+    };
+    let mut run: SmallVec<[Listener<'g>; 2]> = SmallVec::new();
+    if let Some(l) = dm.listeners.borrow().get(&w) {
+        run.extend(l.iter().filter(|l| l.kind == e.kind.get()).cloned());
+    }
+    if run.is_empty() && !on {
+        return;
+    }
+    let target = match w {
+        Who::Node(id) => node(cx, id),
+        Who::Object(at) => match dm.targets.borrow().get(&at) {
+            Some(o) => V::Obj(o),
+            None => V::Obj(cx.global()),
+        },
+    };
+    if on && phase != 1 {
+        let kind = e.kind.get();
+        let known = dm.on.borrow().get(&kind).copied();
+        let a = known.unwrap_or_else(|| {
+            let a = cx.atom(&format!("on{}", cx.atom_name(kind)));
+            dm.on.borrow_mut().insert(kind, a);
+            a
+        });
+        if let Ok(f @ V::Obj(_)) = cx.get_atom(target, a) {
+            run.push(Listener {
+                kind: e.kind.get(),
+                f,
+                capture: false,
+                once: false,
+                passive: false,
+                id: 0,
+            });
+        }
+    }
+    e.current.set(target);
+    e.phase.set(phase);
+    let outer = dm.event.replace(ev);
+    for pass in [true, false] {
+        for l in run.iter().filter(|l| l.capture == pass) {
+            if (phase == 1 && !pass) || (phase == 3 && pass) {
+                continue;
+            }
+            if l.id != 0 {
+                let mut all = dm.listeners.borrow_mut();
+                let Some(at) = all
+                    .get_mut(&w)
+                    .and_then(|x| x.iter().position(|x| x.id == l.id).map(|i| (x, i)))
+                else {
+                    continue;
+                };
+                if l.once {
+                    at.0.remove(at.1);
+                }
+            }
+            e.passive.set(l.passive);
+            let r = match l.f {
+                V::Obj(f) if f.func().is_some() => cx.call(l.f, target, &[ev]),
+                f => cx.call_named(f, "handleEvent", &[ev]),
+            };
+            if r.is_err() {
+                cx.report();
+            }
+            e.passive.set(false);
+            if e.stop.get() == 2 {
+                break;
+            }
+        }
+    }
+    dm.event.set(outer);
+}
+
+/// Sends an event along its path; false when a listener prevented it.
+pub fn dispatch<'g>(cx: Cx<'g>, target: V<'g>, ev: V<'g>) -> R<'g, bool> {
+    let e = event_of(cx, ev)?;
+    let mut path: SmallVec<[Who; 16]> = SmallVec::new();
+    path.push(who(cx, target));
+    if let Who::Node(id) = path[0] {
+        let up = host(cx).ancestors(id);
+        let whole = up.last().copied().unwrap_or(id) == host(cx).document();
+        path.extend(up.into_iter().map(Who::Node));
+        if whole && e.kind.get() != cx.atom("load") {
+            path.push(Who::Object(std::ptr::from_ref(cx.global()) as usize));
+        }
+    }
+    e.target.set(target);
+    e.stop.set(0);
+    for w in path[1..].iter().rev() {
+        if e.stop.get() == 0 {
+            invoke(cx, *w, ev, e, 1);
+        }
+    }
+    if e.stop.get() == 0 {
+        invoke(cx, path[0], ev, e, 2);
+    }
+    if e.bubbles.get() {
+        for w in &path[1..] {
+            if e.stop.get() == 0 {
+                invoke(cx, *w, ev, e, 3);
+            }
+        }
+    }
+    e.phase.set(0);
+    e.current.set(V::Null);
+    Ok(!e.prevented.get())
+}
+
+/// A trusted event of the page itself.
+pub fn fire<'g>(cx: Cx<'g>, target: V<'g>, h: H, name: &str, bubbles: bool) -> R<'g, bool> {
+    let ev = make_event(cx, h, cx.atom(name), bubbles, bubbles, V::Undef)?;
+    dispatch(cx, target, ev)
+}
+
+impl<'g> Ctx<'g> {
+    /// An event of the user, as `Logic::event` gets it. Answers with the bits
+    /// of `krate_logic_abi::outcome`.
+    pub fn user_event(
+        &'g self,
+        kind: &str,
+        target: NodeId,
+        cancelable: bool,
+        data: &[f64],
+        text: &str,
+    ) -> u32 {
+        let init = self.object();
+        let set = |n: &str, v: V<'g>| self.define(init, self.atom(n), v, 7);
+        for (n, v) in [
+            "clientX",
+            "clientY",
+            "button",
+            "buttons",
+            "krateMods",
+            "detail",
+            "deltaX",
+            "deltaY",
+        ]
+        .iter()
+        .zip(data)
+        {
+            set(n, V::Num(*v));
+        }
+        let mods = data.get(4).copied().unwrap_or(0.0) as u32;
+        for (i, n) in ["altKey", "ctrlKey", "shiftKey", "metaKey"]
+            .iter()
+            .enumerate()
+        {
+            set(n, V::Bool(mods >> i & 1 != 0));
+        }
+        if !text.is_empty() {
+            set(
+                if kind.starts_with("key") {
+                    "key"
+                } else {
+                    "data"
+                },
+                self.str(text),
+            );
+        }
+        let still = matches!(
+            kind,
+            "focus"
+                | "blur"
+                | "mouseenter"
+                | "mouseleave"
+                | "pointerenter"
+                | "pointerleave"
+                | "load"
+                | "scroll"
+        );
+        let ev = make_event(
+            self,
+            H::UiEvent,
+            self.atom(kind),
+            !still,
+            cancelable,
+            V::Obj(init),
+        );
+        let r = ev.and_then(|ev| dispatch(self, node(self, target), ev));
+        self.run_jobs();
+        match r {
+            Ok(true) => 0,
+            Ok(false) => krate_logic_abi::outcome::PREVENTED,
+            Err(_) => {
+                self.report();
+                0
+            }
+        }
+    }
+
+    /// Calls a method of the object at `Symbol.for(object)`, if there is one.
+    pub fn tell(&'g self, object: &str, method: &str, arguments: &str) -> R<'g, bool> {
+        let of = self.get_atom(V::Obj(self.global()), self.symbol_for(object.to_string()))?;
+        if of.nullish() {
+            return Ok(false);
+        }
+        let list = crate::builtins::json_parse(self, arguments)?;
+        let list = self.list(list)?;
+        self.call_named(of, method, &list)?;
+        Ok(true)
+    }
+
+    pub fn wants_frame(&'g self) -> bool {
+        !dom(self).frames.borrow().is_empty()
+    }
+}
+
+pub(super) static TARGET: &[FnInfo] = methods! {
+    "addEventListener" 2 |cx, this, args| listen(cx, this, args, true);
+    "removeEventListener" 2 |cx, this, args| listen(cx, this, args, false);
+    "dispatchEvent" 1 |cx, this, args| dispatch(cx, if this.nullish() { V::Obj(cx.global()) } else { this }, arg(args, 0)).map(V::Bool);
+};
+
+pub(super) static EVENT_PROPS: Props = props! {
+    "type" |cx, this| Ok(cx.atom_value(event_of(cx, this)?.kind.get()));
+    "target" |cx, this| Ok(event_of(cx, this)?.target.get());
+    "srcElement" |cx, this| Ok(event_of(cx, this)?.target.get());
+    "currentTarget" |cx, this| Ok(event_of(cx, this)?.current.get());
+    "eventPhase" |cx, this| Ok(V::Num(event_of(cx, this)?.phase.get() as f64));
+    "bubbles" |cx, this| Ok(V::Bool(event_of(cx, this)?.bubbles.get()));
+    "cancelable" |cx, this| Ok(V::Bool(event_of(cx, this)?.cancelable.get()));
+    "defaultPrevented" |cx, this| Ok(V::Bool(event_of(cx, this)?.prevented.get()));
+    "timeStamp" |cx, this| Ok(V::Num(event_of(cx, this)?.time));
+    "cancelBubble" |cx, this| Ok(V::Bool(event_of(cx, this)?.stop.get() > 0));
+};
+pub(super) static EVENT: &[FnInfo] = methods! {
+    "preventDefault" 0 |cx, this, _| {
+        let e = event_of(cx, this)?;
+        if e.cancelable.get() && !e.passive.get() { e.prevented.set(true); }
+        Ok(V::Undef)
+    };
+    "stopPropagation" 0 |cx, this, _| {
+        let e = event_of(cx, this)?;
+        e.stop.set(e.stop.get().max(1));
+        Ok(V::Undef)
+    };
+    "stopImmediatePropagation" 0 |cx, this, _| { event_of(cx, this)?.stop.set(2); Ok(V::Undef) };
+    "composedPath" 0 |cx, this, _| {
+        let mut out = Vec::new();
+        let mut at = event_of(cx, this)?.target.get();
+        while !at.nullish() && id_of(cx, at).is_ok() {
+            out.push(at);
+            at = cx.get_named(at, "parentNode")?;
+        }
+        cx.caught();
+        out.push(V::Obj(cx.global()));
+        Ok(cx.array(out))
+    };
+};

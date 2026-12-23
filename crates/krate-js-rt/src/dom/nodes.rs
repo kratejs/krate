@@ -1,0 +1,157 @@
+use super::*;
+
+macro_rules! tree {
+    ($cx:ident, $this:ident, |$host:ident, $id:ident| $e:expr) => {{
+        let ($host, $id) = (host($cx), id_of($cx, $this)?);
+        Ok(maybe($cx, $e))
+    }};
+}
+
+/// The address in an attribute, whole.
+pub(super) fn address<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let Some(v) = host(cx).attribute(id, name) else {
+        return Ok(cx.str(""));
+    };
+    let whole = host(cx).parse_url(&v, Some(&host(cx).url()));
+    Ok(cx.str(whole.first().unwrap_or(&v)))
+}
+pub(super) static LINK_PROPS: Props = props! {
+    "href" |cx, this| address(cx, this, "href"), set |cx, this, v| set_attr(cx, this, "href", v);
+    "src" |cx, this| address(cx, this, "src"), set |cx, this, v| set_attr(cx, this, "src", v);
+};
+
+pub(super) static NODE_PROPS: Props = props! {
+    "nodeType" |cx, this| { let id = id_of(cx, this)?; Ok(V::Num(host(cx).node_type(id) as f64)) };
+    "parentNode" |cx, this| tree!(cx, this, |h, id| h.parent(id));
+    "parentElement" |cx, this| tree!(cx, this, |h, id| h.parent(id).filter(|p| h.node_type(*p) == 1));
+    "firstChild" |cx, this| tree!(cx, this, |h, id| h.first_child(id, false));
+    "lastChild" |cx, this| tree!(cx, this, |h, id| h.last_child(id, false));
+    "nextSibling" |cx, this| tree!(cx, this, |h, id| h.next_sibling(id, false));
+    "previousSibling" |cx, this| tree!(cx, this, |h, id| h.previous_sibling(id, false));
+    "nextElementSibling" |cx, this| tree!(cx, this, |h, id| h.next_sibling(id, true));
+    "previousElementSibling" |cx, this| tree!(cx, this, |h, id| h.previous_sibling(id, true));
+    "firstElementChild" |cx, this| tree!(cx, this, |h, id| h.first_child(id, true));
+    "lastElementChild" |cx, this| tree!(cx, this, |h, id| h.last_child(id, true));
+    "childNodes" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, false)))));
+    "children" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, true)))));
+    "ownerDocument" |cx, _this| Ok(node(cx, host(cx).document()));
+    "isConnected" |cx, this| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).is_connected(id))) };
+    "nodeName" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(cx.str(&match host(cx).node_type(id) {
+            3 => "#text".into(),
+            8 => "#comment".into(),
+            9 => "#document".into(),
+            11 => "#document-fragment".into(),
+            _ => host(cx).local_name(id).to_uppercase(),
+        }))
+    };
+    "nodeValue" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, host(cx).data(id))) },
+        set |cx, this, v| set_data(cx, this, v);
+    "data" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, host(cx).data(id))) },
+        set |cx, this, v| set_data(cx, this, v);
+    "textContent" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(cx.str(&host(cx).data(id).unwrap_or_else(|| host(cx).text(id))))
+    }, set |cx, this, v| set_text(cx, id_of(cx, this)?, v);
+};
+
+pub(super) fn set_data<'g>(cx: Cx<'g>, this: V<'g>, v: V<'g>) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let s = if matches!(v, V::Null) { cx.str("") } else { v };
+    let s = cx.to_js(s)?;
+    if matches!(host(cx).node_type(id), 3 | 8) {
+        host(cx).set_data(id, &s.utf8());
+    }
+    Ok(V::Undef)
+}
+
+pub(super) fn before<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], after: bool) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let Some(parent) = host(cx).parent(id) else {
+        return Ok(V::Undef);
+    };
+    let anchor = if after {
+        host(cx).next_sibling(id, false)
+    } else {
+        Some(id)
+    };
+    let anchor = maybe(cx, anchor);
+    for a in args {
+        let n = as_node(cx, *a)?;
+        insert(cx, parent, n, anchor)?;
+    }
+    Ok(V::Undef)
+}
+
+pub(super) static NODE: &[FnInfo] = methods! {
+    "appendChild" 1 |cx, this, args| insert(cx, id_of(cx, this)?, arg(args, 0), V::Null);
+    "insertBefore" 2 |cx, this, args| insert(cx, id_of(cx, this)?, arg(args, 0), arg(args, 1));
+    "removeChild" 1 |cx, this, args| {
+        let (p, c) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
+        if host(cx).parent(c) != Some(p) {
+            return error(cx, "NotFoundError", "The node to be removed is not a child of this node.");
+        }
+        detach(cx, c);
+        Ok(args[0])
+    };
+    "replaceChild" 2 |cx, this, args| {
+        let (p, old) = (id_of(cx, this)?, id_of(cx, arg(args, 1))?);
+        insert(cx, p, arg(args, 0), arg(args, 1))?;
+        detach(cx, old);
+        Ok(args[1])
+    };
+    "remove" 0 |cx, this, _| { detach(cx, id_of(cx, this)?); Ok(V::Undef) };
+    "replaceWith" 0 |cx, this, args| { before(cx, this, args, false)?; detach(cx, id_of(cx, this)?); Ok(V::Undef) };
+    "before" 0 |cx, this, args| before(cx, this, args, false);
+    "after" 0 |cx, this, args| before(cx, this, args, true);
+    "append" 0 |cx, this, args| {
+        for a in args {
+            let n = as_node(cx, *a)?;
+            insert(cx, id_of(cx, this)?, n, V::Null)?;
+        }
+        Ok(V::Undef)
+    };
+    "prepend" 0 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let first = maybe(cx, host(cx).first_child(id, false));
+        for a in args {
+            let n = as_node(cx, *a)?;
+            insert(cx, id, n, first)?;
+        }
+        Ok(V::Undef)
+    };
+    "replaceChildren" 0 |cx, this, args| {
+        remove_kids(cx, id_of(cx, this)?);
+        cx.call_named(this, "append", args)
+    };
+    "contains" 1 |cx, this, args| {
+        if arg(args, 0).nullish() { return Ok(V::Bool(false)); }
+        let (a, b) = (id_of(cx, this)?, id_of(cx, args[0])?);
+        Ok(V::Bool(host(cx).contains(a, b)))
+    };
+    "hasChildNodes" 0 |cx, this, _| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).child_count(id, false) > 0)) };
+    "cloneNode" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let deep = arg(args, 0).truthy();
+        let new = host(cx).clone_node(id, deep);
+        Ok(new_node(cx, new))
+    };
+    "isEqualNode" 1 |cx, this, args| {
+        let (a, b) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
+        Ok(V::Bool(host(cx).outer_html(a) == host(cx).outer_html(b)))
+    };
+    "splitText" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let at = cx.to_num(arg(args, 0))? as usize;
+        let text: Vec<u16> = host(cx).data(id).unwrap_or_default().encode_utf16().collect();
+        let (a, b) = text.split_at(at.min(text.len()));
+        host(cx).set_data(id, &String::from_utf16_lossy(a));
+        let rest = new_text(cx, &String::from_utf16_lossy(b));
+        before(cx, this, &[rest], true)?;
+        Ok(rest)
+    };
+    "querySelector" 1 |cx, this, args| selected(cx, this, args, false);
+    "querySelectorAll" 1 |cx, this, args| selected(cx, this, args, true);
+};

@@ -1,0 +1,376 @@
+use super::*;
+
+/// The parts of the address an object stands for.
+pub(super) fn url_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<String>> {
+    let page = || host(cx).parse_url(&host(cx).url(), None);
+    match v {
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Url(u)),
+            ..
+        }) => Ok(u.borrow().clone()),
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Node(id)),
+            ..
+        }) => {
+            let v = host(cx).attribute(*id, "href").unwrap_or_default();
+            let u = host(cx).parse_url(&v, Some(&host(cx).url()));
+            Ok(if u.is_empty() { page() } else { u })
+        }
+        // `location` is the address of the page.
+        _ => Ok(page()),
+    }
+}
+pub(super) fn url_part<'g>(cx: Cx<'g>, this: V<'g>, part: usize) -> R<'g> {
+    Ok(cx.str(url_of(cx, this)?.get(part).map_or("", String::as_str)))
+}
+pub(super) static URL_PROPS: Props = props! {
+    "href" |cx, this| url_part(cx, this, 0);
+    "protocol" |cx, this| url_part(cx, this, 1);
+    "host" |cx, this| url_part(cx, this, 2);
+    "hostname" |cx, this| url_part(cx, this, 3);
+    "port" |cx, this| url_part(cx, this, 4);
+    "pathname" |cx, this| url_part(cx, this, 5);
+    "search" |cx, this| url_part(cx, this, 6);
+    "hash" |cx, this| url_part(cx, this, 7);
+    "origin" |cx, this| url_part(cx, this, 8);
+};
+pub(super) static URL_METHODS: &[FnInfo] = methods! {
+    "toString" 0 |cx, this, _| url_part(cx, this, 0);
+};
+
+pub(super) static HISTORY: &[FnInfo] = methods! {
+    "pushState" 3 |cx, _, args| go(cx, args, false);
+    "replaceState" 3 |cx, _, args| go(cx, args, true);
+    "back" 0 |cx, _, _| { host(cx).history_go(-1); Ok(V::Undef) };
+    "forward" 0 |cx, _, _| { host(cx).history_go(1); Ok(V::Undef) };
+};
+pub(super) static HISTORY_PROPS: Props = props! {
+    "state" |cx, _this| Ok(match dom(cx).state.get() { V::Undef => V::Null, v => v });
+};
+pub(super) fn go<'g>(cx: Cx<'g>, args: &[V<'g>], replace: bool) -> R<'g> {
+    dom(cx).state.set(arg(args, 0));
+    let to = if arg(args, 2).nullish() {
+        host(cx).url()
+    } else {
+        cx.to_string(args[2])?
+    };
+    let to = host(cx).parse_url(&to, Some(&host(cx).url()));
+    // What `popstate` gives after a reload; not every state is JSON.
+    let state = match crate::builtins::json_text(cx, &[arg(args, 0)])? {
+        V::Str(s) => s.utf8().into_owned(),
+        _ => "null".into(),
+    };
+    if let Some(to) = to.first() {
+        host(cx).push_state(to, &state, replace);
+    }
+    Ok(V::Undef)
+}
+
+pub(super) static SIGNAL_PROPS: Props = props! {
+    "aborted" |_cx, this| Ok(V::Bool(matches!(this, V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, _)), .. }) if a.get())));
+    "reason" |_cx, this| Ok(match this { V::Obj(Obj { kind: Kind::Host(HostKind::Signal(_, r)), .. }) => r.get(), _ => V::Undef });
+};
+pub(super) static CONTROLLER: &[FnInfo] = methods! {
+    "abort" 0 |cx, this, args| {
+        let s = cx.get_named(this, "signal")?;
+        if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s
+            && !a.replace(true) {
+                r.set(if args.is_empty() { cx.error(P::Error, "signal is aborted without reason") } else { args[0] });
+                fire(cx, s, H::Event, "abort", false)?;
+            }
+        Ok(V::Undef)
+    };
+};
+
+pub(super) fn timer<'g>(cx: Cx<'g>, args: &[V<'g>], every: bool) -> R<'g> {
+    let ms = cx.to_num(arg(args, 1))?;
+    let ms = if ms.is_nan() { 0.0 } else { ms.max(0.0) };
+    let dm = dom(cx);
+    let id = dm.id();
+    dm.timers.borrow_mut().push(Timer {
+        id,
+        at: dm.time() + ms,
+        every: every.then_some(ms.max(4.0)),
+        f: arg(args, 0),
+        args: args.get(2..).unwrap_or(&[]).to_vec(),
+    });
+    Ok(V::Num(id as f64))
+}
+pub(super) fn clear<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
+    if let V::Num(n) = arg(args, 0) {
+        dom(cx).timers.borrow_mut().retain(|t| t.id as f64 != n);
+        dom(cx).frames.borrow_mut().retain(|t| t.0 as f64 != n);
+    }
+    Ok(V::Undef)
+}
+
+pub(super) static WINDOW: &[FnInfo] = methods! {
+    "setTimeout" 2 |cx, _, args| timer(cx, args, false);
+    "setInterval" 2 |cx, _, args| timer(cx, args, true);
+    "clearTimeout" 1 |cx, _, args| clear(cx, args);
+    "clearInterval" 1 |cx, _, args| clear(cx, args);
+    "cancelAnimationFrame" 1 |cx, _, args| clear(cx, args);
+    "cancelIdleCallback" 1 |cx, _, args| clear(cx, args);
+    "requestAnimationFrame" 1 |cx, _, args| {
+        let id = dom(cx).id();
+        dom(cx).frames.borrow_mut().push((id, arg(args, 0)));
+        Ok(V::Num(id as f64))
+    };
+    "requestIdleCallback" 1 |cx, _, args| timer(cx, &[arg(args, 0), V::Num(1.0)], false);
+    "getComputedStyle" 1 |cx, _, args| {
+        flush(cx);
+        Ok(V::Obj(cx.alloc(P::Host(H::Style), Kind::Host(HostKind::Style(id_of(cx, arg(args, 0))?)))))
+    };
+    "scrollTo" 2 |cx, _, args| {
+        let (x, y) = match arg(args, 0) {
+            o @ V::Obj(_) => (cx.get_named(o, "left")?, cx.get_named(o, "top")?),
+            x => (x, arg(args, 1)),
+        };
+        let n = |v| cx.to_num(v).map(|n| if n.is_nan() { 0.0 } else { n });
+        let (x, y) = (n(x)?, n(y)?);
+        host(cx).scroll_to(x, y);
+        Ok(V::Undef)
+    };
+    "matchMedia" 1 |cx, _, args| {
+        // Only the media a page asks about at its start.
+        let o = cx.object();
+        cx.add_methods(o, TARGET);
+        cx.define(o, cx.atom("matches"), V::Bool(false), 7);
+        cx.define(o, cx.atom("media"), arg(args, 0), 7);
+        Ok(V::Obj(o))
+    };
+    "fetch" 1 |cx, _, _| {
+        let p = cx.promise();
+        cx.settle(p, crate::promise::State::Failed(cx.error(P::TypeError, "Failed to fetch")));
+        Ok(V::Obj(p))
+    };
+};
+pub(super) static WINDOW_PROPS: Props = props! {
+    "event" |cx, _this| Ok(dom(cx).event.get());
+    "innerWidth" |cx, _this| Ok(V::Num(host(cx).viewport().first().copied().unwrap_or(0.0)));
+    "innerHeight" |cx, _this| Ok(V::Num(host(cx).viewport().get(1).copied().unwrap_or(0.0)));
+    "scrollX" |cx, _this| Ok(V::Num(host(cx).viewport().get(2).copied().unwrap_or(0.0)));
+    "scrollY" |cx, _this| Ok(V::Num(host(cx).viewport().get(3).copied().unwrap_or(0.0)));
+};
+/// Observers that never have anything to say in this trial.
+pub(super) static OBSERVER: &[FnInfo] = methods! {
+    "observe" 1 |_cx, _, _| Ok(V::Undef);
+    "unobserve" 1 |_cx, _, _| Ok(V::Undef);
+    "disconnect" 0 |_cx, _, _| Ok(V::Undef);
+    "takeRecords" 0 |cx, _, _| Ok(cx.array(Vec::new()));
+};
+
+/// A store of this page alone.
+pub(super) static STORAGE: &[FnInfo] = methods! {
+    "getItem" 1 |cx, this, args| {
+        let k = V::Str(cx.to_js(arg(args, 0))?);
+        let v = cx.call_named(cx.get_named(this, "krateItems")?, "get", &[k])?;
+        Ok(if v.nullish() { V::Null } else { v })
+    };
+    "setItem" 2 |cx, this, args| {
+        let (k, v) = (V::Str(cx.to_js(arg(args, 0))?), V::Str(cx.to_js(arg(args, 1))?));
+        cx.call_named(cx.get_named(this, "krateItems")?, "set", &[k, v])?;
+        Ok(V::Undef)
+    };
+    "removeItem" 1 |cx, this, args| {
+        let k = V::Str(cx.to_js(arg(args, 0))?);
+        cx.call_named(cx.get_named(this, "krateItems")?, "delete", &[k])?;
+        Ok(V::Undef)
+    };
+};
+pub(super) static CSS: &[FnInfo] = methods! {
+    "escape" 1 |cx, _, args| {
+        let mut out = String::new();
+        for (i, c) in cx.to_string(arg(args, 0))?.chars().enumerate() {
+            if c.is_ascii_digit() && i == 0 {
+                out.push_str(&format!("\\{:x} ", c as u32));
+            } else {
+                if c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-' && c != '_' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        }
+        Ok(cx.str(&out))
+    };
+    "supports" 1 |_cx, _, _| Ok(V::Bool(false));
+};
+
+pub(super) static PERFORMANCE: &[FnInfo] = methods! {
+    "now" 0 |cx, _, _| Ok(V::Num(dom(cx).time()));
+};
+
+macro_rules! class {
+    ($cx:ident, $name:literal, $h:expr, |$c:ident, $args:ident| $make:expr) => {{
+        static F: FnInfo = FnInfo::new($name, |$c, _env, _this, $args| $make, 1, FnKind::Ctor);
+        $cx.add_class(&F, P::Host($h), &[])
+    }};
+}
+
+pub(crate) fn install<'g>(cx: Cx<'g>) {
+    let p = |h: H| cx.proto(P::Host(h));
+    for (h, up) in [
+        (H::Node, H::EventTarget),
+        (H::Element, H::Node),
+        (H::HtmlElement, H::Element),
+        (H::SvgElement, H::Element),
+        (H::Text, H::Node),
+        (H::Comment, H::Node),
+        (H::Document, H::Node),
+        (H::Fragment, H::Node),
+        (H::UiEvent, H::Event),
+        (H::CustomEvent, H::Event),
+        (H::Signal, H::EventTarget),
+    ] {
+        cx.set_proto(p(h), Some(p(up)));
+    }
+    fn no<'g>(cx: Cx<'g>) -> R<'g> {
+        cx.type_error("Illegal constructor")
+    }
+    class!(cx, "Node", H::Node, |cx, _a| no(cx));
+    class!(cx, "Element", H::Element, |cx, _a| no(cx));
+    class!(cx, "HTMLElement", H::HtmlElement, |cx, _a| no(cx));
+    class!(cx, "SVGElement", H::SvgElement, |cx, _a| no(cx));
+    class!(cx, "Text", H::Text, |cx, a| Ok(new_text(
+        cx,
+        &cx.to_string(arg(a, 0))?
+    )));
+    class!(cx, "Comment", H::Comment, |cx, _a| no(cx));
+    class!(cx, "Document", H::Document, |cx, _a| no(cx));
+    class!(cx, "DocumentFragment", H::Fragment, |cx, _a| {
+        let id = host(cx).create_fragment();
+        Ok(new_node(cx, id))
+    });
+    class!(cx, "EventTarget", H::EventTarget, |cx, _a| Ok(V::Obj(
+        cx.alloc_new(P::Host(H::EventTarget), Kind::Plain)?
+    )));
+    class!(cx, "Event", H::Event, |cx, a| new_event(
+        cx,
+        H::Event,
+        cx.to_key(arg(a, 0))?,
+        arg(a, 1)
+    ));
+    class!(cx, "CustomEvent", H::CustomEvent, |cx, a| new_event(
+        cx,
+        H::CustomEvent,
+        cx.to_key(arg(a, 0))?,
+        arg(a, 1)
+    ));
+    for name in [
+        "UIEvent",
+        "MouseEvent",
+        "PointerEvent",
+        "KeyboardEvent",
+        "InputEvent",
+        "FocusEvent",
+    ] {
+        static F: FnInfo = FnInfo::new(
+            "UIEvent",
+            |cx, _, _, a| new_event(cx, H::UiEvent, cx.to_key(arg(a, 0))?, arg(a, 1)),
+            1,
+            FnKind::Ctor,
+        );
+        let f = cx.func(&F, &[]);
+        if let V::Obj(o) = f {
+            cx.add(o, cx.names.prototype, V::Obj(p(H::UiEvent)), 0);
+        }
+        cx.set_global(name, f);
+    }
+    class!(cx, "URL", H::Url, |cx, a| {
+        let s = cx.to_string(arg(a, 0))?;
+        let base = if a.len() > 1 {
+            Some(cx.to_string(a[1])?)
+        } else {
+            None
+        };
+        let u = host(cx).parse_url(&s, base.as_deref());
+        if u.is_empty() {
+            return cx.type_error("Failed to construct 'URL': Invalid URL");
+        }
+        let kind = Kind::Host(HostKind::Url(RefCell::new(u)));
+        Ok(V::Obj(cx.alloc(P::Host(H::Url), kind)))
+    });
+    class!(cx, "AbortSignal", H::Signal, |cx, _a| no(cx));
+    class!(cx, "AbortController", H::Controller, |cx, _a| {
+        let o = cx.alloc(P::Host(H::Controller), Kind::Plain);
+        let s = cx.alloc(
+            P::Host(H::Signal),
+            Kind::Host(HostKind::Signal(Cell::new(false), Cell::default())),
+        );
+        cx.define(o, cx.atom("signal"), V::Obj(s), 7);
+        Ok(V::Obj(o))
+    });
+
+    cx.add_methods(p(H::EventTarget), TARGET);
+    cx.add_methods(p(H::Node), NODE);
+    add_props(cx, p(H::Node), NODE_PROPS);
+    cx.add_methods(p(H::Element), ELEMENT);
+    add_props(cx, p(H::Element), ELEMENT_PROPS);
+    add_props(cx, p(H::Element), REFLECTED);
+    // The parts of a link; `href` of an element is not the address of the page.
+    add_props(cx, p(H::Element), &URL_PROPS[1..]);
+    add_props(cx, p(H::Element), LINK_PROPS);
+    cx.add_methods(p(H::Document), DOCUMENT);
+    add_props(cx, p(H::Document), DOCUMENT_PROPS);
+    cx.add_methods(p(H::Event), EVENT);
+    add_props(cx, p(H::Event), EVENT_PROPS);
+    cx.add_methods(p(H::ClassList), CLASS_LIST);
+    cx.add_methods(p(H::Style), STYLE);
+    cx.add_methods(p(H::List), LIST);
+    cx.add_methods(p(H::Url), URL_METHODS);
+    add_props(cx, p(H::Url), URL_PROPS);
+    cx.add_methods(p(H::Controller), CONTROLLER);
+    add_props(cx, p(H::Signal), SIGNAL_PROPS);
+    let g = cx.global();
+    cx.add_methods(g, TARGET);
+    cx.add_methods(g, WINDOW);
+    add_props(cx, g, WINDOW_PROPS);
+    for n in ["window", "self", "top", "parent"] {
+        cx.set_global(n, V::Obj(g));
+    }
+    let location = cx.object();
+    cx.add_methods(location, URL_METHODS);
+    add_props(cx, location, URL_PROPS);
+    cx.set_global("location", V::Obj(location));
+    let history = cx.object();
+    cx.add_methods(history, HISTORY);
+    add_props(cx, history, HISTORY_PROPS);
+    cx.define(history, cx.atom("scrollRestoration"), cx.str("auto"), 7);
+    cx.set_global("history", V::Obj(history));
+    for name in ["MutationObserver", "ResizeObserver", "IntersectionObserver"] {
+        static F: FnInfo = FnInfo::new(
+            "Observer",
+            |cx, _, _, _| {
+                let o = cx.object();
+                cx.add_methods(o, OBSERVER);
+                Ok(V::Obj(o))
+            },
+            1,
+            FnKind::Ctor,
+        );
+        cx.set_global(name, cx.func(&F, &[]));
+    }
+    for name in ["localStorage", "sessionStorage"] {
+        let o = cx.object();
+        cx.add_methods(o, STORAGE);
+        let items = cx.alloc(P::Map, Kind::Map(RefCell::default()));
+        cx.define(o, cx.atom("krateItems"), V::Obj(items), 0);
+        cx.set_global(name, V::Obj(o));
+    }
+    let css = cx.object();
+    cx.add_methods(css, CSS);
+    cx.set_global("CSS", V::Obj(css));
+    let performance = cx.object();
+    cx.add_methods(performance, PERFORMANCE);
+    cx.define(performance, cx.atom("timeOrigin"), V::Num(now()), 7);
+    cx.set_global("performance", V::Obj(performance));
+    let navigator = cx.object();
+    for (n, v) in [
+        ("userAgent", "KrateNative"),
+        ("language", "en-US"),
+        ("platform", "Linux x86_64"),
+    ] {
+        cx.define(navigator, cx.atom(n), cx.str(v), 7);
+    }
+    cx.set_global("navigator", V::Obj(navigator));
+}
