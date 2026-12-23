@@ -138,84 +138,73 @@ fn boxes(deviation: f32) -> [usize; 3] {
     ]
 }
 
-/// Rounded division by a box size as a multiplication, which is most of a
-/// blur's time otherwise. With `by = ceil(2^40 / d) = (2^40 + r) / d` and
-/// `r < d`, `n * by / 2^40 = n / d + n * r / (d * 2^40)`, and the floor is
-/// exact while `n * r < 2^40`: for every sum of a box (`n < 256 * d`) of
-/// at most `MAX_BOX` pixels. Larger boxes divide.
+/// Rounded division of a sum of at most `MAX_BOX` bytes by their number, which
+/// is most of the time of a blur. All of it is in 16 bits, so that a compiler
+/// divides eight or sixteen sums at once. With `by = 65536 / d` rounded down,
+/// `n * by / 65536` is less than one below `n / d` for every 16-bit `n`: the
+/// quotient is right or one too small, and what is left over tells which.
 #[derive(Clone, Copy)]
 struct Divide {
-    size: u32,
-    by: u64,
+    size: u16,
+    by: u16,
 }
 
-const MAX_BOX: usize = 1 << 16;
+/// The largest box whose sums fit in 16 bits with half of the box added.
+const MAX_BOX: usize = 255;
 
 impl Divide {
     fn new(size: usize) -> Self {
+        let size = size.clamp(2, MAX_BOX);
         Self {
-            size: size as u32,
-            by: if size <= MAX_BOX {
-                (1u64 << 40).div_ceil(size as u64)
-            } else {
-                0
-            },
+            size: size as u16,
+            by: (65536 / size) as u16,
         }
     }
 
     #[inline(always)]
-    fn apply(self, sum: u32) -> u8 {
+    fn apply(self, sum: u16) -> u8 {
         let n = sum + self.size / 2;
-        if self.by == 0 {
-            return (n / self.size) as u8;
-        }
-        ((n as u64 * self.by) >> 40) as u8
+        let low = ((n as u32 * self.by as u32) >> 16) as u16;
+        let left = n.wrapping_sub(low.wrapping_mul(self.size));
+        low.wrapping_add((left >= self.size) as u16) as u8
     }
 }
 
-/// One box blur of a row of `n` four-channel pixels. Past the ends the
-/// edge pixel repeats, so that a picture cut out of a larger one does not
+/// One box blur of every column of a picture of `width` by `height` pixels, a
+/// row at a time: one running sum for each column and channel. Past the ends
+/// the edge pixel repeats, so that a picture cut out of a larger one does not
 /// darken at its border.
-fn box_row(src: &[u8], dst: &mut [u8], n: usize, size: usize) {
-    let radius = size / 2;
-    let last = n - 1;
-    let px = |i: usize| -> [u32; 4] {
-        let p = &src[i * 4..i * 4 + 4];
-        [p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32]
-    };
-    // The window of pixel 0: `radius` copies of the first pixel on the
-    // left, the first `radius + 1` on the right (repeating the last one).
-    let first = px(0);
-    let mut sum = [0u32; 4];
-    for c in 0..4 {
-        sum[c] = first[c] * radius as u32;
-    }
-    for i in 0..=radius {
-        let p = px(i.min(last));
-        for c in 0..4 {
-            sum[c] += p[c];
-        }
-    }
-    let div = Divide::new(size);
-    for i in 0..n {
-        let out = &mut dst[i * 4..i * 4 + 4];
-        for c in 0..4 {
-            out[c] = div.apply(sum[c]);
-        }
-        let gone = px(i.saturating_sub(radius));
-        let come = px((i + radius + 1).min(last));
-        for c in 0..4 {
-            sum[c] = sum[c] + come[c] - gone[c];
-        }
-    }
-}
-
-/// One box blur of every column of a picture of `width` by `height`
-/// pixels, a row at a time: one running sum per column and channel.
 fn box_columns(src: &[u8], dst: &mut [u8], width: usize, height: usize, size: usize) {
+    if size > MAX_BOX {
+        return box_columns_wide(src, dst, width, height, size);
+    }
     let radius = size / 2;
     let last = height - 1;
     let stride = width * 4;
+    let row = |y: usize| &src[y * stride..(y + 1) * stride];
+    // The window of the first row: `radius` copies of it above, and the first
+    // `radius + 1` rows.
+    let mut sum: Vec<u16> = row(0).iter().map(|&v| v as u16 * radius as u16).collect();
+    for y in 0..=radius {
+        for (s, &v) in sum.iter_mut().zip(row(y.min(last))) {
+            *s += v as u16;
+        }
+    }
+    let div = Divide::new(size);
+    for y in 0..height {
+        let gone = row(y.saturating_sub(radius));
+        let come = row((y + radius + 1).min(last));
+        let out = &mut dst[y * stride..(y + 1) * stride];
+        for (((d, s), &c), &g) in out.iter_mut().zip(&mut sum).zip(come).zip(gone) {
+            *d = div.apply(*s);
+            *s = s.wrapping_add(c as u16).wrapping_sub(g as u16);
+        }
+    }
+}
+
+/// The same for boxes whose sums need more bits.
+fn box_columns_wide(src: &[u8], dst: &mut [u8], width: usize, height: usize, size: usize) {
+    let (radius, last, stride) = (size / 2, height - 1, width * 4);
     let row = |y: usize| &src[y * stride..(y + 1) * stride];
     let mut sum: Vec<u32> = row(0).iter().map(|&v| v as u32 * radius as u32).collect();
     for y in 0..=radius {
@@ -223,62 +212,74 @@ fn box_columns(src: &[u8], dst: &mut [u8], width: usize, height: usize, size: us
             *s += v as u32;
         }
     }
-    let div = Divide::new(size);
+    let size = size as u32;
     for y in 0..height {
-        for (d, s) in dst[y * stride..(y + 1) * stride].iter_mut().zip(&sum) {
-            *d = div.apply(*s);
-        }
         let gone = row(y.saturating_sub(radius));
         let come = row((y + radius + 1).min(last));
-        for ((s, &c), &g) in sum.iter_mut().zip(come).zip(gone) {
+        let out = &mut dst[y * stride..(y + 1) * stride];
+        for (((d, s), &c), &g) in out.iter_mut().zip(&mut sum).zip(come).zip(gone) {
+            *d = ((*s + size / 2) / size) as u8;
             *s = *s + c as u32 - g as u32;
         }
     }
 }
 
-fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
-    // The passes go back and forth between the picture and `other`.
-    let mut other = vec![0u8; rgba.len()];
-    let mut in_other = false;
-    let mut pass = |f: &dyn Fn(&[u8], &mut [u8])| {
-        if in_other {
-            f(&other, rgba);
-        } else {
-            f(rgba, &mut other);
-        }
-        in_other = !in_other;
-    };
-    if sx > 0.05 {
-        for size in boxes(sx) {
-            if size <= 1 {
-                continue;
-            }
-            pass(&|src, dst| {
-                for (s, d) in src
-                    .chunks_exact(width * 4)
-                    .zip(dst.chunks_exact_mut(width * 4))
-                {
-                    box_row(s, d, width, size);
+/// Rows as columns. In squares, so that neither side leaves the cache.
+fn transpose(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
+    const SIDE: usize = 16;
+    let (src, dst) = (src.as_chunks::<4>().0, dst.as_chunks_mut::<4>().0);
+    for top in (0..height).step_by(SIDE) {
+        for left in (0..width).step_by(SIDE) {
+            for y in top..(top + SIDE).min(height) {
+                let row = &src[y * width..(y + 1) * width];
+                for x in left..(left + SIDE).min(width) {
+                    dst[x * height + y] = row[x];
                 }
-            });
-        }
-    }
-    if sy > 0.05 {
-        for size in boxes(sy) {
-            if size <= 1 {
-                continue;
             }
-            pass(&|src, dst| box_columns(src, dst, width, height, size));
         }
     }
-    if in_other {
+}
+
+fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
+    let passes = |deviation: f32| -> Vec<usize> {
+        let wanted = |size: &usize| deviation > 0.05 && *size > 1;
+        boxes(deviation).into_iter().filter(wanted).collect()
+    };
+    let (across, down) = (passes(sx), passes(sy));
+    if across.is_empty() && down.is_empty() {
+        return;
+    }
+    let mut other = vec![0u8; rgba.len()];
+    if !across.is_empty() {
+        // The rows are blurred as columns, which goes many pixels at a time.
+        transpose(rgba, &mut other, width, height);
+        let turned = box_passes(&mut other, rgba, height, width, &across);
+        if turned {
+            other.copy_from_slice(rgba);
+        }
+        transpose(&other, rgba, height, width);
+    }
+    if box_passes(rgba, &mut other, width, height, &down) {
         rgba.copy_from_slice(&other);
     }
+}
+
+/// Runs box blurs down the columns, back and forth between two pictures.
+/// Returns whether the last one ended in `b`.
+fn box_passes(a: &mut [u8], b: &mut [u8], width: usize, height: usize, sizes: &[usize]) -> bool {
+    let mut in_b = false;
+    for &size in sizes {
+        let (src, dst) = if in_b { (&*b, &mut *a) } else { (&*a, &mut *b) };
+        box_columns(src, dst, width, height, size);
+        in_b = !in_b;
+    }
+    in_b
 }
 
 fn color_matrix(rgba: &mut [u8], m: &[f32; 20]) {
     // `v / 255` for every byte: the same floats as the division gives.
     let unit: [f32; 256] = std::array::from_fn(|v| v as f32 / 255.0);
+    let columns: [[f32; 4]; 5] = std::array::from_fn(|c| std::array::from_fn(|k| m[k * 5 + c]));
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = unit[px[3] as usize];
         if a <= 0.0 {
@@ -297,14 +298,12 @@ fn color_matrix(rgba: &mut [u8], m: &[f32; 20]) {
             let straight = |v: u8| if a > 0.0 { v as f32 / 255.0 / a } else { 0.0 };
             (straight(px[0]), straight(px[1]), straight(px[2]))
         };
-        let row = |k: usize| {
-            (m[k] * r + m[k + 1] * g + m[k + 2] * b + m[k + 3] * a + m[k + 4]).clamp(0.0, 1.0)
-        };
-        let (nr, ng, nb, na) = (row(0), row(5), row(10), row(15));
-        px[0] = (nr * na * 255.0 + 0.5) as u8;
-        px[1] = (ng * na * 255.0 + 0.5) as u8;
-        px[2] = (nb * na * 255.0 + 0.5) as u8;
-        px[3] = (na * 255.0 + 0.5) as u8;
+        // All four rows at once, each as `m0 * r + m1 * g + m2 * b + m3 * a + m4`.
+        let sum = std::array::from_fn::<f32, 4, _>(|k| {
+            columns[0][k] * r + columns[1][k] * g + columns[2][k] * b + columns[3][k] * a + columns[4][k]
+        });
+        let [nr, ng, nb, na] = sum.map(|v| v.clamp(0.0, 1.0));
+        *px = [nr * na, ng * na, nb * na, na].map(|v| (v * 255.0 + 0.5) as u8);
     }
 }
 
@@ -462,6 +461,8 @@ mod tests {
             (64, 40, 12.0, 12.0),
             (328, 132, 12.0, 12.0),
             (50, 50, 0.7, 30.0),
+            (40, 700, 3.0, 128.0),
+            (300, 17, 127.0, 0.3),
         ] {
             let pixels: Vec<u8> = (0..w * h * 4).map(|_| next() as u8).collect();
             let mut want = pixels.clone();
@@ -534,13 +535,13 @@ mod tests {
 
     #[test]
     fn the_division_by_multiplication_is_exact() {
-        let sizes = (1..=1024).chain([4095, 4096, 4097, 30001, MAX_BOX - 1, MAX_BOX, MAX_BOX + 1]);
-        for size in sizes {
+        for size in 2..=MAX_BOX {
             let div = Divide::new(size);
             let d = size as u32;
             // Sums of a window of `size` bytes.
             for sum in 0..=255 * d {
-                assert_eq!(div.apply(sum), ((sum + d / 2) / d) as u8, "{sum} / {size}");
+                let want = ((sum + d / 2) / d) as u8;
+                assert_eq!(div.apply(sum as u16), want, "{sum} / {size}");
             }
         }
     }
