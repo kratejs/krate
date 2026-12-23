@@ -25,7 +25,7 @@ pub use crate::main_only::MainOnly;
 pub mod win32 {
     pub use crate::win::desk::{Desk, Hears, wake};
     pub use crate::win::window::{Extra, Hwnd};
-    pub use crate::win::{chrome, dialogs, system};
+    pub use crate::win::{chrome, dialogs, drag, system};
 }
 pub use crate::origin::{allowed, allowed_in_frame, route};
 pub use crate::queue::{Queue, Wake};

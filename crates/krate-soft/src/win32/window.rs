@@ -5,13 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use krate_doc::editing::transfer::Effect;
 use krate_doc::{Button, CursorIcon, profile};
 use krate_native_platform::backend::win32::{Hwnd, chrome};
 use krate_native_platform::chrome::{ChromeState, Edge, Look, ThumbButton, TitleBar};
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{Error, Result, WindowCommand, WindowOptions, WindowRef, WindowState};
 use krate_native_renderer::window::{
-    Access, OsWindow, Scene, SurfaceEvent, WindowEvent, WindowSpec,
+    Access, DragSource, OsWindow, Scene, SurfaceEvent, WindowEvent, WindowSpec,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -80,7 +81,14 @@ pub struct WinWindow {
     keyboard: Keyboard,
     composing: Composing,
     accessible: Accessible,
+    /// What the app said a drop would do, while something is dragged over.
+    pub drag_effect: Cell<Effect>,
+    /// What a page drags, until the loop of the system begins.
+    outgoing: RefCell<Option<DragSource>>,
 }
+
+/// Begins the drag a page asked for.
+const WM_DRAG: u32 = WM_APP + 0x51;
 
 /// What the compositor knows about a window.
 fn attribute<T: Default>(w: HWND, what: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE) -> T {
@@ -197,6 +205,8 @@ impl WinWindow {
             keyboard: Keyboard::default(),
             composing: Composing::new(w.0),
             accessible: Accessible::new(w.0),
+            drag_effect: Cell::default(),
+            outgoing: RefCell::default(),
         });
         let entry = (id, Rc::downgrade(&window));
         hub.windows.borrow_mut().insert(w.key(), entry);
@@ -477,6 +487,13 @@ impl WinWindow {
         let low = (wp.0 & 0xffff) as u32;
         let high = (wp.0 >> 16) as u16;
         match message {
+            WM_DRAG => {
+                let source = self.outgoing.borrow_mut().take();
+                if let Some(source) = source {
+                    self.drag_out(source);
+                }
+                return done;
+            }
             WM_CLOSE => {
                 self.tell(WindowEvent::CloseRequested);
                 return done;
@@ -769,7 +786,34 @@ impl Drop for WinWindow {
     }
 }
 
+impl WinWindow {
+    /// The loop of OLE takes the pointer until the button is up again.
+    fn drag_out(&self, source: DragSource) {
+        // The press is the drag's now: losing the pointer to it ends none.
+        self.buttons.set(0);
+        // SAFETY: called on the thread of the window.
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.hub.set_modal(true);
+        let effect = drops::run(source);
+        self.hub.set_modal(false);
+        self.tell(WindowEvent::DragDone(effect));
+    }
+}
+
 impl OsWindow for WinWindow {
+    fn start_drag(&self, source: DragSource) -> bool {
+        *self.outgoing.borrow_mut() = Some(source);
+        // Not from here: the app is running now, and has to hear what the loop tells.
+        // SAFETY: the window is there.
+        unsafe { PostMessageW(Some(self.w.0), WM_DRAG, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
+
+    fn drag_answer(&self, effect: Effect) {
+        self.drag_effect.set(effect);
+    }
+
     fn handle(&self) -> u64 {
         self.w.key().cast_unsigned() as u64
     }

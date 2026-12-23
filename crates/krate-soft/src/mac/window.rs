@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use krate_doc::editing::transfer::Effect;
 use krate_doc::CursorIcon;
 use krate_native_platform::backend::mac::{MacWindow, main_height, soon};
 use krate_native_platform::chrome::{
@@ -11,7 +12,7 @@ use krate_native_platform::chrome::{
 };
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{Result, WindowCommand, WindowOptions, WindowRef, WindowState};
-use krate_native_renderer::window::{Access, OsWindow, Scene, WindowEvent, WindowSpec};
+use krate_native_renderer::window::{Access, DragSource, OsWindow, Scene, WindowEvent, WindowSpec};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindowOcclusionState};
@@ -236,6 +237,14 @@ impl OsWindow for SoftWindow {
         let main = main_height(self.view.mtm());
         let (at, height) = (on_screen.origin, on_screen.size.height);
         Some(places::corner((at.x, at.y), height, main, self.scale()))
+    }
+
+    fn start_drag(&self, source: DragSource) -> bool {
+        self.view.start_drag(source)
+    }
+
+    fn drag_answer(&self, effect: Effect) {
+        self.view.drag_answer(effect);
     }
 
     fn set_cursor(&self, icon: CursorIcon) {

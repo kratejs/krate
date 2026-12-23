@@ -4,18 +4,23 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 use krate_doc::{Button, CursorIcon, KeyPress};
 use krate_native_platform::WindowRef;
-use krate_native_platform::backend::mac::{clipboard, dropped, take_files};
+use krate_doc::editing::transfer::{Allowed, Effect};
+use krate_native_platform::backend::mac::{
+    clipboard, drag_entries, drag_items, drag_types, take_drops,
+};
 use krate_native_platform::clipboard::TEXT;
 use krate_native_platform::menu::PageCommand;
-use krate_native_renderer::window::{Access, Ime, WindowEvent};
+use krate_native_renderer::window::{Access, DragSource, Ime, WindowEvent};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send,
     sel,
 };
 use objc2_app_kit::{
-    NSCursor, NSDragOperation, NSDraggingInfo, NSEvent, NSMenuItem, NSResponder, NSTextInputClient,
+    NSCursor, NSDragOperation, NSDraggingContext, NSDraggingInfo, NSDraggingItem,
+    NSDraggingSession, NSDraggingSource, NSEvent, NSMenuItem, NSResponder, NSTextInputClient,
     NSTextInputContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
@@ -47,6 +52,12 @@ pub struct Now {
     /// The key the page heard before the menus did: its time and its code.
     heard: Cell<Option<(u64, u16)>>,
     voice: OnceCell<Voice>,
+    /// The last event of the left button, which a drag begins with.
+    last: RefCell<Option<Retained<NSEvent>>>,
+    /// What the app said a drop would do.
+    answer: Cell<Effect>,
+    /// What may be done with what is dragged from here.
+    offered: Cell<Allowed>,
 }
 
 define_class!(
@@ -166,6 +177,7 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
+            self.ivars().last.replace(Some(event.retain()));
             self.moved(event);
         }
 
@@ -290,26 +302,50 @@ define_class!(
             self.can_do(item.action())
         }
 
-        // Files.
+        // Dragging over the view.
 
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if dropped(info).is_empty() {
-                NSDragOperation::None
-            } else {
-                NSDragOperation::Copy
-            }
+            self.drag_over(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag_over(info)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.tell(WindowEvent::DragLeave);
         }
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            let paths = dropped(info);
-            let taken = !paths.is_empty();
-            if taken {
-                let at = Some(self.pixels(info.draggingLocation()));
-                self.tell(WindowEvent::Drop { paths, at });
-            }
-            taken
+            let (x, y) = self.pixels(info.draggingLocation());
+            let data = drag_entries(info);
+            self.ask(WindowEvent::DragDrop { x, y, mods: modifiers(), data }) != Effect::None
+        }
+    }
+
+    // What a page drags elsewhere.
+    unsafe impl NSDraggingSource for Canvas {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn operations(&self, _: &NSDraggingSession, _: NSDraggingContext) -> NSDragOperation {
+            operations(self.ivars().offered.get())
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(&self, _: &NSDraggingSession, _: NSPoint, done: NSDragOperation) {
+            let effect = if done.contains(NSDragOperation::Move) {
+                Effect::Move
+            } else if done.contains(NSDragOperation::Copy) {
+                Effect::Copy
+            } else if done.contains(NSDragOperation::Link) {
+                Effect::Link
+            } else {
+                Effect::None
+            };
+            self.tell(WindowEvent::DragDone(effect));
         }
     }
 
@@ -418,6 +454,33 @@ fn text_of(text: &AnyObject) -> String {
     text.map(|t| t.to_string()).unwrap_or_default()
 }
 
+fn modifiers() -> u32 {
+    keys::mods(NSEvent::modifierFlags_class().0 as u64)
+}
+
+fn operation(effect: Effect) -> NSDragOperation {
+    match effect {
+        Effect::None => NSDragOperation::None,
+        Effect::Copy => NSDragOperation::Copy,
+        Effect::Link => NSDragOperation::Link,
+        Effect::Move => NSDragOperation::Move,
+    }
+}
+
+fn operations(allowed: Allowed) -> NSDragOperation {
+    let mut out = NSDragOperation::None;
+    for (on, one) in [
+        (allowed.copy, NSDragOperation::Copy),
+        (allowed.link, NSDragOperation::Link),
+        (allowed.moves, NSDragOperation::Move),
+    ] {
+        if on || allowed.unset {
+            out |= one;
+        }
+    }
+    out
+}
+
 fn press(event: &NSEvent) -> KeyPress {
     let text = |s: Option<Retained<NSString>>| s.map(|s| s.to_string()).unwrap_or_default();
     let chars = text(event.characters());
@@ -467,6 +530,9 @@ impl Canvas {
             acts: RefCell::default(),
             heard: Cell::default(),
             voice: OnceCell::new(),
+            last: RefCell::default(),
+            answer: Cell::default(),
+            offered: Cell::default(),
         });
         // SAFETY: the designated initializer of NSView.
         let view: Retained<Self> = unsafe { msg_send![super(view), initWithFrame: frame] };
@@ -491,7 +557,7 @@ impl Canvas {
             )
         };
         view.addTrackingArea(&area);
-        take_files(&view);
+        take_drops(&view);
         let _ = view.ivars().voice.set(Voice::new(&view, id));
         view
     }
@@ -519,6 +585,64 @@ impl Canvas {
 
     fn scale(&self) -> f64 {
         self.window().map_or(1.0, |w| w.backingScaleFactor())
+    }
+
+    /// Tells the app and takes its answer, which AppKit waits for.
+    fn ask(&self, event: WindowEvent) -> Effect {
+        self.ivars().answer.set(Effect::None);
+        self.tell(event);
+        self.ivars().answer.get()
+    }
+
+    fn drag_over(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let mask = info.draggingSourceOperationMask();
+        let allowed = Allowed {
+            copy: mask.contains(NSDragOperation::Copy),
+            link: mask.contains(NSDragOperation::Link),
+            moves: mask.contains(NSDragOperation::Move),
+            unset: false,
+        };
+        let (x, y) = self.pixels(info.draggingLocation());
+        let types = drag_types(info);
+        let mods = modifiers();
+        let effect = self.ask(WindowEvent::DragOver { x, y, mods, types, allowed });
+        operation(effect) & mask
+    }
+
+    /// See [`Canvas::ask`]: the answer of `OsWindow::drag_answer`.
+    pub fn drag_answer(&self, effect: Effect) {
+        self.ivars().answer.set(effect);
+    }
+
+    /// Takes what a page drags on from the press that is going on. False without one.
+    pub fn start_drag(&self, source: DragSource) -> bool {
+        if self.ivars().down.get() == 0 {
+            return false;
+        }
+        let Some(event) = self.ivars().last.borrow().clone() else {
+            return false;
+        };
+        let at = self.convertPoint_fromView(event.locationInWindow(), None);
+        // Each item needs a place; without contents none is drawn.
+        let frame = NSRect::new(at, NSSize::new(1.0, 1.0));
+        let items: Vec<_> = drag_items(&source.entries)
+            .iter()
+            .map(|writer| {
+                let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+                // SAFETY: nothing is drawn, so there are no contents of a wrong type.
+                unsafe { item.setDraggingFrame_contents(frame, None) };
+                item
+            })
+            .collect();
+        if items.is_empty() {
+            return false;
+        }
+        self.ivars().offered.set(source.allowed);
+        // The press is the drag's now: its release is not heard of here.
+        self.ivars().down.set(0);
+        let items = NSArray::from_retained_slice(&items);
+        self.beginDraggingSessionWithItems_event_source(&items, &event, ProtocolObject::from_ref(self));
+        true
     }
 
     /// The size or the scale changed. The new picture is shown together with the
@@ -554,6 +678,7 @@ impl Canvas {
     }
 
     fn pressed(&self, event: &NSEvent, right: bool, bit: usize) {
+        self.ivars().last.replace(Some(event.retain()));
         if let Some(window) = self.window() {
             window.makeFirstResponder(Some(self));
         }

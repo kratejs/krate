@@ -8,6 +8,7 @@
 mod badge;
 pub mod chrome;
 pub mod clipboard;
+pub mod drag;
 mod context;
 pub mod desk;
 pub mod dialogs;
