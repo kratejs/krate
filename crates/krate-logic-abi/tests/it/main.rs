@@ -176,7 +176,7 @@ fn a_panic_does_not_cross() {
 /// at its end, and `VERSION` with it.
 #[test]
 fn numbers_stay() {
-    assert_eq!(VERSION, 2);
+    assert_eq!(VERSION, 3);
     assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 117));
     assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 16));
 }
