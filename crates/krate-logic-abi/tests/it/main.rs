@@ -177,6 +177,6 @@ fn a_panic_does_not_cross() {
 #[test]
 fn numbers_stay() {
     assert_eq!(VERSION, 2);
-    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 116));
-    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 15));
+    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 117));
+    assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 16));
 }
