@@ -7,9 +7,9 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { KrateRequest } from "./after.js";
-import { krateResetNavigation } from "./navigation.js";
+import { krateResetNavigation, matchesRoute } from "./navigation.js";
 import { attachCookies } from "./request-extras.js";
-import { krateRouter, type NavigateOptions, type NavigationState } from "./router.js";
+import { isLocalLink, krateRouter, stripBase, type NavigateOptions, type NavigationState } from "./router.js";
 
 export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
 
@@ -206,13 +206,14 @@ export function mockRouter(options: MockRouterOptions = {}): MockRouter {
   }
   const start = options.url ?? (options.route ? fillRoute(options.route, options.params ?? {}) : "/");
   const globals = globalThis as unknown as Record<PropertyKey, unknown>;
-  const before = { live: globals[LIVE_ROUTER], route: globals.__KRATE_ROUTE__, url: location.href, back: krateRouter.back, forward: krateRouter.forward };
+  const before = { live: globals[LIVE_ROUTER], route: globals.__KRATE_ROUTE__, url: location.href, state: history.state, back: krateRouter.back, forward: krateRouter.forward };
   const listeners = new Set<(state: NavigationState) => void>();
   const calls: RouterCall[] = [];
-  const getState = (): NavigationState => ({ url: location.href, pathname: location.pathname, search: location.search, hash: location.hash, status: "idle" });
+  const getState = (): NavigationState => ({ url: location.href, pathname: stripBase(location.pathname), search: location.search, hash: location.hash, status: "idle" });
   const move = (url: string, route?: string) => {
-    if (route !== undefined) globals.__KRATE_ROUTE__ = route;
     history.replaceState(null, "", new URL(url, location.href));
+    if (route !== undefined) globals.__KRATE_ROUTE__ = route;
+    else if (!matchesRoute(String(globals.__KRATE_ROUTE__ ?? ""), stripBase(location.pathname))) globals.__KRATE_ROUTE__ = "";
     for (const listener of Array.from(listeners)) listener(getState());
   };
   const visit = (method: "push" | "replace") => async (href: string, navigateOptions?: NavigateOptions) => {
@@ -236,12 +237,11 @@ export function mockRouter(options: MockRouterOptions = {}): MockRouter {
   krateRouter.forward = record("forward");
   const onClick = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const link = (event.target as Element | null)?.closest?.("a[href]");
-    if (!link || (link.getAttribute("target") ?? "_self") !== "_self") return;
-    const href = link.getAttribute("href")!;
-    if (new URL(href, location.href).origin !== location.origin) return;
+    const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>("a[href]");
+    if (!link || !isLocalLink(link)) return;
     event.preventDefault();
-    void visit("push")(href);
+    const still = link.getAttribute("data-krate-scroll") === "false";
+    void visit(link.hasAttribute("data-krate-replace") ? "replace" : "push")(link.getAttribute("href")!, still ? { scroll: false } : undefined);
   };
   document.addEventListener("click", onClick);
   krateResetNavigation();
@@ -255,7 +255,7 @@ export function mockRouter(options: MockRouterOptions = {}): MockRouter {
       krateRouter.forward = before.forward;
       globals[LIVE_ROUTER] = before.live;
       globals.__KRATE_ROUTE__ = before.route;
-      history.replaceState(null, "", before.url);
+      history.replaceState(before.state, "", before.url);
       krateResetNavigation();
     },
   };

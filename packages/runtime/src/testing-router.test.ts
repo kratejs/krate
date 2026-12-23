@@ -54,12 +54,46 @@ describe('mockRouter', () => {
     expect(location.pathname).toBe('/about');
   });
 
-  it('puts the previous URL back', () => {
+  it('reads links as the router does', () => {
+    router = mockRouter();
+    document.body.innerHTML = '<a id="swap" href="/b" data-krate-replace data-krate-scroll="false">b</a><a id="file" href="/c" download>c</a><a id="out" href="/d" data-krate-external>d</a>';
+    document.body.addEventListener('click', (e) => setTimeout(() => e.preventDefault()), { once: true });
+    for (const id of ['swap', 'file', 'out']) document.getElementById(id)!.click();
+    expect(router.calls).toEqual([{ method: 'replace', href: '/b', options: { scroll: false } }]);
+  });
+
+  it('drops the route pattern when the URL leaves it', () => {
+    router = mockRouter({ route: '/blog/[slug]', params: { slug: 'hello' } });
+    const path = usePathname();
+    const params = useParams();
+    expect(read(path)).toBe('/blog/hello');
+    useRouter().push('/blog/next');
+    expect(read(params)).toEqual({ slug: 'next' });
+    useRouter().push('/about');
+    expect(read(path)).toBe('/about');
+    expect(read(params)).toEqual({});
+  });
+
+  it('leaves the base path out of the pathname', () => {
+    const globals = globalThis as { __KRATE_CFG__?: { basePath?: string } };
+    globals.__KRATE_CFG__ = { basePath: '/app' };
+    try {
+      router = mockRouter({ url: '/app/blog/hello', route: '/blog/[slug]' });
+      expect(read(usePathname())).toBe('/blog/hello');
+      expect(read(useParams())).toEqual({ slug: 'hello' });
+    } finally {
+      delete globals.__KRATE_CFG__;
+    }
+  });
+
+  it('puts the previous URL and history state back', () => {
+    history.replaceState({ kept: 1 }, '');
     const before = location.href;
     router = mockRouter({ url: '/x' });
     router.navigate('/y/1', '/y/[id]');
     expect(read(useParams())).toEqual({ id: '1' });
     router.restore();
     expect(location.href).toBe(before);
+    expect(history.state).toEqual({ kept: 1 });
   });
 });
