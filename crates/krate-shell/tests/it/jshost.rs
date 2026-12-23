@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use krate_native_proto::HostError;
@@ -17,7 +17,8 @@ use krate_shell::registry::{Caller, Ctx, Emitter, Export, OPEN, Registration, Re
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-const SOON: Duration = Duration::from_secs(10);
+/// Far more than anything here takes, also on a busy machine.
+const SOON: Duration = Duration::from_secs(120);
 
 struct Rig {
     host: Arc<JsHost>,
@@ -82,6 +83,19 @@ impl Rig {
             .await
             .unwrap_or_else(|e| panic!("{id}: {e}"));
         v.json().to_owned()
+    }
+
+    /// Asks until the answer is this one.
+    async fn until(&self, id: &str, want: &str) {
+        let end = Instant::now() + SOON;
+        loop {
+            let is = self.ok(id, "[]").await;
+            if is == want {
+                return;
+            }
+            assert!(Instant::now() < end, "{id} is {is}, never {want}");
+            sleep(Duration::from_millis(5)).await;
+        }
     }
 
     fn logged(&self, text: &str) -> bool {
@@ -306,8 +320,10 @@ const LOOP: &str = r#"(function () {
   H.register("st.sync", function* () { yield "a"; yield "b"; }, "stream");
   H.register("st.fails", async function* () { yield 1; throw Object.assign(new Error("stream broke"), { code: "broken" }); }, "stream");
   H.register("st.wrong", () => 5, "stream");
-  H.register("c.wait", async function () { await new Promise((r) => this.signal.addEventListener("abort", () => { aborted++; r(); })); });
+  let waits = 0;
+  H.register("c.wait", async function () { waits++; await new Promise((r) => this.signal.addEventListener("abort", () => { aborted++; r(); })); });
   H.register("c.seen", () => [closed, aborted]);
+  H.register("c.waits", () => waits);
 })()"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -374,17 +390,13 @@ async fn a_caller_that_leaves_cancels_the_javascript() {
     let waiting = r
         .registry
         .invoke(Ctx::default(), "c.wait", Payload::no_args());
-    assert!(
-        timeout(Duration::from_millis(50), waiting).await.is_err(),
-        "it waits"
-    );
-    for _ in 0..200 {
-        if r.ok("c.seen", "[]").await == "[1,1]" {
-            return;
-        }
-        sleep(Duration::from_millis(5)).await;
+    // The caller leaves when the function waits, and not before it has begun.
+    let begun = r.until("c.waits", "1");
+    tokio::select! {
+        done = waiting => panic!("it did not wait: {done:?}"),
+        () = begun => {}
     }
-    panic!("closed and aborted: {}", r.ok("c.seen", "[]").await);
+    r.until("c.seen", "[1,1]").await;
 }
 
 const SIGNAL: &str = r#"
@@ -552,7 +564,8 @@ fn server() -> String {
                     }
                     "/bytes" => ("200 OK", "", vec![0, 255, 7]),
                     "/moved" => ("302 Found", "Location: /bytes\r\n", Vec::new()),
-                    "/hang" => return std::thread::sleep(Duration::from_secs(2)),
+                    // Until the other side hangs up.
+                    "/hang" => return drop(input.read(&mut [0])),
                     _ => ("404 Not Found", "", Vec::new()),
                 };
                 let mut stream = stream;
@@ -649,9 +662,12 @@ async fn an_idle_host_drops_its_cycles() {
         rig.call("m.gone", "[]").await.expect("a value").json(),
         "false"
     );
-    sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        rig.call("m.gone", "[]").await.expect("a value").json(),
-        "true"
-    );
+    // Each question makes it busy again, so it has more time after each.
+    for n in 1..=8 {
+        sleep(Duration::from_millis(1500) * n).await;
+        if rig.ok("m.gone", "[]").await == "true" {
+            return;
+        }
+    }
+    panic!("the cycle is still there");
 }

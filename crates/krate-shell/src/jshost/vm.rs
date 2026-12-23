@@ -858,9 +858,11 @@ mod tests {
 
     #[test]
     fn cleaning_waits_for_a_quiet_host() {
-        let (mut idle, now) = (Idle::default(), Instant::now());
-        assert_eq!((idle.wait(), idle.due(now + STEADY * 9)), (None, None));
+        let mut idle = Idle::default();
+        let never = idle.due(Instant::now() + STEADY * 9);
+        assert_eq!((idle.wait(), never), (None, None));
         idle.job();
+        let now = idle.call.expect("a call");
         assert_eq!(idle.due(now), None);
         assert_eq!(idle.due(now + QUIET * 2), Some(Clean::All));
         assert_eq!(idle.wait(), None, "one time is enough");

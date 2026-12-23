@@ -16,7 +16,8 @@ use krate_shell::scheme::{DEFAULT_CSP, DirAssets, Options, Server};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::timeout;
 
-const SOON: Duration = Duration::from_secs(5);
+/// Far more than anything here takes, also on a busy machine.
+const SOON: Duration = Duration::from_secs(120);
 
 fn registry(permissions: &[&str], list: Vec<Registration>) -> Arc<Registry> {
     let table: Arc<PermissionTable> = Arc::default();
