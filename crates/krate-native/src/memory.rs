@@ -336,8 +336,8 @@ pub fn profile(builder: Builder, options: &Options<'_>) -> Result<Report, Vec<Di
     let app = app::build(builder, &build)?;
     let program = (options.shell)(crate::release::parts(&app, &app.manifest)).map_err(failed)?;
     let window = Size {
-        width: app.manifest.window.width.into(),
-        height: app.manifest.window.height.into(),
+        width: app.manifest.window.width,
+        height: app.manifest.window.height,
     };
     let routes = routes(&app.dir.join("dist"));
     (options.log)("  measuring the app");

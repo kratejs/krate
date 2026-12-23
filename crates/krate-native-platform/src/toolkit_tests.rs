@@ -381,6 +381,7 @@ fn app(keep_alive: bool) -> App {
         memory: Default::default(),
         features: Default::default(),
         remote_port: None,
+        icon: None,
         extensions: false,
         keep_alive,
         agent: false,

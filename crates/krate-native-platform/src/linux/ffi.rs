@@ -185,6 +185,7 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_offscreen_window_new() -> Ptr;
     fn gtk_window_new(c_int) -> Ptr;
     fn gtk_window_set_title(Ptr, Str);
+    fn gtk_window_set_default_icon(Ptr);
     fn gtk_window_set_default_size(Ptr, c_int, c_int);
     fn gtk_window_resize(Ptr, c_int, c_int);
     fn gtk_print_settings_new() -> Ptr;

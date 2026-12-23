@@ -207,6 +207,9 @@ pub struct Options {
     pub keep_alive: bool,
     /// Starts without a dock icon and a menu bar. macOS only.
     pub agent: bool,
+    /// The PNG image of the app: on its windows, and in the dock when the
+    /// program is in no bundle.
+    pub icon: Option<Vec<u8>>,
     pub renderer: Renderer,
 }
 

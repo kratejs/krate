@@ -12,7 +12,7 @@
 mod deb;
 pub mod icons;
 pub mod linux;
-mod macos;
+pub(crate) mod macos;
 mod md5;
 pub mod meta;
 mod msix;

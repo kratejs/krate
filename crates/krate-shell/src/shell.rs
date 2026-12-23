@@ -10,7 +10,7 @@ use krate_native_platform::engine::DEFAULT_PORT;
 use krate_native_platform::{
     App, Desktop, Event, Handler, Options, Request, Response, ResponseFuture, WindowOptions,
 };
-use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
+use krate_native_proto::manifest::{MANIFEST_FILE, Manifest, check_icon};
 use krate_native_proto::permission::PermissionTable;
 use krate_native_proto::route::RouteMatcher;
 use tokio::runtime::Runtime;
@@ -586,6 +586,17 @@ fn remote_port(m: &Manifest, on: bool) -> Option<u16> {
     })
 }
 
+/// The image of the app. One that is of no use stops no app.
+fn icon(shell: &Shell) -> Option<Vec<u8>> {
+    let name = &*shell.manifest.icon;
+    if name.is_empty() {
+        return None;
+    }
+    let read = shell.files.read(name).map_err(|e| format!("icon: {e}"));
+    let read = read.and_then(|data| check_icon(name, &data).map(|()| data));
+    read.map_err(log).ok()
+}
+
 fn run_windows(
     runtime: &Runtime,
     shell: &Arc<Shell>,
@@ -625,6 +636,7 @@ fn run_windows(
         extensions: !m.extensions.is_empty(),
         keep_alive: m.window.keep_alive,
         agent: m.mac.as_ref().is_some_and(|mac| mac.agent),
+        icon: icon(shell),
         renderer,
     };
     let app = match backend {

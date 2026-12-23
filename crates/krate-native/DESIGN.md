@@ -311,7 +311,7 @@ the code of its stage.
 | `--doctor` probe | `shell/doctor.go`, `platform/probe` | doctor tests | partial (written, not tested) |
 | Memory profiles, idle trim, memory report | `internal/memory`, `memstat` | `NativeBudgetGUI`, `gui_mem_test` | partial (WebKit settings of the profiles) |
 | Crash reports | `crashreport`, `shell/crash.go` | `crashreport_test` | partial (`krate-shell/src/reports.rs`; fatal signals are tested with a real shell on Linux; the exception filter of Windows is only type-checked) |
-| CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | open |
+| CPU profile of a run (`KRATE_CPUPROFILE`) | `gohost.StartCPUProfileAt` | `NativeReleaseE2E*` | done for the Go host, which writes its own; the shell takes none |
 
 ### Host code
 
@@ -374,18 +374,18 @@ system yet.
 | Navigation lock | `platform/*/scheme*` | `GUINavigationLock` | partial (mac/win: CI; Linux done, `krate-native-platform/tests/it`) |
 | Release and restore of hidden windows | `platform/*/release*` | `GUIReleaseRestore` | partial (mac/win: CI; Linux done, `krate-native-platform/tests/it/views.rs`) |
 | Accessibility names | `platform/*/a11y*` | `WindowIsNamedByItsTitle`, `GUIUIAWindowAndWebview*` | open |
-| Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | open |
+| Window icon | `platform/linux/system.go` and others | `GUIWindowIcon` | done (`Options::icon`; on Linux read back from the window by hand) |
 | Missing runtime messages (WebView2, WebKitGTK) | `runtime_missing.go`, `lib.go` | `pure_test` | partial (written, not tested) |
 
 ### `krate native` commands
 
 | Command | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | done, without `--scriptc` |
+| `check` (placement, target limits, lean pages, `--scriptc`) | `internal/native/{placement,target,lean,sites}.go`, `runtimes` | `internal/native/*_test.go` | done (`--scriptc` in `src/host/coverage.rs`, tested with a stand-in and never with scriptc) |
 | `init` (`--go`) | `internal/native/scaffold` | `NativeInitThenBuild` | done (`src/scaffold.rs`) |
 | `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | done (`src/dev.rs`) |
 | `dev --debug-go`, `--debug-addr`, `--debug-config vscode` | `internal/build/nativedebug.go` | `native_debug_test` | done (`src/dev/debug.rs`, and `delve.rs` of the shell) |
-| The bundle that a dev run on macOS has, for notifications | `internal/build/nativedevbundle.go` | `nativedevbundle_test` | open; with step 10, which writes `Info.plist` |
+| The bundle that a dev run on macOS has, for notifications | `internal/build/nativedevbundle.go` | `nativedevbundle_test` | done (`src/dev/bundle.rs`; has not run on a Mac) |
 | `build` (`--out`, `--target`, `--shell`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | done (`src/app.rs`) |
 | Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | done |
 | Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | done (`gobind/`, `src/go.rs`) |
@@ -393,18 +393,18 @@ system yet.
 | Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | done (`src/capability.rs`) |
 | Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | done (`src/features.rs`) |
 | Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | written (`src/go/{toolchain,step}.rs`) |
-| Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | done (`src/release/runtimes.rs`); scriptc written and never run; `check --scriptc` open |
+| Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | done (`src/release/runtimes.rs`); scriptc written and never run |
 | `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | done (`src/release.rs`, `krate-native-embed`) |
 | App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | done (`src/app/icon.rs`) |
 | `test` | `internal/build/nativetest.go` | `RunNativeTestRunsNodeWithEnvironment` | done (`src/testing.rs`) |
-| `profile` (`--memory`, `--browser`, `--idle`) | `internal/build/nativeprofile.go`, `nativememory.go` | `native_memory_test` | open |
-| `package`: .app, .zip, .dmg, .pkg, universal, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | done (`src/package/macos.rs`), without MAS |
-| `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | done (`src/package/{windows,msix}.rs`), without the Store |
+| `profile` (`--memory`, `--browser`, `--idle`) | `internal/build/nativeprofile.go`, `nativememory.go` | `native_memory_test` | done (`src/memory.rs`, `krate-cli/src/native/profile.rs`) |
+| `package`: .app, .zip, .dmg, .pkg, universal, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | done (`src/package/{macos,store}.rs`) |
+| `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | done (`src/package/{windows,msix,store}.rs`) |
 | `package`: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `internal/native/pkg` | `LinuxTarGzAndDeb`, `FlatpakFinishArgsFollowPermissions` | done (`src/package/{linux,deb,rpm,sandbox}.rs`) |
-| `sign`, `notarize` | `internal/native/pkg` | `SignMacAppDeepSignsInnerFirst` | open |
-| `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
-| `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | dropped (section 6); the error for `native.plugins` is open |
-| `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | open |
+| `sign`, `notarize` | `internal/native/pkg` | `SignMacAppDeepSignsInnerFirst` | done (`src/package/sign.rs`); notarizing has never run, it needs an account |
+| `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | done (`src/package/update.rs`) |
+| `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | dropped (section 6); `native.plugins` is KR7256 |
+| `doctor` (`--json`) | `internal/native/doctor` | `doctor/*_test.go` | done (`src/doctor.rs`) |
 
 ### Go's end-to-end tests on the Rust shell (Linux, 2026-12-22)
 
@@ -672,7 +672,7 @@ needed so far, about six lines for ten.
 | 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
 | 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
 
-Steps 1 to 12 are done, but for what the feature table says of `dev`.
+All steps are done.
 
 How signing works (`src/package/{sign,store,update}.rs`): `package` writes the app as it is
 installed into `packages/<os>-<arch>` and makes everything else of that directory. `--sign`

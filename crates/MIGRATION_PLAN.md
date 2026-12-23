@@ -2736,15 +2736,17 @@ call for each link they make.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 
-**Status (2026-12-22):** in progress; the Go shell still ships. The inventory,
-the design and the state of every feature are in `crates/krate-native/DESIGN.md`.
+**Status (2026-12-23):** every command of `krate native` is in Rust, and the platform
+packages carry the Rust compiler and four Rust shells, for all seven platforms that Go
+had. Native plugins are dropped and the CI budgets are missing. The inventory, the
+design and the state of every feature are in `crates/krate-native/DESIGN.md`.
 The crates are `krate-native-proto` (wire format, manifest, permissions),
 `krate-native-platform` (windows and webviews) and `krate-shell`
 (the binary with the TypeScript host, host children and the SDK). The Linux
 layer uses GTK 3 and WebKitGTK 4.1, opened at run time, as the Go shell does;
 Windows uses WebView2 and macOS WKWebView, both through one tested core. The job
 `rust-native` opens real windows on all three systems.
-- **Status:** in progress. The feature table, crate layout and design decisions are in
+- **Design:** the feature table, crate layout and design decisions are in
   [crates/krate-native/DESIGN.md](krate-native/DESIGN.md), which replaces the
   outline below where they differ (GTK 3 with WebKitGTK 4.1 loaded at run time;
   Go host code stays supported, as a child process; Go plugins are dropped).

@@ -41,14 +41,16 @@ use block2::RcBlock;
 use bytes::Bytes;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType,
-    NSSharingServicePicker,
+    NSImage, NSSharingServicePicker,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
+use objc2_foundation::{
+    NSArray, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString, NSURL,
+};
 use objc2_web_kit::WKProcessPool;
 
 use self::scheme::Tasks;
@@ -267,6 +269,24 @@ impl AppDelegate {
     }
 }
 
+/// Shows an image in the dock and in the switcher of apps. An app in a bundle
+/// with an icon keeps that one.
+fn show_in_dock(app: &NSApplication, png: &[u8]) {
+    let bundle = NSBundle::mainBundle();
+    let named = ["CFBundleIconFile", "CFBundleIconName"].iter().any(|key| {
+        let key = NSString::from_str(key);
+        bundle.objectForInfoDictionaryKey(&key).is_some()
+    });
+    if named {
+        return;
+    }
+    match NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) {
+        // SAFETY: the image is one, which is all that the method asks for.
+        Some(image) => unsafe { app.setApplicationIconImage(Some(&image)) },
+        None => eprintln!("krate: the icon of the app is no usable PNG image"),
+    }
+}
+
 pub struct App(Rc<Core<Mac>>);
 
 impl App {
@@ -286,6 +306,9 @@ impl App {
         } else {
             NSApplicationActivationPolicy::Regular
         });
+        if let Some(png) = &options.icon {
+            show_in_dock(&app, png);
+        }
         let delegate = AppDelegate::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         system::watch(&delegate);

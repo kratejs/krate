@@ -525,6 +525,7 @@ fn main() {
             ..Features::default()
         },
         remote_port: None,
+        icon: Some(include_bytes!("data/icon.png").to_vec()),
         extensions: false,
         keep_alive: true,
         agent: false,

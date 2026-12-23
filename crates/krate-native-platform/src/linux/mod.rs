@@ -166,6 +166,12 @@ impl App {
                 ));
             }
         }
+        match options.icon.as_deref().map(clipboard::pixbuf) {
+            // SAFETY: GTK is initialized and takes a reference of its own.
+            Some(Ok(image)) => unsafe { (api.gtk.gtk_window_set_default_icon)(image.0) },
+            Some(Err(e)) => eprintln!("krate: the icon of the app: {e}"),
+            None => {}
+        }
         if let Some(port) = options.remote_port {
             serve_inspector(port);
         }

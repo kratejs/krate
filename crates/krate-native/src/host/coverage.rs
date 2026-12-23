@@ -198,9 +198,7 @@ mod tests {
             map: root.join("host.js.map"),
             registered: Vec::new(),
         };
-        let remark = |line, scope: &str, severity: &str| {
-            serde_json::json!({"code": "SC1", "severity": severity, "scope": scope, "file": root.join("host.js"), "line": line, "column": 1, "message": "no eval"})
-        };
+        let remark = |line, scope: &str, severity: &str| serde_json::json!({"code": "SC1", "severity": severity, "scope": scope, "file": root.join("host.js"), "line": line, "column": 1, "message": "no eval"});
         let all = [
             remark(1, "reached", "error"),
             remark(2, "", "warning"),

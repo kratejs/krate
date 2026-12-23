@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BLACK_BRUSH, BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
     GetStockObject, HBRUSH, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -32,6 +32,8 @@ pub const QUEUED: u32 = WM_APP + 1;
 
 const CLASS: PCWSTR = w!("KrateNativeWindow");
 const MESSAGE_CLASS: PCWSTR = w!("KrateNativeMessages");
+/// The number of the icon in a release.
+const ICON_RESOURCE: usize = 1;
 /// A system without a scale has this many dots per inch.
 const DPI: i32 = 96;
 
@@ -75,10 +77,32 @@ impl Extra {
     }
 }
 
-pub fn register_classes() -> Result<()> {
+/// The icon of the app in both sizes: the one a release has among its
+/// resources, or else the image beside the app. They stay as long as the class.
+fn icons(instance: HINSTANCE, png: Option<&[u8]>) -> [HICON; 2] {
+    [(SM_CXICON, SM_CYICON), (SM_CXSMICON, SM_CYSMICON)].map(|(x, y)| {
+        // SAFETY: these only read, and the number is that of a resource.
+        unsafe {
+            let (x, y) = (GetSystemMetrics(x), GetSystemMetrics(y));
+            let own = LoadImageW(
+                Some(instance),
+                PCWSTR(ICON_RESOURCE as *const u16),
+                IMAGE_ICON,
+                x,
+                y,
+                LR_DEFAULTCOLOR,
+            );
+            let own = own.ok().map(|h| HICON(h.0));
+            own.or_else(|| super::icon(png?, x)).unwrap_or_default()
+        }
+    })
+}
+
+pub fn register_classes(png: Option<&[u8]>) -> Result<()> {
     // SAFETY: the class structures are complete and are copied.
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
+        let [large, small] = icons(instance, png);
         for (name, procedure) in [
             (
                 CLASS,
@@ -91,6 +115,8 @@ pub fn register_classes() -> Result<()> {
                 lpfnWndProc: Some(procedure),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hIcon: large,
+                hIconSm: small,
                 lpszClassName: name,
                 // No background: the window paints only where no view is, so
                 // that resizing it does not flash.

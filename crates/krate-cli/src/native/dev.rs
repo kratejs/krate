@@ -12,9 +12,9 @@ use std::time::Instant;
 use krate_dev::{ConfigSnapshot, DevOptions, Exit};
 use krate_diag::console;
 use krate_native::app::{Build, Develop, Lookup};
-use krate_native::dev::Dev;
 use krate_native::dev::debug::{self, Delve};
 use krate_native::dev::shell::{Launch, Shell, Told};
+use krate_native::dev::{Dev, bundle};
 use serde_json::Value;
 
 use crate::cli::{
@@ -107,6 +107,17 @@ pub fn run(cli: &Cli) -> ExitCode {
         let env = delve.as_ref().map(Delve::env).unwrap_or_default();
         let (started, own, program) = (Instant::now(), session.clone(), program.clone());
         let product = dev.manifest().product_name;
+        // A Mac knows an app by the bundle it runs in.
+        let program = if cfg!(target_os = "macos") && browser.is_none() {
+            let dir = project.root.join(".krate/native/bundle");
+            let made = bundle::prepare(&dir, &program, &dev.manifest().app_id, &product);
+            made.unwrap_or_else(|e| {
+                krate_diag::errln!("{C_YELLOW}  ! no bundle for the dev run: {e}{C_RESET}");
+                program
+            })
+        } else {
+            program
+        };
         options.on_ready = Some(Box::new(move |server, site| {
             let launch = Launch {
                 browser,

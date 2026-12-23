@@ -250,6 +250,25 @@ pub fn info(m: &Meta) -> String {
     Value::Dict(out).plist()
 }
 
+/// `Info.plist` for a dev run, which is only there for the identifier.
+pub(crate) fn info_of_dev(id: &str, name: &str) -> String {
+    Value::Dict(vec![
+        ("CFBundleDevelopmentRegion", text("en")),
+        ("CFBundleExecutable", text(name)),
+        ("CFBundleIdentifier", text(id)),
+        ("CFBundleInfoDictionaryVersion", text("6.0")),
+        ("CFBundleName", text(name)),
+        ("CFBundleDisplayName", text(name)),
+        ("CFBundlePackageType", text("APPL")),
+        ("CFBundleShortVersionString", text("0.0.0")),
+        ("CFBundleVersion", text("0.0.0")),
+        ("LSMinimumSystemVersion", text(OLDEST)),
+        ("NSHighResolutionCapable", Value::Yes),
+        ("NSPrincipalClass", text("NSApplication")),
+    ])
+    .plist()
+}
+
 /// The bundle, with its own name first in every path.
 pub(super) fn bundle(making: &Making<'_>, payload: &Payload) -> Result<Tree> {
     let m = making.meta;

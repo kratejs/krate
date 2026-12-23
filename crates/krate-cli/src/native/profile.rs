@@ -153,7 +153,10 @@ fn cpu(cli: &Cli, project: &Project) -> ExitCode {
         "  use the app, then close its window (or press Ctrl-C) to write the profile"
     );
     if let Err(why) = follow(command) {
-        return fail("Profile error", format!("{}: {why}", made.program.display()));
+        return fail(
+            "Profile error",
+            format!("{}: {why}", made.program.display()),
+        );
     }
     let size = match keep(&own, &dest) {
         Ok(Some(size)) => size,

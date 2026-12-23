@@ -206,7 +206,7 @@ impl App {
             OleInitialize(None)?;
         }
         chrome::name_process(&options.app_id);
-        window::register_classes()?;
+        window::register_classes(options.icon.as_deref())?;
         MESSAGES.store(window::message_window()?.0.0 as isize, Ordering::Release);
         let queue = QUEUE
             .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))

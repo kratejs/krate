@@ -2,6 +2,7 @@
 //! and the shell runs its host code from an app directory that follows the
 //! edits.
 
+pub mod bundle;
 pub mod debug;
 pub mod shell;
 

@@ -241,7 +241,13 @@ impl Checker<'_> {
         let found = found.and_then(|line| line.split_whitespace().nth(2));
         let shown = path.display();
         let detail = found.map_or_else(|| shown.to_string(), |v| format!("{v} ({shown})"));
-        self.add("toolchain", "Go", Status::Ok, format!("{detail}; {why}"), "");
+        self.add(
+            "toolchain",
+            "Go",
+            Status::Ok,
+            format!("{detail}; {why}"),
+            "",
+        );
     }
 
     fn shell(&mut self) {
