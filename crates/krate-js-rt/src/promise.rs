@@ -216,6 +216,10 @@ impl<'g> Ctx<'g> {
                 if let Kind::Promise(promise) = &p.kind
                     && let (State::Failed(e), false) = (promise.state.get(), promise.handled.get())
                 {
+                    #[cfg(feature = "dom")]
+                    if !crate::dom::unhandled(self, V::Obj(p), e) {
+                        continue;
+                    }
                     let text = self.describe(e);
                     self.log(format!("Uncaught (in promise) {text}"));
                 }

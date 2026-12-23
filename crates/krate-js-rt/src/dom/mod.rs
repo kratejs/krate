@@ -37,6 +37,7 @@ macro_rules! props {
 mod document;
 mod editing;
 mod element;
+mod errors;
 mod events;
 mod exotic;
 mod nodes;
@@ -49,6 +50,7 @@ use element::*;
 use events::*;
 pub use events::{dispatch, fire, new_event};
 use nodes::*;
+pub(crate) use errors::{uncaught, unhandled};
 pub(crate) use window::install;
 
 /// Prototypes of the platform's objects.
@@ -76,9 +78,11 @@ pub enum H {
     Signal,
     Controller,
     Rect,
+    ErrorEvent,
+    RejectionEvent,
 }
 impl H {
-    pub const COUNT: usize = H::Rect as usize + 1;
+    pub const COUNT: usize = H::RejectionEvent as usize + 1;
 }
 
 pub enum HostKind<'g> {

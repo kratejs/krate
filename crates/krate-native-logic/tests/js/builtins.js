@@ -75,3 +75,89 @@ out('math', Math.round(-0.5), Math.round(2.5), Math.max(), Math.min(1, NaN), Mat
 const table = [{ n: -0, big: 1e21, small: 1.5e-9, on: !0, off: !1, no: null }, { "b c": "q\"\\\n\u0001 \u00e9 \ud83d\ude00", 2: `two`, 1: "one", a: [[], {}] }, { k: 1, k: 2 }];
 console.log(Object.is(table[0].n, -0), table[0].big, table[0].small, table[0].on, table[0].off, table[0].no);
 console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, Object.getPrototypeOf(table[2]) === Object.prototype);
+
+// Computed field names are evaluated once, where the class is.
+{
+  let made = 0;
+  const name = () => 'f' + ++made;
+  const C = class {
+    [name()] = 1;
+    static [name()] = 2;
+    [name() + 'm']() { return 'm'; }
+  };
+  const a = new C(), b = new C();
+  out('computed fields', made, Object.keys(a), Object.keys(b), Object.keys(C), a.f3m());
+  const o = { b() { return this._b; }, _b: { c: 42 }, d: null };
+  out('optional this', o?.b().c, (o?.b)().c, o.b?.().c, (o.b)?.().c, (o?.b)?.().c, o.d?.b(), (o.d?.b)?.());
+}
+
+// RegExp through the methods of strings, and its own.
+{
+  out('named', 'ab-cd'.replace(/(?<x>\w+)-(?<y>\w+)/, '$<y>-$<x> $2$1 $0 $3 $$ $& $<z>'), 'aXbXc'.split(/(x)/i), 'abc'.replace(/(b)/, '$10|$01'));
+  const m = /a(b)?/dg.exec('xxa');
+  out('indices', m.indices, m.index);
+  out('matchAll', [...'a1b2'.matchAll(/\d/g)].map((m) => m[0] + m.index), 'aaa'.replaceAll('a', 'b'), 'a.b'.search('.'), 'a.b'.search(/\./), 'a1'.match('\\d')[0]);
+  const re = { [Symbol.replace]: (s, r) => 'R:' + s + r, [Symbol.split]: (s, l) => ['S', s, l], [Symbol.search]: () => 7, [Symbol.match]: () => 'M' };
+  out('delegated', 'x'.replace(re, 'y'), 'x'.split(re, 2), 'x'.search(re), 'x'.match(re));
+  class Loud extends RegExp { exec(s) { const r = super.exec(s); if (r) r[0] = r[0].toUpperCase(); return r; } }
+  const l = new Loud('[a-c]', 'g');
+  out('subclass', l instanceof Loud, l instanceof RegExp, 'abcabc'.match(l), 'abz'.replace(l, '<$&>'), l.test('c'), l.source, l.flags, String(l));
+  out('species', 'a,b'.split(new Loud(',')), RegExp[Symbol.species] === RegExp);
+  let threw = '';
+  try { 'a'.matchAll(/a/); } catch (e) { threw = e.constructor.name; }
+  out('matchAll without g', threw, RegExp.escape ? 'has' : 'has');
+}
+
+// Object.
+{
+  const o = { __proto__: { up: 1 } };
+  const p = {};
+  p.__proto__ = o;
+  out('__proto__', o.__proto__.up, p.up, ({}).__proto__ === Object.prototype, Object.create(null).__proto__);
+  const g = {};
+  g.__defineGetter__('x', () => 5);
+  out('old accessors', g.x, typeof g.__lookupGetter__('x'), Object.keys(g));
+  out('tags', Object.prototype.toString.call(new Map()), Object.prototype.toString.call(1), Object.prototype.toString.call(new Date(0)), Object.prototype.toString.call(Promise.resolve()), Object.prototype.toString.call(new Set()), typeof Object.prototype.valueOf.call(true));
+  const f = Object.freeze({ a: 1 }), s = Object.seal({ a: 1 }), n = Object.preventExtensions({ a: 1 });
+  out('integrity', Object.isFrozen(f), Object.isFrozen(s), Object.isSealed(s), Object.isFrozen(n), Object.isSealed(n), Object.isFrozen(1));
+  let errors = [];
+  for (const fn of [() => Object.setPrototypeOf(n, {}), () => Object.setPrototypeOf({}, 1), () => Object.assign(null), () => Object.fromEntries(['ab'])]) {
+    try { fn(); errors.push('none'); } catch (e) { errors.push(e.constructor.name); }
+  }
+  out('refused', errors, Object.assign({}, 'hi'), Object.getOwnPropertyNames('hi'), Object.getPrototypeOf(1) === Number.prototype);
+  const shifting = { get a() { delete shifting.b; return 1; }, b: 2, c: 3 };
+  out('values', Object.values(shifting));
+}
+
+// Proxy.
+{
+  const log = [];
+  const { proxy, revoke } = Proxy.revocable({ a: 1 }, {});
+  out('revocable', proxy.a);
+  revoke();
+  try { proxy.a; } catch (e) { log.push(e.constructor.name); }
+  try { proxy.a = 1; } catch (e) { log.push(e.constructor.name); }
+  out('revoked', log);
+  class K {}
+  const target = [1, 2];
+  const array = new Proxy(target, {});
+  out('through', array instanceof Array, Array.isArray(array), new Proxy(new K(), {}) instanceof K, JSON.stringify(array), array.map((x) => x * 2), Object.keys(array));
+  const traps = new Proxy({}, {
+    getPrototypeOf: () => K.prototype,
+    defineProperty: (t, k, d) => (log.push('define ' + String(k)), Reflect.defineProperty(t, k, d)),
+    setPrototypeOf: () => false,
+    preventExtensions: (t) => (log.push('prevent'), Reflect.preventExtensions(t)),
+    isExtensible: (t) => (log.push('extensible'), Reflect.isExtensible(t)),
+  });
+  Object.defineProperty(traps, 'z', { value: 1, enumerable: true, configurable: true });
+  out('traps', traps instanceof K, Object.getPrototypeOf(traps) === K.prototype, Reflect.setPrototypeOf(traps, null), Object.isExtensible(traps));
+  Object.preventExtensions(traps);
+  out('trap log', log);
+  const Built = new Proxy(K, { construct: (t, args, nt) => ({ args, same: nt === Built }) });
+  const made = new Built(1, 2);
+  out('construct', made.args, made.same);
+  const seen = new Proxy({ get who() { return this.name; } }, {});
+  const child = Object.create(seen);
+  child.name = 'child';
+  out('receiver', child.who);
+}

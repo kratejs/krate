@@ -12,6 +12,9 @@ pub mod co;
 mod date;
 mod iterator;
 mod newer;
+mod array_api;
+mod proxy;
+mod object_api;
 #[cfg(feature = "doc")]
 pub mod doc_host;
 #[cfg(feature = "dom")]
@@ -22,6 +25,8 @@ pub mod ops;
 #[cfg(feature = "dom")]
 pub mod page;
 pub mod promise;
+mod promise_api;
+mod regexp_api;
 pub mod rt;
 pub mod text;
 pub mod value;

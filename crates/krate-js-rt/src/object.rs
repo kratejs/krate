@@ -417,7 +417,7 @@ pub enum IterState<'g> {
     List(Vec<V<'g>>, usize),
     /// Any object with `next`.
     Js(&'g Obj<'g>, V<'g>),
-    Matches(&'g Obj<'g>, &'g JsStr),
+    Matches(&'g Obj<'g>, &'g JsStr, u8),
     Helper(Box<crate::iterator::Helper<'g>>),
 }
 
@@ -438,7 +438,8 @@ pub enum Kind<'g> {
     Regex(Box<Regex>),
     Date(Cell<f64>),
     Iter(RefCell<IterState<'g>>),
-    Proxy(&'g Obj<'g>, &'g Obj<'g>),
+    /// The target and the handler, which revoking replaces.
+    Proxy(&'g Obj<'g>, Cell<&'g Obj<'g>>),
     /// A primitive in an object.
     Boxed(V<'g>),
     Co(Box<crate::co::Co<'g>>),
@@ -509,13 +510,14 @@ impl<'g> Trace<'g> for Obj<'g> {
                     t.obj(o);
                     t.value(*n);
                 }
-                IterState::Matches(o, s) => {
+                IterState::Matches(o, s, _) => {
                     t.obj(o);
                     t.str(s);
                 }
                 IterState::Helper(h) => h.trace(t),
             },
             Kind::Proxy(a, b) => {
+                let b = b.get();
                 t.obj(a);
                 t.obj(b);
             }
@@ -760,9 +762,10 @@ impl<'g> crate::rt::Ctx<'g> {
             if o.is_exotic() {
                 if let Kind::Proxy(target, handler) = &o.kind {
                     self.check_stack()?;
+                    let handler = handler.get();
                     let trap = self.get_named(V::Obj(handler), "get")?;
                     if trap.nullish() {
-                        return self.get_atom(V::Obj(target), a);
+                        return self.get_slow(v, target, a, None);
                     }
                     let key = self.atom_value(a);
                     return self.call(trap, V::Obj(handler), &[V::Obj(target), key, v]);
@@ -880,6 +883,7 @@ impl<'g> crate::rt::Ctx<'g> {
             if at.is_exotic() {
                 if let Kind::Proxy(target, handler) = &at.kind {
                     self.check_stack()?;
+                    let handler = handler.get();
                     let trap = self.get_named(V::Obj(handler), "set")?;
                     if trap.nullish() {
                         return self.set_atom(V::Obj(target), a, x);
@@ -1053,6 +1057,7 @@ impl<'g> crate::rt::Ctx<'g> {
 
     pub fn delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
         if let Kind::Proxy(target, handler) = &o.kind {
+            let handler = handler.get();
             let trap = self.get_named(V::Obj(handler), "deleteProperty")?;
             if trap.nullish() {
                 return self.delete(target, a);
@@ -1094,6 +1099,7 @@ impl<'g> crate::rt::Ctx<'g> {
 
     pub fn own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
         if let Kind::Proxy(target, handler) = &o.kind {
+            let handler = handler.get();
             let trap = self.get_named(V::Obj(handler), "getOwnPropertyDescriptor")?;
             if trap.nullish() {
                 return self.own(target, a);
@@ -1125,6 +1131,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let mut at = Some(o);
         while let Some(o) = at {
             if let Kind::Proxy(target, handler) = &o.kind {
+                let handler = handler.get();
                 let trap = self.get_named(V::Obj(handler), "has")?;
                 if trap.nullish() {
                     return self.has(target, a);
@@ -1144,6 +1151,7 @@ impl<'g> crate::rt::Ctx<'g> {
     /// The own names in the order of the language, without private ones.
     pub fn own_keys(&'g self, o: &'g Obj<'g>) -> R<'g, Vec<Atom>> {
         if let Kind::Proxy(target, handler) = &o.kind {
+            let handler = handler.get();
             let trap = self.get_named(V::Obj(handler), "ownKeys")?;
             if trap.nullish() {
                 return self.own_keys(target);

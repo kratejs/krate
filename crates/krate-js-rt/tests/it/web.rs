@@ -244,3 +244,8 @@ fn what_the_parts_keep_survives_a_collection_after_each_task() {
         );
     }
 }
+
+#[test]
+fn what_nobody_caught_reaches_the_window() {
+    check("errors");
+}

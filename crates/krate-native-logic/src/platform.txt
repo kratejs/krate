@@ -18,4 +18,4 @@ isNaN localStorage location matchMedia name navigator open opener origin outerHe
 outerWidth pageXOffset pageYOffset parent parseFloat parseInt performance postMessage
 print prompt queueMicrotask removeEventListener reportError requestAnimationFrame
 requestIdleCallback screen screenX screenY scroll scrollBy scrollTo scrollX scrollY self
-sessionStorage setInterval setTimeout status stop structuredClone top undefined window
+sessionStorage setInterval setTimeout status stop structuredClone top undefined window ErrorEvent PromiseRejectionEvent onerror onunhandledrejection

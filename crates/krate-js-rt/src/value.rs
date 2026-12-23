@@ -157,6 +157,14 @@ pub struct Builder {
     wide: Vec<u16>,
 }
 
+impl Text {
+    pub fn from_units(units: &[u16]) -> Text {
+        let mut b = Builder::default();
+        b.units(units);
+        b.finish()
+    }
+}
+
 impl Builder {
     pub fn str(&mut self, s: &str) {
         if self.wide.is_empty() && s.is_ascii() {

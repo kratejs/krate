@@ -1,6 +1,9 @@
 //! The built-ins of the language that the scripts of Krate sites use.
 
 use crate::co::In;
+use crate::object_api::{self, to_object};
+use crate::regexp_api;
+use crate::array_api;
 use crate::object::{
     ACC, C, DEFAULT, E, HIDDEN, IterState, Kind, Obj, Prop, Regex, Table, W,
 };
@@ -9,7 +12,7 @@ use crate::text;
 use crate::value::*;
 use std::cell::{Cell, RefCell};
 
-type List = &'static [FnInfo];
+pub(crate) type List = &'static [FnInfo];
 
 macro_rules! methods {
     ($($name:literal $len:literal |$cx:ident, $this:tt, $args:tt| $body:expr;)*) => {
@@ -190,10 +193,34 @@ impl<'g> Ctx<'g> {
         V::Obj(o)
     }
 
-    fn define_from(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, ()> {
+    pub(crate) fn define_from(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, ()> {
         let V::Obj(d) = d else {
             return self.type_error("Property description must be an object");
         };
+        if let Some((target, trap)) = self.trap(o, "defineProperty")? {
+            let Some((handler, trap)) = trap else {
+                return self.define_from(target, a, V::Obj(d));
+            };
+            let key = self.atom_value(a);
+            let ok = self.call(trap, handler, &[V::Obj(target), key, V::Obj(d)])?;
+            if !ok.truthy() {
+                return self.type_error("'defineProperty' on proxy: trap returned falsish");
+            }
+            // The trap may not claim what the target cannot have.
+            let lasting = self.has(d, self.atom("configurable"))?
+                && !self.get_named(V::Obj(d), "configurable")?.truthy();
+            let allowed = match self.own(target, a)? {
+                None => !lasting && self.extensible(target)?,
+                Some(old) if old.flags() & C == 0 => {
+                    !self.has(d, self.atom("configurable"))? || lasting
+                }
+                Some(_) => !lasting,
+            };
+            if !allowed {
+                return self.type_error("'defineProperty' on proxy: the target does not allow it");
+            }
+            return Ok(());
+        }
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
         if old.is_none() && o.fixed.get() {
@@ -255,7 +282,7 @@ static ARRAY: List = methods! {
         let n = a.borrow().len();
         let (from, to) = (cx.relative(arg(args, 0), n, 0)?, cx.relative(arg(args, 1), n, n)?);
         let list = a.borrow().get(from..to.max(from)).unwrap_or(&[]).to_vec();
-        Ok(cx.array(list))
+        array_api::made(cx, this, list)
     };
     "splice" 2 |cx, this, args| cx.writing(this, |a| {
         let n = a.borrow().len();
@@ -266,7 +293,7 @@ static ARRAY: List = methods! {
             _ => (cx.to_num(args[1])?.max(0.0) as usize).min(n - from),
         };
         let gone = a.borrow_mut().splice(from..from + count, args.get(2..).unwrap_or(&[]).iter().copied()).collect();
-        Ok(cx.array(gone))
+        array_api::made(cx, this, gone)
     });
     "concat" 1 |cx, this, args| {
         // Holes stay holes.
@@ -277,7 +304,7 @@ static ARRAY: List = methods! {
                 v => out.push(*v),
             }
         }
-        Ok(cx.array(out))
+        array_api::made(cx, this, out)
     };
     "map" 1 |cx, this, args| {
         let mut out = Vec::new();
@@ -286,12 +313,12 @@ static ARRAY: List = methods! {
         if out.len() < n {
             out.resize(n, V::Empty);
         }
-        Ok(cx.array(out))
+        array_api::made(cx, this, out)
     };
     "filter" 1 |cx, this, args| {
         let mut out = Vec::new();
         cx.each(this, args, |_, x, r| { if r.truthy() { out.push(x) } false })?;
-        Ok(cx.array(out))
+        array_api::made(cx, this, out)
     };
     "forEach" 1 |cx, this, args| cx.each(this, args, |_, _, _| false).map(|_| V::Undef);
     "some" 1 |cx, this, args| {
@@ -339,7 +366,14 @@ static ARRAY: List = methods! {
         cx.joining.borrow_mut().pop();
         out
     };
-    "toString" 0 |cx, this, _| cx.call_named(this, "join", &[]);
+    "toString" 0 |cx, this, _| {
+        let join = cx.get_named(this, "join")?;
+        if join.obj().is_some_and(|f| f.func().is_some()) {
+            cx.call(join, this, &[])
+        } else {
+            object_api::tag(cx, this)
+        }
+    };
     "reverse" 0 |cx, this, _| cx.writing(this, |a| {
         a.borrow_mut().reverse();
         Ok(this)
@@ -350,18 +384,18 @@ static ARRAY: List = methods! {
         Ok(this)
     });
     "toSorted" 1 |cx, this, args| {
-        let sorted = sort(cx, cx.list(this)?, arg(args, 0))?;
+        let sorted = sort(cx, cx.array_like(this)?, arg(args, 0))?;
         Ok(cx.array(sorted))
     };
     "reduce" 1 |cx, this, args| reduce(cx, this, args, false);
     "reduceRight" 1 |cx, this, args| reduce(cx, this, args, true);
     "toReversed" 0 |cx, this, _| {
-        let mut list = cx.list(this)?;
+        let mut list = cx.array_like(this)?;
         list.reverse();
         Ok(cx.array(list))
     };
     "toSpliced" 2 |cx, this, args| {
-        let mut list = cx.list(this)?;
+        let mut list = cx.array_like(this)?;
         let n = list.len();
         let from = cx.relative(arg(args, 0), n, 0)?;
         let count = match args.len() {
@@ -373,7 +407,7 @@ static ARRAY: List = methods! {
         Ok(cx.array(list))
     };
     "with" 2 |cx, this, args| {
-        let mut list = cx.list(this)?;
+        let mut list = cx.array_like(this)?;
         let n = cx.to_num(arg(args, 0))?.trunc();
         let i = if n < 0.0 { list.len() as f64 + n } else if n.is_nan() { 0.0 } else { n };
         if !(0.0..list.len() as f64).contains(&i) {
@@ -425,14 +459,14 @@ static ARRAY: List = methods! {
         let depth = if args.is_empty() { 1.0 } else { cx.to_num(args[0])? };
         let mut out = Vec::new();
         flatten(cx, this, depth, &mut out)?;
-        Ok(cx.array(out))
+        array_api::made(cx, this, out)
     };
     "flatMap" 1 |cx, this, args| {
         let mut list = Vec::new();
         cx.each(this, args, |_, _, r| { list.push(r); false })?;
         let mut out = Vec::new();
         flatten(cx, cx.array(list), 1.0, &mut out)?;
-        Ok(cx.array(out))
+        array_api::made(cx, this, out)
     };
     "keys" 0 |cx, this, _| iterate(cx, this, 0);
     "values" 0 |cx, this, _| iterate(cx, this, 1);
@@ -588,7 +622,7 @@ fn units<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g JsStr> {
     cx.to_js(v)
 }
 
-fn sub<'g>(cx: Cx<'g>, s: &'g JsStr, from: usize, to: usize) -> V<'g> {
+pub(crate) fn sub<'g>(cx: Cx<'g>, s: &'g JsStr, from: usize, to: usize) -> V<'g> {
     let to = to.min(s.len());
     if from >= to {
         return cx.str("");
@@ -620,6 +654,24 @@ fn search(s: &JsStr, x: &JsStr, from: usize) -> Option<usize> {
         .map(|i| i + from)
 }
 
+/// The index `v` names, or `None` for one before the start.
+fn position<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Option<usize>> {
+    let n = cx.to_num(v)?.trunc();
+    Ok(if n.is_nan() {
+        Some(0)
+    } else {
+        (n >= 0.0).then_some(n as usize)
+    })
+}
+
+/// The argument of `includes` and the like, which is no regular expression.
+fn needle<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g JsStr> {
+    if regexp_api::is_regexp(cx, v)? {
+        return cx.type_error("the argument must not be a regular expression");
+    }
+    cx.to_js(v)
+}
+
 fn is_regex<'g>(v: V<'g>) -> Option<&'g Obj<'g>> {
     v.obj().filter(|o| matches!(o.kind, Kind::Regex(_)))
 }
@@ -628,35 +680,17 @@ fn regex_flag(o: &Obj<'_>, f: char) -> bool {
     matches!(&o.kind, Kind::Regex(r) if r.flags.contains(f))
 }
 
-/// `$1`, `$&` and `$$` in a replacement.
-fn expand(out: &mut Builder, by: &[u16], s: &[u16], at: usize, groups: &[Option<Vec<u16>>]) {
-    let whole = groups[0].as_deref().unwrap_or(&[]);
-    let mut i = 0;
-    while i < by.len() {
-        let next = by.get(i + 1).copied().unwrap_or(0) as u8;
-        if by[i] != b'$' as u16 {
-            out.units(&by[i..=i]);
-            i += 1;
-            continue;
-        }
-        i += 2;
-        match next {
-            b'$' => out.str("$"),
-            b'&' => out.units(whole),
-            b'`' => out.units(&s[..at]),
-            b'\'' => out.units(&s[(at + whole.len()).min(s.len())..]),
-            b'1'..=b'9' if groups.len() > (next - b'0') as usize => {
-                out.units(groups[(next - b'0') as usize].as_deref().unwrap_or(&[]));
-            }
-            _ => {
-                out.str("$");
-                i -= 1;
-            }
-        }
-    }
-}
-
 fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
+    if this.nullish() {
+        return cx.type_error("replace called on null or undefined");
+    }
+    if all {
+        regexp_api::needs_global(cx, arg(args, 0))?;
+    }
+    let (from, to) = (arg(args, 0), Some(arg(args, 1)));
+    if let Some(r) = regexp_api::delegate(cx, this, from, cx.names.replace, to)? {
+        return Ok(r);
+    }
     let s = units(cx, this)?;
     let by = arg(args, 1);
     let call = cx.type_of(by) == "function";
@@ -668,7 +702,7 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
     let su = s.units();
     let mut out = Builder::default();
     let mut done = 0;
-    let mut one = |at: usize, groups: Vec<V<'g>>| -> R<'g, ()> {
+    let mut one = |at: usize, groups: Vec<V<'g>>, named: V<'g>| -> R<'g, ()> {
         let len = match groups[0] {
             V::Str(m) => m.len(),
             _ => 0,
@@ -682,14 +716,16 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
             let r = cx.call(by, V::Undef, &a)?;
             out.js(cx.to_js(r)?);
         } else if let Some(by) = &by_text {
-            let groups: Vec<_> = groups
-                .iter()
-                .map(|g| match g {
-                    V::Str(s) => Some(s.units().into_owned()),
-                    _ => None,
-                })
-                .collect();
-            expand(&mut out, by, &su, at, &groups);
+            if by.contains(&u16::from(b'$')) {
+                let matched = match groups[0] {
+                    V::Str(m) => m.units(),
+                    _ => Default::default(),
+                };
+                let captures = &groups[1..];
+                regexp_api::substitute(cx, &mut out, by, &su, at, &matched, captures, named)?;
+            } else {
+                out.units(by);
+            }
         }
         Ok(())
     };
@@ -702,7 +738,8 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
             let groups = cx.list(V::Obj(m))?;
             let at = cx.get_named(V::Obj(m), "index")?;
             let empty = matches!(groups[0], V::Str(g) if g.is_empty());
-            one(cx.to_num(at)? as usize, groups)?;
+            let named = cx.get_named(V::Obj(m), "groups")?;
+            one(cx.to_num(at)? as usize, groups, named)?;
             if !global {
                 break;
             }
@@ -714,7 +751,7 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
         let x = cx.to_js(arg(args, 0))?;
         let mut from = 0;
         while let Some(i) = search(s, x, from) {
-            one(i, vec![V::Str(x)])?;
+            one(i, vec![V::Str(x)], V::Undef)?;
             if !all {
                 break;
             }
@@ -780,6 +817,23 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
         )?;
     }
     cx.set_named(out, "groups", groups)?;
+    if r.flags.contains('d') {
+        let pair = |g: Option<std::ops::Range<usize>>| {
+            g.map_or(V::Undef, |g| {
+                cx.array(vec![V::Num(g.start as f64), V::Num(g.end as f64)])
+            })
+        };
+        let indices = cx.array(m.groups().map(pair).collect());
+        let mut named = V::Undef;
+        for (name, g) in m.named_groups() {
+            if named.nullish() {
+                named = V::Obj(cx.alloc(None, Kind::Plain));
+            }
+            cx.set_named(named, name, pair(g))?;
+        }
+        cx.set_named(indices, "groups", named)?;
+        cx.set_named(out, "indices", indices)?;
+    }
     Ok(out)
 }
 
@@ -863,13 +917,12 @@ static STRING: List = methods! {
     "valueOf" 0 |cx, this, _| this_value(cx, this, "string", "String");
     "charCodeAt" 1 |cx, this, args| {
         let s = units(cx, this)?;
-        let i = cx.to_num(arg(args, 0))?;
-        num(s.unit(if i.is_nan() { 0 } else { i as usize }).map_or(f64::NAN, f64::from))
+        num(position(cx, arg(args, 0))?.and_then(|i| s.unit(i)).map_or(f64::NAN, f64::from))
     };
     "codePointAt" 1 |cx, this, args| {
         let s = units(cx, this)?;
-        let i = cx.to_num(arg(args, 0))? as usize;
-        let u: Vec<u16> = [s.unit(i), s.unit(i + 1)].into_iter().flatten().collect();
+        let Some(i) = position(cx, arg(args, 0))? else { return Ok(V::Undef) };
+        let u: Vec<u16> = [s.unit(i), s.unit(i.saturating_add(1))].into_iter().flatten().collect();
         Ok(match char::decode_utf16(u).next() {
             Some(Ok(c)) => V::Num(c as u32 as f64),
             Some(Err(e)) => V::Num(e.unpaired_surrogate() as f64),
@@ -877,8 +930,9 @@ static STRING: List = methods! {
         })
     };
     "charAt" 1 |cx, this, args| {
-        let i = cx.to_num(arg(args, 0))? as usize;
-        Ok(units(cx, this)?.unit(i).map_or_else(|| cx.str(""), |u| cx.unit_str(u)))
+        let s = units(cx, this)?;
+        let u = position(cx, arg(args, 0))?.and_then(|i| s.unit(i));
+        Ok(u.map_or_else(|| cx.str(""), |u| cx.unit_str(u)))
     };
     "at" 1 |cx, this, args| {
         let s = units(cx, this)?;
@@ -892,20 +946,32 @@ static STRING: List = methods! {
     };
     "lastIndexOf" 1 |cx, this, args| {
         let (s, x) = (units(cx, this)?.units(), cx.to_js(arg(args, 0))?.units());
-        if x.is_empty() {
-            return num(s.len() as f64);
-        }
-        num(s.windows(x.len()).rposition(|w| *w == *x).map_or(-1.0, |i| i as f64))
+        // What is no number is the end.
+        let n = cx.to_num(arg(args, 1))?;
+        let last = if n.is_nan() { s.len() } else { n.max(0.0) as usize };
+        let Some(end) = s.len().checked_sub(x.len()) else { return num(-1.0) };
+        let found = (0..=end.min(last)).rev().find(|i| s[*i..].starts_with(&x));
+        num(found.map_or(-1.0, |i| i as f64))
     };
-    "includes" 1 |cx, this, args| boolean(search(units(cx, this)?, cx.to_js(arg(args, 0))?, 0).is_some());
+    "includes" 1 |cx, this, args| {
+        let s = units(cx, this)?;
+        let x = needle(cx, arg(args, 0))?;
+        let from = position(cx, arg(args, 1))?.unwrap_or(0).min(s.len());
+        boolean(search(s, x, from).is_some())
+    };
     "startsWith" 1 |cx, this, args| {
-        let (s, x) = (units(cx, this)?.units(), cx.to_js(arg(args, 0))?.units());
-        let from = cx.to_num(arg(args, 1))?.max(0.0) as usize;
-        boolean(s.get(from..).is_some_and(|s| s.starts_with(&x)))
+        let s = units(cx, this)?.units();
+        let x = needle(cx, arg(args, 0))?.units();
+        let from = position(cx, arg(args, 1))?.unwrap_or(0);
+        boolean(s.get(from.min(s.len())..).is_some_and(|s| s.starts_with(&x)))
     };
     "endsWith" 1 |cx, this, args| {
-        let (s, x) = (units(cx, this)?.units(), cx.to_js(arg(args, 0))?.units());
-        let to = cx.relative(arg(args, 1), s.len(), s.len())?;
+        let s = units(cx, this)?.units();
+        let x = needle(cx, arg(args, 0))?.units();
+        let to = match arg(args, 1) {
+            V::Undef => s.len(),
+            v => position(cx, v)?.unwrap_or(0).min(s.len()),
+        };
         boolean(s[..to].ends_with(&x))
     };
     "slice" 2 |cx, this, args| {
@@ -932,6 +998,7 @@ static STRING: List = methods! {
     "repeat" 1 |cx, this, args| {
         let s = units(cx, this)?;
         let n = cx.to_num(arg(args, 0))?;
+        let n = if n.is_nan() { 0.0 } else { n.trunc() };
         if n < 0.0 || !n.is_finite() {
             return cx.range_error("Invalid count value");
         }
@@ -950,6 +1017,9 @@ static STRING: List = methods! {
         num(key(&a).cmp(&key(&b)) as i8 as f64)
     };
     "split" 2 |cx, this, args| {
+        if let Some(r) = regexp_api::delegate(cx, this, arg(args, 0), cx.names.split, Some(arg(args, 1)))? {
+            return Ok(r);
+        }
         let s = units(cx, this)?;
         let limit = if matches!(arg(args, 1), V::Undef) { usize::MAX } else { cx.to_num(args[1])? as usize };
         let mut out = Vec::new();
@@ -990,10 +1060,16 @@ static STRING: List = methods! {
     "replace" 2 |cx, this, args| replace(cx, this, args, false);
     "replaceAll" 2 |cx, this, args| replace(cx, this, args, true);
     "match" 1 |cx, this, args| {
+        if let Some(r) = regexp_api::delegate(cx, this, arg(args, 0), cx.names.match_, None)? {
+            return Ok(r);
+        }
         let s = units(cx, this)?;
         let re = match is_regex(arg(args, 0)) {
             Some(r) => r,
-            None => match cx.regex(&cx.to_string(arg(args, 0))?, "")? {
+            None => match cx.regex(&match arg(args, 0) {
+                V::Undef => String::new(),
+                p => cx.to_string(p)?,
+            }, "")? {
                 V::Obj(o) => o,
                 _ => return Ok(V::Null),
             },
@@ -1002,7 +1078,7 @@ static STRING: List = methods! {
             return regex_exec(cx, re, s);
         }
         cx.set_named(V::Obj(re), "lastIndex", V::Num(0.0))?;
-        let mut it = IterState::Matches(re, s);
+        let mut it = IterState::Matches(re, s, regexp_api::GLOBAL);
         let mut out = Vec::new();
         while let Some(m) = cx.step(&mut it)? {
             out.push(cx.index(m, V::Num(0.0))?);
@@ -1010,15 +1086,48 @@ static STRING: List = methods! {
         Ok(if out.is_empty() { V::Null } else { cx.array(out) })
     };
     "matchAll" 1 |cx, this, args| {
-        let Some(re) = is_regex(arg(args, 0)) else { return cx.type_error("matchAll needs a regular expression") };
-        let Kind::Regex(r) = &re.kind else { return Ok(V::Undef) };
-        let V::Obj(copy) = cx.regex(&r.source, &r.flags)? else { return Ok(V::Undef) };
-        Ok(cx.iter_object(IterState::Matches(copy, units(cx, this)?)))
+        let pattern = arg(args, 0);
+        regexp_api::needs_global(cx, pattern)?;
+        if let Some(r) = regexp_api::delegate(cx, this, pattern, cx.names.match_all, None)? {
+            return Ok(r);
+        }
+        let s = units(cx, this)?;
+        // A string is a pattern, and the copy starts where the expression is.
+        let (re, at) = match is_regex(pattern) {
+            Some(re) => {
+                let Kind::Regex(r) = &re.kind else { return Ok(V::Undef) };
+                (cx.regex(&r.source, &r.flags)?, cx.get_named(pattern, "lastIndex")?)
+            }
+            None => {
+                let text = match pattern {
+                    V::Undef => String::new(),
+                    p => cx.to_string(p)?,
+                };
+                (cx.regex(&text, "g")?, V::Num(0.0))
+            }
+        };
+        let V::Obj(copy) = re else { return Ok(V::Undef) };
+        cx.set_named(re, "lastIndex", at)?;
+        let how = if regex_flag(copy, 'u') || regex_flag(copy, 'v') {
+            regexp_api::GLOBAL | regexp_api::UNICODE
+        } else {
+            regexp_api::GLOBAL
+        };
+        Ok(cx.match_iterator(IterState::Matches(copy, s, how)))
     };
     "search" 1 |cx, this, args| {
-        let Some(re) = is_regex(arg(args, 0)) else { return num(-1.0) };
-        let m = regex_exec(cx, re, units(cx, this)?)?;
-        if m.nullish() { num(-1.0) } else { cx.get_named(m, "index") }
+        let pattern = arg(args, 0);
+        if let Some(r) = regexp_api::delegate(cx, this, pattern, cx.names.search, None)? {
+            return Ok(r);
+        }
+        let s = units(cx, this)?;
+        let text = match pattern {
+            V::Undef => String::new(),
+            p => cx.to_string(p)?,
+        };
+        let re = cx.regex(&text, "")?;
+        let f = cx.get_atom(re, cx.names.search)?;
+        cx.call(f, re, &[V::Str(s)])
     };
     "normalize" 0 |cx, this, args| {
         use unicode_normalization::UnicodeNormalization as _;
@@ -1040,21 +1149,6 @@ static STRING: List = methods! {
         Ok(cx.str(&out))
     };
     "@@iterator" 0 |cx, this, _| Ok(cx.iter_object(IterState::Str(units(cx, this)?, 0)));
-};
-
-static REGEX: List = methods! {
-    "test" 1 |cx, this, args| {
-        let Some(re) = is_regex(this) else { return cx.type_error("not a regular expression") };
-        Ok(V::Bool(!regex_exec(cx, re, cx.to_js(arg(args, 0))?)?.nullish()))
-    };
-    "exec" 1 |cx, this, args| {
-        let Some(re) = is_regex(this) else { return cx.type_error("not a regular expression") };
-        regex_exec(cx, re, cx.to_js(arg(args, 0))?)
-    };
-    "toString" 0 |cx, this, _| match this {
-        V::Obj(Obj { kind: Kind::Regex(r), .. }) => Ok(cx.str(&format!("/{}/{}", r.source, r.flags))),
-        _ => Ok(cx.str("")),
-    };
 };
 
 fn table<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g RefCell<Table<'g>>> {
@@ -1144,10 +1238,13 @@ static SIZE: FnInfo = FnInfo::new("size", size, 0, FnKind::Arrow);
 static OBJECT: List = methods! {
     "hasOwnProperty" 1 |cx, this, args| {
         let a = cx.to_key(arg(args, 0))?;
-        boolean(match this { V::Obj(o) => cx.own(o, a)?.is_some(), _ => false })
+        let o = to_object(cx, this)?;
+        boolean(cx.own(o, a)?.is_some())
     };
-    "isPrototypeOf" 1 |_cx, this, args| {
-        let mut at = arg(args, 0).obj().and_then(|o| o.proto());
+    "isPrototypeOf" 1 |cx, this, args| {
+        let Some(v) = arg(args, 0).obj() else { return boolean(false) };
+        let this = V::Obj(to_object(cx, this)?);
+        let mut at = v.proto();
         while let Some(o) = at {
             if V::Obj(o).strict_eq(this) {
                 return boolean(true);
@@ -1158,37 +1255,12 @@ static OBJECT: List = methods! {
     };
     "propertyIsEnumerable" 1 |cx, this, args| {
         let a = cx.to_key(arg(args, 0))?;
-        boolean(match this { V::Obj(o) => cx.own(o, a)?.is_some_and(|p| p.flags() & E != 0), _ => false })
+        let o = to_object(cx, this)?;
+        boolean(cx.own(o, a)?.is_some_and(|p| p.flags() & E != 0))
     };
-    "valueOf" 0 |_cx, this, _| Ok(this);
+    "valueOf" 0 |cx, this, _| Ok(V::Obj(to_object(cx, this)?));
     "toLocaleString" 0 |cx, this, _| cx.call_named(this, "toString", &[]);
-    "toString" 0 |cx, this, _| {
-        let tag = match this {
-            V::Undef => "Undefined".to_string(),
-            V::Null => "Null".to_string(),
-            V::Obj(o) => match cx.get_atom(this, cx.names.to_string_tag)? {
-                V::Str(s) => s.utf8().into_owned(),
-                _ => match &o.kind {
-                    Kind::Array(_) => "Array",
-                    Kind::Func(_) => "Function",
-                    Kind::Error => "Error",
-                    Kind::Date(_) => "Date",
-                    Kind::Regex(_) => "RegExp",
-                    Kind::Map(_) => "Map",
-                    Kind::Set(_) => "Set",
-                    Kind::Promise(_) => "Promise",
-                    _ => "Object",
-                }.to_string(),
-            },
-            v => {
-                match cx.type_of(v) {
-                    "bigint" => "BigInt".to_string(),
-                    t => t[..1].to_uppercase() + &t[1..],
-                }
-            }
-        };
-        Ok(cx.str(&format!("[object {tag}]")))
-    };
+    "toString" 0 |cx, this, _| object_api::tag(cx, this);
 };
 
 fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
@@ -1206,10 +1278,21 @@ fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
     };
     let mut out = Vec::new();
     for a in cx.enum_keys(o)? {
+        if what == 0 {
+            out.push(cx.atom_value(a));
+            continue;
+        }
+        // A getter that ran may have taken a later one away or hidden it.
+        let x = match cx.own(o, a)? {
+            Some(p) if p.flags() & E != 0 => match p {
+                Prop::Data(x, _) => x.solid(),
+                Prop::Acc(..) => cx.get_atom(V::Obj(o), a)?,
+            },
+            _ => continue,
+        };
         out.push(match what {
-            0 => cx.atom_value(a),
-            1 => cx.get_atom(V::Obj(o), a)?,
-            _ => cx.array(vec![cx.atom_value(a), cx.get_atom(V::Obj(o), a)?]),
+            1 => x,
+            _ => cx.array(vec![cx.atom_value(a), x]),
         });
     }
     Ok(cx.array(out))
@@ -1220,9 +1303,16 @@ static OBJECT_STATIC: List = methods! {
     "values" 1 |cx, _, args| key_values(cx, arg(args, 0), 1);
     "entries" 1 |cx, _, args| key_values(cx, arg(args, 0), 2);
     "assign" 2 |cx, _, args| {
-        let to = arg(args, 0);
+        let to = V::Obj(to_object(cx, arg(args, 0))?);
         for from in args.iter().skip(1) {
-            if let V::Obj(o) = from {
+            if let V::Str(s) = from {
+                // The characters of a string are not in its shape.
+                for i in 0..s.len() {
+                    cx.set_index(to, V::Num(i as f64), s.unit(i).map_or(V::Undef, |u| cx.unit_str(u)))?;
+                }
+            }
+            if let V::Obj(_) = from {
+                let o = to_object(cx, *from)?;
                 for a in cx.own_keys(o)? {
                     if cx.own(o, a)?.is_some_and(|p| p.flags() & E != 0) {
                         let x = cx.get_atom(*from, a)?;
@@ -1249,12 +1339,9 @@ static OBJECT_STATIC: List = methods! {
         if arg(args, 0).obj().is_none() {
             return Ok(V::Obj(o));
         }
-        Ok(o.proto().map_or(V::Null, V::Obj))
+        Ok(cx.prototype_of(o)?.map_or(V::Null, V::Obj))
     };
-    "setPrototypeOf" 2 |cx, _, args| {
-        cx.set_proto(arg_obj(cx, args, 0)?, arg(args, 1).obj());
-        Ok(arg(args, 0))
-    };
+    "setPrototypeOf" 2 |cx, _, args| object_api::set_prototype_of(cx, arg(args, 0), arg(args, 1));
     "defineProperty" 3 |cx, _, args| {
         let a = cx.to_key(arg(args, 1))?;
         cx.define_from(arg_obj(cx, args, 0)?, a, arg(args, 2))?;
@@ -1265,12 +1352,12 @@ static OBJECT_STATIC: List = methods! {
         Ok(arg(args, 0))
     };
     "getOwnPropertyDescriptor" 2 |cx, _, args| {
-        let V::Obj(o) = arg(args, 0) else { return Ok(V::Undef) };
+        let o = to_object(cx, arg(args, 0))?;
         let a = cx.to_key(arg(args, 1))?;
         Ok(cx.own(o, a)?.map_or(V::Undef, |p| cx.descriptor(p)))
     };
     "getOwnPropertyDescriptors" 1 |cx, _, args| {
-        let (o, out) = (arg_obj(cx, args, 0)?, cx.object());
+        let (o, out) = (to_object(cx, arg(args, 0))?, cx.object());
         for a in cx.own_keys(o)? {
             if let Some(p) = cx.own(o, a)? {
                 cx.define(out, a, cx.descriptor(p), DEFAULT);
@@ -1279,30 +1366,55 @@ static OBJECT_STATIC: List = methods! {
         Ok(V::Obj(out))
     };
     "getOwnPropertyNames" 1 |cx, _, args| {
-        let keys = cx.own_keys(arg_obj(cx, args, 0)?)?;
+        let v = arg(args, 0);
+        if let V::Str(s) = v {
+            let mut names: Vec<V> = (0..s.len()).map(|i| cx.str(&i.to_string())).collect();
+            names.push(cx.str("length"));
+            return Ok(cx.array(names));
+        }
+        let keys = cx.own_keys(to_object(cx, v)?)?;
         Ok(cx.array(keys.into_iter().filter(|a| !a.is_symbol()).map(|a| cx.atom_value(a)).collect()))
     };
     "getOwnPropertySymbols" 1 |cx, _, args| {
-        let keys = cx.own_keys(arg_obj(cx, args, 0)?)?;
+        let keys = cx.own_keys(to_object(cx, arg(args, 0))?)?;
         Ok(cx.array(keys.into_iter().filter(|a| a.is_symbol()).map(V::Sym).collect()))
     };
     "hasOwn" 2 |cx, _, args| {
+        let o = to_object(cx, arg(args, 0))?;
         let a = cx.to_key(arg(args, 1))?;
-        boolean(cx.own(arg_obj(cx, args, 0)?, a)?.is_some())
+        boolean(cx.own(o, a)?.is_some())
     };
     "fromEntries" 1 |cx, _, args| {
         let out = cx.object();
-        for e in cx.list(arg(args, 0))? {
-            let a = cx.property_key(cx.index(e, V::Num(0.0))?)?;
-            cx.define(out, a, cx.index(e, V::Num(1.0))?, DEFAULT);
+        let mut it = cx.iter(arg(args, 0))?;
+        while let Some(e) = cx.step(&mut it)? {
+            let added = (|| {
+                if !matches!(e, V::Obj(_)) {
+                    return cx.type_error("an entry is not an object");
+                }
+                let k = cx.index(e, V::Num(0.0))?;
+                let x = cx.index(e, V::Num(1.0))?;
+                let a = cx.property_key(k)?;
+                cx.define(out, a, x, DEFAULT);
+                Ok(())
+            })();
+            if let Err(thrown) = added {
+                let e = cx.caught();
+                let _ = cx.close(&it);
+                cx.exc.set(e);
+                return Err(thrown);
+            }
         }
         Ok(V::Obj(out))
     };
     "freeze" 1 |cx, _, args| freeze(cx, args, W | C);
     "seal" 1 |cx, _, args| freeze(cx, args, C);
     "preventExtensions" 1 |cx, _, args| freeze(cx, args, 0);
-    "isFrozen" 1 |_cx, _, args| boolean(arg(args, 0).obj().is_none_or(|o| o.fixed.get()));
-    "isExtensible" 1 |_cx, _, args| boolean(arg(args, 0).obj().is_some_and(|o| !o.fixed.get()));
+    "isFrozen" 1 |cx, _, args| object_api::locked(cx, arg(args, 0), true);
+    "isExtensible" 1 |cx, _, args| match arg(args, 0) {
+        V::Obj(o) => boolean(cx.extensible(o)?),
+        _ => boolean(false),
+    };
 };
 
 fn define_all<'g>(cx: Cx<'g>, o: &'g Obj<'g>, d: &'g Obj<'g>) -> R<'g, ()> {
@@ -1329,7 +1441,13 @@ fn freeze<'g>(cx: Cx<'g>, args: &[V<'g>], without: u8) -> R<'g> {
                 }
             }
         }
-        o.fixed.set(true);
+        if matches!(o.kind, Kind::Proxy(..)) {
+            if !cx.prevent(o)? {
+                return cx.type_error("'preventExtensions' on proxy: trap returned falsish");
+            }
+        } else {
+            o.fixed.set(true);
+        }
     }
     Ok(arg(args, 0))
 }
@@ -1551,117 +1669,7 @@ static MATH: List = methods! {
     };
 };
 
-fn settled<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    // env: results, index, count left, promise, what to record.
-    let v = match env[4] {
-        V::Num(1.0) => outcome(cx, "fulfilled", "value", arg(args, 0)),
-        V::Num(2.0) => outcome(cx, "rejected", "reason", arg(args, 0)),
-        _ => arg(args, 0),
-    };
-    cx.set_index(env[0], env[1], v)?;
-    if let (V::Cell(left), V::Obj(p)) = (env[2], env[3]) {
-        let n = cx.to_num(left.v.get())? - 1.0;
-        left.v.set(V::Num(n));
-        if n == 0.0 {
-            cx.resolve(p, env[0]);
-        }
-    }
-    Ok(V::Undef)
-}
-fn outcome<'g>(cx: Cx<'g>, status: &str, name: &str, v: V<'g>) -> V<'g> {
-    let o = cx.object();
-    cx.define(o, cx.atom("status"), cx.str(status), DEFAULT);
-    cx.define(o, cx.atom(name), v, DEFAULT);
-    V::Obj(o)
-}
-static SETTLED: FnInfo = FnInfo::new("", settled, 1, FnKind::Arrow);
-
-fn all<'g>(cx: Cx<'g>, args: &[V<'g>], every: bool) -> R<'g> {
-    let list = cx.list(arg(args, 0))?;
-    let p = cx.promise();
-    let out = cx.array(vec![V::Undef; list.len()]);
-    if list.is_empty() {
-        cx.resolve(p, out);
-    }
-    let left = cx.var(V::Num(list.len() as f64));
-    let (_, no) = cx.resolvers(p);
-    for (i, v) in list.into_iter().enumerate() {
-        let env = |what: f64| [out, V::Num(i as f64), left, V::Obj(p), V::Num(what)];
-        let q = cx.promise_of(v);
-        if every {
-            cx.then(q, cx.func(&SETTLED, &env(0.0)), no);
-        } else {
-            cx.then(
-                q,
-                cx.func(&SETTLED, &env(1.0)),
-                cx.func(&SETTLED, &env(2.0)),
-            );
-        }
-    }
-    Ok(V::Obj(p))
-}
-
-fn finally<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    let r = cx.call(env[0], V::Undef, &[])?;
-    let p = cx.promise_of(r);
-    let last = cx.func(&PASS, &[arg(args, 0), env[1]]);
-    Ok(cx.then(p, last, V::Undef))
-}
-fn pass<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, _: &[V<'g>]) -> R<'g> {
-    if env[1].truthy() {
-        cx.throw(env[0])
-    } else {
-        Ok(env[0])
-    }
-}
-static FINALLY: FnInfo = FnInfo::new("", finally, 1, FnKind::Arrow);
-static PASS: FnInfo = FnInfo::new("", pass, 1, FnKind::Arrow);
-
-fn a_promise<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g Obj<'g>> {
-    match v {
-        V::Obj(o) if matches!(o.kind, Kind::Promise(_)) => Ok(o),
-        _ => cx.type_error("not a promise"),
-    }
-}
-
-static PROMISE: List = methods! {
-    "then" 2 |cx, this, args| Ok(cx.then(a_promise(cx, this)?, arg(args, 0), arg(args, 1)));
-    "catch" 1 |cx, this, args| Ok(cx.then(a_promise(cx, this)?, V::Undef, arg(args, 0)));
-    "finally" 1 |cx, this, args| {
-        let f = arg(args, 0);
-        let (ok, no) = (cx.func(&FINALLY, &[f, V::Bool(false)]), cx.func(&FINALLY, &[f, V::Bool(true)]));
-        Ok(cx.then(a_promise(cx, this)?, ok, no))
-    };
-};
-static PROMISE_STATIC: List = methods! {
-    "resolve" 1 |cx, _, args| Ok(V::Obj(cx.promise_of(arg(args, 0))));
-    "reject" 1 |cx, _, args| {
-        let p = cx.promise();
-        cx.settle(p, crate::promise::State::Failed(arg(args, 0)));
-        Ok(V::Obj(p))
-    };
-    "all" 1 |cx, _, args| all(cx, args, true);
-    "allSettled" 1 |cx, _, args| all(cx, args, false);
-    "race" 1 |cx, _, args| {
-        let p = cx.promise();
-        let (ok, no) = cx.resolvers(p);
-        for v in cx.list(arg(args, 0))? {
-            cx.then(cx.promise_of(v), ok, no);
-        }
-        Ok(V::Obj(p))
-    };
-    "withResolvers" 0 |cx, _, _| {
-        let p = cx.promise();
-        let (ok, no) = cx.resolvers(p);
-        let o = cx.object();
-        for (n, v) in [("promise", V::Obj(p)), ("resolve", ok), ("reject", no)] {
-            cx.define(o, cx.atom(n), v, DEFAULT);
-        }
-        Ok(V::Obj(o))
-    };
-};
-
-static ITERATOR: List = methods! {
+pub(crate) static ITERATOR: List = methods! {
     "next" 0 |cx, this, _| {
         let r = cx.step_object(this)?;
         Ok(cx.iter_result(r.unwrap_or_default(), r.is_none()))
@@ -1717,9 +1725,12 @@ static REFLECT: List = methods! {
         let a = cx.to_key(arg(args, 1))?;
         Ok(cx.own(o, a)?.map_or(V::Undef, |p| cx.descriptor(p)))
     };
-    "isExtensible" 1 |cx, _, args| boolean(!arg_obj(cx, args, 0)?.fixed.get());
+    "isExtensible" 1 |cx, _, args| boolean(cx.extensible(arg_obj(cx, args, 0)?)?);
     "preventExtensions" 1 |cx, _, args| {
-        arg_obj(cx, args, 0)?;
+        let o = arg_obj(cx, args, 0)?;
+        if matches!(o.kind, Kind::Proxy(..)) {
+            return boolean(cx.prevent(o)?);
+        }
         freeze(cx, args, 0)?;
         boolean(true)
     };
@@ -1730,21 +1741,7 @@ static REFLECT: List = methods! {
             V::Obj(p) => Some(p),
             _ => return cx.type_error("Object prototype may only be an Object or null"),
         };
-        if o.proto().map(std::ptr::from_ref) == proto.map(std::ptr::from_ref) {
-            return boolean(true);
-        }
-        let mut at = proto;
-        while let Some(p) = at {
-            if std::ptr::eq(p, o) {
-                return boolean(false);
-            }
-            at = p.proto();
-        }
-        if o.fixed.get() {
-            return boolean(false);
-        }
-        cx.set_proto(o, proto);
-        boolean(true)
+        boolean(cx.change_prototype(o, proto)?)
     };
     "get" 2 |cx, _, args| cx.index(arg(args, 0), arg(args, 1));
     "set" 3 |cx, _, args| cx.set_index(arg(args, 0), arg(args, 1), arg(args, 2)).map(|_| V::Bool(true));
@@ -1754,7 +1751,10 @@ static REFLECT: List = methods! {
         let keys = cx.own_keys(arg_obj(cx, args, 0)?)?;
         Ok(cx.array(keys.into_iter().map(|a| cx.atom_value(a)).collect()))
     };
-    "getPrototypeOf" 1 |cx, _, args| Ok(arg_obj(cx, args, 0)?.proto().map_or(V::Null, V::Obj));
+    "getPrototypeOf" 1 |cx, _, args| {
+        let o = arg_obj(cx, args, 0)?;
+        Ok(cx.prototype_of(o)?.map_or(V::Null, V::Obj))
+    };
 };
 
 fn uri<'g>(cx: Cx<'g>, v: V<'g>, keep: &str) -> R<'g> {
@@ -2091,9 +2091,9 @@ impl<'g> Writer<'_, 'g> {
                 };
                 let (inner, outer) = (line(self.stack.len()), line(self.stack.len() - 1));
                 let mut any = false;
-                if o.array().is_some() {
+                if array_api::is_array(o) {
                     out.str("[");
-                    for (i, x) in cx.list(v)?.into_iter().enumerate() {
+                    for (i, x) in cx.array_like(v)?.into_iter().enumerate() {
                         if i > 0 {
                             out.str(",");
                         }
@@ -2234,6 +2234,7 @@ fn make_table<'g>(cx: Cx<'g>, p: P, args: &[V<'g>]) -> R<'g> {
 pub(crate) fn install<'g>(cx: Cx<'g>) {
     let f = cx.names.name;
     cx.add_methods(cx.proto(P::Object), OBJECT);
+    object_api::install(cx);
     cx.add_methods(cx.proto(P::Function), FUNCTION);
     // What a function shows that has lost its own.
     cx.define(cx.proto(P::Function), cx.names.name, cx.str(""), C);
@@ -2244,12 +2245,11 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(cx.proto(P::Boolean), BOOLEAN);
     cx.add_methods(cx.proto(P::Symbol), SYMBOL);
     cx.add_methods(cx.proto(P::Error), ERROR);
-    cx.add_methods(cx.proto(P::RegExp), REGEX);
     cx.add_methods(cx.proto(P::Map), MAP);
     cx.add_methods(cx.proto(P::Set), SET);
     cx.add_methods(cx.proto(P::WeakMap), WEAK);
     cx.add_methods(cx.proto(P::WeakSet), WEAK);
-    cx.add_methods(cx.proto(P::Promise), PROMISE);
+    crate::promise_api::install_prototype(cx);
     cx.add_methods(cx.proto(P::Iterator), ITERATOR);
     cx.add_methods(cx.proto(P::Generator), GENERATOR);
     cx.add_methods(cx.proto(P::AsyncGenerator), GENERATOR);
@@ -2285,10 +2285,13 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         };
         Ok(V::Obj(cx.alloc_new(P::Array, Kind::Array(RefCell::new(items)))?))
     }), P::Array, statics! {
-        "isArray" 1 |_cx, _, args| boolean(arg(args, 0).obj().is_some_and(|o| o.array().is_some()));
-        "of" 0 |cx, _, args| Ok(cx.array(args.to_vec()));
-        "from" 1 |cx, _, args| {
+        "isArray" 1 |_cx, _, args| boolean(arg(args, 0).obj().is_some_and(array_api::is_array));
+        "of" 0 |cx, this, args| array_api::of_class(cx, this, args.to_vec());
+        "from" 1 |cx, this, args| {
             let from = arg(args, 0);
+            if from.nullish() {
+                return cx.type_error("Array.from needs a value");
+            }
             let iterable = match from {
                 V::Str(_) => true,
                 V::Obj(_) => !cx.get_atom(from, cx.names.iterator)?.nullish(),
@@ -2300,7 +2303,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
                     *x = cx.call(args[1], arg(args, 2), &[*x, V::Num(i as f64)])?;
                 }
             }
-            Ok(cx.array(list))
+            array_api::of_class(cx, this, list)
         };
     });
     cx.add_class(ctor!("String" 1 |cx, args| {
@@ -2369,7 +2372,14 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         cx.define(number, cx.atom(n), V::Num(v), 0);
     }
     cx.add_class(
-        ctor!("Boolean" 1 |_cx, args| boolean(arg(args, 0).truthy())),
+        ctor!("Boolean" 1 |cx, args| {
+            let b = V::Bool(arg(args, 0).truthy());
+            if cx.new_target.get().nullish() {
+                Ok(b)
+            } else {
+                Ok(V::Obj(cx.alloc_new(P::Boolean, Kind::Boxed(b))?))
+            }
+        }),
         P::Boolean,
         &[],
     );
@@ -2387,6 +2397,13 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         ("toStringTag", cx.names.to_string_tag),
         ("hasInstance", cx.names.has_instance),
         ("toPrimitive", cx.names.to_primitive),
+        ("species", cx.names.species),
+        ("match", cx.names.match_),
+        ("matchAll", cx.names.match_all),
+        ("replace", cx.names.replace),
+        ("search", cx.names.search),
+        ("split", cx.names.split),
+        ("unscopables", cx.names.unscopables),
     ] {
         cx.define(symbol, cx.atom(n), V::Sym(a), 0);
     }
@@ -2451,51 +2468,12 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         P::WeakSet,
         &[],
     );
-    cx.add_class(
-        ctor!("Promise" 1 |cx, args| {
-            let p = cx.alloc_new(P::Promise, Kind::Promise(crate::promise::Promise::new()))?;
-            let (ok, no) = cx.resolvers(p);
-            if cx.call(arg(args, 0), V::Undef, &[ok, no]).is_err() {
-                let e = cx.caught();
-                cx.call(no, V::Undef, &[e])?;
-            }
-            Ok(V::Obj(p))
-        }),
-        P::Promise,
-        PROMISE_STATIC,
-    );
-    cx.add_class(
-        ctor!("RegExp" 2 |cx, args| {
-            let (source, mut flags) = match arg(args, 0) {
-                V::Obj(Obj { kind: Kind::Regex(r), .. }) => (r.source.clone(), r.flags.clone()),
-                v => (cx.to_string(v)?, String::new()),
-            };
-            if !matches!(arg(args, 1), V::Undef) {
-                flags = cx.to_string(args[1])?;
-            }
-            cx.regex(&source, &flags)
-        }),
-        P::RegExp,
-        &[],
-    );
+    crate::promise_api::install(cx);
+    crate::regexp_api::install(cx);
     cx.install_date();
     cx.install_bigint();
-    static PROXY: FnInfo = FnInfo::new(
-        "Proxy",
-        |cx, _, _, args| {
-            let (t, h) = (arg_obj(cx, args, 0)?, arg_obj(cx, args, 1)?);
-            // A shape of its own: caches never see another object through it.
-            let shape = cx.pools.shapes.alloc(crate::object::Shape::root(None));
-            Ok(V::Obj(cx.pools.objs.alloc(Obj::new(
-                shape,
-                crate::object::Slots::default(),
-                Kind::Proxy(t, h),
-            ))))
-        },
-        2,
-        FnKind::Ctor,
-    );
-    cx.set_global("Proxy", cx.func(&PROXY, &[]));
+    crate::proxy::install(cx);
+    array_api::install(cx);
     cx.install_buffers();
     cx.install_weak();
     cx.install_iterator();

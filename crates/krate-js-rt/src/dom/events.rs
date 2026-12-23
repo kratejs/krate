@@ -154,6 +154,8 @@ pub(super) fn invoke<'g>(cx: Cx<'g>, w: Who, ev: V<'g>, e: &EventData<'g>, phase
             None => V::Obj(cx.global()),
         },
     };
+    // `window.onerror` and its like listen in their own place.
+    let on = on && !(matches!(w, Who::Object(_)) && super::errors::listens_itself(cx, e.kind.get()));
     if on && phase != 1 {
         let kind = e.kind.get();
         let known = dm.on.borrow().get(&kind).copied();

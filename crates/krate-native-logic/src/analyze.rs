@@ -21,6 +21,9 @@ pub enum Cap {
     Proto(u32),
     /// A private name of a class, by the start of its declaration.
     Private(u32),
+    /// The computed name of a field, by the start of the field: it is
+    /// evaluated once, where the class is.
+    Key(u32),
 }
 
 #[derive(Debug, Default)]
@@ -104,6 +107,25 @@ struct Walk<'s, 'a> {
 }
 
 /// The initializer of a field is compiled as a part of one function per class.
+/// Whether the name of a field is known only when the class is made.
+pub fn runtime_key(p: &PropertyDefinition<'_>) -> bool {
+    p.key.is_expression() && p.key.static_name().is_none_or(|n| n.as_str().is_none())
+}
+
+struct FindSuper(bool);
+impl<'a> Visit<'a> for FindSuper {
+    fn visit_super(&mut self, _: &Super) {
+        self.0 = true;
+    }
+}
+
+/// Whether `super` stands anywhere in a method.
+pub fn uses_super(f: &Function<'_>) -> bool {
+    let mut find = FindSuper(false);
+    find.visit_function(f, ScopeFlags::Function);
+    find.0
+}
+
 pub fn fields_span(c: &Class<'_>) -> Span {
     Span::new(c.body.span.start, c.body.span.start)
 }
@@ -186,6 +208,13 @@ impl<'a> Walk<'_, 'a> {
         }
         if let Some(r) = &p.rest {
             self.visit_binding_pattern(&r.rest.argument);
+        }
+    }
+
+    fn field_key(&mut self, p: &PropertyDefinition<'a>) {
+        if runtime_key(p) {
+            let top = self.top();
+            self.a.fns[top].uses.insert(Cap::Key(p.span.start));
         }
     }
 
@@ -306,6 +335,9 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                     }
                 }
                 ClassElement::PropertyDefinition(p) if p.key.is_expression() => {
+                    if runtime_key(p) {
+                        self.a.owners.insert(p.span.start, top);
+                    }
                     self.visit_property_key(&p.key);
                 }
                 _ => {}
@@ -327,6 +359,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             for e in &c.body.body {
                 if let ClassElement::PropertyDefinition(p) = e
                     && !p.r#static {
+                        self.field_key(p);
                         if let PropertyKey::PrivateIdentifier(k) = &p.key {
                             self.private(k.name.as_str());
                         }
@@ -348,6 +381,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                             ..FnData::default()
                         },
                     );
+                    self.field_key(p);
                     if let PropertyKey::PrivateIdentifier(k) = &p.key {
                         self.private(k.name.as_str());
                     }
@@ -383,6 +417,22 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
     fn visit_private_in_expression(&mut self, e: &PrivateInExpression<'a>) {
         self.private(e.left.name.as_str());
         walk::walk_private_in_expression(self, e);
+    }
+
+    /// A method of an object literal that says `super` has the literal as
+    /// its home, which is kept like the prototype of a class.
+    fn visit_object_method_property(&mut self, p: &ObjectMethodProperty<'a>) {
+        self.visit_property_key(&p.key);
+        let home = uses_super(&p.value);
+        if home {
+            let top = self.top();
+            self.a.owners.insert(p.span.start, top);
+            self.classes.push((p.span.start, Vec::new()));
+        }
+        self.visit_function(&p.value, ScopeFlags::Function);
+        if home {
+            self.classes.pop();
+        }
     }
 
     fn visit_super(&mut self, _: &Super) {
@@ -653,7 +703,7 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
     let owner_of = |a: &Analysis, c: &Cap| match c {
         Cap::Sym(s) => a.syms.get(s).map_or(0, |s| s.owner),
         Cap::This(f) | Cap::Args(f) | Cap::Target(f) => *f,
-        Cap::Class(c) | Cap::Proto(c) | Cap::Private(c) => a.owners.get(c).copied().unwrap_or(0),
+        Cap::Class(c) | Cap::Proto(c) | Cap::Private(c) | Cap::Key(c) => a.owners.get(c).copied().unwrap_or(0),
     };
     for f in (1..a.fns.len()).rev() {
         let uses: Vec<Cap> = a.fns[f].uses.iter().copied().collect();

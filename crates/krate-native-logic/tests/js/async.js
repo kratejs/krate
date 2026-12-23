@@ -87,3 +87,54 @@ async function closing() {
   console.log(log.join());
 }
 closing();
+
+// Promise for classes that extend it, and its statics on them.
+{
+  const log = [];
+  class P extends Promise {
+    constructor(run) {
+      log.push('made');
+      super(run);
+    }
+  }
+  const a = P.resolve(1);
+  const b = a.then((x) => x + 1);
+  const all = P.all([a, b, 3]);
+  const w = P.withResolvers();
+  w.resolve('w');
+  console.log('subclass', a instanceof P, b instanceof P, all instanceof P, w.promise instanceof P, P.resolve(a) === a, Promise.resolve(a) === a, P[Symbol.species] === P, Object.prototype.toString.call(a));
+  all.then((v) => console.log('all', v.join(), log.length > 3));
+  P.reject(new Error('no')).finally(() => log.push('finally')).catch((e) => console.log('rejected', e.message, log.includes('finally')));
+  let calls = 0;
+  const own = Promise.resolve;
+  Promise.resolve = function (v) { calls++; return own.call(this, v); };
+  Promise.race([1, 2]).then((v) => { console.log('race', v, calls); Promise.resolve = own; });
+  Promise.all(undefined).catch((e) => console.log('not iterable', e.constructor.name));
+  Promise.any([Promise.reject(1), Promise.reject(2)]).catch((e) => console.log('any', e.constructor.name, e.errors.join()));
+  Promise.allSettled([1, Promise.reject(2)]).then((r) => console.log('settled', r.map((x) => x.status).join()));
+  Promise.try((x) => x * 2, 21).then((v) => console.log('try', v));
+  const thenable = { then(f) { f('thenable'); } };
+  Promise.resolve(thenable).then((v) => console.log(v));
+  try { Promise.resolve.call(1); } catch (e) { console.log('bad this', e.constructor.name); }
+  try { new Promise(1); } catch (e) { console.log('bad executor', e.constructor.name); }
+}
+
+// Generators: parameters at the call, awaited yields; `super` in literals.
+{
+  const bad = () => { throw new Error('param'); };
+  function* g(a = bad()) { yield a; }
+  const later = (v, no) => new Promise((ok, bad) => (no ? bad(v) : ok(v)));
+  async function* h({ x } = {}) { yield later(x); yield later(new Error('yielded'), true); }
+  let threw = '';
+  try { g(); } catch (e) { threw = e.message; }
+  let ran = 0;
+  function* k(a = ++ran) { yield a; }
+  const made = k();
+  console.log('params', threw, ran, made.next().value, k(5).return(9).value, ran);
+  const it = h({ x: 'first' });
+  it.next().then((r) => console.log('awaited', r.value));
+  it.next().catch((e) => console.log('rejected yield', e.message));
+  const base = { hi() { return 'hi ' + this.n; }, get who() { return 'base ' + this.n; } };
+  const o = { __proto__: base, n: 'o', hi() { return super.hi() + '!'; }, get who() { return super.who; }, later() { return () => super.hi(); } };
+  console.log('super', o.hi(), o.who, o.later()());
+}

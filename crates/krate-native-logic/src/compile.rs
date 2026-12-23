@@ -6,7 +6,7 @@
 //! when they change. Functions of the module that are never replaced are
 //! called directly, over module borders too.
 
-use crate::analyze::{Analysis, Cap, Store, analyze, fields_span};
+use crate::analyze::{Analysis, Cap, Store, analyze, fields_span, runtime_key, uses_super};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
@@ -35,6 +35,21 @@ pub struct Output {
     pub code: String,
     pub unsupported: Vec<String>,
     pub functions: usize,
+}
+
+impl Output {
+    /// Of a script the compiler stopped on.
+    pub(crate) fn failed(why: &(dyn std::any::Any + Send)) -> Self {
+        let why = why
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| why.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        Output {
+            unsupported: vec![format!("the compiler stopped: {why}")],
+            ..Output::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,6 +151,7 @@ struct Fun {
     id: usize,
     co: bool,
     is_async: bool,
+    generator: bool,
     /// Slots of the coroutine in use.
     slots: usize,
     sym_slots: HashMap<SymbolId, usize>,
@@ -380,6 +396,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Cap::Class(n) => format!("class{n}"),
             Cap::Proto(n) => format!("proto{n}"),
             Cap::Private(n) => format!("private{n}"),
+            Cap::Key(n) => format!("key{n}"),
         }
     }
 
@@ -451,6 +468,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             id: fid,
             co,
             is_async,
+            generator,
             slots: 0,
             sym_slots: HashMap::new(),
             env,
@@ -516,9 +534,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 (true, false) => "start_async",
                 _ => "start_generator",
             };
+            let mut call = format!("cx.{start}({slots}, env, this, args, f{fid}_body)");
+            if body.contains("co.begin(cx)") {
+                call = format!("{{ let made = {call}; cx.begun(made) }}");
+            }
             let _ = write!(
                 w,
-                "fn f{fid}<'g>({sig}) -> R<'g> {{ cx.{start}({slots}, env, this, args, f{fid}_body) }}\n\
+                "fn f{fid}<'g>({sig}) -> R<'g> {{ {call} }}\n\
                  fn f{fid}_body<'g>(cx: Cx<'g>, co: &'g Co<'g>) -> Fut<'g> {{ fut(async move {{\n\
                  let (env, args) = (&co.env, &co.args);\n{}{m}{pre}{body}{end}\n}}) }}\n",
                 if args && !arrow {
@@ -591,6 +613,20 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 &format!("rest(cx, args, {})", p.items.len()),
             );
             out.push_str(&b);
+        }
+        // Parameters of a generator run at the call. Those that can do
+        // something need the body to stop after them.
+        let can_act = p.items.iter().any(|q| {
+            !matches!(
+                (&q.pattern, &q.initializer),
+                (BindingPattern::BindingIdentifier(_), None)
+            )
+        }) || p
+            .rest
+            .as_ref()
+            .is_some_and(|r| !matches!(r.rest.argument, BindingPattern::BindingIdentifier(_)));
+        if self.f.generator && can_act {
+            out.push_str("if let Some(r) = co.begin(cx).await { return r; }\n");
         }
         out
     }
@@ -894,7 +930,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
         self.labeled(s, Vec::new())
     }
 
+    /// The mark before the Rust of what starts at `at` in the script, for
+    /// the build that has to say which JavaScript cargo stopped at.
+    fn mark(at: u32) -> String {
+        format!("\n/*@{at}*/ ")
+    }
+
     fn labeled(&mut self, s: &Statement<'a>, labels: Vec<String>) -> String {
+        Self::mark(s.span().start) + &self.statement(s, labels)
+    }
+
+    fn statement(&mut self, s: &Statement<'a>, labels: Vec<String>) -> String {
         match s {
             Statement::ExpressionStatement(e) => {
                 let e = self.effect(&e.expression);
@@ -1668,6 +1714,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let _ = writeln!(out, "{w};");
         }
         for e in &c.body.body {
+            if let ClassElement::PropertyDefinition(p) = e
+                && runtime_key(p)
+            {
+                let key = self.key(&p.key);
+                let _ = writeln!(out, "let key{} = cx.atom_value({key});", p.span.start);
+            }
             if let ClassElement::MethodDefinition(m) = e {
                 if m.kind == MethodDefinitionKind::Constructor {
                     continue;
@@ -1733,7 +1785,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// `this.name = value` of a field, as a definition.
     fn field(&mut self, p: &PropertyDefinition<'a>) -> String {
-        let key = self.key(&p.key);
+        let key = if runtime_key(p) {
+            let v = self.capture(Cap::Key(p.span.start));
+            self.q(&format!("cx.to_key({v})"))
+        } else {
+            self.key(&p.key)
+        };
         let name = p
             .key
             .static_name()
@@ -2084,32 +2141,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 )
             }
             e if e.is_member_expression() => {
-                let (o, key, optional) = match e {
-                    Expression::StaticMemberExpression(m) => {
-                        let o = self.expr(&m.object).v();
-                        let (a, ic) = (self.atom(m.property.name.as_str()), self.ic());
-                        (o, self.q(&format!("cx.get(o, {a}, {ic})")), m.optional)
-                    }
-                    Expression::ComputedMemberExpression(m) => {
-                        let o = self.expr(&m.object).v();
-                        let k = self.expr(&m.expression).v();
-                        (o, self.q(&format!("cx.index(o, {k})")), m.optional)
-                    }
-                    Expression::PrivateFieldExpression(m) => {
-                        let o = self.expr(&m.object).v();
-                        let k = self.private(m.field.name.as_str());
-                        (o, self.q(&format!("cx.index(o, {k})")), m.optional)
-                    }
-                    _ => ("V::Undef".into(), "V::Undef".into(), false),
+                let (o, key) = match e.as_member_expression() {
+                    Some(m) => self.link_of(m),
+                    None => unreachable!(),
                 };
-                let stop = if optional {
-                    "if o.nullish() { break 'chain V::Undef; } "
-                } else {
-                    ""
+                let call = self.call_value("f", "o", &c.arguments, c.optional, paused);
+                ex(format!("{{ let o = {o}; let f = {{ {key} }}; {} }}", call.s), Ty::Val)
+            }
+            Expression::ChainExpression(x) if x.expression.as_member_expression().is_some() => {
+                // `(a?.b)()` calls on `a`, and `a` outlives the chain.
+                let (o, key) = match x.expression.as_member_expression() {
+                    Some(m) => self.link_of(m),
+                    None => unreachable!(),
                 };
                 let call = self.call_value("f", "o", &c.arguments, c.optional, paused);
                 ex(
-                    format!("{{ let o = {o}; {stop}let f = {key}; {} }}", call.s),
+                    format!(
+                        "{{ let mut o = V::Undef; let f = 'chain: {{ o = {o}; {key} }}; {} }}",
+                        call.s
+                    ),
                     Ty::Val,
                 )
             }
@@ -2118,6 +2168,33 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 self.call_value(&f, "V::Undef", &c.arguments, c.optional, paused)
             }
         }
+    }
+
+    /// The object of a member and the reading of it from `o`.
+    fn link_of(&mut self, m: &MemberExpression<'a>) -> (String, String) {
+        let (o, key, optional) = match m {
+            MemberExpression::StaticMemberExpression(m) => {
+                let o = self.expr(&m.object).v();
+                let (a, ic) = (self.atom(m.property.name.as_str()), self.ic());
+                (o, self.q(&format!("cx.get(o, {a}, {ic})")), m.optional)
+            }
+            MemberExpression::ComputedMemberExpression(m) => {
+                let o = self.expr(&m.object).v();
+                let k = self.expr(&m.expression).v();
+                (o, self.q(&format!("cx.index(o, {k})")), m.optional)
+            }
+            MemberExpression::PrivateFieldExpression(m) => {
+                let o = self.expr(&m.object).v();
+                let k = self.private(m.field.name.as_str());
+                (o, self.q(&format!("cx.index(o, {k})")), m.optional)
+            }
+        };
+        let stop = if optional {
+            "if o.nullish() { break 'chain V::Undef; } "
+        } else {
+            ""
+        };
+        (o, format!("{stop}{key}"))
     }
 
     fn call_value(
@@ -2653,6 +2730,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         let mut s = format!("{{ {make}");
         for p in &o.properties {
+            if let ObjectPropertyKind::MethodProperty(p) = p
+                && uses_super(&p.value)
+            {
+                let h = p.span.start;
+                let _ = write!(
+                    s,
+                    "let class{h} = cx.var(V::Undef); let proto{h} = cx.var({obj}); "
+                );
+            }
+        }
+        for p in &o.properties {
             match p {
                 ObjectPropertyKind::SpreadProperty(e) => {
                     let v = self.expr(&e.argument).v();
@@ -2695,7 +2783,14 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         .static_name()
                         .and_then(|n| n.as_str().map(str::to_string))
                         .unwrap_or_default();
+                    let home = uses_super(&p.value);
+                    if home {
+                        self.class.push((p.span.start, Vec::new()));
+                    }
                     let f = self.func_expr(&p.value, &name, "Arrow");
+                    if home {
+                        self.class.pop();
+                    }
                     let kind = match p.kind {
                         ObjectMethodKind::Method => 3,
                         ObjectMethodKind::Get => 4,
@@ -3039,6 +3134,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 Ty::Val,
             );
         }
+        // An async generator awaits what it yields, and a rejection is thrown
+        // at the `yield`.
+        let v = if self.f.is_async {
+            self.q(&format!("co.wait(cx, {v}).await"))
+        } else {
+            v
+        };
         let sent = self.q("r");
         ex(
             format!("(match co.give(cx, {v}).await {{ Ok(r) => {sent}, Err(v) => {{ {back} }} }})"),
@@ -3176,6 +3278,7 @@ pub fn compile<'a>(
             id: 0,
             co: false,
             is_async: false,
+            generator: false,
             slots: 0,
             sym_slots: HashMap::new(),
             env: HashMap::new(),

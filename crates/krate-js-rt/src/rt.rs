@@ -86,10 +86,11 @@ pub enum P {
     FinalizationRegistry,
     Helper,
     AggregateError,
+    MatchIterator,
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 30;
+const BUILTINS: usize = 31;
 /// Powers of two, so that a masked number needs no check.
 const PROTOS: usize = 128;
 const MODULES: usize = 1024;
@@ -129,6 +130,7 @@ impl P {
             P::FinalizationRegistry => 27,
             P::Helper => 28,
             P::AggregateError => 29,
+            P::MatchIterator => 30,
         }
     }
 }
@@ -149,6 +151,13 @@ pub struct Names {
     pub to_string_tag: Atom,
     pub has_instance: Atom,
     pub to_primitive: Atom,
+    pub species: Atom,
+    pub match_: Atom,
+    pub match_all: Atom,
+    pub replace: Atom,
+    pub search: Atom,
+    pub split: Atom,
+    pub unscopables: Atom,
 }
 
 struct Interner {
@@ -309,6 +318,9 @@ pub struct Ctx<'g> {
     pub rejected: RefCell<Vec<&'g Obj<'g>>>,
     pub console: RefCell<Vec<String>>,
     pub new_target: Cell<V<'g>>,
+    /// An `error` event is on its way.
+    #[cfg(feature = "dom")]
+    pub(crate) reporting: Cell<bool>,
     /// The address the stack of a task must stay above; set by `Vm::enter`.
     floor: Cell<usize>,
     /// Live objects after the last collection.
@@ -341,6 +353,13 @@ impl<'g> Ctx<'g> {
                 to_string_tag: Atom(Atom::SYMBOL | 2),
                 has_instance: Atom(Atom::SYMBOL | 3),
                 to_primitive: Atom(Atom::SYMBOL | 4),
+                species: Atom(Atom::SYMBOL | 5),
+                match_: Atom(Atom::SYMBOL | 6),
+                match_all: Atom(Atom::SYMBOL | 7),
+                replace: Atom(Atom::SYMBOL | 8),
+                search: Atom(Atom::SYMBOL | 9),
+                split: Atom(Atom::SYMBOL | 10),
+                unscopables: Atom(Atom::SYMBOL | 11),
             },
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
@@ -360,6 +379,13 @@ impl<'g> Ctx<'g> {
                     "toStringTag",
                     "hasInstance",
                     "toPrimitive",
+                    "species",
+                    "match",
+                    "matchAll",
+                    "replace",
+                    "search",
+                    "split",
+                    "unscopables",
                 ]
                 .map(|s| format!("Symbol.{s}"))
                 .to_vec(),
@@ -377,6 +403,8 @@ impl<'g> Ctx<'g> {
             rejected: RefCell::default(),
             console: RefCell::default(),
             new_target: Cell::default(),
+            #[cfg(feature = "dom")]
+            reporting: Cell::default(),
             floor: Cell::new(0),
             live: Cell::new(0),
             #[cfg(feature = "dom")]
@@ -948,6 +976,7 @@ impl<'g> Ctx<'g> {
             }
             if let Kind::Proxy(target, handler) = &o.kind {
                 self.check_stack()?;
+                let handler = handler.get();
                 let trap = self.get_named(V::Obj(handler), "apply")?;
                 if trap.nullish() {
                     return self.call(V::Obj(target), this, args);
@@ -1056,9 +1085,9 @@ impl<'g> Ctx<'g> {
             let what = self.show(f);
             return self.type_error(&format!("{what} is not a constructor"));
         };
-        if let Kind::Proxy(t, _) = &o.kind {
-            self.check_stack()?;
-            return self.construct_as(V::Obj(t), args, target);
+        if matches!(o.kind, Kind::Proxy(..)) {
+            // Called on itself, `new.target` is the proxy.
+            return self.construct_proxy(o, args, target);
         }
         let Some(func) = o.func() else {
             return self.type_error("object is not a constructor");
@@ -1199,6 +1228,8 @@ impl<'g> Ctx<'g> {
         let e = self.caught();
         let text = self.describe(e);
         self.log(format!("Uncaught {text}"));
+        #[cfg(feature = "dom")]
+        crate::dom::uncaught(self, e, &text);
     }
 
     pub fn describe(&'g self, v: V<'g>) -> String {

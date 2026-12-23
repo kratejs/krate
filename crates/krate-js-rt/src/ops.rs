@@ -265,7 +265,10 @@ impl<'g> Ctx<'g> {
         let (V::Obj(o), V::Obj(proto)) = (v, self.get_atom(class, self.names.prototype)?) else {
             return Ok(false);
         };
-        let mut at = o.proto();
+        let mut at = match o.kind {
+            Kind::Proxy(..) => self.prototype_of(o)?,
+            _ => o.proto(),
+        };
         while let Some(p) = at {
             if std::ptr::eq(p, proto) {
                 return Ok(true);
@@ -401,19 +404,7 @@ impl<'g> Ctx<'g> {
                 Some(self.get_atom(r, self.names.value)?)
             }
             IterState::Helper(h) => self.helper_step(h)?,
-            IterState::Matches(re, s) => {
-                let m = crate::builtins::regex_exec(self, re, s)?;
-                if let V::Obj(m) = m {
-                    if let Some(V::Str(t)) = m.array().and_then(|a| a.borrow().first().copied())
-                        && t.is_empty()
-                    {
-                        crate::builtins::regex_advance(self, re)?;
-                    }
-                    Some(V::Obj(m))
-                } else {
-                    None
-                }
-            }
+            IterState::Matches(re, s, how) => crate::regexp_api::next_match(self, re, s, how)?,
         })
     }
 
@@ -467,6 +458,11 @@ impl<'g> Ctx<'g> {
 
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
         V::Obj(self.alloc(P::Iterator, Kind::Iter(RefCell::new(s))))
+    }
+
+    /// The iterator of `matchAll`.
+    pub fn match_iterator(&'g self, s: IterState<'g>) -> V<'g> {
+        V::Obj(self.alloc(P::MatchIterator, Kind::Iter(RefCell::new(s))))
     }
 
     /// Steps an iteration that an async function keeps in the heap.

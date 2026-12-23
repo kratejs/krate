@@ -95,6 +95,16 @@ impl<'g> Co<'g> {
         }
     }
 
+    /// The stop between the parameters of a generator and its body: what the
+    /// function gives back when it ends here.
+    pub async fn begin(&self, cx: Cx<'g>) -> Option<R<'g>> {
+        match Pause(self, false).await {
+            In::Throw(e) => Some(cx.throw(e)),
+            In::Return(v) => Some(Ok(v)),
+            In::Value(_) | In::Nothing => None,
+        }
+    }
+
     /// `yield v`; the error is a `return` the caller asked for.
     pub async fn give(&self, cx: Cx<'g>, v: V<'g>) -> Result<R<'g>, V<'g>> {
         self.out.set(Out::Yield(v));
@@ -187,6 +197,18 @@ impl<'g> Ctx<'g> {
             *co.fut.borrow_mut() = Some(body(self, co));
         }
         o
+    }
+
+    /// Runs the parameters of a generator that was just made.
+    pub fn begun(&'g self, made: R<'g>) -> R<'g> {
+        let v = made?;
+        if let V::Obj(o) = v
+            && let Kind::Co(co) = &o.kind
+            && let Some(r) = co.turn(self, In::Nothing)
+        {
+            r?;
+        }
+        Ok(v)
     }
 
     /// Calls an async function.

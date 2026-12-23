@@ -266,6 +266,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     fn no<'g>(cx: Cx<'g>) -> R<'g> {
         cx.type_error("Illegal constructor")
     }
+    super::errors::install(cx);
     class!(cx, "Node", H::Node, |cx, _a| no(cx));
     class!(cx, "Element", H::Element, |cx, _a| no(cx));
     class!(cx, "HTMLElement", H::HtmlElement, |cx, _a| no(cx));

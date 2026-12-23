@@ -247,19 +247,7 @@ fn groups<'g>(cx: Cx<'g>, args: &[V<'g>], of_object: bool) -> R<'g, Vec<(V<'g>, 
 }
 
 static OBJECT_STATIC: &[FnInfo] = methods! {
-    "isSealed" 1 |cx, _, args| {
-        let V::Obj(o) = arg(args, 0) else { return Ok(V::Bool(true)) };
-        if !o.fixed.get() {
-            return Ok(V::Bool(false));
-        }
-        for a in cx.own_keys(o)? {
-            let is_index = o.array().is_some() && a != cx.names.length;
-            if !is_index && cx.own(o, a)?.is_some_and(|p| p.flags() & C != 0) {
-                return Ok(V::Bool(false));
-            }
-        }
-        Ok(V::Bool(true))
-    };
+    "isSealed" 1 |cx, _, args| crate::object_api::locked(cx, arg(args, 0), false);
     "groupBy" 2 |cx, _, args| {
         let out = cx.alloc(None, Kind::Plain);
         for (key, values) in groups(cx, args, true)? {
@@ -452,58 +440,6 @@ static AGGREGATE: FnInfo = FnInfo::new(
     FnKind::Ctor,
 );
 
-/// `env`: the errors, the index, how many are left, the promise.
-fn rejected<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    cx.set_index(env[0], env[1], arg(args, 0))?;
-    if let (V::Cell(left), V::Obj(p)) = (env[2], env[3]) {
-        let n = cx.to_num(left.v.get())? - 1.0;
-        left.v.set(V::Num(n));
-        if n == 0.0 {
-            let e = aggregate(cx, env[0]);
-            cx.settle(p, crate::promise::State::Failed(e));
-        }
-    }
-    Ok(V::Undef)
-}
-static REJECTED: FnInfo = FnInfo::new("", rejected, 1, FnKind::Arrow);
-
-fn aggregate<'g>(cx: Cx<'g>, errors: V<'g>) -> V<'g> {
-    let o = cx.alloc(P::AggregateError, Kind::Error);
-    cx.define(o, cx.names.message, cx.str("All promises were rejected"), HIDDEN);
-    cx.define(o, cx.atom("errors"), errors, W | C);
-    V::Obj(o)
-}
-
-static PROMISE_STATIC: &[FnInfo] = methods! {
-    "any" 1 |cx, _, args| {
-        let list = cx.list(arg(args, 0))?;
-        let p = cx.promise();
-        let errors = cx.array(vec![V::Undef; list.len()]);
-        if list.is_empty() {
-            let e = aggregate(cx, errors);
-            cx.settle(p, crate::promise::State::Failed(e));
-        }
-        let left = cx.var(V::Num(list.len() as f64));
-        let (yes, _) = cx.resolvers(p);
-        for (i, v) in list.into_iter().enumerate() {
-            let env = [errors, V::Num(i as f64), left, V::Obj(p)];
-            cx.then(cx.promise_of(v), yes, cx.func(&REJECTED, &env));
-        }
-        Ok(V::Obj(p))
-    };
-    "try" 1 |cx, _, args| {
-        let p = cx.promise();
-        match cx.call(arg(args, 0), V::Undef, args.get(1..).unwrap_or(&[])) {
-            Ok(v) => cx.resolve(p, v),
-            Err(_) => {
-                let e = cx.caught();
-                cx.settle(p, crate::promise::State::Failed(e));
-            }
-        }
-        Ok(V::Obj(p))
-    };
-};
-
 /// `source`, `flags` and a getter for each flag.
 fn regex_part<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     let what = cx.show(env[0]);
@@ -512,7 +448,6 @@ fn regex_part<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> 
         return match this {
             V::Obj(o) if std::ptr::eq(o, cx.proto(P::RegExp)) => Ok(match what.as_str() {
                 "source" => cx.str("(?:)"),
-                "flags" => cx.str(""),
                 _ => V::Undef,
             }),
             _ => cx.type_error("this is not a RegExp"),
@@ -521,10 +456,6 @@ fn regex_part<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> 
     Ok(match what.as_str() {
         "source" if r.source.is_empty() => cx.str("(?:)"),
         "source" => cx.str(&r.source),
-        "flags" => {
-            let flags: String = "dgimsuvy".chars().filter(|f| r.flags.contains(*f)).collect();
-            cx.str(&flags)
-        }
         flag => V::Bool(r.flags.contains(flag.chars().next().unwrap_or(' '))),
     })
 }
@@ -563,7 +494,6 @@ impl<'g> Ctx<'g> {
         let regex = self.proto(P::RegExp);
         for (name, what) in [
             ("source", "source"),
-            ("flags", "flags"),
             ("hasIndices", "d"),
             ("global", "g"),
             ("ignoreCase", "i"),
@@ -576,12 +506,13 @@ impl<'g> Ctx<'g> {
             let f = self.func(&REGEX_PART, &[self.str(what)]);
             self.define_acc(regex, self.atom(name), Some(f), None, C);
         }
+        crate::regexp_api::install_flags(self);
+        self.add_methods(self.proto(P::MatchIterator), crate::builtins::ITERATOR);
         self.add_statics("Object", OBJECT_STATIC);
         self.add_statics("Map", MAP_STATIC);
         self.add_statics("Symbol", SYMBOL_STATIC);
         self.add_statics("Math", MATH);
         self.add_statics("Error", ERROR_STATIC);
-        self.add_statics("Promise", PROMISE_STATIC);
         let proto = self.proto(P::AggregateError);
         self.set_proto(proto, Some(self.proto(P::Error)));
         self.define(proto, self.names.name, self.str("AggregateError"), HIDDEN);
