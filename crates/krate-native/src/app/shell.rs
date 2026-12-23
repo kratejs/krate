@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use krate_native_proto::manifest::RENDERER_VAR;
+
 /// Names a shell for every command.
 pub const VAR: &str = "KRATE_SHELL";
 
@@ -82,6 +84,10 @@ impl Parts {
     }
 }
 
+/// The shell with the native renderer, which shows pages without a webview. It has
+/// all parts.
+const NATIVE: &str = "krate-shell-native";
+
 /// Where a shell may be.
 #[derive(Debug, Clone, Default)]
 pub struct Lookup {
@@ -90,6 +96,8 @@ pub struct Lookup {
     pub var: Option<OsString>,
     /// The running `krate`, whose package has the shell next to it.
     pub krate: Option<PathBuf>,
+    /// The app shows its pages in the native renderer.
+    pub native: bool,
 }
 
 impl Lookup {
@@ -98,6 +106,17 @@ impl Lookup {
             asked: asked.into(),
             var: std::env::var_os(VAR),
             krate: std::env::current_exe().ok(),
+            native: false,
+        }
+    }
+
+    /// For an app with this config.
+    pub fn for_app(asked: &str, config: &krate_config::Config) -> Self {
+        let own = config.native.as_ref().map(|n| n.renderer.clone());
+        let run = std::env::var(RENDERER_VAR).ok().filter(|v| !v.is_empty());
+        Self {
+            native: run.or(own).is_some_and(|r| r == "native"),
+            ..Self::of_process(asked)
         }
     }
 
@@ -129,6 +148,12 @@ impl Lookup {
                 Err(format!("${VAR} names {path}, which does not exist"))
             };
         }
+        if self.native && target.os != "linux" {
+            return Err(format!(
+                "the native renderer runs on Linux only so far, not on {}/{}. Use --renderer webview, or --target linux/amd64",
+                target.os, target.arch
+            ));
+        }
         let name = target.program(Parts::ALL.program());
         // The program may be behind a link that npm made.
         let krate = self.krate.as_ref().filter(|_| *target == Target::default());
@@ -137,6 +162,13 @@ impl Lookup {
             let path = real.as_ref()?.with_file_name(target.program(name));
             path.is_file().then_some(path)
         };
+        if self.native {
+            return beside(NATIVE).ok_or_else(|| {
+                format!(
+                    "the app asks for the native renderer, and no {NATIVE} is next to the krate executable. No release has it yet: build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and pass it with --shell or ${VAR}, or use --renderer webview"
+                )
+            });
+        }
         let found = beside(parts.program()).or_else(|| beside(Parts::ALL.program()));
         found.ok_or_else(|| {
             format!(
@@ -259,6 +291,21 @@ mod tests {
         assert_eq!(l.find(&other), Ok(dir.path().join("of-var")));
         l.asked = "auto".into();
         assert_eq!(l.find(&here), Ok(dir.path().join("of-var")));
+        // A shell without the renderer does not do.
+        let native = Lookup {
+            krate: l.krate.clone(),
+            native: true,
+            ..Lookup::default()
+        };
+        let linux = Target::parse("linux/amd64").expect("a target");
+        assert!(native.find(&linux).unwrap_err().contains(NATIVE));
+        let mac = Target::parse("darwin/arm64").expect("a target");
+        assert!(native.find(&mac).unwrap_err().contains("Linux only"));
+        if cfg!(target_os = "linux") {
+            let with = file(NATIVE);
+            let real = krate_diag::paths::canonicalize(&with).expect("there");
+            assert_eq!(native.find(&here), Ok(real));
+        }
         l.asked = dir.path().join("gone").to_string_lossy().into_owned();
         assert!(l.find(&here).unwrap_err().contains("does not exist"));
         l.asked = String::new();

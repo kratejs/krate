@@ -100,6 +100,10 @@ Dev flags:
   --debug-config vscode   Write how VS Code attaches to .vscode/launch.json
   --eager, --warm  Build every page at the start, or while idle (default: when a window opens it)
 
+Renderer flags (dev, build, test, profile; experimental, Linux only):
+  --renderer <name>  webview, or native: pages without a webview (default: native.renderer in the config)
+  --window <name>  The window of the native renderer: cpu (default: native.rendererWindow)
+
 Test flags (krate native test [dir] [patterns...]):
   patterns         Test files, directories, globs (tests/**/*.native.test.ts) or parts of paths (default: every *.native.test.ts)
   --grep <re>      Run only the tests whose name matches
@@ -249,7 +253,7 @@ fn doctor(cli: &Cli) -> ExitCode {
     };
     let needs = doctor::Needs::of(&Project::read(&loaded.root, &loaded.config));
     let machine = doctor::Here {
-        lookup: Lookup::of_process(&cli.flags.native.shell),
+        lookup: Lookup::for_app(&cli.flags.native.shell, &loaded.config),
     };
     let found = doctor::run(&needs, &machine);
     if cli.flags.json {

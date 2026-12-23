@@ -52,7 +52,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         ..Build::new(&root, &flags.out)
     };
     // A path that somebody gave is wrong before a long build and not after it.
-    let shell = Lookup::of_process(&flags.shell).find(&options.target);
+    let shell = Lookup::for_app(&flags.shell, &project.config).find(&options.target);
     if let (Err(why), false) = (&shell, flags.shell.is_empty() || flags.shell == "auto") {
         return fail("Error", why);
     }

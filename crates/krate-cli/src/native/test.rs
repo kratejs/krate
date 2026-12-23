@@ -63,7 +63,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let needed = testing::check_display().and_then(|()| {
-        let shell = Lookup::of_process(&flags.shell).find(&Default::default())?;
+        let shell = Lookup::for_app(&flags.shell, &project.config).find(&Default::default())?;
         Ok((shell, testing::node()?))
     });
     let (shell, node) = match needed {

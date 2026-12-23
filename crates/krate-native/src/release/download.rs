@@ -70,7 +70,7 @@ impl Shells {
         let found = self.lookup.find_with(target, parts);
         let given = !["", "auto"].contains(&&*self.lookup.asked);
         match found.and_then(|path| fits(&path, target).map(|()| path)) {
-            Err(_) if !here && !given => self.other(target, parts),
+            Err(_) if !here && !given && !self.lookup.native => self.other(target, parts),
             found => found,
         }
     }
