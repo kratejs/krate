@@ -156,7 +156,10 @@ pub fn print(root: &Path, app: &App, program: Option<&Path>) {
         m.app_id
     );
     let line = |name: &str, text: &str| krate_diag::outln!("    {name:<12} {text}");
-    line("app", &rel_path(root, &app.dir));
+    // A release has it inside its program.
+    if !app.dir.starts_with(krate_native::Code::dir_of(root)) {
+        line("app", &rel_path(root, &app.dir));
+    }
     let permissions = m.permissions.join(", ");
     line(
         "permissions",

@@ -44,6 +44,7 @@ through it and need counterparts in Rust.
 | `krate-native-proto` | lib | Wire codec, protocol error type, `app.json` model and validation, permission table and sets, SDK id table, host transport addresses. No I/O beyond reading a frame. | tokio, any platform crate |
 | `krate-native-platform` | lib | The `App` and `Window` traits, capability types, pure logic (layout, chrome, remote policy, accelerators) and one module per OS. The only crate with `unsafe`. | the SDK, the JS engine |
 | `krate-native-update` | lib | Updates: feeds, signatures, rollouts, unpacking, patches, replacing the installed files, and bringing them back. | the platform crate, any window |
+| `krate-native-embed` | lib | One-file apps: the archive in a copy of the shell, for ELF, PE and Mach-O, and reading it. | everything of Krate |
 | `krate-shell` | lib and `krate-shell` binary | Scheme handler, registry, SDK areas, JS host, host children, workers, dev control, browser mode, updater client, crash reports. | oxc, the compiler crates |
 | `krate-native` | lib used by `krate-cli` | The `krate native` commands: check, init, dev, build, test, profile, package, sign, notarize, keygen, rollout, patch, doctor. | the platform crate |
 
@@ -228,12 +229,27 @@ shell cannot, so:
   native apps, and there is none to port. An app that lists `native.plugins` gets
   an error that says to move the code into its own Go or TypeScript host code. The
   build-time plugins of the compiler, which are JavaScript, are not affected.
-- **One file per target.** `krate native build --release` appends the zipped app to
-  a copy of the prebuilt shell: after the ELF image on Linux, as a resource on
-  Windows, and as a Mach-O segment on macOS, where data after the image breaks
-  code signing. A host child that the app needs is stored in the archive and written
-  to the app's cache directory on first start, named by its hash and checked
-  before each start.
+- **One file per target.** `krate native build --release` puts the zipped app into a
+  copy of the prebuilt shell (`krate-native-embed`). The shell has 32 bytes in its
+  data, a mark and two numbers, which tell where the archive is; a start reads
+  these and no file headers. On Linux and Windows the archive is behind the image.
+  On macOS, where data there breaks code signing, it is the end of the table of
+  symbol names, whose segment grows with it; the ad hoc signature that Apple
+  silicon needs is made here, so every system builds for a Mac. Windows programs
+  get their icon, version and manifest in a section of their own.
+  Compiled Node, Bun and Deno hosts, workers and extensions stay beside the file.
+- **The Go host in a release** is in the archive and written to the app's cache
+  directory when it first starts, named by its hash and checked before each start.
+  A package has a directory, so there it is a program beside the app: nothing is
+  written, and the signature of the app covers it.
+- **Shells with less.** The features `typescript` (QuickJS) and `sqlite` of
+  `krate-shell` make four shells: `krate-shell`, `krate-shell-ts`,
+  `krate-shell-db` and `krate-shell-lean`. A release takes the smallest that has
+  what the app needs, and the first when the others are not there. They are built
+  with `--profile shell`, which is made for size. The platform packages have to
+  ship all four (open, with the switch to the Rust shell).
+- **Shells for other systems** come from the npm registry, checked against the
+  hash that it names (`release/download.rs`).
 
 ## 7. Dependencies of the shell
 
@@ -370,21 +386,21 @@ system yet.
 | `dev` (hot reload, `--browser`, `--port`, `--shell`, `--debug-host`) | `internal/build/nativedev*.go` | `NativeDevSession` | done (`src/dev.rs`) |
 | `dev --debug-go`, `--debug-addr`, `--debug-config vscode` | `internal/build/nativedebug.go` | `native_debug_test` | done (`src/dev/debug.rs`, and `delve.rs` of the shell) |
 | The bundle that a dev run on macOS has, for notifications | `internal/build/nativedevbundle.go` | `nativedevbundle_test` | open; with step 10, which writes `Info.plist` |
-| `build` (`--out`, `--target`, `--shell`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | done (`src/app.rs`); `--arch`, `--release` and `--layout executable` come with step 7 |
+| `build` (`--out`, `--target`, `--shell`) | `internal/build/nativeapp.go` | `NativeAppBuildsExample` | done (`src/app.rs`) |
 | Host code split, TypeScript host bundle | `internal/native/hostts` | `hostts/*_test.go`, `NativeBuildSplitsHostCode` | done |
 | Go bindings generator | `internal/native/gobind` | `gobind/*_test.go` | done (`gobind/`, `src/go.rs`) |
 | Build functions (`@build`) | `internal/native/bake`, `nativebake.go` | `NativeE2E*` (`e2eCheckBaked`) | done for TypeScript and Go |
 | Permission derivation | `internal/native/capability` | `capability/*_test.go`, `NativeBuildDerivesPermissions` | done (`src/capability.rs`) |
 | Feature scan (media, WebGL, ...) | `internal/native/features` | `ScanUses` | done (`src/features.rs`) |
 | Go toolchain checks and progress | `internal/native/gostep`, `goenv` | `gostep/*_test.go` | written (`src/go/{toolchain,step}.rs`) |
-| Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | open |
-| `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | open |
+| Bundled host runtimes (Node SEA, Bun, Deno, scriptc) | `internal/native/runtimes` | `runtimes/*_test.go` | done (`src/release/runtimes.rs`); scriptc written and never run; `check --scriptc` open |
+| `build --release` (one file per target) | `internal/build/nativerelease*.go` | `NativeReleaseE2E*` | done (`src/release.rs`, `krate-native-embed`) |
 | App icons | `internal/build/nativeicon.go` | `WriteNativeIcon` | done (`src/app/icon.rs`) |
 | `test` | `internal/build/nativetest.go` | `RunNativeTestRunsNodeWithEnvironment` | done (`src/testing.rs`) |
 | `profile` (`--memory`, `--browser`, `--idle`) | `internal/build/nativeprofile.go`, `nativememory.go` | `native_memory_test` | open |
-| `package`: .app, .zip, .dmg, .pkg, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | open |
-| `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | open |
-| `package`: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `internal/native/pkg` | `LinuxTarGzAndDeb`, `FlatpakFinishArgsFollowPermissions` | open |
+| `package`: .app, .zip, .dmg, .pkg, universal, MAS | `internal/native/pkg` | `MacAppAndZip`, `PackageUniversalMacApp`, `MASEntitlements*` | done (`src/package/macos.rs`), without MAS |
+| `package`: .zip, NSIS, MSIX, Store | `internal/native/pkg` | `WindowsZipAndNSIS`, `PackageStoreMSIX`, `WindowsResourcesLinkAndParse` | done (`src/package/{windows,msix}.rs`), without the Store |
+| `package`: tar.gz, deb, rpm, AppImage, Flatpak, Snap | `internal/native/pkg` | `LinuxTarGzAndDeb`, `FlatpakFinishArgsFollowPermissions` | done (`src/package/{linux,deb,rpm,sandbox}.rs`) |
 | `sign`, `notarize` | `internal/native/pkg` | `SignMacAppDeepSignsInnerFirst` | open |
 | `keygen`, `rollout`, `patch`, update feeds | `cmd/krate/native_update.go`, `pkg` | `PackagedUpdateVerifiesWithUpdaterEndToEnd` | open |
 | `plugin init`, plugin resolution and glue | `internal/native/plugins`, `nativeplugins.go` | `plugins/*_test.go` | dropped (section 6); the error for `native.plugins` is open |
@@ -592,6 +608,22 @@ SQLite and the rest.
 
 A second measurement on a quiet machine is due when the table is done.
 
+Sizes of releases, 2026-12-23, Linux x86-64, stripped, `--profile shell`. Go's are
+those of its documentation. Rust's shells have every SDK area but those named,
+where Go linked only the areas that an app used.
+
+| | Go | Rust |
+| --- | --- | --- |
+| TypeScript host code and SQLite | 15.04 MB | 12.31 MB |
+| TypeScript host code | not in the table | 10.75 MB |
+| SQLite | not in the table | 10.71 MB |
+| Neither, no host code | not in the table | 9.15 MB |
+| Go host code only | 8.04 MB | about 11.9 MB: 9.15 MB and a host of 2.7 MB in the archive |
+
+The last row is the price of a host that is a process of its own: its Go runtime
+and packages come on top of the shell. The ordinary release profile gives
+16.56 MB for the first row.
+
 ## 12. The commands: what is left
 
 `krate native` itself has no Rust yet but its config block (`krate-config::native`).
@@ -614,7 +646,8 @@ needed so far, about six lines for ten.
 | 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
 | 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
 
-Steps 1 to 6 are done, but for what the feature table says of `dev`.
+Steps 1 to 10 are done, but for what the feature table says of `dev` and the store
+variants of steps 9 and 10, which come with signing (step 11).
 
 How a build works: `Code::read` takes the host code out of the UI, `krate-build` builds the UI
 with `Builder::overlays` in the place of the files that had any (its cache knows them by their

@@ -32,11 +32,10 @@ fn parse(slot: &[u8]) -> Option<(u64, u64)> {
 
 /// Where the archive of the running program is, from the start of its image.
 pub(crate) fn own() -> Option<(u64, u64)> {
-    // The compiler must not take the zeros of the source for the content.
-    // SAFETY: a valid, aligned static.
-    #[allow(unsafe_code)]
-    let slot = unsafe { std::ptr::read_volatile(&raw const SLOT) };
-    parse(&slot)
+    // Behind a pointer that it cannot follow, the compiler does not take the
+    // zeros of the source for what is there.
+    let slot: &[u8; SIZE] = std::hint::black_box(&SLOT);
+    parse(slot)
 }
 
 /// Where the slot of an image is, and what it says.

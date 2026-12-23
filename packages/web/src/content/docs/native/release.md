@@ -97,13 +97,13 @@ in every shell; a page can use only those the
 
 | The app has | Shell (linux/amd64) | Compressed |
 |-------------|---------------------|------------|
-| TypeScript host code and `kv` or `db` | @full@ | @fullz@ |
-| TypeScript host code | @ts@ | @tsz@ |
-| `kv` or `db` | @db@ | @dbz@ |
-| neither | @lean@ | @leanz@ |
+| TypeScript host code and `kv` or `db` | 12.3 MB | 5.8 MB |
+| TypeScript host code | 10.7 MB | 4.9 MB |
+| `kv` or `db` | 10.7 MB | 5.0 MB |
+| neither | 9.1 MB | 4.2 MB |
 
-The UI adds its compressed size, and Go host code a program of its own: a small one
-is about 5 MB, and half of that in the archive.
+The UI adds its compressed size, and Go host code a program of its own: that of
+`examples/native-tasks` is 6.5 MB, and 2.7 MB in the archive.
 
 ## Derived permissions
 

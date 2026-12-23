@@ -626,17 +626,17 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7211",
         title: "Release executable failed to compile",
-        explanation: "`krate native build --release` links the platform layer, the SDK, the app's Go host code and the UI assets into one executable with `go build`. The output of the Go command is shown. Check that the Go host packages compile for the target (`CGO_ENABLED=0`, so cgo packages cannot be used), and run `go mod tidy` in the project.",
+        explanation: "`krate native build --release` puts the app into a copy of the shell for each target. There was no shell for the target, or the one found cannot carry an app. The shell for this machine comes with `@krate/core`; those for other systems are downloaded from the npm registry in the version of `krate`. Without the network, set `KRATE_SHELL_<OS>_<ARCH>` (for example `KRATE_SHELL_LINUX_ARM64`) to a `krate-shell` of the same version, or pass `--shell`.",
     },
     CodeInfo {
         code: "KR7212",
         title: "The Go toolchain is required",
-        explanation: "Apps with Go host code always need `go` on PATH to build, and `native.release.compile: \"always\"` asks for a compiled release executable. Install Go (the version in the native module's go.mod), or for an app without Go host code set `native.release.compile` to \"auto\" or \"never\" to get the prebuilt-shell layout (`dist-native/app` next to `krate-shell`).",
+        explanation: "Apps with Go host code always need `go` on PATH to build: the code is type-checked and compiled with the Go toolchain. Install Go (the version in the native module's go.mod), or move the host code to TypeScript.",
     },
     CodeInfo {
         code: "KR7213",
         title: "Cannot determine the native module version",
-        explanation: "A release build of an app without Go code generates a small Go module that requires `github.com/kratejs/krate/packages/native`. Outside the Krate monorepo it needs the module version that matches this compiler. A development build of the compiler has none: set `KRATE_NATIVE_VERSION` (for example `v0.5.0`), or build from a release of `krate`.",
+        explanation: "Not reported any more. The Go compiler linked release executables from the source of the native module and had to know its version; releases now use a shell that is compiled ahead.",
     },
     CodeInfo {
         code: "KR7214",
