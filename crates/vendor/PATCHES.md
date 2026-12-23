@@ -937,7 +937,7 @@ cover it.
 
 - Upstreamable: yes.
 
-### 59. Scrollbars as the platform has them
+### 60. Scrollbars as the platform has them
 
 - What: `blitz-dom` `scrollbars.rs` (new), `blitz-paint` `render/scrollbars.rs` (new),
   hit testing, pointer events, scroll extents, `stylo_taffy` `ScrollbarRoom`, and in
