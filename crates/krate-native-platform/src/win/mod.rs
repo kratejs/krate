@@ -89,6 +89,7 @@ pub(crate) struct Win {
     environment: RefCell<Option<ICoreWebView2Environment>>,
     /// The views that wait for it.
     waiting: RefCell<Vec<(Hwnd, ViewRef)>>,
+    ending: remote::Ending,
     extra: RefCell<HashMap<isize, Rc<Extra>>>,
     app_id: String,
     /// The message Explorer sends when a window has its taskbar button.
@@ -214,6 +215,7 @@ impl App {
         let native = Win {
             environment: RefCell::default(),
             waiting: RefCell::default(),
+            ending: remote::Ending::default(),
             extra: RefCell::default(),
             data: crate::wv2::data_dir(&local_data(), &options.app_id),
             app_id: options.app_id.clone(),
@@ -320,6 +322,7 @@ impl Native for Win {
     }
 
     fn destroy_webview(&self, webview: Rc<Webview>) {
+        remote::closing(&Self::current(), &webview);
         webview.close();
     }
 
