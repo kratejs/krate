@@ -183,6 +183,11 @@ export const greeting = () => `Hello ${session.user()}`;
 A plain variable that is written without a signal (`let count = 0; count += 1`)
 does not update the page.
 
+An exported array or object that is written with its contents
+(`export const items = [first]`) counts as fixed data. When another module puts
+something into it that reads a signal, the build warns with `KR8301` and the
+line: make that part where `items` is made, or keep `items` in a signal.
+
 ## The order of an update
 
 Changes are collected and applied together. What contains other parts of the

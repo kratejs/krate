@@ -506,7 +506,23 @@ pub fn compile_module_full(
         };
         row_functions.insert(sym, callback);
     }
-    let inert = inert::Inert::of_module(&program, &semantic, &fns, &imported.inert);
+    let mut reactive = scan::reactive_module_bindings(&program);
+    for stmt in &program.body {
+        if let Statement::ImportDeclaration(d) = stmt {
+            for spec in d.specifiers.iter().flatten() {
+                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                    && (imported.reactive.contains(s.local.name.as_str())
+                        // Reads the route's signal.
+                        || (s.imported.name() == "krateCurrentRoute"
+                            && d.source.value == "@krate/runtime"))
+                    && let Some(sym) = s.local.symbol_id.get()
+                {
+                    reactive.insert(sym);
+                }
+            }
+        }
+    }
+    let inert = inert::Inert::of_module(&program, &semantic, &fns, &imported.inert, &reactive);
     let scoping = semantic.into_scoping();
     let live = live::LiveValues::scan(&program, &scoping, imported);
 
@@ -524,21 +540,13 @@ pub fn compile_module_full(
     lw.plain = plain;
     lw.inherited = inherited;
     lw.row_functions = row_functions;
-    lw.reactive = scan::reactive_module_bindings(&program);
-    for stmt in &program.body {
-        if let Statement::ImportDeclaration(d) = stmt {
-            for spec in d.specifiers.iter().flatten() {
-                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && (imported.reactive.contains(s.local.name.as_str())
-                        // Reads the route's signal.
-                        || (s.imported.name() == "krateCurrentRoute"
-                            && d.source.value == "@krate/runtime"))
-                    && let Some(sym) = s.local.symbol_id.get()
-                {
-                    lw.reactive.insert(sym);
-                }
-            }
-        }
+    lw.reactive = reactive;
+    for (at, name) in &inert.hidden {
+        lw.warning(
+            "KR8301",
+            *at,
+            format!("{name} is fixed data where it is exported, so a component that shows it does not follow the signal this reads. Make this part of {name} in the module that exports it, or keep {name} in a signal"),
+        );
     }
     lw.inert = inert;
     for sym in live.objects() {

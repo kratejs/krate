@@ -2757,6 +2757,11 @@ hydrates. The evaluator has a `globalThis` object, on which `||=` and `??=` make
 a missing property; other missing properties are unknown. Go leaves out such
 values.
 
+What a module puts into the fixed export of another one (`items.push(reader)`)
+is not seen by the modules that show it: they may be compiled first. The module
+that does it gets KR8301 with the line when the value reads a signal the
+compiler knows (`Inert::hidden`).
+
 ### Owners before what they own
 
 `flushEffects` (packages/runtime/src/signal.ts) runs what an effect lives in

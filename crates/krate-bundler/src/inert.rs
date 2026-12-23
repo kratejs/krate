@@ -56,11 +56,18 @@ impl<'a> Visit<'a> for Used {
 
 impl ClientCompiler {
     /// The inert imports of `source`, as [`client::ImportFacts::inert`] has
-    /// them.
-    pub(crate) fn inert_imports(&self, path: &str, source: &str) -> BTreeMap<String, Keys> {
+    /// them. `signals`: it imports some.
+    pub(crate) fn inert_imports(
+        &self,
+        path: &str,
+        source: &str,
+        signals: bool,
+    ) -> BTreeMap<String, Keys> {
         let mut out = BTreeMap::new();
-        // Without markup nothing is asked about them.
-        if !source.contains("import") || !source.contains('<') {
+        // Asked about them is what markup shows, and what a module with signals
+        // puts into them.
+        let asks = source.contains('<') || signals || source.contains("@krate/runtime");
+        if !source.contains("import") || !asks {
             return out;
         }
         let alloc = oxc_allocator::Allocator::default();

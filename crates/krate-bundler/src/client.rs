@@ -1555,7 +1555,7 @@ impl ClientCompiler {
         let reactive = self.reactive_imports(path, source);
         let live = self.live_imports(path, source, 0);
         let resolved = self.resolved_imports(path, source);
-        let inert = self.inert_imports(path, source);
+        let inert = self.inert_imports(path, source, !reactive.is_empty());
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);

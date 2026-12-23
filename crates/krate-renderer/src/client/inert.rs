@@ -18,7 +18,7 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{NodeId, Scoping, Semantic, SemanticBuilder};
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -666,7 +666,7 @@ impl<'s> Cx<'s> {
     /// Adds what the code around a reference puts into the object it names:
     /// `x.a = value`, `x.push(value)`, `Object.assign(x, value)`. True when
     /// the object is handed to a function.
-    fn stored_into(&self, semantic: &Semantic<'_>, at: NodeId, m: &mut Mentions<'_>) -> bool {
+    fn stored_into<'a>(&self, semantic: &Semantic<'a>, at: NodeId, m: &mut impl Visit<'a>) -> bool {
         let nodes = semantic.nodes();
         let mut at = at;
         let mut method = None;
@@ -712,6 +712,86 @@ impl<'s> Cx<'s> {
             }
             at = up;
         }
+    }
+
+    /// Finds [`Inert::hidden`]: `items.push(reader)`, where `items` is an inert
+    /// import and `reader` reads one of `signals` when it is used.
+    fn hidden_readers(
+        &self,
+        semantic: &Semantic<'_>,
+        inert: &Inert,
+        signals: &FxHashSet<SymbolId>,
+    ) -> Vec<(Span, String)> {
+        let mut out = Vec::new();
+        let scoping = semantic.scoping();
+        let nodes = semantic.nodes();
+        for &sym in self.imports.keys().filter(|s| inert.inert.contains(s)) {
+            for r in scoping.get_resolved_references(sym) {
+                let mut m = Readers::new(scoping);
+                self.stored_into(semantic, r.node_id(), &mut m);
+                let mut seen = FxHashSet::default();
+                while let Some(s) = m.found.pop() {
+                    if signals.contains(&s) {
+                        let at = nodes.kind(r.node_id()).span();
+                        out.push((at, scoping.symbol_name(sym).to_owned()));
+                        break;
+                    }
+                    if !seen.insert(s) {
+                        continue;
+                    }
+                    match nodes.kind(scoping.symbol_declaration(s)) {
+                        AstKind::VariableDeclarator(d) => m.visit_variable_declarator(d),
+                        AstKind::Function(f) => m.visit_function(f, ScopeFlags::Function),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|(at, _)| at.start);
+        out
+    }
+}
+
+/// Collects the bindings a value may read later: `() => count()` and `count`
+/// itself, but not `count()`, which gives what the signal has now.
+struct Readers<'s> {
+    scoping: &'s Scoping,
+    functions: u32,
+    found: Vec<SymbolId>,
+}
+
+impl<'s> Readers<'s> {
+    fn new(scoping: &'s Scoping) -> Self {
+        Readers {
+            scoping,
+            functions: 0,
+            found: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Readers<'_> {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        let sym = id.reference_id.get();
+        let sym = sym.and_then(|r| self.scoping.get_reference(r).symbol_id());
+        self.found.extend(sym);
+    }
+    fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+        if self.functions == 0 && matches!(c.callee, Expression::Identifier(_)) {
+            self.visit_arguments(&c.arguments);
+        } else {
+            walk::walk_call_expression(self, c);
+        }
+    }
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        self.functions += 1;
+        walk::walk_function(self, f, flags);
+        self.functions -= 1;
+    }
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        self.functions += 1;
+        walk::walk_arrow_function_expression(self, f);
+        self.functions -= 1;
     }
 }
 
@@ -774,6 +854,10 @@ pub struct Inert {
     /// Inert members of namespace imports.
     members: FxHashSet<(SymbolId, String)>,
     api: FxHashMap<SymbolId, Option<String>>,
+    /// Where the module puts something that reads a signal into an inert
+    /// import, and the import's local name. The modules that show the import
+    /// do not see it.
+    pub hidden: Vec<(Span, String)>,
 }
 
 impl Inert {
@@ -784,6 +868,7 @@ impl Inert {
         semantic: &Semantic<'_>,
         fns: &RenderFns,
         imported: &BTreeMap<String, Keys>,
+        signals: &FxHashSet<SymbolId>,
     ) -> Inert {
         let scoping = semantic.scoping();
         let cx = Cx::new(program, scoping, fns);
@@ -849,6 +934,7 @@ impl Inert {
                 }
             }
         }
+        out.hidden = cx.hidden_readers(semantic, &out, signals);
         out.api = cx.api;
         out
     }

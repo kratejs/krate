@@ -185,3 +185,56 @@ fn values_follow_signals_the_compiler_cannot_see() {
     ]);
     assert_clean(&smoke(&cfg, &browser, pages));
 }
+
+/// A module that puts a reader into the fixed data of another one is told,
+/// with the line: the components that show the data cannot know.
+#[test]
+fn a_reader_put_into_fixed_data_of_another_module_is_reported() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("hidden-readers");
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"hidden-readers","private":true,"type":"module"}"#,
+    );
+    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    write(
+        &root,
+        "src/items.ts",
+        "export const items: any[] = [{ text: 'one' }];\nexport const log: string[] = ['start'];\nexport const count = { n: 1 } as any;\n",
+    );
+    write(
+        &root,
+        "src/extra.ts",
+        r#"import { createSignal } from '@krate/runtime';
+import { items, log, count } from './items';
+export const [name, setName] = createSignal('two');
+const shout = () => name().toUpperCase();
+items.push({ get text() { return shout(); } });
+log.push(name());
+log.push('a text');
+count.name = name;
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { items, log, count } from '../items';\nimport { setName } from '../extra';\nexport default function Page() { return <main onClick={() => setName('x')}>{items.map((i) => <p>{i.text}</p>)}{log.length}{count.n}</main>; }\n",
+    );
+    let built = build(&config(&root)).unwrap_or_else(|e| panic!("{e:#?}"));
+    let found: Vec<_> = built
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8301")
+        .map(|d| (d.line, d.message.split(' ').next().unwrap_or("").to_owned()))
+        .collect();
+    assert_eq!(
+        found,
+        [(5, "items".to_owned()), (8, "count".to_owned())],
+        "{:#?}",
+        built.diagnostics
+    );
+}
