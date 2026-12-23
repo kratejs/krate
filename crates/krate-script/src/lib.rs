@@ -420,13 +420,16 @@ pub struct Script {
     ran: bool,
 }
 
+#[cfg(any(test, prelude_from_source))]
 include!("prelude.rs");
 
 /// The platform layer as the build script compiled it.
+#[cfg(any(test, not(prelude_from_source)))]
 static PRELUDE_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
 
 /// The function that installs the platform layer, from the bytecode.
 /// `None` when this engine is not the one it was made for.
+#[cfg(any(test, not(prelude_from_source)))]
 fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
     use rquickjs::qjs;
     let raw = ctx.as_raw().as_ptr();
@@ -455,7 +458,9 @@ fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
     function
 }
 
-/// The same from the source.
+/// The same from the source, for a target that cannot read what this machine
+/// compiled.
+#[cfg(any(test, prelude_from_source))]
 fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
     let mut options = rquickjs::context::EvalOptions::default();
     options.strict = false;
@@ -595,10 +600,11 @@ impl Script {
                 format!("{message}\n{stack}")
             };
             let natives = natives::install(ctx, &sh).map_err(fail)?;
-            let prelude = match compiled_prelude(ctx) {
-                Some(prelude) => prelude,
-                None => parsed_prelude(ctx).map_err(fail)?,
-            };
+            #[cfg(not(prelude_from_source))]
+            let prelude =
+                compiled_prelude(ctx).ok_or("the platform layer is for another engine")?;
+            #[cfg(prelude_from_source)]
+            let prelude = parsed_prelude(ctx).map_err(fail)?;
             let api: Object = prelude.call((natives,)).map_err(fail)?;
             let get = |name: &str| -> Result<Persistent<Function<'static>>, String> {
                 let f: Function = api.get(name).map_err(fail)?;

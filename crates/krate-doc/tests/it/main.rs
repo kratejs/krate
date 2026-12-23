@@ -7,6 +7,7 @@ mod mutation;
 mod ops;
 mod repro;
 mod select;
+mod sheets;
 mod tiles;
 mod toplayer;
 mod work;

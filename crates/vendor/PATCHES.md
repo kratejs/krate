@@ -739,6 +739,18 @@ cover it.
   resolve of a frame does it now, as in browsers.
 - Upstreamable: yes.
 
+### 41. Style sheets without the tables of legacy encodings
+
+- What: `decode_css` in `blitz-dom` `net.rs`, in place of
+  `Stylesheet::from_bytes`.
+- Why: the tables of `encoding_rs` took 150 KB of every app, and Krate writes
+  UTF-8. UTF-16 with a byte order mark is read too, and what is not UTF-8 is
+  taken for windows-1252.
+- Limits: `@charset` is not looked at, so a style sheet in another legacy
+  encoding shows wrong letters in its strings.
+- Repro: test `style_sheets_in_other_encodings` (`../krate-doc/tests/it/sheets.rs`).
+- Upstreamable: no.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

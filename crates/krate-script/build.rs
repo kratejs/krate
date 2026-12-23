@@ -23,6 +23,12 @@ fn main() {
     let version = unsafe { CStr::from_ptr(qjs::JS_GetVersion()) };
     let version = version.to_str().expect("a version");
     println!("cargo:rustc-env=KRATE_PRELUDE_ENGINE={version}");
+    // The numbers in bytecode have the byte order of the machine that wrote it.
+    println!("cargo:rustc-check-cfg=cfg(prelude_from_source)");
+    let target = std::env::var("CARGO_CFG_TARGET_ENDIAN").unwrap_or_default();
+    if (target == "little") != cfg!(target_endian = "little") {
+        println!("cargo:rustc-cfg=prelude_from_source");
+    }
 }
 
 /// The script compiled and not run. It keeps the lines for stack traces and

@@ -1,5 +1,6 @@
 use blitz_traits::node_id::NodeId;
 use selectors::context::QuirksMode;
+use std::borrow::Cow;
 use std::sync::atomic::Ordering as Ao;
 use std::{
     io::Cursor,
@@ -14,6 +15,7 @@ use style::{
     shared_lock::SharedRwLock,
     shared_lock::{Locked, SharedRwLockReadGuard},
     stylesheets::{
+        AllowImportRules,
         CssRule, DocumentStyleSheet, ImportRule, Origin, Stylesheet, StylesheetInDocument,
         StylesheetLoader as ServoStylesheetLoader, UrlExtraData,
         import_rule::{ImportLayer, ImportSheet, ImportSupportsCondition},
@@ -138,6 +140,38 @@ pub struct ResourceLoadResponse {
     pub result: Result<Resource, String>,
 }
 
+/// Krate patch: the text of a style sheet without the tables of every legacy
+/// encoding. It is UTF-8, UTF-16 with a byte order mark, or, when it is neither,
+/// taken for the Western encoding of Windows.
+fn decode_css(bytes: &[u8]) -> Cow<'_, str> {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes[2..].chunks_exact(2).map(|b| unit([b[0], b[1]]));
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect::<String>()
+            .into()
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => return wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => return wide(u16::from_be_bytes),
+        _ => {}
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    // Those of 0x80 to 0x9f; the others are code points of Unicode.
+    const WINDOWS: &str = "\u{20ac}\u{81}\u{201a}\u{192}\u{201e}\u{2026}\u{2020}\u{2021}\u{2c6}\u{2030}\u{160}\u{2039}\u{152}\u{8d}\u{17d}\u{8f}\u{90}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{2dc}\u{2122}\u{161}\u{203a}\u{153}\u{9d}\u{17e}\u{178}";
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        Err(_) => bytes
+            .iter()
+            .map(|b| match b {
+                0x80..=0x9f => WINDOWS.chars().nth(usize::from(b - 0x80)).unwrap_or(' '),
+                _ => char::from(*b),
+            })
+            .collect::<String>()
+            .into(),
+    }
+}
+
 pub struct StylesheetHandler {
     pub source_url: Url,
     pub guard: SharedRwLock,
@@ -154,11 +188,9 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
 
-        let sheet = Stylesheet::from_bytes(
-            &bytes,
+        let sheet = Stylesheet::from_str(
+            &decode_css(&bytes),
             self.data.source_url.clone().into(),
-            None,
-            None,
             Origin::Author,
             ServoArc::new(self.data.guard.wrap(MediaList::empty())),
             self.data.guard.clone(),
@@ -172,6 +204,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
             }),
             None, // error_reporter
             QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
         );
 
         self.respond(
@@ -274,17 +307,16 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
 
-        let sheet = ServoArc::new(Stylesheet::from_bytes(
-            &bytes,
+        let sheet = ServoArc::new(Stylesheet::from_str(
+            &decode_css(&bytes),
             UrlExtraData(self.data.url.clone()),
-            None,
-            None,
             Origin::Author,
             self.data.media.clone(),
             self.data.lock.clone(),
             Some(&self.data.loader),
             None, // error_reporter
             QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
         ));
 
         // Fetch @font-face fonts
