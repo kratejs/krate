@@ -108,6 +108,13 @@ opt-level = 3
 opt-level = 3
 
 # Image codecs run in tests and debug builds: unoptimized, an AVIF encode
+# Drawing on the CPU: every pixel of a frame goes through these.
+[profile.shell.package.krate-doc]
+opt-level = 3
+[profile.shell.package.vello_cpu]
+opt-level = 3
+[profile.shell.package.vello_common]
+opt-level = 3
 # takes minutes.
 [profile.dev.package.rav1e]
 opt-level = 3
