@@ -11,6 +11,7 @@ description: Run a Krate Native app with hot reload - Go host restarts, TypeScri
 ```sh
 krate native dev [dir] [--browser] [--port <n>] [--shell <path>]
                  [--debug-go [--debug-addr <host:port>] [--debug-config vscode]] [--debug-host]
+                 [--inspector]
 ```
 
 It builds the host code into `.krate/native/dev/app` (the manifest has
@@ -160,6 +161,9 @@ working. Each window and each view has its own inspector.
 With the tools off (a release build without `native.debug`), the shortcut script
 is not added, the endpoint it posts to does not exist and the platform's
 developer tools are disabled.
+
+The [native renderer](/docs/native/renderer/) has no web inspector. It has
+`krate native dev --inspector`, [described there](/docs/native/renderer/#inspecting-pages-in-development).
 
 ## Host inspector
 

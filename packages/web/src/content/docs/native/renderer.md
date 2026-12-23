@@ -22,8 +22,10 @@ pages is either reimplemented or missing.
 
 ## Turning it on
 
-The renderer is linked into a shell of its own, `krate-shell-native`. Build it in
-a checkout of Krate:
+The renderer is linked into a shell of its own, `krate-shell-native`. The
+`@krate/core-<platform>` packages have it next to `krate`, where it is found
+without a setting, from the first release that has this renderer. In a checkout
+of Krate, build it and name it:
 
 ```sh
 cargo build --release -p krate-native-shell
@@ -119,7 +121,8 @@ what the build rendered shows first, and then the page hydrates.
 
 ## What is unsupported
 
-Calls into these areas answer `unsupported`; guard them with `supports()`.
+Calls into these areas answer `unsupported`, or have no effect; guard them with
+`supports()`.
 
 **A web engine by definition**, so these will not come:
 [remote content](/docs/native/remote/) and browser extensions, cookies and site
@@ -136,10 +139,107 @@ web inspector, camera, microphone, screen capture and location.
   which need a shadow DOM.
 - Wayland: windows go through XWayland.
 - Typing in an element with `contenteditable`.
-- On Linux the packages of `krate native package` name the libraries of the webview as
-  what they depend on.
-- Checks of the build: an app that uses an unsupported area learns it when the call
-  answers.
+
+## What the build tells
+
+For an app with `native.renderer: "native"` (or `--renderer native`),
+`krate native build`, `dev`, `test` and `check` read the source of the project
+and name what cannot work, with the file and line.
+
+[KR7320](/docs/reference/diagnostics/#kr7320), **needs a web engine**. An error:
+
+| Use | Instead |
+| --- | --- |
+| `<iframe>` with another site | a link that opens in the browser of the system |
+| `new RTCPeerConnection()` | check for it and offer something else |
+| `getUserMedia`, `getDisplayMedia` | files the user picks |
+| `navigator.geolocation` | ask the user for the place |
+| `requestMediaKeySystemAccess` (DRM) | a player in the browser of the system |
+| a PDF in `<iframe>`, `<embed>` or `<object>` | open the file with the program of the system |
+| a browser plugin (`type="application/x-..."`) | HTML |
+| `window.print()` | export a file |
+| `@krate/app` cookies, remote, extension, automation, `print`, `printToPdf` | guard with `supports()` |
+
+`native.extensions` in the config is an error too. Calls of `@krate/app/media`
+and `downloads` answer but nothing ever happens, so they are warnings, as are Go
+host files that import these areas.
+
+[KR7321](/docs/reference/diagnostics/#kr7321), **not written yet**. A warning;
+nothing here needs a web engine:
+
+- `getContext()` of a canvas, which returns `null`: 2D, WebGL and WebGPU alike;
+  `navigator.gpu`; imports of `three`, `konva`, `pixi.js`, `chart.js`,
+  `@babylonjs/core`, `@react-three/fiber` and the Krate packages for them.
+- Video and audio playback, Web Audio.
+- Frames of pages of the app, and other `<embed>` and `<object>`.
+- In page scripts: `WebSocket`, `EventSource`, workers, service workers,
+  IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM,
+  `Notification`, `requestFullscreen`, and `fetch` of another site.
+- `native.window.transparent`, `backdrop`, `vibrancy`, and `native.automation`.
+
+A use that the code checks for first is not reported: `"serviceWorker" in
+navigator`, `typeof RTCPeerConnection`, `supports()`, `?.` or an early return.
+Where the check is elsewhere, such as in a constant tested later or a `try`
+around the call, an error becomes a warning. A `catch` that a helper function
+adds is not seen.
+
+What is read is the source below `src`, the pages and `public`. Code of packages
+and HTML files are not read, and a call written so that the names do not stand in
+it (`navigator["geo" + "location"]`) is not found.
+
+## Packages
+
+On Linux, `krate-shell-native` is linked with the C library and `libgcc` only.
+While it runs it opens `libfontconfig.so.1`, `libX11.so.6`, `libX11-xcb.so.1`,
+`libXcursor.so.1`, `libXi.so.6` and `libxkbcommon-x11.so.0`. The packages of an
+app with this renderer depend on these, and not on WebKitGTK:
+
+- `.deb`: `libc6`, `libgcc-s1`, `libfontconfig1`, `libx11-6`, `libx11-xcb1`,
+  `libxcursor1`, `libxi6`, `libxkbcommon-x11-0`; recommends
+  `xdg-desktop-portal`, `zenity` or `kdialog` for file dialogs.
+- `.rpm`: the sonames, such as `libX11.so.6()(64bit)`.
+- snap: the same libraries as `stage-packages`.
+- Flatpak: the GNOME runtime has them. The app asks for `--socket=x11`, because
+  it has no Wayland window, and not for `--device=dri`.
+- AppImage and `.tar.gz`: nothing is bundled, so the machine needs the libraries,
+  which desktop installations have.
+
+`krate native doctor` asks the shell to load each of them and names what is
+missing. On macOS and Windows the packages are those of the webview, with this
+shell inside; Windows installers leave the WebView2 runtime out.
+
+## File dialogs on Linux
+
+The dialogs that choose files are those of the desktop portal
+(`xdg-desktop-portal` with a backend for the desktop). Without it, or when it
+fails, `zenity` or `kdialog` is asked, whichever is installed (`kdialog` first on
+KDE). With none of them the call answers `unsupported` and the shell logs why.
+A dialog that is asked for while the system is still finding out that it has no
+portal (some seconds after the start) comes back as canceled, with the reason in
+the log.
+
+## Inspecting pages in development
+
+```sh
+krate native dev --renderer native --inspector
+```
+
+Console messages and errors of the pages are printed in this terminal. An error
+names the file and line of the script as it was built: no source maps are
+written, so it is not the line of the `.tsx`. With `--inspector`, lines typed in
+the terminal are commands:
+
+```text
+tree [selector]     the elements with their boxes
+inspect <selector>  the box, attributes and computed styles of the first match
+eval <expression>   the value of an expression in the page
+views               the open views
+view <id>           ask that view from now on
+help
+```
+
+The commands run scripts in the page through the control channel of `--dev`, so
+they work with the webview too. Nothing of the inspector is in a built app.
 
 ## Known defects
 
