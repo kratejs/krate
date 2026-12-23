@@ -416,14 +416,48 @@ pub struct Script {
     ran: bool,
 }
 
-const PRELUDE: &[&str] = &[
-    include_str!("js/10-core.js"),
-    include_str!("js/20-dom.js"),
-    include_str!("js/30-html.js"),
-    include_str!("js/40-window.js"),
-    include_str!("js/50-net.js"),
-    include_str!("js/60-boot.js"),
-];
+include!("prelude.rs");
+
+/// The platform layer as the build script compiled it.
+static PRELUDE_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
+
+/// The function that installs the platform layer, from the bytecode.
+/// `None` when this engine is not the one it was made for.
+fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
+    use rquickjs::qjs;
+    let raw = ctx.as_raw().as_ptr();
+    // SAFETY: the bytecode is the output of the build script and never changed,
+    // the version is a constant string, and the value of the script is ours.
+    #[allow(unsafe_code)]
+    let value = unsafe {
+        let version = std::ffi::CStr::from_ptr(qjs::JS_GetVersion());
+        if version.to_bytes() != env!("KRATE_PRELUDE_ENGINE").as_bytes() {
+            return None;
+        }
+        let flags = qjs::JS_READ_OBJ_BYTECODE as _;
+        let len = PRELUDE_BYTECODE.len() as _;
+        let script = qjs::JS_ReadObject(raw, PRELUDE_BYTECODE.as_ptr(), len, flags);
+        if qjs::JS_IsException(script) {
+            // The format is another one.
+            drop(ctx.catch());
+            return None;
+        }
+        Value::from_raw(ctx.clone(), qjs::JS_EvalFunction(raw, script))
+    };
+    let function = value.into_function();
+    if function.is_none() {
+        drop(ctx.catch());
+    }
+    function
+}
+
+/// The same from the source.
+fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+    let mut options = rquickjs::context::EvalOptions::default();
+    options.strict = false;
+    options.filename = Some(PRELUDE_NAME.to_string());
+    ctx.eval_with_options(prelude_source(), options)
+}
 
 impl Script {
     /// Creates the engine for `doc` and installs the platform layer. The
@@ -542,10 +576,6 @@ impl Script {
             runtime: Some(runtime),
             ran: false,
         };
-        let source = format!(
-            "(function (n) {{ 'use strict';\n{}\n}})",
-            PRELUDE.join("\n")
-        );
         let init = sh.options.init_script.clone();
         let result = script.with(doc, |ctx| -> Result<(), String> {
             sh.raw_ctx.set(Some(ctx.as_raw()));
@@ -555,10 +585,10 @@ impl Script {
                 format!("{message}\n{stack}")
             };
             let natives = natives::install(ctx, &sh).map_err(fail)?;
-            let mut options = rquickjs::context::EvalOptions::default();
-            options.strict = false;
-            options.filename = Some("krate:prelude".to_string());
-            let prelude: Function = ctx.eval_with_options(source, options).map_err(fail)?;
+            let prelude = match compiled_prelude(ctx) {
+                Some(prelude) => prelude,
+                None => parsed_prelude(ctx).map_err(fail)?,
+            };
             let api: Object = prelude.call((natives,)).map_err(fail)?;
             let get = |name: &str| -> Result<Persistent<Function<'static>>, String> {
                 let f: Function = api.get(name).map_err(fail)?;
@@ -986,5 +1016,28 @@ pub(crate) fn hooked(bits: i32) -> Hooked {
     Hooked {
         prevented: bits & 1 != 0,
         handled: bits & 2 != 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_platform_layer_is_compiled_ahead() {
+        let runtime = Runtime::new().unwrap();
+        runtime.set_max_stack_size(4 * 1024 * 1024);
+        let context = Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            let ahead = compiled_prelude(&ctx).expect("bytecode for this engine");
+            let parsed = parsed_prelude(&ctx).expect("a script");
+            for f in [ahead, parsed] {
+                assert_eq!(f.get::<_, i32>("length").unwrap(), 1);
+                // It fails at the first native, in a line of the source.
+                let error = f.call::<_, Value>((rquickjs::Undefined,)).unwrap_err();
+                let (_, stack) = caught(&ctx, error);
+                assert!(stack.contains("krate:prelude:"), "{stack}");
+            }
+        });
     }
 }

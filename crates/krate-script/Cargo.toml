@@ -26,3 +26,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 keyboard-types = "0.8"
 atomic_refcell = "0.1"
 url = "2"
+
+[build-dependencies]
+# Compiles the platform layer, for the same engine that reads it.
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader", "array-buffer"] }
