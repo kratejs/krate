@@ -125,6 +125,18 @@ struct Coming {
     to: Option<usize>,
 }
 
+/// The scrollbars of the system this runs on.
+pub fn scrollbars() -> krate_doc::ScrollbarPlatform {
+    let classic = crate::native::core().map_or_else(crate::window::classic_scrollbars_of_system, |c| {
+        c.native.toolkit.classic_scrollbars()
+    });
+    if classic {
+        krate_doc::ScrollbarPlatform::Classic
+    } else {
+        krate_doc::ScrollbarPlatform::Overlay
+    }
+}
+
 /// The same families as a browser on this machine, for comparisons with one.
 pub fn fonts() -> FontConfig {
     let given = std::env::var("KRATE_RENDER_FONTS")
@@ -258,6 +270,7 @@ impl Page {
         options.scheme = self.scheme;
         options.fonts = self.fonts.clone();
         options.source = Some(Arc::new(self.net.server().clone()));
+        options.scrollbars = scrollbars();
         // An error of the app is a page like any other.
         let mut doc = Doc::load(&String::from_utf8_lossy(&loaded.body), &options);
         doc.inner_mut().set_base_url(&loaded.url);

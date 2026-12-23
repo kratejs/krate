@@ -4,6 +4,8 @@ mod box_shadow;
 mod clip_path;
 mod form_controls;
 mod mask;
+#[cfg(feature = "scrollbars")]
+mod scrollbars;
 
 use blitz_dom::CopyStyleGetters;
 use std::cell::RefCell;
@@ -142,11 +144,6 @@ pub struct BlitzDomPainter<'dom, 'a> {
     /// The id of the document's root element (cached to avoid re-resolving it for every element)
     pub(crate) root_element_id: Option<NodeId>,
     pub(crate) canvas_background_node_id: Option<NodeId>,
-    /// Scrollbar hover/drag state, resolved once per scene like the root element
-    #[cfg(feature = "scrollbars")]
-    pub(crate) hovered_scrollbar: Option<blitz_dom::node::ScrollbarRef>,
-    #[cfg(feature = "scrollbars")]
-    pub(crate) scrollbar_drag_target: Option<blitz_dom::node::ScrollbarRef>,
     pub(crate) layer_manager: LayerManager,
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
@@ -204,10 +201,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             overscan: false,
             root_element_id,
             canvas_background_node_id,
-            #[cfg(feature = "scrollbars")]
-            hovered_scrollbar: dom.hovered_scrollbar(),
-            #[cfg(feature = "scrollbars")]
-            scrollbar_drag_target: dom.scrollbar_drag_target(),
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
@@ -299,6 +292,22 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             }),
             viewport_clip_rect,
         );
+
+        // Krate patch: the page's bars stay where they are over everything.
+        #[cfg(feature = "scrollbars")]
+        if self.dom.scrollbar_opacity(root_id) > 0.0
+            && (self.dom.viewport_bar_room() != (0.0, 0.0)
+                || self.dom.scrollbar_platform() == blitz_dom::ScrollbarPlatform::Overlay)
+        {
+            if self.overscan {
+                scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &FIXED_MARK);
+            }
+            let at = Affine::translate(Vec2::new(self.initial_x, self.initial_y));
+            scrollbars::draw(scene, self.dom, root_id, at, self.scale);
+            if self.overscan {
+                scene.pop_layer();
+            }
+        }
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
@@ -947,131 +956,37 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
 }
 
 impl ElementCx<'_, '_> {
-    /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
-    /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
-    /// which scroll only programmatically). Thumbs appear on scroll and fade
-    /// out after a delay ([`BaseDocument::scrollbar_opacity`]); never-scrolled
-    /// containers paint nothing, keeping thumbs out of static reftest
-    /// screenshots.
-    ///
-    /// Geometry comes from [`Node::scrollbar_thumb`], shared with the
-    /// thumb-drag hit testing in blitz-dom.
+    /// Krate patch: the bars of a scroll container, clipped to its padding
+    /// box where that is rounded.
     #[cfg(feature = "scrollbars")]
     fn draw_scrollbars(&self, scene: &mut impl PaintScene) {
-        // css-scrollbars-1 scrollbar-color: author thumb/track colors
-        use blitz_dom::node::{ScrollbarColor, ScrollbarRef};
-        use taffy::AbsoluteAxis;
-        let (custom_thumb, custom_track) = match self.node.scrollbar_color() {
-            ScrollbarColor::Auto => (None, None),
-            ScrollbarColor::Colors { thumb, track } => {
-                (Some(thumb.as_srgb_color()), Some(track.as_srgb_color()))
-            }
-        };
-
-        let drag_target = self.context.scrollbar_drag_target;
-        let hovered_thumb = self.context.hovered_scrollbar;
-
-        // scrollbar-color doesn't affect overlay visibility: persistence is
-        // UA policy, not author styling.
-        let node_id = self.node.id;
-        let opacity = self.context.dom.scrollbar_opacity(node_id);
-        if opacity == 0.0 {
+        // The page's bars are drawn last, by `paint_scene`.
+        if !self.node.is_scroll_container()
+            || self.context.root_element_id == Some(self.node.id)
+        {
             return;
         }
-
-        // Default thumb palette for the used color scheme; thumbs paint as
-        // fill plus a thin contrast stroke so they read over same-colored
-        // content.
-        let dark_scheme =
-            self.context.dom.viewport().color_scheme == blitz_traits::shell::ColorScheme::Dark;
-        let (thumb_rest, thumb_hover, thumb_active, stroke_color) = if dark_scheme {
-            (
-                Color::from_rgba8(214, 214, 214, 178),
-                Color::from_rgba8(190, 190, 190, 222),
-                Color::from_rgba8(172, 172, 172, 255),
-                Color::from_rgba8(0, 0, 0, 102),
-            )
-        } else {
-            (
-                Color::from_rgba8(128, 128, 128, 178),
-                Color::from_rgba8(152, 152, 152, 222),
-                Color::from_rgba8(170, 170, 170, 255),
-                Color::from_rgba8(255, 255, 255, 102),
-            )
-        };
-
-        // Chromium's hovered/pressed scrollbar contrast ratios.
-        const HOVER_CONTRAST: f32 = 1.8;
-        const ACTIVE_CONTRAST: f32 = 1.3;
-
-        for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
-            if !self.node.wants_scrollbar(axis) {
-                continue;
-            }
-            let Some(thumb) = self.node.scrollbar_thumb(axis) else {
-                continue;
-            };
-
-            let rect = thumb.scale_from_origin(self.scale);
-
-            // Track (only when the author specified a track color)
-            if let Some(track_color) = custom_track {
-                let padding_box = self.frame.padding_box();
-                let track_rect = match axis {
-                    AbsoluteAxis::Horizontal => {
-                        Rect::new(padding_box.x0, rect.y0, padding_box.x1, rect.y1)
-                    }
-                    AbsoluteAxis::Vertical => {
-                        Rect::new(rect.x0, padding_box.y0, rect.x1, padding_box.y1)
-                    }
-                };
-                scene.fill(
-                    Fill::NonZero,
-                    self.transform,
-                    track_color.multiply_alpha(opacity),
-                    None,
-                    &track_rect,
-                    AntiAliasing::Enabled,
-                );
-            }
-
-            let this = ScrollbarRef { node_id, axis };
-            let is_active = drag_target == Some(this);
-            let is_hovered = hovered_thumb == Some(this);
-            let color = match custom_thumb {
-                Some(base) if is_active => crate::color::blend_for_contrast(base, ACTIVE_CONTRAST),
-                Some(base) if is_hovered => crate::color::blend_for_contrast(base, HOVER_CONTRAST),
-                Some(base) => base,
-                None if is_active => thumb_active,
-                None if is_hovered => thumb_hover,
-                None => thumb_rest,
-            };
-            let radius = match axis {
-                AbsoluteAxis::Horizontal => rect.height() / 2.0,
-                AbsoluteAxis::Vertical => rect.width() / 2.0,
-            };
-            scene.fill(
-                Fill::NonZero,
-                self.transform,
-                color.multiply_alpha(opacity),
-                None,
-                &rect.to_rounded_rect(radius),
-                AntiAliasing::Enabled,
-            );
-            // Contrast stroke, default thumbs only: an author-specified
-            // scrollbar-color is rendered exactly as given.
-            if custom_thumb.is_none() {
-                let stroke_width = self.scale;
-                let stroke_rect = rect.inset(-stroke_width / 2.0);
-                scene.stroke(
-                    &Stroke::new(stroke_width),
-                    self.transform,
-                    stroke_color.multiply_alpha(opacity),
-                    None,
-                    &stroke_rect.to_rounded_rect(radius - stroke_width / 2.0),
-                    AntiAliasing::Enabled,
-                );
-            }
+        let node_id = self.node.id;
+        let styles = self.node.primary_styles();
+        let rounded = styles.is_some_and(|s| {
+            let border = s.get_border();
+            [
+                &border.border_top_left_radius,
+                &border.border_top_right_radius,
+                &border.border_bottom_left_radius,
+                &border.border_bottom_right_radius,
+            ]
+            .iter()
+            .any(|r| r.0.width.0.to_length().is_none_or(|l| l.px() != 0.0))
+        });
+        let room = self.node.final_layout().scrollbar_size;
+        let clip = rounded && (room.width > 0.0 || room.height > 0.0);
+        if clip {
+            scene.push_clip_layer(Fill::NonZero, self.transform, &self.frame.padding_box_path());
+        }
+        scrollbars::draw(scene, self.context.dom, node_id, self.transform, self.scale);
+        if clip {
+            scene.pop_layer();
         }
     }
 

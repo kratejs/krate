@@ -937,6 +937,17 @@ cover it.
 
 - Upstreamable: yes.
 
+### 59. Scrollbars as the platform has them
+
+- What: `blitz-dom` `scrollbars.rs` (new), `blitz-paint` `render/scrollbars.rs` (new),
+  hit testing, pointer events, scroll extents, `stylo_taffy` `ScrollbarRoom`, and in
+  `stylo` the `::-webkit-scrollbar` pseudo-elements (`servo/selector_parser.rs`).
+- Classic bars take room in layout, also the page's; `scrollbar-width`,
+  `scrollbar-gutter`, `scrollbar-color`, `::-webkit-scrollbar` and text areas.
+- Upstream has overlay thumbs only.
+- Repro: `../krate-doc/tests/it/scrollbars.rs`.
+- Upstreamable: the model, as an opt in.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

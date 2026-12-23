@@ -176,6 +176,16 @@ of the system covers it. Updates replace it together with the shell.
 - `krate native dev` with hot reload, style sheets swapped in place and a plain
   error overlay; `krate native test` and the [driver](/docs/native/testing/).
 
+## Scrollbars
+
+Scrollbars are those of the system. On Windows they are always there and take
+room beside the content, as in WebView2. On Linux they show over the content
+while it scrolls, as in WebKitGTK, unless GTK is told otherwise
+(`GTK_OVERLAY_SCROLLING=0` or `gtk-overlay-scrolling=false`). macOS follows the
+"Show scroll bars" setting. `scrollbar-width`, `scrollbar-color`,
+`scrollbar-gutter` and `::-webkit-scrollbar` work; `KRATE_SCROLLBARS=classic`
+or `overlay` picks one kind to look at a page with.
+
 ## What is unsupported
 
 Calls into these areas answer `unsupported`, or have no effect; guard them with

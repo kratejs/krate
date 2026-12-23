@@ -62,6 +62,15 @@ pub enum PseudoElement {
     SliderTrack,
     MozProgressBar,
 
+    // Krate patch: the parts of a scrollbar.
+    WebkitScrollbar,
+    WebkitScrollbarThumb,
+    WebkitScrollbarThumbHover,
+    WebkitScrollbarTrack,
+    WebkitScrollbarTrackHover,
+    WebkitScrollbarCorner,
+    WebkitScrollbarButton,
+
     // Private, Servo-specific implemented pseudos. Only matchable in UA sheet.
     ServoTextControlInnerContainer,
     ServoTextControlInnerEditor,
@@ -100,6 +109,13 @@ impl ToCss for PseudoElement {
             SliderTrack => "::slider-track",
             SliderThumb => "::slider-thumb",
             MozProgressBar => "::-moz-progress-bar",
+            WebkitScrollbar => "::-webkit-scrollbar",
+            WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
+            WebkitScrollbarThumbHover => "::-krate-scrollbar-thumb-hover",
+            WebkitScrollbarTrack => "::-webkit-scrollbar-track",
+            WebkitScrollbarTrackHover => "::-krate-scrollbar-track-hover",
+            WebkitScrollbarCorner => "::-webkit-scrollbar-corner",
+            WebkitScrollbarButton => "::-webkit-scrollbar-button",
             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
             ServoAnonymousBox => "::-servo-anonymous-box",
@@ -260,6 +276,13 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::WebkitScrollbar
+            | PseudoElement::WebkitScrollbarThumb
+            | PseudoElement::WebkitScrollbarThumbHover
+            | PseudoElement::WebkitScrollbarTrack
+            | PseudoElement::WebkitScrollbarTrackHover
+            | PseudoElement::WebkitScrollbarCorner
+            | PseudoElement::WebkitScrollbarButton
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -733,6 +756,13 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-thumb" => SliderThumb,
             "slider-track" => SliderTrack,
             "-moz-progress-bar" => MozProgressBar,
+            "-webkit-scrollbar" => WebkitScrollbar,
+            "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
+            "-krate-scrollbar-thumb-hover" => WebkitScrollbarThumbHover,
+            "-webkit-scrollbar-track" => WebkitScrollbarTrack,
+            "-krate-scrollbar-track-hover" => WebkitScrollbarTrackHover,
+            "-webkit-scrollbar-corner" => WebkitScrollbarCorner,
+            "-webkit-scrollbar-button" => WebkitScrollbarButton,
             "-servo-anonymous-box" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))

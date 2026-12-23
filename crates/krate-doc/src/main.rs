@@ -73,6 +73,9 @@ fn layout(args: &[String]) -> Result<(), String> {
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .ok_or(format!("bad --viewport {v}, want WIDTHxHEIGHT"))?;
     }
+    if flags.get("scrollbars").map(String::as_str) == Some("classic") {
+        opts.scrollbars = krate_doc::ScrollbarPlatform::Classic;
+    }
     opts.scheme = match flags.get("scheme").map(String::as_str) {
         None | Some("light") => Scheme::Light,
         Some("dark") => Scheme::Dark,

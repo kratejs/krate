@@ -7,7 +7,7 @@ mod copy_getters;
 pub use copy_getters::CopyStyleGetters;
 
 mod wrapper;
-pub use wrapper::{StyleFlags, TaffyStyloStyle, UsedBoxOverride};
+pub use wrapper::{StyleFlags, TaffyStyloStyle, ScrollbarRoom, UsedBoxOverride};
 
 pub mod convert;
 #[doc(inline)]

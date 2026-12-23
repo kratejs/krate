@@ -151,7 +151,7 @@ dialog:popover-open {
 /* A list box: Chromium's sheet. The engine gives it the height of its rows. */
 select[multiple],
 select[size]:not([size="0"], [size="1"], [size=""]) {
-    overflow: hidden auto;
+    overflow: hidden scroll;
     white-space: nowrap;
     border-radius: 0;
     cursor: default;

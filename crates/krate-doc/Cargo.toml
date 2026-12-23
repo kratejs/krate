@@ -20,7 +20,7 @@ path = "src/main.rs"
 blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["svg", "woff", "floats", "system-fonts", "parallel-construct"] }
 blitz-html = "=0.3.0-beta.6"
 blitz-traits = "=0.3.0-beta.6"
-blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg"] }
+blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg", "scrollbars"] }
 stylo = "=0.24.0"
 stylo_static_prefs = "=0.24.0"
 stylo_dom = "=0.24.0"

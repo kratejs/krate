@@ -64,6 +64,8 @@ pub enum Scheme {
     Dark,
 }
 
+pub use blitz_dom::ScrollbarPlatform;
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// The site root: stylesheets, fonts and images resolve inside it.
@@ -79,6 +81,8 @@ pub struct Options {
     pub fonts: FontConfig,
     /// Serves the site instead of the directory `root`; see [`Source`].
     pub source: Option<Arc<dyn Source>>,
+    /// The scrollbars of the system.
+    pub scrollbars: ScrollbarPlatform,
 }
 
 impl std::fmt::Debug for dyn Source {
@@ -97,6 +101,7 @@ impl Options {
             scheme: Scheme::Light,
             fonts: FontConfig::default(),
             source: None,
+            scrollbars: ScrollbarPlatform::Overlay,
         }
     }
 }
@@ -179,6 +184,8 @@ impl Doc {
         }
         doc.handle_messages();
         let parse_ms = ms(t0);
+
+        doc.set_scrollbar_platform(opts.scrollbars);
 
         let t1 = Instant::now();
         doc.resolve_stylist(0.0);

@@ -60,6 +60,8 @@ mod resolve;
 mod resolved_style;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
+mod scrollbars;
+pub use scrollbars::{ScrollbarHit, ScrollbarGeometry, ScrollbarPart, ScrollbarPlatform, WebkitLook};
 mod selection;
 /// Implementations that interact with servo's style engine
 mod stylo;

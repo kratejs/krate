@@ -157,6 +157,7 @@ impl BaseDocument {
         }
 
         self.resolve_wheel_scroll(current_time_for_animations);
+        self.advance_scrollbar_press();
 
         // Krate patch: a resolve with nothing to restyle or lay out (a
         // script's second layout read in a row, a frame after a scroll)
@@ -215,7 +216,7 @@ impl BaseDocument {
         // again, a bounded number of times (a container's inline size does
         // not depend on its contents, so one extra pass per nesting level
         // settles it).
-        for _pass in 0..4 {
+        for pass in 0..6 {
             // we need to resolve stylist first since it will need to drive our layout bits
             self.resolve_stylist(current_time_for_animations);
             timer.record_time("style");
@@ -251,7 +252,9 @@ impl BaseDocument {
             // Geometry exists from here on (a query container answers
             // "unknown" before the first layout).
             self.nodes.bump_geometry_generation();
-            if !self.restyle_resized_query_containers() {
+            // Krate patch: bars that appear or go take room from their box.
+            let bars = self.update_scrollbars(pass);
+            if !self.restyle_resized_query_containers() && !bars {
                 break;
             }
         }
@@ -359,6 +362,7 @@ impl BaseDocument {
             || !self.incremental_layout
             || !self.pending_device_changes.is_empty()
             || self.stylist.stylesheets_have_changed()
+            || self.text_area_bars_outdated()
             || !self.snapshots.is_empty()
             || self.animations_started
             || ((self.has_active_animations || !self.animations.sets.read().is_empty())
@@ -773,7 +777,11 @@ impl BaseDocument {
     /// TODO: update taffy to use an associated type instead of slab key
     /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
     pub fn resolve_layout(&mut self) {
-        let size = self.stylist.device().au_viewport_size();
+        let mut size = self.stylist.device().au_viewport_size();
+        // Krate patch: the initial containing block is beside the page's bars.
+        let (right, bottom) = self.viewport_bar_room();
+        size.width -= style::values::computed::Au::from_f32_px(right);
+        size.height -= style::values::computed::Au::from_f32_px(bottom);
 
         let available_space = taffy::Size {
             width: AvailableSpace::Definite(size.width.to_f32_px()),

@@ -544,8 +544,7 @@ fn scroll_into_view(s: &Shared, id: NodeId, block: &str, inline: &str) {
         return;
     };
     let before = doc.viewport_scroll();
-    let (vw, vh) = s.viewport.get();
-    let (vw, vh) = (vw as f64, vh as f64);
+    let (vw, vh) = doc.viewport_client_size();
     let axis = |align: &str,
                 start: f64,
                 size: f64,
@@ -1737,8 +1736,8 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let doc = s.doc();
         let id = nid(id);
         if is_root_element(doc, id) {
-            let (w, h) = s.viewport.get();
-            return vec![0.0, 0.0, w as f64, h as f64];
+            let (w, h) = doc.viewport_client_size();
+            return vec![0.0, 0.0, w.round(), h.round()];
         }
         match doc.get_node(id) {
             Some(n) => {
@@ -1762,11 +1761,13 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
                 let cw = l.size.width
                     - l.border.left
                     - l.border.right
+                    - l.scrollbar_size.width
                     - l.padding.left
                     - l.padding.right;
                 let ch = l.size.height
                     - l.border.top
                     - l.border.bottom
+                    - l.scrollbar_size.height
                     - l.padding.top
                     - l.padding.bottom;
                 vec![
@@ -1790,7 +1791,8 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         };
         if is_root_element(doc, id) {
             let scroll = doc.viewport_scroll();
-            let (w, h) = s.viewport.get();
+            let (w, h) = doc.viewport_client_size();
+            let (w, h) = (w.round() as f32, h.round() as f32);
             return vec![
                 scroll.x,
                 scroll.y,
@@ -1838,12 +1840,12 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.flush();
         let doc = s.doc();
         let id = nid(id);
-        let (w, h) = s.viewport.get();
+        let (w, h) = doc.viewport_client_size();
         let Some(r) = doc.get_client_bounding_rect(id) else {
             return;
         };
-        let fits_x = r.x >= 0.0 && r.x + r.width <= w as f64;
-        let fits_y = r.y >= 0.0 && r.y + r.height <= h as f64;
+        let fits_x = r.x >= 0.0 && r.x + r.width <= w;
+        let fits_y = r.y >= 0.0 && r.y + r.height <= h;
         if fits_x && fits_y {
             return;
         }

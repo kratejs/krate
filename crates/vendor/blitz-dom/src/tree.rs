@@ -55,6 +55,8 @@ pub struct NodeTree {
     pub(crate) block_runs: std::collections::HashMap<NodeId, Box<crate::layout::block_runs::Placed>>,
     /// Krate patch: see `Work`.
     pub work: Work,
+    /// Krate patch: see `crate::scrollbars`.
+    pub scrollbars: crate::scrollbars::TreeScrollbars,
 }
 
 impl NodeTree {
@@ -68,6 +70,7 @@ impl NodeTree {
             marks: Marks::default(),
             block_runs: Default::default(),
             work: Work::default(),
+            scrollbars: Default::default(),
         }
     }
 

@@ -19,6 +19,7 @@ use taffy::AbsoluteAxis;
 
 use crate::{
     BaseDocument,
+    ScrollbarPart,
     node::{ScrollbarRef, SpecialElementData},
     scrolling::{FlingState, ScrollAnimationState},
 };
@@ -60,6 +61,8 @@ pub(crate) enum DragMode {
     Panning(PanState),
     /// We are currently dragging a scrollbar thumb
     ScrollbarDrag(ScrollbarDragState),
+    /// Krate patch: a track or an arrow of a scrollbar is pressed
+    ScrollbarPress(crate::scrollbars::ScrollbarPress),
 }
 
 impl DragMode {
@@ -280,7 +283,8 @@ pub(crate) fn handle_pointermove(
     }
 
     if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode {
-        let ScrollbarRef { node_id, axis } = state.scrollbar;
+        let state_bar = state.scrollbar;
+        let ScrollbarRef { node_id, axis } = state_bar;
         let pos = match axis {
             AbsoluteAxis::Horizontal => x,
             AbsoluteAxis::Vertical => y,
@@ -288,15 +292,16 @@ pub(crate) fn handle_pointermove(
         let delta_px = (pos - state.last_pos) as f64;
         state.last_pos = pos;
 
-        // Thumb px -> content px. scroll_by uses wheel-delta semantics
-        // (positive delta decreases the offset), so negate.
-        let ratio = doc.nodes[node_id].scrollbar_drag_ratio(axis);
-        let (dx, dy) = match axis {
-            AbsoluteAxis::Horizontal => (-delta_px * ratio, 0.0),
-            AbsoluteAxis::Vertical => (0.0, -delta_px * ratio),
-        };
-        let has_changed = doc.scroll_chain_by(Some(node_id), dx, dy);
+        // Thumb px -> content px.
+        let ratio = doc.scrollbar_drag_ratio(state_bar);
+        let has_changed = doc.scroll_bar_by(node_id, axis, delta_px * ratio);
         return has_changed;
+    }
+
+    // Krate patch: see `crate::scrollbars`.
+    if matches!(doc.drag_mode, DragMode::ScrollbarPress(_)) {
+        doc.move_scrollbar_press(x, y);
+        return changed;
     }
 
     let Some(hit) = doc.hit(x, y) else {
@@ -411,16 +416,23 @@ pub(crate) fn handle_pointerdown(
     // are not dispatched to the page (matching native scrollbars). A
     // faded-out thumb doesn't capture: the click goes to the content.
     if button == MouseEventButton::Main {
-        if let (_, Some(scrollbar)) = doc.hit_with_scrollbar(x, y)
-            && doc.scrollbar_opacity(scrollbar.node_id) > 0.0
+        if let (_, Some(bar)) = doc.hit_with_scrollbar(x, y)
+            && doc.scrollbar_opacity(bar.scrollbar.node_id) > 0.0
         {
-            doc.drag_mode = DragMode::ScrollbarDrag(ScrollbarDragState {
-                scrollbar,
-                last_pos: match scrollbar.axis {
-                    AbsoluteAxis::Horizontal => x,
-                    AbsoluteAxis::Vertical => y,
-                },
-            });
+            // Krate patch: see `crate::scrollbars`.
+            if let Some(press) = doc.press_scrollbar(bar, x, y, mods.shift()) {
+                doc.drag_mode = if press.part == ScrollbarPart::Thumb {
+                    DragMode::ScrollbarDrag(ScrollbarDragState {
+                        scrollbar: press.scrollbar,
+                        last_pos: match press.scrollbar.axis {
+                            AbsoluteAxis::Horizontal => x,
+                            AbsoluteAxis::Vertical => y,
+                        },
+                    })
+                } else {
+                    DragMode::ScrollbarPress(press)
+                };
+            }
             doc.shell_provider.request_redraw();
             return;
         }
@@ -571,6 +583,10 @@ pub(crate) fn handle_pointerup(
     // the document with a touch. Nor for a prevented touch or pen: that may be a
     // prevented `touchend`, which does suppress the click.
     let do_click = drag_mode == DragMode::None && (!default_prevented || event.is_mouse());
+
+    if matches!(drag_mode, DragMode::ScrollbarPress(_)) {
+        doc.shell_provider.request_redraw();
+    }
 
     // Repaint so a dragged scrollbar thumb drops its active styling, and
     // restart its fade-out delay now that the drag no longer holds it shown

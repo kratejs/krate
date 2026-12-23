@@ -391,6 +391,13 @@ impl Toolkit for Kit {
         Ok(mac::appearance())
     }
 
+    fn classic_scrollbars(&self) -> bool {
+        // NSScrollerStyleLegacy: "Always" in the settings, or a mouse.
+        let class = objc2::class!(NSScroller);
+        let style: isize = unsafe { objc2::msg_send![class, preferredScrollerStyle] };
+        std::env::var("KRATE_SCROLLBARS").map_or(style == 0, |v| v == "classic")
+    }
+
     fn set_theme(&self, source: Source, _: bool) {
         mac::set_theme(&self.desk.app, source);
     }

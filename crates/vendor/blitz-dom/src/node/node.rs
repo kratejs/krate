@@ -106,6 +106,9 @@ pub struct Node {
     /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
     /// `Layout.location` of these boxes is relative to this node's border box.
     pub hoisted_children: RefCell<ThinVec<NodeId>>,
+
+    /// Krate patch: see `crate::scrollbars`.
+    pub(crate) scrollbar_state: Cell<crate::scrollbars::BarState>,
     /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
     /// pass, the node whose `hoisted_children` list contains it (its containing
     /// block). The box's `Layout.location` is relative to this node rather than
@@ -443,6 +446,7 @@ impl Node {
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
+            scrollbar_state: Default::default(),
             layout_children: RefCell::new(None),
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
@@ -1328,6 +1332,7 @@ impl Node {
         };
         #[cfg(not(feature = "writing-mode"))]
         let mut style = stylo_taffy::TaffyStyloStyle::new(styles, flags);
+        used_box.scrollbars = self.scrollbar_room(&style.style);
         style.used_box = used_box;
         style
     }
@@ -1687,7 +1692,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        scrollbar: &mut Option<crate::ScrollbarHit>,
     ) -> Option<HitResult> {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
@@ -1798,6 +1803,15 @@ impl Node {
             )
         {
             *scrollbar = Some(sb);
+            // A classic bar covers no content: what is under it is its box.
+            if sb.classic && !pointer_events_none {
+                return Some(HitResult {
+                    node_id: self.id,
+                    x,
+                    y,
+                    is_text: false,
+                });
+            }
         }
 
         // Text clusters and callers of the returned coordinates work in the
@@ -2411,7 +2425,10 @@ impl Node {
     /// borders and scrollbar)
     pub fn client_width(&self) -> f32 {
         let layout = self.final_layout();
-        layout.size.width - layout.border.left - layout.border.right - layout.scrollbar_size.width
+        layout.size.width
+            - layout.border.left
+            - layout.border.right
+            - layout.scrollbar_size.width
     }
 
     /// CSSOM View's `clientHeight`: the height of the padding box (border box minus

@@ -154,19 +154,25 @@ impl BaseDocument {
                         y: l.border.top,
                     },
                     taffy::Size {
-                        width: l.size.width - l.border.left - l.border.right,
-                        height: l.size.height - l.border.top - l.border.bottom,
+                        width: l.size.width
+                            - l.border.left
+                            - l.border.right
+                            - l.scrollbar_size.width,
+                        height: l.size.height
+                            - l.border.top
+                            - l.border.bottom
+                            - l.scrollbar_size.height,
                     },
                     *s.scroll_offset(),
                 )
             }
             None => {
-                let scale = self.viewport.scale();
+                let (width, height) = self.viewport_client_size();
                 (
                     taffy::Point::ZERO,
                     taffy::Size {
-                        width: self.viewport.window_size.0 as f32 / scale,
-                        height: self.viewport.window_size.1 as f32 / scale,
+                        width: width as f32,
+                        height: height as f32,
                     },
                     if in_fixed {
                         crate::Point::ZERO

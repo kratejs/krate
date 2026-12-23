@@ -45,6 +45,21 @@ bitflags! {
 pub struct UsedBoxOverride {
     pub border: Option<taffy::Rect<f32>>,
     pub padding: Option<taffy::Rect<f32>>,
+    /// Krate patch: the room scrollbars take, see [`ScrollbarRoom`]
+    pub scrollbars: Option<ScrollbarRoom>,
+}
+
+/// Krate patch: the room classic scrollbars take in a box. Taffy reserves it
+/// for an axis whose `overflow` is `scroll`, so an axis with a bar is reported
+/// as that and one without as `hidden`, whatever the style says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollbarRoom {
+    /// The thickness of a bar in CSS px.
+    pub width: f32,
+    /// A bar (or its gutter) below the box.
+    pub horizontal: bool,
+    /// A bar (or its gutter) beside the box.
+    pub vertical: bool,
 }
 
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
@@ -225,16 +240,28 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
         let box_styles = self.style.get_box();
-        let overflow = taffy::Point {
+        let mut overflow = taffy::Point {
             x: convert::overflow(box_styles.overflow_x),
             y: convert::overflow(box_styles.overflow_y),
         };
+        if let Some(room) = self.used_box.scrollbars {
+            // A vertical bar is what an axis `y` of `scroll` makes room for.
+            let used = |of: taffy::Overflow, bar: bool| match (bar, of.is_scroll_container()) {
+                (true, _) => taffy::Overflow::Scroll,
+                (false, true) => taffy::Overflow::Hidden,
+                (false, false) => of,
+            };
+            overflow = taffy::Point {
+                x: used(overflow.x, room.horizontal),
+                y: used(overflow.y, room.vertical),
+            };
+        }
         self.layout_wm().logical_point(overflow)
     }
 
     #[inline]
     fn scrollbar_width(&self) -> f32 {
-        0.0
+        self.used_box.scrollbars.map_or(0.0, |room| room.width)
     }
 
     #[inline]

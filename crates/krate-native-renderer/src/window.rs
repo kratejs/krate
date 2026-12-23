@@ -335,6 +335,11 @@ pub trait Toolkit {
     fn appearance(&self) -> Result<Appearance> {
         Err(Error::Unsupported("the theme of the system".into()))
     }
+    /// Whether scrollbars are always there and take room, rather than showing
+    /// over the content while it scrolls.
+    fn classic_scrollbars(&self) -> bool {
+        classic_scrollbars_of_system()
+    }
     /// Dresses every window, also those that come later.
     fn set_theme(&self, _source: Source, _dark: bool) {}
     fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
@@ -372,6 +377,40 @@ pub trait Toolkit {
 /// without separators and items that open a menu, and the mark it has now. It
 /// may hear it after the call that shows the menu has returned.
 pub type Picked = Box<dyn Fn(usize, bool)>;
+
+/// Windows has classic bars, as Chromium and so WebView2 draw them. Linux has
+/// the overlay bars of GTK, as WebKitGTK, the webview shell's engine, does,
+/// unless GTK is told otherwise. macOS answers in its own toolkit.
+pub fn classic_scrollbars_of_system() -> bool {
+    match std::env::var("KRATE_SCROLLBARS").as_deref() {
+        Ok("classic") => return true,
+        Ok("overlay") => return false,
+        _ => {}
+    }
+    if cfg!(windows) {
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    if std::env::var("GTK_OVERLAY_SCROLLING").is_ok_and(|v| v == "0") {
+        return true;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
+    config
+        .and_then(|dir| std::fs::read_to_string(dir.join("gtk-3.0/settings.ini")).ok())
+        .is_some_and(|ini| gtk_overlay_off(&ini))
+}
+
+fn gtk_overlay_off(ini: &str) -> bool {
+    ini.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            key.trim() == "gtk-overlay-scrolling" && matches!(value.trim(), "0" | "false")
+        })
+    })
+}
 
 /// Menus the system shows. The keys of the bar come as [`App::system`] with
 /// `Event::Menu`, like its clicks.

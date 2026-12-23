@@ -151,7 +151,13 @@ async function resolveFamilies(page, cdp, families) {
 // text, which is what Chromium does on macOS, Windows and scaled displays and
 // what the native renderer does.
 export function launch() {
-  return chromium.launch({ args: ['--font-render-hinting=none', '--enable-font-subpixel-positioning', '--disable-lcd-text'] });
+  // BOXDIFF_SCROLLBARS=classic shows Chromium's bars, which headless hides,
+  // and gives krate-doc the same (run.mjs).
+  const classic = process.env.BOXDIFF_SCROLLBARS === 'classic';
+  return chromium.launch({
+    args: ['--font-render-hinting=none', '--enable-font-subpixel-positioning', '--disable-lcd-text'],
+    ignoreDefaultArgs: classic ? ['--hide-scrollbars'] : [],
+  });
 }
 
 export async function capturePage(browser, origin, opts) {

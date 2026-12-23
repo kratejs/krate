@@ -225,6 +225,15 @@ impl LayoutPassState<'_> {
         // Krate patch: this run may place the children of the node anew.
         self.mark_unrounded(dom_node_id(node_id));
         self.nodes.work.laid_out.add(1);
+        // Krate patch: see `crate::scrollbars`.
+        if self.nodes[dom_node_id(node_id)].is_scroll_container() {
+            self.nodes
+                .scrollbars
+                .laid_out
+                .lock()
+                .unwrap()
+                .push(dom_node_id(node_id));
+        }
         #[cfg(feature = "writing-mode")]
         {
             self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
@@ -388,14 +397,22 @@ impl LayoutPassState<'_> {
                         Some(metrics) if !has_line_height => metrics.line_spacing,
                         _ => resolved_line_height.unwrap_or(16.0),
                     };
+                    let bar_room = node
+                        .layout_style()
+                        .used_box
+                        .scrollbars
+                        .map_or(0.0, |room| if room.vertical { room.width } else { 0.0 });
                     let output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
                         resolve_calc_value,
                         |_known_size, _available_space| taffy::Size {
                             width: match control_metrics {
+                                // The metric has room for a bar; Taffy adds
+                                // that of the bar there is.
                                 Some(metrics) => {
                                     metrics.text_area_width(cols.filter(|c| *c >= 1.0).unwrap_or(20.0))
+                                        - bar_room
                                 }
                                 None => cols
                                     .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
@@ -414,7 +431,8 @@ impl LayoutPassState<'_> {
                                     .border()
                                     .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
                         };
-                        let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
+                        let content_width =
+                            (output.size.width - pb.horizontal_axis_sum() - bar_room).max(0.0);
                         let doc = &mut *self.doc;
                         let scale = doc.viewport.scale();
                         let node = &mut doc.nodes[dom_node_id(node_id)];

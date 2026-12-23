@@ -9,6 +9,7 @@ mod input;
 mod mutation;
 mod ops;
 mod repro;
+mod scrollbars;
 mod select;
 mod sheets;
 mod text;

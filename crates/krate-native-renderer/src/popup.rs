@@ -358,6 +358,7 @@ pub fn load(html: &str, viewport: (u32, u32), scale: f32, scheme: Scheme) -> Doc
     options.scale = scale;
     options.scheme = scheme;
     options.fonts = crate::page::fonts();
+    options.scrollbars = crate::page::scrollbars();
     Doc::load(html, &options)
 }
 

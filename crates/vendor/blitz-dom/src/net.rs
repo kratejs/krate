@@ -189,7 +189,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
         // let escaped_css = html_escape::decode_html_entities(css);
 
         let sheet = Stylesheet::from_str(
-            &decode_css(&bytes),
+            &crate::scrollbars::rewrite_css(&decode_css(&bytes)),
             self.data.source_url.clone().into(),
             Origin::Author,
             ServoArc::new(self.data.guard.wrap(MediaList::empty())),
@@ -308,7 +308,7 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
         // let escaped_css = html_escape::decode_html_entities(css);
 
         let sheet = ServoArc::new(Stylesheet::from_str(
-            &decode_css(&bytes),
+            &crate::scrollbars::rewrite_css(&decode_css(&bytes)),
             UrlExtraData(self.data.url.clone()),
             Origin::Author,
             self.data.media.clone(),

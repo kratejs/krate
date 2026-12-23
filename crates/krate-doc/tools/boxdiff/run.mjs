@@ -49,6 +49,7 @@ try {
     if (fs.existsSync(resultFile) && !a.force) continue;
     const kJson = path.join(dir, 'k.json');
     const args = ['layout', '--root', j.root, '--page', j.page, '--viewport', j.viewport, '--out', kJson];
+    if (process.env.BOXDIFF_SCROLLBARS === 'classic') args.push('--scrollbars', 'classic');
     if (j.scroll) args.push('--scroll', j.scroll);
     if (a.fonts) args.push('--fonts', a.fonts);
     if (a['extra-css']) args.push('--extra-css', a['extra-css']);
