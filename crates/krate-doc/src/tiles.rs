@@ -18,6 +18,10 @@ use std::mem::discriminant;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod patch;
+pub use patch::Since;
+use patch::{Patch, Place};
+
 /// Side of a tile in device pixels.
 pub const TILE: u32 = 256;
 
@@ -138,6 +142,23 @@ impl Frame {
             page_origin: (sx as i64 - origin.0 as i64, sy as i64 - origin.1 as i64),
             scale,
             layers,
+        }
+    }
+
+    /// Where a tile of a layer is that starts at `origin` (region coordinates).
+    fn place(&self, (layer, fixed): (u32, bool), origin: (i32, i32), opaque: bool) -> Place {
+        let (x, y) = (i64::from(origin.0), i64::from(origin.1));
+        let (x, y) = if fixed {
+            (x - i64::from(self.origin.0), y - i64::from(self.origin.1))
+        } else {
+            (x + self.page_origin.0, y + self.page_origin.1)
+        };
+        Place {
+            layer,
+            fixed,
+            opaque,
+            x,
+            y,
         }
     }
 
@@ -818,6 +839,10 @@ pub struct Tile {
     pixels: Vec<u32>,
     coverage: Coverage,
     runs: Vec<Run>,
+    /// The commands it was made from, for the tile that comes after it.
+    marks: Option<Box<[patch::Mark]>>,
+    /// The tile it is a changed copy of.
+    since: Option<Since>,
 }
 
 /// Pixels `start..end` of row `row` of a tile, all of one coverage.
@@ -858,6 +883,16 @@ impl Tile {
         } else {
             runs(&pixels, width as usize)
         };
+        Self::with(key, (width, height), pixels, runs, whole)
+    }
+
+    fn with(
+        key: u64,
+        (width, height): (u32, u32),
+        pixels: Vec<u32>,
+        runs: Vec<Run>,
+        whole: bool,
+    ) -> Self {
         let all = |coverage| runs.iter().all(|run| run.coverage == coverage);
         Self {
             key,
@@ -872,7 +907,30 @@ impl Tile {
             },
             pixels,
             runs,
+            marks: None,
+            since: None,
         }
+    }
+
+    /// A tile made from parts shows what one raster shows. The rasterizer works
+    /// in 32-bit floats, so that an edge may round otherwise from another corner.
+    fn verify(&self, whole: &Tile) {
+        for (i, (a, b)) in self.pixels.iter().zip(&whole.pixels).enumerate() {
+            let mut channels = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+            let near = channels.all(|(a, b)| a.abs_diff(b) <= 2);
+            assert!(
+                near,
+                "KRATE_DOC_VERIFY_RESOLVE: a patched tile has {a:08x} at {},{} and not {b:08x}; {:?}",
+                i as u32 % TILE,
+                i as u32 / TILE,
+                self.since
+            );
+        }
+    }
+
+    /// Where it differs from another tile, when it was made from that one.
+    pub fn since(&self, key: u64) -> Option<[u32; 4]> {
+        self.since.filter(|s| s.key == key).map(|s| s.area)
     }
 
     /// The rows of a tile that is neither opaque nor clear, as runs of opaque
@@ -951,6 +1009,8 @@ pub struct TileStats {
     pub lookups: u64,
     /// Of those, rasterized because no tile had the key.
     pub rasterized: u64,
+    /// Of those, made from the tile before by drawing a part of it.
+    pub patched: u64,
     /// Tiles held now, and their bytes.
     pub held: usize,
     pub bytes: usize,
@@ -1001,6 +1061,9 @@ pub struct TileCache {
     spare: Vec<Vec<u32>>,
     /// What is under a backdrop, as the window has it and as filters want it.
     under: (Vec<u32>, Vec<u8>),
+    /// The keys of the tiles of the last frame by their places, and of this one.
+    places: HashMap<Place, u64>,
+    placing: HashMap<Place, u64>,
 }
 
 impl Default for TileCache {
@@ -1027,6 +1090,8 @@ impl TileCache {
             masks: Vec::new(),
             spare: Vec::new(),
             under: Default::default(),
+            places: HashMap::new(),
+            placing: HashMap::new(),
         }
     }
 
@@ -1091,6 +1156,7 @@ impl TileCache {
     /// come into view are rasterized.
     pub fn page(&mut self, frame: &Frame) -> Vec<Placed> {
         self.begin();
+        self.placing.clear();
         self.count_exposed(frame);
         self.fill(frame);
         let (cols, rows) = frame.grid();
@@ -1113,12 +1179,22 @@ impl TileCache {
             // The first layer is the canvas: opaque, and whole.
             let base = n == 0 && !layer.fixed;
             if n == 0 && !base {
-                self.place_grid(frame, 0..0, (0, 0), true, &mut commands, &mut out);
+                self.place_grid(
+                    frame,
+                    0..0,
+                    (0, 0),
+                    true,
+                    (0, false),
+                    &mut commands,
+                    &mut out,
+                );
             }
             // A fixed layer starts at the viewport's corner.
             let start = if layer.fixed { frame.origin } else { (0, 0) };
-            self.place_grid(frame, range, start, base, &mut commands, &mut out);
+            let at = (n as u32, layer.fixed);
+            self.place_grid(frame, range, start, base, at, &mut commands, &mut out);
         }
+        std::mem::swap(&mut self.places, &mut self.placing);
         self.scratch = commands;
         for tile in backdrops {
             if let Ok(tile) = Rc::try_unwrap(tile) {
@@ -1165,7 +1241,8 @@ impl TileCache {
         let mut want = |cache: &Self,
                         range: std::ops::Range<u32>,
                         start: (u32, u32),
-                        opaque: bool| {
+                        opaque: bool,
+                        layer: (u32, bool)| {
             let mut y = start.1;
             while y < frame.region.1 {
                 let mut x = start.0;
@@ -1175,11 +1252,17 @@ impl TileCache {
                     if opaque || draws {
                         let key =
                             frame.key(&commands, (x as f64, y as f64), (TILE, TILE), opaque as u64);
-                        if !cache.tiles.contains_key(&key) && !jobs.iter().any(|j| j.key == key) {
+                        let origin = (x as i32, y as i32);
+                        let place = frame.place(layer, origin, opaque);
+                        if !cache.tiles.contains_key(&key)
+                            && !jobs.iter().any(|j| j.key == key)
+                            // Little work, which `get` does.
+                            && cache.patch(frame, place, &commands, origin).is_none()
+                        {
                             jobs.push(Job {
                                 key,
                                 commands: commands.clone(),
-                                origin: (x as i32, y as i32),
+                                origin,
                                 opaque,
                             });
                         }
@@ -1192,13 +1275,14 @@ impl TileCache {
         for (n, layer) in frame.layers.iter().enumerate() {
             let base = n == 0 && !layer.fixed;
             if n == 0 && !base {
-                want(self, 0..0, (0, 0), true);
+                want(self, 0..0, (0, 0), true, (0, false));
             }
             if layer.bar {
                 continue;
             }
             let start = if layer.fixed { frame.origin } else { (0, 0) };
-            want(self, layer.start..layer.end, start, base);
+            let at = (n as u32, layer.fixed);
+            want(self, layer.start..layer.end, start, base, at);
         }
         self.scratch = commands;
         drop(keying);
@@ -1227,7 +1311,9 @@ impl TileCache {
                         renderer, frame, commands, job.origin, size, 0, job.opaque, rgba,
                     );
                     let memory = lock(&spare).pop().unwrap_or_default();
-                    let tile = Tile::new(job.key, TILE, TILE, rgba, job.opaque, memory);
+                    let mut tile = Tile::new(job.key, TILE, TILE, rgba, job.opaque, memory);
+                    let origin = (job.origin.0.into(), job.origin.1.into());
+                    tile.marks = patch::marks(frame, commands, origin);
                     lock(&done).push(tile);
                 }
             });
@@ -1286,7 +1372,7 @@ impl TileCache {
                     (y + size.1) as f64,
                 );
                 if frame.layer_commands_in(range.clone(), rect, commands) {
-                    let tile = self.get(frame, commands, (x as i32, y as i32), size, false);
+                    let tile = self.get(frame, commands, (x as i32, y as i32), size, false, None);
                     out.push(Placed {
                         x: x as i32 - frame.origin.0 as i32,
                         y: y as i32 - frame.origin.1 as i32,
@@ -1307,6 +1393,7 @@ impl TileCache {
         range: std::ops::Range<u32>,
         start: (u32, u32),
         opaque: bool,
+        layer: (u32, bool),
         commands: &mut Vec<u32>,
         out: &mut Vec<Placed>,
     ) {
@@ -1319,8 +1406,9 @@ impl TileCache {
                 let draws = frame.layer_commands_in(range.clone(), rect, commands);
                 drop(keying);
                 if opaque || draws {
-                    let tile =
-                        self.get(frame, commands, (x as i32, y as i32), (TILE, TILE), opaque);
+                    let origin = (x as i32, y as i32);
+                    let place = Some(frame.place(layer, origin, opaque));
+                    let tile = self.get(frame, commands, origin, (TILE, TILE), opaque, place);
                     out.push(Placed {
                         x: x as i32 - frame.origin.0 as i32,
                         y: y as i32 - frame.origin.1 as i32,
@@ -1334,16 +1422,41 @@ impl TileCache {
         }
     }
 
+    /// How to make the tile at a place out of the one the last frame had there,
+    /// when only a small part of it changed.
+    fn patch(
+        &self,
+        frame: &Frame,
+        place: Place,
+        commands: &[u32],
+        origin: (i32, i32),
+    ) -> Option<Patch> {
+        let before = self.tiles.get(self.places.get(&place)?)?;
+        Patch::new(&before.tile, frame, commands, origin)
+    }
+
+    /// The pixels of a tile to draw a part of anew.
+    fn copy_of(&mut self, key: u64) -> (Vec<u32>, Vec<Run>) {
+        let mut pixels = self.spare.pop().unwrap_or_default();
+        pixels.clear();
+        let Some(slot) = self.tiles.get(&key) else {
+            return (pixels, Vec::new());
+        };
+        pixels.extend_from_slice(&slot.tile.pixels);
+        (pixels, slot.tile.runs.clone())
+    }
+
     /// The raster of `commands` in the rectangle at `origin` (region
     /// coordinates) of `size`, at most a tile, from the cache or made now. `opaque` puts it
     /// over white; otherwise it keeps premultiplied alpha.
-    pub fn get(
+    fn get(
         &mut self,
         frame: &Frame,
         commands: &[u32],
         origin: (i32, i32),
         size: (u32, u32),
         opaque: bool,
+        place: Option<Place>,
     ) -> Rc<Tile> {
         let keying = crate::profile::span(crate::profile::Phase::Key);
         let key = frame.key(
@@ -1354,6 +1467,9 @@ impl TileCache {
         );
         drop(keying);
         self.stats.lookups += 1;
+        if let Some(place) = place {
+            self.placing.insert(place, key);
+        }
         if let Some(slot) = self.tiles.get_mut(&key) {
             slot.used = self.generation;
             return slot.tile.clone();
@@ -1364,31 +1480,51 @@ impl TileCache {
             c.page_rasters += opaque as u64;
         });
         let started = std::time::Instant::now();
-        let memory = self.spare.pop().unwrap_or_default();
-        let tile = RENDERER.with_borrow_mut(|renderer| {
-            let (renderer, rgba) = renderer.get_or_insert_with(tile_renderer);
-            raster(
-                renderer,
-                frame,
-                commands,
-                origin,
-                (TILE, TILE),
-                0,
-                opaque,
-                rgba,
-            );
-            if size == (TILE, TILE) {
-                return Tile::new(key, TILE, TILE, rgba, opaque, memory);
+        let patch = place.and_then(|place| self.patch(frame, place, commands, origin));
+        let patched = patch.is_some();
+        let raster_whole = |memory: Vec<u32>| {
+            RENDERER.with_borrow_mut(|renderer| {
+                let (renderer, rgba) = renderer.get_or_insert_with(tile_renderer);
+                raster(
+                    renderer,
+                    frame,
+                    commands,
+                    origin,
+                    (TILE, TILE),
+                    0,
+                    opaque,
+                    rgba,
+                );
+                if size == (TILE, TILE) {
+                    return Tile::new(key, TILE, TILE, rgba, opaque, memory);
+                }
+                // A layer piece: the part of a tile it covers.
+                let (w, h) = (size.0.min(TILE), size.1.min(TILE));
+                let rows = rgba.chunks_exact(TILE as usize * 4).take(h as usize);
+                let cropped: Vec<u8> = rows
+                    .flat_map(|row| &row[..w as usize * 4])
+                    .copied()
+                    .collect();
+                Tile::new(key, w, h, &cropped, opaque, memory)
+            })
+        };
+        let mut tile = match patch {
+            Some(patch) => {
+                let from = self.copy_of(patch.key);
+                patch.make(key, from, frame, commands, origin, opaque)
             }
-            // A layer piece: the part of a tile it covers.
-            let (w, h) = (size.0.min(TILE), size.1.min(TILE));
-            let rows = rgba.chunks_exact(TILE as usize * 4).take(h as usize);
-            let cropped: Vec<u8> = rows
-                .flat_map(|row| &row[..w as usize * 4])
-                .copied()
-                .collect();
-            Tile::new(key, w, h, &cropped, opaque, memory)
-        });
+            None => raster_whole(self.spare.pop().unwrap_or_default()),
+        };
+        if patched {
+            self.stats.patched += 1;
+            crate::profile::count(|c| c.patches += 1);
+            if blitz_dom::verifying() {
+                tile.verify(&raster_whole(Vec::new()));
+            }
+        } else if place.is_some() {
+            let origin = (origin.0.into(), origin.1.into());
+            tile.marks = patch::marks(frame, commands, origin);
+        }
         self.stats.rasterized += 1;
         self.stats.raster_ms += started.elapsed().as_secs_f64() * 1000.0;
         let tile = Rc::new(tile);

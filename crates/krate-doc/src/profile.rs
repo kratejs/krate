@@ -74,6 +74,8 @@ pub struct Counts {
     pub commands: u64,
     /// Tiles rasterized, of the page and of layers.
     pub rasters: u64,
+    /// Of those, copies of the tile before in which a part was drawn.
+    pub patches: u64,
     /// Of those, tiles of the page (the opaque canvas layer).
     pub page_rasters: u64,
     /// Tiles of the page shown in this frame and not in the one before.
@@ -87,6 +89,7 @@ const ZERO: Counts = Counts {
     flushes: 0,
     commands: 0,
     rasters: 0,
+    patches: 0,
     page_rasters: 0,
     exposed: 0,
     backdrops: 0,
@@ -210,6 +213,7 @@ impl Breakdown {
         t.flushes += counts.flushes;
         t.commands += counts.commands;
         t.rasters += counts.rasters;
+        t.patches += counts.patches;
         t.page_rasters += counts.page_rasters;
         t.exposed += counts.exposed;
         if counts.resolves > 0 {
@@ -240,7 +244,7 @@ impl Breakdown {
         let frames = self.frames.max(1);
         out += &format!(
             " other={:.2}/{:.2} counts frames={} styled_frames={} resolves={} flushes={} \
-             commands_per_frame={} rasters={} page_rasters={} exposed={} max_rasters={} \
+             commands_per_frame={} rasters={} patches={} page_rasters={} exposed={} max_rasters={} \
              extra_page_rasters={} max_extra_page_rasters={} max_layer_rasters={}",
             self.other.percentile(50.0),
             self.other.percentile(99.0),
@@ -250,6 +254,7 @@ impl Breakdown {
             t.flushes,
             t.commands / frames,
             t.rasters,
+            t.patches,
             t.page_rasters,
             t.exposed,
             self.max_rasters,

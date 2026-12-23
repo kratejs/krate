@@ -410,6 +410,69 @@ fn a_cache_at_rest_keeps_what_shows() {
     assert_eq!(cache.stats().rasterized, before.rasterized);
 }
 
+// Changes of a line, of a box and of what lies in a layer, each drawn into a copy
+// of the tile before it, against a cache that has nothing to start from.
+#[test]
+fn a_part_drawn_anew_is_as_the_whole() {
+    let mut d = doc(1.0);
+    let mut cache = TileCache::new();
+    d.scroll_viewport_to(0.0, 90.0);
+    d.resolve();
+    cache.page(&d.record());
+    let ps: Vec<_> = (0..12)
+        .map(|n| d.select(&format!("p:nth-of-type({})", n + 1)).expect("p"))
+        .collect();
+    let steps: [(usize, &str); 7] = [
+        (3, "color: #c00"),
+        (4, "text-decoration: underline"),
+        (5, "background: #fdd"),
+        (6, "border-color: red; opacity: .8"),
+        (3, "color: #223"),
+        (4, "outline: 2px solid blue"),
+        (5, "visibility: hidden"),
+    ];
+    let mut patched = 0;
+    for (n, style) in steps {
+        d.set_attribute(ps[n], "style", style);
+        d.resolve();
+        let frame = d.record();
+        let got = compose(&cache.page(&frame), frame.width, frame.height);
+        let want = compose(&TileCache::new().page(&frame), frame.width, frame.height);
+        assert_eq!(differing(&got, &want, 2), 0, "{style}");
+        patched = cache.stats().patched;
+    }
+    assert!(patched > 0);
+}
+
+// One word costs its line, however much of the tile is text.
+#[test]
+fn one_word_draws_a_line_and_not_a_tile() {
+    let words = "<span>word</span> ".repeat(900);
+    let html =
+        format!("<!doctype html><style>body{{margin:0;font:15px/22px sans-serif}}</style>{words}");
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    let mut d = Doc::load(&html, &opts);
+    d.resolve();
+    let mut cache = TileCache::new();
+    let old = cache.page(&d.record());
+    let span = d.select("span:nth-of-type(150)").expect("span");
+    d.set_attribute(span, "style", "color: red");
+    d.resolve();
+    let before = cache.stats();
+    let placed = cache.page(&d.record());
+    let now = cache.stats();
+    let made = now.rasterized - before.rasterized;
+    assert!((1..=4).contains(&made), "{made}");
+    assert_eq!(now.patched - before.patched, made);
+    for (a, b) in old.iter().zip(&placed) {
+        if a.tile.key != b.tile.key {
+            let [x0, y0, x1, y1] = b.tile.since(a.tile.key).expect("made from the old one");
+            assert!(x1 - x0 <= 140 && y1 - y0 <= 96, "{x0},{y0} to {x1},{y1}");
+        }
+    }
+}
+
 // A long block of code of which a window shows a part.
 #[test]
 fn lines_far_from_the_window_are_not_recorded() {

@@ -144,9 +144,13 @@ fn cut(a: Rect, b: Rect) -> Rect {
 fn changes(before: &[Placed], now: &[Placed], area: Rect, damage: &mut Vec<Rect>) {
     let same =
         |a: &Placed, b: &Placed| (a.x, a.y, a.alpha, a.tile.key) == (b.x, b.y, b.alpha, b.tile.key);
-    let mut add = |p: &Placed| {
-        let (w, h) = (p.tile.width.cast_signed(), p.tile.height.cast_signed());
-        damage.push(cut(Rect::new(p.x + area.x, p.y + area.y, w, h), area));
+    let mut part = |p: &Placed, [x0, y0, x1, y1]: [u32; 4]| {
+        let (x, y) = (
+            p.x + area.x + x0.cast_signed(),
+            p.y + area.y + y0.cast_signed(),
+        );
+        let size = ((x1 - x0).cast_signed(), (y1 - y0).cast_signed());
+        damage.push(cut(Rect::new(x, y, size.0, size.1), area));
     };
     // With other tiles in between only those at both ends are compared, so that
     // tiles that come in another order count as changed.
@@ -164,12 +168,22 @@ fn changes(before: &[Placed], now: &[Placed], area: Rect, damage: &mut Vec<Rect>
         &now[start..now.len() - end],
     );
     if ends {
-        old.iter().chain(new).for_each(&mut add);
+        for p in old.iter().chain(new) {
+            part(p, [0, 0, p.tile.width, p.tile.height]);
+        }
         return;
     }
     for (a, b) in old.iter().zip(new).filter(|(a, b)| !same(a, b)) {
-        add(a);
-        add(b);
+        // A tile that was made from the one it replaces knows what is new in it.
+        if (a.x, a.y, a.alpha) == (b.x, b.y, b.alpha)
+            && let Some(changed) = b.tile.since(a.tile.key)
+        {
+            part(b, changed);
+            continue;
+        }
+        for p in [a, b] {
+            part(p, [0, 0, p.tile.width, p.tile.height]);
+        }
     }
 }
 
@@ -297,13 +311,19 @@ mod tests {
         let b = doc.select("#b").expect("b");
         doc.set_attribute(b, "style", "left: 610px");
         let next = scene(&mut doc);
-        // The tile it is in, cut to the window.
+        // Where it was and where it is, in steps of four pixels.
         let changed = painter.draw(&next, &mut pixels, size, false);
-        assert_eq!(changed, [Rect::new(512, 512, 256, 188)]);
+        assert_eq!(changed, [Rect::new(600, 600, 32, 20)]);
         let mut whole = vec![0; 900 * 700];
         Painter::default().draw(&next, &mut whole, size, true);
         assert!(pixels == whole);
         assert_eq!(painter.draw(&next, &mut pixels, size, true), all);
+
+        // A colour all over a tile is no part of it.
+        let a = doc.select("#a").expect("a");
+        doc.set_attribute(a, "style", "width: 200px; height: 200px");
+        let changed = painter.draw(&scene(&mut doc), &mut pixels, size, false);
+        assert_eq!(changed, [Rect::new(0, 0, 256, 256)]);
     }
 
     #[test]
