@@ -59,7 +59,21 @@ shell does not have ends with an error; it never opens in the webview instead.
 `KRATE_NATIVE_RENDERER` and `KRATE_NATIVE_WINDOW` override both for an app that is
 already built.
 
-The same shell also runs apps in the webview.
+The same shell also runs apps in the webview. Built with
+`--no-default-features --features script,sqlite,typescript` it has the native
+renderer only and is a little smaller; an app that asks for the webview then ends
+with an error.
+
+## How a page loads
+
+`krate native build` compiles the larger scripts of an app that names the native
+renderer to bytecode, in `app/scripts`, so that a page does not wait for a compiler.
+A script that was changed since is compiled when the page loads. An app that asks
+for the renderer only when it is run (`KRATE_NATIVE_RENDERER`) has no such
+directory and works the same, a little slower.
+
+A page is drawn before its deferred and module scripts run, as in a browser:
+what the build rendered shows first, and then the page hydrates.
 
 ## What works
 
@@ -130,6 +144,8 @@ web inspector, camera, microphone, screen capture and location.
 - Text selection works within one block at a time.
 - On Windows a pen and fingers act as the mouse, fingers scroll without a bounce,
   and text is smoothed in shades of gray, not with ClearType.
+- Style sheets are read as UTF-8, as UTF-16 with a byte order mark, or as
+  windows-1252. `@charset` is ignored.
 - Pages see `https://app.localhost` as their origin, as they do on Windows, and
   not `krate://app`.
 - Style sheets, scripts, fonts and images are loaded while the page waits for them.

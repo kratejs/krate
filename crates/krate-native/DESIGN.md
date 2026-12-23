@@ -181,6 +181,12 @@ The backend named `native` is in these crates. The webview shell links none of t
   with an empty string already.
 - **Two connections to X11.** `winit` has the windows. The other one, with a thread, has
   what `winit` cannot do and the surfaces, which have to work while its loop is held up.
+- **Start.** The platform layer of `krate-script` is bytecode that its build script makes, and
+  the larger scripts of an app are compiled by `krate native build` into `app/scripts`, each named by
+  the hash of its address and source (`krate_native_proto::scripts`). The engine loads one only when
+  its version is that of the file. Fonts of the system and the style sheets of the engine are made once,
+  on another thread while the window opens (`krate_doc::prepare`). Deferred scripts wait for the
+  first picture of their document, for at most 100 ms (`View::fresh`).
 - **Type checks.** All of it but the modules of the other systems in `krate-soft` checks for macOS and Windows.
   With the script engine that needs a C compiler for the target.
 
