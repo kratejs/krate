@@ -987,11 +987,11 @@ fn what_an_attribute_hides_from_above_has_no_box() {
         )],
     );
     let mut page = open(&root, "index.html");
-    let seen = "[b.offsetParent === null, b.offsetWidth > 0, b.getBoundingClientRect().width > 0, b.getClientRects().length]";
+    let seen = "(() => { const b = document.getElementById('b'); return [b.offsetParent === null, b.offsetWidth > 0, b.getBoundingClientRect().width > 0, b.getClientRects().length]; })()";
     assert_eq!(eval(&mut page, seen), "[false,true,true,1]");
-    eval(&mut page, "bar.dataset.fit = '3', 0");
+    eval(&mut page, "document.getElementById('bar').dataset.fit = '3', 0");
     assert_eq!(eval(&mut page, seen), "[true,false,false,0]");
-    eval(&mut page, "bar.dataset.fit = '0', 0");
+    eval(&mut page, "document.getElementById('bar').dataset.fit = '0', 0");
     assert_eq!(eval(&mut page, seen), "[false,true,true,1]");
 }
 

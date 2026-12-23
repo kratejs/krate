@@ -1617,9 +1617,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     // Layout. A read flushes style and layout first, as in a browser.
     def!("rect", |s, id: f64| -> Vec<f64> {
         s.flush();
-        match s.doc().get_transformed_bounding_rect(nid(id)) {
-            Some(r) => vec![r.x, r.y, r.width, r.height],
-            None => vec![0.0; 4],
+        let (doc, id) = (s.doc(), nid(id));
+        match doc.get_transformed_bounding_rect(id) {
+            Some(r) if is_displayed(doc, id) => vec![r.x, r.y, r.width, r.height],
+            _ => vec![0.0; 4],
         }
     });
     def!("offsets", |s, id: f64| -> Vec<f64> {
