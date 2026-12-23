@@ -65,6 +65,8 @@ npx create-krate-app@latest my-app
 | `--skip-install` (`--no-install`) | Skip dependency installation |
 | `--no-git` | Do not create a git repository |
 
+The scaffolder needs Node.js 20 or later and says so before it creates anything.
+
 In a terminal the command asks for what you did not pass. Without a terminal, in
 CI (`CI` is set) and with `--yes` it takes the defaults.
 
