@@ -255,6 +255,8 @@ pub struct Kit {
     clipboard: RefCell<Vec<Entry>>,
     /// What the user does once a dialog holds the page up.
     pub replies: RefCell<VecDeque<SurfaceEvent>>,
+    /// Draws nothing, as a window that nobody can see.
+    pub still: Cell<bool>,
     /// Shows menus and messages itself, as macOS does.
     pub system: Cell<bool>,
     /// Shows messages of the app itself but not those of a page, as Windows does.
@@ -496,7 +498,7 @@ impl Stage {
     pub fn turn(&self) {
         self.app.turn();
         for window in self.windows() {
-            if window.redraw.replace(false) {
+            if !self.kit.still.get() && window.redraw.replace(false) {
                 self.app.window(window.id, WindowEvent::Paint);
             }
         }

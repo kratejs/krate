@@ -71,6 +71,7 @@ impl Logic for Scripted {
                 *clicks += 1;
                 self.say("out", &clicks.to_string());
             }
+            "soon" => heard_in("early.html", "click".into()),
             "stop" => return outcome::PREVENTED,
             "get" => self.host.fetch(
                 7,
@@ -435,4 +436,28 @@ fn a_cut_off_library_is_not_loaded() {
         text(s, v, "out", "engine");
     });
     assert!(!mark.exists());
+}
+
+#[test]
+fn a_click_before_the_first_picture_finds_the_scripts() {
+    let work = app_of("early", Some(entry), r#""early.html":"compiled""#);
+    let page = r#"<style>body{margin:0} button{width:300px;height:200px}</style>
+<button id=soon>x</button><p id=out></p><p id=heard></p><script type=module>1</script>"#;
+    play_in(work, false, &[("/early", page)], |s| {
+        s.kit.still.set(true);
+        let options = krate_native_platform::WindowOptions {
+            width: 400,
+            height: 300,
+            path: "/early".into(),
+            ..Default::default()
+        };
+        let (w, _) = s.desktop(move |d| d.open_window(options)).expect("open");
+        // The first press that finds the document comes long before a picture.
+        s.until("a click", || {
+            s.click(w, (50.0, 50.0), Button::Main);
+            asked("early.html").contains(&"click".to_owned())
+        });
+        // The test's own helper blocks, so the logic is asked for that first.
+        assert_eq!(asked("early.html")[..3], ["first 1", "open", "click"]);
+    });
 }

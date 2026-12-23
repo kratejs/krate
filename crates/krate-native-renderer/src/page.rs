@@ -431,6 +431,14 @@ impl Page {
         tick.again
     }
 
+    /// The scripts of a new document wait for its first picture. What the user
+    /// does before that is for them too: they run first.
+    fn hear(&mut self) {
+        if !self.ticked {
+            self.tick();
+        }
+    }
+
     // What the window tells.
 
     fn css_viewport(&self) -> (u32, u32) {
@@ -647,6 +655,7 @@ impl Page {
     }
 
     pub fn pointer_down(&mut self, x: f32, y: f32, button: Button, mods: u32) {
+        self.hear();
         self.finish_composing();
         let (x, y) = (self.css(x), self.css(y));
         if let Some(doc) = &mut self.doc {
@@ -789,6 +798,7 @@ impl Page {
             self.go(if key == "ArrowLeft" { -1 } else { 1 });
             return;
         }
+        self.hear();
         let Some(doc) = &mut self.doc else { return };
         if doc.dragging() && press.key == "Escape" {
             self.asks.push(Ask::DragOver);
@@ -1011,6 +1021,7 @@ impl Page {
 
     /// Does what a screen reader asks for something in the document.
     pub fn act(&mut self, target: &Target, action: &Action) {
+        self.hear();
         if let Some(doc) = &mut self.doc {
             doc.act(target, action);
         }
