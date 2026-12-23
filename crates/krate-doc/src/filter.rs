@@ -249,7 +249,9 @@ fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
     if across.is_empty() && down.is_empty() {
         return;
     }
-    let mut other = vec![0u8; rgba.len()];
+    // Kept, because a bar over a page that scrolls is blurred with every frame.
+    let mut other = OTHER.take();
+    other.resize(rgba.len(), 0);
     if !across.is_empty() {
         // The rows are blurred as columns, which goes many pixels at a time.
         transpose(rgba, &mut other, width, height);
@@ -262,7 +264,18 @@ fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
     if box_passes(rgba, &mut other, width, height, &down) {
         rgba.copy_from_slice(&other);
     }
+    if other.len() <= KEPT {
+        OTHER.set(other);
+    }
 }
+
+thread_local! {
+    /// The second picture of a blur.
+    static OTHER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// The most bytes that are kept for the next blur.
+const KEPT: usize = 4 << 20;
 
 /// Runs box blurs down the columns, back and forth between two pictures.
 /// Returns whether the last one ended in `b`.
@@ -277,6 +290,39 @@ fn box_passes(a: &mut [u8], b: &mut [u8], width: usize, height: usize, sizes: &[
 }
 
 fn color_matrix(rgba: &mut [u8], m: &[f32; 20]) {
+    // Most of what is filtered is opaque, as every backdrop, and stays it.
+    // The numbers have to fit.
+    if m[15..] == [0.0, 0.0, 0.0, 1.0, 0.0] && m.iter().all(|v| v.abs() <= 8.0) {
+        let alpha = rgba.as_chunks::<4>().0.iter().map(|px| px[3]);
+        if alpha.fold(255, |all, a| all & a) == 255 {
+            return color_matrix_opaque(rgba, m);
+        }
+    }
+    color_matrix_mixed(rgba, m);
+}
+
+/// For opaque pixels, in integers with 16 bits after the point: many pixels at
+/// once. A colour that falls between two levels may come out as the other one.
+fn color_matrix_opaque(rgba: &mut [u8], m: &[f32; 20]) {
+    const ONE: f32 = 65536.0;
+    let fixed = |v: f32| (v * ONE).round() as i32;
+    let rows: [[i32; 4]; 3] = std::array::from_fn(|k| {
+        let row = &m[k * 5..k * 5 + 5];
+        // An opaque alpha is one more part that does not change.
+        let rest = fixed((row[3] + row[4]) * 255.0) + (1 << 15);
+        [fixed(row[0]), fixed(row[1]), fixed(row[2]), rest]
+    });
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b] = [px[0] as i32, px[1] as i32, px[2] as i32];
+        let level = |k: usize| {
+            let [x, y, z, w] = rows[k];
+            ((x * r + y * g + z * b + w) >> 16).clamp(0, 255) as u8
+        };
+        *px = [level(0), level(1), level(2), 255];
+    }
+}
+
+fn color_matrix_mixed(rgba: &mut [u8], m: &[f32; 20]) {
     // `v / 255` for every byte: the same floats as the division gives.
     let unit: [f32; 256] = std::array::from_fn(|v| v as f32 / 255.0);
     let columns: [[f32; 4]; 5] = std::array::from_fn(|c| std::array::from_fn(|k| m[k * 5 + c]));
@@ -530,6 +576,25 @@ mod tests {
             let mut got = pixels.clone();
             color_matrix(&mut got, &m);
             assert!(got == want, "{m:?}");
+        }
+        // Opaque pixels go another way, which may round a tie down or up.
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        let mut invert = [0.0; 20];
+        for k in 0..3 {
+            invert[k * 5 + k] = -1.0;
+            invert[k * 5 + 4] = 1.0;
+        }
+        invert[18] = 1.0;
+        let mut bright = saturate;
+        bright[0] = 1000.0;
+        for m in [saturate, invert, bright] {
+            let mut want = pixels.clone();
+            reference_color_matrix(&mut want, &m);
+            let mut got = pixels.clone();
+            color_matrix(&mut got, &m);
+            assert!(got.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 1));
         }
     }
 

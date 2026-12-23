@@ -819,8 +819,8 @@ pub enum Coverage {
 }
 
 impl Tile {
-    /// `rgba` are the pixels of a raster, which are opaque when it is `whole`.
-    /// `pixels` is the memory of a tile that is gone.
+    /// `rgba` is premultiplied. A `whole` tile is opaque: it is put over the white
+    /// canvas a browser shows. `pixels` is the memory of a tile that is gone.
     fn new(
         key: u64,
         width: u32,
@@ -831,8 +831,18 @@ impl Tile {
     ) -> Self {
         let rgba = rgba.as_chunks::<4>().0;
         pixels.resize(rgba.len(), 0);
-        for (px, &[r, g, b, a]) in pixels.iter_mut().zip(rgba) {
-            *px = u32::from_be_bytes([a, r, g, b]);
+        if whole {
+            for (px, rgba) in pixels.iter_mut().zip(rgba) {
+                let v = u32::from_le_bytes(*rgba);
+                let white = 255 - (v >> 24);
+                let over = |shift: u32| (((v >> shift) & 0xff) + white).min(255);
+                *px = 0xff00_0000 | over(0) << 16 | over(8) << 8 | over(16);
+            }
+        } else {
+            for (px, rgba) in pixels.iter_mut().zip(rgba) {
+                let v = u32::from_le_bytes(*rgba);
+                *px = (v & 0xff00_ff00) | (v & 0xff) << 16 | (v >> 16) & 0xff;
+            }
         }
         let runs = if whole {
             Vec::new()
@@ -942,11 +952,15 @@ pub struct TileCache {
     shown: std::collections::HashSet<(i64, i64)>,
     /// The filtered backdrops of the last frame.
     backdrops: Vec<Rc<Tile>>,
+    /// The memory of one that is gone.
+    strip: Vec<u32>,
     /// The shapes they were cut to, by hash.
     masks: Vec<(u64, Vec<u8>)>,
     /// The memory of dropped tiles, for new ones: a page that moves makes
     /// some with every frame.
     spare: Vec<Vec<u32>>,
+    /// What is under a backdrop, as the window has it and as filters want it.
+    under: (Vec<u32>, Vec<u8>),
 }
 
 impl Default for TileCache {
@@ -969,8 +983,10 @@ impl TileCache {
             evicted: Vec::new(),
             shown: Default::default(),
             backdrops: Vec::new(),
+            strip: Vec::new(),
             masks: Vec::new(),
             spare: Vec::new(),
+            under: Default::default(),
         }
     }
 
@@ -1051,6 +1067,11 @@ impl TileCache {
             self.place_grid(frame, range, start, base, &mut commands, &mut out);
         }
         self.scratch = commands;
+        for tile in backdrops {
+            if let Ok(tile) = Rc::try_unwrap(tile) {
+                self.strip = tile.pixels;
+            }
+        }
         self.end();
         out
     }
@@ -1146,7 +1167,7 @@ impl TileCache {
                     let Some(job) = jobs.get(at) else { break };
                     let size = (TILE, TILE);
                     let commands = &job.commands;
-                    rasterize(renderer, frame, commands, job.origin, size, job.opaque, rgba);
+                    raster(renderer, frame, commands, job.origin, size, 0, rgba);
                     let memory = lock(&spare).pop().unwrap_or_default();
                     let tile = Tile::new(job.key, TILE, TILE, rgba, job.opaque, memory);
                     lock(&done).push(tile);
@@ -1247,7 +1268,7 @@ impl TileCache {
         let memory = self.spare.pop().unwrap_or_default();
         let tile = RENDERER.with_borrow_mut(|renderer| {
             let (renderer, rgba) = renderer.get_or_insert_with(tile_renderer);
-            rasterize(renderer, frame, commands, origin, (TILE, TILE), opaque, rgba);
+            raster(renderer, frame, commands, origin, (TILE, TILE), 0, rgba);
             if size == (TILE, TILE) {
                 return Tile::new(key, TILE, TILE, rgba, opaque, memory);
             }
@@ -1492,21 +1513,6 @@ fn raster(
     );
 }
 
-fn rasterize(
-    renderer: &mut VelloCpuImageRenderer,
-    frame: &Frame,
-    commands: &[u32],
-    origin: (i32, i32),
-    size: (u32, u32),
-    opaque: bool,
-    rgba: &mut Vec<u8>,
-) {
-    raster(renderer, frame, commands, origin, size, 0, rgba);
-    if opaque {
-        over_white(rgba);
-    }
-}
-
 /// The viewport of a frame as opaque RGBA8, rasterized tile by tile without
 /// a cache. This is the document's own picture: a pixel of the page comes
 /// out the same wherever the viewport is, because every tile is rasterized
@@ -1612,16 +1618,17 @@ pub fn compose(placed: &[Placed], width: u32, height: u32) -> Vec<u8> {
         clip,
     };
     blit(&mut to, placed, (0, 0));
-    opaque_rgba(&pixels)
+    let mut rgba = Vec::new();
+    opaque_rgba(&pixels, &mut rgba);
+    rgba
 }
 
-fn opaque_rgba(pixels: &[u32]) -> Vec<u8> {
-    let mut out = vec![0; pixels.len() * 4];
+fn opaque_rgba(pixels: &[u32], out: &mut Vec<u8>) {
+    out.resize(pixels.len() * 4, 0);
     for (out, px) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
-        let [_, r, g, b] = px.to_be_bytes();
-        *out = [r, g, b, 255];
+        let v = 0xff00_0000 | (px & 0xff00) | (px & 0xff) << 16 | (px >> 16) & 0xff;
+        *out = v.to_le_bytes();
     }
-    out
 }
 
 impl TileCache {
@@ -1683,16 +1690,16 @@ impl TileCache {
 
         let _span = crate::profile::span(crate::profile::Phase::Raster);
         crate::profile::count(|c| c.backdrops += 1);
-        let mut rgba = {
-            let mut pixels = vec![0x00ff_ffff; (width * height) as usize];
-            let mut to = Target {
-                pixels: &mut pixels,
-                width,
-                clip: [0, 0, width as i32, height as i32],
-            };
-            blit(&mut to, &near, (-left, -top));
-            opaque_rgba(&pixels)
+        let (mut pixels, mut rgba) = std::mem::take(&mut self.under);
+        pixels.clear();
+        pixels.resize((width * height) as usize, 0x00ff_ffff);
+        let mut to = Target {
+            pixels: &mut pixels,
+            width,
+            clip: [0, 0, width as i32, height as i32],
         };
+        blit(&mut to, &near, (-left, -top));
+        opaque_rgba(&pixels, &mut rgba);
         let part = (
             (shown.x0 - area.x0) as usize,
             (shown.y0 - area.y0) as usize,
@@ -1709,8 +1716,9 @@ impl TileCache {
         {
             cut.extend_from_slice(&row[part.0 * 4..part.2 * 4]);
         }
+        self.under = (pixels, rgba);
         let (width, height) = (shown.width() as u32, shown.height() as u32);
-        let memory = Vec::new();
+        let memory = std::mem::take(&mut self.strip);
         let [a, b, c, d, e, f] = layer.transform.as_coeffs();
         let on_pixels = |r: Rect| r == r.round();
         let whole = b == 0.0
