@@ -683,6 +683,20 @@ cover it.
 - Repro: test `wheel_scrolls_nested_container_then_chains`.
 - Upstreamable: yes.
 
+### 36. Style sheets paint inline SVGs
+
+- What: `blitz-dom` `node/serialize.rs` (`computed_svg_style`).
+- An inline `<svg>` is drawn by usvg from a copy of its source, which knows
+  nothing of the style sheets of the page. The copy now has the computed fill,
+  stroke, opacity and `display: none` of each element in its `style`, where they
+  are not those it inherits. Colors are written as sRGB, which usvg can read.
+- Why: a path with `fill: none` from a class was filled black. The docs draw the
+  line beside the table of contents that way.
+- Limits: `transform` and the text properties of style sheets are still not
+  applied inside an SVG.
+- Repro: `svg-styled.html`, test `svg_painted_by_style_sheets`.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

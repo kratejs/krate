@@ -560,3 +560,29 @@ fn sticky_inside_fixed() {
         );
     }
 }
+
+/// Style sheets of the page paint an inline SVG: the line beside the table of
+/// contents of the docs, `fill: none` by a class, was a black area.
+#[test]
+fn svg_painted_by_style_sheets() {
+    let Some(mut doc) = open("svg-styled.html") else {
+        return;
+    };
+    let picture = doc.render_viewport();
+    let px = |x: usize, y: usize| {
+        let at = (y * picture.width as usize + x) * 4;
+        <[u8; 3]>::try_from(&picture.rgba[at..at + 3]).unwrap()
+    };
+    let white = [255; 3];
+    assert_eq!(px(10, 50), [0, 0, 255], "the stroke of the class");
+    assert_eq!(px(30, 70), white, "fill: none");
+    assert_eq!(px(125, 25), [0, 255, 0], "inherited from the group");
+    assert_eq!(px(165, 25), [255, 0, 0], "the style attribute wins");
+    assert_eq!(px(125, 65), white, "opacity: 0");
+    assert_eq!(px(165, 65), white, "display: none");
+    // One dash, 40 pixels after the start and 20 long.
+    let [r, g, b] = px(60, 150);
+    assert!(r > 250 && g < 8 && b < 8, "{:?}", px(60, 150));
+    assert_eq!([px(30, 150), px(90, 150)], [white; 2]);
+    assert_eq!(px(125, 115), [255, 0, 255], "a gradient");
+}
