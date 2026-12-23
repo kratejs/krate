@@ -11,7 +11,7 @@ struct Fake {
     vars: &'static [(&'static str, &'static str)],
 }
 
-const REPORT: &str = r#"{"schema":1,"shell":"krate-shell 1","os":"linux","arch":"amd64","osVersion":"Debian 13","webview":{"name":"WebKitGTK","present":true,"version":"2.50","minVersion":"2.40","ok":true,"libraries":["/lib/webkit.so"]},"display":{"available":false,"detail":"no DISPLAY"}}"#;
+const REPORT: &str = r#"{"schema":1,"shell":"krate-shell 1","os":"linux","arch":"amd64","osVersion":"Debian 13","webview":{"name":"WebKitGTK","present":true,"version":"2.50","minVersion":"2.40","ok":true,"libraries":["/lib/webkit.so"]},"display":{"available":false,"detail":"no DISPLAY"},"renderers":{"native":{"webview":{"name":"Krate native renderer","ok":true,"version":"1"},"display":{"available":true}}}}"#;
 
 impl Machine for Fake {
     fn target(&self) -> Target {
@@ -89,6 +89,7 @@ fn what_the_config_asks_for_is_required() {
         islands: vec!["deno".into(), "node".into()],
         linux: vec!["deb".into(), "appimage".into()],
         windows: "nsis".into(),
+        renderer: String::new(),
     };
     assert_eq!(
         run(&needs, &PLAIN).missing(),
@@ -156,4 +157,25 @@ fn a_shell_that_is_not_there_or_does_not_run() {
     let report = run(&Needs::default(), &elsewhere);
     let text = report.text();
     assert!(text.contains("built for linux/amd64, this machine is darwin/amd64"));
+}
+
+#[test]
+fn an_app_with_another_renderer_needs_no_webview() {
+    let needs = |renderer: &str| Needs {
+        renderer: renderer.into(),
+        ..Needs::default()
+    };
+    let names = |needs: &Needs| {
+        let report = run(needs, &PLAIN);
+        let of = report.items.iter().filter(|i| i.group == "webview");
+        of.map(|i| (i.name.clone(), i.status)).collect::<Vec<_>>()
+    };
+    let native = names(&needs("native"));
+    let want = [
+        ("Krate native renderer", Status::Ok),
+        ("display", Status::Ok),
+    ];
+    assert_eq!(native, want.map(|(n, s)| (n.to_owned(), s)));
+    let other = names(&needs("other"));
+    assert_eq!(other, [("renderer".to_owned(), Status::Fail)]);
 }

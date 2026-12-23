@@ -59,6 +59,10 @@ pub fn probe() -> report::Display {
 pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
     let failed =
         |e: String| Error::failed(format!("the native renderer needs an X11 display: {e}"));
+    let display = probe();
+    if !display.available {
+        return Err(failed(display.detail));
+    }
     let events = EventLoop::<()>::with_user_event();
     let events = { events }.build().map_err(|e| failed(e.to_string()))?;
     let inbox = Arc::new(Inbox::new(events.create_proxy()));

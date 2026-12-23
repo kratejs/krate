@@ -1,0 +1,127 @@
+---
+title: Native renderer
+order: 16
+description: An experimental renderer that draws pages without a webview, on Linux. How to turn it on, what works, what does not, known defects.
+---
+
+# Native renderer
+
+> **Experimental.** Part of [Krate Native](/docs/native/). Linux (X11) only so
+> far, in no release yet, and off unless you turn it on. Pages that work in the
+> webview can look or behave differently here; the list of known defects below is
+> not complete.
+
+By default a Krate Native window is the system webview: WebKitGTK, WKWebView or
+WebView2. The native renderer is a second way to show the same app without any
+webview. The HTML and CSS Krate emits are styled and laid out by a document
+engine written in Rust, page scripts run on QuickJS with a DOM over that
+document, and the result is drawn into a window the shell opens itself.
+
+What you give up is the web engine: everything a browser does beyond showing your
+pages is either reimplemented or missing.
+
+## Turning it on
+
+The renderer is linked into a shell of its own, `krate-shell-native`. Build it in
+a checkout of Krate:
+
+```sh
+cargo build --release -p krate-native-shell
+export KRATE_SHELL=$PWD/target/release/krate-shell-native
+```
+
+Then ask for it in the config:
+
+```ts
+// krate.config.ts
+export default defineConfig({
+  native: {
+    renderer: "native",       // "webview" is the default
+    rendererWindow: "cpu",    // the only one so far, and the default
+  },
+});
+```
+
+Or for one run, without touching the config:
+
+```sh
+krate native dev --renderer native
+krate native build --renderer native --window cpu
+krate native test --renderer native
+```
+
+`native.renderer` and `native.rendererWindow` are written to
+[app.json](/docs/native/app-json/) as `renderer` and `rendererWindow`. The
+config key is `rendererWindow` because `native.window` is the main window's
+block; the command-line flag is `--window`. An app that asks for a renderer its
+shell does not have ends with an error; it never opens in the webview instead.
+
+`KRATE_NATIVE_RENDERER` and `KRATE_NATIVE_WINDOW` override both for an app that is
+already built.
+
+The same shell also runs apps in the webview.
+
+## What works
+
+- Pages: the document, style sheets, scripts, fonts and images, all served by
+  the shell exactly as for a webview. Client navigation, history,
+  `localStorage`, which all views of an app share.
+- Host calls to Go and TypeScript host code, host signals, streams, errors as
+  `KrateError`.
+- Several windows and [split views](/docs/native/views/), each page with its own
+  script engine, history and permission scope.
+- The [window](/docs/native/sdk-ui/) area, and
+  [window chrome](/docs/native/window-chrome/) of a window without a title bar:
+  drag regions and edges that resize.
+- Page zoom, find in page, and capture of a view or of the whole page to a PNG.
+- [Menus](/docs/native/sdk-ui/): the app menu as a menu bar inside the window,
+  menus at a point, the context menu with its policies and commands. The renderer
+  draws them itself, so they follow the desktop only in light and dark.
+- Message dialogs, also behind `alert`, `confirm` and `prompt`. File dialogs are
+  the desktop portal's (`xdg-desktop-portal`) and answer `unsupported` without one.
+- The clipboard with every format: text, HTML, images, files and formats of your
+  own.
+- Files dropped onto a view from another program, with their paths.
+- Global shortcuts, the theme and the screens.
+- What does not go through a window works as with the webview: files, databases,
+  workers, the updater, notifications, the tray and the like.
+- `krate native dev` with hot reload, style sheets swapped in place and a plain
+  error overlay; `krate native test` and the [driver](/docs/native/testing/).
+
+## What is unsupported
+
+Calls into these areas answer `unsupported`; guard them with `supports()`.
+
+**A web engine by definition**, so these will not come:
+[remote content](/docs/native/remote/) and browser extensions, cookies and site
+data, downloads of the engine, printing and PDF, the automation endpoint and the
+web inspector, camera, microphone, screen capture and location.
+
+**Not built yet:**
+
+- Undo and redo in text fields, and the spelling items of the context menu.
+- Transparent windows, and the icon of the old kind of tray.
+- The dock, the panel, the command menu and the inspector of the dev overlay,
+  which need a shadow DOM.
+- Input methods, and Wayland: windows go through XWayland.
+- macOS and Windows.
+- The packages of `krate native package` name the libraries of the webview as
+  what they depend on.
+- Checks of the build: an app that uses an unsupported area learns it when the call
+  answers.
+
+## Known defects
+
+- The page gets no HTML drop event, and there is no drag and drop inside a page.
+- A box with `position: fixed` and no `z-index` paints over a later sticky or
+  relative box where the two overlap, instead of under it.
+- No WebAssembly, no `Intl`, no shadow DOM and no `EventSource` in page scripts.
+  An element with an `id` is no global variable. `fetch` reaches nothing but the
+  app itself.
+- A `<select>` with `multiple` or a `size` above one cannot be used as a list box.
+  `datalist` and the pickers of color, date and time inputs are missing.
+- Text selection works within one block at a time.
+- Pages see `https://app.localhost` as their origin, as they do on Windows, and
+  not `krate://app`.
+- Style sheets, scripts, fonts and images are loaded while the page waits for them.
+- A window can be made smaller than its split views allow.

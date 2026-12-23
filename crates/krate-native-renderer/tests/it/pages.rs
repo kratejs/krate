@@ -282,3 +282,33 @@ fn a_page_does_what_a_menu_asks() {
         s.hears("Closed w1");
     });
 }
+
+#[test]
+fn an_offscreen_window_is_only_for_pictures() {
+    play(&[("/", "<body style='background:#00f'>")], |s| {
+        let options = krate_native_platform::WindowOptions {
+            width: 50,
+            height: 40,
+            path: "/".into(),
+            offscreen: true,
+            ..Default::default()
+        };
+        // Before its page is there: the picture waits for it.
+        let (tx, rx) = channel();
+        s.desktop(move |d| {
+            let (_, v) = d.open_window(options)?;
+            d.capture(v, false, Box::new(move |p| drop(tx.send(p))))
+        })
+        .expect("a window");
+        let got = std::cell::RefCell::new(None);
+        s.until("a picture", || {
+            if let Ok(picture) = rx.try_recv() {
+                got.replace(Some(picture));
+            }
+            got.borrow().is_some()
+        });
+        let picture = got.take().expect("one").expect("a picture");
+        assert_eq!((picture.width, picture.height), (50, 40));
+        assert!(s.windows()[0].log.borrow().is_empty(), "never shown");
+    });
+}

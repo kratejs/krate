@@ -2793,6 +2793,13 @@ The crates are `krate-native-proto` (wire format, manifest, permissions),
 layer uses GTK 3 and WebKitGTK 4.1, opened at run time, as the Go shell does;
 Windows uses WebView2 and macOS WKWebView, both through one tested core. The job
 `rust-native` opens real windows on all three systems.
+
+The renderer without a webview (`native.renderer: "native"`, experimental, Linux only) is a
+second backend of the shell in crates of its own: `krate-doc`, `krate-script`,
+`krate-native-renderer`, `krate-soft` and the program `krate-native-shell`, with forks in
+`crates/vendor`. DESIGN.md, section 3, describes it. They are members of the workspace, so a
+build of all of it takes Python 3 (Stylo generates code with it) and about 235 more crates;
+no other crate depends on them.
 - **Design:** the feature table, crate layout and design decisions are in
   [crates/krate-native/DESIGN.md](krate-native/DESIGN.md), which replaces the
   outline below where they differ (GTK 3 with WebKitGTK 4.1 loaded at run time;

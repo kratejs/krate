@@ -126,7 +126,7 @@ clipboard formats (`winclip`, `macclip`), the frame and the look of windows (`ch
 
 ### Other backends than the webview
 
-The renderer that needs no webview (branch `feat/native-gpui`) plugs in as plain Rust.
+A renderer that needs no webview plugs in as plain Rust.
 `krate_native_platform::backend` is everything it needs, and
 `krate-shell/tests/it/backend.rs` is a small one from outside the crate that runs a
 whole session of the shell.
@@ -151,19 +151,41 @@ whole session of the shell.
   the webview instead, because its pages may be built for the other one. `KRATE_NATIVE_RENDERER` and
   `KRATE_NATIVE_WINDOW` choose for one run.
 
-What the branch has to do itself:
+### The native renderer
 
-1. Replace `krate-abi` and `nativerender` (Go) with an implementation of `Native` over its
-   own windows. The rectangles of its views come from `Core`, so its layout tree in Go goes too.
-2. Implement `query`: with its script engine as the page would, and in an app of compiled
-   pages for the expressions the test driver writes, with an error for any other.
-3. Answer `ask` with an empty string where no script runs. A released window then comes back at
-   its route, but at the top of the page.
-4. Bring its own dialogs, menus and clipboard on Linux, where `Core` has no toolkit behind it. The
-   areas that only talk to services of the desktop (notifications, the tray over D-Bus,
-   secrets, power, the portals) work without GTK as they are.
-5. Move the checks KR7320 to KR7264, `--renderer` and `--window`, and the libraries of a release
-   onto the Rust commands, and `native/renderer.md` into the docs.
+The backend named `native` is in these crates. The webview shell links none of them.
+
+| Crate | What it has |
+| --- | --- |
+| `krate-doc` | a document: styles, layout, input, find, drawing into tiles (Stylo and Blitz) |
+| `krate-script` | QuickJS with a DOM over it, for the scripts of pages |
+| `krate-native-renderer` | the `Backend`: `Native` over pages, input, menus, dialogs, pictures |
+| `krate-soft` | the window named `cpu`: `winit`, `softbuffer`, and what X11 adds |
+| `krate-native-shell` | the program `krate-shell-native`: the shell with the backend linked in |
+| `vendor` | forks of four crates of the engine, see `crates/vendor/PATCHES.md` |
+
+- **The seam is `krate_native_renderer::window`.** A `WindowSystem` opens windows,
+  draws a `Scene` of documents, shows menus and dialogs as pictures and tells of input.
+  It knows no document and no script, and nothing behind it knows a window library. A
+  GPUI window and those of macOS and Windows are further ones. `tests/it/paper.rs` of the
+  crate is one without a display.
+- **A page may be busy.** One of its scripts shows an `alert`, or its document waits for a
+  style sheet, and the app has to go on because the answer may need the main thread. What
+  is asked of the page meanwhile waits in its `View` and runs in order.
+- **Requests** go to `Options.handler` as they are. A stream waits for its page after eight
+  chunks. The document of a page is loaded beside the main thread, its parts are waited for.
+- **Without the feature `script`** no engine is linked, and pages load, are drawn and take
+  input. `Options.renderer.logic` is where the compiled logic of such pages will arrive; an
+  app that has some is refused without the engine, and with it runs its scripts. Their
+  `query` has to answer what the test driver asks and `ask` answers
+  with an empty string already.
+- **Two connections to X11.** `winit` has the windows. The other one, with a thread, has
+  what `winit` cannot do and the surfaces, which have to work while its loop is held up.
+- **Type checks.** All of it but `krate-soft`'s X11 module checks for macOS and Windows.
+  With the script engine that needs a C compiler for the target.
+
+Open: the checks KR7320 to KR7264, the dependencies of packages, a release of the shell in
+the npm packages, and what `native/renderer.md` lists as not built.
 
 ## 4. Values on the wire
 
