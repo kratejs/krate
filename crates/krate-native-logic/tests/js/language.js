@@ -175,8 +175,3 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
   Old.prototype.get = function () { return this.x; };
   out('constructor function', new Old(4).get(), new Old(1) instanceof Old);
 }
-
-// Tables of constants, which are parsed and not built.
-const table = [{ n: -0, big: 1e21, small: 1.5e-9, on: !0, off: !1, no: null }, { "b c": "q\"\\\n\u0001 \u00e9 \ud83d\ude00", 2: `two`, 1: "one", a: [[], {}] }, { k: 1, k: 2 }];
-console.log(Object.is(table[0].n, -0), table[0].big, table[0].small, table[0].on, table[0].off, table[0].no);
-console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, Object.getPrototypeOf(table[2]) === Object.prototype);

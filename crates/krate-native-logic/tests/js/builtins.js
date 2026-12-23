@@ -70,3 +70,8 @@ out('math', Math.round(-0.5), Math.round(2.5), Math.max(), Math.min(1, NaN), Mat
   const u = new Uint8Array([255, 256, -1]);
   out('typed', i[0], i[1], i[5] === undefined, i.length, [...u], Array.from(new Float32Array([0.1]))[0] === 0.1, u.join('/'));
 }
+
+// Tables of constants, which are parsed and not built.
+const table = [{ n: -0, big: 1e21, small: 1.5e-9, on: !0, off: !1, no: null }, { "b c": "q\"\\\n\u0001 \u00e9 \ud83d\ude00", 2: `two`, 1: "one", a: [[], {}] }, { k: 1, k: 2 }];
+console.log(Object.is(table[0].n, -0), table[0].big, table[0].small, table[0].on, table[0].off, table[0].no);
+console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, Object.getPrototypeOf(table[2]) === Object.prototype);
