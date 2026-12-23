@@ -177,6 +177,8 @@ describe('krateList memory', () => {
     // Every effect state put into a set, to see which still hold the rows'.
     const states: Array<[Set<unknown>, { root?: boolean }]> = [];
     const add = Set.prototype.add;
+    // Put back below, whatever happens.
+    // oxlint-disable-next-line no-extend-native
     Set.prototype.add = function (v: unknown) {
       if (v && typeof v === 'object' && 'cleanups' in v) states.push([this, v as { root?: boolean }]);
       return add.call(this, v);
@@ -194,6 +196,7 @@ describe('krateList memory', () => {
       expect(rows).not.toHaveLength(0);
       expect(rows.filter(([set, v]) => set.has(v))).toHaveLength(0);
     } finally {
+      // oxlint-disable-next-line no-extend-native
       Set.prototype.add = add;
     }
   });
