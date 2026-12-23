@@ -346,8 +346,7 @@ pass it through the route (`/settings?w=<id>`) if a window must control itself.
 ## Host function ids
 
 The table of every id with its permission, arguments and result is in
-[Native SDK: data and system](/docs/native/sdk/#ids); `sdk/ids.go` is its
-source. By area:
+[Native SDK: data and system](/docs/native/sdk/#ids). By area:
 
 | Area | Functions | Streams |
 |------|-----------|---------|
@@ -388,21 +387,20 @@ The [process and automation](/docs/native/processes/) areas have these ids:
 | automation (`automation`) | `krate/automation.endpoint`, `krate/automation.cdp`, stream `krate/automation.cdpEvents` |
 | extension (`extension`) | `krate/extension.declared`, `krate/extension.list`, `krate/extension.load`, `krate/extension.remove` |
 
-## How it works in dev
+## How Go host code reaches the shell
 
 Go host code runs in a child process that has no windows. Every SDK call is a
 serializable message: in the shell process it goes straight to the platform; in
 the child the SDK forwards it over a private unix socket
 (`KRATE_GOHOST_PARENT`, set by the shell) using the same call protocol as the
-page. Events travel back as streams on that socket, so `menu.OnItem` works the
-same in the child as it does in a release build where the Go code is linked
-into the shell. If the shell restarts the child, the child reconnects its
+page. Events travel back as streams on that socket, so `menu.OnItem` works in
+the child as if it were in the shell. If the shell restarts the child, the child reconnects its
 subscriptions.
 
 ## Platform support
 
 "Verified" means a test runs it against the real thing on Linux (GTK 3 and
-WebKitGTK through purego, a private D-Bus session bus, and real desktop
+WebKitGTK, a private D-Bus session bus, and real desktop
 services: dunst, stalonetray and the Ayatana indicator service, plus fake ones
 for protocol edge cases). "Compile-only" means the code builds for the target
 and is written against the platform API, and no test runs it. "CI" means the
@@ -448,8 +446,7 @@ presses, tray clicks and notification banners are still manual checks.
 
 None of this has run on a real Windows desktop yet; the pure parts (key table,
 toast XML, struct layouts) are tested on Linux and a CI job runs the tray,
-hotkey and toast calls on `windows-latest` (see `MANUAL_TEST.md` in
-`platform/windows` for what a person still has to look at).
+hotkey and toast calls on `windows-latest`.
 
 - **Tray.** The icon is a PNG (scaled to the small-icon size), the tooltip is
   cut to the 127 characters the shell holds, and a title stands in for an empty
@@ -490,11 +487,10 @@ hotkey and toast calls on `windows-latest` (see `MANUAL_TEST.md` in
 ### macOS details
 
 The tray, global shortcuts and notifications are implemented against AppKit,
-Carbon and `UserNotifications` through purego. The logic around them (key
+Carbon and `UserNotifications`. The logic around them (key
 table, menu model, error mapping) is unit tested, and the CI native job creates
 a real status item and registers real hot keys on macOS. A real click or key
-press is not tested; `platform/darwin/MANUAL_TEST.md` lists what to check by
-hand.
+press is not tested.
 
 - **Tray.** One `NSStatusItem`. A PNG icon that is a single gray tone (black or
   white artwork on transparent) is installed as a template image, so it follows

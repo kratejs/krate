@@ -46,7 +46,7 @@ Host runtimes need a tool per architecture:
 
 | Runtime | Universal build |
 |---------|-----------------|
-| `quickjs` | Nothing extra: it is linked into the executable |
+| `quickjs` | Nothing extra: it is in the executable |
 | `bun`, `deno` | Cross compile by themselves (`bun build --compile --target`, `deno compile --target`) |
 | `node` | A single executable application is one `node` binary per architecture. The one that runs on the machine is used; the other comes from `KRATE_NODE_DARWIN_ARM64` or `KRATE_NODE_DARWIN_AMD64` (download it from nodejs.org). Without it the build stops with a diagnostic that names the variable |
 

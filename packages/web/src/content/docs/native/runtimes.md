@@ -125,10 +125,10 @@ with a random token:
   user can read it from the child's environment, as they could read its
   memory.
 
-A named pipe would not need a token, but Go has no standard named-pipe
-listener, so it would add a dependency. A restart gets a new port and a new
-token; the shell reconnects as it does for a unix socket. Go host children keep
-unix sockets on every OS (AF_UNIX works for Go on Windows 10 and later).
+A named pipe would not need a token, but not every runtime can listen on one. A
+restart gets a new port and a new token; the shell reconnects as it does for a
+unix socket. Go host children do the same: a unix socket on Linux and macOS, a
+port and a token on Windows.
 
 ### Development
 

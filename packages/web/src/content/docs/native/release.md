@@ -219,17 +219,24 @@ krate native profile        # build, run, use the app, close it
 krate native build --release
 ```
 
-`krate native profile` builds the app (a release executable when Go is available,
-the prebuilt-shell layout otherwise), runs it with `KRATE_CPUPROFILE` set, and
-copies the CPU profile to `native.release.pgo` (default `native.pgo` in the
-project root) when the app exits. Use the app the way users do: open the windows,
+`krate native profile` makes a CPU profile of the **Go host code** of an app: it
+builds a release of the app, runs it with `KRATE_CPUPROFILE` set, and copies the
+profile of the Go host to `native.release.pgo` (default `native.pgo` in the
+project root) when the app ends. Use the app the way users do: open the windows,
 call the host functions that matter, then **close the window or press Ctrl-C**
 (a killed process writes no profile; on Windows close the window). `--browser`
-runs the app in browser mode and prints its URL; `--out <file>` writes the profile
-elsewhere (`--memory` measures memory instead; see [Measuring memory](#measuring-memory)). Commit the file: every later `--release` build finds it and passes
-`-pgo=<file>` to the compiler of the Go host, typically a few percent faster at the
-cost of a longer compile. The shell and TypeScript host code have nothing of it. A configured `native.release.pgo` that does not exist is a note,
-not an error. Without a profile nothing changes.
+runs the app in browser mode and prints its URL; `--out <file>` writes the
+profile elsewhere (`--memory` measures memory instead; see
+[Measuring memory](#measuring-memory)).
+
+Commit the file: every later `--release` build finds it and passes `-pgo=<file>`
+to the compiler of the Go host, typically a few percent faster at the cost of a
+longer compile. The shell is compiled ahead and TypeScript host code is
+interpreted, so neither has anything of a profile: for an app without Go host
+code the command stops with `KR7214`. A configured `native.release.pgo` that does
+not exist is a note, not an error. Without a profile nothing changes.
+
+Missing: the Go version profiled the shell and QuickJS as well.
 
 ## Measuring memory
 
@@ -237,8 +244,8 @@ not an error. Without a profile nothing changes.
 krate native profile --memory [dir] [--idle 30s] [--out dist-native]
 ```
 
-`--memory` builds the app (a release executable with the dev control channel, or
-the prebuilt-shell layout without Go), runs it and samples every process it owns:
+`--memory` builds the app, runs it in the shell that a release of it would use and
+samples every process it owns:
 the shell, the Go host child, JavaScript host children and the webview's own
 processes. Each sample reports **PSS** and **private dirty** memory per role, next
 to a **floor** (a blank one-line page, same shell and window size, no host code),
@@ -249,7 +256,7 @@ counts shared WebKit libraries once per process and is not used.
 Samples: after the load event plus 5 s (`afterLoad`), after `--idle` more
 (`afterIdle`, default 30 s; `0s` skips it), after navigating through every
 prerendered route three times (`afterStorm`), and with the window hidden
-(`hidden`, only for an app that links the `window` SDK area). The table is
+(`hidden`, only for an app that has the `window` permission). The table is
 printed and stored as the `memory` section of `<out>/report.json`: per sample, per
 role `pss` and `privateDirty` in bytes for `app`, `floor` and `appMinusFloor`.
 

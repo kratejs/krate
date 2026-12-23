@@ -112,8 +112,7 @@ painted.
 
 Downloads started by the page (a link with the `download` attribute, a blob
 URL, a navigation to a response with `Content-Disposition: attachment`) are
-handled by the SDK once the `downloads` area is linked into the app. By
-default each one asks where to save with the native save dialog, starting in
+handled by the shell. By default each one asks where to save with the native save dialog, starting in
 the user's Downloads folder with the suggested file name.
 
 ```ts
@@ -209,8 +208,6 @@ Linux runs real tests for each control: a PDF that starts with `%PDF` and has
 the asked page size, a PNG of the view's size, find counts for case rules and
 stepping, a zoom round trip and the Ctrl keys, downloads that complete to disk
 (an attachment, a blob, a `download` link), are declined or cancelled, and a
-cookie round trip. `TestNativeE2EPageGUI` runs the same flow from a page
-(`examples/native-page`) through the shell. The macOS and Windows packages
-carry the same GUI tests (`gui_page_test.go`), which CI runs on `macos-latest`
-and `windows-latest`. The print dialog is opened only on request
-(`KRATE_NATIVE_PRINT_DIALOG=1`) because a test cannot close a system dialog.
+cookie round trip. An end-to-end test runs the same flow from a page
+(`examples/native-page`) through the shell. CI runs the scenarios on macOS and
+Windows too. No test opens the print dialog, because it cannot close it.

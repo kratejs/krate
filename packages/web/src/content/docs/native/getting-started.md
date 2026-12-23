@@ -42,7 +42,7 @@ krate-shell dist-native/app
 
 When a shell is available without building it (`--shell`, `$KRATE_SHELL`, or the
 `krate-shell` that the `@krate/core-<platform>` package puts next to `krate`),
-the build also writes a runnable distributable, no Go toolchain needed:
+the build also writes a runnable distributable:
 
 ```
 dist-native/linux-amd64/
@@ -66,8 +66,8 @@ The build
 | Flag | Meaning |
 |------|---------|
 | `--out <dir>` | Output directory; the app is `<dir>/app`. Default `dist-native`. |
-| `--target <os>/<arch>` | Platform of the Go host: `linux`, `darwin` (or `macos`), `windows`, with `amd64` or `arm64`. Default: this machine. A different platform builds with `CGO_ENABLED=0`. |
-| `--release` | Link one executable per `--target` instead (comma-separated or repeated): `dist-native/<os>-<arch>/<productName>`. See [Release builds](/docs/native/release/). |
+| `--target <os>/<arch>` | Platform of the Go host: `linux`, `darwin` (or `macos`), `windows`, with `amd64` or `arm64`. Default: this machine. Go cross-compiles with `CGO_ENABLED=0`. |
+| `--release` | Make one executable per `--target` instead (comma-separated or repeated): `dist-native/<os>-<arch>/<productName>`. See [Release builds](/docs/native/release/). |
 | `--shell <path>` | The shell for the distributable. Without it the shell is `$KRATE_SHELL`, or the `krate-shell` next to the `krate` executable, which is for this machine only. |
 
 ## Check the machine
@@ -78,18 +78,19 @@ krate native doctor [dir] [--shell <path>] [--json]
 
 `doctor` reads the config and reports what the app needs and what is there:
 
-- the **Go toolchain**: required only for Go host code, `native.release.compile:
-  "always"`, and to link a single-file release;
-- the **shell binary** and where it was found (see
+- the **Go toolchain**: required only for Go host code. Everything else, a
+  release too, needs no toolchain;
+- the **shell binary** and where it is (see
   [Finding the shell](/docs/native/dev/#finding-the-shell));
 - the **system webview**, asked of the shell itself (`krate-shell --doctor`
   prints it as JSON): on Linux the WebKitGTK 4.1 version (2.40 or newer) with
   the library paths and whether a display is reachable; on macOS the OS version
   (WKWebView is part of the system); on Windows the WebView2 Runtime version
   from the registry;
-- the **packaging and signing tools** for this OS (`appimagetool`, `dpkg-deb`,
-  `rpm`, `makensis`, `hdiutil`, `codesign`, `xcrun` for notarytool, `signtool`
-  or `osslsigncode`). A tool is required only when the config picks the format
+- the **packaging and signing tools** for this OS (`appimagetool`,
+  `flatpak-builder`, `snapcraft`, `gpg`, `makensis`, `hdiutil`, `codesign`,
+  `xcrun` for notarytool, `signtool` or `osslsigncode`; `.deb` and `.rpm` files
+  need none). A tool is required only when the config picks the format
   that needs it on its home OS; the rest are listed as optional;
 - the **host runtime** the config selects: `node`, `bun` or `deno` with their
   version against `native.host.version`, or `scriptc` with its linker.
@@ -101,16 +102,16 @@ Toolchain
   ok       Go               go1.26.1 (/usr/local/go/bin/go); ...
 
 Shell
-  ok       krate-shell      .../node_modules/@krate/core-linux-x64/bin/krate-shell (next to the krate executable)
+  ok       krate-shell      .../node_modules/@krate/core-linux-x64/bin/krate-shell
 
 Webview
-  ok       WebKitGTK 4.1    2.54.0 (needs 2.40 or newer); OS Debian GNU/Linux 13 (trixie)
-           /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.3
+  ok       WebKitGTK 4.1    2.54.0 (needs 2.40 or newer); Debian GNU/Linux 13 (trixie)
+                            /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.3
   ok       display          x11 (:0)
 
 Packaging and signing
   MISSING  appimagetool     not found on PATH; builds .AppImage (native.bundle.linux.formats)
-  -        rpm              not found on PATH; optional: .rpm files are written without it
+  -        osslsigncode     not found on PATH; optional: signs Windows packages off Windows
 ```
 
 `doctor` exits 1 when a required item is `MISSING`. A missing display is only a
@@ -193,18 +194,14 @@ macOS); see [Developer tools](/docs/native/dev/#developer-tools).
 
 ## Footprint (Linux, measured)
 
-Measured with the `examples/native-tasks` app on Linux x86-64 (WebKitGTK 2.54,
-software rendering under Xvfb, Go 1.26.1, `CGO_ENABLED=0`, no `-ldflags`) by the
-end-to-end test (`KRATE_NATIVE_GUI=1 go test ./internal/build -run TestNativeE2EGUI -v`).
-Treat the numbers as an order of magnitude; they move with the machine and the
-WebKitGTK build.
+Measured with `examples/native-tasks` (TypeScript and Go host code) on Linux x86-64
+with WebKitGTK 2.54 and software rendering under Xvfb. Treat the numbers as an order
+of magnitude; they move with the machine and the WebKitGTK build.
 
 | What | Size |
 |------|------|
-| Cold start, process start to the window being open | about 0.2 s |
-| Cold start, process start to the first page's load event | about 0.37 s |
-| `krate-shell` binary | 15.6 MB (10.9 MB with `-ldflags="-s -w"`) |
-| `dist-native/app` | 9.0 MB: Go host 8.9 MB, UI 124 KB (42 KB of JS gzipped), host JS 4 KB |
+| `krate-shell` | 12.3 MB; the smaller shells that a release takes when it can are 9.1 to 10.7 MB ([sizes](/docs/native/release/)) |
+| The Go host of the example | 6.5 MB in a release |
 
 Memory is measured with `krate native profile --memory` (it needs a display and
 the system webview; see the [release page](/docs/native/release/#measuring-memory)).
@@ -217,19 +214,15 @@ page in the same shell and window size with no host code: it is what the system
 webview costs before your app does anything, so *app minus floor* is the part
 Krate and your app can change.
 
-Release executable of `examples/native-tasks`, 30 s after the page loaded, MB as
-PSS / private dirty:
+20 s after the page loaded, medians of three runs, MB as PSS / private dirty:
 
 | Process | App | Floor | App minus floor |
 |---------|-----|-------|-----------------|
-| `krate-shell` (the Go host is linked into it) | 51 / 25 | 53 / 24 | -3 / +1 |
-| WebKit web process | 54 / 21 | 49 / 17 | +5 / +4 |
-| WebKit network process | 20 / 13 | 21 / 12 | -1 / +2 |
-| **Total** | **124 / 60** | **124 / 53** | **+1 / +7** |
+| Shell | 86 / 24 | 84 / 24 | +3 / +0 |
+| Go host child | 7 / 2 | none | +7 / +2 |
+| WebKit web process | 83 / 18 | 74 / 16 | +9 / +3 |
+| WebKit network process | 29 / 12 | 29 / 12 | 0 / 0 |
+| **Total** | **207 / 56** | **187 / 51** | **+20 / +5** |
 
-Right after the load the app is a few MB higher (the page's JavaScript and the Go
-heap have not been collected yet): about +15 / +19 for the total. Runs differ by a
-few MB, and the floor moves with the WebKitGTK build, so compare the last column.
-With the Go host as a separate child (the prebuilt-shell layout) add about 10 / 5 for
-that process.
-
+Runs differ by a few MB, and the floor moves with the WebKitGTK build and with what
+else uses WebKit on the machine, so compare the last column.

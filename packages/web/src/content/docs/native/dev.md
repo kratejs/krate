@@ -287,15 +287,6 @@ shows which shell was found and whether the webview it needs is installed.
   (the Activity tab, the dev server's log lines, route sizes, and the routes and
   dev actions of the command menu).
 
-## Plugins
-
-An app with [native plugins](/docs/native/plugins/) runs under a shell that
-`krate native dev` builds for it with the Go toolchain (cached in
-`.krate/native/bin`), instead of the prebuilt `krate-shell`; `--shell` and
-`$KRATE_SHELL` are refused. Every plugin op is linked in dev. Editing the Go code,
-`go.mod` or manifest of a plugin inside the project restarts the session, because
-plugins are linked into the shell and not into the Go host child.
-
 ## Testing
 
 `krate native test` runs your own tests against the app; see

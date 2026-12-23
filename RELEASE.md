@@ -97,12 +97,10 @@ workflow run it.
 
 ## Native module tags
 
-`krate native build --release` of an app without Go code generates a Go module that
-requires `github.com/kratejs/krate/packages/native` at the compiler's own version
-(`v<version>`). Go resolves a module in a subdirectory by the tag
-`packages/native/v<version>`; without it `go list -m` cannot find the version and
-the build fails. `internal/build/nativemod/go.mod.txt` and `go.sum.txt` are copies of
-`packages/native/go.mod` and `go.sum` (a test fails when they drift; `cp` them).
+An app with Go host code requires `github.com/kratejs/krate/packages/native` in its
+`go.mod`, at the version of its compiler (`v<version>`). Go resolves a module in a
+subdirectory by the tag `packages/native/v<version>`; without it `go get` cannot
+find the version. Apps without Go code need no module and no Go.
 
 The release workflow creates the tag. After publishing, next to the compiler's
 `packages/compiler/v<version>`, its "Tag native Go module" step runs
@@ -113,7 +111,7 @@ node scripts/go-module-tag.mjs packages/native "v<version>" --expect "$GITHUB_SH
 
 which tags the commit `v<version>` points to as `packages/native/v<version>` and
 pushes it. Every release gets one, prereleases included, the same as the compiler
-tag (`NativeModuleVersion` accepts a prerelease version). The step is safe to
+tag. The step is safe to
 re-run:
 
 - a tag already on that commit is left alone and the step passes;
@@ -137,9 +135,7 @@ GOPROXY=direct go list -m github.com/kratejs/krate/packages/native@v0.5.0
 ```
 
 By hand, the same is `git tag packages/native/v0.5.0 'v0.5.0^{commit}'` and
-`git push origin refs/tags/packages/native/v0.5.0` (never `--force`). Until a
-version is tagged, `KRATE_NATIVE_VERSION=<tagged version>` lets
-`krate native build --release` use another native module version.
+`git push origin refs/tags/packages/native/v0.5.0` (never `--force`).
 
 ## Deprecation policy
 
@@ -183,6 +179,31 @@ re-run the release. Tag a commit whose `dev` or `main` CI is green and the gate
 passes at once. The release itself only runs what depends on the version: the
 seven platform packages (in parallel), `check:version`, `check:release`, the
 docs site build and the install smoke test of the tarballs it publishes.
+
+### Platform packages
+
+`scripts/build-platform-packages.mjs [package...]` builds a package: `krate` with the
+cargo profile `release`, and the four shells of Krate Native (`krate-shell`, `-ts`,
+`-db` and `-lean`) with the profile `shell`. It stops when a program needs more than
+a user has (`scripts/platform-links.mjs`): the Visual C++ runtime on Windows, a glibc
+later than 2.35, or on musl a loader of glibc. `linux-arm64` with musl has no package.
+macOS programs are signed ad hoc and not notarized, which npm installs do not need.
+
+### Dry run
+
+A run of the release workflow that no tag started is a dry run. It builds all seven
+packages, checks them, installs them from their tarballs, builds a desktop app with
+them and lists their sizes in the summary. No step that publishes, tags or makes a
+release runs.
+
+```sh
+gh workflow run release.yml --ref <branch> -f version=0.0.0-dry.0
+```
+
+The version must not be on npm. GitHub starts a workflow by hand only when
+`release.yml` is on the default branch, and uses the file of `<branch>`.
+
+### By hand
 
 Run from a clean checkout with Node, pnpm, Rust, Go, and Playwright browsers installed:
 

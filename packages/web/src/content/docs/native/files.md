@@ -168,17 +168,13 @@ document-portal paths instead of the original ones.
 
 ## Testing
 
-`go test` covers the packaging output (plist, manifest, registry script,
-`.desktop`, MIME XML), the config checks, argument parsing, the SDK event
-flow with an in-memory platform, and the injected script (under Node).
+Tests cover the packaging output (plist, manifest, registry script,
+`.desktop`, MIME XML), the config checks, argument parsing and the event flow.
 `examples/native-files` is a small app that lists the files it was opened with
 and the ones dropped on it; the end-to-end test starts the real shell with a
 file argument, starts it again to hand over a second file, and sends a drop
-through the dev control channel's `drop` command. On Linux, a GUI test drags a
-file between two GTK windows with synthesized pointer events (`xdotool`, under
-a window manager) and checks that the platform reports the path and the page
-still gets its drop event.
+through the dev control channel's `drop` command. Missing: a test that drags a
+file with a real pointer, which the Go version had on Linux.
 
-Things only a person can check are listed in `platform/darwin/MANUAL_TEST.md`
-and `platform/windows/MANUAL_TEST.md`: a real Finder double click, a drag from
-Explorer, an installed package's "Open with" list.
+Only a person can check a real Finder double click, a drag from Explorer and an
+installed package's "Open with" list.

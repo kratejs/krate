@@ -38,8 +38,8 @@ native: {
 version) and `{channel}` (see [Channels](#channels)). All of `native.updater` is
 written to [`app.json`](/docs/native/app-json/). The app needs the `updater`
 [permission](/docs/native/sdk/#permissions) to call the updater from the UI. A
-configured updater is linked into the app even when no code calls it, because
-the start-up check that rolls back a bad update lives there.
+configured updater checks at every start, even when no code calls it, whether a
+new version works, and rolls back a bad one.
 
 Optional keys:
 
@@ -316,6 +316,14 @@ Host ids: `krate/updater.check`, `krate/updater.download` (a stream of
 
 ## From Go
 
+Missing: updating the app from its Go host code. The host is a process of its own,
+and `packages/native/sdk/updater` answers `unsupported` there; in a release of the Go
+version it was linked into the shell. Call `@krate/app/updater` from a page or from
+TypeScript host code.
+
+`packages/native/updater`, the package below it, updates a Go program of your own
+that is not a Krate app, from the same feeds:
+
 ```go
 import "github.com/kratejs/krate/packages/native/updater"
 
@@ -329,7 +337,8 @@ if err == nil && u != nil {
 
 With `StateDir` set, `Apply` keeps the previous version and records the update; call
 `updater.Boot(updater.BootConfig{StateDir: state, Version: "1.1.0"})` first thing at
-start-up and `guard.MarkHealthy()` when the app works (the Krate shell does both).
+start-up and `guard.MarkHealthy()` when the program works. The Krate shell does the
+same for an app.
 
 ## How it works
 

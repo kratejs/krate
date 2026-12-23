@@ -19,8 +19,9 @@ unchanged.
 The differences are in the native side and the tooling:
 
 - The native side is **Go** (or TypeScript on an embedded QuickJS, Node, Bun or
-  Deno), not Rust. There is no Rust in Krate Native, and Rust crates cannot be
-  linked into it; port the code to Go, or run it as a separate program.
+  Deno), not Rust. The shell is written in Rust, but it is compiled ahead and an
+  app cannot link crates into it; port the code to Go, or run it as a separate
+  program.
 - The UI is TSX compiled by Krate, prerendered to static HTML with a small signal
   runtime, not an arbitrary frontend served by a dev server. A React, Vue or
   Svelte frontend has to be rewritten as Krate pages (or kept as a web app and
@@ -53,7 +54,7 @@ desktop pieces, `krate native test` for tests. The repository example is
 | `WebviewWindow` | A window; extra webviews in a window are [views](/docs/native/views/) |
 | `tauri.conf.json` | The `native` block of `krate.config.ts` ([The native config block](/docs/native/#the-native-config-block)) |
 | Capabilities and permissions (`capabilities/*.json`) | [Derived permissions](/docs/native/release/#derived-permissions) plus an optional allowlist, `native.permissions`, and per-window `permissions` |
-| Plugins (crates with guest JS bindings) | The built-in SDK areas, and [native plugins](/docs/native/plugins/): a Go package, a `krate-plugin.json` and a generated TypeScript module |
+| Plugins (crates with guest JS bindings) | The built-in SDK areas, and [Go host code](/docs/native/go-host/) for what they do not have. Plugins of its own are [missing](/docs/native/plugins/) |
 | Sidecars (`externalBin`) | Go host code starting a program with `os/exec`, or a [worker](/docs/native/processes/#workers) for programs that speak the host child protocol |
 | `tauri dev` | `krate native dev` ([Development](/docs/native/dev/)) |
 | `tauri build` | `krate native build`, `krate native package` ([Packaging](/docs/native/packaging/)) |
@@ -112,7 +113,7 @@ export async function addTask(title: string): Promise<Task> { /* ... */ }
 | `serde` types | Go structs map to objects (honoring `json` tags), slices to arrays, `map[string]T` to records, `[]byte` to `Uint8Array`, `time.Time` to `Date`, pointers to `T \| null` |
 | Generated bindings (`tauri-specta`) | Generated for you: `.krate/native/types/*.d.ts` |
 | `window: tauri::Window` parameter | An optional first parameter `ctx krate.Ctx`; it identifies the calling window |
-| Command in a plugin | An op of a native plugin |
+| Command in a plugin | An exported function of [Go host code](/docs/native/go-host/) |
 | `invoke` with an unknown command | `not_found`; a missing permission is `permission_denied`, so the page can tell them apart |
 
 The ids of calls are `<module id>.<export>` (`src/lib/tasks.Add`). Only host
@@ -208,13 +209,12 @@ its permission rejects with `permission_denied` and `data.permission`.
 | Menu (`MenuBuilder`) | `setApp(items)`, `popup`, `setContextMenu` from `@krate/app/menu`; no predefined items, so write Edit entries yourself |
 | Window API (`getCurrentWindow()`) | `main()`, `get(id)`, `open()` from `@krate/app/window` |
 | Webview printing, zoom, find | `@krate/app/page`; `@krate/app/downloads`; `@krate/app/cookies` |
-| Custom plugin in Rust | [Native plugin](/docs/native/plugins/) in Go: `krate native plugin init <name>` |
+| Custom plugin in Rust | Port it to [Go host code](/docs/native/go-host/), or run it as a [worker process](/docs/native/processes/). [Native plugins](/docs/native/plugins/) are missing |
 
 A Tauri plugin has a Rust half (commands, permissions TOML) and a guest
-JavaScript half. A Krate plugin is one Go package plus `krate-plugin.json`;
-ops are called as `plugin/<name>.<op>`, the TypeScript module `krate/plugin/<name>`
-is generated, and each permission is `plugin:<name>.<permission>`. A plugin makes
-the app build with a per-app shell, which needs the Go toolchain.
+JavaScript half. In Krate the first is Go host code in the app or in a Go module
+it requires, and the second is generated from its exported functions. There is no
+permission for each command: host code belongs to the app.
 
 ## Configuration
 
@@ -306,7 +306,7 @@ or as a final Tauri release that opens a download page.
 | universal macOS | `--target darwin/universal` |
 | Mac App Store | `--target mas` ([Stores](/docs/native/distribution/#mac-app-store)) |
 | Microsoft Store | `msix-store` |
-| cross-compilation | `krate native build --target <os>/<arch>` uses `CGO_ENABLED=0`; formats that need a platform tool still need it |
+| cross-compilation | `krate native build --release --target <os>/<arch>` downloads the shell of that platform, and Go cross-compiles Go host code; formats that need a platform tool still need it |
 | signing and notarization | `krate native sign`, `notarize`, `package --sign --notarize` ([Signing](/docs/native/signing/)) |
 
 A release is one executable with the app embedded (`krate native build
@@ -345,9 +345,9 @@ or package once a shell is available (`@krate/core-<platform>` packages ship one
   test on all three. Linux (WebKitGTK) is the most tested platform in Krate
   Native, and the macOS and Windows code paths run in the CI native job; see the
   [compatibility matrix](/docs/guides/compatibility/#krate-native).
-- **Size and start.** A Krate release executable on Linux is about 16 MB
-  (11 MB stripped) and shows a window in about 0.2 s; Tauri binaries are
-  typically smaller; the two have not been measured side by side. The footprint
+- **Size.** A Krate release executable on Linux is 9 to 13 MB, and Go host code
+  adds a few more; Tauri binaries are typically smaller. The two have not been
+  measured side by side. The footprint
   numbers and how they were measured are in
   [Getting started](/docs/native/getting-started/#footprint-linux-measured).
 
@@ -358,7 +358,7 @@ or package once a shell is available (`@krate/core-<platform>` packages ship one
    with the same behavior; replace each `invoke` with an import.
 3. Replace `emit`/`listen` with host signals and streams.
 4. Replace plugin calls using the [plugin table](#plugins); port custom plugins to
-   Go native plugins.
+   Go host code.
 5. Move `tauri.conf.json` values into `native` in `krate.config.ts`.
 6. Run `krate native check` and set `native.permissions` to the reviewed list.
 7. Decide how each sidecar runs ([Sidecars](#sidecars)).
