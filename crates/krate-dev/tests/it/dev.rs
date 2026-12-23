@@ -1512,6 +1512,10 @@ async fn an_edit_between_build_and_render_leaves_the_page() {
     let key = "index.html".to_owned();
     dev.site.inner().invalidate_keys(vec![key], Vec::new()).await;
     assert!(dev.site.page("/").is_some());
+    // The same when the routes are read again, which forgets every path.
+    assert!(dev.get("/").await.body.contains("late"));
+    dev.site.inner().drop_all().await;
+    assert!(dev.site.page("/").is_some());
     dev.stop().await;
 }
 
