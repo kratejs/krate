@@ -93,6 +93,8 @@ pub struct PaperWindow {
     pub picture: RefCell<Vec<u8>>,
     /// How often another picture came.
     pub pictures: Cell<usize>,
+    /// How often it was told that it is at rest.
+    pub rests: Cell<usize>,
     last: RefCell<Vec<Rc<krate_doc::tiles::Frame>>>,
     pub log: RefCell<Vec<String>>,
     /// Where the text field that has the focus has its caret.
@@ -166,6 +168,10 @@ impl OsWindow for PaperWindow {
                 .push(format!("{:?} {name}", focus.role()));
         }
     }
+    fn rest(&self) {
+        self.rests.set(self.rests.get() + 1);
+    }
+
     fn redraw(&self) {
         self.redraw.set(true);
     }
@@ -277,6 +283,7 @@ impl Toolkit for Kit {
             cursor: Cell::new(CursorIcon::Default),
             picture: RefCell::default(),
             pictures: Cell::default(),
+            rests: Cell::default(),
             last: RefCell::default(),
             log: RefCell::default(),
             caret: Cell::default(),

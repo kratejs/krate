@@ -375,6 +375,25 @@ fn only_what_changes_is_drawn() {
     });
 }
 
+/// Tiles that a page was scrolled past are let go once it stands still, not while
+/// it moves.
+#[test]
+fn a_window_that_stands_still_is_at_rest() {
+    let page = "<div style='height:9000px'></div><script>
+        globalThis.n = 0; const step = () => { scrollTo(0, ++n * 20); if (n < 60) requestAnimationFrame(step) }</script>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let window = s.windows().into_iter().find(|x| x.id == w).expect("window");
+        // The page itself comes to rest after it was loaded.
+        s.until("the load", || window.rests.get() == 1);
+        s.query(v, "(requestAnimationFrame(step), 1)")
+            .expect("steps");
+        s.until("the steps", || s.query(v, "n").is_ok_and(|n| n == "60"));
+        assert_eq!(window.rests.get(), 1, "while it moved");
+        s.until("the rest", || window.rests.get() == 2);
+    });
+}
+
 /// The "Copy page" button of the docs theme: a form whose submit fetches the text and
 /// hands the clipboard an item that is still to come.
 #[test]

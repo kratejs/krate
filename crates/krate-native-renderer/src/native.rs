@@ -50,6 +50,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(2);
 /// How long after a document came its memory is looked at.
 const REST: Duration = Duration::from_secs(2);
+/// How long a window shows the same before it counts as at rest.
+const STILL: Duration = Duration::from_secs(3);
 
 thread_local! {
     static CORE: RefCell<Option<Rc<Core<Renderer>>>> = const { RefCell::new(None) };
@@ -219,6 +221,35 @@ pub fn load(view: &View, number: u64, url: String) {
                     loaded => view.with(move |p| p.arrived(number, loaded)),
                 }
             });
+        });
+    });
+}
+
+/// Fewer pictures than these leave nothing behind that is worth looking for.
+const MANY: u32 = 30;
+
+/// Lets go of the tiles a window scrolled past, once it has shown nothing new for
+/// a while.
+pub fn rest_soon(window: &Win) {
+    if window.pictures.get() < MANY || window.watched.replace(true) {
+        return;
+    }
+    let Some(core) = core() else { return };
+    let (runtime, handle) = (core.native.runtime.clone(), core.handle.clone());
+    let id = window.id;
+    core.native.runtime.spawn(async move {
+        tokio::time::sleep(STILL).await;
+        handle.post(move |_| {
+            let Some(window) = crate::native::core().and_then(|c| c.native.window(id)) else {
+                return;
+            };
+            window.watched.set(false);
+            if window.drawn.get().is_some_and(|at| at.elapsed() < STILL) {
+                return rest_soon(&window);
+            }
+            window.pictures.set(0);
+            window.os.rest();
+            runtime.spawn_blocking(krate_native_platform::memstat::trim);
         });
     });
 }

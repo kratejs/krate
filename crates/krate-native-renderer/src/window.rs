@@ -476,8 +476,8 @@ pub trait OsWindow {
     /// input method, may be made ready at the first call; it works only while there
     /// is a caret, and puts its candidates there. Called when it changed.
     fn text_input(&self, caret: Option<[f64; 4]>);
-    /// A page came to rest after it was loaded: what was kept of its earlier
-    /// pictures can go.
+    /// A page came to rest after it was loaded, or the window after it showed many
+    /// pictures: what was kept of the earlier ones can go.
     fn rest(&self) {}
     /// Asks for [`WindowEvent::Paint`]. Many of them come to one.
     fn redraw(&self);

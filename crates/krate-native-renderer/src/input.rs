@@ -13,7 +13,7 @@ use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
 
 use crate::access::Speaker;
 use crate::dialog;
-use crate::native::core;
+use crate::native::{self, core};
 use crate::page::Dragged;
 use crate::popup::{self, Bar};
 use crate::view::View;
@@ -54,6 +54,11 @@ pub struct Win {
     over: Cell<Option<ViewRef>>,
     /// While an assistive technology listens.
     pub speaker: RefCell<Option<Speaker>>,
+    /// When it was drawn last, how often since it was at rest, and whether somebody
+    /// looks after that (`native::rest_soon`).
+    pub drawn: Cell<Option<Instant>>,
+    pub pictures: Cell<u32>,
+    pub watched: Cell<bool>,
 }
 
 enum Target {
@@ -86,6 +91,9 @@ impl Win {
             drags: Cell::default(),
             over: Cell::default(),
             speaker: RefCell::default(),
+            drawn: Cell::default(),
+            pictures: Cell::default(),
+            watched: Cell::default(),
         })
     }
 
@@ -608,6 +616,9 @@ impl Win {
             (false, false) => 0x00ff_ffff,
         };
         self.os.present(&Scene { empty, parts });
+        self.drawn.set(Some(Instant::now()));
+        self.pictures.set(self.pictures.get().saturating_add(1));
+        native::rest_soon(self);
         self.place_caret();
     }
 }
