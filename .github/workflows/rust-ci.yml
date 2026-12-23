@@ -140,13 +140,23 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox rpm
 
-      - name: Create, build, develop and test a desktop app
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files (x86)\NSIS'
+          if (-not (Test-Path "$dir\makensis.exe")) { choco install nsis -y --no-progress }
+          Add-Content $env:GITHUB_PATH $dir
+
+      - name: Create, build, package, develop and test a desktop app
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         env:
           KRATE_NATIVE_GUI: "1"
+          # Installs the app that it packaged, and removes it.
+          KRATE_NATIVE_INSTALL: "1"
         run: |
           cargo build -p krate-shell
           display=
@@ -266,7 +276,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_BACKTRACE: "1"
-      CRATES: -p krate-native-proto -p krate-native-platform -p krate-native-update -p krate-shell
+      CRATES: -p krate-native-embed -p krate-native-proto -p krate-native-platform -p krate-native-update -p krate-shell
     steps:
       - uses: actions/checkout@v4
 

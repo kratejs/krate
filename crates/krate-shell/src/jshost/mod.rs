@@ -8,7 +8,7 @@
 
 mod sourcemap;
 mod vm;
-pub(crate) mod web;
+mod web;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -83,7 +83,6 @@ enum Job {
     /// An answer to a request the host code made through `__krateHost`.
     Answer(i64, Outcome),
     Fetched(i64, Result<(String, Vec<u8>), String>),
-    CollectGarbage,
     Close,
 }
 
@@ -266,11 +265,6 @@ impl JsHost {
             });
         }
         values
-    }
-
-    /// Frees what the VM no longer uses. For when the app goes idle.
-    pub fn collect_garbage(&self) {
-        let _ = self.send(Job::CollectGarbage);
     }
 
     /// Ends the VM; calls that still run fail.

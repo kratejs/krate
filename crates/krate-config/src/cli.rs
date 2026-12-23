@@ -75,7 +75,15 @@ pub struct NativeFlags {
     pub out: String,
     pub shell: String,
     pub layout: String,
+    /// Every `--target`, which a release can have several of.
+    pub targets: Vec<String>,
     pub release: bool,
+    /// Packages what was built.
+    pub package: bool,
+    /// One app for both processors of Macs.
+    pub universal: bool,
+    pub formats: Vec<String>,
+    pub update_base_url: String,
     /// `init --go`.
     pub go: bool,
     pub browser: bool,
@@ -111,6 +119,9 @@ const VALUED_FLAGS: &[&str] = &[
     "--out",
     "--shell",
     "--layout",
+    "--format",
+    "--arch",
+    "--update-base-url",
     "--scriptc-fail-on",
     "--idle",
     "--grep",
@@ -168,7 +179,10 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--config" => flags.config_path = val,
                 "--mode" => flags.mode = val,
                 "--out-dir" => flags.out_dir = val,
-                "--target" => flags.target = val,
+                "--target" => {
+                    flags.native.targets.extend(comma_list(&val));
+                    flags.target = val;
+                }
                 "--report" => flags.report = val,
                 "--token" => flags.token = val,
                 "--root" => flags.roots.push(val),
@@ -190,6 +204,14 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                         "--layout must be shell or executable, got {val:?}"
                     )));
                 }
+                "--arch" if val == "universal" => flags.native.universal = true,
+                "--arch" => {
+                    return Err(fail(format!(
+                        "--arch must be universal, got {val:?}; --target names one processor"
+                    )));
+                }
+                "--format" => flags.native.formats.extend(comma_list(&val)),
+                "--update-base-url" => flags.native.update_base_url = val,
                 "--debug-addr" => flags.native.debug_addr = val,
                 "--debug-config" => flags.native.debug_config = val,
                 "--grep" => flags.native.grep = val,
@@ -232,6 +254,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--eager" => flags.eager = true,
             "--warm" => flags.warm = true,
             "--release" => flags.native.release = true,
+            "--package" => flags.native.package = true,
             "--go" => flags.native.go = true,
             "--browser" => flags.native.browser = true,
             "--debug-go" => flags.native.debug_go = true,

@@ -34,6 +34,12 @@ const BUNDLE: &str = "<host>";
 const OWN: &str = "krate:";
 const HOST_SCRIPT: &str = "krate:host";
 
+/// Without a call for so long, the host is idle and cleans up.
+const QUIET: Duration = Duration::from_secs(1);
+
+/// Under steady work freed memory goes back this often.
+const STEADY: Duration = Duration::from_secs(30);
+
 /// How many timers run before queued jobs get a turn.
 const TIMER_TURNS: u32 = 1 << 16;
 
@@ -97,6 +103,57 @@ struct State {
     fetches: RefCell<HashMap<i64, Task>>,
     dev: bool,
     log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// What to clean up.
+#[derive(Debug, PartialEq, Eq)]
+enum Clean {
+    /// Cycles of the VM, then the heap.
+    All,
+    /// Only what is free already: the calls keep coming, and collecting takes
+    /// longer the more the app holds.
+    Heap,
+}
+
+/// When to clean up after work. An idle host has nothing due and sleeps.
+#[derive(Default)]
+struct Idle {
+    /// The first work since the last time.
+    since: Option<Instant>,
+    /// The last call; timers alone do not count as one.
+    call: Option<Instant>,
+}
+
+impl Idle {
+    fn job(&mut self) {
+        let now = Instant::now();
+        self.call = Some(now);
+        self.since.get_or_insert(now);
+    }
+
+    fn timer(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    fn at(&self) -> Option<Instant> {
+        let steady = self.since? + STEADY;
+        Some(self.call.map_or(steady, |c| steady.min(c + QUIET)))
+    }
+
+    fn wait(&self) -> Option<Duration> {
+        self.at()
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// What is due, once.
+    fn due(&mut self, now: Instant) -> Option<Clean> {
+        if self.at()? > now {
+            return None;
+        }
+        let quiet = self.call.is_none_or(|c| c + QUIET <= now);
+        *self = Self::default();
+        Some(if quiet { Clean::All } else { Clean::Heap })
+    }
 }
 
 pub(super) struct Vm {
@@ -228,7 +285,7 @@ impl Vm {
     }
 
     /// Runs due timers and returns how long until the next one.
-    fn timers(&self) -> Option<Duration> {
+    fn timers(&self, idle: &mut Idle) -> Option<Duration> {
         for _ in 0..TIMER_TURNS {
             let ms: f64 = match self.hook("__krate_timers_next", |f| f.call(())) {
                 Ok(ms) => ms,
@@ -243,6 +300,7 @@ impl Vm {
             if ms > 0.0 {
                 return Some(Duration::from_secs_f64(ms / 1000.0));
             }
+            idle.timer();
             let ran = self.hook("__krate_timers_run", |f| f.call::<_, Value>(()).map(drop));
             self.report("timers", ran);
         }
@@ -251,15 +309,31 @@ impl Vm {
 
     /// The loop of the VM thread.
     pub fn run(self, queue: &Receiver<Job>) {
+        // Starting leaves garbage too.
+        let mut idle = Idle::default();
+        idle.job();
         loop {
-            let job = match self.timers() {
+            let timer = self.timers(&mut idle);
+            let wait = [timer, idle.wait()].into_iter().flatten().min();
+            let job = match wait {
                 None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(wait) => queue.recv_timeout(wait),
             };
             match job {
                 Ok(Job::Close) | Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(job) => self.handle(job),
+                // Nobody waits for the VM now.
+                Err(RecvTimeoutError::Timeout) => match idle.due(Instant::now()) {
+                    Some(Clean::All) => {
+                        self.runtime.run_gc();
+                        krate_native_platform::memstat::trim();
+                    }
+                    Some(Clean::Heap) => krate_native_platform::memstat::trim(),
+                    None => {}
+                },
+                Ok(job) => {
+                    self.handle(job);
+                    idle.job();
+                }
             }
         }
     }
@@ -341,7 +415,6 @@ impl Vm {
                 state.take.borrow_mut().clear();
                 self.report("delivering a response", ran);
             }
-            Job::CollectGarbage => self.runtime.run_gc(),
             Job::Close => {}
         }
     }
@@ -777,4 +850,29 @@ fn install_web<'js>(ctx: &Ctx<'js>, state: &Rc<State>) -> Js<()> {
         drop(gone);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleaning_waits_for_a_quiet_host() {
+        let (mut idle, now) = (Idle::default(), Instant::now());
+        assert_eq!((idle.wait(), idle.due(now + STEADY * 9)), (None, None));
+        idle.job();
+        assert_eq!(idle.due(now), None);
+        assert_eq!(idle.due(now + QUIET * 2), Some(Clean::All));
+        assert_eq!(idle.wait(), None, "one time is enough");
+        // Timers do not keep a host awake, and clean up less often.
+        idle.timer();
+        assert_eq!(idle.due(now + QUIET * 2), None);
+        assert_eq!(idle.due(now + STEADY * 2), Some(Clean::All));
+        // Work that never stops.
+        idle = Idle {
+            since: Some(now),
+            call: Some(now + STEADY),
+        };
+        assert_eq!(idle.due(now + STEADY), Some(Clean::Heap));
+    }
 }

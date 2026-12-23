@@ -588,3 +588,70 @@ async fn fetch_and_the_web_apis() {
         r#"["https://xn--9ca.example:8080/a/x?a=1#h","aGk=",1,"ü",[227,176],36]"#
     );
 }
+
+/// Plain values take a short way through the engine. They have to come out as
+/// the others do, and what is wrong inside of one still gets its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_values_and_others_are_written_alike() {
+    let r = Rig::new(
+        r#"(function () {
+  const on = (id, f) => __krateHost.register("p." + id, f);
+  on("plain", () => ({ a: [1, , undefined, "x"], gone: undefined, n: Object.assign(Object.create(null), { z: -0 }) }));
+  on("dollar", () => [{ $b: 1 }, { $m$: 2 }, { $other: 3 }, { $b: 1, c: undefined }, { $b: 1, d: 2 }]);
+  on("mixed", () => ({ list: [{ at: new Date(0) }], more: { $s: [1] } }));
+  on("same", () => { const o = { a: 1 }; return [o, o]; });
+  on("circle", () => { const o = { a: [] }; o.a.push(o); return o; });
+  on("inside", () => ({ a: [0, { b: () => 1 }] }));
+  on("big", () => [{ n: 1n }]);
+  on("own", () => [{ a: 1, toJSON() { return "no"; } }]);
+  on("echo", (v) => v);
+})()"#,
+    )
+    .await;
+    for (id, want) in [
+        ("p.plain", r#"{"a":[1,null,null,"x"],"n":{"z":0}}"#),
+        (
+            "p.dollar",
+            r#"[{"$b$":{"$b":1}},{"$m$":{"$m$":2}},{"$other":3},{"$b$":{"$b":1}},{"$b":1,"d":2}]"#,
+        ),
+        (
+            "p.mixed",
+            r#"{"list":[{"at":{"$d":"1970-01-01T00:00:00.000Z"}}],"more":{"$s$":{"$s":[1]}}}"#,
+        ),
+        ("p.same", r#"[{"a":1},{"a":1}]"#),
+    ] {
+        assert_eq!(r.ok(id, "[]").await, want, "{id}");
+    }
+    for (id, place) in [
+        ("p.circle", "at .a[0]: a circular structure"),
+        ("p.inside", "at .a[1].b: a function"),
+        ("p.big", "at [0].n: bigint"),
+        ("p.own", "at [0].toJSON: a function"),
+    ] {
+        let e = r.call(id, "[]").await.expect_err("refused");
+        assert_eq!(e.code, "bad_result");
+        assert!(e.message.contains(place), "{id}: {}", e.message);
+    }
+    let tags = r#"[{"a":{"$s":[1]},"b":{"$s$":{"$s":2}}}]"#;
+    assert_eq!(r.ok("p.echo", tags).await, tags[1..tags.len() - 1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_host_drops_its_cycles() {
+    let rig = Rig::new(
+        "let seen;
+         __krateHost.register('m.make', () => { const a = {}; a.self = a; seen = new WeakRef(a); return 1; });
+         __krateHost.register('m.gone', () => seen.deref() === undefined);",
+    )
+    .await;
+    rig.call("m.make", "[]").await.expect("a value");
+    assert_eq!(
+        rig.call("m.gone", "[]").await.expect("a value").json(),
+        "false"
+    );
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        rig.call("m.gone", "[]").await.expect("a value").json(),
+        "true"
+    );
+}

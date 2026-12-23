@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::child::{self, Child, RunDir, SdkSocket, Start, sdk_socket};
 use crate::delve::Delve;
+use crate::files::AppFiles;
 use crate::jshost::{self, JsHost};
 use crate::registry::Registry;
 use crate::reports::DIR_ENV;
@@ -45,7 +46,9 @@ struct Running {
 
 pub struct Hosts {
     pub(crate) registry: Arc<Registry>,
-    pub(crate) app_dir: PathBuf,
+    pub(crate) files: AppFiles,
+    /// The cache directory of the app.
+    cache: PathBuf,
     pub(crate) dev: bool,
     /// Runs the Go host, when a dev run wants to debug it.
     delve: Option<Delve>,
@@ -90,13 +93,15 @@ fn merge(listed: &[String], reported: Vec<String>) -> Vec<String> {
 impl Hosts {
     pub fn new(
         registry: Arc<Registry>,
-        app_dir: PathBuf,
+        files: AppFiles,
+        cache: PathBuf,
         dev: bool,
         crashes: Arc<CrashArea>,
     ) -> Self {
         Self {
             registry,
-            app_dir,
+            files,
+            cache,
             dev,
             delve: dev.then(Delve::of_process).flatten(),
             crashes,
@@ -117,7 +122,8 @@ impl Hosts {
             return Ok(());
         };
         let read = |name: &str, what: &str| {
-            std::fs::read(self.app_dir.join(name))
+            self.files
+                .read(name)
                 .map_err(|e| format!("reading {what} {name}: {e}"))
         };
         let source = String::from_utf8(read(&spec.bundle, "the host bundle")?)
@@ -159,7 +165,7 @@ impl Hosts {
                 ("NODE_ENV".into(), self.node_env().into()),
                 (
                     "KRATE_APP_DIR".into(),
-                    self.app_dir.to_string_lossy().into_owned(),
+                    self.files.dir().to_string_lossy().into_owned(),
                 ),
             ]),
             log: Arc::new(|line| log(line)),
@@ -208,7 +214,7 @@ impl Hosts {
 
     pub(crate) fn env(&self, manifest: &Manifest, sdk: String) -> Vec<(String, OsString)> {
         let mut env: Vec<(String, OsString)> = vec![
-            ("KRATE_APP_DIR".into(), self.app_dir.clone().into()),
+            ("KRATE_APP_DIR".into(), self.files.dir().into()),
             ("KRATE_APP_ID".into(), manifest.app_id.clone().into()),
             (
                 "KRATE_APP_NAME".into(),
@@ -254,7 +260,8 @@ impl Hosts {
         let (dir, sdk) = self.private().await?;
         let mut env = self.env(manifest, sdk);
         env.push((MEMORY_ENV.into(), manifest.memory_profile().name().into()));
-        let program = self.app_dir.join(&spec.binary);
+        let unpack = || self.files.program(&spec.binary, &spec.sha256, &self.cache);
+        let program = tokio::task::block_in_place(unpack)?;
         let (program, args) = match &self.delve {
             Some(delve) => {
                 if running.go.is_some() {
@@ -319,13 +326,13 @@ impl Hosts {
         spec: &HostChildSpec,
     ) -> Result<(), String> {
         let (dir, sdk) = self.private().await?;
-        let (program, args) = command(&self.app_dir, &spec.runtime, &spec.entry, &spec.command)?;
+        let (program, args) = command(self.files.dir(), &spec.runtime, &spec.entry, &spec.command)?;
         let mut env = self.env(manifest, sdk);
         env.push(("NODE_ENV".into(), self.node_env().into()));
         let start = Start {
             program,
             args,
-            dir: Some(self.app_dir.clone()),
+            dir: Some(self.files.dir().to_owned()),
             env,
         };
         let child = running

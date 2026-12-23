@@ -8,8 +8,7 @@ use krate_bundler::{AppConfig, AppOutput, RolldownBundler, build_app};
 use krate_diag::Diagnostic;
 
 pub fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .expect("repo root")
 }
 

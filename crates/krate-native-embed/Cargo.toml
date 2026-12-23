@@ -1,0 +1,18 @@
+[package]
+name = "krate-native-embed"
+description = "One-file Krate Native apps: the app as an archive inside a copy of the shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+ring = "0.17"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -790,7 +790,7 @@ A native build works out the SDK permissions the app needs from the code (import
 
 **The Go toolchain is required**
 
-Apps with Go host code always need `go` on PATH to build, and `native.release.compile: "always"` asks for a compiled release executable. Install Go (the version in the native module's go.mod), or for an app without Go host code set `native.release.compile` to "auto" or "never" to get the prebuilt-shell layout (`dist-native/app` next to `krate-shell`).
+Apps with Go host code always need `go` on PATH to build: the code is type-checked and compiled with the Go toolchain. Install Go (the version in the native module's go.mod), or move the host code to TypeScript.
 
 ### KR7213
 
@@ -803,6 +803,12 @@ A release build of an app without Go code generates a small Go module that requi
 **krate native profile cannot collect a profile**
 
 `krate native profile` builds the app (a release executable when Go is available), runs it with `KRATE_CPUPROFILE` set and copies the profile to `native.release.pgo` when the app exits. The message says which step failed: the app produced no profile (it must exit normally, for example by closing its window or sending SIGINT), or the profile could not be copied.
+
+### KR7215
+
+**No shell for the target of a release**
+
+`krate native build --release` puts the app into a copy of the shell for each target. There was no shell for the target, or the one found cannot carry an app. The shell for this machine comes with `@krate/core`; those for other systems are downloaded from the npm registry in the version of `krate`. Without the network, set `KRATE_SHELL_<OS>_<ARCH>` (for example `KRATE_SHELL_LINUX_ARM64`) to a `krate-shell` of the same version, or pass `--shell`.
 
 ### KR7220
 

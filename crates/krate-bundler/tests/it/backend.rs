@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use krate_bundler::{
-    BundleRequest, Bundler, EntryPoint, FileKind, Platform, RolldownBundler, ScriptOptions,
-    SourceTransform,
+    BundleRequest, Bundler, EntryPoint, FileKind, Platform, RolldownBundler, ScriptForm,
+    ScriptOptions, SourceTransform,
 };
 use krate_diag::Diagnostic;
 
@@ -164,15 +164,19 @@ fn a_script_for_a_runtime_of_its_own() {
     req.entry_names = "[name].js".into();
     req.minify = false;
     req.single_file = true;
-    let script = |enclosed| ScriptOptions {
-        enclosed,
+    let script = |form| ScriptOptions {
+        form,
         target: "es2019".into(),
         conditions: vec!["import".into(), "default".into()],
         main_fields: Some(vec!["module".into(), "main".into()]),
         banner: "// first".into(),
     };
-    for enclosed in [true, false] {
-        req.script = Some(script(enclosed));
+    for (form, import) in [
+        (ScriptForm::Module, "import \"node:fs\""),
+        (ScriptForm::Enclosed, ""),
+        (ScriptForm::CommonJs, "require(\"node:fs\")"),
+    ] {
+        req.script = Some(script(form));
         let out = RolldownBundler.bundle(&req).expect("bundles");
         let file = out.entry("host").expect("the script");
         let code = String::from_utf8_lossy(&file.contents);
@@ -181,7 +185,9 @@ fn a_script_for_a_runtime_of_its_own() {
             !code.contains("??") && !code.contains("?."),
             "for es2019: {code}"
         );
-        assert_eq!(code.contains("import \"node:fs\""), !enclosed, "{code}");
+        assert!(code.contains(import), "{code}");
+        let module = form == ScriptForm::Module;
+        assert_eq!(code.contains("import \"node:fs\""), module, "{code}");
         let map = out.file("host.js.map").expect("a source map");
         let map: serde_json::Value = serde_json::from_slice(&map.contents).expect("json");
         let sources = map["sources"].as_array().expect("sources");

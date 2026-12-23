@@ -177,9 +177,15 @@ async fn api_routes_answer_504_at_their_max_duration() {
         "{took:?}"
     );
     // The handler saw its request aborted.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
-    assert_eq!(v["aborted"], 1, "{v}");
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
+        if v["aborted"] == 1 {
+            break;
+        }
+        assert!(v["aborted"] == 0 && Instant::now() < end, "{v}");
+    }
     srv.stop().await;
 }
 

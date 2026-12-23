@@ -2,6 +2,7 @@
 //! goes on is shown on the way: in the display of the build where there is one,
 //! and as plain lines in a log.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -20,7 +21,7 @@ const SOON: Duration = Duration::from_secs(2);
 
 /// What to tell of a command.
 #[derive(Default)]
-pub(super) struct Step<'s> {
+pub(crate) struct Step<'s> {
     /// As `Compiling the Go host`, or empty to tell nothing.
     pub label: &'s str,
     pub note: &'s str,
@@ -41,19 +42,27 @@ impl Step<'_> {
 }
 
 /// What a command left.
-pub(super) struct Output {
+pub(crate) struct Output {
     pub ok: bool,
     pub stdout: Vec<u8>,
     /// What it wrote for people, without the lines that were counted.
     pub text: String,
 }
 
-/// A program of PATH.
+/// A program of PATH. Tools of npm are `.cmd` files on Windows.
 pub(crate) fn program(name: &str) -> Option<PathBuf> {
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(&file))
+    program_in(name, &std::env::var_os("PATH")?)
+}
+
+/// A program of a list of directories.
+pub(crate) fn program_in(name: &str, path: &OsStr) -> Option<PathBuf> {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(path)
+        .flat_map(|dir| endings.iter().map(move |e| dir.join(format!("{name}{e}"))))
         .find(|p| p.is_file())
 }
 
@@ -133,7 +142,7 @@ impl<'s> Lines<'s> {
 
 /// Runs a command to its end. With `verbose` everything it writes for people is
 /// shown as it comes.
-pub(super) fn run(
+pub(crate) fn run(
     step: &Step<'_>,
     command: &mut Command,
     input: Option<&[u8]>,
@@ -223,7 +232,7 @@ pub(super) fn run(
 }
 
 /// The command as a person would type it.
-pub(super) fn line_of(command: &Command) -> String {
+pub(crate) fn line_of(command: &Command) -> String {
     let program = std::path::Path::new(command.get_program());
     let name = program.file_stem().unwrap_or(command.get_program());
     let words = std::iter::once(name).chain(command.get_args());

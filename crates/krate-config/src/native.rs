@@ -1411,7 +1411,12 @@ mod tests {
 
     #[test]
     fn the_renderer_and_its_window() {
-        for (renderer, window) in [("", ""), ("webview", ""), ("native", ""), ("native", "gpui")] {
+        for (renderer, window) in [
+            ("", ""),
+            ("webview", ""),
+            ("native", ""),
+            ("native", "gpui"),
+        ] {
             assert_eq!(checked(renderer, window), Ok(Vec::new()));
         }
         let e = checked("gtk", "").expect_err("no such renderer");
@@ -1425,6 +1430,9 @@ mod tests {
             "{e}"
         );
         let warnings = checked("", "cpu").expect("only a warning");
-        assert!(warnings[0].contains("the webview ignores it"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("the webview ignores it"),
+            "{warnings:?}"
+        );
     }
 }

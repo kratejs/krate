@@ -11,6 +11,7 @@ pub mod chrome;
 pub mod clipboard;
 pub mod cookies;
 pub mod crash;
+#[cfg(feature = "sqlite")]
 pub mod db;
 pub mod desk;
 pub mod dialog;
@@ -20,6 +21,7 @@ pub mod downloads;
 pub mod extension;
 pub mod fs;
 pub mod instance;
+#[cfg(feature = "sqlite")]
 pub mod kv;
 pub mod login;
 pub mod media;

@@ -7,8 +7,8 @@ use std::process::Command;
 
 use krate_diag::Diagnostic;
 
-use super::step::{self, Step};
 use super::{NATIVE_MODULE, NEED_GO, failed};
+use crate::step::{self, Step};
 
 const INSTALL: &str = "https://go.dev/doc/install";
 

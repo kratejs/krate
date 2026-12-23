@@ -5,5 +5,6 @@ mod backend;
 mod binary;
 mod child;
 mod jshost;
+mod one_file;
 mod scheme;
 mod sdk;

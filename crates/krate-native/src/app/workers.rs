@@ -13,7 +13,7 @@ use crate::go::Go;
 use crate::{Project, host, runtime};
 
 /// The directory of the programs in the app.
-const DIR: &str = "host/workers";
+pub const DIR: &str = "host/workers";
 
 /// Makes the program of every worker, in the order of their names.
 pub fn write(

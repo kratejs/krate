@@ -32,6 +32,7 @@ use krate_frontend::Resolver;
 use serde::Serialize;
 
 use self::bake::{How, Outcome, Table};
+pub(crate) use self::bundle::CHILD_BANNER;
 use self::bundle::{Bundles, Script};
 use self::exports::Export;
 pub use self::exports::Kind;
@@ -47,7 +48,7 @@ pub const QUICKJS: &str = "quickjs";
 /// The module of the client of host code, in the directory of the output.
 pub(crate) const CLIENT: &str = "app.js";
 /// Compiled code. While an app is developed it runs on QuickJS.
-const SCRIPTC: &str = "scriptc";
+pub(crate) const SCRIPTC: &str = "scriptc";
 
 const NO_PACKAGE: &str = "KR7200";
 const IMPORT_MISSING: &str = "KR7195";

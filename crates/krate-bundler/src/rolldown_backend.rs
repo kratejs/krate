@@ -33,7 +33,8 @@ use rolldown::{
 use rolldown_common::{Output, ResolvedExternal};
 
 use crate::bundler::{
-    BundleOutput, BundleRequest, Bundler, FileKind, OutputFile, Platform, SourceTransform,
+    BundleOutput, BundleRequest, Bundler, FileKind, OutputFile, Platform, ScriptForm,
+    SourceTransform,
 };
 
 /// The Rolldown bundler.
@@ -315,8 +316,9 @@ async fn generate_once(
         code_splitting: req
             .single_file
             .then_some(rolldown_common::CodeSplittingMode::Bool(false)),
-        format: Some(match &req.script {
-            Some(s) if s.enclosed => OutputFormat::Iife,
+        format: Some(match req.script.as_ref().map(|s| s.form) {
+            Some(ScriptForm::Enclosed) => OutputFormat::Iife,
+            Some(ScriptForm::CommonJs) => OutputFormat::Cjs,
             _ => OutputFormat::Esm,
         }),
         sourcemap: req.script.as_ref().map(|_| rolldown::SourceMapType::Hidden),

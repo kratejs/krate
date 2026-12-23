@@ -197,6 +197,8 @@ block! {
 block! {
     pub struct GoHostSpec {
         binary: String,
+        /// The hash of the program, when it is in the file of the app.
+        sha256: String = "is_default",
         funcs: Vec<String>,
         streams: Vec<String>,
         signals: Vec<String>,

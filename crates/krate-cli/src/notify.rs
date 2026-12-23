@@ -154,6 +154,16 @@ fn state_path() -> Option<PathBuf> {
     if cfg!(debug_assertions) {
         return None;
     }
+    Some(cache_dir()?.join("update-check.json"))
+}
+
+/// Where `krate` keeps what it can get again, for all projects.
+pub fn cache_dir() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let cache = if cfg!(windows) {
         var("LOCALAPPDATA")?
     } else if cfg!(target_os = "macos") {
@@ -163,7 +173,7 @@ fn state_path() -> Option<PathBuf> {
             .filter(|p| p.is_absolute())
             .or_else(|| Some(var("HOME")?.join(".cache")))?
     };
-    Some(cache.join("krate").join("update-check.json"))
+    Some(cache.join("krate"))
 }
 
 fn now() -> u64 {

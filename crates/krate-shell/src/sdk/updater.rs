@@ -132,7 +132,7 @@ impl UpdaterArea {
             cache: dirs.cache.clone(),
             program: program.clone(),
             place: place.map_err(|e| e.to_string())?,
-            agent: crate::jshost::web::agent().clone(),
+            agent: crate::net::agent().clone(),
             insecure: dev && std::env::var_os(INSECURE).is_some_and(|v| v == "1"),
             log: Arc::new(|line| log(format_args!("updater: {line}"))),
         })

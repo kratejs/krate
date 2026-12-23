@@ -49,7 +49,7 @@ export default function Home() {
 }
 ";
 
-fn project(change: impl FnOnce(&mut NativeConfig)) -> Option<Files> {
+pub fn project(change: impl FnOnce(&mut NativeConfig)) -> Option<Files> {
     let f = files(&[
         ("package.json", r#"{"name":"t","type":"module"}"#),
         ("src/pages/index.tsx", PAGE),

@@ -73,7 +73,7 @@ pub use app::{
 };
 pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
-    ScriptOptions, SourceTransform,
+    ScriptForm, ScriptOptions, SourceTransform,
 };
 pub use cache::{BuildCache, CachedModule};
 pub use rolldown_backend::{RolldownBundler, RolldownThreads};

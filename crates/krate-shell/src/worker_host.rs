@@ -60,7 +60,7 @@ impl Runner for WorkerHost {
     async fn start(&self, order: &Order) -> Result<WorkerProcess, String> {
         let (hosts, spec) = (&self.hosts, &order.spec);
         let given = default_command(&spec.runtime, &spec.command)?;
-        let (program, mut args) = command(&hosts.app_dir, &spec.runtime, &spec.entry, &given)?;
+        let (program, mut args) = command(hosts.files.dir(), &spec.runtime, &spec.entry, &given)?;
         args.extend(spec.args.iter().chain(&order.args).map(Into::into));
 
         let owner = order.owner();
@@ -94,7 +94,7 @@ impl Runner for WorkerHost {
         let start = Start {
             program,
             args,
-            dir: Some(hosts.app_dir.clone()),
+            dir: Some(hosts.files.dir().to_owned()),
             env,
         };
         let script = ["node", "bun", "deno"].contains(&spec.runtime.as_str());
