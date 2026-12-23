@@ -33,6 +33,11 @@ impl Entered {
     }
 }
 
+/// Waits until the submenu of an open menu is there too. Only macOS opens it
+/// while the next keys are taken.
+#[cfg(not(target_os = "macos"))]
+pub async fn submenu_opens(_: &AppHandle) {}
+
 /// Prints when the system says that full screen begins and ends.
 #[cfg(not(target_os = "macos"))]
 pub async fn tell_full_screen(_: &AppHandle) -> Entered {
@@ -480,6 +485,7 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWorkspace};
     use objc2_core_foundation::CGPoint;
@@ -487,7 +493,9 @@ mod mac {
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
         CGPreflightPostEventAccess,
     };
-    use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, ns_string};
+    use objc2_foundation::{
+        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSString, ns_string,
+    };
     use tokio::time::sleep;
 
     use super::{APPEAR, AppHandle, chord};
@@ -660,9 +668,57 @@ mod mac {
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
     }
 
-    /// Nothing tells that a menu is open.
+    /// Waits until a menu is open and takes the keys.
     pub async fn menu_opens(_: &AppHandle) {
-        sleep(Duration::from_millis(1500)).await;
+        menus_open(1).await;
+    }
+
+    /// Waits until the submenu of an open menu is there too.
+    pub async fn submenu_opens(_: &AppHandle) {
+        menus_open(2).await;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> *mut NSArray<AnyObject>;
+    }
+
+    /// How many menus of this program are on the screen. Each is a window of
+    /// its own, in the layer of the menus.
+    fn open_menus() -> usize {
+        const ON_SCREEN: u32 = 1;
+        const MENU_LAYER: i64 = 101;
+        // SAFETY: gives a new array of dictionaries, or nothing.
+        let rows = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(ON_SCREEN, 0)) };
+        let number = |row: &AnyObject, key: &NSString| -> Option<i64> {
+            // SAFETY: a dictionary whose keys are strings.
+            let value: Option<Retained<AnyObject>> = unsafe { msg_send![row, objectForKey: key] };
+            Some(value?.downcast_ref::<NSNumber>()?.as_i64())
+        };
+        let own = i64::from(std::process::id());
+        let menu = |row: &Retained<AnyObject>| {
+            number(row, ns_string!("kCGWindowOwnerPID")) == Some(own)
+                && number(row, ns_string!("kCGWindowLayer")) == Some(MENU_LAYER)
+        };
+        rows.iter()
+            .flat_map(|rows| rows.iter())
+            .filter(menu)
+            .count()
+    }
+
+    /// Nothing tells when a menu has opened, so its window is looked for. The
+    /// limit is no error: the keys that come next find out.
+    async fn menus_open(wanted: usize) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while open_menus() < wanted {
+            if Instant::now() > end {
+                println!("  {} menus are open, not {wanted}", open_menus());
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        // It is on the screen a moment before it takes keys.
+        sleep(Duration::from_millis(500)).await;
     }
 
     /// How many constraints hold the views of all windows.

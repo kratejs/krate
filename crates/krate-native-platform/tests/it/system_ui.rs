@@ -287,7 +287,9 @@ impl Test {
         let shown = self.app.call(move |d| d.popup_menu(w, again, None)).await;
         shown.expect("running").expect("a menu at the pointer");
         input::menu_opens(&self.app).await;
-        input::keys(&self.app, &["Down", "Down", "Right", "Return"]).await;
+        input::keys(&self.app, &["Down", "Down", "Right"]).await;
+        input::submenu_opens(&self.app).await;
+        input::keys(&self.app, &["Return"]).await;
         self.clicked("deep", w, false).await;
         let empty = self.app.call(|d| d.set_app_menu(Vec::new())).await;
         empty.expect("running").expect("no menu bar");
