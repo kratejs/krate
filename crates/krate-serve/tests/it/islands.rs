@@ -79,7 +79,8 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
     ] {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+            .unwrap();
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
         .build(&krate_build::BuildOptions::default())
@@ -606,7 +607,8 @@ async fn router_swaps_keep_mounted_islands() {
         ] {
             let link = root.join("node_modules").join(name);
             std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-            krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+            krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+                .unwrap();
         }
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
@@ -695,7 +697,8 @@ fn link_packages(root: &Path, links: &[(&str, std::path::PathBuf)]) {
     for (name, target) in links {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+            .unwrap();
     }
 }
 

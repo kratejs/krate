@@ -585,7 +585,10 @@ async fn streams_budgets_and_restarts() {
     assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
     assert!(start.elapsed() >= Duration::from_millis(950));
     let dropped = async || {
-        request(Method::POST, &srv.url("/api/slow"), &[], "").await.text() == "1"
+        request(Method::POST, &srv.url("/api/slow"), &[], "")
+            .await
+            .text()
+            == "1"
     };
     assert!(eventually(dropped).await, "the handler was not dropped");
 

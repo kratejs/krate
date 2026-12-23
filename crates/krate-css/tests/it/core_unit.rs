@@ -872,7 +872,10 @@ fn collect_finds_css_files() {
         .iter()
         .map(|a| {
             (
-                a.path.strip_prefix(dir.as_str()).unwrap().replace('\\', "/"),
+                a.path
+                    .strip_prefix(dir.as_str())
+                    .unwrap()
+                    .replace('\\', "/"),
                 a.is_module,
             )
         })

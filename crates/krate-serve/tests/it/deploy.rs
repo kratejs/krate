@@ -39,7 +39,10 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
     assert_eq!(a.header("x-krate-cache"), "MISS");
     let b = get(&format!("{base}/kept/"), &[]).await;
     assert_eq!(b.header("x-krate-cache"), "HIT");
-    assert!(b.header("cache-control").starts_with("public, s-maxage=86400"));
+    assert!(
+        b.header("cache-control")
+            .starts_with("public, s-maxage=86400")
+    );
 
     let post = get(&format!("{base}/posts/7/"), &[]).await;
     assert_eq!(post.status, StatusCode::OK);

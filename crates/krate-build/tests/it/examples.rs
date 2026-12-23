@@ -20,9 +20,7 @@ use std::process::Command;
 use krate_build::{BuildOptions, Builder};
 
 fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 /// Pages the build leaves out, with the diagnostic code.
@@ -425,6 +423,12 @@ fn listed_changes_cannot_hide_new_errors() {
 #[test]
 #[should_panic(expected = "built routes")]
 fn missing_clean_route_is_a_failure() {
-    let listed = BTreeMap::from([("/demo/".into(), Expected { issues: vec![], effects: false })]);
+    let listed = BTreeMap::from([(
+        "/demo/".into(),
+        Expected {
+            issues: vec![],
+            effects: false,
+        },
+    )]);
     verify(&[], &BTreeMap::new(), &listed);
 }

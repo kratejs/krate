@@ -733,7 +733,10 @@ impl Inner {
 
     /// Says in the state that these changes were handled, once the returned
     /// value is dropped.
-    pub(crate) fn handling(self: &Arc<Self>, paths: &BTreeSet<PathBuf>) -> impl Drop + Send + use<> {
+    pub(crate) fn handling(
+        self: &Arc<Self>,
+        paths: &BTreeSet<PathBuf>,
+    ) -> impl Drop + Send + use<> {
         struct Handling(Arc<Inner>, Vec<String>);
         impl Drop for Handling {
             fn drop(&mut self) {

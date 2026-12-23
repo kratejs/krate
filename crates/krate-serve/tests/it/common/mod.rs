@@ -165,9 +165,8 @@ impl Gate {
                 state = self.state.1.wait(state).unwrap();
             }
         }
-        let _ = (&stream).write_all(
-            b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen",
-        );
+        let _ = (&stream)
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen");
     }
 }
 
