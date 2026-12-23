@@ -610,10 +610,7 @@ async fn a_rescan_finds_edits_whose_events_were_lost() {
         &SHARED.replace("v1", "lost"),
     );
     dev.site.inner().changed(Default::default(), true).await;
-    let (reload, _) = tab
-        .until("reload", WAIT)
-        .await
-        .expect("a reload");
+    let (reload, _) = tab.until("reload", WAIT).await.expect("a reload");
     assert!(
         reload.data["pages"]
             .as_array()
@@ -1127,7 +1124,10 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
     };
     let again = |before: [usize; 4], after: [usize; 4]| -> Vec<&str> {
         let pages = PAGES.iter().zip(before.iter().zip(after));
-        pages.filter(|(_, (b, a))| *b < a).map(|(p, _)| *p).collect()
+        pages
+            .filter(|(_, (b, a))| *b < a)
+            .map(|(p, _)| *p)
+            .collect()
     };
 
     // One entry's body: only that post's page builds again.
@@ -1529,7 +1529,10 @@ async fn an_edit_between_build_and_render_leaves_the_page() {
     assert!(first.body.contains("late"), "{}", first.body);
     assert!(dev.site.page("/").is_some());
     let key = "index.html".to_owned();
-    dev.site.inner().invalidate_keys(vec![key], Vec::new()).await;
+    dev.site
+        .inner()
+        .invalidate_keys(vec![key], Vec::new())
+        .await;
     assert!(dev.site.page("/").is_some());
     // The same when the routes are read again, which forgets every path.
     assert!(dev.get("/").await.body.contains("late"));
@@ -1560,10 +1563,15 @@ async fn the_page_that_starts_the_renderer_survives_edits() {
         ]);
         let dev = Dev::start(dir.path(), false).await;
         let site = dev.site.inner().clone();
+        // From the end of the build on: an edit during it only starts it again,
+        // which a slow machine might never finish.
         let edits = tokio::spawn(async move {
+            while site.stats.builds.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             loop {
                 site.drop_all().await;
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         });
         let r = dev.get("/app/b/").await;
@@ -2229,6 +2237,12 @@ async fn a_broken_config_from_the_start_is_not_loaded() {
     assert!(dev.get("/").await.body.contains("shared-v1"));
     // Undone: nothing to restart for.
     std::fs::remove_file(dev.root.join("krate.config.ts")).unwrap();
-    assert!(eventually(WAIT, async || dev.logged("krate.config.ts loads again").await == 1).await);
+    assert!(
+        eventually(WAIT, async || dev
+            .logged("krate.config.ts loads again")
+            .await
+            == 1)
+        .await
+    );
     assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
 }

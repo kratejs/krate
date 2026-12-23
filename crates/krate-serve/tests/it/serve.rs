@@ -495,13 +495,10 @@ async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
     use hyper_util::rt::TokioIo;
     let mut clients = Vec::new();
     for _ in 0..192 {
-        let stream = tokio::time::timeout(
-            WAIT,
-            tokio::net::TcpStream::connect(s.addr),
-        )
-        .await
-        .expect("connect timed out")
-        .expect("connect failed");
+        let stream = tokio::time::timeout(WAIT, tokio::net::TcpStream::connect(s.addr))
+            .await
+            .expect("connect timed out")
+            .expect("connect failed");
         let (client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();

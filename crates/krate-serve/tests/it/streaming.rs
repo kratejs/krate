@@ -114,8 +114,18 @@ async fn fallbacks_first_then_boundaries_as_they_finish() {
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.headers["cache-control"], "no-store");
     res.until("id=\"f\"").await;
-    for (id, there) in [("fb-slow", true), ("fb-fast", true), ("fast", false), ("slow", false)] {
-        assert_eq!(res.text.contains(&format!("id=\"{id}\"")), there, "{id}: {}", res.text);
+    for (id, there) in [
+        ("fb-slow", true),
+        ("fb-fast", true),
+        ("fast", false),
+        ("slow", false),
+    ] {
+        assert_eq!(
+            res.text.contains(&format!("id=\"{id}\"")),
+            there,
+            "{id}: {}",
+            res.text
+        );
     }
     gate().open(fast);
     res.until("id=\"fast\"").await;

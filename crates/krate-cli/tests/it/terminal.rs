@@ -560,6 +560,27 @@ fn a_broken_config_edit_does_not_end_dev() {
     assert_eq!(run.code, 0, "{}", run.raw);
 }
 
+/// Ctrl+C while one server ends and the next one starts, when none takes it.
+#[test]
+fn ctrl_c_during_a_restart_ends_dev() {
+    let Some(dir) = dev_site() else { return };
+    let run = dev_steps(
+        dir.path(),
+        &["dev", "--port", "0"],
+        &mut [("press o open", &mut |port, keys| {
+            keys.write_all(b"r").unwrap();
+            // Until the first one is gone. Missing that moment does no harm: it
+            // has to work at any other too.
+            let end = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < end
+                && std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok()
+            {}
+            keys.write_all(b"\x03").unwrap();
+        })],
+    );
+    assert_eq!(run.code, 0, "{}", run.raw);
+}
+
 #[test]
 fn simple_dev_prints_lines_and_reads_no_keys() {
     let Some(dir) = dev_site() else { return };

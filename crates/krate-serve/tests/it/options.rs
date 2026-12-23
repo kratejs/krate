@@ -181,9 +181,8 @@ async fn api_routes_answer_504_at_their_max_duration() {
     let srv = Running::start(fixture()).await;
     // Loads the route first: the limit counts that too, and a slow machine may
     // need more than one request for it.
-    let loaded = async || {
-        json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 0
-    };
+    let loaded =
+        async || json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 0;
     assert!(eventually(loaded).await, "the route does not load");
     let start = Instant::now();
     let r = get(&srv.url("/api/slow"), &[]).await;
@@ -191,11 +190,13 @@ async fn api_routes_answer_504_at_their_max_duration() {
     assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
     assert_eq!(json(&r)["error"], "Gateway Timeout");
     assert_eq!(r.header("cache-control"), "no-store");
-    assert!(took >= Duration::from_millis(950) && took < WAIT, "{took:?}");
+    assert!(
+        took >= Duration::from_millis(950) && took < WAIT,
+        "{took:?}"
+    );
     // The handler saw its request aborted.
-    let aborted = async || {
-        json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 1
-    };
+    let aborted =
+        async || json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 1;
     assert!(eventually(aborted).await, "the handler was not aborted");
     srv.stop().await;
 }

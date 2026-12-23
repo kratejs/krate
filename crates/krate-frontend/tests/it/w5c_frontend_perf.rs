@@ -101,4 +101,3 @@ fn w5c_read_pkg_json_cache_invalidates_on_edit() {
     assert_eq!(p2.name, "w5c-beta-updated");
     assert_eq!(p2.main, "dist/index.mjs");
 }
-

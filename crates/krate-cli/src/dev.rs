@@ -175,11 +175,11 @@ pub fn run(cli: &Cli) -> ExitCode {
         let stopping2 = stopping.clone();
         let shutdown = async move {
             tokio::select! {
-                _ = krate_serve::shutdown_signal() => {
+                _ = crate::display::asked_to_end() => {
                     stopping2.store(true, Ordering::SeqCst);
                     krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
                     tokio::spawn(async {
-                        krate_serve::shutdown_signal().await;
+                        crate::display::asked_to_end().await;
                         krate_diag::errln!("  Forced exit.");
                         crate::display::exit(130);
                     });
@@ -258,7 +258,7 @@ pub(crate) async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
     };
     tokio::select! {
         () = differs => true,
-        _ = krate_serve::shutdown_signal() => false,
+        _ = crate::display::asked_to_end() => false,
     }
 }
 

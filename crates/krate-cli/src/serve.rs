@@ -168,10 +168,10 @@ pub fn run(cli: &Cli) -> ExitCode {
 /// The first SIGINT/SIGTERM starts a graceful shutdown; a second one exits
 /// at once.
 async fn shutdown() {
-    krate_serve::shutdown_signal().await;
+    crate::display::asked_to_end().await;
     krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
     tokio::spawn(async {
-        krate_serve::shutdown_signal().await;
+        crate::display::asked_to_end().await;
         krate_diag::errln!("  Forced exit.");
         crate::display::exit(130);
     });

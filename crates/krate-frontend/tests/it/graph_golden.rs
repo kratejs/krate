@@ -14,9 +14,7 @@ use krate_frontend::resolve::{Resolver, fpath};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn fixtures() -> PathBuf {
@@ -436,4 +434,3 @@ fn walk_matches_go_golden() {
         assert_eq!(got.get(k), Some(want), "walk from {k}");
     }
 }
-

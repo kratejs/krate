@@ -128,7 +128,8 @@ impl Dev {
 
     /// Waits until no page builds, or will because of an edit.
     pub async fn idle(&self) -> serde_json::Value {
-        self.reaches("pages still build", |st| st["busy"] == 0).await
+        self.reaches("pages still build", |st| st["busy"] == 0)
+            .await
     }
 
     /// Waits for a state, for as long as it changes: a slow machine may have
