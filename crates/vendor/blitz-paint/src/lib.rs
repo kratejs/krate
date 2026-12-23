@@ -21,7 +21,7 @@ use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
 use render::BlitzDomPainter;
 // Krate patch
-pub use render::FIXED_MARK;
+pub use render::{BAR_MARK, FIXED_MARK};
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     feature = "font-embolden",

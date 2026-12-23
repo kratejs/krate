@@ -61,13 +61,16 @@ fn palette(dark: bool, classic: bool) -> Palette {
 }
 
 /// Draws the bars of one box, or of the page under the id of the root
-/// element. `transform` takes CSS px of the geometry times `scale`.
+/// element. `transform` takes CSS px of the geometry times `scale`. With
+/// `apart`, each track and each thumb goes between markers of its own (see
+/// `BAR_MARK`).
 pub(crate) fn draw(
     scene: &mut impl PaintScene,
     dom: &BaseDocument,
     node_id: NodeId,
     transform: Affine,
     scale: f64,
+    apart: bool,
 ) {
     let opacity = dom.scrollbar_opacity(node_id);
     if opacity == 0.0 {
@@ -76,9 +79,15 @@ pub(crate) fn draw(
     let look = dom.webkit_scrollbar(node_id);
     for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
         let scrollbar = ScrollbarRef { node_id, axis };
-        let Some(geometry) = dom.scrollbar_geometry(scrollbar) else {
+        let Some(mut geometry) = dom.scrollbar_geometry(scrollbar) else {
             continue;
         };
+        // On whole device pixels: a thumb that moved less than one draws
+        // what it drew, and no tile changes.
+        geometry.thumb = geometry.thumb.map(|t| {
+            let snap = |v: f64| (v * scale).round() / scale;
+            Rect::new(snap(t.x0), snap(t.y0), snap(t.x1), snap(t.y1))
+        });
         let bar = Bar {
             dom,
             scrollbar,
@@ -86,9 +95,17 @@ pub(crate) fn draw(
             transform: transform * Affine::scale(scale),
             opacity,
         };
-        match &look {
-            Some(look) => bar.custom(scene, look),
-            None => bar.standard(scene),
+        for thumb in [false, true] {
+            if apart {
+                scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &super::BAR_MARK);
+            }
+            match &look {
+                Some(look) => bar.custom(scene, look, thumb),
+                None => bar.standard(scene, thumb),
+            }
+            if apart {
+                scene.pop_layer();
+            }
         }
     }
 }
@@ -129,7 +146,8 @@ impl Bar<'_> {
         );
     }
 
-    fn standard(&self, scene: &mut impl PaintScene) {
+    /// The thumb, or everything under it.
+    fn standard(&self, scene: &mut impl PaintScene, thumb_only: bool) {
         let node = self.dom.get_node(self.scrollbar.node_id);
         let author = match node.map(|n| n.scrollbar_color()) {
             Some(ScrollbarColor::Colors { thumb, track }) => {
@@ -149,27 +167,30 @@ impl Bar<'_> {
         };
         let geometry = &self.geometry;
         let track = author.map_or(colors.track, |(_, track)| track);
-        if geometry.classic {
-            self.fill(scene, &geometry.bar, track);
-            if let Some(corner) = geometry.corner {
-                self.fill(scene, &corner, track);
+        if !thumb_only {
+            if geometry.classic {
+                self.fill(scene, &geometry.bar, track);
+                if let Some(corner) = geometry.corner {
+                    self.fill(scene, &corner, track);
+                }
+            } else if author.is_some() {
+                self.fill(scene, &geometry.bar, track);
             }
-        } else if author.is_some() {
-            self.fill(scene, &geometry.bar, track);
-        }
-        if let Some([back, forward]) = geometry.buttons {
-            let parts = [
-                (back, ScrollbarPart::ButtonBack, -1.0),
-                (forward, ScrollbarPart::ButtonForward, 1.0),
-            ];
-            for (button, part, direction) in parts {
-                let color = if geometry.thumb.is_some() {
-                    thumb_color(part)
-                } else {
-                    author.map_or(colors.arrow_off, |(thumb, _)| thumb.multiply_alpha(0.4))
-                };
-                self.fill(scene, &arrow(button, self.scrollbar.axis, direction), color);
+            if let Some([back, forward]) = geometry.buttons {
+                let parts = [
+                    (back, ScrollbarPart::ButtonBack, -1.0),
+                    (forward, ScrollbarPart::ButtonForward, 1.0),
+                ];
+                for (button, part, direction) in parts {
+                    let color = if geometry.thumb.is_some() {
+                        thumb_color(part)
+                    } else {
+                        author.map_or(colors.arrow_off, |(thumb, _)| thumb.multiply_alpha(0.4))
+                    };
+                    self.fill(scene, &arrow(button, self.scrollbar.axis, direction), color);
+                }
             }
+            return;
         }
         if let Some(thumb) = geometry.thumb {
             let radius = thumb.width().min(thumb.height()) / 2.0;
@@ -190,15 +211,18 @@ impl Bar<'_> {
     }
 
     /// `::-webkit-scrollbar`: backgrounds, radii and borders of the parts.
-    fn custom(&self, scene: &mut impl PaintScene, look: &WebkitLook) {
+    fn custom(&self, scene: &mut impl PaintScene, look: &WebkitLook, thumb_only: bool) {
         let geometry = &self.geometry;
-        self.part(scene, geometry.bar, look.bar.as_deref());
-        let hovering = self.dom.hovered_scrollbar() == Some(self.scrollbar);
-        self.part(scene, geometry.track, look.track.as_deref());
-        if hovering {
-            self.part(scene, geometry.track, look.track_hover.as_deref());
-        }
-        if let Some(thumb) = geometry.thumb {
+        if !thumb_only {
+            self.part(scene, geometry.bar, look.bar.as_deref());
+            self.part(scene, geometry.track, look.track.as_deref());
+            if self.dom.hovered_scrollbar() == Some(self.scrollbar) {
+                self.part(scene, geometry.track, look.track_hover.as_deref());
+            }
+            if let Some(corner) = geometry.corner {
+                self.part(scene, corner, look.corner.as_deref());
+            }
+        } else if let Some(thumb) = geometry.thumb {
             let over = self.hovered(ScrollbarPart::Thumb) || self.pressed(ScrollbarPart::Thumb);
             let hover = look.thumb_hover.as_deref().filter(|_| over);
             // The hovered style holds only what the hover rules set.
@@ -206,9 +230,6 @@ impl Bar<'_> {
                 .filter(|style| background(style).components[3] > 0.0)
                 .or(look.thumb.as_deref());
             self.part(scene, thumb, style);
-        }
-        if let Some(corner) = geometry.corner {
-            self.part(scene, corner, look.corner.as_deref());
         }
     }
 

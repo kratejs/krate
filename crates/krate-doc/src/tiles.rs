@@ -82,6 +82,10 @@ pub struct Layer {
     /// The first command opens a layer with a `backdrop-filter`: what the
     /// layers before this one show there is filtered and goes under it.
     pub backdrop: bool,
+    /// A track or a thumb of the page's scrollbars: it is kept as tiles of
+    /// its own size where it is, so that a thumb that moves is not drawn
+    /// again.
+    pub bar: bool,
 }
 
 impl Frame {
@@ -291,28 +295,32 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 /// without a layer of its own: its content stays where it is in the paint
 /// order and is rasterized with the page, at its place in the viewport.
 fn split_layers(scene: &mut Scene) -> Vec<Layer> {
-    let is_mark = |cmd: &RenderCommand| match cmd {
-        RenderCommand::PushClipLayer(c) => {
-            c.transform == Affine::IDENTITY && c.clip.bounding_box() == blitz_paint::FIXED_MARK
+    // Whether a command is a marker, and if so whether that of a bar.
+    let mark = |cmd: &RenderCommand| match cmd {
+        RenderCommand::PushClipLayer(c) if c.transform == Affine::IDENTITY => {
+            let clip = c.clip.bounding_box();
+            (clip == blitz_paint::FIXED_MARK || clip == blitz_paint::BAR_MARK)
+                .then_some(clip == blitz_paint::BAR_MARK)
         }
-        _ => false,
+        _ => None,
     };
     let mut layers = Vec::new();
-    if scene.commands.iter().any(is_mark) {
+    if scene.commands.iter().any(|cmd| mark(cmd).is_some()) {
         // For every open layer: `Some(start)` for a marker at the top
         // level, `None` for a marker below it, and nothing kept for others.
         enum Open {
             Other,
-            Mark(Option<u32>),
+            Mark(Option<u32>, bool),
         }
         let mut stack: Vec<Open> = Vec::new();
         let mut keep = Vec::with_capacity(scene.commands.len());
         let mut kept = 0u32;
-        let mut fixed: Vec<(u32, u32)> = Vec::new();
+        let mut fixed: Vec<(u32, u32, bool)> = Vec::new();
         for cmd in &scene.commands {
             let keep_this = match cmd {
-                _ if is_mark(cmd) => {
-                    stack.push(Open::Mark(stack.is_empty().then_some(kept)));
+                RenderCommand::PushClipLayer(_) if mark(cmd).is_some() => {
+                    let bar = mark(cmd) == Some(true);
+                    stack.push(Open::Mark(stack.is_empty().then_some(kept), bar));
                     false
                 }
                 RenderCommand::PushLayer(_)
@@ -322,9 +330,9 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
                     true
                 }
                 RenderCommand::PopLayer => match stack.pop() {
-                    Some(Open::Mark(start)) => {
+                    Some(Open::Mark(start, bar)) => {
                         if let Some(start) = start.filter(|&start| start < kept) {
-                            fixed.push((start, kept));
+                            fixed.push((start, kept, bar));
                         }
                         false
                     }
@@ -338,23 +346,25 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
         let mut keep = keep.into_iter();
         scene.commands.retain(|_| keep.next().unwrap_or(true));
         let mut at = 0u32;
-        for (start, end) in fixed {
+        for (start, end, bar) in fixed {
             if start > at {
                 layers.push(Layer {
                     start: at,
                     end: start,
                     fixed: false,
                     backdrop: false,
+                    bar: false,
                 });
             }
             // Two fixed boxes in a row are one layer.
             match layers.last_mut() {
-                Some(last) if last.fixed && last.end == start => last.end = end,
+                Some(last) if !bar && !last.bar && last.fixed && last.end == start => last.end = end,
                 _ => layers.push(Layer {
                     start,
                     end,
                     fixed: true,
                     backdrop: false,
+                    bar,
                 }),
             }
             at = end;
@@ -365,6 +375,7 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
                 end: scene.commands.len() as u32,
                 fixed: false,
                 backdrop: false,
+                bar: false,
             });
         }
     }
@@ -374,6 +385,7 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
             end: scene.commands.len() as u32,
             fixed: false,
             backdrop: false,
+            bar: false,
         });
     }
     layers
@@ -416,6 +428,7 @@ fn split_backdrops(layers: Vec<Layer>, scene: &Scene, items: &mut [Item]) -> Vec
                     end,
                     fixed: true,
                     backdrop: true,
+                    bar: false,
                 });
                 start = end;
             }
@@ -1093,6 +1106,10 @@ impl TileCache {
                 out.push(placed);
             }
             let range = layer.start..layer.end;
+            if layer.bar {
+                self.place_bar(frame, range, &mut commands, &mut out);
+                continue;
+            }
             // The first layer is the canvas: opaque, and whole.
             let base = n == 0 && !layer.fixed;
             if n == 0 && !base {
@@ -1177,6 +1194,9 @@ impl TileCache {
             if n == 0 && !base {
                 want(self, 0..0, (0, 0), true);
             }
+            if layer.bar {
+                continue;
+            }
             let start = if layer.fixed { frame.origin } else { (0, 0) };
             want(self, layer.start..layer.end, start, base);
         }
@@ -1234,6 +1254,47 @@ impl TileCache {
                     used: self.generation,
                 },
             );
+        }
+    }
+
+    /// The pieces of a track or a thumb: its own bounds, cut to tiles. Their
+    /// keys do not say where they are, so one that moved is not drawn again.
+    fn place_bar(
+        &mut self,
+        frame: &Frame,
+        range: std::ops::Range<u32>,
+        commands: &mut Vec<u32>,
+        out: &mut Vec<Placed>,
+    ) {
+        let region = Rect::new(0.0, 0.0, frame.region.0 as f64, frame.region.1 as f64);
+        let bounds = frame.items[range.start as usize..range.end as usize]
+            .iter()
+            .map(|item| item.bounds)
+            .filter(|b| b.width() > 0.0 && b.height() > 0.0)
+            .reduce(|a, b| a.union(b));
+        let Some(bounds) = bounds.map(|b| b.intersect(region).expand()) else {
+            return;
+        };
+        let (right, bottom) = (bounds.x1 as u32, bounds.y1 as u32);
+        for y in (bounds.y0 as u32..bottom).step_by(TILE as usize) {
+            for x in (bounds.x0 as u32..right).step_by(TILE as usize) {
+                let size = (TILE.min(right - x), TILE.min(bottom - y));
+                let rect = Rect::new(
+                    x as f64,
+                    y as f64,
+                    (x + size.0) as f64,
+                    (y + size.1) as f64,
+                );
+                if frame.layer_commands_in(range.clone(), rect, commands) {
+                    let tile = self.get(frame, commands, (x as i32, y as i32), size, false);
+                    out.push(Placed {
+                        x: x as i32 - frame.origin.0 as i32,
+                        y: y as i32 - frame.origin.1 as i32,
+                        tile,
+                        alpha: true,
+                    });
+                }
+            }
         }
     }
 

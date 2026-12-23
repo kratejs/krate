@@ -129,6 +129,9 @@ impl<'a> PhysicalTracks<'a> {
 pub const OVERSCAN_CULL_MARGIN: f64 = 256.0;
 
 pub const FIXED_MARK: Rect = Rect::new(-8388607.0, -8388605.0, 8388603.0, 8388601.0);
+/// The same around each track and each thumb of the page's bars, which a
+/// tile cache keeps as narrow pieces of their own.
+pub const BAR_MARK: Rect = Rect::new(-8388607.0, -8388603.0, 8388601.0, 8388599.0);
 
 pub struct BlitzDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
@@ -299,14 +302,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             && (self.dom.viewport_bar_room() != (0.0, 0.0)
                 || self.dom.scrollbar_platform() == blitz_dom::ScrollbarPlatform::Overlay)
         {
-            if self.overscan {
-                scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &FIXED_MARK);
-            }
             let at = Affine::translate(Vec2::new(self.initial_x, self.initial_y));
-            scrollbars::draw(scene, self.dom, root_id, at, self.scale);
-            if self.overscan {
-                scene.pop_layer();
-            }
+            scrollbars::draw(scene, self.dom, root_id, at, self.scale, self.overscan);
         }
 
         // Render debug overlay
@@ -984,7 +981,14 @@ impl ElementCx<'_, '_> {
         if clip {
             scene.push_clip_layer(Fill::NonZero, self.transform, &self.frame.padding_box_path());
         }
-        scrollbars::draw(scene, self.context.dom, node_id, self.transform, self.scale);
+        scrollbars::draw(
+            scene,
+            self.context.dom,
+            node_id,
+            self.transform,
+            self.scale,
+            false,
+        );
         if clip {
             scene.pop_layer();
         }
