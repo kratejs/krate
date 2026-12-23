@@ -1,8 +1,8 @@
 //! What a page whose logic is compiled needs of a [`Session`], so that its
 //! entries, cookies and storage are those the engine's pages see.
 
-use crate::host::Entry;
 use crate::Session;
+use crate::host::Entry;
 
 /// What `history.go` comes to.
 #[derive(Debug, Clone, PartialEq)]

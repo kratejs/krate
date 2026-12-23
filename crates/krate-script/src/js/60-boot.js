@@ -139,7 +139,9 @@ function boot() {
     if (n.attr(el[kId], 'nomodule') !== undefined && type === 'classic') continue;
     const url = scriptUrl(el);
     if (only !== null && (url === null || !only.test(url))) continue;
-    if (onlyList !== null && !onlyList.includes(scriptName(el, url))) continue;
+    // A script of another origin is named by its whole address: its path
+    // alone could be that of a script of the page.
+    if (onlyList !== null && !onlyList.includes(url) && !onlyList.includes(scriptName(el, url))) continue;
     const isAsync = n.attr(el[kId], 'async') !== undefined;
     if (type === 'module') {
       (isAsync ? asyncs : deferred).push(el);

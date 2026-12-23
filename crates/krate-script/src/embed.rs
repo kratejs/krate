@@ -4,7 +4,7 @@
 
 use crate::{ConsoleEntry, DirHost, Evaluation, Host, Navigation, Options, Script, Session};
 use krate_doc::control::Reply;
-use krate_doc::{json_str, Doc};
+use krate_doc::{Doc, json_str};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -85,6 +85,7 @@ impl Embed {
     /// is what asked for it, when a page did.
     pub fn loaded(&mut self, doc: &mut Doc, navigation: Option<&Navigation>) {
         self.script = None;
+        self.options.join = None;
         if !self.enabled {
             return;
         }
@@ -110,6 +111,30 @@ impl Embed {
             }
             Err(error) => eprintln!("krate-script: the engine did not start: {error}"),
         }
+    }
+
+    /// The document that the next [`Self::loaded_only`] runs beside compiled
+    /// code of, see [`Options::join`].
+    pub fn set_join(&mut self, doc: Option<u64>) {
+        self.options.join = doc;
+    }
+
+    /// See [`Script::traversed`].
+    pub fn traversed(&mut self, url: String, state: String) {
+        if let Some(script) = self.script.as_mut() {
+            script.traversed(url, state);
+        }
+    }
+
+    /// See [`Script::moved`].
+    pub fn moved(&mut self, url: String, state: String) {
+        if let Some(script) = self.script.as_mut() {
+            script.moved(url, state);
+        }
+    }
+
+    pub fn take_traversal(&mut self) -> Option<(String, String)> {
+        self.script.as_mut()?.take_traversal()
     }
 
     /// Starts an engine that runs only the named scripts of the document:

@@ -455,6 +455,8 @@ function traverse(href, stateJson, x, y, restore) {
   } catch {
     historyState = null;
   }
+  // 2: compiled code beside the engine moved, which a page does not hear of.
+  if (restore === 2) return;
   const pop = new PopStateEvent('popstate', { state: historyState });
   pop._trusted = true;
   dispatch(windowTarget, pop, true);

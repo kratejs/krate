@@ -207,6 +207,11 @@ impl Session {
         }
     }
 
+    pub fn url(&self) -> Option<String> {
+        let h = self.history.borrow();
+        h.0.get(h.1).map(|e| e.url.clone())
+    }
+
     pub fn state(&self) -> Option<String> {
         let h = self.history.borrow();
         h.0.get(h.1).map(|e| e.state.clone())
@@ -283,6 +288,16 @@ impl Embed {
     }
 
     pub fn collect_garbage(&mut self, _: &mut Doc) {}
+
+    pub fn set_join(&mut self, _: Option<u64>) {}
+
+    pub fn traversed(&mut self, _: String, _: String) {}
+
+    pub fn moved(&mut self, _: String, _: String) {}
+
+    pub fn take_traversal(&mut self) -> Option<(String, String)> {
+        None
+    }
 
     pub fn running(&self) -> bool {
         false

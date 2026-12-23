@@ -50,6 +50,9 @@ pub struct Options {
     /// The deferred and module scripts of a document are a task of `pump` and
     /// not of `run`, so that the embedder can draw the document before them.
     pub late_scripts: bool,
+    /// The number of a document that is in the session history already: the
+    /// engine runs beside compiled code, which entered it.
+    pub join: Option<u64>,
 }
 
 impl Default for Options {
@@ -63,6 +66,7 @@ impl Default for Options {
             virtual_now: 0.0,
             init_script: None,
             late_scripts: false,
+            join: None,
         }
     }
 }
@@ -126,6 +130,9 @@ pub(crate) struct Traverse {
     pub url: String,
     pub state: String,
     pub scroll: (f64, f64),
+    pub restore: bool,
+    /// Only the address and state changed: no event.
+    pub silent: bool,
 }
 
 /// The state natives and entries share. Natives reach the document through
@@ -165,6 +172,9 @@ pub(crate) struct Shared {
     pub console: RefCell<Vec<ConsoleEntry>>,
     pub navigation: RefCell<Option<Navigation>>,
     pub traverse: RefCell<Option<Traverse>>,
+    /// The entry the page's own `history.go` moved to, until the embedder
+    /// takes it.
+    pub traversed: RefCell<Option<(String, String)>>,
     pub scroll_manual: Cell<bool>,
     pub frame_wanted: Cell<bool>,
     pub fetch_queue: FetchQueue,
@@ -517,7 +527,10 @@ impl Script {
         runtime.set_max_stack_size(4 * 1024 * 1024);
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
         let url = doc.inner().base_url().to_string();
-        let (doc_seq, restore) = session.enter(&url, replace, traverse);
+        let (doc_seq, restore) = match options.join {
+            Some(doc) => (doc, None),
+            None => session.enter(&url, replace, traverse),
+        };
         // A traversal shows the URL of its entry (it may carry a fragment).
         let waker = Arc::new(AtomicBool::new(false));
         let import_map = Rc::new(RefCell::new(loader::ImportMap::default()));
@@ -555,6 +568,7 @@ impl Script {
             console: RefCell::default(),
             navigation: RefCell::new(None),
             traverse: RefCell::new(None),
+            traversed: RefCell::new(None),
             scroll_manual: Cell::new(false),
             frame_wanted: Cell::new(false),
             fetch_queue: Arc::new(Mutex::new(VecDeque::new())),
@@ -760,7 +774,9 @@ impl Script {
             let traverse = self.sh.traverse.borrow_mut().take();
             if let Some(t) = traverse {
                 let sh = self.sh.clone();
-                let restore = !sh.scroll_manual.get();
+                // An embedder that moved the history has scrolled already.
+                let restore = !sh.scroll_manual.get() && t.restore;
+                let restore = if t.silent { 2 } else { restore as i32 };
                 self.with(doc, |ctx| {
                     if let Some(f) = sh.entry(ctx, |e| &e.traverse) {
                         let _ = f.call::<_, Value>((
@@ -768,7 +784,7 @@ impl Script {
                             t.state,
                             t.scroll.0,
                             t.scroll.1,
-                            restore as i32,
+                            restore,
                         ));
                     }
                 });
@@ -977,6 +993,37 @@ impl Script {
     }
 
     /// The navigation the page asked for, once.
+    /// The session history of this document was moved by the embedder's
+    /// code: `popstate` follows in a task.
+    pub fn traversed(&mut self, url: String, state: String) {
+        self.arrive(url, state, false);
+    }
+
+    /// The embedder's code did a `pushState` or `replaceState`: `location` and
+    /// `history.state` follow in a task.
+    pub fn moved(&mut self, url: String, state: String) {
+        self.arrive(url, state, true);
+    }
+
+    fn arrive(&mut self, url: String, state: String, silent: bool) {
+        // A traversal that waits says the same, and more.
+        if silent && self.sh.traverse.borrow().is_some() {
+            return;
+        }
+        *self.sh.traverse.borrow_mut() = Some(Traverse {
+            url,
+            state,
+            scroll: (0.0, 0.0),
+            restore: false,
+            silent,
+        });
+    }
+
+    /// The URL and state the page's scripts moved the history to, once.
+    pub fn take_traversal(&mut self) -> Option<(String, String)> {
+        self.sh.traversed.borrow_mut().take()
+    }
+
     pub fn take_navigation(&mut self) -> Option<Navigation> {
         self.sh.navigation.borrow_mut().take()
     }

@@ -165,15 +165,22 @@ unsafe extern "C" fn other_version(_: u32, _: *const Table) -> *const Table {
 
 /// An app directory whose pages all have compiled logic, except `engine.html`.
 fn app(name: &str, linked: Option<Entry>) -> PathBuf {
+    app_of(
+        name,
+        linked,
+        r#""index.html":"compiled","broken.html":"compiled","order.html":"compiled","engine.html":{"engine":["x"]}"#,
+    )
+}
+
+/// The same with the pages of its `logic.json` given.
+pub fn app_of(name: &str, linked: Option<Entry>, pages: &str) -> PathBuf {
     let library = format!("lib{name}.so");
     if let Some(entry) = linked {
         provide_logic(&library, entry);
     }
     let dir = std::env::temp_dir().join(format!("krate-compiled-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a directory");
-    let manifest = format!(
-        r#"{{"version":1,"library":"{library}","pages":{{"index.html":"compiled","broken.html":"compiled","order.html":"compiled","engine.html":{{"engine":["x"]}}}}}}"#
-    );
+    let manifest = format!(r#"{{"version":1,"library":"{library}","pages":{{{pages}}}}}"#);
     std::fs::write(dir.join("logic.json"), manifest).expect("written");
     dir
 }
@@ -186,7 +193,7 @@ const PAGE: &str = r#"<button id=count>count</button> <button id=get>get</button
 const ENGINE: &str =
     r#"<p id=out></p><script>el("out").textContent = localStorage.getItem("k") || "none"</script>"#;
 
-fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
+pub fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
     let js = format!("document.getElementById('{id}').textContent");
     let want = format!("{want:?}");
     let got = RefCell::new(String::new());
@@ -202,7 +209,7 @@ fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
     });
 }
 
-fn press(
+pub fn press(
     s: &Stage,
     w: krate_native_platform::WindowRef,
     v: krate_native_platform::ViewRef,
@@ -252,6 +259,41 @@ fn a_compiled_page_takes_real_input() {
         press(s, w, v, "push");
         text(s, v, "out", "1");
         assert_eq!(s.query(v, "location.hash").as_deref(), Ok("\"#x\""));
+    });
+}
+
+/// What `krate native test` does to fill a field, and what a tool that
+/// listens in the page hears of the user.
+#[test]
+fn a_test_fills_a_compiled_page_and_hears_the_user_there() {
+    let dir = app("fill", Some(entry));
+    play_in(dir, false, &[("/", PAGE)], |s| {
+        let (w, v) = s.open("/");
+        text(s, v, "out", "opened index.html");
+        let fill = "(() => { const el = document.getElementById('text'); el.focus(); el.value = 'filled'; \
+             el.dispatchEvent(new InputEvent('input', {bubbles: true})); \
+             el.dispatchEvent(new Event('change', {bubbles: true})); })()";
+        s.query(v, fill).expect("filled");
+        text(s, v, "heard", "input:text;change:text;");
+        // Leaving the field is no second change.
+        press(s, w, v, "count");
+        text(s, v, "out", "1");
+        text(s, v, "heard", "input:text;change:text;");
+
+        let watch = "(() => { globalThis.seen = 0; document.getElementById('text')\
+             .addEventListener('input', () => seen++); })()";
+        s.query(v, watch).expect("watching");
+        press(s, w, v, "text");
+        s.key(w, "a", Default::default());
+        text(s, v, "heard", "input:text;change:text;input:text;");
+        assert_eq!(s.query(v, "seen").as_deref(), Ok("1"));
+        // And the engine did nothing with the click on its own.
+        press(s, w, v, "box");
+        assert_eq!(
+            s.query(v, "document.getElementById('box').checked")
+                .as_deref(),
+            Ok("true")
+        );
     });
 }
 

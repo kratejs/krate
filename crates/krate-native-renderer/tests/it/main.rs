@@ -2,6 +2,7 @@
 //! which shows that [`krate_native_renderer::window`] is all it needs of one.
 
 mod access;
+mod beside;
 mod compose;
 mod input;
 mod logic;

@@ -83,6 +83,9 @@ pub fn provide(library: &str, entry: Entry) {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runs {
     Compiled,
+    /// Compiled, with these scripts on an engine on the same document: those
+    /// of other origins.
+    Beside(Vec<String>),
     Engine,
 }
 
@@ -134,12 +137,13 @@ impl App {
             return None;
         }
         let pages = manifest["pages"].as_object()?.iter().map(|(page, runs)| {
-            // A page beside an engine runs on it until the renderer can do both.
-            let compiled = runs.as_str() == Some("compiled");
-            let runs = if compiled {
-                Runs::Compiled
-            } else {
-                Runs::Engine
+            let beside = runs["beside"].as_array().map(|scripts| {
+                let names = scripts.iter().filter_map(|s| s.as_str());
+                Runs::Beside(names.map(str::to_owned).collect())
+            });
+            let runs = match runs.as_str() {
+                Some("compiled") => Runs::Compiled,
+                _ => beside.unwrap_or(Runs::Engine),
             };
             (page.clone(), runs)
         });
@@ -215,6 +219,12 @@ struct Compiled {
     idle: Option<Embed>,
     /// The code failed and the page was asked for again.
     failed: bool,
+    /// The engine of the view runs scripts of the document too.
+    beside: bool,
+    /// Its number in the session history.
+    number: u64,
+    /// The address and state the engine beside was last told.
+    engine_at: (String, String),
 }
 
 /// The scripts of a view's documents, one after another.
@@ -294,7 +304,7 @@ impl Scripts {
 
     /// Whether an engine runs the scripts of the document.
     pub fn engine_running(&self) -> bool {
-        self.engine.running()
+        self.page.is_none() && self.engine.running()
     }
 
     pub fn loaded(&mut self, doc: &mut Doc, navigation: Option<&Navigation>) {
@@ -305,14 +315,22 @@ impl Scripts {
         };
         let found = self.app.as_ref().and_then(|a| a.page(&address));
         match found {
-            Some((page, Runs::Compiled)) if self.compile(doc, navigation, &page) => {}
+            Some((page, Runs::Compiled)) if self.compile(doc, navigation, &page, &[]) => {}
+            Some((page, Runs::Beside(scripts)))
+                if self.compile(doc, navigation, &page, &scripts) => {}
             _ => self.engine.loaded(doc, navigation),
         }
     }
 
     /// False when the library cannot run the page.
     #[allow(unsafe_code)]
-    fn compile(&mut self, doc: &mut Doc, navigation: Option<&Navigation>, page: &str) -> bool {
+    fn compile(
+        &mut self,
+        doc: &mut Doc,
+        navigation: Option<&Navigation>,
+        page: &str,
+        beside: &[String],
+    ) -> bool {
         let Some(app) = self.app.clone() else {
             return false;
         };
@@ -364,7 +382,16 @@ impl Scripts {
             listeners,
             idle: None,
             failed: false,
+            beside: false,
+            number,
+            engine_at: Default::default(),
         });
+        // The listeners of the logic are there first, so it hears every event
+        // before the engine does, which learns whether the logic prevented it.
+        // What blocks in the engine runs before what blocks in the logic.
+        if !beside.is_empty() {
+            self.start_beside(doc, beside);
+        }
         if first > 0
             && let (Some(compiled), Some((state, _))) = (&self.page, &self.host)
         {
@@ -374,6 +401,45 @@ impl Scripts {
             }
         }
         true
+    }
+
+    /// Starts the engine for these scripts of a compiled document alone, in
+    /// the history entry, storage and cookies the logic has.
+    fn start_beside(&mut self, doc: &mut Doc, scripts: &[String]) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let base = url::Url::parse(&doc.inner().base_url().to_string()).ok();
+        let names: Vec<String> = scripts
+            .iter()
+            .filter_map(|s| Some(base.as_ref()?.join(s).ok()?.to_string()))
+            .collect();
+        self.engine.set_join(Some(page.number));
+        page.beside = self.engine.loaded_only(doc, None, &names);
+        page.engine_at = at(&self.session);
+    }
+
+    /// `Host::run_beside`: a script the logic put into the document.
+    fn run_beside(&mut self, doc: &mut Doc, url: &str) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let mut quoted = String::new();
+        krate_doc::json_str(url, &mut quoted);
+        if !page.beside {
+            // The engine runs it from the document when it is there already.
+            let there = doc.select(&format!("script[src={quoted}]")).is_some();
+            self.start_beside(doc, &[url.to_owned()]);
+            if there {
+                return;
+            }
+        }
+        let js = format!(
+            "{{const s = document.createElement('script'); s.src = {quoted}; document.head.appendChild(s)}}"
+        );
+        if let Err(e) = self.engine.eval_detached(doc, &js) {
+            eprintln!("krate: the script {url}: {e}");
+        }
     }
 
     /// Runs the scripts of the page.
@@ -460,8 +526,15 @@ impl Scripts {
         for answer in state.take_answers() {
             state.enter(doc, || answer.deliver(&*page.logic));
         }
-        for (url, data) in state.take_traversals() {
-            state.enter(doc, || page.logic.traversed(&url, &data));
+        let traversals = state.take_traversals();
+        for (url, data) in &traversals {
+            state.enter(doc, || page.logic.traversed(url, data));
+        }
+        if page.beside {
+            for (url, data) in traversals {
+                self.engine.traversed(url, data);
+                page.engine_at = at(&self.session);
+            }
         }
         if state.scrolled_to(doc.viewport_scroll()) {
             state.enter(doc, || page.logic.scrolled());
@@ -475,6 +548,14 @@ impl Scripts {
         };
         if let Some(tick) = self.failed() {
             return tick;
+        }
+        for url in self
+            .host
+            .as_ref()
+            .map(|h| h.0.take_beside())
+            .unwrap_or_default()
+        {
+            self.run_beside(doc, &url);
         }
         let (Some(page), Some((state, _))) = (&mut self.page, &self.host) else {
             return tick;
@@ -496,12 +577,30 @@ impl Scripts {
                 let _ = idle.eval_detached(doc, &js);
             }
             let more = idle.tick(doc);
-            tick.navigation = tick.navigation.or(more.navigation);
-            tick.again = match (tick.again, more.again) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            tick.frame |= more.frame;
+            merge(&mut tick, more);
+        }
+        if page.beside {
+            for message in state.take_errors() {
+                let mut text = String::new();
+                krate_doc::json_str(&message, &mut text);
+                let js = format!("(globalThis.__krateErrs ||= []).push({text})");
+                let _ = self.engine.eval_detached(doc, &js);
+            }
+            let now = at(&self.session);
+            if now != page.engine_at {
+                self.engine.moved(now.0.clone(), now.1.clone());
+                page.engine_at = now;
+            }
+            let more = self.engine.tick(doc);
+            merge(&mut tick, more);
+            if let Some((url, data)) = self.engine.take_traversal() {
+                state.follow(doc, &url);
+                state.enter(doc, || page.logic.traversed(&url, &data));
+                tick.again = Some(Duration::ZERO);
+            } else if let Some(url) = self.session.url() {
+                // `pushState` of the engine says nothing, to either.
+                state.follow(doc, &url);
+            }
         }
         tick
     }
@@ -510,6 +609,7 @@ impl Scripts {
     /// [`Self::tick`].
     pub fn frame(&mut self, doc: &mut Doc) -> bool {
         match &mut self.page {
+            Some(page) if page.beside => self.engine.frame(doc),
             Some(page) => page.idle.as_mut().is_some_and(|i| i.frame(doc)),
             None => self.engine.frame(doc),
         }
@@ -524,6 +624,9 @@ impl Scripts {
                 if let Some(idle) = &mut page.idle {
                     idle.environment_changed(doc, resized);
                 }
+                if page.beside {
+                    self.engine.environment_changed(doc, resized);
+                }
             }
             _ => self.engine.environment_changed(doc, resized),
         }
@@ -536,6 +639,9 @@ impl Scripts {
                 if let Some(idle) = &mut page.idle {
                     idle.collect_garbage(doc);
                 }
+                if page.beside {
+                    self.engine.collect_garbage(doc);
+                }
             }
             _ => self.engine.collect_garbage(doc),
         }
@@ -546,17 +652,23 @@ impl Scripts {
         self.page.as_ref()?;
         self.open(doc);
         let page = self.page.as_mut()?;
+        if page.beside {
+            return Some(&mut self.engine);
+        }
         if page.idle.is_none() {
             let mut engine = Embed::with_session(true, Session::sharing(self.local.clone()));
             engine.set_host(self.net.clone());
             if !engine.loaded_only(doc, None, &[]) {
                 return None;
             }
-            // What the user does is for the compiled code and the document alone:
-            // the engine hears only what its own evaluations dispatch.
+            // What the user does is for the compiled code and the document to act
+            // on. The engine's listeners hear it, as those of a test or a tool
+            // do, and are told that its default is prevented, so that the engine
+            // does not act on it a second time.
             let hook = doc.script_hook().map(|hook| -> ScriptHook {
                 Rc::new(move |event: &DomEvent, doc: &mut BaseDocument, prevented| {
                     if event.is_trusted() {
+                        hook(event, doc, true);
                         Hooked::default()
                     } else {
                         hook(event, doc, prevented)
@@ -581,6 +693,7 @@ impl Scripts {
 
     pub fn value(&mut self, doc: &mut Doc, of: &Evaluation) -> Option<Result<String, String>> {
         match &mut self.page {
+            Some(page) if page.beside => self.engine.value(doc, of),
             Some(page) => page.idle.as_mut()?.value(doc, of),
             None => self.engine.value(doc, of),
         }
@@ -618,6 +731,21 @@ impl Scripts {
             state.pushed(doc, url);
         }
     }
+}
+
+/// The address and state of the current history entry.
+fn at(session: &Session) -> (String, String) {
+    let url = session.url().unwrap_or_default();
+    (url, session.state().unwrap_or_default())
+}
+
+fn merge(tick: &mut Tick, more: Tick) {
+    tick.navigation = tick.navigation.take().or(more.navigation);
+    tick.again = match (tick.again, more.again) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    tick.frame |= more.frame;
 }
 
 /// What the logic is told of one event.
@@ -700,6 +828,11 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                     let data = data(name, &payload);
                     if name == "blur" && changed(doc).is_some() {
                         send(doc, "change", false, &data);
+                    }
+                    // A test that fills a field says `change` itself: not again
+                    // when the field is left.
+                    if name == "change" {
+                        changed(doc);
                     }
                     // An engine that clicks a box for a test toggles it before, and
                     // says `input` and `change` only to itself.
@@ -798,7 +931,8 @@ mod tests {
         assert_eq!(page("/a/"), compiled("a/index.html"));
         assert_eq!(page("/t/7"), compiled("t/[id]/index.html"));
         assert_eq!(page("/b"), Some(("b.html".to_owned(), Runs::Engine)));
-        assert_eq!(page("/c%20d"), Some(("c d.html".to_owned(), Runs::Engine)));
+        let beside = Runs::Beside(vec!["https://x".to_owned()]);
+        assert_eq!(page("/c%20d"), Some(("c d.html".to_owned(), beside)));
         assert_eq!(page("/none"), None);
     }
 }

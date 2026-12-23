@@ -71,6 +71,8 @@ impl Handler for Pages {
                     Some(text) => {
                         let kind = if path.ends_with(".css") {
                             "text/css"
+                        } else if path.ends_with(".js") {
+                            "text/javascript"
                         } else {
                             "text/html"
                         };
@@ -646,7 +648,7 @@ pub fn play_in(
     let log = Log::default();
     let head = "<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px sans-serif}</style><script>globalThis.el = id => document.getElementById(id)</script>";
     let pages = pages.iter().map(|(path, text)| {
-        let text = if path.ends_with(".css") {
+        let text = if path.ends_with(".css") || path.ends_with(".js") {
             (*text).to_owned()
         } else {
             format!("{head}{text}")

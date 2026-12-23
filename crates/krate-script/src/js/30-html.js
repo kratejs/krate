@@ -2026,6 +2026,7 @@ const ENGINE_EVENTS = new Set([
   'keyup',
   'keypress',
   'input',
+  'change',
   'focus',
   'blur',
   'focusin',

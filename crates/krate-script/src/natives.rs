@@ -1599,6 +1599,12 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
                     text: String|
      -> i32 {
         let doc = s.doc();
+        // The engine's documents have no such event, the host's listeners do.
+        if name == "change" {
+            let dispatcher = s.dispatcher.borrow().clone();
+            dispatcher.synthetic(doc, nid(id), &name, flags & 1 != 0, flags & 2 != 0, 0);
+            return 0;
+        }
         let Some(data) = script_event(doc, &name, x as f32, y as f32, button as i32, &text) else {
             return 0;
         };
@@ -2332,10 +2338,13 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let entry = h.entries[target].clone();
         if entry.doc == s.doc_seq {
             h.index = target;
+            *s.traversed.borrow_mut() = Some((entry.url.clone(), entry.state.clone()));
             *s.traverse.borrow_mut() = Some(Traverse {
                 url: entry.url,
                 state: entry.state,
                 scroll: entry.scroll,
+                restore: true,
+                silent: false,
             });
         } else {
             *s.navigation.borrow_mut() = Some(Navigation {

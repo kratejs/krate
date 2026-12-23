@@ -155,6 +155,8 @@ pub struct State {
     app: Rc<App>,
     /// The number of the document in the session history.
     number: Cell<u64>,
+    /// Scripts the logic asked an engine to run.
+    beside: RefCell<Vec<String>>,
     url: RefCell<String>,
     started: Cell<Instant>,
     time: Cell<f64>,
@@ -182,6 +184,7 @@ impl State {
             session,
             app,
             number: Cell::new(0),
+            beside: RefCell::default(),
             url: RefCell::default(),
             started: Cell::new(Instant::now()),
             time: Cell::new(0.0),
@@ -220,6 +223,7 @@ impl State {
         self.traversals.take();
         self.moved.take();
         self.errors.take();
+        self.beside.take();
     }
 
     pub fn document(&self) -> u64 {
@@ -280,6 +284,18 @@ impl State {
     /// The address the page has now.
     pub fn url(&self) -> String {
         self.url.borrow().clone()
+    }
+
+    pub fn take_beside(&self) -> Vec<String> {
+        self.beside.take()
+    }
+
+    /// Takes over an address that the engine beside the logic moved to.
+    pub fn follow(&self, doc: &mut Doc, url: &str) {
+        if *self.url.borrow() != url {
+            *self.url.borrow_mut() = url.to_owned();
+            doc.inner_mut().set_base_url(url);
+        }
     }
 
     pub fn take_frame(&self) -> bool {
@@ -1442,6 +1458,13 @@ impl Host for Bridge {
     }
     fn open_external(&self, url: &str) {
         self.0.net.open_external(url);
+    }
+    fn run_beside(&self, url: &str) {
+        let here = self.0.url();
+        if let Ok(to) = url::Url::parse(&here).and_then(|b| b.join(url)) {
+            self.0.beside.borrow_mut().push(to.to_string());
+            self.0.wake_view();
+        }
     }
     fn close(&self) {
         self.0.net.close();
