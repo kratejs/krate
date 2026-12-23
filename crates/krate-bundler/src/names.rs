@@ -218,3 +218,20 @@ pub(crate) fn save(out: &crate::BundleOutput) {
         let _ = std::fs::write(dir.join(format!("{name}.names")), &f.names);
     }
 }
+
+/// The hashes of what stands for functions of the runtime at `dist` in builds
+/// that do not use their features, by module and name.
+pub fn left_out(dist: &std::path::Path) -> BTreeMap<String, String> {
+    use crate::lean_runtime::{Feature, virtual_modules};
+    let all = BTreeSet::from([Feature::Refs, Feature::Controls]);
+    let mut out = BTreeMap::new();
+    for (file, code) in virtual_modules(dist, &all).into_iter().flatten() {
+        let Some(module) = module_of(&file) else {
+            continue;
+        };
+        for (name, hash) in hashes(&code) {
+            out.insert(format!("{module}#{name}"), hash);
+        }
+    }
+    out
+}

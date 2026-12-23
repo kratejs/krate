@@ -38,8 +38,9 @@ impl Names {
 }
 
 /// The sources the ports were written against: the part of the direct code
-/// that follows it, the function, its hash. The names are kept by hand, the
-/// hashes by the test `the_ports_follow_their_sources` of `krate-bundler`.
+/// that follows it, the function, the hashes of its TypeScript, of what is
+/// built from that, and of what stands for it in a build without its feature.
+/// The names are kept by hand, the hashes by the test `the_ports_follow_their_sources` of `krate-bundler`.
 pub const SOURCES: &str = include_str!("direct_sources.txt");
 
 /// The parts of the direct code. Each needs the ones before the colon.
@@ -52,19 +53,33 @@ const PARTS: &[(&str, &[&str])] = &[
     ("list", &["signals", "nodes", "region", "elements"]),
 ];
 
+/// Whether a hash is one of a line of `SOURCES`. One after a `-` is of a
+/// build without the feature.
+fn same(hashes: &[&str], hash: &str) -> bool {
+    hashes.iter().any(|h| h.trim_start_matches('-') == hash)
+}
+
+/// Whether the function in the chunk only stands for one that was left out.
+fn left_out(names: &Names, what: &str) -> bool {
+    let line = SOURCES.lines().find(|l| l.split(' ').nth(1) == Some(what));
+    let hash = names.src.get(what);
+    line.zip(hash)
+        .is_some_and(|(l, h)| l.split(' ').any(|x| x.strip_prefix('-') == Some(h)))
+}
+
 /// Parts whose sources are not those of this build, with the reason.
 fn stale(names: &Names, callers: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<&'static str, String> {
     let mut out: BTreeMap<&'static str, String> = BTreeMap::new();
     let mut known = BTreeSet::new();
     for l in SOURCES.lines() {
-        let [part, what, hash] = l.split(' ').collect::<Vec<_>>()[..] else {
+        let [part, what, ref hashes @ ..] = l.split(' ').collect::<Vec<_>>()[..] else {
             continue;
         };
         known.insert(what);
         let Some(part) = PARTS.iter().map(|p| p.0).find(|p| *p == part) else {
             continue;
         };
-        if names.src.get(what).is_some_and(|h| h != hash) {
+        if names.src.get(what).is_some_and(|h| !same(hashes, h)) {
             let why = format!("{what} is not the source its Rust version follows");
             out.entry(part).or_insert(why);
         }
@@ -106,6 +121,9 @@ const PORTS: &[(&str, &str)] = &[
     ("signal#disposeEffectQuietly", "signals::dispose_quietly"),
     ("signal#krateDisposeOwner", "signals::dispose_owner"),
     ("signal#createEffect", "signals::create_effect"),
+    ("signal#runEffect", "signals::run"),
+    ("signal#unsubscribe", "signals::forget_sources"),
+    ("signal#settleSources", "signals::settle"),
     ("signal#addOwnerCleanup", "signals::add_owner_cleanup"),
     ("signal#onCleanup", "signals::on_cleanup"),
     ("signal#routeOwnerError", "signals::route_owner_error"),
@@ -149,36 +167,26 @@ const FIRST: &[(&str, &str)] = &[
     ("events#krateSetControl", "events::set_control"),
 ];
 
-/// Functions that only ports may contain: they look into signals, effects
-/// or lists of subscribers, which are not JavaScript objects then.
+/// Functions that make or read signals and effects as objects of their own.
+/// Where the minifier put one of these into a function without a port, all of
+/// it stays compiled. Others work on typed effects through their members.
 const INSIDE: &[&str] = &[
     "createMemo",
     "krateDerived",
     "newEffectState",
-    "disposeEffect",
-    "createEffect",
-    "addOwnerCleanup",
-    "createRoot",
-    "onCleanup",
-    "onMount",
-    "flushMounts",
-    "scheduleFlush",
     "flushEffectsInner",
-    "abortUpdateLoop",
-    "routeOwnerError",
+    "flushMounts",
 ];
-
-/// The same, without a port: only ports call them, and those have their own.
-const HELPERS: &[&str] = &["runCleanups", "runEffect", "settleSources", "unsubscribe"];
 
 /// What a build that leaves persistence out has in `createSignal`.
 const NO_PERSIST: &str = "signal persistence was left out of this build";
 
-/// Compiled functions a port calls, and which ports need them.
+/// Compiled functions a port calls, and which ports need them. A `?` marks
+/// one that a build without its feature has not.
 pub const FUNS: &[(&str, &str)] = &[
     ("signal#krateCommitSnapshot", ""),
-    ("events#changePlugin", "events::on_root"),
-    ("events#beforeInputPlugin", "events::on_root"),
+    ("events#changePlugin", "events::?"),
+    ("events#beforeInputPlugin", "events::?"),
     ("client#safeInsertAt", "region::"),
     ("client#inScene", "region::"),
     ("client#mountFields", "region::"),
@@ -242,12 +250,9 @@ pub fn choose<'t>(
     for (name, what) in &names.has {
         let inside = what
             .strip_prefix("signal#")
-            .is_some_and(|f| INSIDE.contains(&f) || HELPERS.contains(&f));
+            .is_some_and(|f| INSIDE.contains(&f));
         let of = names.is.get(name).map_or("the module", String::as_str);
-        let helper = of
-            .strip_prefix("signal#")
-            .is_some_and(|f| HELPERS.contains(&f));
-        if inside && whole(of).is_none() && !helper {
+        if inside && whole(of).is_none() {
             out.without.insert(format!("{what} is in {of}"));
             fatal = true;
         }
@@ -259,38 +264,30 @@ pub fn choose<'t>(
             fatal = true;
         }
     }
-    for (name, what) in &names.is {
-        let helper = |w: &str| w.strip_prefix("signal#").is_some_and(|f| HELPERS.contains(&f));
-        if !helper(what) {
-            continue;
-        }
-        for by in callers.get(name).into_iter().flatten() {
-            let by = names.is.get(by).map_or("the module", String::as_str);
-            if whole(by).is_none() && !helper(by) {
-                out.without.insert(format!("{by} calls {what}"));
-                fatal = true;
-            }
-        }
-    }
     if fatal {
         return out;
     }
     let missing: Vec<&(&str, &str)> = FUNS
         .iter()
         .filter(|f| !f.1.is_empty() && !all.contains(f.0))
+        // One that is nowhere in the chunk was left out with its feature.
+        .filter(|f| !f.1.ends_with('?') || names.src.contains_key(f.0))
         .collect();
     for (name, what) in &names.is {
         if let Some(port) = whole(what) {
             if left(port) {
                 continue;
             }
-            if let Some(m) = missing.iter().find(|m| port.starts_with(m.1)) {
+            if let Some(m) = missing.iter().find(|m| port.starts_with(m.1.trim_end_matches('?'))) {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }
             out.ports.insert(name.clone(), Port::Whole(port));
         } else if let Some(p) = FIRST.iter().find(|p| p.0 == what && !left(p.1)) {
-            if let Some(m) = missing.iter().find(|m| p.1.starts_with(m.1)) {
+            if left_out(names, what) {
+                continue;
+            }
+            if let Some(m) = missing.iter().find(|m| p.1.starts_with(m.1.trim_end_matches('?'))) {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }

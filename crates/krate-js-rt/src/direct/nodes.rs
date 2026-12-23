@@ -2,7 +2,7 @@
 
 use super::Core;
 use super::signals::{Cleanup, run_cleanup};
-use crate::dom::direct::{host_of, marks, node_id, put_in, take_out, ties};
+use crate::dom::direct::{host_of, marks, node_id, take_out, ties};
 use crate::dom::node;
 use crate::rt::{Cx, Module, arg};
 use crate::value::{R, V};

@@ -87,20 +87,46 @@ fn the_ports_follow_their_sources() {
         });
         made.clone()
     };
+    // What the build of the runtime makes of it, and what stands for functions
+    // of features that a site does not use. Without a build the old ones stay.
+    let dist = root.join("packages/runtime/dist");
+    let built = |module: &str| {
+        let text = std::fs::read_to_string(dist.join(format!("{module}.js"))).ok()?;
+        Some(krate_bundler::names::hashes(&text))
+    };
+    let lean = krate_bundler::names::left_out(&dist);
+    let line = |part: &str, what: &str, hash: &str| {
+        let (module, name) = what.split_once('#').expect("a module and a name");
+        let mut out = format!("{part} {what} {hash}");
+        let kept = old.lines().find(|l| l.split(' ').nth(1) == Some(what));
+        let Some(of_dist) = built(module).filter(|_| module != "client") else {
+            let kept = kept.into_iter().flat_map(|l| l.split(' ').skip(3));
+            kept.for_each(|h| out.push_str(&format!(" {h}")));
+            return out + "\n";
+        };
+        if let Some(h) = of_dist.get(name).filter(|h| *h != hash) {
+            out.push_str(&format!(" {h}"));
+        }
+        if let Some(h) = lean.get(what).filter(|h| Some(*h) != of_dist.get(name)) {
+            out.push_str(&format!(" -{h}"));
+        }
+        out + "\n"
+    };
     // Every function and variable of the signals is in the list.
     let mut new = String::new();
     for (name, hash) in hashes("signal") {
-        new.push_str(&format!("signals signal#{name} {hash}\n"));
+        new.push_str(&line("signals", &format!("signal#{name}"), &hash));
     }
     for l in old.lines().filter(|l| !l.starts_with("signals ")) {
-        let [part, what, _] = l.split(' ').collect::<Vec<_>>()[..] else {
+        let [part, what, ..] = l.split(' ').collect::<Vec<_>>()[..] else {
             panic!("a line of the list: {l}");
         };
         let (module, name) = what.split_once('#').expect("a module and a name");
         let hash = hashes(module).get(name).cloned().unwrap_or_else(|| "gone".into());
-        new.push_str(&format!("{part} {what} {hash}\n"));
+        new.push_str(&line(part, what, &hash));
     }
     if std::env::var_os("KRATE_DIRECT_UPDATE").is_some() {
+        assert!(dist.is_dir(), "build packages/runtime first");
         std::fs::write(&list, &new).expect("written");
         return;
     }

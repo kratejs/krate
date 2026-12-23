@@ -361,7 +361,7 @@ pub(crate) fn own<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> Option<Prop<'g>> {
     }
     let e = effect_of(o)?;
     let v = match cx.atom_name(a).as_str() {
-        n @ ("sources" | "mark") => signals::member(cx, o, e, n),
+        n @ ("sources" | "mark" | "cleanups" | "fn") => signals::member(cx, o, e, n),
         "rerun" => V::Bool(e.rerun.get()),
         "disposed" => V::Bool(e.disposed.get()),
         "queued" => V::Bool(e.queued.get()),
@@ -385,6 +385,8 @@ pub(crate) fn put<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
         "queued" => &e.queued,
         "running" => &e.running,
         "rerun" => &e.rerun,
+        "root" => &e.root,
+        "dead" => &e.dead,
         _ => return false,
     };
     of.set(x.truthy());

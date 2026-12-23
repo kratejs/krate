@@ -495,14 +495,88 @@ static MARK: FnInfo = FnInfo::new(
     FnKind::Arrow,
 );
 
-/// The members of an effect that compiled signals use: `sources`, `mark`.
-pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, e: &Effect<'g>, name: &str) -> V<'g> {
-    match name {
-        "sources" => {
-            let all = cx.object();
-            cx.define(all, cx.atom("add"), cx.func(&ADD_SOURCE, &[V::Obj(o)]), 7);
-            V::Obj(all)
+/// What an effect does, as a function.
+static RUN_BODY: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| match (env[0], effect(env[0])) {
+        (V::Obj(_), Some(e)) => body(core(cx, e.m), e),
+        _ => Ok(V::Undef),
+    },
+    0,
+    FnKind::Arrow,
+);
+/// A cleanup, as a function: `env` has its kind and what it ends.
+static CLEAN: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| {
+        let (Some(e), V::Num(kind)) = (effect(env[0]), env[1]) else {
+            return Ok(V::Undef);
+        };
+        let what = match (kind as u8, env[2]) {
+            (0, V::Obj(o)) => Cleanup::Effect(o),
+            (1, V::Obj(o)) => Cleanup::Memo(o),
+            (2, V::Obj(o)) => Cleanup::Root(o),
+            (_, v) => Cleanup::Unmount(v),
+        };
+        run_cleanup(core(cx, e.m), what).map(|()| V::Undef)
+    },
+    0,
+    FnKind::Arrow,
+);
+static ADD_CLEANUP: FnInfo = FnInfo::new(
+    "push",
+    |_, env, _, args| {
+        if let Some(e) = effect(env[0]) {
+            let mut all = e.cleanups.borrow_mut();
+            all.extend(args.iter().map(|f| Cleanup::Call(*f)));
         }
+        Ok(V::Undef)
+    },
+    1,
+    FnKind::Arrow,
+);
+static TAKE_CLEANUPS: FnInfo = FnInfo::new(
+    "splice",
+    |cx, env, _, _| {
+        let Some(e) = effect(env[0]) else {
+            return Ok(cx.array(Vec::new()));
+        };
+        let all = std::mem::take(&mut *e.cleanups.borrow_mut());
+        let all = all.into_iter().map(|c| match c {
+            Cleanup::Call(f) => f,
+            Cleanup::Effect(o) => cleaner(cx, env[0], 0.0, V::Obj(o)),
+            Cleanup::Memo(o) => cleaner(cx, env[0], 1.0, V::Obj(o)),
+            Cleanup::Root(o) => cleaner(cx, env[0], 2.0, V::Obj(o)),
+            Cleanup::Unmount(v) => cleaner(cx, env[0], 3.0, v),
+        });
+        Ok(cx.array(all.collect()))
+    },
+    1,
+    FnKind::Arrow,
+);
+
+fn cleaner<'g>(cx: Cx<'g>, e: V<'g>, kind: f64, v: V<'g>) -> V<'g> {
+    cx.func(&CLEAN, &[e, V::Num(kind), v])
+}
+
+/// The members of an effect that compiled code of the runtime uses, where the
+/// minifier put a function of it into another: `fn`, `sources`, `cleanups`
+/// and `mark`.
+pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, e: &Effect<'g>, name: &str) -> V<'g> {
+    let with = |all: &[(&str, &'static FnInfo)]| {
+        let to = cx.object();
+        for (name, info) in all {
+            cx.define(to, cx.atom(name), cx.func(info, &[V::Obj(o)]), 7);
+        }
+        V::Obj(to)
+    };
+    match name {
+        "sources" => with(&[("add", &ADD_SOURCE)]),
+        "cleanups" => with(&[("push", &ADD_CLEANUP), ("splice", &TAKE_CLEANUPS)]),
+        "fn" => match e.body {
+            Body::Js(f) => f,
+            _ => cx.func(&RUN_BODY, &[V::Obj(o)]),
+        },
         _ if e.of.get().is_some() => cx.func(&MARK, &[V::Obj(o)]),
         _ => V::Undef,
     }
@@ -855,21 +929,9 @@ pub fn route_owner_error<'g>(
     route_to(c, to.0, to.1, arg(args, 1)).map(V::Bool)
 }
 
-pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
-    let Some(e) = effect_of(o) else {
-        return Ok(());
-    };
-    e.running.set(true);
-    let owner = c.swap(Var::CurrentOwner, e.owner);
-    let host = c.swap(Var::Host, V::Obj(o));
-    c.add(Var::RenderDepth, 1.0);
-    let epoch = c.swap(Var::SnapshotEpoch, V::Null);
-    let mut pushed = false;
-    let r = run_cleanups(c, e).and_then(|()| {
-        unsubscribe(o, e);
-        c.arr(Var::Context).borrow_mut().push(V::Obj(o));
-        pushed = true;
-        let after = match e.body {
+/// What an effect does, and the cleanup it gives.
+fn body<'g>(c: Core<'g>, e: &Effect<'g>) -> R<'g> {
+    Ok(match e.body {
             Body::Js(f) => c.cx.call(f, V::Undef, &[])?,
             #[cfg(feature = "dom")]
             Body::Region(r) => {
@@ -886,7 +948,55 @@ pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
                 V::Undef
             }
             Body::Nothing => V::Undef,
-        };
+        })
+}
+
+/// `runEffect`, for compiled code.
+pub fn run<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    if let V::Obj(o) = arg(args, 0) {
+        run_effect(core(cx, m), o)?;
+    }
+    Ok(V::Undef)
+}
+
+/// `unsubscribe`, for compiled code.
+pub fn forget_sources<'g>(
+    _: Cx<'g>,
+    _: &'g Module<'g>,
+    _: V<'g>,
+    args: &[V<'g>],
+) -> R<'g> {
+    if let V::Obj(o) = arg(args, 0)
+        && let Some(e) = effect_of(o)
+    {
+        unsubscribe(o, e);
+    }
+    Ok(V::Undef)
+}
+
+/// `settleSources`, for compiled code.
+pub fn settle<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    if let Some(e) = effect(arg(args, 0)) {
+        settle_sources(core(cx, m), e)?;
+    }
+    Ok(V::Undef)
+}
+
+pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
+    let Some(e) = effect_of(o) else {
+        return Ok(());
+    };
+    e.running.set(true);
+    let owner = c.swap(Var::CurrentOwner, e.owner);
+    let host = c.swap(Var::Host, V::Obj(o));
+    c.add(Var::RenderDepth, 1.0);
+    let epoch = c.swap(Var::SnapshotEpoch, V::Null);
+    let mut pushed = false;
+    let r = run_cleanups(c, e).and_then(|()| {
+        unsubscribe(o, e);
+        c.arr(Var::Context).borrow_mut().push(V::Obj(o));
+        pushed = true;
+        let after = body(c, e)?;
         if let V::Obj(f) = after
             && f.func().is_some()
         {

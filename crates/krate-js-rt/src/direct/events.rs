@@ -247,7 +247,7 @@ fn dispatch_root<'g>(c: Core<'g>, native: V<'g>, capture: bool) -> R<'g, ()> {
         if !capture {
             match &*kind {
                 "change" | "input" | "click" => change(c, native, &kind)?,
-                "compositionend" | "beforeinput" => {
+                "compositionend" | "beforeinput" if c.fun(Fun::BeforeInputPlugin).is_some() => {
                     c.call(Fun::BeforeInputPlugin, &[native])?;
                 }
                 _ => {}
@@ -293,6 +293,10 @@ fn text_field(cx: Cx<'_>, id: Node) -> bool {
 /// `changePlugin`: `onChange` of the field an event came from.
 fn change<'g>(c: Core<'g>, native: V<'g>, kind: &str) -> R<'g, ()> {
     let cx = c.cx;
+    // A build without form controls has no `onChange` either.
+    if c.fun(Fun::ChangePlugin).is_none() {
+        return Ok(());
+    }
     let Some(target) = event_data(native).map(|e| e.target()) else {
         return Ok(());
     };

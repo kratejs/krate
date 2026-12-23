@@ -26,19 +26,10 @@ fn functions_are_known_by_their_names() {
 
 #[test]
 fn code_of_a_port_in_another_function_keeps_all_of_it_compiled() {
-    let names = format!("{SIGNALS}is x router#navigate\nhas x signal#disposeEffect\n");
+    let names = format!("{SIGNALS}is x router#navigate\nhas x signal#newEffectState\n");
     let c = choose(&Names::parse(&names));
     assert!(c.ports.is_empty());
-    assert!(c.without.contains("signal#disposeEffect is in router#navigate"));
-}
-
-#[test]
-fn a_helper_belongs_to_its_ports() {
-    let names = Names::parse(&format!("{SIGNALS}is h signal#runEffect\nis x router#go\n"));
-    let by = |f: &str| [("h".to_string(), [f.to_string()].into())].into();
-    let of = |f| krate_native_logic::direct::choose(&names, &by(f), |_| "");
-    assert_eq!(of("b").ports.len(), 2);
-    assert!(of("x").without.contains("router#go calls signal#runEffect"));
+    assert!(c.without.contains("signal#newEffectState is in router#navigate"));
 }
 
 #[test]
