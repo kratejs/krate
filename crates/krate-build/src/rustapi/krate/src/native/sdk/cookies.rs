@@ -1,4 +1,5 @@
-//! The cookies and other data of pages. An empty address is the app itself.
+//! The cookies and other data of pages. An empty address is the app itself, which
+//! has none on systems whose engine keeps them for web addresses only (Linux).
 
 use serde::{Deserialize, Serialize};
 

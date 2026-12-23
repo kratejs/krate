@@ -9,8 +9,9 @@
  * Needs cargo, and built packages/core, runtime and app. Without the go
  * command the app has no Go. The path of the app has a space, a non-ASCII letter
  * and "#". Every check runs, and all failures are listed at the end.
- * KRATE_HOST_ONLY=dev,build,release leaves out the others. KRATE_SMOKE_KEEP=1
- * keeps the app.
+ * KRATE_NATIVE_GUI=1 also opens real windows, after the build.
+ * KRATE_HOST_ONLY=build,window,dev,release leaves out the others. KRATE_SMOKE_KEEP=1
+ * keeps the app, and KRATE_HOST_APP=<path> uses one that was kept.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -26,6 +27,9 @@ if (!process.argv[2] || !existsSync(krate)) {
   process.exit(2);
 }
 const windows = process.platform === 'win32';
+// In seconds. Only something broken takes that long: every wait is for a state
+// or an event, also on a machine that is slow and busy.
+const LIMIT = 600;
 const env = { ...process.env, NO_COLOR: '1' };
 if (process.argv[3]) env.KRATE_SHELL = resolve(process.argv[3]);
 const failures = [];
@@ -35,12 +39,13 @@ const check = (ok, what, detail = '') => {
   return ok;
 };
 const run = (program, args, cwd) => {
-  const r = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 900_000 });
+  const r = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 2 * LIMIT * 1000 });
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ?? ''}` };
 };
 const go = spawnSync('go', ['version']).status === 0;
-const top = mkdtempSync(join(realpathSync.native(tmpdir()), 'krate rust é #1 '));
-const app = join(top, 'my app');
+const given = process.env.KRATE_HOST_APP;
+const top = given ? dirname(given) : mkdtempSync(join(realpathSync.native(tmpdir()), 'krate rust é #1 '));
+const app = given ?? join(top, 'my app');
 const file = (path) => join(app, ...path.split('/'));
 const read = (path) => readFileSync(file(path), 'utf8');
 const write = (path, text) => {
@@ -56,6 +61,7 @@ const edit = (path, from, to) => {
 const RUST = `use std::time::{Duration, SystemTime};
 
 use krate::prelude::*;
+use krate::Value;
 
 pub static LEFT: Signal<u32> = Signal::new(0);
 
@@ -110,6 +116,109 @@ pub async fn kept(value: String) -> Result<(String, bool)> {
     let dir = sdk::os::app_data_dir().await?;
     Ok((back.unwrap_or_default(), dir.is_dir()))
 }
+
+// What needs a window, and one operation of every other area.
+
+/// "ok", or the code of the error: some of it is not there on every system.
+fn told<T>(of: Result<T>) -> String {
+    of.map_or_else(|e| format!("{}: {e}", e.code()), |_| "ok".into())
+}
+
+pub async fn windows() -> Result<Value> {
+    let id = sdk::window::open(sdk::window::Open {
+        title: "Second".into(),
+        width: 400,
+        height: 300,
+        path: "/".into(),
+        ..Default::default()
+    })
+    .await?;
+    sdk::window::set_title(&id, "Renamed").await?;
+    let title = sdk::window::state(&id).await?.title;
+    let there = sdk::window::list().await?.contains(&id);
+    let bar = sdk::chrome::state(&id).await?.title_bar == sdk::chrome::TitleBar::Native;
+    sdk::page::set_zoom(&id, 1.5).await?;
+    let zoom = sdk::page::zoom(&id).await?;
+    let views = sdk::window::views(&id).await?.len();
+    sdk::window::close(&id).await?;
+    Ok(json!([title, there, bar, zoom, views]))
+}
+
+pub async fn ask() -> Result<bool> {
+    sdk::dialog::confirm("Rusty asks", "Is it there?").await
+}
+
+pub async fn menus() -> Result<()> {
+    let save = sdk::menu::Item::new("save", "&Save");
+    sdk::menu::set_app(&[sdk::menu::Item::submenu("File", vec![save])]).await
+}
+
+pub async fn next_click() -> Result<String> {
+    let click = sdk::menu::events().next().await;
+    Ok(click.ok_or(Error::new("end", "no click"))??.id)
+}
+
+pub async fn trays() -> String {
+    let tray = sdk::tray::Tray {
+        tooltip: "Rusty".into(),
+        menu: vec![sdk::menu::Item::new("show", "Show")],
+        ..Default::default()
+    };
+    told(sdk::tray::set(tray).await)
+}
+
+pub async fn next_tray() -> Result<String> {
+    let click = sdk::tray::events().next().await;
+    Ok(click.ok_or(Error::new("end", "no click"))??.id)
+}
+
+pub async fn notices() -> String {
+    told(sdk::notify::show("Rusty", "says hello").await)
+}
+
+pub async fn areas() -> Result<Value> {
+    let dir = sdk::os::app_data_dir().await?;
+    let file = dir.join("note.txt");
+    sdk::fs::write_text(&file, "a note").await?;
+    let text = sdk::fs::read_text(&file).await?;
+    let listed = sdk::fs::read_dir(&dir).await?.iter().any(|e| e.name == "note.txt" && e.size == 6);
+    sdk::fs::remove(&file, false).await?;
+    let ends = sdk::port::channel().await?;
+    sdk::port::post(&ends.a, "hello").await?;
+    let heard = sdk::port::listen::<String>(&ends.b).next().await;
+    let heard = heard.and_then(|m| m.ok()?.data);
+    Ok(json!({
+        "fs": text == "a note" && listed && !sdk::fs::exists(&file).await?,
+        "port": heard.as_deref() == Some("hello"),
+        "automation": told(sdk::automation::endpoint().await),
+        "cookies": told(sdk::cookies::list("https://example.com/").await),
+        "crash": told(sdk::crash::list().await),
+        "downloads": told(sdk::downloads::list().await),
+        "extension": told(sdk::extension::declared().await),
+        "media": told(sdk::media::policy().await),
+        "offscreen": told(offscreen().await),
+        "remote": told(sdk::remote::capabilities().await),
+        "screen": told(sdk::screen::list().await),
+        "theme": told(sdk::theme::get().await),
+        "updater": told(sdk::updater::status().await),
+        "worker": told(sdk::worker::list().await),
+    }))
+}
+
+async fn offscreen() -> Result<()> {
+    let id = sdk::offscreen::open(sdk::offscreen::Open {
+        path: "/".into(),
+        width: 200,
+        height: 100,
+    })
+    .await?;
+    let frame = sdk::offscreen::capture(&id, Default::default()).await?;
+    sdk::window::close(&id).await?;
+    if frame.data.starts_with(b"\\x89PNG") && frame.width >= 200 {
+        return Ok(());
+    }
+    Err(Error::new("bad_picture", format!("{} x {}", frame.width, frame.height)))
+}
 `;
 const STATE = `pub struct State(&'static str);
 
@@ -126,11 +235,11 @@ const ON_NODE = "host: { islands: { 'src/lib/noded.host.ts': 'node' } },";
 const PAGE = `import { createSignal } from '@krate/runtime';
 import { greet } from '../lib/greet.host';
 import { version } from '../lib/noded.host';
-import { greeting, crash, dies, double, flip, later, endless, kept, LEFT } from '../lib/rusty.rs';
+import { greeting, crash, dies, double, flip, later, endless, kept, windows, ask, menus, next_click, trays, next_tray, notices, areas, LEFT } from '../lib/rusty.rs';
 ${go ? "import { Double } from '../lib/gopher.go';\n" : ''}
 export default function Home() {
   const [text, setText] = createSignal('');
-  const all = [greet, version, crash, dies, double, flip, later, endless, kept${go ? ', Double' : ''}];
+  const all = [greet, version, crash, dies, double, flip, later, endless, kept, windows, ask, menus, next_click, trays, next_tray, notices, areas${go ? ', Double' : ''}];
   return (
     <main>
       <h1>Rusty</h1>
@@ -212,14 +321,21 @@ async function first(answer) {
   return value;
 }
 
+/** Calls a host function of an app. */
+async function callAt(origin, cookie, fn, args = [], blobs = []) {
+  const answer = await fetch(`${origin}/__krate/call`, {
+    method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/x-krate-frames' },
+    body: frame({ calls: [{ id: 1, fn: `src/lib/${fn}`, args }] }, blobs),
+    signal: AbortSignal.timeout(LIMIT * 1000),
+  });
+  return (await first(answer)) ?? {};
+}
+
 /** Uses the host code of an app that runs in browser mode. */
 async function uses(origin, cookie, what) {
-  const headers = { cookie, origin, 'content-type': 'application/x-krate-frames' };
-  const call = async (fn, args = [], blobs = []) => {
-    const body = frame({ calls: [{ id: 1, fn: `src/lib/${fn}`, args }] }, blobs);
-    const answer = await fetch(`${origin}/__krate/call`, { method: 'POST', headers, body });
-    return (await first(answer)) ?? {};
-  };
+  const headers = { cookie, origin };
+  const call = (...given) => callAt(origin, cookie, ...given);
   const is = (got, want, name) => check(JSON.stringify(got) === JSON.stringify(want), `${what}: ${name}`, JSON.stringify(got));
   const hello = await call('rusty.greeting', ['two']);
   check(/^\w+ two state$/.test(hello.ok), `${what}: a call, with shared state`, JSON.stringify(hello));
@@ -247,7 +363,7 @@ async function uses(origin, cookie, what) {
   is([(await values.next()).value?.v, (await values.next()).value?.v], [0, 1], 'a stream');
   reading.abort();
   // The code of the stream is dropped when its reader leaves, and says so.
-  is(await Promise.race([next(), sleep(20_000, 'nothing')]), before + 1, 'a signal, and a stream that ends with its reader');
+  is(await Promise.race([next(), sleep(LIMIT * 1000, 'nothing', { ref: false })]), before + 1, 'a signal, and a stream that ends with its reader');
   watching.abort();
 }
 
@@ -258,17 +374,16 @@ async function running(program, args, address, use) {
   started.on('error', (e) => (out += e));
   for (const s of [started.stdout, started.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
   const exited = new Promise((done) => started.on('exit', done));
-  const until = async (done, seconds) => {
-    for (let n = 0; n < seconds * 20; n++) {
+  const until = async (done) => {
+    for (const end = Date.now() + LIMIT * 1000; Date.now() < end; await sleep(50)) {
       if (await done()) return true;
       if (started.exitCode !== null) return false;
-      await sleep(50);
     }
     return false;
   };
-  const text = { all: () => out, clear: () => (out = '') };
+  const text = { all: () => out };
   try {
-    if (!check(await until(() => address.test(out), 900), `${args.join(' ').replace(app, 'app')} starts`, out)) return;
+    if (!check(await until(() => address.test(out)), `${args.join(' ').replace(app, 'app')} starts`, out)) return;
     const url = address.exec(out)[1];
     const first = await fetch(url, { redirect: 'manual' });
     const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
@@ -276,42 +391,36 @@ async function running(program, args, address, use) {
   } finally {
     if (windows) spawnSync('taskkill', ['/pid', String(started.pid), '/t', '/f']);
     else started.kill('SIGINT');
-    if ((await Promise.race([exited, sleep(15_000, 'running')])) === 'running') started.kill('SIGKILL');
+    // Nothing is checked of the end: a program that hangs only must not stay.
+    if ((await Promise.race([exited, sleep(60_000, 'running', { ref: false })])) === 'running') started.kill('SIGKILL');
   }
 }
 
 async function develop() {
-  await running(krate, ['native', 'dev', app, '--browser'], /Local\s+(http:\S+)/, async (origin, cookie, until, out) => {
+  await running(krate, ['native', 'dev', app, '--browser'], /Local\s+(http:\S+)\s/, async (origin, cookie, until, out) => {
     await uses(origin, cookie, 'dev');
     const rusty = 'src/lib/rusty.rs';
-    const greeting = async () => {
-      const headers = { cookie, origin, 'content-type': 'application/x-krate-frames' };
-      const body = frame({ calls: [{ id: 1, fn: 'src/lib/rusty.greeting', args: ['x'] }] });
-      const answer = await fetch(`${origin}/__krate/call`, { method: 'POST', headers, body });
-      return (await first(answer))?.ok;
-    };
-    out.clear();
+    // What the running program answers. While one replaces another there is none,
+    // and the line of a restart may be that of an earlier edit, so the answer is
+    // what tells that an edit has arrived.
+    const says = (text) => async () => (await callAt(origin, cookie, 'rusty.greeting', ['x'])).ok === `${text} x state`;
     edit(rusty, '"one {name}', '"new {name}');
-    check(await until(() => /Rust host.*restarted/.test(out.all()), 120), 'dev: an edit restarts the Rust host', out.all());
-    check((await greeting()) === 'new x state', 'dev: the edit is there', await greeting());
-    out.clear();
+    check(await until(says('new')), 'dev: an edit arrives in the Rust host', out.all());
+    check(await until(() => /Rust host.*restarted/.test(out.all())), 'dev: the feed says that it restarted', out.all());
     edit(rusty, 'Ok(format!("new', 'Ok(nothing!("new');
-    check(await until(() => /rusty\.rs:11/.test(out.all()), 120), 'dev: an error has its file and line', out.all());
-    check((await greeting()) === 'new x state', 'dev: the last good program still answers');
-    out.clear();
+    check(await until(() => /rusty\.rs:12/.test(out.all())), 'dev: an error has its file and line', out.all());
+    check(await until(says('new')), 'dev: the last good program still answers', out.all());
     edit(rusty, 'Ok(nothing!("new', 'Ok(format!("fixed');
-    check(await until(() => /Rust host.*restarted/.test(out.all()), 120), 'dev: the repair', out.all());
-    check((await greeting()) === 'fixed x state', 'dev: the repair is there', await greeting());
+    check(await until(says('fixed')), 'dev: the repair is there', out.all());
+    const answers = new Set();
+    const died = async () => {
+      answers.add((await callAt(origin, cookie, 'rusty.dies')).err?.code);
+      return out.all().includes('the Rust host has ended');
+    };
+    check(await until(died), 'dev: the log says that a program died', out.all());
+    check([...answers].join(',') === 'unavailable', 'dev: a call of a program that dies', [...answers].join(','));
     edit(rusty, '"fixed', '"one');
-    check(await until(async () => (await greeting()) === 'one x state', 120), 'dev: another edit');
-    const dies = await fetch(`${origin}/__krate/call`, {
-      method: 'POST',
-      headers: { cookie, origin, 'content-type': 'application/x-krate-frames' },
-      body: frame({ calls: [{ id: 1, fn: 'src/lib/rusty.dies', args: [] }] }),
-    });
-    const dead = await first(dies);
-    check(dead?.err?.code === 'unavailable', 'dev: a call of a program that dies', JSON.stringify(dead));
-    check(await until(() => out.all().includes('the Rust host has ended'), 20), 'dev: the log says that it ended', out.all());
+    check(await until(says('one')), 'dev: the next edit starts it again', out.all());
   });
 }
 
@@ -325,6 +434,90 @@ function build() {
   check(types.includes('flip(data: Uint8Array, opts?: CallOptions): Promise<Uint8Array>'), 'types for the editor', types);
 }
 
+/** Uses what needs a window, in one. The test drives the shell as `dev` does. */
+async function windowed() {
+  const shell = env.KRATE_SHELL ?? join(dirname(krate), `krate-shell${windows ? '.exe' : ''}`);
+  const child = spawn(shell, ['--dev', file('dist-native/app')], { cwd: top, env });
+  let errors = '';
+  let rest = '';
+  const waiting = [];
+  child.stderr.setEncoding('utf8').on('data', (d) => (errors += d));
+  child.stdout.setEncoding('utf8').on('data', (d) => {
+    const lines = (rest + d).split('\n');
+    rest = lines.pop();
+    for (const line of lines) waiting.shift()?.(line);
+  });
+  child.on('exit', () => waiting.splice(0).forEach((done) => done('gone')));
+  const line = () => Promise.race([new Promise((done) => waiting.push(done)), sleep(LIMIT * 1000, 'no answer', { ref: false })]);
+  const send = (text) => {
+    const answer = line();
+    child.stdin.write(`${text}\n`);
+    return answer;
+  };
+  const query = (js) => send(`query-in main @json ${JSON.stringify(js)}`);
+  const until = async (done) => {
+    for (const end = Date.now() + LIMIT * 1000; Date.now() < end && child.exitCode === null; await sleep(50)) {
+      if (await done()) return true;
+    }
+    return false;
+  };
+  const is = (got, want, name) => check(got === want, `window: ${name}`, `${got}\n${errors}`);
+  try {
+    if (!is(await line(), 'ready', 'it opens')) return;
+    await query(`(${(() => {
+      globalThis.host = async (name, ...args) => {
+        const json = new TextEncoder().encode(JSON.stringify({ calls: [{ id: 1, fn: `src/lib/rusty.${name}`, args }] }));
+        const body = new Uint8Array(json.length + 6);
+        new DataView(body.buffer).setUint32(0, json.length);
+        body.set(json, 4);
+        const back = await (await fetch('/__krate/call', { method: 'POST', body })).arrayBuffer();
+        const r = JSON.parse(new TextDecoder().decode(new Uint8Array(back, 4, new DataView(back).getUint32(0))));
+        return r.err ? `${r.err.code}: ${r.err.message}` : r.ok;
+      };
+      globalThis.later = (name) => {
+        globalThis.got = undefined;
+        globalThis.host(name).then((v) => (globalThis.got = v));
+      };
+    }).toString()})()`);
+    is(await query("host('windows')"), 'ok ["Renamed",true,true,1.5,1]', 'window, chrome and page');
+    is(await query("host('menus')"), 'ok null', 'menu');
+    // A click may come before somebody listens, so it comes until one is heard.
+    await query("later('next_click')");
+    const heard = (area, event) => until(async () => {
+      await send(`emit ${area} ${event}`);
+      return (await query('globalThis.got !== undefined')) === 'ok true';
+    });
+    check(await heard('menu', '{"id":"save","window":"main","checked":false}'), 'window: a click on the menu comes');
+    is(await query('got'), 'ok "save"', 'the item of the click');
+    const tray = await query("host('trays')");
+    // Not every desktop has a tray or shows notifications.
+    check(/^ok "(ok|unsupported|unavailable|internal)/.test(tray), `window: tray (${tray})`, tray);
+    await query("later('next_tray')");
+    check(await heard('tray', '{"kind":"menu","id":"show"}'), 'window: a click on the tray comes');
+    is(await query('got'), 'ok "show"', 'the item of the tray');
+    const notice = await query("host('notices')");
+    check(/^ok "(ok|unsupported|unavailable|internal)/.test(notice), `window: notify (${notice})`, notice);
+    const areas = JSON.parse((await query("host('areas')")).replace(/^ok /, ''));
+    check(areas.fs === true && areas.port === true, 'window: fs and port', JSON.stringify(areas));
+    for (const area of ['automation', 'cookies', 'crash', 'downloads', 'extension', 'media', 'offscreen', 'remote', 'screen', 'theme', 'worker']) {
+      check(areas[area] === 'ok', `window: ${area}`, areas[area]);
+    }
+    check(/updat/.test(areas.updater), 'window: updater, which the app has not', areas.updater);
+    if (process.platform === 'linux' && spawnSync('xdotool', ['version']).status === 0) {
+      await query("later('ask')");
+      const answered = await until(async () => {
+        spawnSync('xdotool', ['search', '--name', 'Rusty asks', 'windowfocus', '--sync', 'key', '--clearmodifiers', 'Return'], { timeout: 5000 });
+        return (await query('globalThis.got !== undefined')) === 'ok true';
+      });
+      check(answered, 'window: the dialog is answered', errors);
+      is(await query('got'), 'ok true', 'dialog');
+    }
+    is(await send('quit'), 'ok', 'it quits');
+  } finally {
+    child.kill('SIGKILL');
+  }
+}
+
 async function release() {
   // A release would have to bring Node.
   edit('krate.config.ts', ON_NODE, '');
@@ -332,22 +525,25 @@ async function release() {
   const built = run(krate, ['native', 'build', app, '--release'], top);
   if (!check(built.ok, 'build --release', built.out)) return;
   const report = JSON.parse(read('dist-native/report.json'));
-  check(report.rustHost && report.rustImports?.join(',') === 'kv,os', 'report.json', JSON.stringify(report));
+  check(report.rustHost && ['kv', 'os', 'dialog', 'chrome'].every((a) => report.rustImports?.includes(a)), 'report.json', JSON.stringify(report));
   const [target] = report.targets;
   check(target && !target.host, 'one file', JSON.stringify(report.targets));
-  await running(file(`dist-native/${target.binary}`), ['--browser'], /url (http:\S+)/, (origin, cookie) => uses(origin, cookie, 'release'));
+  await running(file(`dist-native/${target.binary}`), ['--browser'], /url (http:\S+)\s/, (origin, cookie) => uses(origin, cookie, 'release'));
 }
 
 try {
-  if (create()) {
+  if (given || create()) {
     const only = process.env.KRATE_HOST_ONLY?.split(',');
     const wants = (part) => !only || only.includes(part);
-    if (wants('dev')) await develop();
+    // First: a watcher of macOS may tell late of files written just before it
+    // started, and would restart the hosts while they are used.
     if (wants('build')) build();
+    if (wants('window') && process.env.KRATE_NATIVE_GUI === '1') await windowed();
+    if (wants('dev')) await develop();
     if (wants('release')) await release();
   }
 } finally {
-  if (process.env.KRATE_SMOKE_KEEP === '1') console.log(`kept ${app}`);
+  if (given || process.env.KRATE_SMOKE_KEEP === '1') console.log(`kept ${app}`);
   else rmSync(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 if (failures.length) {
