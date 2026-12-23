@@ -8,7 +8,7 @@ use parley::fontique::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use style::values::computed::font::{FontFamilyList, GenericFontFamily, SingleFontFamily};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,21 +141,41 @@ fn name_generics(c: &mut Collection, all: &[(GenericFamily, &[&str])]) {
     }
 }
 
+/// The fonts of the system, which are looked up once: asking fontconfig takes
+/// milliseconds, and every document would do it.
+pub(crate) fn installed() -> &'static Collection {
+    static FONTS: OnceLock<Collection> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut fonts = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        #[cfg(target_os = "macos")]
+        name_generics(&mut fonts, &MAC_UI);
+        fonts
+    })
+}
+
 pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
+    let mut collection = if config.system {
+        installed().clone()
+    } else {
+        Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        })
+    };
+    // Shared between the clones of this document: its own fonts are not those of
+    // another.
+    collection.make_shared();
     let mut ctx = FontContext {
         source_cache: SourceCache::new_shared(),
-        collection: Collection::new(CollectionOptions {
-            shared: true,
-            system_fonts: config.system,
-        }),
+        collection,
     };
     let c = &mut ctx.collection;
     // List markers are drawn with this font.
     c.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
-    #[cfg(target_os = "macos")]
-    if config.system {
-        name_generics(c, &MAC_UI);
-    }
     if !config.paths.is_empty() {
         c.load_fonts_from_paths(&config.paths);
     }

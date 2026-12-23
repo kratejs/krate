@@ -91,6 +91,8 @@ impl Backend for Renderer {
             // Compiled pages plug in here.
             return Err(Error::Unsupported("the compiled logic of pages".into()));
         }
+        // The first document needs them after the window is open.
+        options.runtime.spawn_blocking(krate_doc::prepare);
         let ends = system.start(&options)?;
         let storage = storage::of_app(&options.app_id);
         let core = native::Renderer::start(ends.toolkit(), options, storage)?;

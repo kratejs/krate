@@ -50,7 +50,7 @@ use blitz_dom::{DocumentConfig, RestyleHint, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::path::PathBuf;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, LazyLock, Once};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,10 +153,7 @@ impl Doc {
             net_provider: Some(net.clone()),
             font_ctx: Some(font_ctx),
             html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
-            ua_stylesheets: vec![
-                UserAgentStylesheet::default_sheet(),
-                UserAgentStylesheet::parse(include_str!("ua.css")),
-            ],
+            ua_stylesheets: user_agent_sheets(),
             ..Default::default()
         };
 
@@ -516,6 +513,21 @@ pub fn verifying() -> bool {
 
 /// Turns on the CSS features Stylo implements but leaves off by default and
 /// Blitz does not turn on. The switches are process-wide.
+/// Does on any thread what the first document needs and later ones share: the
+/// fonts of the system and the style sheets of the engine. A program calls it
+/// while it still opens its window.
+pub fn prepare() {
+    enable_css_features();
+    user_agent_sheets();
+    fonts::installed();
+}
+
+fn user_agent_sheets() -> Vec<UserAgentStylesheet> {
+    static OWN: LazyLock<UserAgentStylesheet> =
+        LazyLock::new(|| UserAgentStylesheet::parse(include_str!("ua.css")));
+    vec![UserAgentStylesheet::default_sheet(), OWN.clone()]
+}
+
 fn enable_css_features() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
