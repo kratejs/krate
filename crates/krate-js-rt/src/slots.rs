@@ -35,13 +35,7 @@ impl<'g> Slots<'g> {
     #[inline(never)]
     fn fill(&self, rest: &[V<'g>]) {
         let mut list: ThinVec<V<'g>> = ThinVec::with_capacity(rest.len());
-        // SAFETY: there is room for all of them, they are `Copy`, and the list
-        // is new, so it does not overlap with them.
-        unsafe {
-            list.as_mut_ptr()
-                .copy_from_nonoverlapping(rest.as_ptr(), rest.len());
-            list.set_len(rest.len());
-        }
+        list.extend(rest.iter().copied());
         *self.list_mut() = list;
     }
 

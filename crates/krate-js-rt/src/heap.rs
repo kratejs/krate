@@ -75,7 +75,11 @@ impl<T> Pool<T> {
         unsafe {
             let slot = slot.as_ref();
             slot.live.set(true);
-            (*slot.value.get()).write(value)
+            // Never through a `&mut`: the reference given out would come from
+            // it, and end when a collection writes the mark by its own way.
+            let p: *mut T = slot.value.get().cast();
+            p.write(value);
+            &*p
         }
     }
 
@@ -99,10 +103,14 @@ impl<T> Pool<T> {
                 value: UnsafeCell::new(MaybeUninit::uninit()),
             })
             .collect();
+        // The chunk is put away first: moving a box ends the pointers into it.
+        let mut chunks = self.chunks.borrow_mut();
+        chunks.push(chunk);
         // SAFETY: as in `alloc`.
         let free = unsafe { &mut *self.free.get() };
-        free.extend(chunk.iter().rev().map(NonNull::from));
-        self.chunks.borrow_mut().push(chunk);
+        if let Some(chunk) = chunks.last() {
+            free.extend(chunk.iter().rev().map(NonNull::from));
+        }
         match free.pop() {
             Some(s) => s,
             None => unreachable!("a chunk has slots"),
@@ -192,7 +200,8 @@ impl<'g> Pool<Obj<'g>> {
         // nothing here can panic.
         unsafe {
             let slot = slot.as_ref();
-            let p: *mut Obj<'g> = (*slot.value.get()).as_mut_ptr();
+            // As in `alloc`, no `&mut` on the way.
+            let p: *mut Obj<'g> = slot.value.get().cast();
             (&raw mut (*p).mark).write(Cell::new(false));
             (&raw mut (*p).is_proto).write(Cell::new(false));
             (&raw mut (*p).fixed).write(Cell::new(false));
@@ -398,7 +407,9 @@ impl Drop for Vm {
 /// endless recursion throws instead of ending the process.
 pub(crate) fn stack_floor() -> usize {
     thread_local!(static FLOOR: usize = {
-        match stack_bounds() {
+        // Miri has no such function of the system.
+        let bounds = if cfg!(miri) { None } else { stack_bounds() };
+        match bounds {
             // Kept for what runs below the last check: the error that is
             // thrown, built-ins and the host.
             Some((low, size)) => low + (size / 4).min(256 * 1024),
