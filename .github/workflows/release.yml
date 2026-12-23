@@ -298,7 +298,7 @@ jobs:
         if: github.event_name == 'push'
         run: >-
           node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
-          packages/runtime packages/components packages/plugin packages/ts-plugin
+          packages/runtime packages/components packages/plugin packages/ts-plugin packages/tsconfig packages/eslint-plugin
           packages/base-docs-theme packages/simple-docs-theme packages/auth packages/three packages/konva packages/motion packages/scroll packages/3d
           packages/app packages/create-krate-app packages/create-krate-docs packages/docs packages/core
         env:
@@ -359,6 +359,8 @@ jobs:
             printf -- '- `@krate/components@%s`\n' "${VERSION}"
             printf -- '- `@krate/plugin@%s`\n' "${VERSION}"
             printf -- '- `@krate/ts-plugin@%s`\n' "${VERSION}"
+            printf -- '- `@krate/tsconfig@%s`\n' "${VERSION}"
+            printf -- '- `@krate/eslint-plugin@%s`\n' "${VERSION}"
             printf -- '- `@krate/base-docs-theme@%s`\n' "${VERSION}"
             printf -- '- `@krate/simple-docs-theme@%s`\n' "${VERSION}"
             printf -- '- `@krate/auth@%s`\n' "${VERSION}"

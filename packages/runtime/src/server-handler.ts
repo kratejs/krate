@@ -169,7 +169,8 @@ export interface KrateServerData {
   pages: HandlerPage[];
   regions: Record<string, RegionMeta[]>;
   /** Every page of the build with its render mode (for revalidatePath). */
-  allPages: Array<{ route: string; mode: "ssg" | "ssr" | "isr" | "streaming"; segDir?: string }>;
+  /** pattern: the dynamic route that listed a prerendered page. */
+  allPages: Array<{ route: string; mode: "ssg" | "ssr" | "isr" | "streaming"; segDir?: string; pattern?: string }>;
   /** Baked shells of the request-time pages, keyed by manifest route. */
   shells: Record<string, string>;
   /** Dynamic SSG templates; pattern is the output dir ("blog/[slug]"). */
@@ -625,12 +626,12 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     return null;
   }
 
-  const ssgRoutes = data.allPages.filter((p) => p.mode === "ssg").map((p) => p.route);
+  const ssgPages = data.allPages.filter((p) => p.mode === "ssg");
 
   /** A prerendered page that matches urlPath with a more specific route than the request-time page that did. */
   function ssgShadows(urlPath: string, page: HandlerPage | null): boolean {
     if (!page) return false;
-    return ssgRoutes.some((r) => compareRouteSpecificity(r, page.route) < 0 && matchRoutePattern(urlPath, r) !== null);
+    return ssgPages.some(({ route, pattern = route }) => (pattern === page.route || compareRouteSpecificity(pattern, page.route) < 0) && matchRoutePattern(urlPath, route) !== null);
   }
 
   const templates = [...data.templates].sort((a, b) => compareRouteSpecificity(a.pattern, b.pattern));

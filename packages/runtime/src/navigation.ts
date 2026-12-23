@@ -71,7 +71,7 @@ function snapshot(): RouteSnapshot {
 }
 
 /** Whether a pathname is one of a route pattern's ("/blog/[slug]"). */
-function matchesRoute(route: string, pathname: string): boolean {
+export function matchesRoute(route: string, pathname: string): boolean {
   const pat = route.split('/').filter(Boolean);
   const parts = pathname.split('/').filter(Boolean);
   for (let i = 0; i < pat.length; i++) {

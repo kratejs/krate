@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { resolve } from 'node:path';
 
 const typesFile = resolve(__dirname, 'jsx-types.ts');
-const virtual = resolve(__dirname, '__svg_fixture__.tsx');
+const virtual = resolve(__dirname, '__svg_fixture__.tsx').replace(/\\/g, '/');
 
 function check(source: string): string[] {
   const options: ts.CompilerOptions = {

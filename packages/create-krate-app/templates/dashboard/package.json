@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@krate/ts-plugin": "__KRATE_VERSION__",
+    "@krate/tsconfig": "__KRATE_VERSION__",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "typescript": "^5.5.0"

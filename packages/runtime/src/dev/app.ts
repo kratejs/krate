@@ -1105,7 +1105,15 @@ export class KrateDev {
     if (!t || t === (window as any) || !t.tagName) return;
     const src = t.src || t.href || '';
     if (!src) return;
-    const message = 'failed to load <' + t.tagName.toLowerCase() + '> ' + src;
+    const tag = t.tagName.toLowerCase();
+    if (!src.startsWith('blob:')) return this.reportResource(tag, src);
+    // A page may revoke a blob URL while it loads. One that is still there and
+    // did not load is broken.
+    fetch(src).then(() => this.reportResource(tag, src), () => {});
+  }
+
+  private reportResource(tag: string, src: string): void {
+    const message = 'failed to load <' + tag + '> ' + src;
     this.report({ message, url: src, kind: 'resource' });
     this.localLog('error', message);
     this.addRuntime('resource', message);

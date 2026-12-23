@@ -12,6 +12,11 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 - Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
   the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
   ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
+- `@krate/tsconfig` and `@krate/eslint-plugin`: shared TypeScript settings, and rules for common signal mistakes.
+- `create-krate-app --ci` adds a GitHub Actions workflow. Both scaffolders check the Node version first.
+- Components: `EmptyState` and `CopyButton`.
+- `mockRouter` in `@krate/runtime/testing`, for components that use the router.
+- A Playwright fixture in `@krate/core` that builds, serves and stops the app.
 - Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
 
 ### Changed
@@ -22,6 +27,12 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Fixed
 
+- A more specific prerendered page beats a server-rendered catch-all route. A page that a catch-all listed does not
+  hide a more specific route on a deployed server either.
+- `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.
+- A hash link moves focus to its target.
+- `onClose` and `onCancel` are typed on `<dialog>`.
+- Rows that leave a keyed list no longer stay in memory.
 - `krate dev`: Ctrl+C or SIGTERM right after the start or during a restart was lost, and Ctrl+Z right after the
   start left the shell a terminal that does not show what is typed. A config that broke while the server started
   ended it instead of being reported.

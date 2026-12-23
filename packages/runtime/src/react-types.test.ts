@@ -6,13 +6,13 @@ import { resolve } from 'node:path';
 // React-typed code must type-check in both JSX modes once the bridge is
 // imported, and a plain Krate app (no React types) must be unaffected.
 
-const root = resolve(__dirname, '..');
+const root = resolve(__dirname, '..').replace(/\\/g, '/');
 const jsxTypes = resolve(__dirname, 'jsx-types.ts');
-const bridge = resolve(root, 'types/react-types.d.ts');
+const bridge = `${root}/types/react-types.d.ts`;
 const stubDir = resolve(root, 'test-fixtures/react-stub');
 // Optionally run against the real @types/react: KRATE_REACT_TYPES=/path/to/node_modules
 const realTypes = process.env.KRATE_REACT_TYPES;
-const virtual = resolve(root, '__react_fixture__.tsx');
+const virtual = `${root}/__react_fixture__.tsx`;
 
 type Mode = 'react-jsx' | 'preserve';
 

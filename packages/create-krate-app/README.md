@@ -27,6 +27,7 @@ create-krate-app add <add-on...>
 | `-t`, `--template <name>` | Starter template: `react` (default), `krate` or `dashboard` |
 | `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](https://krate.js.org/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
 | `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
+| `--ci`          | Add a GitHub Actions workflow (typecheck, build, `krate check`) |
 | `-y`, `--yes`   | Ask nothing: take the default of every option not given |
 | `--use-npm`     | Install dependencies with npm            |
 | `--use-pnpm`    | Install dependencies with pnpm           |
@@ -112,9 +113,9 @@ variables for `.env`, lines for `.gitignore`).
 A ready-to-run Krate project:
 
 - `krate.config.ts` - Krate configuration
-- `tsconfig.json` - TypeScript config with `@/*` path aliases
+- `tsconfig.json` - extends `@krate/tsconfig`, with `@/*` path aliases
 - `package.json` - `dev`, `build`, `serve`, `check` and `typecheck` scripts, with
-  `@krate/core`, `@krate/runtime`, `@krate/components` and `@krate/ts-plugin`
+  `@krate/core`, `@krate/runtime`, `@krate/components`, `@krate/ts-plugin` and `@krate/tsconfig`
   (plus `@types/react` in the `react` template)
 - `src/pages/` - file-based routes (`index.tsx`, `about.tsx`), a `_layout.tsx`
   shell and a `404.tsx` page

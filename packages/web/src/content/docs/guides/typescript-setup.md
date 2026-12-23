@@ -11,7 +11,27 @@ types via a standard `tsconfig.json` plus generated declarations.
 
 ## tsconfig.json
 
-The scaffold ships a working config. The essentials:
+The scaffold extends `@krate/tsconfig`, so a fix to the shared settings arrives
+with an update of that package:
+
+```sh
+npm install -D @krate/tsconfig
+```
+
+```json
+{
+  "extends": "@krate/tsconfig",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["src", ".krate/types"]
+}
+```
+
+`paths` and `include` stay in your file because TypeScript resolves them from the
+file they are written in, and an option you set yourself wins. Without the
+package, these are the essentials:
 
 ```json
 {

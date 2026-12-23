@@ -1010,6 +1010,7 @@ export default function Page(){const [n,setN]=createSignal(0);return <main><h1 i
             {"eval":"history.forward(),true","is":true},{"wait":"#other"},
             {"eval":"scrollY","is":720},
             {"eval":"document.querySelector('#jump').click(),location.hash","is":"#end"},
+            {"eval":"document.activeElement.id","is":"end"},
             {"eval":"document.getElementById('end').getBoundingClientRect().bottom<=innerHeight","is":true},
             {"eval":"history.back(),true","is":true},
             {"eval":"new Promise(resolve=>setTimeout(()=>resolve(scrollY),100))","is":720},

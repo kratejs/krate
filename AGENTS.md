@@ -94,6 +94,8 @@ packages/
   core/                @krate/core - npm CLI wrapper + platform binaries
   plugin/              @krate/plugin - plugin authoring types (TS)
   ts-plugin/           @krate/ts-plugin - TS language service plugin for editors
+  tsconfig/            @krate/tsconfig - shared tsconfig.json for apps
+  eslint-plugin/       @krate/eslint-plugin - ESLint rules for signals
   base-docs-theme/     @krate/base-docs-theme - default docs theme
   web/                 the krate.js.org docs site (also a build smoke test)
   create-krate-app/    app scaffolder + templates

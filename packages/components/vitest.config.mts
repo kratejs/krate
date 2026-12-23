@@ -37,6 +37,7 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 60_000,
     environment: 'happy-dom',
+    setupFiles: ['test/jsx-globals.ts'],
     include: ['test/**/*.test.{ts,tsx}'],
   },
 });

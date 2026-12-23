@@ -201,6 +201,12 @@ fn builds_routes_documents_and_site_files() {
     let manifest: serde_json::Value =
         serde_json::from_str(&read(&root, "dist/.krate/manifest.json")).unwrap();
     assert_eq!(manifest["templates"][0]["path"], "/posts/[slug]/");
+    let entry = |path: &str| {
+        let pages = manifest["pages"].as_array().unwrap();
+        pages.iter().find(|p| p["path"] == path).unwrap().clone()
+    };
+    assert_eq!(entry("/posts/first/")["pattern"], "/posts/[slug]");
+    assert!(entry("/").get("pattern").is_none());
     assert_eq!(manifest["statusPages"][0]["status"], 404);
     assert_eq!(manifest["statusPages"][0]["dir"], "/");
 }

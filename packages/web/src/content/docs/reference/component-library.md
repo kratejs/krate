@@ -57,6 +57,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `OTPField` | One-time-password input (other attributes go on the group) | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
 | `PasswordToggleField` | Password input with visibility toggle | `showToggle` |
 | `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
+| `CopyButton` | Copies text and says "Copied" for two seconds (takes only these props) | `value`, `label`, `copiedLabel`, `iconOnly`, `variant`, `size`, `disabled`, `onCopy`, `id`, `class`, `className` |
 
 ## Overlays & navigation
 
@@ -92,6 +93,7 @@ only the props of their own. See [Native attributes](#native-attributes).
 | `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
 | `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
 | `ThemeToggle` | Light, dark or system theme | `variant` (`segmented`, `button`), `label`, `labels`, `storageKey`, `defaultTheme`, `nonce` |
+| `EmptyState` | What a list shows when it has nothing: icon, title, text and an action | `icon`, `title`, `description`, `action`, `id`, `class`, `className` |
 
 ## Zero-JS compound components
 
@@ -621,6 +623,23 @@ of these limits:
   contain-intrinsic-size: auto 56px;
 }
 ```
+
+## Empty state
+
+```tsx
+<EmptyState
+  icon="lucide:inbox"
+  title="No messages"
+  description="New messages show up here."
+  action={<LinkButton href="/new">Write one</LinkButton>}
+/>
+```
+
+## Copy button
+
+`<CopyButton value="npm install" />` copies `value` and shows "Copied", which
+screen readers announce too. With `iconOnly` the `label` becomes the accessible
+name. It also works on plain `http` pages, where browsers have no clipboard API.
 
 ## Not yet included
 

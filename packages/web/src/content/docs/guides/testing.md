@@ -79,10 +79,129 @@ describe("signals", () => {
 });
 ```
 
+## Components that use the router
+
+`mockRouter` from `@krate/runtime/testing` gives `usePathname()`, `useParams()`,
+`useSearchParams()`, `useSelectedLayoutSegment()` and `useRouter()` a route, and
+records navigation instead of loading a page. It needs a DOM environment.
+
+```ts
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { useParams, useRouter } from "@krate/runtime";
+import { mockRouter, type MockRouter } from "@krate/runtime/testing";
+
+let router: MockRouter;
+beforeEach(() => {
+  router = mockRouter({ route: "/blog/[slug]", params: { slug: "hello" } });
+});
+afterEach(() => router.restore());
+
+it("goes to the next post", () => {
+  useRouter().push("/blog/next");
+  expect(router.calls).toEqual([{ method: "push", href: "/blog/next" }]);
+});
+```
+
+| Option or member | Meaning |
+|---|---|
+| `route`, `params` | The route pattern and the values of its dynamic segments; the URL is built from them |
+| `url` | The URL to start at (`"/list?page=2"`). Pass `route` too when the code reads `useParams()` |
+| `calls` | Every `push`, `replace`, `prefetch`, `back`, `forward` and `refresh`, and clicks on same-origin links, in order |
+| `navigate(url, route?)` | Moves to a URL as a finished navigation would |
+| `restore()` | Puts the real router and the previous URL back |
+
+`push` and `replace` also move to the new URL, so the hooks see it.
+
+## Linting
+
+`@krate/eslint-plugin` finds mistakes that type checking misses, such as reading
+a signal without calling it or changing its value in place:
+
+```sh
+npm install -D eslint @krate/eslint-plugin
+```
+
+```js
+// eslint.config.js
+import krate from "@krate/eslint-plugin";
+
+export default [krate.configs.recommended];
+```
+
+ESLint reads only JavaScript files by itself. For TypeScript, add
+[typescript-eslint](https://typescript-eslint.io) (`npm install -D typescript-eslint`):
+
+```js
+// eslint.config.js
+import krate from "@krate/eslint-plugin";
+import tseslint from "typescript-eslint";
+
+export default [
+  {
+    files: ["**/*.{ts,tsx}"],
+    languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true } } },
+  },
+  krate.configs.recommended,
+];
+```
+
+| Rule | Reports |
+|---|---|
+| `@krate/call-signals` | `count + 1` where `count` is a signal, memo or resource. `--fix` writes `count()` |
+| `@krate/no-signal-mutation` | `items().push(x)`, which updates nothing on the page |
+| `@krate/no-async-effect` | An `async` function in `createEffect` or `createMemo`, which stops tracking at the first `await` |
+| `@krate/no-set-in-memo` | A signal set while a memo computes |
+
 ## End-to-end tests
 
-Build the site and serve the output, then run a browser test (Playwright) or
-`curl`/`fetch` assertions against the rendered HTML:
+`@krate/core/playwright` gives [Playwright](https://playwright.dev) a fixture that
+builds the app, serves it on a free port and stops it afterwards:
+
+```sh
+npm install -D @playwright/test
+npx playwright install chromium
+```
+
+```ts
+// e2e/home.spec.ts
+import { expect, test } from "@krate/core/playwright";
+
+test("shows the title", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+});
+```
+
+Run it with `npx playwright test`. `baseURL` is set, so `page.goto("/")` opens the
+app. It is built once per run, and each worker gets its own server. In
+`--ui` mode each worker builds the app itself, so a run has your last change.
+
+Set options in `playwright.config.ts`:
+
+```ts
+import { defineConfig } from "@playwright/test";
+import type { KrateAppOptions } from "@krate/core/playwright";
+
+export default defineConfig<object, { krateOptions: KrateAppOptions }>({
+  testDir: "e2e",
+  use: { krateOptions: { env: { DATABASE_URL: "file:test.db" } } },
+});
+```
+
+| Option | Meaning |
+|---|---|
+| `dir` | The app's folder (default: where Playwright runs) |
+| `build` | `false` serves the existing `dist` |
+| `env` | Extra environment variables for the build and the server |
+
+Projects that need a different `env` at build time need a `dir` of their own: two
+builds of one folder replace each other.
+
+The `krate` fixture has the server's `url`, and `output()` returns what it logged.
+
+Without Playwright, build the site, serve the output and check the HTML with
+`curl` or `fetch`:
 
 ```sh
 krate build

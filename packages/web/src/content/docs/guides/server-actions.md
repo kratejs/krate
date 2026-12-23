@@ -67,7 +67,8 @@ as a native POST target and the page still needs no client React runtime.
 
 - **Without JavaScript**, the browser submits the form to the endpoint. The
   action runs, then the server responds with `303 See Other` back to the form
-  page (or to the action's redirect).
+  page (or to the action's redirect). A form with a file input needs
+  `encType="multipart/form-data"`, or the browser sends only the file names.
 - **With JavaScript**, the runtime intercepts the submit and runs the action
   like React 19: inside an async transition, with
   [`useFormStatus`](#useformstatus) pending state, **without reloading the

@@ -298,6 +298,8 @@ See the [CLI reference](https://krate.js.org/docs/cli/) for every command and fl
 | [`@krate/base-docs-theme`](packages/base-docs-theme/) | The default docs theme |
 | [`@krate/simple-docs-theme`](packages/simple-docs-theme/) | A zero-JS docs theme built on CSS signals |
 | [`@krate/ts-plugin`](packages/ts-plugin/) | TypeScript language service plugin so editors accept tier decorators |
+| [`@krate/tsconfig`](packages/tsconfig/) | Shared TypeScript settings for Krate apps |
+| [`@krate/eslint-plugin`](packages/eslint-plugin/) | ESLint rules for common mistakes, such as reading a signal without calling it |
 | [`create-krate-app`](packages/create-krate-app/) | App scaffolder |
 | [`create-krate-docs`](packages/create-krate-docs/) | Docs-site scaffolder |
 | [`@krate/docs`](packages/docs/) | Optional: the framework docs as Markdown in `node_modules`, for agents without MCP |
@@ -342,6 +344,7 @@ packages/
   auth/ motion/ scroll/ three/ 3d/ konva/    feature packages
   native/ app/         Krate Native (Go module) and its client package
   plugin/ ts-plugin/   plugin types, TS language service plugin
+  tsconfig/ eslint-plugin/                   shared editor and lint setup
   base-docs-theme/ simple-docs-theme/        docs themes
   create-krate-app/ create-krate-docs/       scaffolders
   docs/                @krate/docs, the framework docs as Markdown (generated)

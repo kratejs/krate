@@ -69,6 +69,19 @@ describe('server actions', () => {
     expect(renderToString(jsx(Client, {}))).not.toContain('action=');
   });
 
+  it('of useActionState keep what an inline action captured, and the permalink', () => {
+    const target = (action: unknown, permalink?: string) => {
+      const html = renderToString(jsx('form', { action: useActionState(action, { error: '' }, permalink)[1] }));
+      const url = /action="([^"]+)"/.exec(html)?.[1];
+      return url ? new URL(url.replace(/&amp;/g, '&'), 'http://x').searchParams : undefined;
+    };
+    const save = (actionUrl: string, bound: unknown[]) => Object.assign(() => {}, { actionUrl, $$krateAction: 'a1', $$krateBound: bound });
+    const inline = target(save('/__krate/action/a1?__krate_args=%5B%22k1.X%22%5D', ['k1.X']), '/todos/');
+    expect(JSON.parse(inline!.get('__krate_args')!)).toEqual(['k1.X', { error: '' }]);
+    expect(inline!.get('__krate_return')).toBe('/todos/');
+    expect(target(save('/__krate/action/a1', []), '//evil.example')!.has('__krate_return')).toBe(false);
+    expect(target(save('/__krate/action/a1', ['row-1']))).toBeUndefined();
+  });
 
   it('renders a formAction function as a POST submit endpoint', () => {
     const action = Object.assign(() => {}, {
