@@ -176,10 +176,14 @@ The Go compiler's tests no longer run in CI; run them by hand when you change it
   fill it, pull requests only read it, forks do without, and release builds never
   use it. Use the action in a new Rust job, with the workflow's debug level:
   other flags are other crates.
-- Jobs that build apps keep the icons fetched from the Iconify API between
-  runs (`.github/actions/icon-cache-restore` and `icon-cache-save`, through
-  `KRATE_ICON_CACHE_DIR`), so a rate limited API does not fail them. Add the
-  pair to a new job that builds an app using `<Icon name="set:name">`.
+- Jobs that build apps read their icons from `.github/icons`
+  (`.github/actions/icons`), not from the Iconify API. A job warns about an icon
+  that is missing there: add it. Pair the action with `icons-check` in a new job
+  that builds an app using `<Icon name="set:name">`.
+- Rust, the fuzzer's nightly and its seed, and the Linux image are pinned: a new
+  version is a change of its own, not a surprise in another one. Steps that
+  download something run through `scripts/ci-fetch.sh`, which tries again. Tests
+  never do: fix a test that fails now and then.
 
 `.github/workflows/release.yml` publishes only a commit whose full `rust-ci.yml`
 run passed, and syncs embedded docs before packaging binaries.

@@ -34,6 +34,7 @@ jobs:
   build:
     name: Build
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -44,10 +45,10 @@ jobs:
 
       - name: Install musl toolchain
         if: inputs.name == 'linux-x64-musl'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y musl-tools'
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ inputs.rust_targets }}
 
@@ -74,7 +75,7 @@ jobs:
       # set-version.mjs above rewrites the workspace versions, so the lockfile
       # no longer matches by design.
       - name: Install JS dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build

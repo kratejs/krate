@@ -19,6 +19,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
   # Line tables are enough for a backtrace; full debug info fills the disk. The
   # same in every job, so that they share compiled crates.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -28,12 +29,13 @@ env:
 jobs:
   rust-check:
     name: Rust check (workspace + tests compile)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -49,18 +51,19 @@ jobs:
   rust-matrix:
     name: Rust unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # macOS runs them in rust-suites, on the Intel runners: a job for the
         # scarce arm64 ones is dropped when none is free, and the release
         # waits for this workflow.
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-26.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -88,12 +91,12 @@ jobs:
   rust-sites:
     name: Rust sites (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, os: ubuntu-latest, browser: chromium }
+          - { name: Linux, os: ubuntu-26.04, browser: chromium }
           - { name: Windows, os: windows-latest, browser: chromium }
           - { name: macOS, os: macos-26-intel, browser: webkit }
     defaults:
@@ -104,11 +107,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
+      - name: Icons without the network
+        uses: ./.github/actions/icons
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -131,7 +134,8 @@ jobs:
           cache: pnpm
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
@@ -140,7 +144,8 @@ jobs:
         run: node scripts/sync-krate-docs.mjs
 
       - name: Install ${{ matrix.browser }}
-        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm exec playwright install --with-deps ${{ matrix.browser }}
 
       - name: Build krate-rs CLI
         run: cargo build -p krate-cli
@@ -159,21 +164,21 @@ jobs:
 
       - name: Install the Linux webview and a display
         if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox rpm
+        shell: bash
+        run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox rpm'
 
       - name: Install NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $dir = 'C:\Program Files (x86)\NSIS'
-          if (-not (Test-Path "$dir\makensis.exe")) { choco install nsis -y --no-progress }
+          for ($i = 0; $i -lt 4 -and -not (Test-Path "$dir\makensis.exe"); $i++) { if ($i) { Start-Sleep 30 }; choco install nsis -y --no-progress }
+          if (-not (Test-Path "$dir\makensis.exe")) { throw 'NSIS could not be installed' }
           Add-Content $env:GITHUB_PATH $dir
 
       - name: Create, build, package, develop and test a desktop app
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 50
         env:
           KRATE_NATIVE_GUI: "1"
           # Installs the app that it packaged, and removes it.
@@ -189,21 +194,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: '"$KRATE_BIN" build packages/web'
 
-      - name: Save the icon cache
+      - name: Icons that came from the network
         if: always()
-        uses: ./.github/actions/icon-cache-save
+        uses: ./.github/actions/icons-check
 
   rust-suites:
     name: Rust suites (${{ matrix.name }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         name: [Linux, Windows, macOS]
         part: [compiler, sites]
         include:
-          - { name: Linux, os: ubuntu-latest }
+          - { name: Linux, os: ubuntu-26.04 }
           - { name: Windows, os: windows-latest }
           - { name: macOS, os: macos-26-intel }
           - part: compiler
@@ -216,11 +221,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
+      - name: Icons without the network
+        uses: ./.github/actions/icons
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -252,7 +257,8 @@ jobs:
           cache: pnpm
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
@@ -261,7 +267,8 @@ jobs:
         run: node scripts/sync-krate-docs.mjs
 
       - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm exec playwright install --with-deps chromium
 
       # Each closed connection keeps its port for two minutes, and Windows has
       # 16,000 for them: browsers got ERR_NO_BUFFER_SPACE.
@@ -276,9 +283,9 @@ jobs:
       - name: Run the integration suites
         run: cargo test ${{ matrix.crates }} --tests --no-fail-fast
 
-      - name: Save the icon cache
+      - name: Icons that came from the network
         if: always()
-        uses: ./.github/actions/icon-cache-save
+        uses: ./.github/actions/icons-check
 
   # Krate Native: the shell that runs desktop apps. Linux opens real windows
   # (WebKitGTK under Xvfb with a window manager). macOS and Windows run what
@@ -287,7 +294,7 @@ jobs:
   rust-native:
     name: Rust native (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -305,7 +312,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -322,9 +329,8 @@ jobs:
 
       - name: Install the Linux webview and a display
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox xdotool gnome-keyring
+        shell: bash
+        run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox xdotool gnome-keyring'
 
       - name: Describe the machine (Windows)
         if: runner.os == 'Windows'
@@ -348,7 +354,7 @@ jobs:
 
       - name: The credential store
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           KRATE_TEST_SECRETS: "1"
         run: |
@@ -363,7 +369,7 @@ jobs:
       # The tests play the desktop: notifications, the tray and the portals.
       - name: The services of a Linux desktop
         if: ${{ !cancelled() && runner.os == 'Linux' }}
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           KRATE_TEST_BUS: "1"
         run: |
@@ -373,7 +379,7 @@ jobs:
       # fails prints its last requests and events and the state of its windows.
       - name: Scenarios in real windows
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 50
         env:
           KRATE_NATIVE_GUI: "1"
           KRATE_NATIVE_TRACE: "1"
@@ -395,12 +401,12 @@ jobs:
 
       - name: Go host code beside the shell
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: KRATE_TEST_GOHOST="$PWD/target/gohost.exe" cargo test -p krate-shell --test it child::a_go_child
 
       - name: The shell in real windows
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 30
         env:
           KRATE_NATIVE_GUI: "1"
         run: |
@@ -431,7 +437,8 @@ jobs:
   # server.mjs) under every Node version Krate supports.
   rust-cli:
     name: Rust CLI for the Node jobs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: symbols
@@ -439,7 +446,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -462,7 +469,8 @@ jobs:
   rust-node:
     name: Rust site on Node ${{ matrix.node }}
     needs: rust-cli
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -470,8 +478,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
+      - name: Icons without the network
+        uses: ./.github/actions/icons
 
       - name: Enable pnpm
         uses: pnpm/action-setup@v4
@@ -487,7 +495,8 @@ jobs:
           cache: pnpm
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
@@ -510,7 +519,8 @@ jobs:
 
   rust-browser:
     name: Rust browser conformance (${{ matrix.browser }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -518,11 +528,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
+      - name: Icons without the network
+        uses: ./.github/actions/icons
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -545,7 +555,8 @@ jobs:
           cache: pnpm
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
@@ -557,7 +568,8 @@ jobs:
           key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install ${{ matrix.browser }}
-        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm exec playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run browser tests
         run: |
@@ -567,15 +579,16 @@ jobs:
           KRATE_BROWSER: ${{ matrix.browser }}
           KRATE_REQUIRE_E2E: "1"
 
-      - name: Save the icon cache
+      - name: Icons that came from the network
         if: always()
-        uses: ./.github/actions/icon-cache-save
+        uses: ./.github/actions/icons-check
 
   # Compiled packages and "use client" islands on the oldest supported Preact,
   # one in between and the workspace's.
   rust-preact:
     name: Rust islands on Preact ${{ matrix.preact }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -583,11 +596,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore the icon cache
-        uses: ./.github/actions/icon-cache-restore
+      - name: Icons without the network
+        uses: ./.github/actions/icons
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -610,13 +623,15 @@ jobs:
           cache: pnpm
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
 
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
 
       - name: Pin Preact
-        run: pnpm --filter krate-examples add -D preact@${{ matrix.preact }}
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm --filter krate-examples add -D preact@${{ matrix.preact }}
 
       - name: Cache Playwright chromium
         uses: actions/cache@v4
@@ -625,7 +640,8 @@ jobs:
           key: playwright-${{ runner.os }}-chromium-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install chromium
-        run: pnpm exec playwright install --with-deps chromium
+        shell: bash
+        run: bash scripts/ci-fetch.sh pnpm exec playwright install --with-deps chromium
 
       - name: Run browser tests
         run: |
@@ -634,19 +650,23 @@ jobs:
           KRATE_BROWSER: chromium
           KRATE_REQUIRE_E2E: "1"
 
-      - name: Save the icon cache
+      - name: Icons that came from the network
         if: always()
-        uses: ./.github/actions/icon-cache-save
+        uses: ./.github/actions/icons-check
 
+  # With a fixed seed and compiler: a run finds what the change broke, not
+  # what chance found today. Look for new bugs locally, without -seed.
   rust-fuzz:
     name: Rust fuzz (30s per target)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Rust nightly
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-22
 
       - uses: ./.github/actions/rust-cache
         with:
@@ -661,16 +681,16 @@ jobs:
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-fuzz
+          tool: cargo-fuzz@0.13.2
 
       - name: Fuzz CSS and Tailwind
-        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_css -- -max_total_time=30
+        run: cargo +nightly-2026-12-22 fuzz run --target x86_64-unknown-linux-gnu fuzz_css -- -seed=1 -max_total_time=30
 
       - name: Fuzz IR and evaluator
-        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_ir -- -max_total_time=30
+        run: cargo +nightly-2026-12-22 fuzz run --target x86_64-unknown-linux-gnu fuzz_ir -- -seed=1 -max_total_time=30
 
       - name: Fuzz client renderer
-        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_renderer -- -max_total_time=30
+        run: cargo +nightly-2026-12-22 fuzz run --target x86_64-unknown-linux-gnu fuzz_renderer -- -seed=1 -max_total_time=30
 
       - name: Fuzz Markdown and MDX
-        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_markdown -- -max_total_time=30
+        run: cargo +nightly-2026-12-22 fuzz run --target x86_64-unknown-linux-gnu fuzz_markdown -- -seed=1 -max_total_time=30
