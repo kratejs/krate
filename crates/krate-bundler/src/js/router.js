@@ -339,8 +339,17 @@ function mark(link) {
 }
 const markAll = () => document.querySelectorAll('a[data-krate-link]').forEach(mark);
 
+// `viewTransitions: false` of the site's config, which the document carries.
+const animates = (() => {
+  try {
+    return JSON.parse(document.getElementById('__krate_cfg__').textContent).viewTransitions !== false;
+  } catch {
+    return true;
+  }
+})();
+
 function runMutation(mutate, animate) {
-  if (!animate || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+  if (!animate || !animates || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     mutate();
     return Promise.resolve();
   }

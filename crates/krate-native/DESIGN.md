@@ -392,6 +392,10 @@ system yet.
 
 ### Go's end-to-end tests on the Rust shell (Linux, 2026-12-22)
 
+Since 2026-12-23 they run on apps that the Rust commands build, with `KRATE_E2E_CLI` naming `krate`
+and `KRATE_E2E_SHELL` the shell: all nine in windows and the one in Chromium pass. Only the pages of
+`e2eBuildNativeDev` still come from Go.
+
 Run with `KRATE_E2E_SHELL`, all on one build, which has every SDK area. All ten pass:
 `NativeE2EGUI`, `NativeE2EChromeGUI`, `NativeE2EFilesGUI`, `NativeE2EPageGUI`,
 `NativeE2EViewsGUI`, `NativeE2EMediaGUI`, `NativeE2EProcsGUI`, `NativeE2ESystemGUI`,
