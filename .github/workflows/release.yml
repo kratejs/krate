@@ -17,15 +17,17 @@ on:
   push:
     tags:
       - "v*"
-  # Temporary, for one dry run of this pull request. Remove before merging.
-  pull_request:
-    branches:
-      - rust
   workflow_dispatch:
     inputs:
       version:
         description: The version of the dry run. Nothing is published
         default: 0.0.0-dry.0
+
+# A dry run replaces the one before it on the same branch. A release never
+# cancels another.
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
