@@ -1,0 +1,200 @@
+//! Numbers and text.
+
+use crate::value::Text;
+
+pub fn text(s: &str) -> Text {
+    if s.is_ascii() {
+        Text::Ascii(s.into())
+    } else {
+        Text::Wide(s.encode_utf16().collect())
+    }
+}
+
+/// `Number::toString` for radix 10.
+pub fn number(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        return (n as i64).to_string();
+    }
+    // The shortest digits that read back, as "d.ddde-x".
+    let e = format!("{n:e}");
+    let (digits, exp) = e.split_once('e').unwrap_or((&e, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let (sign, digits) = match digits.strip_prefix('-') {
+        Some(d) => ("-", d),
+        None => ("", digits),
+    };
+    let digits: String = digits.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let point = exp + 1;
+    let body = if (k..=21).contains(&point) {
+        digits + &"0".repeat((point - k) as usize)
+    } else if 0 < point && point <= 21 {
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat(-point as usize))
+    } else {
+        let sign = if exp < 0 { '-' } else { '+' };
+        let rest = if k > 1 {
+            format!(".{}", &digits[1..])
+        } else {
+            String::new()
+        };
+        format!("{}{rest}e{sign}{}", &digits[..1], exp.abs())
+    };
+    format!("{sign}{body}")
+}
+
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `Number(string)`.
+pub fn parse_number(s: &str) -> f64 {
+    let s = s.trim_matches(is_space);
+    if s.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0b", 2),
+        ("0B", 2),
+        ("0o", 8),
+        ("0O", 8),
+    ] {
+        if let Some(d) = s.strip_prefix(prefix) {
+            return u64::from_str_radix(d, radix).map_or(f64::NAN, |n| n as f64);
+        }
+    }
+    match s {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        return f64::NAN;
+    }
+    s.parse().unwrap_or(f64::NAN)
+}
+
+/// The number at the start of a string, for `parseFloat`.
+pub fn parse_float(s: &str) -> f64 {
+    let s = s.trim_start_matches(is_space);
+    let b = s.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    if s[i..].starts_with("Infinity") {
+        return if b[0] == b'-' {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let digits = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let start = i;
+    i = digits(i);
+    let mut any = i > start;
+    if b.get(i) == Some(&b'.') {
+        let j = digits(i + 1);
+        any |= j > i + 1;
+        if any {
+            i = j;
+        }
+    }
+    if !any {
+        return f64::NAN;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        let j = digits(i + 1 + sign);
+        if j > i + 1 + sign {
+            i = j;
+        }
+    }
+    s[..i].trim_end_matches('.').parse().unwrap_or(f64::NAN)
+}
+
+pub fn parse_int(s: &str, radix: u32) -> f64 {
+    let s = s.trim_matches(is_space);
+    let (neg, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
+    let (radix, s) = match (radix, hex) {
+        (0 | 16, Some(h)) => (16, h),
+        (0, None) => (10, s),
+        (r, _) => (r, s),
+    };
+    if !(2..=36).contains(&radix) {
+        return f64::NAN;
+    }
+    let mut n = 0.0;
+    let mut any = false;
+    for c in s.chars() {
+        let Some(d) = c.to_digit(radix) else { break };
+        n = n * radix as f64 + d as f64;
+        any = true;
+    }
+    match (any, neg) {
+        (false, _) => f64::NAN,
+        (true, true) => -n,
+        (true, false) => n,
+    }
+}
+
+pub fn radix(n: f64, radix: u32) -> String {
+    let neg = n < 0.0;
+    let n = n.abs();
+    let mut whole = n.trunc();
+    let mut out = Vec::new();
+    while whole >= 1.0 {
+        out.push(char::from_digit((whole % radix as f64) as u32, radix).unwrap_or('0'));
+        whole = (whole / radix as f64).trunc();
+    }
+    if out.is_empty() {
+        out.push('0');
+    }
+    if neg {
+        out.push('-');
+    }
+    let mut s: String = out.into_iter().rev().collect();
+    let mut frac = n.fract();
+    if frac > 0.0 {
+        s.push('.');
+        for _ in 0..52 {
+            frac *= radix as f64;
+            s.push(char::from_digit(frac as u32, radix).unwrap_or('0'));
+            frac = frac.fract();
+            if frac == 0.0 {
+                break;
+            }
+        }
+    }
+    s
+}

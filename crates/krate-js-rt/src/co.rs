@@ -1,0 +1,380 @@
+//! Async functions and generators.
+//!
+//! The generator turns the body into a Rust `async` block. What the block
+//! would keep across an `await` or `yield` is in `Co::slots` instead, where
+//! the collector sees it: the future itself only holds where it is.
+
+use crate::heap::Tracer;
+use crate::object::{IterState, Kind, Obj};
+use crate::promise::{State, Waiter};
+use crate::rt::{Ctx, Cx, P};
+use crate::value::{R, Thrown, V};
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+pub type Fut<'g> = Pin<Box<dyn Future<Output = R<'g>> + 'g>>;
+pub type Body = for<'g> fn(Cx<'g>, &'g Co<'g>) -> Fut<'g>;
+
+pub fn fut<'g>(f: impl Future<Output = R<'g>> + 'g) -> Fut<'g> {
+    Box::pin(f)
+}
+
+/// Why a body stopped.
+#[derive(Clone, Copy)]
+enum Out<'g> {
+    Nothing,
+    Await(V<'g>),
+    Yield(V<'g>),
+}
+
+/// How it goes on.
+#[derive(Clone, Copy)]
+pub enum In<'g> {
+    Nothing,
+    Value(V<'g>),
+    Throw(V<'g>),
+    /// `generator.return(v)`.
+    Return(V<'g>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Async,
+    Generator,
+    AsyncGenerator,
+}
+
+pub struct Co<'g> {
+    pub slots: Box<[Cell<V<'g>>]>,
+    pub env: Box<[V<'g>]>,
+    pub this: V<'g>,
+    pub args: Box<[V<'g>]>,
+    fut: RefCell<Option<Fut<'g>>>,
+    out: Cell<Out<'g>>,
+    sent: Cell<In<'g>>,
+    is: Is,
+    running: Cell<bool>,
+    done: Cell<bool>,
+    /// The promise of an async function.
+    result: Cell<Option<&'g Obj<'g>>>,
+    /// Calls of an async generator that wait for their turn.
+    queue: RefCell<std::collections::VecDeque<(In<'g>, &'g Obj<'g>)>>,
+}
+
+struct Pause<'c, 'g>(&'c Co<'g>, bool);
+impl<'g> Future for Pause<'_, 'g> {
+    type Output = In<'g>;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<In<'g>> {
+        if self.1 {
+            return Poll::Ready(self.0.sent.replace(In::Nothing));
+        }
+        self.1 = true;
+        Poll::Pending
+    }
+}
+
+impl<'g> Co<'g> {
+    #[inline]
+    pub fn s(&self, i: usize) -> V<'g> {
+        self.slots[i].get()
+    }
+    #[inline]
+    pub fn set(&self, i: usize, v: V<'g>) {
+        self.slots[i].set(v);
+    }
+
+    /// `await v`.
+    pub async fn wait(&self, cx: Cx<'g>, v: V<'g>) -> R<'g> {
+        self.out.set(Out::Await(v));
+        match Pause(self, false).await {
+            In::Throw(e) => cx.throw(e),
+            In::Value(v) | In::Return(v) => Ok(v),
+            In::Nothing => Ok(V::Undef),
+        }
+    }
+
+    /// `yield v`; the error is a `return` the caller asked for.
+    pub async fn give(&self, cx: Cx<'g>, v: V<'g>) -> Result<R<'g>, V<'g>> {
+        self.out.set(Out::Yield(v));
+        match Pause(self, false).await {
+            In::Throw(e) => Ok(cx.throw(e)),
+            In::Return(v) => Err(v),
+            In::Value(v) => Ok(Ok(v)),
+            In::Nothing => Ok(Ok(V::Undef)),
+        }
+    }
+
+    pub fn trace(&self, t: &mut Tracer<'g>) {
+        self.slots.iter().for_each(|s| t.value(s.get()));
+        self.env
+            .iter()
+            .chain(self.args.iter())
+            .for_each(|v| t.value(*v));
+        t.value(self.this);
+        if let Out::Await(v) | Out::Yield(v) = self.out.get() {
+            t.value(v);
+        }
+        if let In::Value(v) | In::Throw(v) | In::Return(v) = self.sent.get() {
+            t.value(v);
+        }
+        if let Some(p) = self.result.get() {
+            t.obj(p);
+        }
+        for (i, p) in self.queue.borrow().iter() {
+            if let In::Value(v) | In::Throw(v) | In::Return(v) = i {
+                t.value(*v);
+            }
+            t.obj(p);
+        }
+    }
+
+    /// Runs until the next stop; `None` when it stopped, else the result.
+    fn turn(&self, cx: Cx<'g>, with: In<'g>) -> Option<R<'g>> {
+        self.sent.set(with);
+        self.out.set(Out::Nothing);
+        let Some(mut fut) = self.fut.take() else {
+            return Some(Ok(V::Undef));
+        };
+        self.running.set(true);
+        let poll = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        self.running.set(false);
+        let _ = cx;
+        match poll {
+            Poll::Pending => {
+                *self.fut.borrow_mut() = Some(fut);
+                None
+            }
+            Poll::Ready(r) => {
+                self.done.set(true);
+                Some(r)
+            }
+        }
+    }
+}
+
+impl<'g> Ctx<'g> {
+    fn co(
+        &'g self,
+        is: Is,
+        p: P,
+        slots: usize,
+        env: &[V<'g>],
+        this: V<'g>,
+        args: &[V<'g>],
+        body: Body,
+    ) -> &'g Obj<'g> {
+        let o = self.alloc(
+            p,
+            Kind::Co(Box::new(Co {
+                slots: vec![Cell::new(V::Undef); slots].into(),
+                env: env.into(),
+                this,
+                args: args.into(),
+                fut: RefCell::new(None),
+                out: Cell::new(Out::Nothing),
+                sent: Cell::new(In::Nothing),
+                is,
+                running: Cell::new(false),
+                done: Cell::new(false),
+                result: Cell::new(None),
+                queue: RefCell::default(),
+            })),
+        );
+        if let Kind::Co(co) = &o.kind {
+            *co.fut.borrow_mut() = Some(body(self, co));
+        }
+        o
+    }
+
+    /// Calls an async function.
+    pub fn start_async(
+        &'g self,
+        slots: usize,
+        env: &[V<'g>],
+        this: V<'g>,
+        args: &[V<'g>],
+        body: Body,
+    ) -> R<'g> {
+        let o = self.co(Is::Async, P::Object, slots, env, this, args, body);
+        let p = self.promise();
+        if let Kind::Co(co) = &o.kind {
+            co.result.set(Some(p));
+        }
+        self.advance(o, In::Nothing);
+        Ok(V::Obj(p))
+    }
+
+    pub fn start_generator(
+        &'g self,
+        slots: usize,
+        env: &[V<'g>],
+        this: V<'g>,
+        args: &[V<'g>],
+        body: Body,
+    ) -> R<'g> {
+        Ok(V::Obj(self.co(
+            Is::Generator,
+            P::Generator,
+            slots,
+            env,
+            this,
+            args,
+            body,
+        )))
+    }
+
+    pub fn start_async_generator(
+        &'g self,
+        slots: usize,
+        env: &[V<'g>],
+        this: V<'g>,
+        args: &[V<'g>],
+        body: Body,
+    ) -> R<'g> {
+        Ok(V::Obj(self.co(
+            Is::AsyncGenerator,
+            P::AsyncGenerator,
+            slots,
+            env,
+            this,
+            args,
+            body,
+        )))
+    }
+
+    pub(crate) fn resume(&'g self, o: &'g Obj<'g>, r: Result<V<'g>, V<'g>>) {
+        self.advance(
+            o,
+            match r {
+                Ok(v) => In::Value(v),
+                Err(e) => In::Throw(e),
+            },
+        );
+    }
+
+    /// Runs an async body to its next `await`, `yield` or end.
+    fn advance(&'g self, o: &'g Obj<'g>, with: In<'g>) {
+        let Kind::Co(co) = &o.kind else { return };
+        let r = co.turn(self, with);
+        match (r, co.out.get()) {
+            (None, Out::Await(v)) => {
+                let p = self.promise_of(v);
+                self.wait_for(p, Waiter::Co(o));
+            }
+            (None, Out::Yield(v)) => {
+                if let Some((_, p)) = co.queue.borrow_mut().pop_front() {
+                    self.resolve(p, self.iter_result(v, false));
+                }
+                self.next_call(o);
+            }
+            (None, Out::Nothing) => {}
+            (Some(r), _) => {
+                let r = r.map_err(|Thrown| self.caught());
+                let to = match co.is {
+                    Is::Async => co.result.get(),
+                    _ => co.queue.borrow_mut().pop_front().map(|q| q.1),
+                };
+                if let Some(p) = to {
+                    match r {
+                        Ok(v) if co.is == Is::Async => self.resolve(p, v),
+                        Ok(v) => self.resolve(p, self.iter_result(v, true)),
+                        Err(e) => self.settle(p, State::Failed(e)),
+                    }
+                }
+                if co.is == Is::AsyncGenerator {
+                    self.next_call(o);
+                }
+            }
+        }
+    }
+
+    /// The next waiting call of an async generator.
+    fn next_call(&'g self, o: &'g Obj<'g>) {
+        let Kind::Co(co) = &o.kind else { return };
+        while let Some((with, p)) = { co.queue.borrow().front().copied() } {
+            if !co.done.get() {
+                return self.advance(o, with);
+            }
+            co.queue.borrow_mut().pop_front();
+            match with {
+                In::Throw(e) => self.settle(p, State::Failed(e)),
+                In::Return(v) => self.resolve(p, self.iter_result(v, true)),
+                _ => self.resolve(p, self.iter_result(V::Undef, true)),
+            }
+        }
+    }
+
+    pub fn iter_result(&'g self, v: V<'g>, done: bool) -> V<'g> {
+        let o = self.object();
+        self.add(o, self.names.value, v, crate::object::DEFAULT);
+        self.add(o, self.names.done, V::Bool(done), crate::object::DEFAULT);
+        V::Obj(o)
+    }
+
+    /// `next`, `throw` and `return` of both kinds of generator.
+    pub fn generator_call(&'g self, this: V<'g>, with: In<'g>) -> R<'g> {
+        let V::Obj(o) = this else {
+            return self.type_error("not a generator");
+        };
+        let Kind::Co(co) = &o.kind else {
+            return self.type_error("not a generator");
+        };
+        if co.is == Is::AsyncGenerator {
+            let p = self.promise();
+            let idle = co.queue.borrow().is_empty() && !co.running.get();
+            co.queue.borrow_mut().push_back((with, p));
+            if idle {
+                self.next_call(o);
+            }
+            return Ok(V::Obj(p));
+        }
+        if co.running.get() {
+            return self.type_error("Generator is already running");
+        }
+        if co.done.get() {
+            return match with {
+                In::Throw(e) => self.throw(e),
+                In::Return(v) => Ok(self.iter_result(v, true)),
+                _ => Ok(self.iter_result(V::Undef, true)),
+            };
+        }
+        let r = co.turn(self, with);
+        match (r, co.out.get()) {
+            (Some(r), _) => Ok(self.iter_result(r?, true)),
+            (None, Out::Yield(v) | Out::Await(v)) => Ok(self.iter_result(v, false)),
+            (None, Out::Nothing) => Ok(self.iter_result(V::Undef, true)),
+        }
+    }
+
+    /// The iterator object of `yield*`.
+    pub fn sync_iter(&'g self, v: V<'g>) -> R<'g> {
+        let f = self.get_atom(v, self.names.iterator)?;
+        self.call(f, v, &[])
+    }
+
+    /// Whether `for await` goes through a sync iterable.
+    pub fn is_steps(&'g self, v: V<'g>) -> bool {
+        matches!(
+            v,
+            V::Obj(Obj {
+                kind: Kind::Iter(_),
+                ..
+            })
+        )
+    }
+
+    /// The iteration of `for await` and `yield*`.
+    pub fn async_iter(&'g self, v: V<'g>) -> R<'g> {
+        let f = self.get_atom(v, self.names.async_iterator)?;
+        if !f.nullish() {
+            return self.call(f, v, &[]);
+        }
+        let it = self.iter(v)?;
+        Ok(self.iter_object(it))
+    }
+}
+
+/// So that `IterState` stays in one place for generated code.
+pub type Steps<'g> = IterState<'g>;

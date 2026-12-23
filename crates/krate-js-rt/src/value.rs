@@ -1,0 +1,330 @@
+//! Values and strings.
+
+use crate::heap::{Trace, Tracer};
+use crate::object::Obj;
+use std::borrow::Cow;
+use std::cell::Cell;
+
+/// A name of a property: a string or a symbol, as a number.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Atom(pub u32);
+
+impl Atom {
+    pub const SYMBOL: u32 = 1 << 31;
+    /// Names of private members, which no reflection shows.
+    pub const PRIVATE: u32 = 1 << 30;
+    pub fn is_symbol(self) -> bool {
+        self.0 & Self::SYMBOL != 0
+    }
+    pub fn is_private(self) -> bool {
+        self.0 & Self::PRIVATE != 0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum V<'g> {
+    #[default]
+    Undef,
+    /// A binding before its declaration ran, and a hole of an array.
+    Empty,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(&'g JsStr),
+    Sym(Atom),
+    Obj(&'g Obj<'g>),
+    /// A captured variable, only in the environment of a function.
+    Cell(&'g VarCell<'g>),
+}
+
+/// An exception is on its way; `Ctx::exc` has it.
+#[derive(Clone, Copy, Debug)]
+pub struct Thrown;
+
+pub type R<'g, T = V<'g>> = Result<T, Thrown>;
+
+pub struct VarCell<'g> {
+    pub mark: Cell<bool>,
+    pub v: Cell<V<'g>>,
+}
+
+impl<'g> Trace<'g> for VarCell<'g> {
+    fn mark(&self) -> &Cell<bool> {
+        &self.mark
+    }
+    fn trace(&self, t: &mut Tracer<'g>) {
+        t.value(self.v.get());
+    }
+}
+
+pub enum Text {
+    /// Only ASCII, so that a byte is a code unit.
+    Ascii(Box<str>),
+    Wide(Box<[u16]>),
+}
+
+pub struct JsStr {
+    pub mark: Cell<bool>,
+    /// The atom of the string, 0 when it is not known to have one.
+    pub atom: Cell<u32>,
+    pub text: Text,
+}
+
+impl<'g> Trace<'g> for JsStr {
+    fn mark(&self) -> &Cell<bool> {
+        &self.mark
+    }
+    fn trace(&self, _: &mut Tracer<'g>) {}
+}
+
+impl JsStr {
+    pub fn new(text: Text) -> Self {
+        JsStr {
+            mark: Cell::new(false),
+            atom: Cell::new(0),
+            text,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.text {
+            Text::Ascii(s) => s.len(),
+            Text::Wide(s) => s.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn unit(&self, i: usize) -> Option<u16> {
+        match &self.text {
+            Text::Ascii(s) => s.as_bytes().get(i).map(|b| *b as u16),
+            Text::Wide(s) => s.get(i).copied(),
+        }
+    }
+
+    /// As UTF-8; lone surrogates are replaced.
+    pub fn utf8(&self) -> Cow<'_, str> {
+        match &self.text {
+            Text::Ascii(s) => Cow::Borrowed(s),
+            Text::Wide(s) => Cow::Owned(String::from_utf16_lossy(s)),
+        }
+    }
+
+    pub fn units(&self) -> Cow<'_, [u16]> {
+        match &self.text {
+            Text::Ascii(s) => Cow::Owned(s.bytes().map(u16::from).collect()),
+            Text::Wide(s) => Cow::Borrowed(s),
+        }
+    }
+
+    pub fn ascii(&self) -> Option<&str> {
+        match &self.text {
+            Text::Ascii(s) => Some(s),
+            Text::Wide(_) => None,
+        }
+    }
+
+    pub fn same(&self, other: &JsStr) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        match (&self.text, &other.text) {
+            (Text::Ascii(a), Text::Ascii(b)) => a == b,
+            (Text::Wide(a), Text::Wide(b)) => a == b,
+            // Wide text always has a unit outside ASCII.
+            _ => false,
+        }
+    }
+
+    pub fn order(&self, other: &JsStr) -> std::cmp::Ordering {
+        match (&self.text, &other.text) {
+            (Text::Ascii(a), Text::Ascii(b)) => a.cmp(b),
+            _ => self.units().cmp(&other.units()),
+        }
+    }
+}
+
+/// Collects a string from pieces.
+#[derive(Default)]
+pub struct Builder {
+    ascii: String,
+    wide: Vec<u16>,
+}
+
+impl Builder {
+    pub fn str(&mut self, s: &str) {
+        if self.wide.is_empty() && s.is_ascii() {
+            self.ascii.push_str(s);
+        } else {
+            self.widen();
+            self.wide.extend(s.encode_utf16());
+        }
+    }
+
+    pub fn js(&mut self, s: &JsStr) {
+        match &s.text {
+            Text::Ascii(t) => self.str(t),
+            Text::Wide(t) => self.units(t),
+        }
+    }
+
+    pub fn units(&mut self, u: &[u16]) {
+        if self.wide.is_empty() && u.iter().all(|u| *u < 128) {
+            self.ascii.extend(u.iter().map(|u| *u as u8 as char));
+        } else {
+            self.widen();
+            self.wide.extend_from_slice(u);
+        }
+    }
+
+    fn widen(&mut self) {
+        if self.wide.is_empty() {
+            self.wide = self.ascii.bytes().map(u16::from).collect();
+            self.ascii.clear();
+        }
+    }
+
+    pub fn finish(self) -> Text {
+        if self.wide.is_empty() {
+            Text::Ascii(self.ascii.into_boxed_str())
+        } else if self.wide.iter().all(|u| *u < 128) {
+            Text::Ascii(self.wide.iter().map(|u| *u as u8 as char).collect())
+        } else {
+            Text::Wide(self.wide.into_boxed_slice())
+        }
+    }
+}
+
+impl<'g> V<'g> {
+    pub fn truthy(self) -> bool {
+        match self {
+            V::Undef | V::Null | V::Empty | V::Cell(_) => false,
+            V::Bool(b) => b,
+            V::Num(n) => n != 0.0 && !n.is_nan(),
+            V::Str(s) => !s.is_empty(),
+            V::Sym(_) | V::Obj(_) => true,
+        }
+    }
+
+    pub fn nullish(self) -> bool {
+        matches!(self, V::Undef | V::Null | V::Empty)
+    }
+
+    pub fn obj(self) -> Option<&'g Obj<'g>> {
+        match self {
+            V::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// A hole reads as undefined.
+    pub fn solid(self) -> V<'g> {
+        match self {
+            V::Empty => V::Undef,
+            v => v,
+        }
+    }
+
+    pub fn strict_eq(self, other: V<'g>) -> bool {
+        match (self, other) {
+            (V::Num(a), V::Num(b)) => a == b,
+            (V::Str(a), V::Str(b)) => a.same(b),
+            (V::Obj(a), V::Obj(b)) => std::ptr::eq(a, b),
+            (V::Bool(a), V::Bool(b)) => a == b,
+            (V::Sym(a), V::Sym(b)) => a == b,
+            (V::Undef, V::Undef) | (V::Null, V::Null) => true,
+            _ => false,
+        }
+    }
+
+    /// `Object.is`.
+    pub fn same_value(self, other: V<'g>) -> bool {
+        match (self, other) {
+            (V::Num(a), V::Num(b)) => {
+                if a.is_nan() {
+                    b.is_nan()
+                } else {
+                    a == b && a.is_sign_negative() == b.is_sign_negative()
+                }
+            }
+            (a, b) => a.strict_eq(b),
+        }
+    }
+
+    /// The equality of `includes`, `Map` and `Set`.
+    pub fn same_value_zero(self, other: V<'g>) -> bool {
+        match (self, other) {
+            (V::Num(a), V::Num(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (a, b) => a.strict_eq(b),
+        }
+    }
+}
+
+/// A value as the key of a hash table.
+#[derive(Clone, Copy)]
+pub struct HashKey<'g>(pub V<'g>);
+
+impl PartialEq for HashKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_value_zero(other.0)
+    }
+}
+impl Eq for HashKey<'_> {}
+impl std::hash::Hash for HashKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match self.0 {
+            V::Num(n) => h.write_u64(if n == 0.0 {
+                0
+            } else if n.is_nan() {
+                1
+            } else {
+                n.to_bits()
+            }),
+            V::Str(s) => match &s.text {
+                Text::Ascii(t) => h.write(t.as_bytes()),
+                Text::Wide(t) => t.iter().for_each(|u| h.write_u16(*u)),
+            },
+            V::Obj(o) => h.write_usize(std::ptr::from_ref(o) as usize),
+            V::Sym(a) => h.write_u32(a.0),
+            V::Bool(b) => h.write_u8(b as u8),
+            V::Null => h.write_u8(2),
+            _ => h.write_u8(3),
+        }
+    }
+}
+
+/// A multiplicative hasher: the keys are pointers, numbers and short names.
+#[derive(Default, Clone, Copy)]
+pub struct Fast(u64);
+impl std::hash::Hasher for Fast {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for c in bytes.chunks(8) {
+            let mut b = [0; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.write_u64(u64::from_le_bytes(b));
+        }
+        self.write_u64(bytes.len() as u64);
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(n as u64);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+pub type FastBuild = std::hash::BuildHasherDefault<Fast>;
+pub type FastMap<K, T> = std::collections::HashMap<K, T, FastBuild>;

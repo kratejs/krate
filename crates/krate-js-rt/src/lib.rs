@@ -1,0 +1,52 @@
+//! Trial: what page scripts compiled to Rust run on.
+//!
+//! Values are `Copy` references into a heap that is marked and swept between
+//! tasks (`heap`). Objects have shapes and compiled property accesses have
+//! inline caches (`object`). Async functions and generators are Rust futures
+//! whose variables live in the heap (`co`).
+
+pub mod builtins;
+pub mod co;
+#[cfg(feature = "dom")]
+pub mod dom;
+pub mod heap;
+pub mod object;
+pub mod ops;
+pub mod promise;
+pub mod rt;
+pub mod text;
+pub mod value;
+
+pub use heap::Vm;
+pub use rt::{Ctx, Cx};
+pub use value::{Atom, R, Thrown, V};
+
+/// What generated code imports.
+pub mod gen_prelude {
+    pub use crate::co::{Co, Fut, fut};
+    pub use crate::object::{Ic, IterState, Obj};
+    pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, arg, cell, rest};
+    pub use crate::value::{R, Thrown, V};
+
+    /// What a block that catches ends with.
+    #[derive(Clone, Copy)]
+    pub enum Flow<'g> {
+        Next,
+        Throw,
+        Return(V<'g>),
+        /// Leaves for the numbered target of the function.
+        Jump(u32),
+    }
+
+    /// `?` inside a `try` block.
+    #[macro_export]
+    macro_rules! t {
+        ($l:lifetime, $e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(_) => break $l $crate::gen_prelude::Flow::Throw,
+            }
+        };
+    }
+    pub use crate::t;
+}

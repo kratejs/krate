@@ -1,0 +1,24 @@
+[package]
+name = "krate-js-rt"
+description = "Trial: what compiled page scripts run on, values, objects, built-ins and a DOM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The DOM objects over krate-doc.
+dom = ["dep:krate-doc", "dep:blitz-dom", "dep:url"]
+
+[dependencies]
+# Regular expressions with the semantics of ECMAScript.
+regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
+# Properties and captured variables inside their object; the style engine has it.
+smallvec = "1"
+krate-doc = { workspace = true, optional = true }
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, optional = true }
+url = { version = "2", optional = true }

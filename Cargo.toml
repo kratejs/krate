@@ -28,6 +28,8 @@ members = [
   "crates/krate-native-renderer",
   "crates/krate-soft",
   "crates/krate-native-shell",
+  "crates/krate-native-logic",
+  "crates/krate-js-rt",
   "crates/krate-cli",
 ]
 

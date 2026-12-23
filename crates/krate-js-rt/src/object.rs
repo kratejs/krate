@@ -1,0 +1,1274 @@
+//! Objects: shapes, slots and inline caches.
+
+use crate::heap::{Trace, Tracer};
+use crate::rt::{Cx, FnInfo};
+use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
+use smallvec::SmallVec;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+
+/// The values of properties. Few objects have more than three.
+pub type Slots<'g> = SmallVec<[V<'g>; 3]>;
+
+pub const W: u8 = 1;
+pub const E: u8 = 2;
+pub const C: u8 = 4;
+/// The slot holds an accessor pair.
+pub const ACC: u8 = 8;
+pub const DEFAULT: u8 = W | E | C;
+/// Of methods of built-ins and classes.
+pub const HIDDEN: u8 = W | C;
+
+/// More properties than this and the object keeps its own table.
+const SHARED: usize = 48;
+
+static SHAPE_ID: AtomicU32 = AtomicU32::new(1);
+fn next_id() -> u32 {
+    // Reused only after 4 billion shapes.
+    SHAPE_ID.fetch_add(1, Relaxed).max(1)
+}
+
+/// The names of the slots of objects, shared by objects that got the same
+/// properties in the same order.
+pub struct Shape<'g> {
+    pub mark: Cell<bool>,
+    pub id: Cell<u32>,
+    pub parent: Option<&'g Shape<'g>>,
+    pub proto: Option<&'g Obj<'g>>,
+    props: RefCell<Vec<(Atom, u8)>>,
+    /// Set for a table that belongs to one object and changes in place.
+    dict: Option<RefCell<FastMap<Atom, u32>>>,
+    next: RefCell<Vec<(Atom, u8, &'g Shape<'g>)>>,
+}
+
+impl<'g> Trace<'g> for Shape<'g> {
+    fn mark(&self) -> &Cell<bool> {
+        &self.mark
+    }
+    fn trace(&self, _: &mut Tracer<'g>) {}
+}
+
+impl<'g> Shape<'g> {
+    pub fn root(proto: Option<&'g Obj<'g>>) -> Self {
+        Self::make(None, proto, Vec::new(), None)
+    }
+
+    fn make(
+        parent: Option<&'g Shape<'g>>,
+        proto: Option<&'g Obj<'g>>,
+        props: Vec<(Atom, u8)>,
+        dict: Option<FastMap<Atom, u32>>,
+    ) -> Self {
+        Shape {
+            mark: Cell::new(false),
+            id: Cell::new(next_id()),
+            parent,
+            proto,
+            props: RefCell::new(props),
+            dict: dict.map(RefCell::new),
+            next: RefCell::default(),
+        }
+    }
+
+    #[inline]
+    pub fn find(&self, a: Atom) -> Option<(usize, u8)> {
+        if let Some(d) = &self.dict {
+            let i = *d.borrow().get(&a)? as usize;
+            return Some((i, self.props.borrow()[i].1));
+        }
+        let props = self.props.borrow();
+        let i = props.iter().position(|p| p.0 == a)?;
+        Some((i, props[i].1))
+    }
+
+    /// Forgets shapes nothing uses. Called while the marks are set.
+    pub fn sweep_next(&self) {
+        if self.mark.get() {
+            self.next.borrow_mut().retain(|n| n.2.mark.get());
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Table<'g> {
+    index: FastMap<HashKey<'g>, usize>,
+    /// Sequence number, key and value, in order of insertion; `None` marks
+    /// a removed one.
+    entries: Vec<(u64, Option<(V<'g>, V<'g>)>)>,
+    seq: u64,
+}
+
+impl<'g> Table<'g> {
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+    pub fn get(&self, k: V<'g>) -> Option<V<'g>> {
+        let i = *self.index.get(&HashKey(k))?;
+        self.entries[i].1.map(|e| e.1)
+    }
+    pub fn has(&self, k: V<'g>) -> bool {
+        self.index.contains_key(&HashKey(k))
+    }
+    pub fn set(&mut self, k: V<'g>, v: V<'g>) {
+        let k = if let V::Num(0.0) = k { V::Num(0.0) } else { k };
+        match self.index.entry(HashKey(k)) {
+            std::collections::hash_map::Entry::Occupied(e) => {
+                self.entries[*e.get()].1 = Some((k, v));
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(self.entries.len());
+                self.seq += 1;
+                self.entries.push((self.seq, Some((k, v))));
+            }
+        }
+    }
+    pub fn delete(&mut self, k: V<'g>) -> bool {
+        let Some(i) = self.index.remove(&HashKey(k)) else {
+            return false;
+        };
+        self.entries[i].1 = None;
+        if i + 1 == self.entries.len() {
+            self.entries.pop();
+        } else if self.entries.len() > 16 && self.entries.len() > self.index.len() * 2 {
+            // Iterators find their place again by sequence number.
+            self.entries.retain(|e| e.1.is_some());
+            for (i, e) in self.entries.iter().enumerate() {
+                if let Some((k, _)) = e.1 {
+                    self.index.insert(HashKey(k), i);
+                }
+            }
+        }
+        true
+    }
+    pub fn clear(&mut self) {
+        self.index.clear();
+        self.entries.clear();
+    }
+    /// The entry after the one with the number `last`, which was at `pos - 1`.
+    pub fn after(&self, pos: &mut usize, last: &mut u64) -> Option<(V<'g>, V<'g>)> {
+        if *last != 0 && self.entries.get(pos.wrapping_sub(1)).map(|e| e.0) != Some(*last) {
+            *pos = self.entries.partition_point(|e| e.0 <= *last);
+        }
+        while let Some(e) = self.entries.get(*pos) {
+            *pos += 1;
+            *last = e.0;
+            if e.1.is_some() {
+                return e.1;
+            }
+        }
+        None
+    }
+    pub fn entries(&self) -> impl Iterator<Item = (V<'g>, V<'g>)> + '_ {
+        self.entries.iter().filter_map(|e| e.1)
+    }
+}
+
+/// What a typed array holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Elem {
+    I8,
+    U8,
+    Clamped,
+    I16,
+    U16,
+    I32,
+    U32,
+    F32,
+    F64,
+}
+
+impl Elem {
+    pub fn keep(self, n: f64) -> f64 {
+        let i = crate::ops::to_int32(n);
+        match self {
+            Elem::I8 => i as i8 as f64,
+            Elem::U8 => i as u8 as f64,
+            Elem::Clamped => n.clamp(0.0, 255.0).round_ties_even().max(0.0),
+            Elem::I16 => i as i16 as f64,
+            Elem::U16 => i as u16 as f64,
+            Elem::I32 => i as f64,
+            Elem::U32 => i as u32 as f64,
+            Elem::F32 => n as f32 as f64,
+            Elem::F64 => n,
+        }
+    }
+}
+
+pub struct Func<'g> {
+    pub info: &'static FnInfo,
+    pub env: SmallVec<[V<'g>; 2]>,
+    /// What `super` looks in.
+    pub home: Cell<Option<&'g Obj<'g>>>,
+    /// Sets the fields of an instance of a class.
+    pub fields: Cell<Option<&'g Obj<'g>>>,
+    pub name: Cell<Option<&'g JsStr>>,
+}
+
+pub struct Regex {
+    pub re: std::rc::Rc<regress::Regex>,
+    pub source: String,
+    pub flags: String,
+}
+
+/// Where an iteration is.
+pub enum IterState<'g> {
+    Array(&'g Obj<'g>, usize, u8),
+    Table(&'g Obj<'g>, usize, u64, u8),
+    Str(&'g JsStr, usize),
+    /// A list made for the iteration.
+    List(Vec<V<'g>>, usize),
+    /// Any object with `next`.
+    Js(&'g Obj<'g>, V<'g>),
+    Matches(&'g Obj<'g>, &'g JsStr),
+}
+
+/// What an object is besides its properties.
+pub enum Kind<'g> {
+    Plain,
+    Array(RefCell<Vec<V<'g>>>),
+    Func(Func<'g>),
+    Accessor(V<'g>, V<'g>),
+    Map(RefCell<Table<'g>>),
+    Set(RefCell<Table<'g>>),
+    /// `WeakMap` and `WeakSet`.
+    Weak(RefCell<FastMap<HashKey<'g>, V<'g>>>),
+    Promise(crate::promise::Promise<'g>),
+    Error,
+    Regex(Box<Regex>),
+    Date(Cell<f64>),
+    Iter(RefCell<IterState<'g>>),
+    Proxy(&'g Obj<'g>, &'g Obj<'g>),
+    /// A primitive in an object.
+    Boxed(V<'g>),
+    Co(Box<crate::co::Co<'g>>),
+    /// A typed array. The numbers are kept as they read; there is no buffer
+    /// to share in this trial.
+    Typed(Elem, RefCell<Vec<f64>>),
+    /// The namespace of a module: names and where they are.
+    Module(&'g crate::rt::Module<'g>, &'static [(&'static str, usize)]),
+    #[cfg(feature = "dom")]
+    Host(crate::dom::HostKind<'g>),
+}
+
+pub struct Obj<'g> {
+    pub mark: Cell<bool>,
+    /// Is the prototype of something: changes to it end the caches.
+    pub is_proto: Cell<bool>,
+    pub fixed: Cell<bool>,
+    pub shape: Cell<&'g Shape<'g>>,
+    pub slots: RefCell<Slots<'g>>,
+    pub kind: Kind<'g>,
+}
+
+impl<'g> Trace<'g> for Obj<'g> {
+    fn mark(&self) -> &Cell<bool> {
+        &self.mark
+    }
+
+    fn trace(&self, t: &mut Tracer<'g>) {
+        t.shape(self.shape.get());
+        for v in self.slots.borrow().iter() {
+            t.value(*v);
+        }
+        match &self.kind {
+            Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Typed(..) => {}
+            // The module itself is a root.
+            Kind::Module(..) => {}
+            Kind::Array(a) => a.borrow().iter().for_each(|v| t.value(*v)),
+            Kind::Func(f) => {
+                f.env.iter().for_each(|v| t.value(*v));
+                [f.home.get(), f.fields.get()]
+                    .into_iter()
+                    .flatten()
+                    .for_each(|o| t.obj(o));
+                if let Some(n) = f.name.get() {
+                    t.str(n);
+                }
+            }
+            Kind::Accessor(g, s) => {
+                t.value(*g);
+                t.value(*s);
+            }
+            Kind::Map(m) | Kind::Set(m) => {
+                for (k, v) in m.borrow().entries() {
+                    t.value(k);
+                    t.value(v);
+                }
+            }
+            // The tracer visits these when it knows which keys live.
+            Kind::Weak(_) => {}
+            Kind::Promise(p) => p.trace(t),
+            Kind::Iter(i) => match &*i.borrow() {
+                IterState::Array(o, ..) | IterState::Table(o, ..) => t.obj(o),
+                IterState::Str(s, _) => t.str(s),
+                IterState::List(l, _) => l.iter().for_each(|v| t.value(*v)),
+                IterState::Js(o, n) => {
+                    t.obj(o);
+                    t.value(*n);
+                }
+                IterState::Matches(o, s) => {
+                    t.obj(o);
+                    t.str(s);
+                }
+            },
+            Kind::Proxy(a, b) => {
+                t.obj(a);
+                t.obj(b);
+            }
+            Kind::Boxed(v) => t.value(*v),
+            Kind::Co(c) => c.trace(t),
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => h.trace(t),
+        }
+    }
+}
+
+impl<'g> Obj<'g> {
+    pub fn new(shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> Self {
+        Obj {
+            mark: Cell::new(false),
+            is_proto: Cell::new(false),
+            fixed: Cell::new(false),
+            shape: Cell::new(shape),
+            slots: RefCell::new(slots),
+            kind,
+        }
+    }
+
+    pub fn array(&self) -> Option<&RefCell<Vec<V<'g>>>> {
+        match &self.kind {
+            Kind::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn func(&self) -> Option<&Func<'g>> {
+        match &self.kind {
+            Kind::Func(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// Marks the values of living keys; whether that marked something.
+    pub fn trace_weak(&self, t: &mut Tracer<'g>) -> bool {
+        let Kind::Weak(w) = &self.kind else {
+            return false;
+        };
+        let mut any = false;
+        for (k, v) in w.borrow().iter() {
+            if let (V::Obj(k), V::Obj(v)) = (k.0, v) {
+                if k.mark.get() && !v.mark.get() {
+                    t.obj(v);
+                    any = true;
+                }
+            } else if let V::Str(s) = v {
+                s.mark.set(true);
+            }
+        }
+        any
+    }
+
+    pub fn sweep_weak(&self) {
+        if let Kind::Weak(w) = &self.kind {
+            w.borrow_mut()
+                .retain(|k, _| k.0.obj().is_some_and(|k| k.mark.get()));
+        }
+    }
+
+    pub fn proto(&self) -> Option<&'g Obj<'g>> {
+        self.shape.get().proto
+    }
+
+    fn slot(&self, i: usize) -> V<'g> {
+        self.slots.borrow().get(i).copied().unwrap_or_default()
+    }
+}
+
+/// One place in compiled code that names a property.
+pub struct Ic(AtomicU64, AtomicU32);
+const DEPTH: u32 = 24;
+const IS_ACC: u32 = 1 << 27;
+const ABSENT: u32 = 1 << 28;
+const FAR: u32 = 7 << DEPTH | ABSENT;
+
+impl Ic {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Ic(AtomicU64::new(0), AtomicU32::new(0))
+    }
+    fn put(&self, shape: u32, info: u32, epoch: u32) {
+        self.1.store(epoch, Relaxed);
+        self.0.store((shape as u64) << 32 | info as u64, Relaxed);
+    }
+}
+
+/// A property as an object has it.
+#[derive(Clone, Copy)]
+pub enum Prop<'g> {
+    Data(V<'g>, u8),
+    Acc(V<'g>, V<'g>, u8),
+}
+
+impl<'g> Prop<'g> {
+    pub fn flags(&self) -> u8 {
+        match self {
+            Prop::Data(_, f) | Prop::Acc(_, _, f) => *f,
+        }
+    }
+}
+
+impl<'g> crate::rt::Ctx<'g> {
+    /// The object that has the properties of a value.
+    pub fn base(&'g self, v: V<'g>, name: impl Fn() -> String) -> R<'g, &'g Obj<'g>> {
+        use crate::rt::P;
+        Ok(match v {
+            V::Obj(o) => o,
+            V::Str(_) => self.proto(P::String),
+            V::Num(_) => self.proto(P::Number),
+            V::Bool(_) => self.proto(P::Boolean),
+            V::Sym(_) => self.proto(P::Symbol),
+            V::Null => {
+                return self.type_error(&format!(
+                    "Cannot read properties of null (reading '{}')",
+                    name()
+                ));
+            }
+            _ => {
+                return self.type_error(&format!(
+                    "Cannot read properties of undefined (reading '{}')",
+                    name()
+                ));
+            }
+        })
+    }
+
+    /// `v.name`, from a place with a cache.
+    pub fn get(&'g self, v: V<'g>, a: Atom, ic: &Ic) -> R<'g> {
+        let o = match v {
+            V::Obj(o) => o,
+            v => self.base(v, || self.atom_name(a))?,
+        };
+        let key = ic.0.load(Relaxed);
+        if (key >> 32) as u32 == o.shape.get().id.get() {
+            let info = key as u32;
+            if info & FAR == 0 {
+                let x = o.slot((info & 0xff_ffff) as usize);
+                if info & IS_ACC == 0 {
+                    return Ok(x);
+                }
+                return self.call_getter(x, v);
+            }
+            if ic.1.load(Relaxed) == self.epoch.get() {
+                if info & ABSENT != 0 {
+                    return Ok(V::Undef);
+                }
+                let mut at = o;
+                for _ in 0..(info >> DEPTH & 7) {
+                    match at.proto() {
+                        Some(p) => at = p,
+                        None => return Ok(V::Undef),
+                    }
+                }
+                let x = at.slot((info & 0xff_ffff) as usize);
+                if info & IS_ACC == 0 {
+                    return Ok(x);
+                }
+                return self.call_getter(x, v);
+            }
+        }
+        self.get_far(v, o, a, ic)
+    }
+
+    /// A place that sees more shapes than its cache holds asks the cache all
+    /// places share.
+    fn get_far(&'g self, v: V<'g>, o: &'g Obj<'g>, a: Atom, ic: &Ic) -> R<'g> {
+        let id = o.shape.get().id.get();
+        let (shape, name, info, epoch) = self.shared[Self::shared_at(id, a)].get();
+        if shape == id && name == a.0 && epoch == self.epoch.get() {
+            if info & ABSENT != 0 {
+                return Ok(V::Undef);
+            }
+            let mut at = o;
+            for _ in 0..(info >> DEPTH & 7) {
+                match at.proto() {
+                    Some(p) => at = p,
+                    None => return Ok(V::Undef),
+                }
+            }
+            let x = at.slot((info & 0xff_ffff) as usize);
+            return if info & IS_ACC == 0 {
+                Ok(x)
+            } else {
+                self.call_getter(x, v)
+            };
+        }
+        self.get_slow(v, o, a, Some(ic))
+    }
+
+    fn shared_at(shape: u32, a: Atom) -> usize {
+        (shape.wrapping_mul(0x9e37_79b1) ^ a.0.wrapping_mul(0x85eb_ca6b)) as usize >> 7 & 1023
+    }
+
+    fn remember(&self, ic: &Ic, shape: u32, a: Atom, info: u32) {
+        ic.put(shape, info, self.epoch.get());
+        self.shared[Self::shared_at(shape, a)].set((shape, a.0, info, self.epoch.get()));
+    }
+
+    /// `v.name` of a name that is only known now.
+    pub fn get_atom(&'g self, v: V<'g>, a: Atom) -> R<'g> {
+        let o = self.base(v, || self.atom_name(a))?;
+        self.get_slow(v, o, a, None)
+    }
+
+    fn call_getter(&'g self, pair: V<'g>, this: V<'g>) -> R<'g> {
+        match pair {
+            V::Obj(Obj {
+                kind: Kind::Accessor(get, _),
+                ..
+            }) if !get.nullish() => self.call(*get, this, &[]),
+            _ => Ok(V::Undef),
+        }
+    }
+
+    fn get_slow(&'g self, v: V<'g>, base: &'g Obj<'g>, a: Atom, ic: Option<&Ic>) -> R<'g> {
+        if let (V::Str(s), true) = (v, !a.is_symbol()) {
+            if a == self.names.length {
+                return Ok(V::Num(s.len() as f64));
+            }
+            if let Some(i) = self.atom_index(a) {
+                return Ok(s.unit(i).map_or(V::Undef, |u| self.unit_str(u)));
+            }
+        }
+        let mut o = base;
+        let mut depth = 0;
+        let mut plain = true;
+        loop {
+            if o.is_exotic() {
+                if let Kind::Proxy(target, handler) = &o.kind {
+                    let trap = self.get_named(V::Obj(handler), "get")?;
+                    if trap.nullish() {
+                        return self.get_atom(V::Obj(target), a);
+                    }
+                    let key = self.atom_value(a);
+                    return self.call(trap, V::Obj(handler), &[V::Obj(target), key, v]);
+                }
+                if let Some(p) = self.exotic_own(o, a)? {
+                    return match p {
+                        Prop::Data(x, _) => Ok(x),
+                        Prop::Acc(g, _, _) if !g.nullish() => self.call(g, v, &[]),
+                        Prop::Acc(..) => Ok(V::Undef),
+                    };
+                }
+                // Objects whose names are not in a shape have no cache.
+                plain &= !o.is_open() && self.place(a).is_none();
+            }
+            let shape = o.shape.get();
+            if let Some((slot, flags)) = shape.find(a) {
+                let x = o.slot(slot);
+                let acc = flags & ACC != 0;
+                if let (Some(ic), true) = (ic, plain && depth < 7 && slot < 1 << 24) {
+                    let info = slot as u32 | (depth as u32) << DEPTH | if acc { IS_ACC } else { 0 };
+                    self.remember(ic, base.shape.get().id.get(), a, info);
+                }
+                return if acc { self.call_getter(x, v) } else { Ok(x) };
+            }
+            match shape.proto {
+                Some(p) => {
+                    o = p;
+                    depth += 1;
+                }
+                None => {
+                    if let (Some(ic), true) = (ic, plain) {
+                        // A string has no shape of its own: its length is
+                        // looked at before the cache only in the slow path.
+                        if v.obj().is_some() {
+                            self.remember(ic, base.shape.get().id.get(), a, ABSENT);
+                        }
+                    }
+                    return Ok(V::Undef);
+                }
+            }
+        }
+    }
+
+    /// `v.name = x`.
+    pub fn set(&'g self, v: V<'g>, a: Atom, x: V<'g>, ic: &Ic) -> R<'g, ()> {
+        if let V::Obj(o) = v {
+            let key = ic.0.load(Relaxed);
+            if (key >> 32) as u32 == o.shape.get().id.get() {
+                let info = key as u32;
+                if info & (FAR | IS_ACC) == 0 {
+                    o.slots.borrow_mut()[(info & 0xff_ffff) as usize] = x;
+                    return Ok(());
+                }
+                // A setter of the prototype, as every property of a node is.
+                if info & IS_ACC != 0 && ic.1.load(Relaxed) == self.epoch.get() {
+                    let mut at = o;
+                    for _ in 0..(info >> DEPTH & 7) {
+                        match at.proto() {
+                            Some(p) => at = p,
+                            None => break,
+                        }
+                    }
+                    let pair = at.slot((info & 0xff_ffff) as usize);
+                    return self.call_setter(pair, v, x, a);
+                }
+            }
+        }
+        self.set_slow(v, a, x, Some(ic))
+    }
+
+    pub fn set_atom(&'g self, v: V<'g>, a: Atom, x: V<'g>) -> R<'g, ()> {
+        self.set_slow(v, a, x, None)
+    }
+
+    fn call_setter(&'g self, pair: V<'g>, this: V<'g>, x: V<'g>, a: Atom) -> R<'g, ()> {
+        match pair {
+            V::Obj(Obj {
+                kind: Kind::Accessor(_, set),
+                ..
+            }) if !set.nullish() => self.call(*set, this, &[x]).map(drop),
+            _ => self.type_error(&format!(
+                "Cannot set property {} of an object which has only a getter",
+                self.atom_name(a)
+            )),
+        }
+    }
+
+    fn set_slow(&'g self, v: V<'g>, a: Atom, x: V<'g>, ic: Option<&Ic>) -> R<'g, ()> {
+        let V::Obj(o) = v else {
+            if v.nullish() {
+                return self.type_error(&format!(
+                    "Cannot set properties of {} (setting '{}')",
+                    if matches!(v, V::Null) {
+                        "null"
+                    } else {
+                        "undefined"
+                    },
+                    self.atom_name(a)
+                ));
+            }
+            return Ok(());
+        };
+        // A name the object and its prototypes are known not to have: an
+        // object that a constructor fills.
+        let id = o.shape.get().id.get();
+        let known = self.shared[Self::shared_at(id, a)].get();
+        if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed.get() {
+            self.add(o, a, x, DEFAULT);
+            return Ok(());
+        }
+        let mut at = o;
+        let mut depth = 0;
+        let mut plain = true;
+        loop {
+            if at.is_exotic() {
+                if let Kind::Proxy(target, handler) = &at.kind {
+                    let trap = self.get_named(V::Obj(handler), "set")?;
+                    if trap.nullish() {
+                        return self.set_atom(V::Obj(target), a, x);
+                    }
+                    let key = self.atom_value(a);
+                    let ok = self.call(trap, V::Obj(handler), &[V::Obj(target), key, x, v])?;
+                    if !ok.truthy() {
+                        return self.type_error("'set' on proxy: trap returned falsish");
+                    }
+                    return Ok(());
+                }
+                if self.exotic_set(at, a, x)? {
+                    return Ok(());
+                }
+                plain &= !at.is_open() && self.place(a).is_none();
+            }
+            if let Some((slot, flags)) = at.shape.get().find(a) {
+                let cache = |info: u32| {
+                    if let (Some(ic), true) = (ic, plain && depth < 7 && slot < 1 << 24) {
+                        ic.put(o.shape.get().id.get(), slot as u32 | info, self.epoch.get());
+                    }
+                };
+                if flags & ACC != 0 {
+                    cache((depth as u32) << DEPTH | IS_ACC);
+                    return self.call_setter(at.slot(slot), v, x, a);
+                }
+                if flags & W == 0 {
+                    return self.type_error(&format!(
+                        "Cannot assign to read only property '{}' of object",
+                        self.atom_name(a)
+                    ));
+                }
+                if depth == 0 {
+                    cache(0);
+                    o.slots.borrow_mut()[slot] = x;
+                    return Ok(());
+                }
+                break;
+            }
+            match at.proto() {
+                Some(p) => {
+                    at = p;
+                    depth += 1;
+                }
+                None => break,
+            }
+        }
+        if plain && at.proto().is_none() {
+            self.shared[Self::shared_at(id, a)].set((id, a.0, ABSENT, self.epoch.get()));
+        }
+        if o.fixed.get() {
+            return self.type_error(&format!(
+                "Cannot add property {}, object is not extensible",
+                self.atom_name(a)
+            ));
+        }
+        self.add(o, a, x, DEFAULT);
+        Ok(())
+    }
+
+    /// Adds a property the object does not have.
+    pub fn add(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>, flags: u8) {
+        if o.is_proto.get() {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+        }
+        let shape = o.shape.get();
+        if let Some(d) = &shape.dict {
+            let mut props = shape.props.borrow_mut();
+            d.borrow_mut().insert(a, props.len() as u32);
+            props.push((a, flags));
+            shape.id.set(next_id());
+        } else if shape.props.borrow().len() >= SHARED {
+            self.own_shape(o, shape.proto);
+            return self.add(o, a, x, flags);
+        } else {
+            o.shape.set(self.next_shape(shape, a, flags));
+        }
+        o.slots.borrow_mut().push(x);
+    }
+
+    /// The shape after adding `a`.
+    pub fn next_shape(&'g self, shape: &'g Shape<'g>, a: Atom, flags: u8) -> &'g Shape<'g> {
+        if let Some(n) = shape
+            .next
+            .borrow()
+            .iter()
+            .find(|n| n.0 == a && n.1 == flags)
+        {
+            return n.2;
+        }
+        let mut props = Vec::with_capacity(shape.props.borrow().len() + 1);
+        props.extend_from_slice(&shape.props.borrow());
+        props.push((a, flags));
+        let next = self
+            .pools
+            .shapes
+            .alloc(Shape::make(Some(shape), shape.proto, props, None));
+        shape.next.borrow_mut().push((a, flags, next));
+        next
+    }
+
+    /// Gives the object a table of its own.
+    fn own_shape(&'g self, o: &'g Obj<'g>, proto: Option<&'g Obj<'g>>) {
+        let props = o.shape.get().props.borrow().clone();
+        let dict = props
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.0, i as u32))
+            .collect();
+        if let Some(p) = proto {
+            p.is_proto.set(true);
+        }
+        o.shape.set(
+            self.pools
+                .shapes
+                .alloc(Shape::make(None, proto, props, Some(dict))),
+        );
+    }
+
+    pub fn set_proto(&'g self, o: &'g Obj<'g>, proto: Option<&'g Obj<'g>>) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+        self.own_shape(o, proto);
+    }
+
+    /// Defines or redefines an own property.
+    pub fn define(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>, flags: u8) {
+        if flags & ACC == 0 && o.is_exotic() && matches!(self.exotic_set(o, a, x), Ok(true)) {
+            return;
+        }
+        match o.shape.get().find(a) {
+            None => self.add(o, a, x, flags),
+            Some((slot, old)) => {
+                if old != flags {
+                    if o.shape.get().dict.is_none() {
+                        self.own_shape(o, o.proto());
+                    }
+                    let shape = o.shape.get();
+                    shape.props.borrow_mut()[slot].1 = flags;
+                    shape.id.set(next_id());
+                }
+                if o.is_proto.get() {
+                    self.epoch.set(self.epoch.get().wrapping_add(1));
+                }
+                o.slots.borrow_mut()[slot] = x;
+            }
+        }
+    }
+
+    /// Defines a getter, a setter or both, keeping the other half.
+    pub fn define_acc(
+        &'g self,
+        o: &'g Obj<'g>,
+        a: Atom,
+        get: Option<V<'g>>,
+        set: Option<V<'g>>,
+        flags: u8,
+    ) {
+        let (mut g, mut s) = (V::Undef, V::Undef);
+        if let Some((slot, f)) = o.shape.get().find(a) {
+            if f & ACC != 0 {
+                if let V::Obj(Obj {
+                    kind: Kind::Accessor(og, os),
+                    ..
+                }) = o.slot(slot)
+                {
+                    (g, s) = (*og, *os);
+                }
+            }
+        }
+        let pair = self.alloc(None, Kind::Accessor(get.unwrap_or(g), set.unwrap_or(s)));
+        self.define(o, a, V::Obj(pair), flags & (E | C) | ACC);
+    }
+
+    pub fn delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
+        if let Kind::Proxy(target, handler) = &o.kind {
+            let trap = self.get_named(V::Obj(handler), "deleteProperty")?;
+            if trap.nullish() {
+                return self.delete(target, a);
+            }
+            return Ok(self
+                .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
+                .truthy());
+        }
+        if o.is_exotic() {
+            if let Some(done) = self.exotic_delete(o, a)? {
+                return Ok(done);
+            }
+        }
+        let Some((slot, flags)) = o.shape.get().find(a) else {
+            return Ok(true);
+        };
+        if flags & C == 0 {
+            return self.type_error(&format!("Cannot delete property '{}'", self.atom_name(a)));
+        }
+        if o.is_proto.get() {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+        }
+        // A new table without the property; the slots move up.
+        let mut props = o.shape.get().props.borrow().clone();
+        props.remove(slot);
+        o.slots.borrow_mut().remove(slot);
+        let dict = props
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.0, i as u32))
+            .collect();
+        o.shape.set(
+            self.pools
+                .shapes
+                .alloc(Shape::make(None, o.proto(), props, Some(dict))),
+        );
+        Ok(true)
+    }
+
+    pub fn own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
+        if let Kind::Proxy(target, handler) = &o.kind {
+            let trap = self.get_named(V::Obj(handler), "getOwnPropertyDescriptor")?;
+            if trap.nullish() {
+                return self.own(target, a);
+            }
+            let d = self.call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?;
+            return match d {
+                V::Obj(d) => self.read_descriptor(d).map(Some),
+                _ => Ok(None),
+            };
+        }
+        if o.is_exotic() {
+            if let Some(p) = self.exotic_own(o, a)? {
+                return Ok(Some(p));
+            }
+        }
+        Ok(o.shape
+            .get()
+            .find(a)
+            .map(|(slot, flags)| match o.slot(slot) {
+                V::Obj(Obj {
+                    kind: Kind::Accessor(g, s),
+                    ..
+                }) if flags & ACC != 0 => Prop::Acc(*g, *s, flags),
+                x => Prop::Data(x, flags),
+            }))
+    }
+
+    pub fn has(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
+        let mut at = Some(o);
+        while let Some(o) = at {
+            if let Kind::Proxy(target, handler) = &o.kind {
+                let trap = self.get_named(V::Obj(handler), "has")?;
+                if trap.nullish() {
+                    return self.has(target, a);
+                }
+                return Ok(self
+                    .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
+                    .truthy());
+            }
+            if self.own(o, a)?.is_some() {
+                return Ok(true);
+            }
+            at = o.proto();
+        }
+        Ok(false)
+    }
+
+    /// The own names in the order of the language, without private ones.
+    pub fn own_keys(&'g self, o: &'g Obj<'g>) -> R<'g, Vec<Atom>> {
+        if let Kind::Proxy(target, handler) = &o.kind {
+            let trap = self.get_named(V::Obj(handler), "ownKeys")?;
+            if trap.nullish() {
+                return self.own_keys(target);
+            }
+            let list = self.call(trap, V::Obj(handler), &[V::Obj(target)])?;
+            return self
+                .list(list)?
+                .into_iter()
+                .map(|k| self.to_key(k))
+                .collect();
+        }
+        let mut keys = self.exotic_keys(o);
+        let named = keys.len();
+        keys.extend(
+            o.shape
+                .get()
+                .props
+                .borrow()
+                .iter()
+                .map(|p| p.0)
+                .filter(|a| !a.is_private()),
+        );
+        let rest = &mut keys[named..];
+        let any = rest
+            .iter()
+            .any(|a| !a.is_symbol() && self.atom_index(*a).is_some());
+        if any || rest.iter().any(|a| a.is_symbol()) {
+            rest.sort_by_key(|a| match () {
+                _ if a.is_symbol() => (2, 0),
+                _ => self.atom_index(*a).map_or((1, 0), |i| (0, i)),
+            });
+        }
+        Ok(keys)
+    }
+
+    /// The names `Object.keys` gives.
+    pub fn enum_keys(&'g self, o: &'g Obj<'g>) -> R<'g, Vec<Atom>> {
+        let mut out = Vec::new();
+        for a in self.own_keys(o)? {
+            if !a.is_symbol() && self.own(o, a)?.is_some_and(|p| p.flags() & E != 0) {
+                out.push(a);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads a property descriptor object.
+    pub fn read_descriptor(&'g self, d: &'g Obj<'g>) -> R<'g, Prop<'g>> {
+        let mut flags = 0;
+        for (name, bit) in [("enumerable", E), ("configurable", C), ("writable", W)] {
+            if self.get_named(V::Obj(d), name)?.truthy() {
+                flags |= bit;
+            }
+        }
+        let (get, set) = (
+            self.get_named(V::Obj(d), "get")?,
+            self.get_named(V::Obj(d), "set")?,
+        );
+        if self.has(d, self.atom("get"))? || self.has(d, self.atom("set"))? {
+            return Ok(Prop::Acc(get, set, flags & !W | ACC));
+        }
+        Ok(Prop::Data(self.get_named(V::Obj(d), "value")?, flags))
+    }
+}
+
+impl<'g> Obj<'g> {
+    /// Has own properties that are not in its shape.
+    pub fn is_exotic(&self) -> bool {
+        match &self.kind {
+            Kind::Array(_)
+            | Kind::Func(_)
+            | Kind::Proxy(..)
+            | Kind::Typed(..)
+            | Kind::Module(..) => true,
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => h.exotic(),
+            _ => false,
+        }
+    }
+
+    /// Any name may be one of those properties, so lookups are not cached.
+    fn is_open(&self) -> bool {
+        match &self.kind {
+            Kind::Proxy(..) | Kind::Module(..) => true,
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => h.exotic(),
+            _ => false,
+        }
+    }
+}
+
+impl<'g> crate::rt::Ctx<'g> {
+    /// The place of a name in an array, when it is one.
+    fn place(&'g self, a: Atom) -> Option<usize> {
+        if a.is_symbol() {
+            None
+        } else {
+            self.atom_index(a)
+        }
+    }
+
+    fn exotic_own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
+        Ok(match &o.kind {
+            Kind::Array(items) => {
+                if a == self.names.length {
+                    return Ok(Some(Prop::Data(V::Num(items.borrow().len() as f64), W)));
+                }
+                self.place(a).and_then(|i| match items.borrow().get(i) {
+                    None | Some(V::Empty) => None,
+                    Some(v) => Some(Prop::Data(*v, if o.fixed.get() { E } else { DEFAULT })),
+                })
+            }
+            Kind::Typed(_, b) => {
+                if a == self.names.length {
+                    return Ok(Some(Prop::Data(V::Num(b.borrow().len() as f64), 0)));
+                }
+                self.place(a)
+                    .and_then(|i| b.borrow().get(i).map(|b| Prop::Data(V::Num(*b), W | E)))
+            }
+            Kind::Func(f) => {
+                if o.shape.get().find(a).is_some() {
+                    return Ok(None);
+                }
+                if a == self.names.prototype && f.info.kind.has_prototype() {
+                    let p = self.object();
+                    if !f.info.kind.is_generator() {
+                        self.define(p, self.names.constructor, V::Obj(o), HIDDEN);
+                    }
+                    self.add(o, a, V::Obj(p), W);
+                    return Ok(None);
+                }
+                if a == self.names.name {
+                    let n = f.name.get().map_or_else(|| self.str(f.info.name), V::Str);
+                    return Ok(Some(Prop::Data(n, C)));
+                }
+                if a == self.names.length {
+                    return Ok(Some(Prop::Data(V::Num(f.info.len as f64), C)));
+                }
+                None
+            }
+            Kind::Module(m, exports) => {
+                let name = self.atom_name(a);
+                exports
+                    .iter()
+                    .find(|e| e.0 == name)
+                    .map(|e| Prop::Data(m.vars[e.1].get(), W | E))
+            }
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => self.host_own(o, h, a)?.map(|v| Prop::Data(v, DEFAULT)),
+            _ => None,
+        })
+    }
+
+    /// Whether the write was to one of the own properties outside the shape.
+    fn exotic_set(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> R<'g, bool> {
+        match &o.kind {
+            Kind::Array(items) => {
+                if a == self.names.length {
+                    let n = self.to_num(x)? as usize;
+                    items.borrow_mut().resize(n, V::Empty);
+                    return Ok(true);
+                }
+                let Some(i) = self.place(a) else {
+                    return Ok(false);
+                };
+                self.put(o, i, x)?;
+                Ok(true)
+            }
+            Kind::Typed(e, b) => {
+                let Some(i) = self.place(a) else {
+                    return Ok(false);
+                };
+                let n = self.to_num(x)?;
+                if let Some(b) = b.borrow_mut().get_mut(i) {
+                    *b = e.keep(n);
+                }
+                Ok(true)
+            }
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => self.host_set(o, h, a, x),
+            _ => Ok(false),
+        }
+    }
+
+    /// Writes an element of an array.
+    pub fn put(&'g self, o: &'g Obj<'g>, i: usize, x: V<'g>) -> R<'g, ()> {
+        if o.fixed.get() {
+            return self.type_error("Cannot assign to an element of a frozen array");
+        }
+        if let Some(items) = o.array() {
+            let mut items = items.borrow_mut();
+            if i < items.len() {
+                items[i] = x;
+            } else if i == items.len() {
+                items.push(x);
+            } else if i < items.len() + (1 << 26) {
+                items.resize(i, V::Empty);
+                items.push(x);
+            } else {
+                drop(items);
+                return self.range_error("Invalid array length");
+            }
+        }
+        Ok(())
+    }
+
+    fn exotic_delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<bool>> {
+        match &o.kind {
+            Kind::Array(items) => {
+                let Some(i) = self.place(a) else {
+                    return Ok(None);
+                };
+                if let Some(x) = items.borrow_mut().get_mut(i) {
+                    *x = V::Empty;
+                }
+                Ok(Some(true))
+            }
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => self.host_delete(o, h, a),
+            _ => Ok(None),
+        }
+    }
+
+    fn exotic_keys(&'g self, o: &'g Obj<'g>) -> Vec<Atom> {
+        match &o.kind {
+            Kind::Array(items) => {
+                let live: Vec<usize> = items
+                    .borrow()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| !matches!(v, V::Empty))
+                    .map(|(i, _)| i)
+                    .collect();
+                live.into_iter()
+                    .map(|i| self.index_atom(i))
+                    .chain([self.names.length])
+                    .collect()
+            }
+            Kind::Module(_, exports) => exports.iter().map(|e| self.atom(e.0)).collect(),
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => self.host_keys(o, h),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// `v[k]` and `v[k] = x`.
+impl<'g> crate::rt::Ctx<'g> {
+    pub fn index(&'g self, v: V<'g>, k: V<'g>) -> R<'g> {
+        if let (V::Obj(o), V::Num(n)) = (v, k) {
+            if let Kind::Array(items) = &o.kind {
+                let i = n as usize;
+                if i as f64 == n {
+                    if let Some(x) = items.borrow().get(i) {
+                        if !matches!(x, V::Empty) {
+                            return Ok(*x);
+                        }
+                    }
+                }
+            }
+            if let Kind::Typed(_, items) = &o.kind {
+                let x = if n >= 0.0 && n.fract() == 0.0 {
+                    items.borrow().get(n as usize).copied()
+                } else {
+                    None
+                };
+                return Ok(x.map_or(V::Undef, V::Num));
+            }
+            #[cfg(feature = "dom")]
+            if let Kind::Host(h) = &o.kind {
+                if let Some(x) = self.host_index(h, n) {
+                    return Ok(x);
+                }
+            }
+        }
+        if let (V::Str(s), V::Num(n)) = (v, k) {
+            if n >= 0.0 && n.fract() == 0.0 {
+                return Ok(s.unit(n as usize).map_or(V::Undef, |u| self.unit_str(u)));
+            }
+        }
+        if v.nullish() {
+            return self.base(v, || self.show(k)).map(V::Obj);
+        }
+        let a = self.to_key(k)?;
+        self.get_atom(v, a)
+    }
+
+    pub fn set_index(&'g self, v: V<'g>, k: V<'g>, x: V<'g>) -> R<'g, ()> {
+        if let (V::Obj(o), V::Num(n)) = (v, k) {
+            if let Kind::Array(_) = &o.kind {
+                if n >= 0.0 && n.fract() == 0.0 {
+                    return self.put(o, n as usize, x);
+                }
+            }
+            if let Kind::Typed(e, items) = &o.kind {
+                let x = e.keep(self.to_num(x)?);
+                if let (true, Some(at)) = (
+                    n >= 0.0 && n.fract() == 0.0,
+                    items.borrow_mut().get_mut(n as usize),
+                ) {
+                    *at = x;
+                }
+                return Ok(());
+            }
+        }
+        let a = self.to_key(k)?;
+        self.set_atom(v, a, x)
+    }
+}
+
+/// For `Cx` users that need the type.
+pub type Object<'g> = &'g Obj<'g>;
+pub fn object_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g Obj<'g>> {
+    match v {
+        V::Obj(o) => Ok(o),
+        _ => cx.type_error("not an object"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        // Every object of a page has these.
+        assert_eq!(size_of::<V<'_>>(), 16);
+        assert_eq!(size_of::<R<'_>>(), 16);
+        println!(
+            "object {} kind {} func {} co {} promise {}",
+            size_of::<Obj<'_>>(),
+            size_of::<Kind<'_>>(),
+            size_of::<Func<'_>>(),
+            size_of::<crate::co::Co<'_>>(),
+            size_of::<crate::promise::Promise<'_>>()
+        );
+        assert!(size_of::<Obj<'_>>() <= 168, "{}", size_of::<Obj<'_>>());
+    }
+}

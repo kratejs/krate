@@ -1,0 +1,68 @@
+//! The compiler over the language cases: `tests/js` has what Node prints next
+//! to each, and `tools` of the trial runs the compiled ones against it.
+
+use krate_native_logic::compile::{Exports, Output, compile, exports};
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
+use std::collections::HashMap;
+
+fn rust(source: &str) -> Output {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let s = SemanticBuilder::new()
+        .build(&parsed.program)
+        .semantic
+        .into_scoping();
+    let e: HashMap<String, Exports> = [(
+        "m.js".to_string(),
+        exports(&parsed.program, &s, "crate".to_string()),
+    )]
+    .into();
+    compile(&parsed.program, &s, source, "m.js", &e)
+}
+
+#[test]
+fn language_cases_compile_whole() {
+    for (name, source) in [
+        ("language", include_str!("../js/language.js")),
+        ("builtins", include_str!("../js/builtins.js")),
+        ("async", include_str!("../js/async.js")),
+    ] {
+        let o = rust(source);
+        assert!(o.unsupported.is_empty(), "{name}: {:?}", o.unsupported);
+        assert!(!o.code.contains("unsafe"));
+    }
+}
+
+#[test]
+fn functions_of_the_module_are_called_directly() {
+    let o = rust("function f(a) { return a } export const x = f(1);");
+    assert!(
+        o.code.contains("f1(cx, &[], V::Undef, &[V::Num(1.0f64)])"),
+        "{}",
+        o.code
+    );
+    let o = rust("function f(a) { return a } f = null; export const x = f(1);");
+    assert!(!o.code.contains("f1(cx, &[], V::Undef"), "{}", o.code);
+}
+
+#[test]
+fn captures_are_copied_unless_they_change() {
+    let o = rust("export function f(a) { return () => a }");
+    assert!(o.code.contains("return Ok(env[0])"), "{}", o.code);
+    let o = rust("export function f(a) { a = 1; return () => a }");
+    assert!(
+        o.code.contains("return Ok(cell(env[0]).v.get())"),
+        "{}",
+        o.code
+    );
+}
+
+#[test]
+fn what_is_not_compiled_is_said() {
+    let o = rust("export const x = 1n;");
+    assert_eq!(o.unsupported.len(), 1);
+}

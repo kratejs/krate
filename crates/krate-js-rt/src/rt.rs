@@ -1,0 +1,1126 @@
+//! The realm: names, prototypes, calls, errors and modules.
+
+use crate::heap::{Pools, Tracer};
+use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots, W};
+use crate::value::*;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+pub type Cx<'g> = &'g Ctx<'g>;
+/// A compiled or built-in function: environment, `this`, arguments.
+pub type Code = for<'g> fn(Cx<'g>, &[V<'g>], V<'g>, &[V<'g>]) -> R<'g>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FnKind {
+    Function,
+    /// Arrow functions, methods, async functions and most built-ins.
+    Arrow,
+    Class,
+    Derived,
+    /// A built-in constructor: makes the object itself.
+    Ctor,
+    Generator,
+}
+
+impl FnKind {
+    pub fn has_prototype(self) -> bool {
+        !matches!(self, FnKind::Arrow)
+    }
+    pub fn is_generator(self) -> bool {
+        self == FnKind::Generator
+    }
+}
+
+pub struct FnInfo {
+    pub name: &'static str,
+    pub code: Code,
+    pub len: u8,
+    pub kind: FnKind,
+}
+
+impl FnInfo {
+    pub const fn new(name: &'static str, code: Code, len: u8, kind: FnKind) -> Self {
+        FnInfo {
+            name,
+            code,
+            len,
+            kind,
+        }
+    }
+}
+
+/// Built-in prototypes, by number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(usize)]
+pub enum P {
+    Object,
+    Function,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Symbol,
+    Error,
+    TypeError,
+    RangeError,
+    ReferenceError,
+    SyntaxError,
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    Promise,
+    RegExp,
+    Date,
+    Iterator,
+    Generator,
+    AsyncGenerator,
+    Bytes,
+    #[cfg(feature = "dom")]
+    Host(crate::dom::H),
+}
+const BUILTINS: usize = 23;
+
+impl P {
+    pub fn at(self) -> usize {
+        match self {
+            #[cfg(feature = "dom")]
+            P::Host(h) => BUILTINS + h as usize,
+            P::Object => 0,
+            P::Function => 1,
+            P::Array => 2,
+            P::String => 3,
+            P::Number => 4,
+            P::Boolean => 5,
+            P::Symbol => 6,
+            P::Error => 7,
+            P::TypeError => 8,
+            P::RangeError => 9,
+            P::ReferenceError => 10,
+            P::SyntaxError => 11,
+            P::Map => 12,
+            P::Set => 13,
+            P::WeakMap => 14,
+            P::WeakSet => 15,
+            P::Promise => 16,
+            P::RegExp => 17,
+            P::Date => 18,
+            P::Iterator => 19,
+            P::Generator => 20,
+            P::AsyncGenerator => 21,
+            P::Bytes => 22,
+        }
+    }
+}
+
+/// Names the runtime itself asks for.
+pub struct Names {
+    pub length: Atom,
+    pub prototype: Atom,
+    pub constructor: Atom,
+    pub name: Atom,
+    pub next: Atom,
+    pub done: Atom,
+    pub value: Atom,
+    pub then: Atom,
+    pub message: Atom,
+    pub iterator: Atom,
+    pub async_iterator: Atom,
+    pub to_string_tag: Atom,
+    pub has_instance: Atom,
+    pub to_primitive: Atom,
+}
+
+struct Interner {
+    names: Vec<(&'static str, u32)>,
+    map: FastMap<&'static str, u32>,
+}
+/// Names of properties, the same in every realm and never freed: generated
+/// code keeps their numbers in statics.
+static INTERNER: Mutex<Option<Interner>> = Mutex::new(None);
+const NO_INDEX: u32 = u32::MAX;
+
+fn index_of(name: &str) -> u32 {
+    let b = name.as_bytes();
+    if b.is_empty()
+        || b.len() > 9
+        || !b.iter().all(u8::is_ascii_digit)
+        || (b[0] == b'0' && b.len() > 1)
+    {
+        return NO_INDEX;
+    }
+    name.parse().unwrap_or(NO_INDEX)
+}
+
+fn intern(name: &str) -> u32 {
+    intern_name(name).0
+}
+
+fn intern_name(name: &str) -> (u32, &'static str) {
+    let mut guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
+    let i = guard.get_or_insert_with(|| Interner {
+        names: vec![("", NO_INDEX)],
+        map: FastMap::default(),
+    });
+    if let Some((name, a)) = i.map.get_key_value(name) {
+        return (*a, name);
+    }
+    let name: &'static str = Box::leak(name.to_string().into_boxed_str());
+    let a = i.names.len() as u32;
+    i.names.push((name, index_of(name)));
+    i.map.insert(name, a);
+    (a, name)
+}
+
+/// A name in generated code.
+pub struct Lit(AtomicU32);
+impl Lit {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Lit(AtomicU32::new(0))
+    }
+    #[inline]
+    pub fn a(&self) -> Atom {
+        Atom(self.0.load(Relaxed))
+    }
+}
+
+/// What a compiled module is before a realm runs it.
+pub struct ModInfo {
+    pub url: &'static str,
+    pub id: AtomicU32,
+    pub vars: usize,
+    pub shapes: usize,
+    pub names: &'static [&'static str],
+    pub lits: &'static [Lit],
+    pub exports: &'static [(&'static str, usize)],
+    pub deps: &'static [&'static ModInfo],
+    /// Hoisted functions of the module.
+    pub hoist: for<'g> fn(Cx<'g>) -> R<'g, ()>,
+    pub run: Code,
+}
+
+pub struct Module<'g> {
+    pub info: &'static ModInfo,
+    pub vars: Box<[Cell<V<'g>>]>,
+    pub shapes: Box<[Cell<Option<&'g Shape<'g>>>]>,
+    /// 0 is new, 1 runs, 2 ran.
+    pub state: Cell<u8>,
+    pub namespace: Cell<Option<&'g Obj<'g>>>,
+}
+
+impl<'g> Module<'g> {
+    #[inline]
+    pub fn v(&self, i: usize) -> V<'g> {
+        match self.vars.get(i) {
+            Some(c) => c.get(),
+            None => V::Undef,
+        }
+    }
+    #[inline]
+    pub fn s(&self, i: usize, v: V<'g>) {
+        if let Some(c) = self.vars.get(i) {
+            c.set(v);
+        }
+    }
+}
+
+pub enum Job<'g> {
+    Call(V<'g>, Vec<V<'g>>),
+    /// Handler, its argument, the promise that gets the result, rejected.
+    React(V<'g>, V<'g>, Option<&'g Obj<'g>>, bool),
+    Thenable(&'g Obj<'g>, V<'g>, V<'g>),
+    Resume(&'g Obj<'g>, Result<V<'g>, V<'g>>),
+}
+
+pub struct Ctx<'g> {
+    pub pools: Pools<'g>,
+    pub names: Names,
+    /// Moves when an object that is a prototype changes.
+    pub epoch: Cell<u32>,
+    /// Shape, name, where, epoch: one cache for all places.
+    pub(crate) shared: Box<[Cell<(u32, u32, u32, u32)>]>,
+    protos: RefCell<Vec<&'g Obj<'g>>>,
+    roots: RefCell<Vec<Option<&'g Shape<'g>>>>,
+    by_proto: RefCell<FastMap<usize, &'g Shape<'g>>>,
+    none: OnceCell<&'g Shape<'g>>,
+    atoms: RefCell<Vec<(Option<&'g JsStr>, u32)>>,
+    dynamic: RefCell<FastMap<HashKey<'g>, u32>>,
+    symbols: RefCell<Vec<String>>,
+    registry: RefCell<FastMap<String, Atom>>,
+    units: RefCell<Vec<Option<&'g JsStr>>>,
+    /// Atoms by text, without the lock of the table.
+    known: RefCell<FastMap<&'static str, u32>>,
+    /// Compiled patterns by flags and source; a literal in a function makes
+    /// an object each time it runs.
+    pub(crate) patterns: RefCell<FastMap<String, std::rc::Rc<regress::Regex>>>,
+    pub exc: Cell<V<'g>>,
+    global: Cell<Option<&'g Obj<'g>>>,
+    pub modules: RefCell<Vec<&'g Module<'g>>>,
+    pub jobs: RefCell<VecDeque<Job<'g>>>,
+    pub rejected: RefCell<Vec<&'g Obj<'g>>>,
+    pub console: RefCell<Vec<String>>,
+    pub new_target: Cell<V<'g>>,
+    depth: Cell<u32>,
+    /// Live objects after the last collection.
+    pub live: Cell<usize>,
+    #[cfg(feature = "dom")]
+    pub dom: OnceCell<Box<crate::dom::Dom<'g>>>,
+}
+
+/// Compiled functions call each other on the stack of the thread.
+const MAX_DEPTH: u32 = 2500;
+
+impl<'g> Ctx<'g> {
+    pub(crate) fn empty() -> Self {
+        let a = |n| Atom(intern(n));
+        Ctx {
+            pools: Pools::default(),
+            names: Names {
+                length: a("length"),
+                prototype: a("prototype"),
+                constructor: a("constructor"),
+                name: a("name"),
+                next: a("next"),
+                done: a("done"),
+                value: a("value"),
+                then: a("then"),
+                message: a("message"),
+                iterator: Atom(Atom::SYMBOL),
+                async_iterator: Atom(Atom::SYMBOL | 1),
+                to_string_tag: Atom(Atom::SYMBOL | 2),
+                has_instance: Atom(Atom::SYMBOL | 3),
+                to_primitive: Atom(Atom::SYMBOL | 4),
+            },
+            epoch: Cell::new(0),
+            shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
+            protos: RefCell::default(),
+            roots: RefCell::default(),
+            by_proto: RefCell::default(),
+            none: OnceCell::new(),
+            atoms: RefCell::default(),
+            dynamic: RefCell::default(),
+            symbols: RefCell::new(
+                [
+                    "iterator",
+                    "asyncIterator",
+                    "toStringTag",
+                    "hasInstance",
+                    "toPrimitive",
+                ]
+                .map(|s| format!("Symbol.{s}"))
+                .to_vec(),
+            ),
+            registry: RefCell::default(),
+            units: RefCell::new(vec![None; 128]),
+            known: RefCell::default(),
+            patterns: RefCell::default(),
+            exc: Cell::default(),
+            global: Cell::new(None),
+            modules: RefCell::default(),
+            jobs: RefCell::default(),
+            rejected: RefCell::default(),
+            console: RefCell::default(),
+            new_target: Cell::default(),
+            depth: Cell::new(0),
+            live: Cell::new(0),
+            #[cfg(feature = "dom")]
+            dom: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn init(&'g self) {
+        let object = self
+            .pools
+            .objs
+            .alloc(Obj::new(self.no_proto(), Slots::new(), Kind::Plain));
+        object.is_proto.set(true);
+        #[cfg(feature = "dom")]
+        let count = BUILTINS + crate::dom::H::COUNT;
+        #[cfg(not(feature = "dom"))]
+        let count = BUILTINS;
+        self.protos.borrow_mut().push(object);
+        self.roots.borrow_mut().resize(count, None);
+        for _ in 1..count {
+            let p = self.alloc_with(object, Kind::Plain);
+            p.is_proto.set(true);
+            self.protos.borrow_mut().push(p);
+        }
+        let global = self.object();
+        self.global.set(Some(global));
+        crate::builtins::install(self);
+        #[cfg(feature = "dom")]
+        crate::dom::install(self);
+    }
+
+    pub fn global(&'g self) -> &'g Obj<'g> {
+        self.global.get().unwrap_or_else(|| self.proto(P::Object))
+    }
+
+    // Roots and collection.
+
+    pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
+        self.protos.borrow().iter().for_each(|o| t.obj(o));
+        self.roots
+            .borrow()
+            .iter()
+            .flatten()
+            .for_each(|s| t.shape(s));
+        if let Some(s) = self.none.get() {
+            t.shape(s);
+        }
+        self.atoms
+            .borrow()
+            .iter()
+            .filter_map(|a| a.0)
+            .for_each(|s| t.str(s));
+        self.units.borrow().iter().flatten().for_each(|s| t.str(s));
+        t.value(self.exc.replace(V::Undef));
+        if let Some(g) = self.global.get() {
+            t.obj(g);
+        }
+        for m in self.modules.borrow().iter() {
+            m.vars.iter().for_each(|v| t.value(v.get()));
+            m.shapes
+                .iter()
+                .filter_map(Cell::get)
+                .for_each(|s| t.shape(s));
+            if let Some(n) = m.namespace.get() {
+                t.obj(n);
+            }
+        }
+        for j in self.jobs.borrow().iter() {
+            match j {
+                Job::Call(f, a) => {
+                    t.value(*f);
+                    a.iter().for_each(|v| t.value(*v));
+                }
+                Job::React(h, v, p, _) => {
+                    t.value(*h);
+                    t.value(*v);
+                    if let Some(p) = p {
+                        t.obj(p);
+                    }
+                }
+                Job::Thenable(p, a, b) => {
+                    t.obj(p);
+                    t.value(*a);
+                    t.value(*b);
+                }
+                Job::Resume(c, r) => {
+                    t.obj(c);
+                    t.value(r.unwrap_or_else(|e| e));
+                }
+            }
+        }
+        self.rejected.borrow().iter().for_each(|p| t.obj(p));
+        #[cfg(feature = "dom")]
+        if let Some(d) = self.dom.get() {
+            d.trace_roots(t);
+        }
+    }
+
+    pub(crate) fn trace_host(&self, _t: &mut Tracer<'g>) -> bool {
+        #[cfg(feature = "dom")]
+        if let Some(d) = self.dom.get() {
+            return d.trace_nodes(_t);
+        }
+        false
+    }
+
+    pub(crate) fn sweep_host(&self) {
+        #[cfg(feature = "dom")]
+        if let Some(d) = self.dom.get() {
+            d.sweep();
+        }
+    }
+
+    pub(crate) fn sweep_shapes(&self) {
+        self.by_proto.borrow_mut().retain(|_, s| s.mark.get());
+        // Strings that got an atom while running are weak here.
+        self.dynamic
+            .borrow_mut()
+            .retain(|k, _| matches!(k.0, V::Str(s) if s.mark.get()));
+        self.pools.shapes.each(|s| s.sweep_next());
+    }
+
+    pub(crate) fn collected(&self) {
+        self.live.set(self.pools.objs.len());
+    }
+
+    /// Whether a collection between tasks is worth it now.
+    pub fn wants_collection(&self) -> bool {
+        self.pools.objs.len() + self.pools.strs.len() / 4 > self.live.get() * 2 + 20_000
+    }
+
+    // Names.
+
+    pub fn atom(&'g self, name: &str) -> Atom {
+        if let Some(a) = self.known.borrow().get(name) {
+            return Atom(*a);
+        }
+        let (a, name) = intern_name(name);
+        self.known.borrow_mut().insert(name, a);
+        Atom(a)
+    }
+
+    fn atom_entry(&'g self, a: Atom) -> (Option<&'g JsStr>, u32) {
+        let i = a.0 as usize;
+        if let Some(e) = self.atoms.borrow().get(i) {
+            if e.0.is_some() {
+                return *e;
+            }
+        }
+        let (name, index) = {
+            let guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_ref()
+                .and_then(|t| t.names.get(i).copied())
+                .unwrap_or(("", NO_INDEX))
+        };
+        let s = self.pools.strs.alloc(JsStr::new(crate::text::text(name)));
+        s.atom.set(a.0);
+        let mut atoms = self.atoms.borrow_mut();
+        if atoms.len() <= i {
+            atoms.resize(i + 1, (None, NO_INDEX));
+        }
+        atoms[i] = (Some(s), index);
+        atoms[i]
+    }
+
+    /// The string of a name, or the symbol.
+    pub fn atom_value(&'g self, a: Atom) -> V<'g> {
+        if a.is_symbol() {
+            return V::Sym(a);
+        }
+        self.atom_entry(a).0.map_or(V::Undef, V::Str)
+    }
+
+    pub fn atom_name(&'g self, a: Atom) -> String {
+        if a.is_symbol() {
+            let i = (a.0 & !(Atom::SYMBOL | Atom::PRIVATE)) as usize;
+            return format!(
+                "Symbol({})",
+                self.symbols.borrow().get(i).cloned().unwrap_or_default()
+            );
+        }
+        self.atom_entry(a)
+            .0
+            .map_or(String::new(), |s| s.utf8().into_owned())
+    }
+
+    pub fn atom_index(&'g self, a: Atom) -> Option<usize> {
+        if a.is_symbol() {
+            return None;
+        }
+        Some(self.atom_entry(a).1)
+            .filter(|i| *i != NO_INDEX)
+            .map(|i| i as usize)
+    }
+
+    pub fn index_atom(&'g self, i: usize) -> Atom {
+        self.atom(&i.to_string())
+    }
+
+    pub fn str_atom(&'g self, s: &'g JsStr) -> Atom {
+        if s.atom.get() != 0 {
+            return Atom(s.atom.get());
+        }
+        let known = self.dynamic.borrow().get(&HashKey(V::Str(s))).copied();
+        let a = known.unwrap_or_else(|| {
+            let a = intern(&s.utf8());
+            self.dynamic.borrow_mut().insert(HashKey(V::Str(s)), a);
+            a
+        });
+        s.atom.set(a);
+        Atom(a)
+    }
+
+    pub fn symbol(&'g self, name: String, private: bool) -> Atom {
+        let mut all = self.symbols.borrow_mut();
+        all.push(name);
+        Atom(Atom::SYMBOL | if private { Atom::PRIVATE } else { 0 } | (all.len() as u32 - 1))
+    }
+
+    pub fn symbol_for(&'g self, name: String) -> Atom {
+        if let Some(a) = self.registry.borrow().get(&name) {
+            return *a;
+        }
+        let a = self.symbol(name.clone(), false);
+        self.registry.borrow_mut().insert(name, a);
+        a
+    }
+
+    /// A string literal of generated code.
+    #[inline]
+    pub fn lit(&'g self, l: &Lit) -> V<'g> {
+        self.atom_value(l.a())
+    }
+
+    // Making things.
+
+    pub fn str(&'g self, s: &str) -> V<'g> {
+        if s.len() == 1 {
+            return V::Str(self.unit_text(s.as_bytes()[0]));
+        }
+        self.text(crate::text::text(s))
+    }
+
+    pub fn text(&'g self, t: Text) -> V<'g> {
+        V::Str(self.pools.strs.alloc(JsStr::new(t)))
+    }
+
+    fn unit_text(&'g self, b: u8) -> &'g JsStr {
+        let i = (b & 127) as usize;
+        if let Some(Some(s)) = self.units.borrow().get(i) {
+            return s;
+        }
+        let s = self.pools.strs.alloc(JsStr::new(Text::Ascii(
+            (i as u8 as char).to_string().into(),
+        )));
+        self.units.borrow_mut()[i] = Some(s);
+        s
+    }
+
+    /// The string of one code unit.
+    pub fn unit_str(&'g self, u: u16) -> V<'g> {
+        if u < 128 {
+            return V::Str(self.unit_text(u as u8));
+        }
+        self.text(Text::Wide(Box::new([u])))
+    }
+
+    fn no_proto(&'g self) -> &'g Shape<'g> {
+        self.none
+            .get_or_init(|| self.pools.shapes.alloc(Shape::root(None)))
+    }
+
+    /// The empty shape of objects with this prototype.
+    pub fn root_of(&'g self, proto: Option<&'g Obj<'g>>) -> &'g Shape<'g> {
+        let Some(p) = proto else {
+            return self.no_proto();
+        };
+        let key = std::ptr::from_ref(p) as usize;
+        if let Some(s) = self.by_proto.borrow().get(&key) {
+            return s;
+        }
+        if !p.is_proto.replace(true) {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+        }
+        let s = self.pools.shapes.alloc(Shape::root(Some(p)));
+        self.by_proto.borrow_mut().insert(key, s);
+        s
+    }
+
+    pub fn proto(&self, p: P) -> &'g Obj<'g> {
+        self.protos.borrow()[p.at()]
+    }
+
+    pub fn alloc(&'g self, p: impl Into<Option<P>>, kind: Kind<'g>) -> &'g Obj<'g> {
+        let shape = match p.into() {
+            None => self.no_proto(),
+            Some(p) => {
+                let known = self.roots.borrow()[p.at()];
+                known.unwrap_or_else(|| {
+                    let s = self.root_of(Some(self.proto(p)));
+                    self.roots.borrow_mut()[p.at()] = Some(s);
+                    s
+                })
+            }
+        };
+        self.pools.objs.alloc(Obj::new(shape, Slots::new(), kind))
+    }
+
+    pub fn alloc_with(&'g self, proto: &'g Obj<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
+        self.pools
+            .objs
+            .alloc(Obj::new(self.root_of(Some(proto)), Slots::new(), kind))
+    }
+
+    /// The object a constructor makes: of `new.target` when a class extends it.
+    pub fn alloc_new(&'g self, p: P, kind: Kind<'g>) -> R<'g, &'g Obj<'g>> {
+        match self.new_target.replace(V::Undef) {
+            nt @ V::Obj(_) => match self.get_atom(nt, self.names.prototype)? {
+                V::Obj(proto) => Ok(self.alloc_with(proto, kind)),
+                _ => Ok(self.alloc(p, kind)),
+            },
+            _ => Ok(self.alloc(p, kind)),
+        }
+    }
+
+    pub fn object(&'g self) -> &'g Obj<'g> {
+        self.alloc(P::Object, Kind::Plain)
+    }
+
+    pub fn array(&'g self, items: Vec<V<'g>>) -> V<'g> {
+        V::Obj(self.alloc(P::Array, Kind::Array(RefCell::new(items))))
+    }
+
+    /// An object literal whose names are all known: the shape is found once
+    /// for each place in the source.
+    pub fn literal(
+        &'g self,
+        m: &'g Module<'g>,
+        site: usize,
+        names: &[&Lit],
+        values: &[V<'g>],
+    ) -> V<'g> {
+        let shape = m.shapes[site].get().unwrap_or_else(|| {
+            let mut s = self.root_of(Some(self.proto(P::Object)));
+            for n in names {
+                s = self.next_shape(s, n.a(), DEFAULT);
+            }
+            m.shapes[site].set(Some(s));
+            s
+        });
+        V::Obj(
+            self.pools
+                .objs
+                .alloc(Obj::new(shape, Slots::from_slice(values), Kind::Plain)),
+        )
+    }
+
+    pub fn var(&'g self, v: V<'g>) -> V<'g> {
+        V::Cell(self.pools.cells.alloc(VarCell {
+            mark: Cell::new(false),
+            v: Cell::new(v),
+        }))
+    }
+
+    pub fn func(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> V<'g> {
+        V::Obj(self.func_with(info, env, self.proto(P::Function)))
+    }
+
+    fn func_with(
+        &'g self,
+        info: &'static FnInfo,
+        env: &[V<'g>],
+        proto: &'g Obj<'g>,
+    ) -> &'g Obj<'g> {
+        let kind = Kind::Func(Func {
+            info,
+            env: smallvec::SmallVec::from_slice(env),
+            home: Cell::new(None),
+            fields: Cell::new(None),
+            name: Cell::new(None),
+        });
+        if std::ptr::eq(proto, self.proto(P::Function)) {
+            self.alloc(P::Function, kind)
+        } else {
+            self.alloc_with(proto, kind)
+        }
+    }
+
+    /// A class: the constructor and its prototype.
+    pub fn class(
+        &'g self,
+        info: &'static FnInfo,
+        env: &[V<'g>],
+        parent: Option<V<'g>>,
+    ) -> R<'g, (V<'g>, V<'g>)> {
+        let (of_class, of_proto) = match parent {
+            None => (self.proto(P::Function), Some(self.proto(P::Object))),
+            Some(V::Null) => (self.proto(P::Function), None),
+            Some(V::Obj(p)) if p.func().is_some() => {
+                let proto = self.get_atom(V::Obj(p), self.names.prototype)?;
+                (p, proto.obj())
+            }
+            Some(_) => return self.type_error("Class extends value is not a constructor or null"),
+        };
+        let f = self.func_with(info, env, of_class);
+        let proto = match of_proto {
+            Some(p) => self.alloc_with(p, Kind::Plain),
+            None => self.alloc(None, Kind::Plain),
+        };
+        self.add(f, self.names.prototype, V::Obj(proto), 0);
+        self.define(proto, self.names.constructor, V::Obj(f), HIDDEN);
+        if let Some(func) = f.func() {
+            func.home.set(Some(proto));
+        }
+        Ok((V::Obj(f), V::Obj(proto)))
+    }
+
+    /// A method of a class or literal; `super` in it starts at `home`.
+    pub fn method(&'g self, home: V<'g>, a: Atom, f: V<'g>, kind: u8) {
+        let (V::Obj(home), V::Obj(o)) = (home, f) else {
+            return;
+        };
+        if let Some(func) = o.func() {
+            func.home.set(Some(home));
+            if func.info.name.is_empty() {
+                if let V::Str(s) = self.atom_value(a) {
+                    func.name.set(Some(s));
+                }
+            }
+        }
+        match kind {
+            0 => self.define(home, a, f, HIDDEN),
+            1 => self.define_acc(home, a, Some(f), None, C),
+            2 => self.define_acc(home, a, None, Some(f), C),
+            // The same in a literal, where they are enumerable.
+            3 => self.define(home, a, f, DEFAULT),
+            4 => self.define_acc(home, a, Some(f), None, DEFAULT),
+            _ => self.define_acc(home, a, None, Some(f), DEFAULT),
+        }
+    }
+
+    pub fn set_fields(&'g self, class: V<'g>, f: V<'g>) {
+        if let (Some(c), Some(f)) = (class.obj().and_then(|c| c.func()), f.obj()) {
+            if let Some(func) = f.func() {
+                func.home.set(c.home.get());
+            }
+            c.fields.set(Some(f));
+        }
+    }
+
+    // Calls.
+
+    pub fn call(&'g self, f: V<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
+        if let V::Obj(o) = f {
+            if let Kind::Func(func) = &o.kind {
+                if matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
+                    return self.type_error(&format!(
+                        "Class constructor {} cannot be invoked without 'new'",
+                        func.info.name
+                    ));
+                }
+                return self.run(func, this, args);
+            }
+            if let Kind::Proxy(target, handler) = &o.kind {
+                let trap = self.get_named(V::Obj(handler), "apply")?;
+                if trap.nullish() {
+                    return self.call(V::Obj(target), this, args);
+                }
+                let list = self.array(args.to_vec());
+                return self.call(trap, V::Obj(handler), &[V::Obj(target), this, list]);
+            }
+        }
+        let what = self.show(f);
+        self.type_error(&format!("{what} is not a function"))
+    }
+
+    #[inline]
+    fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
+        let d = self.depth.get();
+        if d > MAX_DEPTH {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        self.depth.set(d + 1);
+        let r = (func.info.code)(self, &func.env, this, args);
+        self.depth.set(d);
+        r
+    }
+
+    /// `v.name(args)`.
+    pub fn call_method(
+        &'g self,
+        v: V<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> R<'g> {
+        let f = self.get(v, a, ic)?;
+        if let V::Obj(Obj {
+            kind: Kind::Func(func),
+            ..
+        }) = f
+        {
+            if !matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
+                return self.run(func, v, args);
+            }
+        }
+        if f.obj().is_none() {
+            return self.type_error(&format!(
+                "{}.{} is not a function",
+                self.show(v),
+                self.atom_name(a)
+            ));
+        }
+        self.call(f, v, args)
+    }
+
+    /// `v.name?.(args)`.
+    pub fn call_method_opt(
+        &'g self,
+        v: V<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> R<'g> {
+        let f = self.get(v, a, ic)?;
+        self.call(f, v, args)
+    }
+
+    pub fn call_named(&'g self, v: V<'g>, name: &str, args: &[V<'g>]) -> R<'g> {
+        let f = self.get_named(v, name)?;
+        self.call(f, v, args)
+    }
+
+    pub fn construct(&'g self, f: V<'g>, args: &[V<'g>]) -> R<'g> {
+        self.construct_as(f, args, f)
+    }
+
+    /// `new`, or `super(...)` with the `new.target` of the derived class.
+    pub fn construct_as(&'g self, f: V<'g>, args: &[V<'g>], target: V<'g>) -> R<'g> {
+        let V::Obj(o) = f else {
+            let what = self.show(f);
+            return self.type_error(&format!("{what} is not a constructor"));
+        };
+        if let Kind::Proxy(t, _) = &o.kind {
+            return self.construct_as(V::Obj(t), args, target);
+        }
+        let Some(func) = o.func() else {
+            return self.type_error("object is not a constructor");
+        };
+        match func.info.kind {
+            FnKind::Arrow | FnKind::Generator => {
+                self.type_error(&format!("{} is not a constructor", func.info.name))
+            }
+            FnKind::Ctor => {
+                let same = target.strict_eq(f);
+                // Marks a call with `new` for constructors that are functions too.
+                self.new_target
+                    .set(if same { V::Bool(true) } else { target });
+                let r = self.run(func, V::Undef, args);
+                self.new_target.set(V::Undef);
+                r
+            }
+            FnKind::Function | FnKind::Class => {
+                let proto = self.get_atom(target, self.names.prototype)?;
+                let this = match proto {
+                    V::Obj(p) => self.alloc_with(p, Kind::Plain),
+                    _ => self.object(),
+                };
+                self.init_fields(o, V::Obj(this))?;
+                self.new_target.set(target);
+                let r = self.run(func, V::Obj(this), args)?;
+                Ok(if r.obj().is_some() { r } else { V::Obj(this) })
+            }
+            FnKind::Derived => {
+                self.new_target.set(target);
+                self.run(func, V::Empty, args)
+            }
+        }
+    }
+
+    fn init_fields(&'g self, class: &'g Obj<'g>, this: V<'g>) -> R<'g, ()> {
+        if let Some(f) = class.func().and_then(|c| c.fields.get()) {
+            self.call(V::Obj(f), this, &[])?;
+        }
+        Ok(())
+    }
+
+    /// `super(...)` in the constructor of `class`.
+    pub fn super_call(&'g self, class: V<'g>, args: &[V<'g>], target: V<'g>) -> R<'g> {
+        let V::Obj(c) = class else {
+            return Ok(V::Undef);
+        };
+        let Some(parent) = c.proto() else {
+            return self
+                .type_error("Super constructor null of anonymous class is not a constructor");
+        };
+        let this = self.construct_as(V::Obj(parent), args, target)?;
+        self.init_fields(c, this)?;
+        Ok(this)
+    }
+
+    /// `super.name` in a method of `home`.
+    pub fn super_get(&'g self, home: V<'g>, a: Atom, this: V<'g>) -> R<'g> {
+        let mut at = home.obj().and_then(|h| h.proto());
+        while let Some(o) = at {
+            match self.own(o, a)? {
+                Some(crate::object::Prop::Data(v, _)) => return Ok(v),
+                Some(crate::object::Prop::Acc(g, ..)) if !g.nullish() => {
+                    return self.call(g, this, &[]);
+                }
+                Some(_) => return Ok(V::Undef),
+                None => at = o.proto(),
+            }
+        }
+        Ok(V::Undef)
+    }
+
+    // Errors.
+
+    pub fn throw<T>(&'g self, v: V<'g>) -> R<'g, T> {
+        self.exc.set(v);
+        Err(Thrown)
+    }
+
+    pub fn error(&'g self, p: P, message: &str) -> V<'g> {
+        let o = self.alloc(p, Kind::Error);
+        self.define(o, self.names.message, self.str(message), HIDDEN);
+        V::Obj(o)
+    }
+
+    #[cold]
+    pub fn type_error<T>(&'g self, message: &str) -> R<'g, T> {
+        self.throw(self.error(P::TypeError, message))
+    }
+
+    #[cold]
+    pub fn range_error<T>(&'g self, message: &str) -> R<'g, T> {
+        self.throw(self.error(P::RangeError, message))
+    }
+
+    #[cold]
+    pub fn unbound(&'g self, name: &str) -> R<'g> {
+        self.throw(self.error(P::ReferenceError, &format!("{name} is not defined")))
+    }
+
+    #[cold]
+    pub fn unready(&'g self) -> R<'g> {
+        self.throw(self.error(
+            P::ReferenceError,
+            "Cannot access a variable before initialization",
+        ))
+    }
+
+    /// The exception on its way, which ends here.
+    pub fn caught(&'g self) -> V<'g> {
+        self.exc.replace(V::Undef)
+    }
+
+    pub fn log(&'g self, line: String) {
+        self.console.borrow_mut().push(line);
+    }
+
+    /// Reports an exception nobody caught.
+    pub fn report(&'g self) {
+        let e = self.caught();
+        let text = self.describe(e);
+        self.log(format!("Uncaught {text}"));
+    }
+
+    pub fn describe(&'g self, v: V<'g>) -> String {
+        if let V::Obj(o) = v {
+            if matches!(o.kind, Kind::Error) {
+                let get = |a| match self.get_atom(v, a) {
+                    Ok(x) => self.show(x),
+                    Err(_) => String::new(),
+                };
+                return format!("{}: {}", get(self.names.name), get(self.names.message));
+            }
+        }
+        self.show(v)
+    }
+
+    // Names as text, for the runtime's own use.
+
+    pub fn get_named(&'g self, v: V<'g>, name: &str) -> R<'g> {
+        self.get_atom(v, self.atom(name))
+    }
+
+    pub fn set_named(&'g self, v: V<'g>, name: &str, x: V<'g>) -> R<'g, ()> {
+        self.set_atom(v, self.atom(name), x)
+    }
+
+    /// A global of the page.
+    pub fn global_get(&'g self, l: &Lit, ic: &crate::object::Ic) -> R<'g> {
+        let g = V::Obj(self.global());
+        let v = self.get(g, l.a(), ic)?;
+        if matches!(v, V::Undef) && !self.has(self.global(), l.a())? {
+            return self.unbound(&self.atom_name(l.a()));
+        }
+        Ok(v)
+    }
+
+    // Modules.
+
+    /// Makes the module and those it imports known, without running them.
+    pub fn register(&'g self, info: &'static ModInfo) {
+        if self
+            .modules
+            .borrow()
+            .iter()
+            .any(|m| std::ptr::eq(m.info, info))
+        {
+            return;
+        }
+        for (n, l) in info.names.iter().zip(info.lits) {
+            l.0.store(intern(n), Relaxed);
+        }
+        let m = Module {
+            info,
+            vars: vec![Cell::new(V::Undef); info.vars].into(),
+            shapes: vec![Cell::new(None); info.shapes].into(),
+            state: Cell::new(0),
+            namespace: Cell::new(None),
+        };
+        // Modules live as long as the realm.
+        let m = self.pools.modules.alloc(m);
+        info.id.store(self.modules.borrow().len() as u32, Relaxed);
+        self.modules.borrow_mut().push(m);
+        for d in info.deps {
+            self.register(d);
+        }
+    }
+
+    #[inline]
+    pub fn module(&self, info: &'static ModInfo) -> &'g Module<'g> {
+        self.modules.borrow()[info.id.load(Relaxed) as usize]
+    }
+
+    /// Runs a module after those it imports, once.
+    pub fn run_module(&'g self, info: &'static ModInfo) -> R<'g, ()> {
+        self.register(info);
+        let m = self.module(info);
+        if m.state.replace(1) != 0 {
+            return Ok(());
+        }
+        (info.hoist)(self)?;
+        for d in info.deps {
+            self.run_module(d)?;
+        }
+        (info.run)(self, &[], V::Undef, &[])?;
+        m.state.set(2);
+        Ok(())
+    }
+
+    pub fn namespace(&'g self, info: &'static ModInfo) -> V<'g> {
+        let m = self.module(info);
+        V::Obj(m.namespace.get().unwrap_or_else(|| {
+            let o = self.alloc(None, Kind::Module(m, info.exports));
+            m.namespace.set(Some(o));
+            o
+        }))
+    }
+}
+
+impl Default for Ctx<'_> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// An argument, `undefined` when it was not given.
+#[inline]
+pub fn arg<'g>(args: &[V<'g>], i: usize) -> V<'g> {
+    match args.get(i) {
+        Some(v) => *v,
+        None => V::Undef,
+    }
+}
+
+pub fn rest<'g>(cx: Cx<'g>, args: &[V<'g>], from: usize) -> V<'g> {
+    cx.array(args.get(from..).unwrap_or(&[]).to_vec())
+}
+
+/// The variable a closure captured.
+#[inline]
+pub fn cell<'g>(v: V<'g>) -> &'g VarCell<'g> {
+    match v {
+        V::Cell(c) => c,
+        _ => not_a_cell(),
+    }
+}
+#[cold]
+fn not_a_cell() -> ! {
+    // The generator pairs captures with uses.
+    unreachable!("captured value without a cell")
+}
+
+#[allow(unused)]
+const FLAGS: u8 = W;

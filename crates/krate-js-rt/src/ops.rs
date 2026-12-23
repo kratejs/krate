@@ -1,0 +1,519 @@
+//! Operators, conversions and iteration.
+
+use crate::object::{Func, IterState, Kind, Obj, Prop};
+use crate::rt::{Ctx, Cx, P};
+use crate::value::*;
+use std::cell::RefCell;
+
+pub fn to_int32(n: f64) -> i32 {
+    if n.abs() < 2_147_483_648.0 {
+        return n as i32;
+    }
+    if !n.is_finite() {
+        return 0;
+    }
+    (n.trunc() % 4_294_967_296.0) as i64 as i32
+}
+
+pub fn to_u32(n: f64) -> u32 {
+    to_int32(n) as u32
+}
+
+impl<'g> Ctx<'g> {
+    pub fn to_num(&'g self, v: V<'g>) -> R<'g, f64> {
+        Ok(match v {
+            V::Num(n) => n,
+            V::Undef | V::Empty | V::Cell(_) => f64::NAN,
+            V::Null => 0.0,
+            V::Bool(b) => b as u8 as f64,
+            V::Str(s) => crate::text::parse_number(&s.utf8()),
+            V::Sym(_) => return self.type_error("Cannot convert a Symbol value to a number"),
+            V::Obj(_) => {
+                let p = self.to_prim(v, "number")?;
+                return self.to_num(p);
+            }
+        })
+    }
+
+    pub fn to_prim(&'g self, v: V<'g>, hint: &str) -> R<'g> {
+        let V::Obj(o) = v else { return Ok(v) };
+        if let Kind::Boxed(p) = o.kind {
+            return Ok(p);
+        }
+        let own = self.get_atom(v, self.names.to_primitive)?;
+        if !own.nullish() {
+            return self.call(own, v, &[self.str(hint)]);
+        }
+        let date = matches!(o.kind, Kind::Date(_)) && hint == "default";
+        let order = if hint == "string" || date {
+            ["toString", "valueOf"]
+        } else {
+            ["valueOf", "toString"]
+        };
+        for name in order {
+            let f = self.get_named(v, name)?;
+            if f.obj().is_some_and(|f| f.func().is_some()) {
+                let p = self.call(f, v, &[])?;
+                if p.obj().is_none() {
+                    return Ok(p);
+                }
+            }
+        }
+        self.type_error("Cannot convert object to primitive value")
+    }
+
+    /// `ToString`.
+    pub fn to_js(&'g self, v: V<'g>) -> R<'g, &'g JsStr> {
+        let v = match v {
+            V::Str(s) => return Ok(s),
+            V::Num(n) => {
+                if (0.0..10.0).contains(&n) && n.fract() == 0.0 {
+                    self.unit_str(b'0' as u16 + n as u16)
+                } else {
+                    self.str(&crate::text::number(n))
+                }
+            }
+            V::Undef | V::Empty | V::Cell(_) => self.str("undefined"),
+            V::Null => self.str("null"),
+            V::Bool(true) => self.str("true"),
+            V::Bool(false) => self.str("false"),
+            V::Sym(_) => return self.type_error("Cannot convert a Symbol value to a string"),
+            V::Obj(_) => {
+                let p = self.to_prim(v, "string")?;
+                return self.to_js(p);
+            }
+        };
+        match v {
+            V::Str(s) => Ok(s),
+            _ => self.type_error("not a string"),
+        }
+    }
+
+    pub fn to_string(&'g self, v: V<'g>) -> R<'g, String> {
+        Ok(self.to_js(v)?.utf8().into_owned())
+    }
+
+    pub fn to_key(&'g self, v: V<'g>) -> R<'g, Atom> {
+        Ok(match v {
+            V::Sym(a) => a,
+            V::Str(s) => self.str_atom(s),
+            v => {
+                let s = self.to_js(v)?;
+                self.str_atom(s)
+            }
+        })
+    }
+
+    pub fn add_values(&'g self, a: V<'g>, b: V<'g>) -> R<'g> {
+        if let (V::Num(a), V::Num(b)) = (a, b) {
+            return Ok(V::Num(a + b));
+        }
+        let (a, b) = (self.to_prim(a, "default")?, self.to_prim(b, "default")?);
+        if matches!(a, V::Str(_)) || matches!(b, V::Str(_)) {
+            return self.concat(&[a, b]);
+        }
+        Ok(V::Num(self.to_num(a)? + self.to_num(b)?))
+    }
+
+    /// Chains of `+` with a string.
+    pub fn plus(&'g self, parts: &[V<'g>]) -> R<'g> {
+        if parts.iter().all(|p| p.obj().is_none()) {
+            return self.concat(parts);
+        }
+        let parts: Vec<V<'g>> = parts
+            .iter()
+            .map(|p| self.to_prim(*p, "default"))
+            .collect::<Result<_, _>>()?;
+        self.concat(&parts)
+    }
+
+    /// Template literals.
+    pub fn concat(&'g self, parts: &[V<'g>]) -> R<'g> {
+        let mut out = Builder::default();
+        for p in parts {
+            match p {
+                V::Num(n) => out.str(&crate::text::number(*n)),
+                p => out.js(self.to_js(*p)?),
+            }
+        }
+        Ok(self.text(out.finish()))
+    }
+
+    pub fn loose_eq(&'g self, a: V<'g>, b: V<'g>) -> R<'g, bool> {
+        Ok(match (a, b) {
+            _ if a.nullish() || b.nullish() => a.nullish() && b.nullish(),
+            (V::Num(_), V::Num(_)) | (V::Str(_), V::Str(_)) | (V::Bool(_), V::Bool(_)) => {
+                a.strict_eq(b)
+            }
+            (V::Obj(_), V::Obj(_)) | (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
+            (V::Obj(_), _) => {
+                let a = self.to_prim(a, "default")?;
+                self.loose_eq(a, b)?
+            }
+            (_, V::Obj(_)) => {
+                let b = self.to_prim(b, "default")?;
+                self.loose_eq(a, b)?
+            }
+            _ => self.to_num(a)? == self.to_num(b)?,
+        })
+    }
+
+    /// `a < b` and its relatives: 0 is `<`, 1 `<=`, 2 `>`, 3 `>=`.
+    pub fn compare(&'g self, a: V<'g>, b: V<'g>, op: u8) -> R<'g, bool> {
+        let num = |a: f64, b: f64| match op {
+            0 => a < b,
+            1 => a <= b,
+            2 => a > b,
+            _ => a >= b,
+        };
+        if let (V::Num(a), V::Num(b)) = (a, b) {
+            return Ok(num(a, b));
+        }
+        let (a, b) = (self.to_prim(a, "number")?, self.to_prim(b, "number")?);
+        if let (V::Str(a), V::Str(b)) = (a, b) {
+            let o = a.order(b);
+            return Ok(match op {
+                0 => o.is_lt(),
+                1 => o.is_le(),
+                2 => o.is_gt(),
+                _ => o.is_ge(),
+            });
+        }
+        Ok(num(self.to_num(a)?, self.to_num(b)?))
+    }
+
+    pub fn type_of(&'g self, v: V<'g>) -> &'static str {
+        match v {
+            V::Undef | V::Empty | V::Cell(_) => "undefined",
+            V::Null => "object",
+            V::Bool(_) => "boolean",
+            V::Num(_) => "number",
+            V::Str(_) => "string",
+            V::Sym(_) => "symbol",
+            V::Obj(o) => match &o.kind {
+                Kind::Func(_) => "function",
+                Kind::Proxy(t, _) => self.type_of(V::Obj(t)),
+                _ => "object",
+            },
+        }
+    }
+
+    pub fn instance_of(&'g self, v: V<'g>, class: V<'g>) -> R<'g, bool> {
+        let V::Obj(c) = class else {
+            return self.type_error("Right-hand side of 'instanceof' is not callable");
+        };
+        let own = self.get_atom(class, self.names.has_instance)?;
+        if !own.nullish() {
+            return Ok(self.call(own, class, &[v])?.truthy());
+        }
+        if c.func().is_none() {
+            return self.type_error("Right-hand side of 'instanceof' is not callable");
+        }
+        let (V::Obj(o), V::Obj(proto)) = (v, self.get_atom(class, self.names.prototype)?) else {
+            return Ok(false);
+        };
+        let mut at = o.proto();
+        while let Some(p) = at {
+            if std::ptr::eq(p, proto) {
+                return Ok(true);
+            }
+            at = p.proto();
+        }
+        Ok(false)
+    }
+
+    /// `k in v`.
+    pub fn has_in(&'g self, k: V<'g>, v: V<'g>) -> R<'g, bool> {
+        let V::Obj(o) = v else {
+            return self.type_error("Cannot use 'in' operator to search for a name in a primitive");
+        };
+        let a = self.to_key(k)?;
+        self.has(o, a)
+    }
+
+    pub fn delete_key(&'g self, v: V<'g>, k: V<'g>) -> R<'g, bool> {
+        match v {
+            V::Obj(o) => {
+                let a = self.to_key(k)?;
+                self.delete(o, a)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    /// `v.length`, mostly of arrays and strings.
+    pub fn length(&'g self, v: V<'g>, ic: &crate::object::Ic) -> R<'g> {
+        match v {
+            V::Str(s) => return Ok(V::Num(s.len() as f64)),
+            V::Obj(o) => {
+                if let Kind::Array(a) = &o.kind {
+                    return Ok(V::Num(a.borrow().len() as f64));
+                }
+            }
+            _ => {}
+        }
+        self.get(v, self.names.length, ic)
+    }
+
+    // Iteration.
+
+    pub fn iter(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
+        match v {
+            V::Obj(o) => match &o.kind {
+                Kind::Array(_) => return Ok(IterState::Array(o, 0, 1)),
+                Kind::Map(_) => return Ok(IterState::Table(o, 0, 0, 2)),
+                Kind::Set(_) => return Ok(IterState::Table(o, 0, 0, 0)),
+                Kind::Iter(_) => return Ok(IterState::Js(o, V::Undef)),
+                _ => {}
+            },
+            V::Str(s) => return Ok(IterState::Str(s, 0)),
+            _ => {}
+        }
+        if v.nullish() {
+            let what = self.show(v);
+            return self.type_error(&format!("{what} is not iterable"));
+        }
+        let f = self.get_atom(v, self.names.iterator)?;
+        if f.nullish() {
+            return self.type_error("object is not iterable");
+        }
+        let V::Obj(it) = self.call(f, v, &[])? else {
+            return self.type_error("Result of the Symbol.iterator method is not an object");
+        };
+        if let Kind::Iter(_) = &it.kind {
+            return Ok(IterState::Js(it, V::Undef));
+        }
+        let next = self.get_atom(V::Obj(it), self.names.next)?;
+        Ok(IterState::Js(it, next))
+    }
+
+    pub fn step(&'g self, it: &mut IterState<'g>) -> R<'g, Option<V<'g>>> {
+        // `what` of tables and arrays: 0 is keys, 1 values, 2 both.
+        let pick = |k: V<'g>, v: V<'g>, what: u8| match what {
+            0 => k,
+            1 => v,
+            _ => self.array(vec![k, v]),
+        };
+        Ok(match it {
+            IterState::Array(o, i, what) => {
+                let x = match &o.kind {
+                    Kind::Array(a) => a.borrow().get(*i).copied(),
+                    #[cfg(feature = "dom")]
+                    Kind::Host(h) => self.host_index(h, *i as f64),
+                    _ => None,
+                };
+                *i += 1;
+                x.map(|x| pick(V::Num(*i as f64 - 1.0), x.solid(), *what))
+            }
+            IterState::Table(o, pos, last, what) => {
+                let e = match &o.kind {
+                    Kind::Map(m) | Kind::Set(m) => m.borrow().after(pos, last),
+                    _ => None,
+                };
+                e.map(|(k, v)| pick(k, v, *what))
+            }
+            IterState::Str(s, i) => {
+                let Some(u) = s.unit(*i) else { return Ok(None) };
+                *i += 1;
+                if (0xd800..0xdc00).contains(&u) {
+                    if let Some(l @ 0xdc00..0xe000) = s.unit(*i) {
+                        *i += 1;
+                        return Ok(Some(self.text(Text::Wide(Box::new([u, l])))));
+                    }
+                }
+                Some(self.unit_str(u))
+            }
+            IterState::List(l, i) => {
+                *i += 1;
+                l.get(*i - 1).copied()
+            }
+            IterState::Js(o, next) => {
+                if let Kind::Iter(inner) = &o.kind {
+                    // Taken out: the step may run code that uses it again.
+                    let mut state = inner.replace(IterState::List(Vec::new(), 0));
+                    let r = self.step(&mut state);
+                    inner.replace(state);
+                    return r;
+                }
+                let r = self.call(*next, V::Obj(o), &[])?;
+                if r.obj().is_none() {
+                    return self.type_error("Iterator result is not an object");
+                }
+                if self.get_atom(r, self.names.done)?.truthy() {
+                    return Ok(None);
+                }
+                Some(self.get_atom(r, self.names.value)?)
+            }
+            IterState::Matches(re, s) => {
+                let m = crate::builtins::regex_exec(self, re, s)?;
+                if let V::Obj(m) = m {
+                    if let Some(V::Str(t)) = m.array().and_then(|a| a.borrow().first().copied()) {
+                        if t.is_empty() {
+                            crate::builtins::regex_advance(self, re)?;
+                        }
+                    }
+                    Some(V::Obj(m))
+                } else {
+                    None
+                }
+            }
+        })
+    }
+
+    /// Tells an iterator that nobody asks for more.
+    pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
+        if let IterState::Js(o, _) = it {
+            if !matches!(o.kind, Kind::Iter(_)) {
+                let f = self.get_named(V::Obj(o), "return")?;
+                if !f.nullish() {
+                    self.call(f, V::Obj(o), &[])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
+        V::Obj(self.alloc(P::Iterator, Kind::Iter(RefCell::new(s))))
+    }
+
+    /// Steps an iteration that an async function keeps in the heap.
+    pub fn step_object(&'g self, v: V<'g>) -> R<'g, Option<V<'g>>> {
+        match v {
+            V::Obj(o) => self.step(&mut IterState::Js(o, V::Undef)),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn close_object(&'g self, v: V<'g>) -> R<'g, ()> {
+        if let V::Obj(Obj {
+            kind: Kind::Iter(s),
+            ..
+        }) = v
+        {
+            let s = s.replace(IterState::List(Vec::new(), 0));
+            self.close(&s)?;
+        }
+        Ok(())
+    }
+
+    /// All values of an iterable.
+    pub fn list(&'g self, v: V<'g>) -> R<'g, Vec<V<'g>>> {
+        if let V::Obj(o) = v {
+            if let Some(a) = o.array() {
+                return Ok(a.borrow().iter().map(|v| v.solid()).collect());
+            }
+        }
+        let mut it = self.iter(v)?;
+        let mut out = Vec::new();
+        while let Some(x) = self.step(&mut it)? {
+            out.push(x);
+        }
+        Ok(out)
+    }
+
+    /// The items of an array or of anything with a length.
+    pub fn array_like(&'g self, v: V<'g>) -> R<'g, Vec<V<'g>>> {
+        if let V::Obj(o) = v {
+            if o.array().is_some() {
+                return self.list(v);
+            }
+            let n = self.get_atom(v, self.names.length)?;
+            let n = self.to_num(n)?;
+            return (0..n as usize)
+                .map(|i| self.index(v, V::Num(i as f64)))
+                .collect();
+        }
+        if let V::Str(_) = v {
+            return self.list(v);
+        }
+        Ok(Vec::new())
+    }
+
+    /// The names `for (k in v)` visits.
+    pub fn for_in(&'g self, v: V<'g>) -> R<'g, Vec<V<'g>>> {
+        let mut out: Vec<Atom> = Vec::new();
+        let mut at = match v {
+            V::Obj(o) => Some(o),
+            V::Str(s) => return Ok((0..s.len()).map(|i| self.str(&i.to_string())).collect()),
+            _ => None,
+        };
+        while let Some(o) = at {
+            for a in self.enum_keys(o)? {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+            at = o.proto();
+        }
+        Ok(out.into_iter().map(|a| self.atom_value(a)).collect())
+    }
+
+    /// `{ ...v }` into `to`, without the names in `except`.
+    pub fn copy_props(&'g self, to: V<'g>, v: V<'g>, except: &[Atom]) -> R<'g, ()> {
+        let V::Obj(to) = to else { return Ok(()) };
+        match v {
+            V::Str(s) => {
+                for i in 0..s.len() {
+                    let u = s.unit(i).map_or(V::Undef, |u| self.unit_str(u));
+                    self.define(to, self.index_atom(i), u, crate::object::DEFAULT);
+                }
+            }
+            V::Obj(o) => {
+                for a in self.own_keys(o)? {
+                    if except.contains(&a) {
+                        continue;
+                    }
+                    let x = match self.own(o, a)? {
+                        Some(p) if p.flags() & crate::object::E == 0 => continue,
+                        Some(Prop::Data(x, _)) if !matches!(o.kind, Kind::Proxy(..)) => x,
+                        Some(_) => self.get_atom(v, a)?,
+                        None => continue,
+                    };
+                    self.define(to, a, x, crate::object::DEFAULT);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The object of a tagged template: the cooked strings with `raw`.
+    pub fn template(&'g self, cooked: &[V<'g>], raw: &[V<'g>]) -> V<'g> {
+        let t = self.array(cooked.to_vec());
+        if let V::Obj(o) = t {
+            self.define(o, self.atom("raw"), self.array(raw.to_vec()), 0);
+        }
+        t
+    }
+
+    /// A short text of a value for messages.
+    pub fn show(&'g self, v: V<'g>) -> String {
+        match v {
+            V::Undef | V::Empty | V::Cell(_) => "undefined".into(),
+            V::Null => "null".into(),
+            V::Bool(b) => b.to_string(),
+            V::Num(n) => crate::text::number(n),
+            V::Str(s) => s.utf8().into_owned(),
+            V::Sym(a) => self.atom_name(a),
+            V::Obj(o) => match &o.kind {
+                Kind::Func(Func { info, .. }) => format!("function {}", info.name),
+                Kind::Array(a) => {
+                    let items: Vec<V<'g>> = a.borrow().iter().take(20).copied().collect();
+                    items
+                        .into_iter()
+                        .map(|v| self.show(v))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+                Kind::Error => self.describe(v),
+                _ => "[object Object]".into(),
+            },
+        }
+    }
+}
+
+/// `arguments`.
+pub fn arguments<'g>(cx: Cx<'g>, args: &[V<'g>]) -> V<'g> {
+    cx.array(args.to_vec())
+}
