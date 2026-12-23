@@ -2348,8 +2348,17 @@ fn a_build_reports_its_phases() {
     let listener = krate_diag::progress::listen();
     let mut seen = std::collections::BTreeSet::new();
     let phases = ["pages", "client bundle", "compression", "publishing"];
-    // A phase of this small site may pass between two looks at the table.
-    for _ in 0..10 {
+    // A phase of this small site may pass between two looks at the table. The
+    // page is another one each time: a build does nothing twice.
+    for round in 0..20 {
+        write(
+            &root,
+            "src/pages/round.tsx",
+            &format!(
+                "import {{ createSignal }} from '@krate/runtime';\nexport default function R() {{ const [n, set] = createSignal({round}); return <button onClick={{() => set(n() + 1)}}>{{n()}} {}</button>; }}\n",
+                "round ".repeat(400 + round)
+            ),
+        );
         let done = std::sync::atomic::AtomicBool::new(false);
         seen.extend(std::thread::scope(|s| {
             let sampler = s.spawn(|| {
