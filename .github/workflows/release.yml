@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
 
 jobs:
   # Fails here, before any build, for a version npm cannot tag (1.0.0-1), keeps
@@ -106,7 +106,7 @@ jobs:
       runner: ${{ matrix.runner }}
       rust_targets: ${{ matrix.rust_targets }}
       packages: ${{ matrix.packages }}
-      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
 
   # macOS runners are scarce, so release-macos.yml builds both macOS packages
   # on an Intel and an Apple silicon runner at once. This takes the packages
@@ -152,14 +152,14 @@ jobs:
   # A dry run has no tag that release-macos.yml could build.
   macos-dry-run:
     name: Platform packages (macos, dry run)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'push'
     uses: ./.github/workflows/platform-packages.yml
     with:
       name: macos
       runner: macos-latest
       rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
       packages: core-darwin-arm64 core-darwin-x64
-      version: ${{ inputs.version }}
+      version: ${{ inputs.version || '0.0.0-dry.0' }}
 
   publish:
     name: ${{ github.event_name == 'push' && 'Publish' || 'Check the packages (dry run)' }}
@@ -168,7 +168,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' && needs.platforms.result == 'success'
       && (github.event_name == 'push' && needs.ci-gate.result == 'success' && needs.macos.result == 'success'
-      || github.event_name == 'workflow_dispatch' && needs.macos-dry-run.result == 'success') }}
+      || github.event_name != 'push' && needs.macos-dry-run.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
