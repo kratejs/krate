@@ -481,7 +481,7 @@ fn aligned(align: &str, start: f64, size: f64, extent: f64, m: (f64, f64), p: (f
 
 /// `scrollIntoView`: scroll containers inside the page as little as needed, then
 /// the viewport to the alignment asked for.
-fn scroll_into_view(doc: &mut BaseDocument, id: NodeId, block: &str, inline: &str, view: (u32, u32)) {
+fn scroll_into_view(doc: &mut BaseDocument, id: NodeId, block: &str, inline: &str) {
     use krate_doc::ScrollBehavior::Instant;
     if !d::connected(doc, id) {
         return;
@@ -490,6 +490,7 @@ fn scroll_into_view(doc: &mut BaseDocument, id: NodeId, block: &str, inline: &st
         return;
     };
     let before = doc.viewport_scroll();
+    let view = doc.viewport_client_size();
     let margin = ["top", "bottom", "left", "right"]
         .map(|side| px(doc, id, &format!("scroll-margin-{side}")));
     let (my, mx) = ((margin[0], margin[1]), (margin[2], margin[3]));
@@ -553,7 +554,7 @@ fn scroll_into_view(doc: &mut BaseDocument, id: NodeId, block: &str, inline: &st
         block,
         r.y,
         r.height,
-        f64::from(view.1),
+        view.1,
         my,
         padding(doc, root, "top", "bottom"),
     );
@@ -561,7 +562,7 @@ fn scroll_into_view(doc: &mut BaseDocument, id: NodeId, block: &str, inline: &st
         inline,
         r.x,
         r.width,
-        f64::from(view.0),
+        view.0,
         mx,
         padding(doc, root, "left", "right"),
     );
@@ -962,10 +963,10 @@ impl Host for Bridge {
         vec![x.round(), y.round(), w.round(), h.round(), parent]
     }
     fn client(&self, n: Node) -> Vec<f64> {
-        let size = self.0.size.get();
         let doc = self.0.layout();
         if is_root(doc, id(n)) {
-            return vec![0.0, 0.0, size.0.into(), size.1.into()];
+            let (w, h) = doc.viewport_client_size();
+            return vec![0.0, 0.0, w.round(), h.round()];
         }
         match doc.get_node(id(n)) {
             Some(n) => {
@@ -983,8 +984,18 @@ impl Host for Bridge {
             return vec![0.0; 6];
         };
         let l = n.final_layout();
-        let cw = l.size.width - l.border.left - l.border.right - l.padding.left - l.padding.right;
-        let ch = l.size.height - l.border.top - l.border.bottom - l.padding.top - l.padding.bottom;
+        let cw = l.size.width
+            - l.border.left
+            - l.border.right
+            - l.padding.left
+            - l.padding.right
+            - l.scrollbar_size.width;
+        let ch = l.size.height
+            - l.border.top
+            - l.border.bottom
+            - l.padding.top
+            - l.padding.bottom
+            - l.scrollbar_size.height;
         [
             cw.max(0.0),
             ch.max(0.0),
@@ -997,7 +1008,6 @@ impl Host for Bridge {
         .to_vec()
     }
     fn scroll(&self, n: Node) -> Vec<f64> {
-        let size = self.0.size.get();
         let doc = self.0.layout();
         let id = id(n);
         let Some(n) = doc.get_node(id) else {
@@ -1005,11 +1015,12 @@ impl Host for Bridge {
         };
         if is_root(doc, id) {
             let scroll = doc.viewport_scroll();
+            let (w, h) = doc.viewport_client_size();
             return vec![
                 scroll.x,
                 scroll.y,
-                f64::from(n.scroll_width().round()).max(size.0.into()),
-                f64::from(n.scroll_height().round()).max(size.1.into()),
+                f64::from(n.scroll_width().round()).max(w.round()),
+                f64::from(n.scroll_height().round()).max(h.round()),
             ];
         }
         // Without overflow the extent is the padding box, which browsers round
@@ -1030,8 +1041,7 @@ impl Host for Bridge {
         doc.scroll_to(id(n), x, y, krate_doc::ScrollBehavior::Instant);
     }
     fn scroll_into_view(&self, n: Node, block: &str, inline: &str) {
-        let size = self.0.size.get();
-        scroll_into_view(self.0.layout(), id(n), block, inline, size);
+        scroll_into_view(self.0.layout(), id(n), block, inline);
     }
     fn element_at(&self, x: f64, y: f64) -> Option<Node> {
         let doc = self.0.layout();
@@ -1222,10 +1232,9 @@ impl Host for Bridge {
                 .borrow_mut()
                 .push((to.clone(), "null".to_owned()));
             let name = to.split_once('#').map_or("", |p| p.1);
-            let size = s.size.get();
             let doc = s.layout();
             match doc.get_element_by_id(name) {
-                Some(target) => scroll_into_view(doc, target, "start", "nearest", size),
+                Some(target) => scroll_into_view(doc, target, "start", "nearest"),
                 None if name.is_empty() => s.scroll_root(0.0, 0.0),
                 None => {}
             }
