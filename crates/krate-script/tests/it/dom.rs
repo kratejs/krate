@@ -275,6 +275,22 @@ fn a_field_takes_a_selection_and_an_error_logs_its_message_once() {
 }
 
 #[test]
+fn a_number_of_any_size_from_a_page_is_taken() {
+    let root = site("numbers", &[("index.html", &format!("{DOC}<button id=b>b</button>"))]);
+    let mut page = open(&root, "index.html");
+    eval(&mut page, "history.go(5e9)");
+    eval(&mut page, "history.go(-Infinity)");
+    eval(
+        &mut page,
+        "document.getElementById('b').dispatchEvent(new MouseEvent('click', {bubbles: true, button: 5e9}))",
+    );
+    eval(
+        &mut page,
+        "document.getElementById('b').dispatchEvent(new MouseEvent('mouseup', {button: 1.5}))",
+    );
+}
+
+#[test]
 fn errors_reach_the_console() {
     let root = site(
         "errors",

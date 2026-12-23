@@ -1642,10 +1642,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
                       flags: i32,
                       x: f64,
                       y: f64,
-                      button: i32,
+                      button: f64,
                       text: String| {
         let doc = s.doc();
-        let Some(data) = script_event(doc, &name, x as f32, y as f32, button, &text) else {
+        let Some(data) = script_event(doc, &name, x as f32, y as f32, button as i32, &text) else {
             return;
         };
         let mut event = DomEvent::new(nid(id), data, EventDispatchSource::Script);
@@ -1662,11 +1662,11 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
                     flags: i32,
                     x: f64,
                     y: f64,
-                    button: i32,
+                    button: f64,
                     text: String|
      -> i32 {
         let doc = s.doc();
-        let Some(data) = script_event(doc, &name, x as f32, y as f32, button, &text) else {
+        let Some(data) = script_event(doc, &name, x as f32, y as f32, button as i32, &text) else {
             return 0;
         };
         let mut event = DomEvent::new(nid(id), data, EventDispatchSource::Script);
@@ -2359,10 +2359,11 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         });
         h.index = h.entries.len() - 1;
     });
-    def!("histGo", |s, delta: i32| {
+    // A page hands over any number: `as` keeps it in range.
+    def!("histGo", |s, delta: f64| {
         let scroll = s.doc().viewport_scroll();
         let mut h = s.session.history.borrow_mut();
-        let target = h.index as i64 + delta as i64;
+        let target = h.index as i64 + i64::from(delta as i32);
         if target < 0 || target >= h.entries.len() as i64 {
             return;
         }
