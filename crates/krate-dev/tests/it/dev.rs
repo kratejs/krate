@@ -1493,6 +1493,28 @@ async fn a_page_turning_request_time_needs_no_restart() {
     dev.stop().await;
 }
 
+/// An edit that lands between the build of a page and its render drops the
+/// build: the request gets the page it built, not the shell on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_between_build_and_render_leaves_the_page() {
+    use krate_serve::site::Site;
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[(
+        "src/pages/index.tsx",
+        "export default async function P() { return <h1>made {await Promise.resolve('late')}</h1>; }\n",
+    )]);
+    let dev = Dev::start(dir.path(), false).await;
+    let first = dev.get("/").await;
+    assert!(first.body.contains("late"), "{}", first.body);
+    assert!(dev.site.page("/").is_some());
+    let key = "index.html".to_owned();
+    dev.site.inner().invalidate_keys(vec![key], Vec::new()).await;
+    assert!(dev.site.page("/").is_some());
+    dev.stop().await;
+}
+
 /// Pages that render per request only because of an async layout do not say
 /// so in their source: the first of them starts the renderer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
