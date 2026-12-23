@@ -762,8 +762,13 @@ describe("route precedence", () => {
         { route: "/[slug]", mode: "ssr", bundlePath: "slug" },
         { route: "/shop/[[...filter]]", mode: "ssr", bundlePath: "filter" },
         { route: "/team/staff", mode: "ssr", bundlePath: "staff" },
+        { route: "/docs/[slug]", mode: "ssr", bundlePath: "slug" },
       ],
       allPages: [
+        { route: "/docs/listed-by-rest", mode: "ssg", pattern: "/docs/[...rest]" },
+        { route: "/docs/listed-by-slug", mode: "ssg", pattern: "/docs/[slug]" },
+        { route: "/docs/[slug]", mode: "ssr" },
+        { route: "/docs/[...rest]", mode: "ssg" },
         { route: "/[slug]", mode: "ssr" },
         { route: "/about", mode: "ssg" },
         { route: "/shop", mode: "ssg" },
@@ -771,7 +776,7 @@ describe("route precedence", () => {
         { route: "/team/[slug]", mode: "ssg" },
         { route: "/team/staff", mode: "ssr" },
       ],
-      shells: { "/[slug]": shell, "/shop/[[...filter]]": shell, "/team/staff": shell },
+      shells: { "/[slug]": shell, "/shop/[[...filter]]": shell, "/team/staff": shell, "/docs/[slug]": shell },
     }),
     modules: mods,
     static: staticLayer,
@@ -786,6 +791,12 @@ describe("route precedence", () => {
   it("a prerendered index beats a request-time optional catch-all", async () => {
     expect(await body("/shop/")).toBe("static /shop/");
     expect(await body("/shop/a/b/")).toContain("dynamic-filter");
+  });
+
+  it("a page that a catch-all listed does not hide a request-time [param]", async () => {
+    expect(await body("/docs/listed-by-rest/")).toContain("dynamic-slug");
+    expect(await body("/docs/listed-by-slug/")).toBe("static /docs/listed-by-slug/");
+    expect(await body("/docs/other/")).toContain("dynamic-slug");
   });
 
   it("a request-time page at a static path beats a prerendered [param]", async () => {

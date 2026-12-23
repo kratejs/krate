@@ -612,8 +612,13 @@ pub fn build_server_bundle(
     for p in arr("pages").into_iter().chain(arr("templates")) {
         let route = route_of(&s(&p, "path"));
         let mode = s(&p, "mode");
-        all_pages
-            .push(json!({ "route": route, "mode": mode, "segDir": seg_dir(&s(&p, "source")) }));
+        let mut page =
+            json!({ "route": route, "mode": mode, "segDir": seg_dir(&s(&p, "source")) });
+        // Its rank among the routes is that of the dynamic route that listed it.
+        if let Some(pattern) = p.get("pattern").and_then(Value::as_str) {
+            page["pattern"] = route_of(pattern).into();
+        }
+        all_pages.push(page);
         all_modes.push((route.clone(), mode.clone()));
         by_path.insert(s(&p, "path"), p.clone());
     }
