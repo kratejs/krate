@@ -46,7 +46,7 @@ pub(crate) fn node_id(v: V<'_>) -> Option<NodeId> {
 /// The object of a node, when a script has met it and gave it properties.
 pub(crate) fn marked<'g>(cx: Cx<'g>, id: NodeId) -> Option<&'g Obj<'g>> {
     let o = dom(cx).wrappers.borrow().get(&id).copied()?;
-    (!o.slots.is_empty()).then_some(o)
+    (!o.is_bare()).then_some(o)
 }
 
 /// Writes the data of a text node.

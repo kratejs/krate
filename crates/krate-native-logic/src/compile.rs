@@ -2596,6 +2596,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         let e = if x.t == y.t && matches!(x.t, Ty::Num | Ty::Bool) {
             format!("({not}({} == {}))", x.s, y.s)
+        } else if strict && x.t == Ty::Val && y.t == Ty::Num {
+            format!("({not}is_num({}, {}))", x.s, y.s)
+        } else if strict && x.t == Ty::Val && literal(&y.s) {
+            format!("({not}is_text(cx, {}, {}))", x.s, &y.s["cx.lit(".len()..y.s.len() - 1])
+        } else if strict && y.t == Ty::Val && literal(&x.s) {
+            format!("({not}is_text(cx, {}, {}))", y.s, &x.s["cx.lit(".len()..x.s.len() - 1])
         } else if strict {
             format!("({not}({}).strict_eq({}))", x.v(), y.v())
         } else {
@@ -3335,6 +3341,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
         }
     }
+}
+
+/// Whether the Rust of an expression is a text of the module.
+fn literal(s: &str) -> bool {
+    s.strip_prefix("cx.lit(&A[")
+        .and_then(|s| s.strip_suffix("])"))
+        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The Rust of a function that does not pause. `d` has the code and takes what

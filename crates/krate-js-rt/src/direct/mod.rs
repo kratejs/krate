@@ -291,7 +291,7 @@ impl<'g> Core<'g> {
             s
         });
         let slots = crate::object::Slots::from_slice(values);
-        cx.pools.objs.alloc(Obj::new(shape, slots, Kind::Plain))
+        cx.pools.objs.object(shape, slots, Kind::Plain)
     }
 
     pub fn is_record(self, kind: usize, o: &'g Obj<'g>) -> bool {

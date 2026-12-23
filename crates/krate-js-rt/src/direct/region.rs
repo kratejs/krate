@@ -84,7 +84,7 @@ fn ranged_of<'g>(o: &'g Obj<'g>) -> Option<&'g Ranged<'g>> {
 /// The region, when no component is tied to it.
 pub fn plain<'g>(o: &'g Obj<'g>) -> Option<&'g Ranged<'g>> {
     // Its only own names are `__read` and, with components, `u`.
-    ranged_of(o).filter(|_| o.slots.len() < 2)
+    ranged_of(o).filter(|_| o.named() < 2)
 }
 
 fn markers<'g>(c: Core<'g>) -> (Node, Node) {

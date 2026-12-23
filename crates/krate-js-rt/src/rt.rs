@@ -69,6 +69,7 @@ impl FnInfo {
             slow: Some(code),
             len,
             kind,
+            quiet: false,
         }
     }
 
@@ -459,9 +460,7 @@ impl<'g> Ctx<'g> {
 
     pub(crate) fn init(&'g self) {
         let object =
-            self.pools
-                .objs
-                .alloc(Obj::new(self.no_proto(), Slots::default(), Kind::Plain));
+            self.pools.objs.object(self.no_proto(), Slots::default(), Kind::Plain);
         object.is_proto.set(true);
         #[cfg(feature = "dom")]
         let count = BUILTINS + crate::dom::H::COUNT;
@@ -886,9 +885,7 @@ impl<'g> Ctx<'g> {
             self.pools.shapes.alloc(Shape::root(Some(proto)))
         });
         let kind = Kind::Direct(Box::new(d));
-        self.pools
-            .objs
-            .alloc(Obj::new(shape, Slots::default(), kind))
+        self.pools.objs.object(shape, Slots::default(), kind)
     }
 
     /// The empty shape of objects with a built-in prototype.
@@ -913,15 +910,11 @@ impl<'g> Ctx<'g> {
             None => self.no_proto(),
             Some(p) => self.root_at(p),
         };
-        self.pools
-            .objs
-            .alloc(Obj::new(shape, Slots::default(), kind))
+        self.pools.objs.object(shape, Slots::default(), kind)
     }
 
     pub fn alloc_with(&'g self, proto: &'g Obj<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
-        self.pools
-            .objs
-            .alloc(Obj::new(self.root_of(Some(proto)), Slots::default(), kind))
+        self.pools.objs.object(self.root_of(Some(proto)), Slots::default(), kind)
     }
 
     /// The object a constructor makes: of `new.target` when a class extends it.
@@ -976,9 +969,7 @@ impl<'g> Ctx<'g> {
             m.shapes[site].set(Some(s));
             s
         });
-        self.pools
-            .objs
-            .alloc(Obj::new(shape, Slots::from_slice(values), Kind::Plain))
+        self.pools.objs.object(shape, Slots::from_slice(values), Kind::Plain)
     }
 
     #[inline(always)]
@@ -999,11 +990,11 @@ impl<'g> Ctx<'g> {
     }
 
     fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
-        self.pools.objs.alloc(Obj::new(
+        self.pools.objs.object(
             self.root_at(P::Function),
             Slots::default(),
             Kind::Func(Func::new(info, env)),
-        ))
+        )
     }
 
     fn func_with(
@@ -1128,8 +1119,7 @@ impl<'g> Ctx<'g> {
     /// end of the stack the thread has.
     #[inline(never)]
     pub(crate) fn start_stack(&self) {
-        let here = 0u8;
-        let at = std::ptr::from_ref(std::hint::black_box(&here)).addr();
+        let at = crate::regs::stack();
         let end = crate::heap::stack_floor();
         self.floor.set(at.saturating_sub(STACK).max(end));
     }
@@ -1137,10 +1127,9 @@ impl<'g> Ctx<'g> {
     /// Throws what an engine throws for endless recursion. Everything that may
     /// recurse without end calls it: calls through values, compiled functions
     /// that can be called directly, and built-ins that walk values.
-    #[inline]
+    #[inline(always)]
     pub fn check_stack(&'g self) -> R<'g, ()> {
-        let here = 0u8;
-        if std::ptr::from_ref(std::hint::black_box(&here)).addr() < self.floor.get() {
+        if crate::regs::stack() < self.floor.get() {
             return self.overflow();
         }
         Ok(())
@@ -1176,6 +1165,28 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn call_method_in(
+        &'g self,
+        v: In<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> Out<'g> {
+        // As a rule the cache of the place has a function, and nothing is
+        // between finding it and running it.
+        if let Some(V::Obj(Obj {
+            kind: Kind::Func(func),
+            ..
+        })) = self.known_method(v, ic)
+            && !func.info.kind.is_class()
+        {
+            self.new_target.set(V::Undef);
+            return self.run_in(func, v, args);
+        }
+        self.call_method_slow(v, a, ic, args)
+    }
+
+    #[inline(never)]
+    fn call_method_slow(
         &'g self,
         v: In<'g>,
         a: Atom,

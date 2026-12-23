@@ -387,8 +387,8 @@ pub struct Obj<'g> {
     pub is_proto: Cell<bool>,
     pub fixed: Cell<bool>,
     /// The number of the shape, next to what every access looks at.
-    seen_as: Cell<u32>,
-    shape: Cell<&'g Shape<'g>>,
+    pub(crate) seen_as: Cell<u32>,
+    pub(crate) shape: Cell<&'g Shape<'g>>,
     pub slots: Slots<'g>,
     pub kind: Kind<'g>,
 }
@@ -460,19 +460,6 @@ impl<'g> Trace<'g> for Obj<'g> {
 
 impl<'g> Obj<'g> {
     #[inline(always)]
-    pub fn new(shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> Self {
-        Obj {
-            mark: Cell::new(false),
-            is_proto: Cell::new(false),
-            fixed: Cell::new(false),
-            seen_as: Cell::new(shape.id.get()),
-            shape: Cell::new(shape),
-            slots,
-            kind,
-        }
-    }
-
-    #[inline(always)]
     pub fn shape(&self) -> &'g Shape<'g> {
         self.shape.get()
     }
@@ -483,9 +470,13 @@ impl<'g> Obj<'g> {
         self.seen_as.set(s.id.get());
     }
 
-    /// Has no properties of its own besides those of its kind.
+    /// How many properties it has of its own besides those of its kind.
+    pub fn named(&self) -> usize {
+        self.shape.get().props.borrow().len()
+    }
+
     pub fn is_bare(&self) -> bool {
-        self.shape.get().props.borrow().is_empty()
+        self.named() == 0
     }
 
     pub fn array(&self) -> Option<&RefCell<Vec<V<'g>>>> {
@@ -634,26 +625,43 @@ impl<'g> crate::rt::Ctx<'g> {
     #[inline(always)]
     fn up(o: &'g Obj<'g>, info: u32) -> Option<&'g Obj<'g>> {
         let mut at = o;
-        for _ in 0..(info >> DEPTH & 7) {
+        let mut left = info >> DEPTH & 7;
+        while left != 0 {
             at = at.proto()?;
+            left -= 1;
         }
         Some(at)
     }
 
     /// What a cache says about an object of its shape.
     #[inline(always)]
-    fn follow(&'g self, v: V<'g>, o: &'g Obj<'g>, info: u32) -> R<'g> {
+    fn follow(&'g self, v: In<'g>, o: &'g Obj<'g>, info: u32) -> Out<'g> {
         if info & ABSENT != 0 {
-            return Ok(V::Undef);
+            return Out::of(Ok(V::Undef));
         }
         let Some(at) = Self::up(o, info) else {
-            return Ok(V::Undef);
+            return Out::of(Ok(V::Undef));
         };
         let x = at.slot((info & (OWN - 1)) as usize);
         if info & IS_ACC == 0 {
-            return Ok(x);
+            return Out::of(Ok(x));
         }
-        self.call_getter(x, v)
+        self.getter_in(In::of(x), v)
+    }
+
+    /// The method a place calls, when its cache knows it as a value.
+    #[inline(always)]
+    pub(crate) fn known_method(&'g self, v: In<'g>, ic: &Ic) -> Option<V<'g>> {
+        let V::Obj(o) = v.v() else { return None };
+        let key = ic.0.load(Relaxed);
+        let info = key as u32;
+        if (key >> 32) as u32 != o.seen_as.get()
+            || info & (ABSENT | IS_ACC) != 0
+            || (info >= OWN && ic.1.load(Relaxed) != self.epoch.get())
+        {
+            return None;
+        }
+        Some(Self::up(o, info)?.slot((info & (OWN - 1)) as usize))
     }
 
     /// The place knows the shape: a prototype has it, or an accessor.
@@ -661,28 +669,32 @@ impl<'g> crate::rt::Ctx<'g> {
     fn get_hit(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
         let info = ic.0.load(Relaxed) as u32;
         // An own accessor does not depend on prototypes.
-        if info & FAR == 0 || ic.1.load(Relaxed) == self.epoch.get() {
-            if let V::Obj(o) = v.v() {
-                return Out::of(self.follow(v.v(), o, info));
-            }
+        if (info & FAR == 0 || ic.1.load(Relaxed) == self.epoch.get())
+            && let V::Obj(o) = v.v()
+        {
+            return self.follow(v, o, info);
         }
         self.get_miss(v, a, ic)
     }
 
-    /// The place does not know the shape: one it saw before, or a primitive.
+    /// The place does not know the shape. Many see several: those that walk
+    /// over nodes, where every kind of element has its own.
     #[inline(never)]
     fn get_miss(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
-        let v = v.v();
-        let o = match v {
-            V::Obj(o) => {
-                if let Kind::Array(items) = &o.kind
-                    && a == self.names.length
-                {
-                    return Out::of(Ok(V::Num(items.borrow().len() as f64)));
-                }
-                o
-            }
-            v => match self.base(v, || self.atom_name(a)) {
+        if let V::Obj(o) = v.v()
+            && let Some(info) = self.seen(o, a)
+        {
+            return self.follow(v, o, info);
+        }
+        self.get_first(v, a, ic)
+    }
+
+    /// The first read of a name of this shape, or of a primitive.
+    #[inline(never)]
+    fn get_first(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
+        let o = match v.v() {
+            V::Obj(o) => o,
+            x => match self.base(x, || self.atom_name(a)) {
                 Ok(o) => {
                     // A method of strings or numbers.
                     let key = ic.0.load(Relaxed);
@@ -690,15 +702,15 @@ impl<'g> crate::rt::Ctx<'g> {
                     if (key >> 32) as u32 == o.seen_as.get() && info < OWN {
                         return Out::of(Ok(o.slot(info as usize)));
                     }
+                    if let Some(info) = self.seen(o, a) {
+                        return self.follow(v, o, info);
+                    }
                     o
                 }
                 Err(e) => return Out::of(Err(e)),
             },
         };
-        if let Some(info) = self.seen(o, a) {
-            return Out::of(self.follow(v, o, info));
-        }
-        Out::of(self.get_slow(v, o, a, Some(ic)))
+        Out::of(self.get_slow(v.v(), o, a, Some(ic)))
     }
 
     /// What the cache all places share knows about a name of this shape.
@@ -724,19 +736,25 @@ impl<'g> crate::rt::Ctx<'g> {
     pub fn get_atom(&'g self, v: V<'g>, a: Atom) -> R<'g> {
         let o = self.base(v, || self.atom_name(a))?;
         if let Some(info) = self.seen(o, a) {
-            return self.follow(v, o, info);
+            return self.follow(In::of(v), o, info).r();
         }
         self.get_slow(v, o, a, None)
     }
 
     fn call_getter(&'g self, pair: V<'g>, this: V<'g>) -> R<'g> {
-        match pair {
-            V::Obj(Obj {
-                kind: Kind::Accessor(get, _),
-                ..
-            }) if !get.nullish() => self.call(*get, this, &[]),
-            _ => Ok(V::Undef),
+        self.getter_in(In::of(pair), In::of(this)).r()
+    }
+
+    fn getter_in(&'g self, pair: In<'g>, this: In<'g>) -> Out<'g> {
+        if let V::Obj(Obj {
+            kind: Kind::Accessor(get, _),
+            ..
+        }) = pair.v()
+            && !get.nullish()
+        {
+            return self.call_in(In::of(*get), this, &[]);
         }
+        Out::of(Ok(V::Undef))
     }
 
     #[inline(never)]

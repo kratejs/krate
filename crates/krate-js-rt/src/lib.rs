@@ -53,7 +53,7 @@ pub use value::{Atom, R, Thrown, V};
 /// What generated code imports.
 pub mod gen_prelude {
     pub use crate::builtins::json_parse;
-    pub use crate::ops::is_type;
+    pub use crate::ops::{is_num, is_text, is_type};
     pub use crate::co::{Co, Fut, fut};
     pub use crate::object::{Func, Ic, IterState, Obj};
     pub use crate::regs::{In, Out, out};

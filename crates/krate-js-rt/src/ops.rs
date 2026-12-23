@@ -27,6 +27,26 @@ fn ordered(a: f64, b: f64, op: u8) -> bool {
     }
 }
 
+/// `v === n` for a number that is known to be one.
+#[inline(always)]
+pub fn is_num(v: V<'_>, n: f64) -> bool {
+    matches!(v, V::Num(x) if x == n)
+}
+
+/// `v === "text"`.
+#[inline(always)]
+pub fn is_text(cx: Cx<'_>, v: V<'_>, l: &crate::rt::Lit) -> bool {
+    match v {
+        V::Str(s) => s.atom.get() == l.a().0 || is_text_slow(cx, s, l),
+        _ => false,
+    }
+}
+
+#[inline(never)]
+fn is_text_slow(cx: Cx<'_>, s: &JsStr, l: &crate::rt::Lit) -> bool {
+    matches!(cx.lit(l), V::Str(x) if x.same(s))
+}
+
 /// `typeof v === name`, without the name when it is one of the simple ones.
 #[inline(always)]
 pub fn is_type(cx: Cx<'_>, v: V<'_>, name: &str) -> bool {

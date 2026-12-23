@@ -233,6 +233,7 @@ impl<'g> V<'g> {
         }
     }
 
+    #[inline(always)]
     pub fn nullish(self) -> bool {
         matches!(self, V::Undef | V::Null | V::Empty)
     }
@@ -342,12 +343,13 @@ impl std::hash::Hasher for Fast {
         self.0 ^ (self.0 >> 29)
     }
     fn write(&mut self, bytes: &[u8]) {
-        for c in bytes.chunks(8) {
-            let mut b = [0; 8];
-            b[..c.len()].copy_from_slice(c);
-            self.write_u64(u64::from_le_bytes(b));
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words {
+            self.write_u64(u64::from_le_bytes(*w));
         }
-        self.write_u64(bytes.len() as u64);
+        // The length, and up to seven bytes behind it.
+        let last = rest.iter().fold(bytes.len() as u64, |n, b| n << 8 | u64::from(*b));
+        self.write_u64(last);
     }
     fn write_u8(&mut self, n: u8) {
         self.write_u64(n as u64);

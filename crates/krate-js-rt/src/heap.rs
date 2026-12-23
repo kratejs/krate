@@ -19,7 +19,7 @@
 //! return from `Vm::enter` between microtasks and collect there.
 #![allow(unsafe_code)]
 
-use crate::object::{Obj, Shape};
+use crate::object::{Kind, Obj, Shape, Slots};
 use crate::rt::Ctx;
 use crate::value::{JsStr, V, VarCell};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -61,19 +61,12 @@ impl<T> Default for Pool<T> {
 impl<T> Pool<T> {
     /// Gives `value` to the heap. `'g` is the lifetime of the `enter` that
     /// runs, which `Ctx<'g>` is only reachable in.
-    ///
-    /// Inlined, so that the value is made in its place and not copied there.
     #[inline(always)]
     pub(crate) fn alloc<'g>(&self, value: T) -> &'g T
     where
         T: 'g,
     {
-        // SAFETY: the pool is not `Sync`, and this reference ends before
-        // anything else runs.
-        let slot = match unsafe { &mut *self.free.get() }.pop() {
-            Some(slot) => slot,
-            None => self.grow(),
-        };
+        let slot = self.slot();
         // SAFETY: slots in `free` are in a chunk of this pool, which lives as
         // long as it, and hold no value, so nothing refers to the inside of
         // this one. After the write it is only freed by `sweep` or `drop`,
@@ -83,6 +76,17 @@ impl<T> Pool<T> {
             let slot = slot.as_ref();
             slot.live.set(true);
             (*slot.value.get()).write(value)
+        }
+    }
+
+    /// A slot without a value that is on no list any more.
+    #[inline(always)]
+    fn slot(&self) -> NonNull<Slot<T>> {
+        // SAFETY: the pool is not `Sync`, and this reference ends before
+        // anything else runs.
+        match unsafe { &mut *self.free.get() }.pop() {
+            Some(slot) => slot,
+            None => self.grow(),
         }
     }
 
@@ -172,6 +176,36 @@ impl<T> Pool<T> {
     }
 }
 
+impl<'g> Pool<Obj<'g>> {
+    /// `alloc` of a new object, written field by field: made as a whole it
+    /// would be put together on the stack first.
+    #[inline(always)]
+    pub(crate) fn object(&self, shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
+        let slot = self.slot();
+        // A new field stops this pattern from compiling, until it is written
+        // below.
+        let _ = |o: Obj<'g>| {
+            let Obj { mark: _, is_proto: _, fixed: _, seen_as: _, shape: _, slots: _, kind: _ } = o;
+        };
+        // SAFETY: as in `alloc`. Every field of the object is written before
+        // there is a reference to it, and the slot counts as live only then;
+        // nothing here can panic.
+        unsafe {
+            let slot = slot.as_ref();
+            let p: *mut Obj<'g> = (*slot.value.get()).as_mut_ptr();
+            (&raw mut (*p).mark).write(Cell::new(false));
+            (&raw mut (*p).is_proto).write(Cell::new(false));
+            (&raw mut (*p).fixed).write(Cell::new(false));
+            (&raw mut (*p).seen_as).write(Cell::new(shape.id.get()));
+            (&raw mut (*p).shape).write(Cell::new(shape));
+            (&raw mut (*p).slots).write(slots);
+            (&raw mut (*p).kind).write(kind);
+            slot.live.set(true);
+            &*p
+        }
+    }
+}
+
 impl<T> Drop for Pool<T> {
     fn drop(&mut self) {
         for s in self.chunks.get_mut().iter_mut().flat_map(|c| c.iter_mut()) {
@@ -234,7 +268,6 @@ impl<'g> Tracer<'g> {
 
     pub fn drain(&mut self) {
         while let Some(o) = self.gray.pop() {
-            use crate::object::Kind;
             if matches!(o.kind, Kind::Weak(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
                 self.weak.push(o);
             }

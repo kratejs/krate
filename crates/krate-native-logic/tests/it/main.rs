@@ -54,12 +54,28 @@ fn functions_of_the_module_are_called_directly() {
 #[test]
 fn directly_called_functions_guard_the_stack() {
     let o = rust("export function f(n) { return f(n + 1) }");
-    let body = o.code.split("fn f1<'g>(").nth(1).expect("the function");
+    let of = |name: &str| {
+        let head = format!("fn {name}1<'g>(");
+        o.code.split(&head).nth(1).expect("the function")
+    };
+    // The code is in one of the three forms, behind the guard; the calls by
+    // name and through a value both go there.
     assert!(
-        body.lines().nth(1) == Some("cx.check_stack()?;"),
+        of("d").lines().nth(1) == Some("cx.check_stack()?;"),
         "{}",
         o.code
     );
+    for name in ["f", "c"] {
+        let line = of(name).lines().next().unwrap_or_default();
+        assert!(line.contains("{ d1(cx, "), "{line}");
+    }
+}
+
+#[test]
+fn functions_take_what_they_use() {
+    let o = rust("export function f(a, b) { return b } export function g(...a) { return a }");
+    assert!(o.code.contains("fn d1<'g>(cx: Cx<'g>, p0: In<'g>, p1: In<'g>) -> Out<'g>"), "{}", o.code);
+    assert!(o.code.contains("fn d2<'g>(cx: Cx<'g>, args: &[V<'g>]) -> Out<'g>"), "{}", o.code);
 }
 
 #[test]

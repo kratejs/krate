@@ -48,6 +48,34 @@ impl<'g> Out<'g> {
     }
 }
 
+/// Where the stack is, about.
+#[inline(always)]
+pub fn stack() -> usize {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        let at: usize;
+        // SAFETY: copies a register.
+        unsafe {
+            std::arch::asm!("mov {}, rsp", out(reg) at, options(nomem, nostack, preserves_flags));
+        }
+        at
+    }
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    {
+        let at: usize;
+        // SAFETY: copies a register.
+        unsafe {
+            std::arch::asm!("mov {}, sp", out(reg) at, options(nomem, nostack, preserves_flags));
+        }
+        at
+    }
+    #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        let here = 0u8;
+        std::ptr::from_ref(std::hint::black_box(&here)).addr()
+    }
+}
+
 /// Runs what `return` and `?` leave, and gives the result in registers.
 #[inline(always)]
 pub fn out<'g>(f: impl FnOnce() -> R<'g>) -> Out<'g> {

@@ -12,11 +12,8 @@ fn make<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g, &'g Obj<'g>> {
     };
     // A shape of its own: caches never see another object through it.
     let shape = cx.pools.shapes.alloc(Shape::root(None));
-    Ok(cx.pools.objs.alloc(Obj::new(
-        shape,
-        Slots::default(),
-        Kind::Proxy(t, Cell::new(h)),
-    )))
+    let kind = Kind::Proxy(t, Cell::new(h));
+    Ok(cx.pools.objs.object(shape, Slots::default(), kind))
 }
 
 fn constructor<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
