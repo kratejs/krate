@@ -364,8 +364,14 @@ fn control_protocol() {
     let mut d = doc();
     let mut run = |line: &str| exec(&mut d, line).line();
     assert_eq!(run("rect #btn"), "ok 0 0 100 30");
+    let place = rect(&d, "#scroller");
     assert_eq!(run("move #btn"), "ok");
     assert_eq!(run("rect #btn"), "ok 0 0 200 30");
+    // The box of a container is not where its content is scrolled to.
+    d.scroll_to(scroller, 0.0, 0.0);
+    d.resolve();
+    assert_eq!(rect(&d, "#scroller"), place);
+    d.scroll_to(scroller, 0.0, 400.0);
     assert_eq!(run("hovered"), "ok button#btn");
     assert_eq!(run("click #field"), "ok");
     assert_eq!(run("key End"), "ok");

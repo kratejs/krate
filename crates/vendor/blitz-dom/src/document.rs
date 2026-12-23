@@ -2771,7 +2771,17 @@ impl BaseDocument {
         }
 
         self.get_node(node_id)?;
-        let (pos, layout) = self.physical_unrounded_geometry(node_id);
+    /// Krate patch: `physical_unrounded_geometry` of the box itself. That is where
+    /// what is in it starts: its scroll offset moves its content and not its border.
+    fn border_box_geometry(&self, node_id: NodeId) -> (crate::util::Point<f32>, taffy::Layout) {
+        let (mut pos, layout) = self.physical_unrounded_geometry(node_id);
+        let scroll = *self.nodes[node_id].scroll_offset();
+        pos.x += scroll.x as f32;
+        pos.y += scroll.y as f32;
+        (pos, layout)
+    }
+
+        let (pos, layout) = self.border_box_geometry(node_id);
         let size = layout.size;
 
         Some(BoundingRect {
@@ -2806,7 +2816,7 @@ impl BaseDocument {
         while let Some(id) = current {
             let ancestor = &self.nodes[id];
             if let Some(t) = ancestor.transform().as_deref() {
-                let (pos, _) = self.physical_unrounded_geometry(id);
+                let (pos, _) = self.border_box_geometry(id);
                 let origin = kurbo::Vec2::new(pos.x as f64 - scroll.x, pos.y as f64 - scroll.y);
                 // Stored in device pixels: bring the translation back to CSS pixels.
                 let [a, b, c, d, e, f] = t.as_coeffs();
