@@ -3,6 +3,7 @@
 
 pub mod analyze;
 pub mod compile;
+mod data;
 pub mod plan;
 pub mod project;
 pub mod site;

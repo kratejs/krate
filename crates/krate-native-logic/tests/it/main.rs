@@ -67,4 +67,21 @@ fn what_is_not_compiled_is_said() {
     assert_eq!(o.unsupported.len(), 1);
 }
 
+#[test]
+fn tables_of_constants_are_parsed() {
+    let o = rust("export const t = [{a:1,b:\"x\",c:!0},{a:-2,b:`y`,c:!1}];");
+    assert!(o.code.contains("json_parse(cx, "), "{}", o.code);
+    assert!(o.code.contains(r#"\"b\":\"y\""#), "{}", o.code);
+    // Small ones in a function, and what has a variable or a prototype, are built.
+    for built in [
+        "export function f() { return [1,2,3,4,5,6,7,8,9] }",
+        "const v = 1; export const t = [v,2,3,4,5,6,7,8,9];",
+        "export const t = {__proto__:null,a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8};",
+        "export const t = [1,2,3,4,5,6,7,8,,9];",
+    ] {
+        let o = rust(built);
+        assert!(!o.code.contains("json_parse"), "{built}: {}", o.code);
+    }
+}
+
 mod plan;

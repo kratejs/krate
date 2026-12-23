@@ -2473,6 +2473,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn expr(&mut self, e: &Expression<'a>) -> Ex {
+        // A table of constants is parsed: a module runs once, so there even a
+        // small one, and elsewhere only one that would be a lot of code.
+        if matches!(
+            e,
+            Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+        ) && let Some((json, values)) = crate::data::json(e)
+            && values >= if self.f.id == 0 { 8 } else { 64 }
+        {
+            let q = self.q(&format!("json_parse(cx, {})", rust_str(&json)));
+            return ex(q, Ty::Val);
+        }
         match e {
             Expression::BooleanLiteral(b) => ex(b.value.to_string(), Ty::Bool),
             Expression::NullLiteral(_) => ex("V::Null", Ty::Val),
