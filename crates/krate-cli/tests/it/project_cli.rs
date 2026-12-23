@@ -371,3 +371,25 @@ fn a_build_names_the_checks_that_stop_it() {
     );
     assert!(!root.join("dist/index.html").exists());
 }
+
+/// Host code runs in a native build only. The build stops before it writes
+/// anything, and names the place.
+#[test]
+fn a_web_build_refuses_host_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "src/pages/index.tsx",
+        "@host\nexport async function save() { return 1; }\nexport default function Page() { return <main>Home</main>; }\n",
+    );
+    for args in [&["build"][..], &["check"], &["deploy", "--target", "node"]] {
+        let (code, out) = krate(root, args);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert!(
+            out.contains("save is marked @host") && out.contains("krate native"),
+            "{args:?}: {out}"
+        );
+        assert!(!root.join("dist").exists(), "{args:?}");
+    }
+}

@@ -27,6 +27,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Fixed
 
+- `krate build` refuses marks for the host code of native apps (`KR7173`) instead of ignoring them.
 - A more specific prerendered page beats a server-rendered catch-all route. A page that a catch-all listed does not
   hide a more specific route on a deployed server either.
 - `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.

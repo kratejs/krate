@@ -129,12 +129,18 @@ impl Project {
         b
     }
 
-    /// Builds with a progress display on the terminal.
+    /// Builds for the web, with a progress display on the terminal. Marks for
+    /// host code are an error: nothing would run it.
     pub fn build(
         &self,
         builder: &krate_build::Builder,
         opts: &krate_build::BuildOptions,
     ) -> Result<krate_build::BuildReport, krate_build::BuildFailure> {
+        let sources = krate_native::Project::read(&self.root, &self.config);
+        let marks = krate_native::target::check_web_build(&sources);
+        if !marks.is_empty() {
+            return Err(marks.into());
+        }
         let _progress = crate::display::start(self.simple);
         builder.build(opts)
     }
