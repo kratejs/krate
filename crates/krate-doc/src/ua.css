@@ -1,0 +1,149 @@
+/* Added after Blitz's user-agent stylesheet: defaults that browsers apply and
+   Blitz's sheet does not, taken from the HTML standard's rendering section
+   and Chromium's html.css. Author styles still override all of it. */
+
+/* The root's text colour follows the colour scheme. */
+:root {
+    color: CanvasText;
+}
+
+/* Form controls do not inherit the font. Browsers use a small system font. */
+input,
+select,
+button,
+textarea {
+    font-size: 13.3333px;
+    font-weight: normal;
+    font-style: normal;
+    font-family: sans-serif;
+    color: FieldText;
+    text-align: start;
+    margin: 0;
+}
+
+textarea {
+    font-family: monospace;
+    display: inline-block;
+}
+
+/* The closed state: sized and drawn by the engine. */
+select {
+    display: inline-block;
+    appearance: auto;
+    box-sizing: border-box;
+    border: 1px solid light-dark(#767676, #858585);
+    padding: 0;
+    background-color: Field;
+    white-space: pre;
+    overflow: clip;
+}
+
+/* Sized as in browsers; the bar, the track and the thumb are drawn by the
+   engine. */
+progress,
+meter {
+    display: inline-block;
+    box-sizing: border-box;
+    block-size: 1em;
+    vertical-align: -0.2em;
+}
+
+progress {
+    inline-size: 10em;
+}
+
+meter {
+    inline-size: 5em;
+}
+
+input[type="range"] {
+    width: 129px;
+    height: 16px;
+    margin: 2px;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+}
+
+button,
+input[type="submit"],
+input[type="reset"],
+input[type="button"] {
+    box-sizing: border-box;
+    color: ButtonText;
+    border: 2px outset ButtonBorder;
+    border-radius: 0;
+    padding: 1px 6px;
+    text-align: center;
+}
+
+input,
+textarea {
+    border: 2px inset;
+    padding: 1px 2px;
+}
+
+textarea {
+    padding: 2px;
+    border-width: 1px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+    /* Drawn by the engine, which then ignores author padding and borders. */
+    appearance: auto;
+    width: 13px;
+    height: 13px;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+    margin: 3px 3px 3px 4px;
+}
+
+input[type="radio"] {
+    border-radius: 50%;
+    margin: 3px 3px 0 5px;
+}
+
+input[type="file"] {
+    border: none;
+    padding: 0;
+}
+
+/* A dialog opened with showModal(): Chromium's sheet. The top layer is
+   emulated (krate-doc toplayer.rs): its elements are fixed and raised above
+   everything else by z-index, in the order they entered it. */
+dialog:modal {
+  position: fixed;
+  inset-block: 0;
+  max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em);
+  overflow: auto;
+  z-index: 2147483647;
+}
+
+/* Popovers: Chromium's sheet. */
+[popover] {
+  position: fixed;
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 0.25em;
+  overflow: auto;
+  color: CanvasText;
+  background-color: Canvas;
+}
+
+[popover]:not(:popover-open):not(dialog[open]) {
+  display: none;
+}
+
+dialog:popover-open {
+  display: block;
+}
+
+:popover-open {
+  z-index: 2147483647;
+}

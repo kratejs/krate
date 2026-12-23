@@ -1,0 +1,729 @@
+//! The script engine against small pages written here: wrapper identity
+//! and lifetime, the event path, tasks and jobs, modules, requests and
+//! navigation. The differential tests against Chromium live in
+//! `tools/scriptdiff`.
+
+use krate_doc::control::Reply;
+use krate_script::{Options, Page, Session};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// Writes a site into the test's own directory and returns its root.
+fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    for (path, text) in files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    root
+}
+
+fn open(root: &PathBuf, page: &str) -> Page {
+    let mut doc_options = krate_doc::Options::new(root, page);
+    doc_options.viewport = (800, 600);
+    let options = Options {
+        virtual_time: Some(1_767_225_600_000.0),
+        ..Options::default()
+    };
+    Page::open(
+        doc_options,
+        options,
+        Rc::new(Session::new(None)),
+        true,
+        None,
+    )
+    .expect("page")
+}
+
+#[track_caller]
+fn eval(page: &mut Page, source: &str) -> String {
+    match page.exec(&format!("eval {source}")) {
+        Reply::Ok(json) => json,
+        Reply::Err(e) => panic!("{source}: {e}"),
+        Reply::Unknown => panic!("eval is not a command"),
+    }
+}
+
+#[track_caller]
+fn ok(page: &mut Page, line: &str) -> String {
+    match page.exec(line) {
+        Reply::Ok(text) => text,
+        Reply::Err(e) => panic!("{line}: {e}"),
+        Reply::Unknown => panic!("{line}: unknown command"),
+    }
+}
+
+const DOC: &str = "<!doctype html><html><head><title>t</title></head><body>";
+
+#[test]
+fn wrappers_are_stable_and_collected() {
+    let root = site(
+        "wrappers",
+        &[("index.html", &format!("{DOC}<div id=a><p>one</p></div>"))],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(eval(&mut page, "document.body === document.body"), "true");
+    assert_eq!(
+        eval(
+            &mut page,
+            "document.querySelector('p').parentNode === document.getElementById('a')"
+        ),
+        "true"
+    );
+    // An expando lives as long as its node is in the document, whoever
+    // holds the wrapper.
+    eval(&mut page, "document.querySelector('p').mark = 7, 0");
+    ok(&mut page, "gc");
+    assert_eq!(eval(&mut page, "document.querySelector('p').mark"), "7");
+    // A detached tree is one unit: reaching a child keeps the root.
+    eval(
+        &mut page,
+        "(() => { const d = document.createElement('div'); d.mark = 1; d.innerHTML = '<span><b></b></span>'; globalThis.kept = d.querySelector('b'); })()",
+    );
+    ok(&mut page, "gc");
+    assert_eq!(eval(&mut page, "kept.parentNode.parentNode.mark"), "1");
+    // Nothing reaches these: the nodes go with their wrappers.
+    eval(
+        &mut page,
+        "(() => { for (let i = 0; i < 500; i++) { const d = document.createElement('div'); d.appendChild(document.createElement('span')); } delete globalThis.kept; })()",
+    );
+    ok(&mut page, "gc");
+    let heap = ok(&mut page, "heap");
+    assert!(heap.contains("\"detached_roots\":0"), "{heap}");
+    // Removed from the document with no wrapper inside: freed at once.
+    let before = page.doc.inner().tree().len();
+    eval(
+        &mut page,
+        "document.getElementById('a').innerHTML = '<i>1</i><i>2</i><i>3</i>', 0",
+    );
+    eval(
+        &mut page,
+        "document.getElementById('a').textContent = '', 0",
+    );
+    ok(&mut page, "gc");
+    assert!(page.doc.inner().tree().len() <= before, "nodes leaked");
+}
+
+#[test]
+fn a_click_activates_before_its_listeners() {
+    let root = site(
+        "events",
+        &[(
+            "index.html",
+            &format!(
+                "{DOC}<form id=f><input id=c type=checkbox><input id=t value=a><button id=b>go</button></form>
+<script>
+var log = [];
+var c = document.getElementById('c');
+c.addEventListener('click', function (e) {{ log.push('click ' + c.checked); if (window.veto) e.preventDefault(); }});
+c.addEventListener('input', function () {{ log.push('input ' + c.checked); }});
+c.addEventListener('change', function () {{ log.push('change ' + c.checked); }});
+document.addEventListener('click', function (e) {{ log.push('doc ' + e.eventPhase + ' ' + (e.target === c)); }}, true);
+document.getElementById('f').addEventListener('submit', function (e) {{ log.push('submit ' + e.submitter.id); e.preventDefault(); }});
+</script>"
+            ),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    ok(&mut page, "click #c");
+    assert_eq!(
+        eval(&mut page, "log.splice(0).join('|')"),
+        "\"doc 1 true|click true|input true|change true\""
+    );
+    // Prevented: the checkbox goes back and no input event follows.
+    eval(&mut page, "window.veto = true, 0");
+    ok(&mut page, "click #c");
+    assert_eq!(
+        eval(&mut page, "log.splice(0).join('|') + ' ' + c.checked"),
+        "\"doc 1 true|click false true\""
+    );
+    // A script's click takes the same path.
+    eval(&mut page, "window.veto = false; c.click(); 0");
+    assert_eq!(
+        eval(&mut page, "log.splice(0).join('|')"),
+        "\"doc 1 true|click false|input false|change false\""
+    );
+    ok(&mut page, "click #b");
+    assert_eq!(
+        eval(
+            &mut page,
+            "log.filter((l) => l.startsWith('submit')).join()"
+        ),
+        "\"submit b\""
+    );
+    // Typing: input per key, change when the field loses the focus.
+    eval(
+        &mut page,
+        "(() => { const t = document.getElementById('t'); log = []; t.addEventListener('input', (e) => log.push('i:' + t.value + ':' + e.inputType + ':' + e.data)); t.addEventListener('change', () => log.push('c:' + t.value)); })()",
+    );
+    ok(&mut page, "click #t");
+    ok(&mut page, "type xy");
+    ok(&mut page, "key Backspace");
+    ok(&mut page, "click #c");
+    assert_eq!(
+        eval(&mut page, "log.filter((l) => l[1] === ':').join('|')"),
+        "\"i:ax:insertText:x|i:axy:insertText:y|i:ax:deleteContentBackward:null|c:ax\""
+    );
+}
+
+#[test]
+fn host_listeners_see_script_events() {
+    let root = site(
+        "host",
+        &[("index.html", &format!("{DOC}<button id=b>b</button>"))],
+    );
+    let mut page = open(&root, "index.html");
+    let seen = Rc::new(std::cell::Cell::new(0));
+    let button = page.doc.select("#b").unwrap();
+    let count = seen.clone();
+    page.doc.add_listener(button, "click", false, move |_, _| {
+        count.set(count.get() + 1)
+    });
+    eval(&mut page, "document.getElementById('b').click(), 0");
+    ok(&mut page, "click #b");
+    assert_eq!(seen.get(), 2);
+}
+
+#[test]
+fn jobs_run_before_the_next_task() {
+    let root = site(
+        "tasks",
+        &[(
+            "index.html",
+            &format!(
+                "{DOC}<script>
+var log = [];
+setTimeout(function () {{ log.push('t2'); }}, 20);
+setTimeout(function () {{ log.push('t1'); Promise.resolve().then(function () {{ log.push('job'); }}); }}, 10);
+setTimeout(function () {{ log.push('t1b'); }}, 10);
+requestAnimationFrame(function (t) {{ log.push('frame'); }});
+queueMicrotask(function () {{ log.push('micro'); }});
+log.push('sync');
+</script>"
+            ),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(eval(&mut page, "log.join()"), "\"sync,micro\"");
+    ok(&mut page, "advance 30");
+    assert_eq!(
+        eval(&mut page, "log.join()"),
+        "\"sync,micro,t1,job,t1b,frame,t2\""
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            "new Promise((r) => setTimeout(() => r(Date.now() - 1767225600000), 5))"
+        ),
+        "35"
+    );
+}
+
+#[test]
+fn modules_and_import_maps() {
+    let root = site(
+        "modules",
+        &[
+            (
+                "index.html",
+                &format!(
+                    "{DOC}<script type=importmap>{{\"imports\":{{\"lib\":\"/js/lib.js\"}}}}</script>
+<script>var order = ['classic'];</script>
+<script type=module src=/js/main.js></script>
+<script defer src=/js/deferred.js></script>
+<script>order.push('inline'); document.addEventListener('DOMContentLoaded', function () {{ order.push('ready'); }});</script>"
+                ),
+            ),
+            ("js/lib.js", "export const name = 'lib'; export const url = import.meta.url;"),
+            (
+                "js/main.js",
+                "import { name, url } from 'lib'; order.push('module ' + name + ' ' + url); import('./late.js').then((m) => order.push(m.default));",
+            ),
+            ("js/late.js", "export default 'late ' + new URL('.', import.meta.url).pathname;"),
+            ("js/deferred.js", "order.push('deferred ' + document.currentScript.getAttribute('src'));"),
+        ],
+    );
+    let mut page = open(&root, "index.html");
+    ok(&mut page, "advance 10");
+    // The dynamic import settles when its module is there; a browser has
+    // to fetch it, here it is read at once.
+    assert_eq!(
+        eval(&mut page, "order.filter((o) => !o.startsWith('late')).join('|') + ' ' + document.readyState"),
+        "\"classic|inline|module lib http://krate.invalid/js/lib.js|deferred /js/deferred.js|ready complete\""
+    );
+    assert_eq!(
+        eval(&mut page, "order.find((o) => o.startsWith('late'))"),
+        "\"late /js/\""
+    );
+    assert_eq!(ok(&mut page, "console"), "[]");
+}
+
+#[test]
+fn errors_reach_the_console() {
+    let root = site(
+        "errors",
+        &[
+            ("index.html", &format!("{DOC}<script src=/bad.js></script><script>Promise.reject(new Error('later'));</script>")),
+            ("bad.js", "\nfunction f() {\n  missing();\n}\nf();\n"),
+        ],
+    );
+    let mut page = open(&root, "index.html");
+    ok(&mut page, "advance 1");
+    let console = ok(&mut page, "console");
+    assert!(console.contains("Uncaught ReferenceError"), "{console}");
+    assert!(
+        console.contains("\"file\":\"http://krate.invalid/bad.js\",\"line\":3"),
+        "{console}"
+    );
+    assert!(
+        console.contains("Uncaught (in promise) Error: later"),
+        "{console}"
+    );
+}
+
+#[test]
+fn fetch_streams_and_fails() {
+    let root = site(
+        "fetch",
+        &[
+            ("index.html", &format!("{DOC}<p id=out></p>")),
+            ("data.json", "{\"n\": 3}"),
+            ("big.txt", &"abcdefghij".repeat(100)),
+        ],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(
+        eval(
+            &mut page,
+            "fetch('/data.json').then((r) => r.json()).then((j) => j.n)"
+        ),
+        "3"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            "fetch('/big.txt').then(async (r) => { const reader = r.body.getReader(); let n = 0; for (;;) { const { value, done } = await reader.read(); if (done) break; n += value.length; } return [r.status, r.headers.get('content-type'), n]; })"
+        ),
+        "[200,\"text/plain; charset=utf-8\",1000]"
+    );
+    assert_eq!(
+        eval(&mut page, "fetch('/none').then((r) => [r.status, r.ok])"),
+        "[404,false]"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            "fetch('https://example.com/').then(() => 'ok', (e) => e.name + ': ' + e.message)"
+        ),
+        "\"TypeError: Failed to fetch\""
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            "(() => { const c = new AbortController(); const p = fetch('/big.txt', { signal: c.signal }).then(() => 'ok', (e) => e.name); c.abort(); return p; })()"
+        ),
+        "\"AbortError\""
+    );
+}
+
+#[test]
+fn navigation_replaces_the_page() {
+    let root = site(
+        "nav",
+        &[
+            (
+                "index.html",
+                &format!("{DOC}<a id=l href=/two/>two</a><a id=h href=#frag>frag</a><div style=height:2000px></div><h2 id=frag>f</h2><script>var first = 1; sessionStorage.setItem('k', 'v');</script>"),
+            ),
+            ("two/index.html", &format!("{DOC}<p id=p>two</p><script>var second = 2;</script>")),
+        ],
+    );
+    let mut page = open(&root, "index.html");
+    // A fragment: the same document, a new history entry, scrolled.
+    ok(&mut page, "click #h");
+    ok(&mut page, "advance 10");
+    assert_eq!(
+        eval(
+            &mut page,
+            "[location.hash, history.length, scrollY > 1000, typeof first]"
+        ),
+        "[\"#frag\",2,true,\"number\"]"
+    );
+    // A link to another page: another document and another engine.
+    eval(&mut page, "window.scrollTo(0, 0), 0");
+    ok(&mut page, "click #l");
+    ok(&mut page, "advance 10");
+    assert_eq!(page.loads, 2);
+    assert_eq!(
+        eval(&mut page, "[location.pathname, typeof first, second, sessionStorage.getItem('k'), history.length]"),
+        "[\"/two/\",\"undefined\",2,\"v\",3]"
+    );
+    // Back across documents loads the first again, at its entry.
+    eval(&mut page, "history.back(), 0");
+    ok(&mut page, "advance 10");
+    assert_eq!(page.loads, 3);
+    assert_eq!(
+        eval(
+            &mut page,
+            "[location.pathname + location.hash, typeof second, first]"
+        ),
+        "[\"/#frag\",\"undefined\",1]"
+    );
+    // Back within the document: popstate, no load.
+    eval(
+        &mut page,
+        "window.pops = 0; addEventListener('popstate', () => pops++); history.back(); 0",
+    );
+    ok(&mut page, "advance 10");
+    assert_eq!(page.loads, 3);
+    assert_eq!(eval(&mut page, "[location.hash, pops]"), "[\"\",1]");
+}
+
+#[test]
+fn modal_dialog() {
+    let root = site(
+        "dialog",
+        &[(
+            "index.html",
+            &format!("{DOC}<dialog id=d><button id=x>x</button></dialog>"),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(
+        eval(
+            &mut page,
+            "getComputedStyle(document.getElementById('d')).display"
+        ),
+        "\"none\""
+    );
+    eval(&mut page, "document.getElementById('d').showModal(), 0");
+    assert_eq!(
+        eval(&mut page, "(() => { const d = document.getElementById('d'); return [d.open, d.matches(':modal'), getComputedStyle(d).position, document.activeElement.id]; })()"),
+        "[true,true,\"fixed\",\"x\"]"
+    );
+    eval(&mut page, "document.getElementById('d').close(), 0");
+    assert_eq!(
+        eval(&mut page, "document.getElementById('d').matches(':modal')"),
+        "false"
+    );
+}
+
+// Chromium's numbers for the same page in an 800 by 600 viewport: with
+// `block: "center"` the box (with its scroll margin) is centred in the
+// scrollport without its scroll padding, and a fixed header stays put.
+#[test]
+fn scroll_into_view_centres_in_the_padded_scrollport() {
+    let page = format!(
+        "{DOC}<style>html {{ scroll-padding-top: 80px }} body {{ margin: 0 }} \
+         #bar {{ position: fixed; top: 0; left: 0; right: 0; height: 60px }} \
+         #t {{ height: 40px; margin-top: 2000px; scroll-margin-top: 20px }} \
+         #end {{ height: 2000px }}</style><div id=bar></div><div id=t></div><div id=end></div>"
+    );
+    let root = site("scroll-center", &[("index.html", &page)]);
+    let mut p = open(&root, "index.html");
+    assert_eq!(
+        eval(
+            &mut p,
+            "document.getElementById('t').scrollIntoView({block: 'center'}); scrollY"
+        ),
+        "1670"
+    );
+    assert_eq!(
+        eval(
+            &mut p,
+            "Math.round(document.getElementById('t').getBoundingClientRect().top)"
+        ),
+        "330"
+    );
+    assert_eq!(
+        eval(
+            &mut p,
+            "document.getElementById('bar').getBoundingClientRect().top"
+        ),
+        "0"
+    );
+    assert_eq!(
+        eval(&mut p, "document.elementFromPoint(400, 30).id"),
+        "\"bar\""
+    );
+}
+
+/// Path measuring as it was before the measured paths were kept: every
+/// query walked the path data from the start.
+const WALK_EACH_TIME: &str = r#"
+const f32 = Math.fround;
+const mid32 = (a, b) => [f32(f32(a[0] + b[0]) / 2), f32(f32(a[1] + b[1]) / 2)];
+const line32 = (a, b) => {
+  const dx = f32(b[0] - a[0]);
+  const dy = f32(b[1] - a[1]);
+  return f32(Math.sqrt(f32(f32(dx * dx) + f32(dy * dy))));
+};
+const dot32 = (p) => f32(f32(p[0] * p[0]) + f32(p[1] * p[1]));
+// Walks path data. Without `desired` returns the total length; with it,
+// the point at that length.
+function traversePath(d, desired) {
+  const wantPoint = desired !== undefined;
+  let total = 0;
+  let current = [0, 0];
+  let previous = [0, 0];
+  let start = [0, 0];
+  let found = false;
+
+  // The length of a quadratic (3 points) or cubic (4 points) curve.
+  const curve = (c) => {
+    const cubic = c.length === 4;
+    const scale = cubic ? (dot32(c[0]) + dot32(c[1]) + dot32(c[2]) + dot32(c[3])) / 16 : (dot32(c[0]) + dot32(c[1]) + dot32(c[2])) / 9;
+    if (scale < 1e-16) return 0;
+    const stack = [];
+    let length = 0;
+    let cur = c;
+    let depth = 0;
+    for (;;) {
+      const last = cur[cur.length - 1];
+      const polygon = cubic ? f32(f32(line32(cur[0], cur[1]) + line32(cur[1], cur[2])) + line32(cur[2], cur[3])) : f32(line32(cur[0], cur[1]) + line32(cur[1], cur[2]));
+      const gap = f32(polygon - line32(cur[0], last));
+      if ((gap * gap) / scale > 1e-16 && depth < 20) {
+        depth++;
+        if (cubic) {
+          const m = mid32(cur[1], cur[2]);
+          const l1 = mid32(cur[0], cur[1]);
+          const l2 = mid32(l1, m);
+          const r2 = mid32(cur[2], cur[3]);
+          const r1 = mid32(r2, m);
+          const e = mid32(l2, r1);
+          stack.push([[e, r1, r2, cur[3]], depth]);
+          cur = [cur[0], l1, l2, e];
+        } else {
+          const l = mid32(cur[0], cur[1]);
+          const r = mid32(cur[1], cur[2]);
+          const e = mid32(l, r);
+          stack.push([[e, r, cur[2]], depth]);
+          cur = [cur[0], l, e];
+        }
+      } else {
+        length = f32(length + polygon);
+        if (wantPoint) {
+          previous = cur[0];
+          current = last;
+          if (f32(total + length) > desired) break;
+        }
+        if (stack.length === 0) break;
+        [cur, depth] = stack.pop();
+      }
+    }
+    return length;
+  };
+  const segmentDone = () => {
+    if (wantPoint && total >= desired) {
+      const slope = f32(Math.atan2(f32(current[1] - previous[1]), f32(current[0] - previous[0])));
+      const offset = f32(desired - total);
+      current = [f32(current[0] + f32(offset * f32(Math.cos(slope)))), f32(current[1] + f32(offset * f32(Math.sin(slope))))];
+      found = true;
+    }
+    previous = current;
+  };
+  const lineTo = (p) => {
+    total = f32(total + line32(current, p));
+    current = p;
+    segmentDone();
+  };
+  const curveTo = (c) => {
+    total = f32(total + curve(c));
+    if (!wantPoint) current = c[c.length - 1];
+    segmentDone();
+  };
+
+  const tokens = String(d).match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) || [];
+  let i = 0;
+  let cmd = '';
+  let last = '';
+  let control = [0, 0];
+  // The pen as path data sees it: `current` stops moving once the point
+  // is found inside a curve.
+  let pen = [0, 0];
+  const num = () => f32(parseFloat(tokens[i++]));
+  while (i < tokens.length && !found) {
+    if (/[a-zA-Z]/.test(tokens[i])) cmd = tokens[i++];
+    else if (cmd === 'M') cmd = 'L';
+    else if (cmd === 'm') cmd = 'l';
+    else if (cmd === '' || cmd === 'Z' || cmd === 'z') break;
+    const upper = cmd.toUpperCase();
+    const rel = cmd !== upper;
+    const at = () => {
+      const x = num();
+      const y = num();
+      return rel ? [f32(pen[0] + x), f32(pen[1] + y)] : [x, y];
+    };
+    switch (upper) {
+      case 'M':
+        pen = at();
+        current = pen;
+        start = pen;
+        segmentDone();
+        break;
+      case 'L':
+        pen = at();
+        lineTo(pen);
+        break;
+      case 'H': {
+        const x = num();
+        pen = [rel ? f32(pen[0] + x) : x, pen[1]];
+        lineTo(pen);
+        break;
+      }
+      case 'V': {
+        const y = num();
+        pen = [pen[0], rel ? f32(pen[1] + y) : y];
+        lineTo(pen);
+        break;
+      }
+      case 'C':
+      case 'S': {
+        const from = pen;
+        const c1 = upper === 'C' ? at() : last === 'C' || last === 'S' ? [f32(2 * pen[0] - control[0]), f32(2 * pen[1] - control[1])] : pen;
+        const c2 = at();
+        const end = at();
+        control = c2;
+        pen = end;
+        curveTo([from, c1, c2, end]);
+        break;
+      }
+      case 'Q':
+      case 'T': {
+        const from = pen;
+        const q = upper === 'Q' ? at() : last === 'Q' || last === 'T' ? [f32(2 * pen[0] - control[0]), f32(2 * pen[1] - control[1])] : pen;
+        const end = at();
+        control = q;
+        pen = end;
+        curveTo([from, q, end]);
+        break;
+      }
+      case 'A': {
+        // Arcs are measured along their chord.
+        i += 5;
+        pen = at();
+        lineTo(pen);
+        break;
+      }
+      case 'Z':
+        pen = start;
+        lineTo(pen);
+        break;
+      default:
+        i = tokens.length;
+    }
+    last = upper;
+  }
+  return wantPoint ? current : total;
+}
+"#;
+
+#[test]
+fn path_lengths_and_points_are_those_of_a_walk_each_time() {
+    let page = format!("{DOC}<svg><path id=p /></svg>");
+    let root = site("path-measure", &[("index.html", &page)]);
+    let mut p = open(&root, "index.html");
+    let paths = [
+        "M 5 6 L 5 40 C 5 52, 17 52, 17 64 L 17 90 C 17 100, 5 100, 5 110 L 5 300",
+        "m10 10 h 30 v 20 h -30 z m 40 0 l 10 10",
+        "M0 0 Q 50 100 100 0 T 200 0 S 250 50 300 0 A 10 10 0 0 1 320 20 Z",
+        "M 1.5e1 .5 c 3 4 5 6 7 8 s 1 1 2 2 l -3 -3 L 0 0 0 0 1 1",
+        "M 3 3 C 3 3 3 3 3 3 L 10 3",
+        "M 0.00000001 0 C 0 0 0 0 0 0.00000001 L 0.5 0.3 C 0 0 0 0 0 0 L 0.00000002 0.00000003",
+        "",
+        "M 10 10",
+    ];
+    let source = format!(
+        "(() => {{ {WALK_EACH_TIME}
+        const el = document.getElementById('p');
+        const bad = [];
+        let seed = 12345;
+        const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+        const num = () => (rnd() * 200 - 50).toFixed(rnd() < 0.5 ? 0 : 3);
+        const generated = [];
+        for (let k = 0; k < 10; k++) {{
+          let d = 'M ' + num() + ' ' + num();
+          for (let j = 0; j < 12; j++) {{
+            const c = 'LlHhVvCcSsQqTtZ'[Math.floor(rnd() * 15)];
+            const args = {{ L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, Z: 0 }}[c.toUpperCase()];
+            d += ' ' + c;
+            for (let a = 0; a < args; a++) d += ' ' + num();
+          }}
+          generated.push(d);
+        }}
+        for (const d of [...{paths:?}, ...generated]) {{
+          el.setAttribute('d', d);
+          const total = el.getTotalLength();
+          if (!Object.is(total, traversePath(d))) bad.push([d, 'total', total, traversePath(d)]);
+          const distances = [total, f32(total / 2), 0];
+          for (let i = -2; i <= 26; i++) distances.push(Math.max(0, (total * i) / 24 + (i % 3) * 0.37));
+          for (const at of distances) {{
+            const want = traversePath(d, f32(at));
+            const got = el.getPointAtLength(at);
+            if (!Object.is(got.x, want[0]) || !Object.is(got.y, want[1])) bad.push([d, at, got.x, got.y, want]);
+          }}
+        }}
+        return bad;
+        }})()"
+    );
+    assert_eq!(eval(&mut p, &source), "[]");
+}
+
+/// FNV-1a (32 bits) of a text as UTF-16 code units: the name the build
+/// gives an inline script (`scriptName` of the boot code).
+fn inline_name(text: &str) -> String {
+    let mut h: u32 = 0x811c9dc5;
+    for u in text.encode_utf16() {
+        h ^= u as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    format!("inline:{h:08x}")
+}
+
+#[test]
+fn only_the_named_scripts_run() {
+    let kept = "window.inlineKept = 1";
+    let root = site(
+        "only-named",
+        &[
+            (
+                "index.html",
+                &format!(
+                    "{DOC}<script src=/a.js?v=2></script><script src=/b.js></script>\
+                     <script>{kept}</script><script>window.inlineDropped = 1</script>\
+                     <script src=/c.js defer></script>"
+                ),
+            ),
+            ("a.js", "window.aRan = 1"),
+            ("b.js", "window.bRan = 1"),
+            ("c.js", "window.cRan = 1"),
+        ],
+    );
+    let mut doc_options = krate_doc::Options::new(&root, "index.html");
+    doc_options.viewport = (800, 600);
+    let options = Options {
+        virtual_time: Some(1_767_225_600_000.0),
+        init_script: Some(format!(
+            "globalThis.__krateOnlyScriptList = ['/a.js', '/c.js', '{}'];",
+            inline_name(kept)
+        )),
+        ..Options::default()
+    };
+    let mut page = Page::open(
+        doc_options,
+        options,
+        Rc::new(Session::new(None)),
+        true,
+        None,
+    )
+    .expect("page");
+    assert_eq!(
+        eval(
+            &mut page,
+            "[window.aRan, window.bRan, window.cRan, window.inlineKept, window.inlineDropped].map(String).join()"
+        ),
+        "\"1,undefined,1,1,undefined\""
+    );
+}

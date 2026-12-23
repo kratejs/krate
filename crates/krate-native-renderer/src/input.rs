@@ -1,0 +1,376 @@
+//! A window: its views, its menu bar, and which of them gets the input.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use krate_doc::{Button, CursorIcon};
+use krate_native_platform::backend::Client;
+use krate_native_platform::layout::{Axis, Rect};
+use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
+
+use crate::dialog;
+use crate::native::core;
+use crate::popup::{self, Bar};
+use crate::view::View;
+use crate::window::{Mods, OsWindow, Part, Scene, WindowEvent};
+
+/// A press is too old to move a window after this time.
+const FRESH: Duration = Duration::from_secs(3);
+
+/// The divider between views.
+const DIVIDER_LIGHT: u32 = 0x00d4_d4d8;
+const DIVIDER_DARK: u32 = 0x003f_3f46;
+
+pub struct Win {
+    pub id: WindowRef,
+    pub os: Rc<dyn OsWindow>,
+    pub offscreen: bool,
+    pub resizable: bool,
+    pub views: RefCell<Vec<Rc<View>>>,
+    pub bar: RefCell<Option<Bar>>,
+    /// The view with the keyboard.
+    pub focus: Cell<Option<ViewRef>>,
+    /// The view under the pointer.
+    hover: Cell<Option<ViewRef>>,
+    /// The view a button went down in, and how many are down.
+    held: Cell<Option<(ViewRef, u32)>>,
+    pressed: Cell<Option<Instant>>,
+    over_divider: Cell<Option<Axis>>,
+    dragging: Cell<bool>,
+    /// In the pixels of the device.
+    pointer: Cell<(f64, f64)>,
+}
+
+enum Target {
+    Bar,
+    Divider(Axis),
+    /// With the place in the view, in the pixels of the window.
+    View(Rc<View>, f32, f32),
+    Nothing,
+}
+
+impl Win {
+    pub fn new(id: WindowRef, os: Rc<dyn OsWindow>, offscreen: bool, resizable: bool) -> Rc<Self> {
+        Rc::new(Self {
+            id,
+            os,
+            offscreen,
+            resizable,
+            views: RefCell::default(),
+            bar: RefCell::default(),
+            focus: Cell::default(),
+            hover: Cell::default(),
+            held: Cell::default(),
+            pressed: Cell::default(),
+            over_divider: Cell::default(),
+            dragging: Cell::new(false),
+            pointer: Cell::default(),
+        })
+    }
+
+    /// The height of the menu bar.
+    pub fn top(&self) -> i32 {
+        let bar = self.bar.borrow();
+        bar.as_ref().map_or(0, Bar::height)
+    }
+
+    /// The space of the views.
+    pub fn client(&self) -> Client {
+        let (width, height) = self.os.size();
+        Client {
+            width: width.cast_signed(),
+            height: (height.cast_signed() - self.top()).max(0),
+            scale: self.os.scale(),
+        }
+    }
+
+    fn view(&self, id: ViewRef) -> Option<Rc<View>> {
+        self.views.borrow().iter().find(|v| v.id == id).cloned()
+    }
+
+    pub fn add(&self, view: Rc<View>) {
+        self.views.borrow_mut().push(view);
+    }
+
+    pub fn remove(&self, view: ViewRef) {
+        self.views.borrow_mut().retain(|v| v.id != view);
+        for at in [&self.focus, &self.hover] {
+            if at.get() == Some(view) {
+                at.set(None);
+            }
+        }
+        if self.held.get().is_some_and(|(v, _)| v == view) {
+            self.held.set(None);
+        }
+        self.os.redraw();
+    }
+
+    /// The page that gets the keys: the one that has them, or the first.
+    fn focused(&self) -> Option<Rc<View>> {
+        let has = self.focus.get().and_then(|id| self.view(id));
+        has.or_else(|| self.views.borrow().first().cloned())
+    }
+
+    fn place_in(&self, view: Rc<View>, x: f64, y: f64) -> Target {
+        let (area, scale) = (view.area.get(), self.os.scale());
+        let at = |v: f64, from: i32| ((v - f64::from(from)) / scale) as f32;
+        let y = at(y, area.y + self.top());
+        Target::View(view, at(x, area.x), y)
+    }
+
+    fn target(&self, x: f64, y: f64) -> Target {
+        if let Some(view) = self.held.get().and_then(|(v, _)| self.view(v)) {
+            return self.place_in(view, x, y);
+        }
+        let top = f64::from(self.top());
+        if y < top && y >= 0.0 {
+            return Target::Bar;
+        }
+        let (px, py) = (x.floor() as i32, (y - top).floor() as i32);
+        if let Some(divider) = core().and_then(|c| c.divider_at(self.id, px, py)) {
+            return Target::Divider(divider.axis);
+        }
+        let under = |v: &&Rc<View>| {
+            let a = v.area.get();
+            px >= a.x && py >= a.y && px < a.x + a.width && py < a.y + a.height
+        };
+        let view = self.views.borrow().iter().find(under).cloned();
+        view.map_or(Target::Nothing, |v| self.place_in(v, x, y))
+    }
+
+    pub fn show_cursor(&self) {
+        let icon = match self.over_divider.get() {
+            Some(Axis::Horizontal) => CursorIcon::ColResize,
+            Some(Axis::Vertical) => CursorIcon::RowResize,
+            None => {
+                let view = self.hover.get().and_then(|v| self.view(v));
+                view.map_or(CursorIcon::Default, |v| v.cursor.get())
+            }
+        };
+        self.os.set_cursor(icon);
+    }
+
+    fn set_hover(&self, view: Option<ViewRef>, divider: Option<Axis>) {
+        let old = self.hover.replace(view);
+        if old == view && self.over_divider.replace(divider) == divider {
+            return;
+        }
+        self.over_divider.set(divider);
+        if old != view
+            && let Some(old) = old.and_then(|v| self.view(v))
+        {
+            old.with(|p| p.pointer_leave());
+        }
+        self.show_cursor();
+    }
+
+    fn moved(&self, mods: Mods) {
+        let (x, y) = self.pointer.get();
+        if self.dragging.get() {
+            if let Some(core) = core() {
+                let y = y.round() as i32 - self.top();
+                core.drag_divider(self.id, x.round() as i32, y);
+            }
+            return;
+        }
+        match self.target(x, y) {
+            Target::Divider(axis) => self.set_hover(None, Some(axis)),
+            Target::View(view, x, y) => {
+                self.set_hover(Some(view.id), None);
+                view.with(move |p| p.pointer_move(x, y, mods));
+            }
+            Target::Bar | Target::Nothing => self.set_hover(None, None),
+        }
+    }
+
+    fn down(self: &Rc<Self>, button: Button, mods: Mods) {
+        let (x, y) = self.pointer.get();
+        match self.target(x, y) {
+            Target::Bar if button == Button::Main => popup::bar_pressed(self, x, y),
+            Target::Divider(_) if button == Button::Main => {
+                let y = y.floor() as i32 - self.top();
+                let taken = core().is_some_and(|c| c.grab_divider(self.id, x.floor() as i32, y));
+                self.dragging.set(taken);
+            }
+            Target::View(view, x, y) => {
+                self.focus.set(Some(view.id));
+                let more = self.held.get().map_or(0, |(_, n)| n);
+                self.held.set(Some((view.id, more + 1)));
+                self.pressed.set(Some(Instant::now()));
+                view.with(move |p| p.pointer_down(x, y, button, mods));
+            }
+            _ => {}
+        }
+    }
+
+    fn up(&self, button: Button, mods: Mods) {
+        if self.dragging.get() {
+            if button == Button::Main {
+                self.dragging.set(false);
+                if let Some(core) = core() {
+                    core.drop_divider(self.id);
+                }
+                self.moved(mods);
+            }
+            return;
+        }
+        // The press was that of a menu, or the system took the pointer.
+        let Some((held, count)) = self.held.get() else {
+            return;
+        };
+        let (x, y) = self.pointer.get();
+        if let Some(view) = self.view(held)
+            && let Target::View(view, x, y) = self.place_in(view, x, y)
+        {
+            view.with(move |p| p.pointer_up(x, y, button, mods));
+        }
+        self.held.set((count > 1).then_some((held, count - 1)));
+        if count <= 1 {
+            // It may be over another view by now.
+            self.moved(mods);
+        }
+    }
+
+    /// The press in a page that is going on. `None` when the button is up again:
+    /// the window would stick to the pointer. An error when there was none.
+    pub fn take_press(&self) -> Result<Option<()>> {
+        let fresh = self.pressed.get().is_some_and(|p| p.elapsed() < FRESH);
+        if !fresh {
+            return Err(Error::failed("no pointer button was pressed in the page"));
+        }
+        let Some((view, _)) = self.held.take() else {
+            return Ok(None);
+        };
+        // The release goes to the system now.
+        if let Some(view) = self.view(view) {
+            view.with(|p| p.pointer_cancel());
+        }
+        Ok(Some(()))
+    }
+
+    fn dropped(&self, paths: Vec<std::path::PathBuf>, at: Option<(f64, f64)>) {
+        let (x, y) = at.unwrap_or(self.pointer.get());
+        let (view, x, y) = match self.target(x, y) {
+            Target::View(view, x, y) => (view, x, y),
+            _ => match self.views.borrow().first() {
+                Some(view) => (view.clone(), 0.0, 0.0),
+                None => return,
+            },
+        };
+        let paths: Vec<_> = paths.into_iter().filter(|p| p.is_absolute()).collect();
+        if let Some(core) = core().filter(|_| !paths.is_empty()) {
+            let zoom = view.zoom.get() as f32;
+            core.emit(Event::FilesDropped {
+                view: view.id,
+                paths,
+                x: (x / zoom).round() as i32,
+                y: (y / zoom).round() as i32,
+            });
+        }
+    }
+
+    pub fn event(self: &Rc<Self>, event: WindowEvent) {
+        let Some(core) = core() else { return };
+        // A dialog of the window has all of the input.
+        let blocked = dialog::blocks(self.id);
+        match event {
+            WindowEvent::Paint => self.paint(),
+            WindowEvent::Resized => {
+                popup::dismiss_in(self.id);
+                popup::lay_bar_out(self);
+                core.resized(self.id);
+                self.os.redraw();
+            }
+            WindowEvent::CloseRequested => core.close_requested(self.id),
+            WindowEvent::Gone => core.native.forget_window(self.id),
+            WindowEvent::Focus(on) => {
+                if !on {
+                    popup::dismiss_in(self.id);
+                }
+                core.focus_changed(self.id, on);
+            }
+            WindowEvent::Visible(on) => core.visible_changed(self.id, on),
+            WindowEvent::Move { x, y, mods } => {
+                self.pointer.set((x, y));
+                if !blocked {
+                    self.moved(mods);
+                }
+            }
+            WindowEvent::Leave => {
+                if self.held.get().is_none() && !self.dragging.get() {
+                    self.set_hover(None, None);
+                }
+            }
+            WindowEvent::Up { button, mods } => self.up(button, mods),
+            WindowEvent::KeyUp { key, mods } => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.key_up(&key, mods));
+                }
+            }
+            _ if blocked => {}
+            WindowEvent::Down { button, mods } => self.down(button, mods),
+            WindowEvent::History(by) => {
+                let (x, y) = self.pointer.get();
+                if let Target::View(view, ..) = self.target(x, y) {
+                    view.with(move |p| p.go(by));
+                }
+            }
+            WindowEvent::Wheel {
+                dx,
+                dy,
+                lines,
+                mods,
+            } => {
+                let (x, y) = self.pointer.get();
+                if let Target::View(view, x, y) = self.target(x, y) {
+                    let k = if lines { 1.0 } else { self.os.scale() };
+                    view.with(move |p| p.wheel((x, y), (dx / k, dy / k), lines, mods));
+                }
+            }
+            WindowEvent::KeyDown { key, mods, repeat } => {
+                // The keys of the menu bar come before the page.
+                if !repeat && popup::bar_key(self, &key, mods) {
+                    return;
+                }
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.key_down(&key, mods, repeat));
+                }
+            }
+            WindowEvent::Drop { paths, at } => self.dropped(paths, at),
+        }
+    }
+
+    fn paint(&self) {
+        let top = self.top();
+        let mut parts = Vec::new();
+        if let Some(bar) = &mut *self.bar.borrow_mut() {
+            parts.push(Part {
+                key: 0,
+                area: Rect::new(0, 0, self.os.size().0.cast_signed(), top),
+                frame: bar.frame(),
+            });
+        }
+        let views = self.views.borrow().clone();
+        for view in views {
+            let area = view.area.get();
+            if let Some(frame) = view.frame().filter(|_| area.width > 0 && area.height > 0) {
+                parts.push(Part {
+                    key: view.id.0,
+                    area: Rect::new(area.x, area.y + top, area.width, area.height),
+                    frame,
+                });
+            }
+        }
+        let dark = core().is_some_and(|c| c.native.dark.get());
+        let divided = self.views.borrow().len() > 1;
+        let empty = match (dark, divided) {
+            (true, true) => DIVIDER_DARK,
+            (false, true) => DIVIDER_LIGHT,
+            // Before the first page.
+            (true, false) => 0x001e_1e1e,
+            (false, false) => 0x00ff_ffff,
+        };
+        self.os.present(&Scene { empty, parts });
+    }
+}

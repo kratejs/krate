@@ -1,0 +1,304 @@
+//! The tile cache must show exactly what the document paints in one piece,
+//! and scrolling must reuse tiles.
+
+use krate_doc::tiles::{compose, TileCache};
+use krate_doc::{Doc, Options};
+
+fn page() -> String {
+    let mut body = String::new();
+    for i in 0..120 {
+        body.push_str(&format!(
+            "<p class=\"c{}\">Paragraph {i} with <b>bold</b>, <code>code</code> and a \
+             <a href=\"#\">link</a> that wraps over more than one line of text in the column.</p>",
+            i % 4
+        ));
+    }
+    format!(
+        r#"<!doctype html><html><head><style>
+body {{ margin: 0; font: 15px/22px sans-serif; color: #223 }}
+header {{ position: sticky; top: 0; height: 40px; background: linear-gradient(90deg, #135, #5a3, #931);
+  box-shadow: 0 2px 8px rgba(0,0,0,.4) }}
+p {{ margin: 8px 40px; padding: 6.5px 10.25px; border: 1px solid #99a; border-radius: 7px }}
+.c1 {{ background: #eef; box-shadow: 0 1px 4px rgba(0,0,0,.3) }}
+.c2 {{ background: radial-gradient(circle, #ffe, #fda); transform: rotate(0.4deg) }}
+.c3 {{ opacity: .6; overflow: hidden; border-radius: 14px; background: #dfd }}
+code {{ background: #ddd; padding: 1px 4px; border-radius: 3px }}
+</style></head><body><header></header>{body}</body></html>"#
+    )
+}
+
+fn doc(scale: f32) -> Doc {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    opts.scale = scale;
+    opts.fonts.system = true;
+    Doc::load(&page(), &opts)
+}
+
+/// Pixels with a channel further apart than `tolerance`.
+fn differing(a: &[u8], b: &[u8], tolerance: u8) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(x, y)| {
+            x.iter()
+                .zip(y.iter())
+                .any(|(p, q)| p.abs_diff(*q) > tolerance)
+        })
+        .count()
+}
+
+#[test]
+fn tiles_equal_the_document_raster() {
+    for scale in [1.0, 1.5] {
+        let mut d = doc(scale);
+        let mut cache = TileCache::new();
+        // Back and forth, so that most tiles come from the cache and were
+        // rasterized at another scroll offset.
+        for scroll in [0.0, 37.0, 256.0, 1000.0, 1333.0, 1000.0, 40.0, 0.0] {
+            d.scroll_viewport_to(0.0, scroll);
+            d.resolve();
+            let frame = d.record();
+            let placed = cache.page(&frame);
+            let tiles = compose(&placed, frame.width, frame.height);
+            let own = d.render_viewport();
+            assert_eq!((own.width, own.height), (frame.width, frame.height));
+            assert_eq!(
+                differing(&tiles, &own.rgba, 0),
+                0,
+                "scale {scale}, scroll {scroll}"
+            );
+        }
+    }
+}
+
+// One raster of the viewport differs from the tiles only by the rounding of
+// the rasterizer's 32-bit coordinates: a level or two in a few edge pixels.
+// Anything more would be content missing from a tile.
+#[test]
+fn tiles_agree_with_one_raster_of_the_viewport() {
+    let mut d = doc(1.0);
+    for scroll in [0.0, 37.0, 1333.0] {
+        d.scroll_viewport_to(0.0, scroll);
+        d.resolve();
+        let own = d.render_viewport();
+        let whole = d.render_viewport_whole();
+        let pixels = (own.width * own.height) as usize;
+        assert_eq!(differing(&own.rgba, &whole.rgba, 3), 0, "scroll {scroll}");
+        let off = differing(&own.rgba, &whole.rgba, 0);
+        assert!(
+            off * 100 < pixels,
+            "{off} of {pixels} pixels differ, scroll {scroll}"
+        );
+    }
+}
+
+#[test]
+fn scrolling_reuses_tiles() {
+    let mut d = doc(1.0);
+    let mut cache = TileCache::new();
+    // Far enough down that the sticky header is stuck in both frames.
+    d.scroll_viewport_to(0.0, 600.0);
+    d.resolve();
+    let frame = d.record();
+    let first = cache.page(&frame).len();
+    let before = cache.stats().rasterized;
+    assert_eq!(before as usize, first);
+
+    // The same frame again costs nothing.
+    let frame = d.record();
+    cache.page(&frame);
+    assert_eq!(cache.stats().rasterized, before);
+
+    // Ten pixels further: only tiles under the sticky header, which moved
+    // over the page, and a new row at most.
+    d.scroll_viewport_to(0.0, 610.0);
+    d.resolve();
+    let frame = d.record();
+    let (cols, _) = frame.grid();
+    cache.page(&frame);
+    let redone = cache.stats().rasterized - before;
+    assert!(
+        redone <= 2 * cols as u64,
+        "{redone} of {first} tiles rasterized again for a 10px scroll"
+    );
+
+    // A change in one paragraph redoes the tiles it touches only.
+    let before = cache.stats().rasterized;
+    let p = (1..120)
+        .filter_map(|n| d.select(&format!("p:nth-of-type({n})")))
+        .find(|p| d.rect(*p).unwrap()[1] > 800.0)
+        .unwrap();
+    d.set_attribute(p, "style", "background: #f00");
+    d.resolve();
+    let frame = d.record();
+    cache.page(&frame);
+    let redone = cache.stats().rasterized - before;
+    assert!(
+        redone >= 1 && redone <= cols as u64,
+        "{redone} tiles for one paragraph"
+    );
+}
+
+fn fixed_page() -> String {
+    let mut body = String::new();
+    for i in 0..80 {
+        body.push_str(&format!(
+            "<p class=\"c{}\">Paragraph {i} of a page with a fixed header and a fixed panel.</p>",
+            i % 4
+        ));
+    }
+    format!(
+        r#"<!doctype html><html><head><style>
+body {{ margin: 0; font: 15px/22px sans-serif; color: #223 }}
+#bar {{ position: fixed; top: 0; left: 0; right: 0; height: 44px; z-index: 10;
+  background: rgba(20, 60, 120, .85); color: #fff }}
+#side {{ position: fixed; top: 60px; right: 12px; width: 150px; height: 200px;
+  background: #fec; border: 1px solid #a80; border-radius: 6px }}
+#under {{ position: fixed; inset: 0; z-index: -1; background: linear-gradient(#fff, #cde) }}
+p {{ margin: 8px 40px; padding: 6px 10px; border: 1px solid #99a }}
+.c1 {{ position: relative; background: #eef }}
+.c3 {{ opacity: .7 }}
+</style></head><body><div id=under></div><div id=bar>Bar</div><div id=side>Side</div>{body}</body></html>"#
+    )
+}
+
+fn fixed_doc() -> Doc {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    opts.fonts.system = true;
+    Doc::load(&fixed_page(), &opts)
+}
+
+// Boxes fixed to the viewport are layers of their own, in paint order: the
+// frame shows what one raster of the viewport shows.
+#[test]
+fn fixed_layers_equal_one_raster() {
+    let mut d = fixed_doc();
+    let mut cache = TileCache::new();
+    for scroll in [0.0, 37.0, 600.0, 611.0, 37.0] {
+        d.scroll_viewport_to(0.0, scroll);
+        d.resolve();
+        let frame = d.record();
+        assert!(
+            frame.layers.iter().filter(|l| l.fixed).count() >= 2,
+            "layers at scroll {scroll}: {:?}",
+            frame.layers
+        );
+        let placed = cache.page(&frame);
+        let tiles = compose(&placed, frame.width, frame.height);
+        let whole = d.render_viewport_whole();
+        assert_eq!(differing(&tiles, &whole.rgba, 3), 0, "scroll {scroll}");
+    }
+}
+
+// A scroll step rasterizes the page tiles that come into view and nothing
+// of the fixed boxes, whose tiles are aligned to the viewport.
+#[test]
+fn scrolling_under_fixed_boxes_reuses_tiles() {
+    let mut d = fixed_doc();
+    let mut cache = TileCache::new();
+    d.scroll_viewport_to(0.0, 600.0);
+    d.resolve();
+    let frame = d.record();
+    cache.page(&frame);
+    let (cols, _) = frame.grid();
+    for step in 1..=20 {
+        let before = cache.stats().rasterized;
+        d.scroll_viewport_to(0.0, 600.0 + step as f64 * 10.0);
+        d.resolve();
+        let frame = d.record();
+        let placed = cache.page(&frame);
+        let redone = cache.stats().rasterized - before;
+        // At most one new row of the canvas and one of the layer the page
+        // paints over the backdrop, which is fixed too (a negative z-index).
+        assert!(
+            redone <= 2 * cols as u64,
+            "step {step}: {redone} of {} tiles rasterized",
+            placed.len()
+        );
+    }
+}
+
+#[test]
+fn raster_threads_change_no_pixel() {
+    let mut pictures = Vec::new();
+    for threads in [1, 2, 6] {
+        let mut doc = doc(1.0);
+        doc.scroll_viewport_to(0.0, 333.0);
+        doc.resolve();
+        let frame = doc.record();
+        let mut cache = TileCache::new();
+        cache.threads = threads;
+        let placed = cache.page(&frame);
+        assert_eq!(cache.stats().rasterized as usize, placed.len(), "{threads}");
+        pictures.push(compose(&placed, frame.width, frame.height));
+    }
+    assert!(pictures[0] == pictures[1] && pictures[1] == pictures[2]);
+}
+
+fn scrolling_page() -> String {
+    let mut body = String::new();
+    for i in 0..150 {
+        body.push_str(&format!(
+            "<h2 id=h{i}>Section {i}</h2><p class=\"c{}\">Paragraph {i}, with <b>bold</b> text and a \
+             <a href=\"#\">link</a>, long enough to wrap over two lines of the column.</p>",
+            i % 3
+        ));
+    }
+    format!(
+        r#"<!doctype html><html><head><style>
+body {{ margin: 0; font: 15px/22px sans-serif; color: #223 }}
+header {{ position: sticky; top: 0; height: 48px; z-index: 20; background: rgba(255, 255, 255, .7);
+  backdrop-filter: blur(8px) saturate(1.4); border-bottom: 1px solid #ccd }}
+#side {{ position: fixed; top: 48px; left: 0; bottom: 0; width: 180px; z-index: 10;
+  background: #f4f4f8; border-right: 1px solid #ccd }}
+main {{ margin-left: 200px; margin-right: 40px }}
+h2 {{ font-size: 28px; margin: 18px 0 6px }}
+.c1 {{ background: #eef; box-shadow: 0 1px 4px rgba(0,0,0,.3) }}
+.c2 {{ filter: blur(1px) }}
+</style></head><body><header>Header</header><div id=side>Side</div><main>{body}</main></body></html>"#
+    )
+}
+
+// What a scroll step may cost: no restyle and no layout, and no page tile
+// rasterized again; only the tiles that come into view and those of the
+// layers that move over the page (the sticky header with its blurred
+// backdrop). The frame benchmark of the old renderer branch checks the same in a window.
+#[test]
+fn a_scroll_step_restyles_nothing_and_rasterizes_only_new_page_tiles() {
+    use krate_doc::profile;
+    for scale in [1.0, 2.0] {
+        let mut opts = Options::new("/nonexistent", "index.html");
+        opts.viewport = (900, 600);
+        opts.scale = scale;
+        opts.fonts.system = true;
+        let mut d = Doc::load(&scrolling_page(), &opts);
+        let mut cache = TileCache::new();
+        d.resolve();
+        cache.page(&d.record());
+        let mut exposed = 0;
+        for step in 1..=60 {
+            d.scroll_viewport_to(0.0, step as f64 * 47.0);
+            assert!(
+                !d.inner().needs_resolve(),
+                "scale {scale} step {step}: a scroll needs style or layout"
+            );
+            d.resolve();
+            let frame = d.record();
+            profile::take();
+            cache.page(&frame);
+            let (_, counts) = profile::take();
+            assert!(
+                counts.page_rasters <= counts.exposed,
+                "scale {scale} step {step}: {} page tiles rasterized, {} came into view",
+                counts.page_rasters,
+                counts.exposed
+            );
+            exposed += counts.exposed;
+        }
+        assert!(exposed > 0);
+    }
+}

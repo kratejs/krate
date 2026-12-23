@@ -1,0 +1,119 @@
+//! Pages of Krate Native without a webview.
+//!
+//! [`Renderer`] is a backend of `krate_native_platform`. `krate_doc` styles, lays
+//! out and draws the documents, `krate_script` runs their scripts, and a
+//! [`window::WindowSystem`] shows them. What is the same for every backend
+//! (windows and views by number, layouts, releasing and restoring) comes from the
+//! `Core` of the platform crate.
+//!
+//! ```text
+//! krate-shell    the app: host code, SDK, requests
+//! Core           windows, views, layouts
+//! this crate     pages, input, menus, dialogs, find, zoom, pictures
+//! window::*      one implementation for each window library
+//! ```
+//!
+//! Everything here lives on the main thread. The requests of a page run on the
+//! async runtime of the shell and wake the main thread when a part of an answer
+//! is there.
+
+mod dialog;
+mod input;
+mod menu;
+mod native;
+mod net;
+mod page;
+mod popup;
+#[cfg(feature = "script")]
+use krate_script as script;
+#[cfg(not(feature = "script"))]
+mod script;
+mod storage;
+mod view;
+pub mod window;
+
+use krate_native_platform::backend::{Backend, EventLoop};
+use krate_native_platform::{AppHandle, Error, Options, Result, probe};
+
+use crate::window::{Loop, WindowSystem};
+
+/// The value of `renderer` in `app.json`.
+pub const NAME: &str = "native";
+
+/// The backend, with the kinds of window it can show pages in. The first one is
+/// that of an app that names none.
+pub struct Renderer {
+    pub windows: &'static [&'static dyn WindowSystem],
+}
+
+impl Renderer {
+    fn window_system(&self, name: &str) -> Result<&'static dyn WindowSystem> {
+        let mut all = self.windows.iter().copied();
+        let found = if name.is_empty() {
+            all.next()
+        } else {
+            all.find(|w| w.name() == name)
+        };
+        found.ok_or_else(|| {
+            let known: Vec<_> = self.windows.iter().map(|w| w.name()).collect();
+            Error::failed(format!(
+                "the app asks for the window {name:?} of the native renderer, and this krate-shell has: {}. Set native.rendererWindow in krate.config.ts to one of them",
+                known.join(", ")
+            ))
+        })
+    }
+}
+
+impl Backend for Renderer {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn probe(&self) -> probe::Info {
+        let display = self.windows.first().map(|w| w.probe());
+        probe::Info {
+            webview: probe::Webview {
+                name: "Krate native renderer".into(),
+                present: true,
+                version: env!("CARGO_PKG_VERSION").into(),
+                ok: true,
+                ..probe::Webview::default()
+            },
+            display: display.unwrap_or_default(),
+            ..probe::info()
+        }
+    }
+
+    fn start(&self, options: Options) -> Result<Box<dyn EventLoop>> {
+        let chosen = &options.renderer;
+        let system = self.window_system(&chosen.window)?;
+        if chosen.logic.is_some() && cfg!(not(feature = "script")) {
+            // Compiled pages plug in here.
+            return Err(Error::Unsupported("the compiled logic of pages".into()));
+        }
+        let ends = system.start(&options)?;
+        let storage = storage::of_app(&options.app_id);
+        let core = native::Renderer::start(ends.toolkit(), options, storage)?;
+        Ok(Box::new(Running {
+            handle: core.handle.clone(),
+            ends,
+        }))
+    }
+}
+
+struct Running {
+    handle: AppHandle,
+    ends: Box<dyn Loop>,
+}
+
+impl EventLoop for Running {
+    fn handle(&self) -> AppHandle {
+        self.handle.clone()
+    }
+
+    fn run(self: Box<Self>) -> Result<()> {
+        let ran = self.ends.run(std::rc::Rc::new(native::Events));
+        native::Renderer::stop();
+        ran
+    }
+}

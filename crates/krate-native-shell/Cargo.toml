@@ -1,0 +1,29 @@
+[package]
+name = "krate-native-shell"
+description = "The desktop shell with the native renderer: pages of Krate Native without a webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "krate-shell-native"
+path = "src/main.rs"
+
+[features]
+default = ["script", "sqlite", "typescript"]
+# The script engine for pages, which an app of compiled pages does without.
+script = ["krate-native-renderer/script"]
+# Those of krate-shell.
+sqlite = ["krate-shell/sqlite"]
+typescript = ["krate-shell/typescript"]
+
+[dependencies]
+krate-native-platform.workspace = true
+krate-native-renderer.workspace = true
+krate-shell = { workspace = true, default-features = false }
+krate-soft.workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "krate-script"
+description = "Page scripts for the native renderer: QuickJS with a DOM over krate-doc"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "krate-headless"
+path = "src/main.rs"
+
+[dependencies]
+krate-doc.workspace = true
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader", "array-buffer"] }
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false }
+blitz-traits = "=0.3.0-beta.6"
+stylo = "=0.24.0"
+stylo_dom = "=0.24.0"
+html5ever = "0.40.1"
+keyboard-types = "0.8"
+atomic_refcell = "0.1"
+url = "2"

@@ -1,0 +1,28 @@
+[package]
+name = "krate-native-renderer"
+description = "Pages of Krate Native drawn without a webview: the backend named native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["script"]
+# QuickJS and its DOM, which run the scripts of the pages. An app whose pages
+# are all compiled does without.
+script = ["dep:krate-script"]
+
+[dependencies]
+bytes = "1"
+http = "1"
+krate-doc.workspace = true
+krate-native-platform.workspace = true
+krate-native-proto.workspace = true
+krate-script = { workspace = true, optional = true }
+png = "0.18"
+serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }

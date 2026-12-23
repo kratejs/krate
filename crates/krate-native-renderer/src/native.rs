@@ -1,0 +1,566 @@
+//! The renderer as a toolkit of `krate_native_platform`: what the app asks of
+//! windows and pages, on top of whatever shows the windows.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use krate_doc::Scheme;
+use krate_native_platform::backend::{Client, Core, Evaluated, Found, Native, Queue};
+use krate_native_platform::chrome::{ChromeChange, ChromeState, Feature, Look};
+use krate_native_platform::clipboard::{Entry, TEXT, decode_text};
+use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
+use krate_native_platform::layout::Rect;
+use krate_native_platform::menu::{MenuItem, PageCommand};
+use krate_native_platform::page::FindOptions;
+use krate_native_platform::remote::Page as RemotePage;
+use krate_native_platform::screen::Display;
+use krate_native_platform::theme::Source;
+use krate_native_platform::{
+    AppHandle, Error, Event, Handler, Options, Queried, Result, ViewRef, WindowCommand,
+    WindowOptions, WindowRef, WindowState,
+};
+use tokio::runtime::Handle;
+
+use crate::input::Win;
+use crate::net::{PageNet, Server};
+use crate::page::Page;
+use crate::script::LocalStore;
+use crate::view::View;
+use crate::window::{App, SurfaceEvent, Toolkit, WindowEvent, WindowSpec};
+use crate::{dialog, popup};
+
+/// How long the main thread waits for a part of a document.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// How long it does nothing else meanwhile.
+const STEP: Duration = Duration::from_millis(2);
+
+thread_local! {
+    static CORE: RefCell<Option<Rc<Core<Renderer>>>> = const { RefCell::new(None) };
+}
+
+/// The app, on the main thread while it runs.
+pub fn core() -> Option<Rc<Core<Renderer>>> {
+    CORE.with(|c| c.borrow().clone())
+}
+
+pub struct Renderer {
+    pub toolkit: Rc<dyn Toolkit>,
+    queue: Arc<Queue>,
+    handler: Arc<dyn Handler>,
+    runtime: Handle,
+    debug: bool,
+    icon: Option<Vec<u8>>,
+    local: Rc<LocalStore>,
+    windows: RefCell<BTreeMap<WindowRef, Rc<Win>>>,
+    views: RefCell<BTreeMap<ViewRef, Rc<View>>>,
+    pub dark: Cell<bool>,
+    pub ended: Cell<bool>,
+}
+
+impl Renderer {
+    /// Makes the app of this process.
+    pub fn start(
+        toolkit: Rc<dyn Toolkit>,
+        options: Options,
+        storage: Option<std::path::PathBuf>,
+    ) -> Result<Rc<Core<Self>>> {
+        let waker = toolkit.waker();
+        let queue = Arc::new(Queue::new(Box::new(move || waker())));
+        let handle = AppHandle::new(queue.clone());
+        let renderer = Self {
+            toolkit,
+            queue,
+            handler: options.handler.clone(),
+            runtime: options.runtime.clone(),
+            debug: options.debug,
+            icon: options.icon.clone(),
+            local: Rc::new(LocalStore::new(storage)),
+            windows: RefCell::default(),
+            views: RefCell::default(),
+            dark: Cell::new(false),
+            ended: Cell::new(false),
+        };
+        let core = Core::new(renderer, options, handle);
+        CORE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.is_some() {
+                return Err(Error::failed("only one app runs in a process"));
+            }
+            *c = Some(core.clone());
+            Ok(core)
+        })
+    }
+
+    /// The loop has ended. Pages end while their requests can still be told.
+    pub fn stop() {
+        let Some(core) = core() else { return };
+        core.native.ended.set(true);
+        core.native.queue.stop();
+        popup::close_all();
+        dialog::close_all();
+        for (_, view) in core.native.views.take() {
+            view.close();
+        }
+        core.native.windows.take();
+        CORE.with(|c| c.borrow_mut().take());
+    }
+
+    pub fn window(&self, id: WindowRef) -> Option<Rc<Win>> {
+        self.windows.borrow().get(&id).cloned()
+    }
+
+    pub fn any_window(&self) -> Option<Rc<Win>> {
+        self.windows.borrow().values().next().cloned()
+    }
+
+    fn all_views(&self) -> Vec<Rc<View>> {
+        self.views.borrow().values().cloned().collect()
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        if self.dark.get() {
+            Scheme::Dark
+        } else {
+            Scheme::Light
+        }
+    }
+
+    /// The window is gone, by the app or by the system.
+    pub fn forget_window(&self, id: WindowRef) {
+        if self.windows.borrow_mut().remove(&id).is_none() {
+            return;
+        }
+        popup::dismiss_in(id);
+        dialog::window_closed(id);
+        Self::current().window_gone(id);
+    }
+}
+
+/// Runs the jobs of the main thread that wait.
+pub fn run_jobs(core: &Rc<Core<Renderer>>) {
+    core.native.queue.run(|job| job(&**core));
+}
+
+/// Waits on the main thread for something that another thread makes, which may
+/// need this one to do it.
+pub fn wait_for<T>(answer: &Receiver<T>) -> Option<T> {
+    let started = Instant::now();
+    loop {
+        match answer.recv_timeout(STEP) {
+            Ok(value) => return Some(value),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let core = core()?;
+        if core.native.ended.get() || started.elapsed() > PATIENCE {
+            return None;
+        }
+        run_jobs(&core);
+    }
+}
+
+/// Loads a document for a view. It starts after the job that is running, so that
+/// the shell knows the view when its request comes.
+pub fn load(view: &View, number: u64, url: String) {
+    let (id, server) = (view.id, view.net.server().clone());
+    let Some(core) = core() else { return };
+    core.handle.post(move |_| {
+        let Some(core) = crate::native::core() else {
+            return;
+        };
+        let handle = core.handle.clone();
+        core.native.runtime.spawn(async move {
+            let loaded = server.load(url, "text/html,*/*;q=0.8").await;
+            handle.post(move |_| {
+                let view = crate::native::core().and_then(|c| c.native.view(id));
+                if let Some(view) = view {
+                    view.with(move |p| p.arrived(number, loaded));
+                }
+            });
+        });
+    });
+}
+
+pub fn read_text() -> Option<String> {
+    let found = core()?.native.toolkit.read_clipboard(TEXT).ok()??;
+    Some(decode_text(&found))
+}
+
+pub fn write_text(text: &str) {
+    if let Some(core) = core()
+        && let Err(e) = core
+            .native
+            .toolkit
+            .write_clipboard(vec![Entry::new(TEXT, text.to_owned())])
+    {
+        eprintln!("krate: the clipboard: {e}");
+    }
+}
+
+fn png_of(image: &krate_doc::Image) -> Result<Bytes> {
+    let failed = |e: png::EncodingError| Error::failed(format!("making a picture: {e}"));
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(failed)?;
+    writer.write_image_data(&image.rgba).map_err(failed)?;
+    writer.finish().map_err(failed)?;
+    Ok(out.into())
+}
+
+impl Renderer {
+    fn view(&self, id: ViewRef) -> Option<Rc<View>> {
+        self.views.borrow().get(&id).cloned()
+    }
+
+    fn take_picture(&self, view: &Rc<View>, whole: bool, answer: Answer<Result<Bytes>>) {
+        let (runtime, handle) = (self.runtime.clone(), Self::current().handle.clone());
+        view.with(move |page| {
+            let Some(image) = page.picture(whole) else {
+                answer(Err(Error::failed("the view has no page")));
+                return;
+            };
+            runtime.spawn_blocking(move || {
+                let png = png_of(&image);
+                handle.post(move |_| answer(png));
+            });
+        });
+    }
+}
+
+impl Native for Renderer {
+    type Window = Rc<Win>;
+    type Webview = Rc<View>;
+    const DIVIDER: i32 = 6;
+    const SLOP: i32 = 2;
+
+    fn current() -> Rc<Core<Self>> {
+        core().expect("the app runs")
+    }
+
+    fn new_window(&self, id: WindowRef, o: &WindowOptions, look: &Look) -> Result<Rc<Win>> {
+        let or = |size: i32, usual: i32| if size > 0 { size } else { usual };
+        let spec = WindowSpec {
+            title: &o.title,
+            width: or(o.width, 1280),
+            height: or(o.height, 800),
+            resizable: o.resizable,
+            decorated: !look.title_bar.is_custom(),
+            offscreen: o.offscreen,
+            icon: self.icon.as_deref(),
+        };
+        let os = self.toolkit.open(id, &spec)?;
+        let window = Win::new(id, os, o.offscreen, o.resizable);
+        self.windows.borrow_mut().insert(id, window.clone());
+        Ok(window)
+    }
+
+    fn show_first(&self, window: &Rc<Win>) {
+        if !window.offscreen {
+            window.os.show();
+        }
+    }
+
+    fn new_webview(
+        &self,
+        window: &Rc<Win>,
+        id: ViewRef,
+        remote: Option<&Rc<RemotePage>>,
+    ) -> Result<Option<Rc<View>>> {
+        if remote.is_some() {
+            return Err(Error::Unsupported("a page of the web".into()));
+        }
+        let server = Server {
+            view: id,
+            handler: self.handler.clone(),
+            runtime: self.runtime.clone(),
+        };
+        let net = Rc::new(PageNet::new(server, self.toolkit.waker(), self.debug));
+        let scale = window.os.scale() as f32;
+        let page = Page::new(net.clone(), self.local.clone(), self.scheme(), scale);
+        let view = View::new(id, window.id, net, page);
+        self.views.borrow_mut().insert(id, view.clone());
+        window.add(view.clone());
+        Ok(Some(view))
+    }
+
+    fn destroy_webview(&self, view: Rc<View>) {
+        popup::dismiss_of(view.id);
+        self.views.borrow_mut().remove(&view.id);
+        if let Some(window) = self.window(view.window) {
+            window.remove(view.id);
+        }
+        view.close();
+    }
+
+    fn destroy_window(&self, window: &Rc<Win>) {
+        self.forget_window(window.id);
+    }
+
+    fn command(&self, window: &Rc<Win>, command: &WindowCommand) {
+        if matches!(command, WindowCommand::Hide | WindowCommand::Minimize) {
+            popup::dismiss_in(window.id);
+        }
+        window.os.command(command);
+    }
+
+    fn state(&self, window: &Rc<Win>) -> WindowState {
+        window.os.state()
+    }
+
+    fn frame(&self, window: &Rc<Win>) -> Rect {
+        window.os.outer()
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.toolkit.displays()
+    }
+
+    fn client(&self, window: &Rc<Win>) -> Client {
+        window.client()
+    }
+
+    fn place(&self, view: &Rc<View>, rect: Rect) {
+        view.area.set(rect);
+        let Some(window) = self.window(view.window) else {
+            return;
+        };
+        let scale = window.os.scale();
+        let size = |n: i32| (f64::from(n) / scale).round().max(1.0) as u32;
+        let (width, height) = (size(rect.width), size(rect.height));
+        view.with(move |p| p.set_viewport(width, height, scale as f32));
+        window.os.redraw();
+    }
+
+    fn dividers_moved(&self, window: &Rc<Win>) {
+        window.os.redraw();
+    }
+
+    fn focus(&self, window: &Rc<Win>, view: &Rc<View>) {
+        window.focus.set(Some(view.id));
+    }
+
+    fn load(&self, view: &Rc<View>, url: &str) {
+        let url = url.to_owned();
+        view.with(move |p| p.navigate(&url));
+    }
+
+    fn url(&self, view: &Rc<View>) -> String {
+        view.url()
+    }
+
+    fn run(&self, view: &Rc<View>, js: &str) {
+        let js = js.to_owned();
+        view.with(move |p| p.run(&js));
+    }
+
+    fn ask(&self, view: &Rc<View>, js: &str, answer: Evaluated) {
+        if cfg!(not(feature = "script")) {
+            answer(String::new());
+            return;
+        }
+        let js = js.to_owned();
+        view.with(move |p| p.text_of(&js, answer));
+    }
+
+    fn query(&self, view: &Rc<View>, expression: &str, answer: Answer<Queried>) -> Result<()> {
+        if view.url().is_empty() {
+            // The shell asks by a script then, which waits for the page.
+            return Err(Error::Unsupported(
+                "a direct query before the page is there".into(),
+            ));
+        }
+        let expression = expression.to_owned();
+        view.with(move |p| p.query(&expression, answer));
+        Ok(())
+    }
+
+    fn page_command(&self, view: &Rc<View>, command: &PageCommand) -> Result<()> {
+        Page::can_do(command)?;
+        let command = command.clone();
+        view.with(move |p| p.command(&command));
+        Ok(())
+    }
+
+    fn zoom(&self, view: &Rc<View>) -> Result<f64> {
+        Ok(view.zoom.get())
+    }
+
+    fn set_zoom(&self, view: &Rc<View>, zoom: f64) -> Result<()> {
+        view.zoom.set(zoom);
+        view.with(move |p| p.set_zoom(zoom));
+        Ok(())
+    }
+
+    fn find(&self, view: &Rc<View>, text: &str, o: FindOptions, fresh: bool, found: Found) {
+        let text = text.to_owned();
+        let options = krate_doc::FindOptions {
+            backward: o.backward,
+            match_case: o.match_case,
+            no_wrap: o.no_wrap,
+            continue_search: !fresh,
+        };
+        let handle = Self::current().handle.clone();
+        view.with(move |p| {
+            let matches = p.find(&text, options);
+            // The core keeps its own search borrowed until this returns.
+            let found = krate_native_platform::backend::MainOnly::new(found, handle.clone());
+            handle.post(move |_| {
+                if let Some(found) = found.take() {
+                    found(matches);
+                }
+            });
+        });
+    }
+
+    fn stop_find(&self, view: &Rc<View>) {
+        view.with(Page::stop_find);
+    }
+
+    fn capture(&self, view: &Rc<View>, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.take_picture(view, false, answer);
+        Ok(())
+    }
+
+    fn capture_whole(&self, view: &Rc<View>, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.take_picture(view, true, answer);
+        Ok(())
+    }
+
+    fn set_bar(&self, window: Option<&Rc<Win>>, items: &[MenuItem]) -> Result<()> {
+        if let Some(window) = window.filter(|w| !w.offscreen) {
+            popup::set_bar(window, crate::menu::items(items));
+        }
+        Ok(())
+    }
+
+    fn popup(&self, _: WindowRef, window: &Rc<Win>, items: &[MenuItem], at: Option<(i32, i32)>) {
+        popup::open_menu(window, crate::menu::items(items), at);
+    }
+
+    fn can_choose_files(&self) -> Result<()> {
+        self.toolkit.can_choose_files()
+    }
+
+    fn file_dialog(&self, parent: Option<Rc<Win>>, d: &FileDialog, answer: Answer<Chosen>) {
+        let parent = parent.as_ref().map(|w| &*w.os);
+        let handle = Self::current().handle.clone();
+        // It comes from whatever thread the dialog has.
+        let answer = Box::new(move |chosen| handle.post(move |_| answer(chosen)));
+        self.toolkit.choose_files(parent, d, answer);
+    }
+
+    fn message_dialog(
+        &self,
+        parent: Option<Rc<Win>>,
+        dialog: &MessageDialog,
+        answer: Answer<Pressed>,
+    ) {
+        dialog::show(parent, dialog, answer);
+    }
+
+    fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>> {
+        self.toolkit.read_clipboard(format)
+    }
+
+    fn clipboard_formats(&self) -> Result<Vec<String>> {
+        self.toolkit.clipboard_formats()
+    }
+
+    fn write_clipboard(&self, entries: Vec<Entry>) -> Result<()> {
+        self.toolkit.write_clipboard(entries)
+    }
+
+    fn features(&self) -> Vec<Feature> {
+        self.toolkit.features()
+    }
+
+    fn set_look(&self, window: &Rc<Win>, old: &Look, new: &Look) -> Result<()> {
+        if old.title_bar.is_custom() != new.title_bar.is_custom() {
+            window.os.set_decorated(!new.title_bar.is_custom());
+        }
+        Ok(())
+    }
+
+    fn read_chrome(&self, window: &Rc<Win>, state: &mut ChromeState) {
+        state.resizable = window.resizable;
+        state.page_edges = true;
+    }
+
+    fn change_chrome(&self, window: &Rc<Win>, change: &ChromeChange) -> Result<()> {
+        let edge = match change {
+            ChromeChange::StartDrag => None,
+            ChromeChange::StartResize(edge) => Some(*edge),
+            other => return Err(Error::Unsupported(format!("{other:?}"))),
+        };
+        match window.take_press()? {
+            Some(()) => window.os.drag(edge),
+            None => Ok(()),
+        }
+    }
+
+    fn set_scheme(&self, _: Source, dark: bool) {
+        if self.dark.replace(dark) == dark {
+            return;
+        }
+        let scheme = self.scheme();
+        for view in self.all_views() {
+            view.with(move |p| p.set_scheme(scheme));
+        }
+        let windows: Vec<_> = self.windows.borrow().values().cloned().collect();
+        for window in windows {
+            popup::recolor_bar(&window);
+            window.os.redraw();
+        }
+    }
+
+    fn quit(&self) {
+        self.ended.set(true);
+        self.toolkit.quit();
+    }
+}
+
+/// Hands the events of the window layer on.
+pub struct Events;
+
+impl App for Events {
+    fn turn(&self) -> Option<Instant> {
+        let core = core()?;
+        run_jobs(&core);
+        let mut next = popup::tick();
+        let now = Instant::now();
+        for view in core.native.all_views() {
+            view.tick(now);
+            next = match (next, view.due.get()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        next
+    }
+
+    fn window(&self, window: WindowRef, event: WindowEvent) {
+        if let Some(window) = core().and_then(|c| c.native.window(window)) {
+            window.event(event);
+        }
+    }
+
+    fn surface(&self, surface: u64, event: SurfaceEvent) {
+        if !dialog::surface_event(surface, &event) {
+            popup::surface_event(surface, &event);
+        }
+    }
+
+    fn displays_changed(&self) {
+        if let Some(core) = core() {
+            core.emit(Event::DisplaysChanged);
+        }
+    }
+}

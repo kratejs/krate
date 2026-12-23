@@ -1,0 +1,326 @@
+//! The script engine as a viewer embeds it: one object next to the
+//! viewer's document that is told when a document was loaded, ticked when
+//! the viewer is idle, and asked for a frame before each paint.
+
+use crate::{ConsoleEntry, DirHost, Evaluation, Host, Navigation, Options, Script, Session};
+use krate_doc::control::Reply;
+use krate_doc::{json_str, Doc};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// What a viewer does after a tick.
+#[derive(Debug, Default)]
+pub struct Tick {
+    /// The page asked for another document: load it, then call `loaded`.
+    pub navigation: Option<Navigation>,
+    /// Tick again after this long (a timer is due then); `None` when
+    /// nothing is scheduled.
+    pub again: Option<Duration>,
+    /// The page wants a frame (animation callbacks, layout observers).
+    pub frame: bool,
+}
+
+pub struct Embed {
+    script: Option<Script>,
+    session: Rc<Session>,
+    options: Options,
+    host: Option<Rc<dyn Host>>,
+    enabled: bool,
+    carried: Vec<ConsoleEntry>,
+}
+
+impl Embed {
+    /// `storage` is the directory `localStorage` is kept in.
+    pub fn new(enabled: bool, storage: Option<PathBuf>) -> Self {
+        Self::with_session(enabled, Session::new(storage))
+    }
+
+    pub fn with_session(enabled: bool, session: Session) -> Self {
+        Self {
+            script: None,
+            session: Rc::new(session),
+            options: Options::default(),
+            host: None,
+            enabled,
+            carried: Vec::new(),
+        }
+    }
+
+    /// Answers the pages' requests instead of the site directory.
+    pub fn set_host(&mut self, host: Rc<dyn Host>) {
+        self.host = Some(host);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// What survives the window's documents, storage among it.
+    pub fn session(&self) -> Rc<Session> {
+        self.session.clone()
+    }
+
+    pub fn running(&self) -> bool {
+        self.script.is_some()
+    }
+
+    /// The document the viewer shows is about to be replaced.
+    pub fn unloading(&mut self, doc: &mut Doc) {
+        if let Some(mut script) = self.script.take() {
+            script.unload(doc);
+            self.carried.extend(script.take_console());
+            script.detach(doc);
+        }
+    }
+
+    /// A document was loaded into `doc`: starts its scripts. `navigation`
+    /// is what asked for it, when a page did.
+    pub fn loaded(&mut self, doc: &mut Doc, navigation: Option<&Navigation>) {
+        self.script = None;
+        if !self.enabled {
+            return;
+        }
+        if let Some(nav) = navigation {
+            // The document's URL keeps the query and the fragment.
+            doc.inner_mut().set_base_url(&nav.url);
+        }
+        let host = self
+            .host
+            .clone()
+            .unwrap_or_else(|| Rc::new(DirHost::new(doc.net())) as Rc<dyn Host>);
+        match Script::attach(
+            doc,
+            host,
+            self.session.clone(),
+            self.options.clone(),
+            navigation.is_some_and(|n| n.replace),
+            navigation.and_then(|n| n.history_index),
+        ) {
+            Ok(mut script) => {
+                script.run(doc);
+                self.script = Some(script);
+            }
+            Err(error) => eprintln!("krate-script: the engine did not start: {error}"),
+        }
+    }
+
+    /// Starts an engine that runs only the named scripts of the document:
+    /// the scripts of a page whose logic is compiled that are independent of
+    /// its components (`krate_abi::logic::Route::scripts`). A name is the
+    /// path of a script's src, or `inline:` and the hash of its text (see
+    /// `scriptName` in `js/60-boot.js`). Returns whether an engine runs.
+    pub fn loaded_only(
+        &mut self,
+        doc: &mut Doc,
+        navigation: Option<&Navigation>,
+        scripts: &[String],
+    ) -> bool {
+        self.script = None;
+        if !self.enabled {
+            return false;
+        }
+        let host = self
+            .host
+            .clone()
+            .unwrap_or_else(|| Rc::new(DirHost::new(doc.net())) as Rc<dyn Host>);
+        let mut options = self.options.clone();
+        let mut only = String::from("globalThis.__krateOnlyScriptList = [");
+        for (i, s) in scripts.iter().enumerate() {
+            if i > 0 {
+                only.push(',');
+            }
+            json_str(s, &mut only);
+        }
+        only.push_str("];\n");
+        options.init_script = Some(match options.init_script.take() {
+            Some(init) => format!("{only}{init}"),
+            None => only,
+        });
+        match Script::attach(
+            doc,
+            host,
+            self.session.clone(),
+            options,
+            navigation.is_some_and(|n| n.replace),
+            navigation.and_then(|n| n.history_index),
+        ) {
+            Ok(mut script) => {
+                script.run(doc);
+                self.script = Some(script);
+                true
+            }
+            Err(error) => {
+                eprintln!("krate-script: the engine did not start: {error}");
+                false
+            }
+        }
+    }
+
+    /// Starts an engine on a document whose own scripts must not run: a
+    /// page whose logic is compiled. The engine serves what a test or a
+    /// tool evaluates in the page. It runs the shared runtime chunk and no
+    /// other script of the document, so that a navigation the evaluated
+    /// script starts is the client navigation of the web build. Returns
+    /// whether an engine runs.
+    pub fn attach_idle(&mut self, doc: &mut Doc) -> bool {
+        if self.script.is_some() {
+            return true;
+        }
+        if !self.enabled {
+            return false;
+        }
+        let host = self
+            .host
+            .clone()
+            .unwrap_or_else(|| Rc::new(DirHost::new(doc.net())) as Rc<dyn Host>);
+        let mut options = self.options.clone();
+        let only = "globalThis.__krateOnlyScripts = '/chunks/(?:runtime|router)\\.[^/]+\\.js$';\n";
+        options.init_script = Some(match options.init_script.take() {
+            Some(init) => format!("{only}{init}"),
+            None => only.to_string(),
+        });
+        match Script::attach(doc, host, self.session.clone(), options, false, None) {
+            Ok(mut script) => {
+                script.run(doc);
+                self.script = Some(script);
+                true
+            }
+            Err(error) => {
+                eprintln!("krate-script: the engine did not start: {error}");
+                false
+            }
+        }
+    }
+
+    /// Runs the tasks that are ready.
+    pub fn tick(&mut self, doc: &mut Doc) -> Tick {
+        let Some(script) = self.script.as_mut() else {
+            return Tick::default();
+        };
+        let pending = script.pump(doc);
+        let navigation = script.take_navigation();
+        let frame = script.frame_wanted() || pending.frame_callbacks > 0 || pending.observers > 0;
+        let again = if pending.tasks > 0 {
+            Some(Duration::ZERO)
+        } else if pending.next_timer_ms >= 0.0 {
+            Some(Duration::from_secs_f64(pending.next_timer_ms / 1000.0))
+        } else if (pending.requests > 0 || pending.loading > 0)
+            && !self.host.as_ref().is_some_and(|h| h.announces_answers())
+        {
+            // An answer may be on its way from another thread.
+            Some(Duration::from_millis(4))
+        } else {
+            None
+        };
+        Tick {
+            navigation,
+            again,
+            frame,
+        }
+    }
+
+    /// Before a paint: animation callbacks and layout observers. Returns
+    /// whether a callback ran.
+    pub fn frame(&mut self, doc: &mut Doc) -> bool {
+        match self.script.as_mut() {
+            Some(script) => script.frame(doc),
+            None => false,
+        }
+    }
+
+    /// The viewport (`resized`) or the colour scheme changed.
+    pub fn environment_changed(&mut self, doc: &mut Doc, resized: bool) {
+        if let Some(script) = self.script.as_mut() {
+            script.environment_changed(doc, resized);
+        }
+    }
+
+    pub fn take_console(&mut self) -> Vec<ConsoleEntry> {
+        let mut out = std::mem::take(&mut self.carried);
+        if let Some(script) = self.script.as_mut() {
+            out.extend(script.take_console());
+        }
+        out
+    }
+
+    /// Evaluates a script in the page; the value as JSON. A promise is
+    /// awaited for as long as the page has work of its own to do.
+    pub fn eval(&mut self, doc: &mut Doc, source: &str) -> Result<String, String> {
+        let Some(script) = self.script.as_mut() else {
+            return Err("scripts are off".to_string());
+        };
+        let started = std::time::Instant::now();
+        script.eval(doc, source, |script, doc| {
+            let p = script.pump(doc);
+            if p.frame_callbacks > 0 {
+                script.frame(doc);
+            }
+            if p.tasks == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            started.elapsed() < Duration::from_secs(10)
+        })
+    }
+
+    /// Starts to evaluate a script whose value [`Self::value`] has later.
+    pub fn start(&mut self, doc: &mut Doc, source: &str) -> Result<Evaluation, String> {
+        let script = self.script.as_mut().ok_or("scripts are off")?;
+        script.eval_start(doc, source)
+    }
+
+    pub fn value(&mut self, doc: &mut Doc, of: &Evaluation) -> Option<Result<String, String>> {
+        match self.script.as_mut() {
+            Some(script) => script.eval_value(doc, of),
+            None => Some(Err("the page is gone".to_string())),
+        }
+    }
+
+    /// Evaluates a script without waiting for a promise it returns.
+    pub fn eval_detached(&mut self, doc: &mut Doc, source: &str) -> Result<(), String> {
+        let Some(script) = self.script.as_mut() else {
+            return Err("scripts are off".to_string());
+        };
+        match script.eval(doc, source, |_, _| false) {
+            Ok(_) => Ok(()),
+            Err(error) if error == "the promise did not settle" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The script commands of the control line protocol: `eval JS` and
+    /// `console`. `None` for any other line.
+    pub fn control(&mut self, doc: &mut Doc, line: &str) -> Option<Reply> {
+        let trimmed = line.trim_start();
+        let (command, rest) = trimmed
+            .split_once(char::is_whitespace)
+            .unwrap_or((trimmed, ""));
+        match command.trim_end() {
+            "eval" => Some(match self.eval(doc, rest.trim()) {
+                Ok(json) => Reply::Ok(json),
+                Err(e) => Reply::Err(e.replace('\n', " ")),
+            }),
+            "console" => Some(Reply::Ok(console_json(&self.take_console()))),
+            _ => None,
+        }
+    }
+}
+
+/// Console entries as a JSON array, as the `console` command replies.
+pub fn console_json(entries: &[ConsoleEntry]) -> String {
+    let mut out = String::from("[");
+    for (i, e) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{{\"level\":{},\"message\":", e.level as i32));
+        json_str(&e.message, &mut out);
+        out.push_str(",\"file\":");
+        json_str(&e.file, &mut out);
+        out.push_str(&format!(",\"line\":{},\"stack\":", e.line));
+        json_str(&e.stack, &mut out);
+        out.push('}');
+    }
+    out.push(']');
+    out
+}

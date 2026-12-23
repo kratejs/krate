@@ -1,0 +1,307 @@
+//! The requests of a page. Each goes to the handler of the app as a value, and
+//! the parts of its answer come back the same way.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
+
+use bytes::Bytes;
+use http::header::{ACCEPT, LOCATION};
+use http::{HeaderName, HeaderValue, Method, StatusCode};
+use krate_native_platform::{Handler, ORIGIN, Request, ViewRef};
+use tokio::runtime::Handle;
+use tokio::sync::Semaphore;
+use tokio::task::AbortHandle;
+
+use crate::script::{ConsoleEntry, FetchRequest, FetchSink, Host, Level};
+use crate::window::Waker;
+
+/// How many redirects of the document are followed.
+const REDIRECTS: usize = 6;
+/// Chunks of an answer that may wait for the page. A producer of more waits.
+const AHEAD: usize = 8;
+
+/// An address of a document or its parts, as the app and the shell know it.
+/// `krate_doc` has an origin of its own, which is one a URL parser knows.
+pub fn outside(url: &str) -> String {
+    match url.strip_prefix(krate_doc::ORIGIN) {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '?', '#']) => {
+            format!("{ORIGIN}{rest}")
+        }
+        _ => url.to_owned(),
+    }
+}
+
+/// The way back. `None` for an address that is not of the app.
+pub fn inside(url: &str) -> Option<String> {
+    [ORIGIN, krate_doc::ORIGIN].iter().find_map(|origin| {
+        let rest = url.strip_prefix(origin)?;
+        match rest.chars().next() {
+            None => Some(format!("{}/", krate_doc::ORIGIN)),
+            Some('/') => Some(format!("{}{rest}", krate_doc::ORIGIN)),
+            Some('?' | '#') => Some(format!("{}/{rest}", krate_doc::ORIGIN)),
+            Some(_) => None,
+        }
+    })
+}
+
+/// Who answers the requests of a view.
+#[derive(Clone)]
+pub struct Server {
+    pub view: ViewRef,
+    pub handler: Arc<dyn Handler>,
+    pub runtime: Handle,
+}
+
+/// A whole answer.
+pub struct Loaded {
+    pub status: StatusCode,
+    pub body: Vec<u8>,
+    /// The address that answered, after redirects.
+    pub url: String,
+}
+
+impl Server {
+    /// `url` is one of the inside.
+    fn request(&self, method: Method, url: &str) -> Option<Request> {
+        let target = url.strip_prefix(krate_doc::ORIGIN)?;
+        let mut request = Request::new(method, target);
+        request.view = Some(self.view);
+        Some(request)
+    }
+
+    /// Loads all of an address, and follows redirects inside the app.
+    pub async fn load(self, mut url: String, accept: &'static str) -> Option<Loaded> {
+        for _ in 0..REDIRECTS {
+            let mut request = self.request(Method::GET, &url)?;
+            request
+                .headers
+                .insert(ACCEPT, HeaderValue::from_static(accept));
+            let answer = self.handler.clone().handle(request).await;
+            if !answer.status.is_redirection() {
+                return Some(Loaded {
+                    status: answer.status,
+                    body: answer.body.collect().await,
+                    url,
+                });
+            }
+            let to = answer.headers.get(LOCATION)?.to_str().ok()?;
+            url = if to.starts_with('/') && !to.starts_with("//") {
+                format!("{}{to}", krate_doc::ORIGIN)
+            } else {
+                inside(to)?
+            };
+        }
+        None
+    }
+}
+
+impl krate_doc::Source for Server {
+    /// What a document names (style sheets, fonts, images, scripts) is needed
+    /// before it can go on. The main thread waits here, and does the work of other
+    /// pages and of the app meanwhile.
+    fn read(&self, url: &str) -> Option<Vec<u8>> {
+        let (done, wait) = sync_channel(1);
+        let load = self.clone().load(url.to_owned(), "*/*");
+        let task = self.runtime.spawn(async move {
+            let _ = done.send(load.await);
+        });
+        let loaded = crate::native::wait_for(&wait).flatten();
+        task.abort();
+        loaded.filter(|l| l.status.is_success()).map(|l| l.body)
+    }
+}
+
+/// What a page asks of its window outside of a call, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wish {
+    Close,
+    /// An address that is not of the app.
+    Leave(String),
+}
+
+/// What the scripts of a view ask for.
+pub struct PageNet {
+    server: Server,
+    /// The requests that run, by the number the engine gave them.
+    running: Rc<RefCell<HashMap<u64, AbortHandle>>>,
+    woken: Arc<AtomicBool>,
+    waker: Waker,
+    debug: bool,
+    pub wishes: RefCell<Vec<Wish>>,
+    peak: Cell<usize>,
+}
+
+impl PageNet {
+    pub fn new(server: Server, waker: Waker, debug: bool) -> Self {
+        Self {
+            server,
+            running: Rc::default(),
+            woken: Arc::default(),
+            waker,
+            debug,
+            wishes: RefCell::default(),
+            peak: Cell::new(64),
+        }
+    }
+
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// Whether the page has work since this was asked last.
+    pub fn take_woken(&self) -> bool {
+        self.woken.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn wake(&self) {
+        wake(&self.woken, &self.waker);
+    }
+
+    /// Ends every request. The app hears of it, because what it sends into goes
+    /// away.
+    pub fn cancel_all(&self) {
+        for (_, task) in self.running.borrow_mut().drain() {
+            task.abort();
+        }
+    }
+}
+
+fn wake(woken: &AtomicBool, waker: &Waker) {
+    if !woken.swap(true, Ordering::AcqRel) {
+        waker();
+    }
+}
+
+impl Drop for PageNet {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
+impl Host for PageNet {
+    fn fetch(&self, request: FetchRequest, sink: FetchSink) {
+        let method = Method::from_bytes(request.method.as_bytes()).ok();
+        let made = method.and_then(|m| self.server.request(m, &request.url));
+        let Some(mut asked) = made else {
+            sink.error("the page can only reach its app");
+            self.wake();
+            return;
+        };
+        for (name, value) in &request.headers {
+            let name = HeaderName::from_bytes(name.as_bytes());
+            if let (Ok(name), Ok(value)) = (name, HeaderValue::from_str(value)) {
+                asked.headers.append(name, value);
+            }
+        }
+        asked.body = request.body.map(Bytes::from).unwrap_or_default();
+        let handler = self.server.handler.clone();
+        let (woken, waker) = (self.woken.clone(), self.waker.clone());
+        let task = self.server.runtime.spawn(async move {
+            let answer = handler.handle(asked).await;
+            let text = |v: &HeaderValue| String::from_utf8_lossy(v.as_bytes()).into_owned();
+            let headers = answer.headers.iter();
+            sink.head(
+                answer.status.as_u16(),
+                answer.status.canonical_reason().unwrap_or_default(),
+                headers.map(|(k, v)| (k.to_string(), text(v))).collect(),
+            );
+            wake(&woken, &waker);
+            let room = Arc::new(Semaphore::new(AHEAD));
+            let mut body = answer.body;
+            while let Some(chunk) = body.chunk().await {
+                let Ok(held) = room.clone().acquire_owned().await else {
+                    return;
+                };
+                sink.chunk_held(chunk.into(), Box::new(held));
+                wake(&woken, &waker);
+            }
+            sink.end();
+            wake(&woken, &waker);
+        });
+        let mut running = self.running.borrow_mut();
+        if running.len() >= self.peak.get() {
+            running.retain(|_, task| !task.is_finished());
+            self.peak.set((running.len() * 2).max(64));
+        }
+        running.insert(request.id, task.abort_handle());
+    }
+
+    fn fetch_abort(&self, id: u64) {
+        if let Some(task) = self.running.borrow_mut().remove(&id) {
+            task.abort();
+        }
+    }
+
+    fn console(&self, entry: &ConsoleEntry) {
+        if entry.level != Level::Error && !self.debug {
+            return;
+        }
+        let place = if entry.file.is_empty() {
+            String::new()
+        } else {
+            let file = entry.file.strip_prefix(krate_doc::ORIGIN);
+            format!(" ({}:{})", file.unwrap_or(&entry.file), entry.line)
+        };
+        eprintln!("krate: page: {}{place}", entry.message);
+    }
+
+    fn clipboard_write(&self, text: &str) {
+        crate::native::write_text(text);
+    }
+
+    fn clipboard_read(&self) -> Option<String> {
+        crate::native::read_text()
+    }
+
+    fn open_external(&self, url: &str) {
+        self.wishes.borrow_mut().push(Wish::Leave(url.to_owned()));
+        self.wake();
+    }
+
+    fn close(&self) {
+        self.wishes.borrow_mut().push(Wish::Close);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        PageNet::wake(self);
+    }
+
+    fn announces_answers(&self) -> bool {
+        true
+    }
+
+    fn dialog(&self, kind: u8, message: &str, default: &str) -> Option<(bool, String)> {
+        crate::dialog::of_page(self.server.view, kind, message, default)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_change_their_origin_at_the_border() {
+        let of = |path: &str| format!("{}{path}", krate_doc::ORIGIN);
+        for path in ["/", "/a?b=1#c"] {
+            assert_eq!(outside(&of(path)), format!("{ORIGIN}{path}"));
+            assert_eq!(inside(&format!("{ORIGIN}{path}")), Some(of(path)));
+            assert_eq!(inside(&of(path)), Some(of(path)));
+        }
+        assert_eq!(inside(ORIGIN), Some(of("/")));
+        assert_eq!(inside(&format!("{ORIGIN}?a")), Some(of("/?a")));
+        for foreign in [
+            "https://example.com/",
+            "mailto:a@b",
+            &format!("{ORIGIN}.evil/"),
+            &format!("{}.evil/", krate_doc::ORIGIN),
+        ] {
+            assert_eq!(inside(foreign), None, "{foreign}");
+            assert_eq!(outside(foreign), foreign);
+        }
+    }
+}

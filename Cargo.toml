@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["fuzz"]
+exclude = ["fuzz", "crates/vendor"]
 members = [
   "crates/krate-diag",
   "crates/krate-config",
@@ -23,6 +23,11 @@ members = [
   "crates/krate-native-platform",
   "crates/krate-native-update",
   "crates/krate-shell",
+  "crates/krate-doc",
+  "crates/krate-script",
+  "crates/krate-native-renderer",
+  "crates/krate-soft",
+  "crates/krate-native-shell",
   "crates/krate-cli",
 ]
 
@@ -61,7 +66,11 @@ krate-native-embed = { path = "crates/krate-native-embed" }
 krate-native-proto = { path = "crates/krate-native-proto" }
 krate-native-platform = { path = "crates/krate-native-platform" }
 krate-native-update = { path = "crates/krate-native-update" }
-krate-shell = { path = "crates/krate-shell" }
+krate-shell = { path = "crates/krate-shell", default-features = false }
+krate-soft = { path = "crates/krate-soft" }
+krate-doc = { path = "crates/krate-doc" }
+krate-script = { path = "crates/krate-script" }
+krate-native-renderer = { path = "crates/krate-native-renderer", default-features = false }
 
 # oxc crates move together; keep every oxc_* on the same version.
 oxc_allocator = "0.163"
@@ -132,3 +141,32 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.fancy-regex]
 opt-level = 3
+
+# Styles, layout and drawing of the native renderer in debug builds: without
+# optimizing them a page takes seconds.
+[profile.dev.package.stylo]
+opt-level = 2
+[profile.dev.package.selectors]
+opt-level = 2
+[profile.dev.package.taffy]
+opt-level = 2
+[profile.dev.package.parley]
+opt-level = 2
+[profile.dev.package.blitz-dom]
+opt-level = 2
+[profile.dev.package.blitz-paint]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
+# Forks of crates of the native renderer, which only it uses. Their changes
+# are in crates/vendor/PATCHES.md.
+[patch.crates-io]
+blitz-dom = { path = "crates/vendor/blitz-dom" }
+blitz-paint = { path = "crates/vendor/blitz-paint" }
+stylo_taffy = { path = "crates/vendor/stylo_taffy" }
+stylo = { path = "crates/vendor/stylo" }

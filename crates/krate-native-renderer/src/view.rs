@@ -1,0 +1,160 @@
+//! A view: a page, its place in a window, and the order in which things happen
+//! to it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Instant;
+
+use krate_doc::CursorIcon;
+use krate_doc::tiles::Frame;
+use krate_native_platform::layout::Rect;
+use krate_native_platform::{ViewRef, WindowRef};
+
+use crate::native::{self, core};
+use crate::net::{PageNet, outside};
+use crate::page::{Ask, Page};
+use crate::popup;
+
+type Task = Box<dyn FnOnce(&mut Page)>;
+
+pub struct View {
+    pub id: ViewRef,
+    pub window: WindowRef,
+    pub net: Rc<PageNet>,
+    page: RefCell<Page>,
+    /// What waits for the page. It is busy while one of its scripts shows a
+    /// dialog or while it waits for a style sheet, and the app goes on meanwhile.
+    tasks: RefCell<VecDeque<Task>>,
+    /// In the pixels of the device, below the menu bar of the window.
+    pub area: Cell<Rect>,
+    /// What was drawn last.
+    frame: RefCell<Option<Rc<Frame>>>,
+    url: RefCell<String>,
+    pub zoom: Cell<f64>,
+    pub cursor: Cell<CursorIcon>,
+    /// When the scripts have more to do.
+    pub due: Cell<Option<Instant>>,
+    gone: Cell<bool>,
+}
+
+impl View {
+    pub fn new(id: ViewRef, window: WindowRef, net: Rc<PageNet>, page: Page) -> Rc<Self> {
+        Rc::new(Self {
+            id,
+            window,
+            net,
+            page: RefCell::new(page),
+            tasks: RefCell::default(),
+            area: Cell::default(),
+            frame: RefCell::default(),
+            url: RefCell::default(),
+            zoom: Cell::new(1.0),
+            cursor: Cell::new(CursorIcon::Default),
+            due: Cell::default(),
+            gone: Cell::new(false),
+        })
+    }
+
+    /// The address of the document, with the origin the app knows. Empty before
+    /// there is one.
+    pub fn url(&self) -> String {
+        self.url.borrow().clone()
+    }
+
+    /// Does something with the page: now, or as soon as it is free.
+    pub fn with(self: &Rc<Self>, task: impl FnOnce(&mut Page) + 'static) {
+        if self.gone.get() {
+            return;
+        }
+        self.tasks.borrow_mut().push_back(Box::new(task));
+        self.settle();
+    }
+
+    /// Runs what waits for the page, and does what the page asks for after each.
+    /// Whoever has the page now does this when it is done.
+    pub fn settle(self: &Rc<Self>) {
+        loop {
+            let (asks, more) = {
+                let Ok(mut page) = self.page.try_borrow_mut() else {
+                    return;
+                };
+                let task = self.tasks.borrow_mut().pop_front();
+                let more = task.is_some();
+                if let Some(task) = task {
+                    task(&mut page);
+                }
+                if let Some(url) = page.url() {
+                    self.url.replace(outside(&url));
+                }
+                (page.take_asks(), more)
+            };
+            let quiet = asks.is_empty();
+            for ask in asks {
+                self.answer(ask);
+            }
+            if !more && quiet {
+                return;
+            }
+        }
+    }
+
+    fn answer(self: &Rc<Self>, ask: Ask) {
+        let Some(core) = core() else { return };
+        let window = core.native.window(self.window);
+        match ask {
+            Ask::Redraw => {
+                if let Some(w) = window {
+                    w.os.redraw();
+                }
+            }
+            Ask::Cursor(icon) => {
+                self.cursor.set(icon);
+                if let Some(w) = window {
+                    w.show_cursor();
+                }
+            }
+            Ask::Loaded => core.page_loaded(self.id),
+            Ask::Load(number, url) => native::load(self, number, url),
+            Ask::Leave(url) => core.navigation_blocked(self.id, url),
+            Ask::Close => core.page_closed(self.id),
+            Ask::Select(select) => popup::open_select(self, select),
+            Ask::Context(target, x, y) => popup::open_context(self, target, x, y),
+            Ask::Zoom(key) => core.zoom_key(self.window, key, |_, v| v.id == self.id),
+        }
+    }
+
+    /// Runs the scripts when they have something to do.
+    pub fn tick(self: &Rc<Self>, now: Instant) {
+        let due = self.due.get().is_some_and(|due| due <= now);
+        if !self.net.take_woken() && !due {
+            return;
+        }
+        self.due.set(None);
+        let view = Rc::downgrade(self);
+        self.with(move |page| {
+            let again = page.tick().map(|after| Instant::now() + after);
+            if let Some(view) = view.upgrade() {
+                view.due.set(again);
+            }
+        });
+    }
+
+    /// What to draw. A page that is busy shows what it did before.
+    pub fn frame(self: &Rc<Self>) -> Option<Rc<Frame>> {
+        if let Ok(mut page) = self.page.try_borrow_mut()
+            && let Some(frame) = page.frame()
+        {
+            self.frame.replace(Some(Rc::new(frame)));
+        }
+        self.settle();
+        self.frame.borrow().clone()
+    }
+
+    /// Ends the page. When it is busy that comes after what it does.
+    pub fn close(self: &Rc<Self>) {
+        self.net.cancel_all();
+        self.with(Page::leave);
+        self.gone.set(true);
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "pagesDir": "src/pages",
+  "outDir": "dist",
+  "native": {
+    "appId": "dev.krate.logicfixture",
+    "productName": "Logic Fixture",
+    "version": "0.0.1",
+    "renderer": "native",
+    "window": { "width": 900, "height": 600 }
+  }
+}
