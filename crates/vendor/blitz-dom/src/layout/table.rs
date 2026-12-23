@@ -929,8 +929,22 @@ fn collect_table_cells(
             let first_row = rows.len();
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
-                doc.nodes[child_id]
-                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                // Krate patch: a box that is no table part is laid out as a
+                // cell, and its own boxes are still to be built.
+                let is_box = doc.nodes[child_id].display_style().is_some_and(|d| {
+                    matches!(
+                        d.inside(),
+                        DisplayInside::Flow
+                            | DisplayInside::FlowRoot
+                            | DisplayInside::Flex
+                            | DisplayInside::Grid
+                            | DisplayInside::GridLanes
+                    )
+                });
+                if !is_box {
+                    doc.nodes[child_id]
+                        .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                }
                 collect_table_cells(
                     doc,
                     child_id,
