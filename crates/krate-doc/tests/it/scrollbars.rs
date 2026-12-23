@@ -389,3 +389,48 @@ fn a_thumb_dragged_far_off_snaps_back() {
     assert_eq!(offset(&doc, "#a").1, 200.0);
     doc.pointer_up(92.0, 48.5, Button::Main, 0);
 }
+
+/// A `calc()` computed value is a pointer into the style, which Taffy reads
+/// later: padding with one, read from a copy of the style, crashed.
+#[test]
+fn padding_with_calc_keeps_its_size() {
+    for platform in [ScrollbarPlatform::Classic, ScrollbarPlatform::Overlay] {
+        let doc = load(
+            "<style>.p{width:200px;height:100px;padding:max(10px, calc((100% - 680px) / 2))}\
+             #b{overflow:auto}</style><div id=a class=p><div>x</div></div>\
+             <div id=b class=p><div id=i>x</div></div>",
+            platform,
+        );
+        // Neither box scrolls and the page has no bar.
+        let padding = (800.0 - 680.0) / 2.0;
+        for id in ["#a", "#b"] {
+            assert_eq!(rect(&doc, id)[2], 200.0 + 2.0 * padding, "{id}");
+        }
+        assert_eq!(rect(&doc, "#i")[0], padding);
+    }
+}
+
+/// The docs theme pads its header and content with `calc()`.
+#[test]
+fn a_page_of_the_docs_theme_lays_out() {
+    let theme = concat!(
+        include_str!("../../../../packages/base-docs-theme/src/theme.css"),
+        include_str!("../../../../packages/web/src/styles/site.css"),
+    );
+    let rows: String = (0..60).map(|n| format!("<a href=#>link {n}</a><br>")).collect();
+    let body = format!(
+        "<style>{theme}</style><div class=site-shell><nav class=site-navbar><a id=brand>Docs</a></nav>\
+         <div class=docs-layout><nav class=sidebar>{rows}</nav><main class=docs-main>{rows}</main></div></div>"
+    );
+    for platform in [ScrollbarPlatform::Classic, ScrollbarPlatform::Overlay] {
+        let mut doc = load(&body, platform);
+        // The header's `padding-inline`: `var(--page-gutter)`, which is
+        // `max(1.5rem, calc((100% - 1120px) / 2 + 1.5rem))`.
+        assert_eq!(rect(&doc, "#brand")[0], 24.0);
+        doc.set_viewport(1600, 600);
+        doc.resolve();
+        let width = doc.inner().viewport_client_size().0;
+        let x = rect(&doc, "#brand")[0];
+        assert!((x - ((width - 1120.0) / 2.0 + 24.0)).abs() < 1.0, "{x}");
+    }
+}

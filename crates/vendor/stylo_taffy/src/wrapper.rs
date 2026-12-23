@@ -91,6 +91,15 @@ fn less<T: Copy + SizeLength>(value: &mut T, by: f32) {
     }
 }
 
+/// A length with `by` added to it; percentages and `calc()` stay.
+fn more<T: Copy + SizeLength>(value: &mut T, by: f32) {
+    if by != 0.0 {
+        if let Some(length) = value.length_px() {
+            *value = T::from_px(length + by);
+        }
+    }
+}
+
 trait SizeLength {
     fn length_px(self) -> Option<f32>;
     fn from_px(px: f32) -> Self;
@@ -111,6 +120,7 @@ macro_rules! size_length {
 }
 size_length!(taffy::Dimension);
 size_length!(taffy::LengthPercentageAuto);
+size_length!(taffy::LengthPercentage);
 
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
 /// [`Ref`](std::cell::Ref), etc). It implements [`taffy`]'s [layout traits](taffy::traits) and can used with Taffy's [layout algorithms](taffy::compute).
@@ -412,20 +422,8 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
         if let Some(padding) = self.used_box.padding {
             return self.rect(padding.map(taffy::LengthPercentage::length));
         }
-        let mut padding_styles = self.style.get_padding().clone();
-        if let Some(room) = self.used_box.scrollbars {
-            let add = |value: &mut stylo::LengthPercentage, extra: f32| {
-                if let Some(length) = value.to_length().filter(|_| extra != 0.0) {
-                    *value = stylo::LengthPercentage::new_length(
-                        style::values::computed::Length::new(length.px() + extra),
-                    );
-                }
-            };
-            add(&mut padding_styles.padding_left.0, room.extra.left);
-            add(&mut padding_styles.padding_right.0, room.extra.right);
-            add(&mut padding_styles.padding_top.0, room.extra.top);
-            add(&mut padding_styles.padding_bottom.0, room.extra.bottom);
-        }
+        // Borrowed: Taffy keeps a pointer into a `calc()` of the style.
+        let padding_styles = self.style.get_padding();
         if let Some(basis) = self.percent_basis() {
             let resolve = |value: &stylo::LengthPercentage| {
                 taffy::LengthPercentage::length(
@@ -440,12 +438,20 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
                 bottom: resolve(&padding_styles.padding_bottom.0),
             });
         }
-        self.rect(taffy::Rect {
+        let mut padding = taffy::Rect {
             left: convert::length_percentage(&padding_styles.padding_left.0),
             right: convert::length_percentage(&padding_styles.padding_right.0),
             top: convert::length_percentage(&padding_styles.padding_top.0),
             bottom: convert::length_percentage(&padding_styles.padding_bottom.0),
-        })
+        };
+        // See `ScrollbarRoom::extra`: added to lengths only.
+        if let Some(room) = self.used_box.scrollbars {
+            more(&mut padding.left, room.extra.left);
+            more(&mut padding.right, room.extra.right);
+            more(&mut padding.top, room.extra.top);
+            more(&mut padding.bottom, room.extra.bottom);
+        }
+        self.rect(padding)
     }
 
     #[inline]
