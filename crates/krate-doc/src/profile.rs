@@ -3,6 +3,9 @@
 //! after every frame. A span costs two clock reads.
 
 use std::cell::Cell;
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +128,42 @@ pub fn span(phase: Phase) -> Span {
 impl Drop for Span {
     fn drop(&mut self) {
         add(self.0, self.1.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+/// The file `KRATE_FRAME_LOG` names, for the tools that measure a shell.
+fn log() -> Option<&'static Mutex<File>> {
+    static LOG: OnceLock<Option<Mutex<File>>> = OnceLock::new();
+    let open = || {
+        let path = std::env::var_os("KRATE_FRAME_LOG")?;
+        File::create(path).ok().map(Mutex::new)
+    };
+    LOG.get_or_init(open).as_ref()
+}
+
+/// A span that only a frame log has a use for: nothing without one.
+pub fn logged(phase: Phase) -> Option<Span> {
+    log().map(|_| span(phase))
+}
+
+/// Writes what was counted since the last picture to the frame log, as one
+/// line of JSON. `ended` is when the picture was with the display, in
+/// milliseconds of the system's clock.
+pub fn log_frame() {
+    let Some(log) = log() else { return };
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed();
+    let ended = since.map_or(0.0, |t| t.as_secs_f64() * 1000.0);
+    let (times, c) = take();
+    let mut line = format!("{{\"ended\":{ended:.3}");
+    for (phase, ms) in PHASES.iter().zip(times) {
+        line += &format!(",\"{}\":{ms:.3}", phase.name());
+    }
+    line += &format!(
+        ",\"resolves\":{},\"flushes\":{},\"commands\":{},\"rasters\":{},\"exposed\":{}}}\n",
+        c.resolves, c.flushes, c.commands, c.rasters, c.exposed
+    );
+    if let Ok(mut file) = log.lock() {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 

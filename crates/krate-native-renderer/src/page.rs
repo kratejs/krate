@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
     Button, CursorIcon, Doc, EditCommand, FontConfig, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
@@ -320,7 +321,10 @@ impl Page {
         if !self.script.running() {
             return None;
         }
-        let tick = self.script.tick(doc);
+        let tick = {
+            let _span = logged(Phase::Events);
+            self.script.tick(doc)
+        };
         self.redraw();
         self.answer_queries();
         if let Some(navigation) = tick.navigation {
@@ -383,6 +387,7 @@ impl Page {
     // Pictures.
 
     fn animate(&mut self) {
+        let _span = logged(Phase::Script);
         let Some(doc) = &mut self.doc else { return };
         let animating = doc.animating();
         if self.script.running() || animating {

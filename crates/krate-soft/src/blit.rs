@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::{Coverage, Placed, TileCache};
 use krate_native_platform::layout::Rect;
 use krate_native_renderer::window::Scene;
@@ -29,7 +30,9 @@ impl Painter {
         }
         for part in &scene.parts {
             let cache = self.caches.entry(part.key).or_default();
-            blit(buffer, size, part.area, &cache.page(&part.frame));
+            let placed = cache.page(&part.frame);
+            let _span = logged(Phase::Blit);
+            blit(buffer, size, part.area, &placed);
         }
     }
 }

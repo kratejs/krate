@@ -8,6 +8,7 @@
 //! reaches scripts through the document's own event dispatcher, which calls
 //! into the engine before each default action.
 
+mod sampler;
 mod embed;
 mod host;
 mod loader;
@@ -542,6 +543,7 @@ impl Script {
         let init = sh.options.init_script.clone();
         let result = script.with(doc, |ctx| -> Result<(), String> {
             sh.raw_ctx.set(Some(ctx.as_raw()));
+            sampler::tell(ctx.as_raw().as_ptr().cast());
             let fail = |e: rquickjs::Error| {
                 let (message, stack) = caught(ctx, e);
                 format!("{message}\n{stack}")

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use krate_doc::{Button, CursorIcon, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
+use krate_doc::{Button, CursorIcon, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, profile};
 use krate_native_platform::chrome::Edge;
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{Error, Result, WindowCommand, WindowRef, WindowState};
@@ -322,8 +322,10 @@ impl OsWindow for SoftWindow {
             let mut buffer = pixels.buffer_mut()?;
             let mut painter = self.painter.borrow_mut();
             painter.draw(scene, &mut buffer, (width, height));
+            let _span = profile::logged(profile::Phase::Present);
             buffer.present()
         });
+        profile::log_frame();
         if let Err(e) = shown {
             eprintln!("krate: a window could not be drawn: {e}");
         }
