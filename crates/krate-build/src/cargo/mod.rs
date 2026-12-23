@@ -289,7 +289,7 @@ pub fn outside_cache(root: &Path) -> Option<PathBuf> {
     Some(
         user.unwrap_or_else(std::env::temp_dir)
             .join("krate")
-            .join("rust")
+            .join("rust-api")
             .join(&id[..16]),
     )
 }
