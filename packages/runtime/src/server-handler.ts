@@ -68,6 +68,7 @@ import {
   renderSegmentPage,
   type SegmentEntry,
   SEGMENT_KIND_OF_STATUS,
+  type ServerError,
   type SegmentKind,
   type SegmentMatch,
 } from "./handler-segments.js";
@@ -1129,7 +1130,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
   }
 
   /** Renders a segment page that renders per request, with the status of its role. Null: the baked shell answers. */
-  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number): Promise<Response | null> {
+  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number, error?: ServerError): Promise<Response | null> {
     const route = m.route || "";
     const page = data.pages.find((p) => p.route === route);
     const shell = loadShell(route);
@@ -1138,7 +1139,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     rs.res.set("Cache-Control", "no-store");
     rs.res.delete("Etag");
     rs.res.delete("Last-Modified");
-    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status);
+    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status, undefined, error);
   }
 
   interface Frame {
@@ -1187,6 +1188,23 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     });
   }
 
+  /** Answers a failed render with status 500 and the error page `page`, or a plain one. */
+  async function failedRender(rs: ReqState, route: string, page: ErrorPage | null, message: string, stack: string, digest: string): Promise<Response> {
+    const error = newServerError(message, stack, digest || sha256Hex(message + "\n" + stack).slice(0, 10), false);
+    console.error(`[krate] Render error (${route}) [digest ${error.digest}]: ${message}`);
+    if (stack) console.error(stack);
+    rs.res.set("X-Krate-Error", "render");
+    rs.res.delete("X-Krate-Cache");
+    rs.res.set("Cache-Control", "no-store");
+    rs.res.set("Content-Type", "text/html; charset=utf-8");
+    if (page && page.match && page.match.route) {
+      const rendered = await renderSegmentPage404(rs, page.match, 500, error);
+      if (rendered) return rendered;
+    }
+    if (page && page.match) return finish(rs, 500, renderSegmentPage(page.html, page.match, error));
+    return finish(rs, 500, page ? page.html : PLAIN_500);
+  }
+
   async function servePageRegions(
     rs: ReqState,
     shellInfo: RegionShell,
@@ -1200,10 +1218,11 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     outOfOrder: boolean,
     segmentStatus = 0,
     rendered?: Array<Promise<Frame>>,
+    error?: ServerError,
   ): Promise<Response | null> {
     const shell = shellInfo.shell;
     // A segment page renders for the URL that missed, not for its own route.
-    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query };
+    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query, error };
     const skipIds = !isISR && !segmentStatus ? keptLayoutSkipSet(shellInfo, headers["x-krate-keep-layouts"] || "") : undefined;
     const pending = rendered ?? startRegionRenders(page, route, shellInfo, renderReq, skipIds);
 
@@ -1275,28 +1294,26 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       }
     }
 
-    // A segment page that failed, or asked for another answer, leaves the response to its baked shell.
-    if (segmentStatus && (renderErr || fatalErr || notFound || denied || redirect)) {
-      if (renderErr) console.error(`[krate] Segment page render error (${route}): ${renderErr}`);
-      return null;
+    if (segmentStatus) {
+      // Its layout sends the visitor elsewhere (to sign in).
+      if (redirect) {
+        rs.res.set("Cache-Control", "no-store");
+        return goRedirect(redirect, rs.path, rs.method, redirectCode, rs.res);
+      }
+      // A layout that fails on a not-found page is a failed request. An error
+      // page that fails leaves the answer to its baked shell.
+      const failure = fatalErr || renderErr;
+      if (failure && segmentStatus !== 500) return failedRender(rs, route, errorPage(rs.path, 500), failure, errStack, errDigest);
+      if (failure) console.error(`[krate] Segment page render error (${route}): ${failure}`);
+      if (failure || notFound || denied) return null;
     }
     // A segment error page makes any failed render answer with that page
     // instead of the baked body (build/serve.go failOnRenderErr).
     const routeRef = { segDir: page.segDir !== undefined ? page.segDir : "" };
     const segError = errorPage(rs.path, 500, routeRef);
     if (segError && segError.match && renderErr && !fatalErr && !notFound && !denied && !redirect) fatalErr = renderErr;
-    if (fatalErr) {
-      // A server component failed: there is no meaningful baked body, so answer 500.
-      const srvErr = newServerError(fatalErr, errStack, errDigest || sha256Hex(fatalErr + "\n" + errStack).slice(0, 10), false);
-      console.error(`[krate] Render error (${route}) [digest ${srvErr.digest}]: ${fatalErr}`);
-      if (errStack) console.error(errStack);
-      rs.res.set("X-Krate-Error", "render");
-      rs.res.delete("X-Krate-Cache");
-      rs.res.set("Cache-Control", "no-store");
-      rs.res.set("Content-Type", "text/html; charset=utf-8");
-      if (segError && segError.match) return finish(rs, 500, renderSegmentPage(segError.html, segError.match, srvErr));
-      return finish(rs, 500, segError ? segError.html : PLAIN_500);
-    }
+    // A server component failed: there is no meaningful baked body, so answer 500.
+    if (fatalErr) return failedRender(rs, route, segError, fatalErr, errStack, errDigest);
     if (notFound || denied || redirect) {
       if (redirect) return goRedirect(redirect, rs.path, rs.method, redirectCode, rs.res);
       if (denied) return accessDenied(rs, denied, routeRef);

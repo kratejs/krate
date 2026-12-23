@@ -42,6 +42,7 @@ const EXTENSIONS: &[&str] = &[
     "svg",
     "xml",
     "txt",
+    "md",
     "webmanifest",
     "rss",
     "atom",
@@ -251,7 +252,9 @@ fn encode_dir(
     let written = AtomicUsize::new(0);
     let hits = AtomicUsize::new(0);
     let encoded = AtomicUsize::new(0);
+    let doing = krate_diag::progress::phase("compression", Some(0));
     let process = |(path, _): &(PathBuf, u64)| -> io::Result<()> {
+        let _item = doing.item(path.strip_prefix(out_dir).unwrap_or(path).display());
         let data = std::fs::read(path)?;
         let digest = blake3::hash(&data);
         let hash = cache.as_ref().map(|_| digest.to_hex());
@@ -317,11 +320,13 @@ fn encode_dir(
         }
         Ok(())
     };
+    doing.expect(files.len());
     encode_files(files, &process)?;
     let mut added = Vec::new();
     for path in late() {
         add_compressible(path, &mut added)?;
     }
+    doing.expect(added.len());
     encode_files(added, &process)?;
     if let Some(c) = &cache {
         c.prune();

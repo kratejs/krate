@@ -346,14 +346,14 @@ fn marker_index(t: &str) -> Option<usize> {
 
 /// A fenced code block tracker for the line pass.
 #[derive(Default)]
-struct Fence {
+pub(crate) struct Fence {
     open: Option<(u8, usize)>,
 }
 
 impl Fence {
     /// Feeds a line; true when the line is part of a fence (its opening,
     /// body or closing line).
-    fn feed(&mut self, line: &str) -> bool {
+    pub(crate) fn feed(&mut self, line: &str) -> bool {
         let t = line.trim_start_matches(' ');
         let indent = line.len() - t.len();
         if let Some((ch, n)) = self.open {
@@ -385,7 +385,7 @@ impl Fence {
 
 /// `import`/`export` statements starting at line `i` (column 0), up to
 /// the next blank line: the statements and the line after them.
-fn scan_esm(lines: &[&str], i: usize) -> Option<(Vec<String>, usize)> {
+pub(crate) fn scan_esm(lines: &[&str], i: usize) -> Option<(Vec<String>, usize)> {
     let l = lines[i];
     if !(l.starts_with("import") || l.starts_with("export")) {
         return None;

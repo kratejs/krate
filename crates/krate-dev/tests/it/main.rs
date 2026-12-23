@@ -5,4 +5,5 @@
 mod browser;
 mod common;
 mod dev;
+mod proxy;
 mod static_get;

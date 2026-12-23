@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-use crate::devlog::strip_ansi;
+use krate_diag::term::plain as strip_ansi;
+
+use crate::feed::{self, Feed};
 
 /// The SSE event names the dev client listens to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,8 @@ pub struct Hub {
     activity: Mutex<Activity>,
     /// The dev server's console lines for the overlay's log panel.
     logs: Mutex<Logs>,
+    /// What happened, for the terminal.
+    feed: Feed,
 }
 
 #[derive(Default)]
@@ -222,6 +226,7 @@ impl Default for Hub {
             closed: tokio::sync::watch::channel(false).0,
             activity: Mutex::default(),
             logs: Mutex::default(),
+            feed: Feed::default(),
         }
     }
 }
@@ -269,11 +274,28 @@ impl Hub {
     /// (`src` is Go's log source: krate, browser, ...).
     pub fn log(&self, src: &str, text: &str, stderr: bool) {
         if stderr {
-            eprintln!("{text}");
+            krate_diag::errln!("{text}");
         } else {
-            println!("{text}");
+            krate_diag::outln!("{text}");
         }
-        crate::devlog::mirror(text);
+        self.keep(src, text);
+    }
+
+    /// Shows an event on the terminal. dev.log and the overlay's log panel
+    /// get `logged`, in the format tools read there.
+    pub fn event(&self, event: feed::Event, logged: &str) {
+        self.feed.print(event);
+        self.quiet(logged);
+    }
+
+    /// A line for dev.log and the log panel only.
+    pub fn quiet(&self, logged: &str) {
+        crate::devlog::mirror(logged);
+        self.keep("krate", logged);
+    }
+
+    /// Keeps a line for the overlay's log panel.
+    fn keep(&self, src: &str, text: &str) {
         let plain = strip_ansi(text);
         let plain = plain.trim();
         if plain.is_empty() {

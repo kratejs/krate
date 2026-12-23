@@ -22,11 +22,22 @@ fn controllers(scope: &Scope, token: &str) -> String {
             )
         };
         let checked = if selected { " defaultChecked" } else { "" };
-        let name = scope.control_name("", opt);
         let id = scope.control_id("", opt);
-        html.push_str(&format!(r#"<input class="krc-h {class}" type="{kind}" name={{{token}+{name:?}}} id={{{token}+{id:?}}}{checked}/>"#));
+        // The author's name submits the option; the generated one only
+        // groups the radios.
+        let name = if scope.form_name.is_empty() {
+            format!("{{{token}+{:?}}}", scope.control_name("", opt))
+        } else {
+            format!("{{{}}} value={{{}}}", js_string(&scope.form_name), js_string(opt))
+        };
+        let disabled = if scope.is_disabled(opt) { " disabled" } else { "" };
+        html.push_str(&format!(r#"<input class="krc-h {class}" type="{kind}" name={name} id={{{token}+{id:?}}}{checked}{disabled}/>"#));
     }
     html
+}
+
+fn js_string(s: &str) -> String {
+    serde_json::Value::from(s).to_string()
 }
 
 struct Markup<'s> {
@@ -168,7 +179,14 @@ impl Markup<'_> {
                     Some(e) => format!("class={{[({e}), {class:?}].filter(Boolean).join(\" \")}}"),
                     None => format!("class=\"{class}\""),
                 };
-                format!(r#"<label{attrs} {class} htmlFor={{{token}+{target:?}}}>{body}</label>"#)
+                let disabled = if scope.is_disabled(opt) {
+                    " aria-disabled=\"true\""
+                } else {
+                    ""
+                };
+                format!(
+                    r#"<label{attrs} {class}{disabled} htmlFor={{{token}+{target:?}}}>{body}</label>"#
+                )
             };
             let replacement = match t.stack_action.as_str() {
                 dir @ ("inc" | "dec") => {
@@ -228,7 +246,7 @@ impl Markup<'_> {
 
 #[cfg(test)]
 pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
-    lower_mode(path, source, StyleMode::Modern).map(|(s, css, _)| (s, css))
+    lower_mode(path, path, source, StyleMode::Modern).map(|(s, css, _)| (s, css))
 }
 
 const FACTORIES: &[&str] = &[
@@ -657,7 +675,12 @@ pub fn check(path: &str, source: &str) -> Vec<SignalError> {
 /// and the CSS a page without JavaScript (and without `:has()`) reveals
 /// its panels with (Go's NoJSFallbackCSS; empty in modern mode, whose
 /// stylesheet carries it).
-pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, String, String)> {
+pub fn lower_mode(
+    path: &str,
+    key: &str,
+    source: &str,
+    mode: StyleMode,
+) -> Option<(String, String, String)> {
     if !source.contains("createCSS") {
         return None;
     }
@@ -695,7 +718,7 @@ pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, 
     if constructors.is_empty() {
         return None;
     }
-    let ns = crate::app::content_hash(path.as_bytes());
+    let ns = crate::app::content_hash(key.as_bytes());
     let mut token = format!("$scope{ns}");
     while source.contains(&token) {
         token.push('_');
@@ -888,6 +911,20 @@ pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_takes_a_form_name_and_disabled_options() {
+        let src = r#"import { createCSSChoice } from '@krate/runtime';
+export function Plan() {
+  const [plan, setPlan] = createCSSChoice('free', { options: ['free', 'pro'], name: 'plan', disabled: ['pro'] });
+  return <div><button onClick={() => setPlan('free')}>f</button><button onClick={() => setPlan('pro')}>p</button><p showIf={plan() === 'pro'}>x</p></div>;
+}"#;
+        let (text, _) = lower("page.tsx", src).unwrap();
+        assert!(text.contains(r#"name={"plan"} value={"free"}"#), "{text}");
+        assert!(text.contains(r#"name={"plan"} value={"pro"}"#), "{text}");
+        assert_eq!(text.matches(" disabled/>").count(), 1, "{text}");
+        assert_eq!(text.matches(r#" aria-disabled="true""#).count(), 1, "{text}");
+    }
 
     #[test]
     fn only_erase_consumed_runtime_signals() {

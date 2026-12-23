@@ -35,7 +35,7 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
-pub use host::{CssScopeUse, PageRoute, RouteParam};
+pub use host::{CssScopeUse, PARAM_PLACEHOLDER, PageRoute, RouteParam, layout_takes_params};
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
@@ -113,6 +113,9 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// Own and star exports per module (for barrel resolution without depth cap).
     exports: Vec<ModuleExports<'a>>,
     unknown_regions: Vec<(usize, Span)>,
+    /// The ones nothing renders before the browser does.
+    left_out: Vec<(usize, Span)>,
+    left_out_attrs: Vec<(usize, Span, String)>,
     host: Shared<'a>,
     frames: Vec<Frame<'a>>,
     next_slot: u32,
@@ -243,6 +246,15 @@ pub fn compile_page_routed<'a, 'm>(
         }
     }
     let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
+    if let Some(r) = &route
+        && r.is_template()
+    {
+        let catch_all = r.params.iter().any(|(_, v)| matches!(v, RouteParam::Many(_)));
+        lw.evaluator.set_stand_in(PARAM_PLACEHOLDER, catch_all);
+    }
+    if route.as_ref().is_some_and(|r| r.prerendered) {
+        lw.evaluator.without_env();
+    }
     lw.host.borrow_mut().route = route;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
@@ -313,6 +325,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .collect(),
             exports,
             unknown_regions: Vec::new(),
+            left_out: Vec::new(),
+            left_out_attrs: Vec::new(),
             evaluator,
             host,
             frames: Vec::new(),
@@ -411,9 +425,15 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 && a.operator == oxc_syntax::operator::AssignmentOperator::Assign
                 && let AssignmentTarget::StaticMemberExpression(member) = &a.left
                 && let Expression::Identifier(root) = jsx::inner(&member.object)
-                && let Expression::Identifier(part) = jsx::inner(&a.right)
                 && let Some(root) = symbol(root).and_then(|s| self.ev(m).bound_value(s))
-                && let Some(part) = symbol(part).and_then(|s| self.ev(m).bound_value(s))
+                && let Some(part) = match jsx::inner(&a.right) {
+                    Expression::Identifier(part) => {
+                        symbol(part).and_then(|s| self.ev(m).bound_value(s))
+                    }
+                    Expression::ArrowFunctionExpression(f) => Some(self.ev(m).arrow_value(f)),
+                    Expression::FunctionExpression(f) => Some(self.ev(m).function_value(f)),
+                    _ => None,
+                }
                 && self.ev(m).is_function(&root)
                 && self.ev(m).is_function(&part)
             {
@@ -437,7 +457,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 // Unmutated literal data (const, let, or var; local or
                 // exported) is initialized before rendering. Exported
                 // arrays/objects are only prebound when no module runs
-                // top-level mutating statements that could modify them.
+                // top-level statements that could modify them, others when
+                // their own module runs none.
                 let is_exported = matches!(stmt, Statement::ExportDeclaration(_));
                 if let BindingPattern::BindingIdentifier(id) = &d.id
                     && !scoping.symbol_is_mutated(id.symbol_id())
@@ -446,7 +467,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     && (is_primitive_literal(inner)
                         || (all_refs_in_functions(module, id.symbol_id())
                             && !symbol_is_container_mutated(module, id.symbol_id())
-                            && (!is_exported || self.no_top_level_mutations())))
+                            && if is_exported {
+                                self.no_top_level_mutations()
+                            } else {
+                                !runs_top_level_code(module)
+                            }))
                     && let Some(v) = self.ev(m).eval_expression(init).value()
                 {
                     self.ev(m).bind(id.symbol_id(), v);
@@ -670,6 +695,22 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             slot_count: self.next_slot,
             unsupported: self.unsupported,
             unresolved: self.unresolved,
+            examines_params: self.evaluator.examined_stand_in(),
+            left_out: self
+                .left_out
+                .iter()
+                .map(|&(m, span)| (self.mods[m].path.to_owned(), span))
+                .collect(),
+            left_out_attrs: self
+                .left_out_attrs
+                .drain(..)
+                .map(|(m, span, name)| (self.mods[m].path.to_owned(), span, name))
+                .collect(),
+            env_reads: self
+                .evaluator
+                .env_reads()
+                .map(|(m, at)| (self.mods[m.0 as usize].path.to_owned(), at))
+                .collect(),
             declined: self.declined,
             server_ids,
             lazy_imports: self.lazy_imports,
@@ -696,7 +737,15 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             if takes_children {
                 marker
             } else {
-                self.ev(m).object(vec![("children".into(), marker)])
+                let mut props = vec![("children".into(), marker)];
+                let params = {
+                    let host = self.host.borrow();
+                    host::params_prop(host.route.as_ref(), self.mods[m].source)
+                };
+                if let Some(params) = params {
+                    props.push(("params".into(), self.ev(m).object(params)));
+                }
+                self.ev(m).object(props)
             }
         } else {
             self.ev(m).object(Vec::new())
@@ -818,6 +867,86 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             reason: reason.into(),
             client: hydrates || self.rerendered(),
         });
+    }
+
+    /// Content the build has no value for. The page's HTML is without it,
+    /// unless the server renders it per request or a Suspense fallback
+    /// stands for it.
+    pub(crate) fn leave_out(&mut self, m: usize, span: Span) {
+        self.unresolved += 1;
+        self.unknown_regions.push((m, span));
+        if self.runtime_depth == 0
+            && self.suspense.is_empty()
+            && !self.left_out.contains(&(m, span))
+            && !self.is_loading(m, span)
+        {
+            self.left_out.push((m, span));
+        }
+    }
+
+    /// Whether an expression has no value because it reads a resource that
+    /// is still loading, itself or through the variables in it. The page has
+    /// the loading state, as the browser's first render.
+    fn is_loading(&self, m: usize, span: Span) -> bool {
+        let state = self.host.borrow();
+        if state.pending_reads.is_empty() {
+            return false;
+        }
+        let semantic = &self.module(m).semantic;
+        let scoping = semantic.scoping();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut queue = vec![span];
+        while let Some(span) = queue.pop() {
+            if state
+                .pending_reads
+                .iter()
+                .any(|(at, read)| *at == m && span.contains_inclusive(*read))
+            {
+                return true;
+            }
+            for node in semantic.nodes().iter() {
+                let oxc_ast::AstKind::IdentifierReference(id) = node.kind() else {
+                    continue;
+                };
+                if !span.contains_inclusive(id.span) {
+                    continue;
+                }
+                let Some(symbol) = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| scoping.get_reference(r).symbol_id())
+                    .filter(|s| seen.insert(*s))
+                else {
+                    continue;
+                };
+                if self.evaluator.is_pending(krate_eval::ModuleId(m as u32), symbol) {
+                    return true;
+                }
+                if let oxc_ast::AstKind::VariableDeclarator(d) =
+                    semantic.nodes().kind(scoping.symbol_declaration(symbol))
+                    && let Some(init) = &d.init
+                {
+                    queue.push(init.span());
+                }
+            }
+        }
+        false
+    }
+
+    /// [`Lowerer::leave_out`] for the value of an attribute.
+    pub(crate) fn leave_out_attr(&mut self, span: Span, name: &str) {
+        self.unresolved += 1;
+        let Some(m) = self.frames.last().map(|f| f.module) else {
+            return;
+        };
+        let left = (m, span, name.to_owned());
+        if self.runtime_depth == 0
+            && self.suspense.is_empty()
+            && !self.left_out_attrs.contains(&left)
+            && !self.is_loading(m, span)
+        {
+            self.left_out_attrs.push(left);
+        }
     }
 
     /// Inside an island or a runtime component: rendered again later.
@@ -1269,10 +1398,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         span: Span,
         out: &mut Vec<Node<'a>>,
     ) {
-        self.unresolved += 1;
-        if let Some(frame) = self.frames.last() {
-            self.unknown_regions
-                .push((frame.module, expr.map_or(span, GetSpan::span)));
+        match self.frames.last().map(|f| f.module) {
+            Some(m) => self.leave_out(m, expr.map_or(span, GetSpan::span)),
+            None => self.unresolved += 1,
         }
         let region = self.region(&[], expr, span);
         out.push(Node::DynChild(self.alloc.alloc(DynChild {
@@ -1416,7 +1544,8 @@ fn symbol_is_container_mutated(module: &Module<'_>, sym: oxc_syntax::symbol::Sym
                         }
                         _ => {}
                     }
-                    break;
+                    // `DATA[0].name = x`: a write below it.
+                    continue;
                 }
                 oxc_ast::AstKind::ComputedMemberExpression(_) => {
                     let p = nodes.parent_id(anc);
@@ -1430,7 +1559,7 @@ fn symbol_is_container_mutated(module: &Module<'_>, sym: oxc_syntax::symbol::Sym
                         }
                         _ => {}
                     }
-                    break;
+                    continue;
                 }
                 oxc_ast::AstKind::ParenthesizedExpression(_)
                 | oxc_ast::AstKind::TSAsExpression(_)
@@ -1577,6 +1706,45 @@ impl<'a> ModuleExports<'a> {
     }
 }
 
+/// Whether a module runs statements when it loads, other than assignments
+/// that give a component a part (`Menu.Item = Item`) or a name.
+fn runs_top_level_code(module: &Module<'_>) -> bool {
+    module.program.body.iter().any(|stmt| match stmt {
+        Statement::ImportDeclaration(_)
+        | Statement::ExportDeclaration(_)
+        | Statement::ExportNamedDeclaration(_)
+        | Statement::ExportFromDeclaration(_)
+        | Statement::ExportDefaultDeclaration(_)
+        | Statement::ExportAllDeclaration(_)
+        | Statement::FunctionDeclaration(_)
+        | Statement::ClassDeclaration(_)
+        | Statement::VariableDeclaration(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_)
+        | Statement::TSEnumDeclaration(_)
+        | Statement::TSNamespaceDeclaration(_)
+        | Statement::EmptyStatement(_) => false,
+        Statement::ExpressionStatement(es) => {
+            let Expression::AssignmentExpression(a) = jsx::inner(&es.expression) else {
+                return true;
+            };
+            let AssignmentTarget::StaticMemberExpression(mem) = &a.left else {
+                return true;
+            };
+            let part = matches!(
+                jsx::inner(&a.right),
+                Expression::Identifier(_)
+                    | Expression::ArrowFunctionExpression(_)
+                    | Expression::FunctionExpression(_)
+            ) || mem.property.name == "displayName";
+            !(part
+                && a.operator == oxc_syntax::operator::AssignmentOperator::Assign
+                && matches!(jsx::inner(&mem.object), Expression::Identifier(_)))
+        }
+        _ => true,
+    })
+}
+
 fn all_refs_in_functions(module: &Module<'_>, sym: oxc_syntax::symbol::SymbolId) -> bool {
     let scoping = module.semantic.scoping();
     let nodes = module.semantic.nodes();
@@ -1609,44 +1777,7 @@ impl<'a> Lowerer<'a, '_> {
     /// (other than compound-component assignments `Foo.Bar = Baz`) that could
     /// mutate an exported container before render.
     fn no_top_level_mutations(&self) -> bool {
-        for other in &self.mods {
-            for stmt in &other.program.body {
-                match stmt {
-                    Statement::ImportDeclaration(_)
-                    | Statement::ExportDeclaration(_)
-                    | Statement::ExportNamedDeclaration(_)
-                    | Statement::ExportFromDeclaration(_)
-                    | Statement::ExportDefaultDeclaration(_)
-                    | Statement::ExportAllDeclaration(_)
-                    | Statement::FunctionDeclaration(_)
-                    | Statement::ClassDeclaration(_)
-                    | Statement::VariableDeclaration(_)
-                    | Statement::TSTypeAliasDeclaration(_)
-                    | Statement::TSInterfaceDeclaration(_)
-                    | Statement::TSEnumDeclaration(_)
-                    | Statement::TSNamespaceDeclaration(_)
-                    | Statement::EmptyStatement(_) => {}
-                    Statement::ExpressionStatement(es) => {
-                        let is_compound_assign = matches!(
-                            jsx::inner(&es.expression),
-                            Expression::AssignmentExpression(a)
-                                if a.operator == oxc_syntax::operator::AssignmentOperator::Assign
-                                    && matches!(
-                                        &a.left,
-                                        AssignmentTarget::StaticMemberExpression(mem)
-                                            if matches!(jsx::inner(&mem.object), Expression::Identifier(_))
-                                    )
-                                    && matches!(jsx::inner(&a.right), Expression::Identifier(_))
-                        );
-                        if !is_compound_assign {
-                            return false;
-                        }
-                    }
-                    _ => return false,
-                }
-            }
-        }
-        true
+        !self.mods.iter().any(|m| runs_top_level_code(m))
     }
 
     fn resolve_export(

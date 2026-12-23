@@ -159,6 +159,7 @@ go_struct! {
         pub root_layout: bool => "rootLayout", omitempty;
         pub default_theme: String => "defaultTheme", omitempty;
         pub theme_script: Option<bool> => "themeScript", omitempty;
+        pub page_markdown: Option<bool> => "pageMarkdown", omitempty;
     }
 }
 go_struct_impl!(DocsPluginOptions);

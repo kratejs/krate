@@ -222,6 +222,11 @@ Several updates compose in order; without an update function the update
 replaces the value. An update made outside any action is dropped on the next
 microtask.
 
+For a list loaded with `createResource`, use its
+[`optimistic`](/docs/features/data-fetching/#show-a-change-before-the-server-has-it)
+action instead: it takes back only a change that failed and requests the list
+again afterwards.
+
 ### requestFormReset
 
 `requestFormReset(form)` from `react-dom` resets the form's uncontrolled fields
@@ -318,8 +323,9 @@ different action, is rejected with `400`.
   close over nothing, and the build reports [`KR7001`](#diagnostics) otherwise.
 - Captured values must be strings, numbers, booleans, `null`, `undefined`,
   `bigint`, `Date`, or plain objects and arrays of those. A function, class
-  instance, `Map`, symbol or circular value fails the render naming the
-  variable; read it inside the action instead. The token travels in the URL, so
+  instance, symbol or circular value fails the render of a form or client
+  component that gets the action, naming the variable; read it inside the
+  action instead. The token travels in the URL, so
   capture ids and look the rest up in the action (it must stay under about 3.5
   KB).
 - Module-level imports and constants the function uses move into the generated
@@ -346,6 +352,37 @@ different action, is rejected with `400`.
 - Like any action, an inline action is a public endpoint: the token proves the
   captured values were produced by your server for this action, not who is
   submitting, and it can be replayed. Authorize inside the action.
+
+## Calling an action from a server component
+
+A server component that calls a function of a `"use server"` module runs it right
+there, in the render. No request is made, so arguments and results may be anything
+(a `Map`, a class instance, a function), and `cookies()`, `headers()`, `redirect()`
+and `notFound()` act on the page's own request:
+
+```tsx
+// src/pages/projects/[id].tsx
+import { getProject, renameProject } from "../../actions/projects";
+import RenameButton from "../../components/RenameButton";
+
+export default async function Project({ params }) {
+  const project = await getProject((await params).id); // runs here
+  return (
+    <main>
+      <h1>{project.name}</h1>
+      <form action={renameProject}>...</form>
+      <RenameButton id={project.id} />
+    </main>
+  );
+}
+```
+
+In a client component such as `RenameButton` the same import is a call to the
+endpoint. An inline action called during the render works the same way, and the
+values it closes over are used as they are.
+
+Every export of a `"use server"` module is also an endpoint anyone can call. A
+function that only server components use belongs in an ordinary module.
 
 ## Execution runtime
 

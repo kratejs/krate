@@ -1,4 +1,4 @@
-import { onMount, onCleanup } from "@krate/runtime";
+import { createSignal, onMount, onCleanup } from "@krate/runtime";
 
 interface SidebarItem {
   title: string;
@@ -670,6 +670,54 @@ export function Breadcrumbs(props: BreadcrumbsProps) {
         </span>
       ))}
     </nav>
+  );
+}
+
+/**
+ * Copies the page's Markdown. Without JavaScript, or where the page may not
+ * use the clipboard (plain http), the form opens the Markdown instead.
+ */
+export function CopyPage(props: { url: string }) {
+  const [state, setState] = createSignal<"" | "copied" | "failed">("");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+
+  async function copy(e: Event) {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) return;
+    e.preventDefault();
+    const text = fetch(props.url).then((r) => {
+      if (!r.ok) throw new Error(String(r.status));
+      return r.text();
+    });
+    let next: "copied" | "failed" = "copied";
+    try {
+      // Safari only copies within the click, so it gets the promise.
+      const item = new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) });
+      await clipboard.write([item]).catch(async () => clipboard.writeText(await text));
+    } catch {
+      next = "failed";
+    }
+    clearTimeout(timer);
+    setState(next);
+    timer = setTimeout(() => setState(""), 2500);
+  }
+
+  return (
+    <form class="docs-copy-page" action={props.url} onSubmit={copy} data-state={state()}>
+      <button type="submit" aria-label="Copy page as Markdown" title="Copy page as Markdown">
+        <Icon name="tabler:copy" width="14" height="14" class="docs-copy-icon" />
+        <Icon name="tabler:check" width="14" height="14" class="docs-copy-done" />
+        <span class="docs-copy-labels" aria-hidden="true">
+          <span>Copy page</span>
+          <span>Copied</span>
+          <span>Not copied</span>
+        </span>
+      </button>
+      <span class="docs-copy-status" role="status">
+        {state() === "copied" ? "Page copied as Markdown" : state() === "failed" ? "The page could not be copied" : ""}
+      </span>
+    </form>
   );
 }
 

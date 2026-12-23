@@ -1,0 +1,15 @@
+{
+  "title": "Your dashboard",
+  "omit": ["src/api/notes.ts", "src/db/schema/notes.ts"],
+  "gitignore": ["# Customers of the starter (src/lib/customers.ts)", "data/"],
+  "env": [
+    { "name": "AUTH_SECRET", "comment": "Encrypts sessions and signs state: 32 random characters or more.", "secret": 33 },
+    { "name": "AUTH_URL", "comment": "The address of the site. `krate serve` needs it, and so does production.", "value": "http://localhost:3000" },
+    { "name": "ADMIN_EMAIL", "comment": "The one account that can sign in (src/auth.ts).", "value": "admin@example.com" },
+    { "name": "ADMIN_PASSWORD", "secret": 12 }
+  ],
+  "next": [
+    "Sign in at http://localhost:3000 with ADMIN_EMAIL and ADMIN_PASSWORD from .env. The password was made for this project.",
+    "README.md says how to add a sign-in provider, keep customers in a database, and deploy."
+  ]
+}

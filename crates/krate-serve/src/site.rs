@@ -10,6 +10,25 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 
 use crate::shell::Shell;
+use crate::sidecar::LogSink;
+
+/// What happened to an API host that ran.
+#[derive(Clone, Debug)]
+pub enum HostNews {
+    /// It exited; the text says how. Another is being started.
+    Exited(String),
+    /// It answers again.
+    Back,
+}
+
+/// Where the output of an API host goes.
+#[derive(Clone, Default)]
+pub struct HostOutput {
+    /// Its console lines (None: this process's console).
+    pub log: Option<LogSink>,
+    /// Told of its news in place of a line in the log.
+    pub news: Option<Arc<dyn Fn(HostNews) + Send + Sync>>,
+}
 
 /// How a request-time page renders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,9 +241,9 @@ pub trait Site: Send + Sync + 'static {
         None
     }
 
-    /// The log sink of another server process, by its log source (`go`).
-    fn sidecar_log_for(&self, _src: &str) -> Option<crate::sidecar::LogSink> {
-        None
+    /// Where the output of an API host goes, by its language (`go`, `rust`).
+    fn api_host_output(&self, _language: &str) -> HostOutput {
+        Default::default()
     }
 
     /// Whether the server starts the JavaScript sidecar.
@@ -315,6 +334,19 @@ struct ManifestStatus {
     #[serde(default)]
     dir: String,
     file: String,
+    /// The route of its server bundle, when it is rendered per request.
+    #[serde(default)]
+    route: String,
+    #[serde(default)]
+    mode: String,
+}
+
+/// A status page with the directory it answers for.
+struct Status {
+    code: u16,
+    dir: String,
+    file: PathBuf,
+    page: Option<Arc<Page>>,
 }
 
 #[derive(Deserialize)]
@@ -332,12 +364,20 @@ pub struct BuiltSite {
     pages: Vec<Arc<Page>>,
     templates: Vec<(RoutePattern, PathBuf)>,
     closed: Vec<RoutePattern>,
-    status: Vec<(u16, String, PathBuf)>,
+    status: Vec<Status>,
     server: ServerParts,
     shells: Mutex<HashMap<PathBuf, Arc<Shell>>>,
 }
 
 impl BuiltSite {
+    /// The status page of the directory closest to `path`.
+    fn status_of(&self, code: u16, path: &str) -> Option<&Status> {
+        self.status
+            .iter()
+            .filter(|s| s.code == code)
+            .find(|s| status_dir_matches(s.dir.trim_end_matches('/'), path))
+    }
+
     /// Reads the build in `out`. A missing manifest is a site of static
     /// files only; a corrupt one is an error (it would silently drop every
     /// request-time page).
@@ -395,13 +435,29 @@ impl BuiltSite {
             })
             .collect();
         api.sort_by_cached_key(|(p, _, _)| p.key());
-        let mut status: Vec<(u16, String, PathBuf)> = manifest
+        let mut status: Vec<Status> = manifest
             .status_pages
             .iter()
-            .map(|s| (s.status, s.dir.clone(), out.join(&s.file)))
+            .map(|s| Status {
+                code: s.status,
+                dir: s.dir.clone(),
+                file: out.join(&s.file),
+                page: Mode::parse(&s.mode)
+                    .zip(bundles.get(s.route.as_str()))
+                    .map(|(mode, bundle)| {
+                        Arc::new(Page {
+                            route: s.route.clone(),
+                            pattern: RoutePattern::parse(&s.route),
+                            mode,
+                            revalidate: DEFAULT_REVALIDATE,
+                            bundle: out.join(bundle),
+                            shell: out.join(&s.file),
+                        })
+                    }),
+            })
             .collect();
         // Deepest directory first.
-        status.sort_by_key(|(_, d, _)| std::cmp::Reverse(d.len()));
+        status.sort_by_key(|s| std::cmp::Reverse(s.dir.len()));
         Ok(BuiltSite {
             server: ServerParts {
                 api,
@@ -487,11 +543,8 @@ impl Site for BuiltSite {
     }
 
     fn status_page(&self, code: u16, path: &str) -> Option<PathBuf> {
-        self.status
-            .iter()
-            .filter(|(c, _, _)| *c == code)
-            .find(|(_, dir, _)| status_dir_matches(dir.trim_end_matches('/'), path))
-            .map(|(_, _, f)| f.clone())
+        self.status_of(code, path)
+            .map(|s| s.file.clone())
             .or_else(|| {
                 let f = self.out.join(format!("{code}.html"));
                 f.is_file().then_some(f)
@@ -499,8 +552,7 @@ impl Site for BuiltSite {
     }
 
     fn status_ssr_page(&self, code: u16, path: &str) -> Option<Arc<Page>> {
-        let f = self.status_page(code, path)?;
-        self.pages.iter().find(|p| p.shell == f).cloned()
+        self.status_of(code, path)?.page.clone()
     }
 
     fn pages(&self) -> Vec<Arc<Page>> {

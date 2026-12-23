@@ -37,6 +37,8 @@ pub struct DocsOptions {
     /// "light", "dark" or "system".
     pub default_theme: String,
     pub theme_script: bool,
+    /// Write `<page>/index.md` and give the theme its URL.
+    pub page_markdown: bool,
 }
 
 /// A theme module: a path relative to the project, or a package
@@ -108,6 +110,7 @@ impl DocsOptions {
             root_layout: b(o, "rootLayout", false),
             default_theme: s(o, "defaultTheme"),
             theme_script: b(o, "themeScript", true),
+            page_markdown: b(o, "pageMarkdown", true),
             edit_link_base: s(o, "editLinkBase"),
             ..Default::default()
         };
@@ -408,6 +411,11 @@ fn nav_override(v: Option<&Value>) -> Option<NavOverride> {
 }
 
 impl DocPage {
+    /// A page the plugin makes (a tag or category list).
+    pub fn is_synthetic(&self) -> bool {
+        self.synthetic
+    }
+
     fn from_entry(entry: Arc<Entry>, root: &Path, opts: &DocsOptions) -> Self {
         let fm = &entry.data;
         let text = |k: &str| fm.get(k).map(Value::to_text).unwrap_or_default();
@@ -1525,6 +1533,13 @@ impl DocsSite {
         if !page.edit_url.is_empty() {
             prop("editUrl", json(&page.edit_url));
         }
+        if opts.page_markdown
+            && !page.synthetic
+            && !crate::page_markdown::is_protected(cx.protected, &page.url)
+        {
+            let file = crate::page_markdown::file(page);
+            prop("markdownUrl", json(&format!("{}/{file}", cx.base_path)));
+        }
         if !page.tags.is_empty() {
             prop("tags", to_json(&page.tags));
             let links: Vec<serde_json::Value> = page
@@ -1736,6 +1751,8 @@ pub struct GenContext<'c> {
     /// The site's origin (`site.url` or `seo.baseUrl`), for JSON-LD.
     pub origin: String,
     pub base_path: String,
+    /// The `auth.protect` patterns.
+    pub protected: &'c [String],
     /// Feed links (`href`, type, title) when the feed plugin is on.
     pub feeds: Vec<(String, String, String)>,
     pub math: bool,

@@ -697,6 +697,10 @@ export type CSSVars<T extends string | number> = Record<string, Partial<Record<T
 export interface CSSPrimitiveOptions<T extends string | number> extends CSSARIAOptions {
   vars?: CSSVars<T>;
   options?: readonly T[];
+  /** Submits the chosen option under this name in the surrounding form. */
+  name?: string;
+  /** Options that cannot be chosen. */
+  disabled?: readonly T[];
 }
 
 /**
@@ -1538,6 +1542,11 @@ export function onMount(fn: () => void): void {
 // Decides when the onMount callbacks of a hydrated component run. effects.ts
 // installs one that holds them while the component sits in hidden content.
 let mountGate: ((component: unknown, run: () => void) => void) | null = null;
+
+/** The installed onMount gate, for one that wraps it (internal, error.tsx boundaries). */
+export function krateMountGate(): ((component: unknown, run: () => void) => void) | null {
+  return mountGate;
+}
 
 /** Installs (or with null removes) the onMount gate (internal, used by effects.ts). */
 export function krateSetMountGate(gate: ((component: unknown, run: () => void) => void) | null): void {

@@ -3,6 +3,8 @@ import { defineDocsTheme } from "@krate/plugin";
 export interface SimpleDocsThemeOptions {
   /** Optional URL for a search page or external search UI. */
   searchHref?: string;
+  /** The "Copy page" button, which copies the page as Markdown (default true). */
+  copyPage?: boolean;
   /** "Was this helpful?" feedback, opening a prefilled GitHub issue. */
   feedback?: {
     repo: string;

@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { quoteWindowsArg } from '../src/spawn.js';
-import { printVersion, resolveBinary } from '../src/binary.js';
+import { locateBinary, printVersion } from '../src/binary.js';
 
 describe('quoteWindowsArg', () => {
 
@@ -39,7 +39,7 @@ describe('printVersion', () => {
   });
 });
 
-describe('resolveBinary', () => {
+describe('locateBinary', () => {
   const name = process.platform === 'win32' ? 'krate.exe' : 'krate';
 
   function layout(coreDir: string) {
@@ -52,13 +52,26 @@ describe('resolveBinary', () => {
     const platform = join(platformDir, 'bin', name);
     writeFileSync(local, '');
     writeFileSync(platform, '');
+    writeFileSync(join(platformDir, 'package.json'), '{"version":"1.2.3"}');
     return { root, binDir, local, platform, platformManifest: join(platformDir, 'package.json') };
   }
 
   it('prefers the platform package over a file in bin/ for an installed package', () => {
     const t = layout(join('node_modules', '@krate', 'core'));
-    expect(resolveBinary(t.binDir, () => t.platformManifest)).toBe(t.platform);
+    expect(locateBinary(t.binDir, () => t.platformManifest)).toEqual({ path: t.platform, packageVersion: '1.2.3' });
     rmSync(t.root, { recursive: true, force: true });
+  });
+
+  it('knows no package version for a source build or KRATE_BINARY, which are asked instead', () => {
+    const t = layout('core');
+    try {
+      expect(locateBinary(t.binDir, () => t.platformManifest)).toEqual({ path: t.local });
+      vi.stubEnv('KRATE_BINARY', t.platform);
+      expect(locateBinary(t.binDir, () => t.platformManifest)).toEqual({ path: t.platform });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(t.root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -15,7 +15,7 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
-    fn init_binding(
+    pub(super) fn init_binding(
         &mut self,
         id: &'a BindingIdentifier<'a>,
         v: Value<'a>,

@@ -390,10 +390,39 @@ and opens it on click. `toolbar: false` removes the dock, its panel, the command
 menu and the component inspector; the overlay still opens on errors unless
 `overlay` is off too. See [the dev overlay](/docs/guides/error-handling/#the-dev-overlay). `proxy` forwards matching
 path prefixes to a backend only in dev (longest prefix wins), so you can run a
-separate backend without CORS. In development, the JavaScript generated for each
+separate backend without CORS; see [Dev proxy](#dev-proxy). In development, the JavaScript generated for each
 page is unminified (with component comments) so devtools are readable; the shared
 `@krate/runtime` chunk is the prebuilt, already minified runtime in both modes.
 Production output minifies the page scripts too.
+
+### Dev proxy
+
+`devServer.proxy` maps a path prefix to a backend's URL:
+
+```typescript
+devServer: {
+  proxy: {
+    "/api": "http://localhost:4000",      // /api/users -> http://localhost:4000/api/users
+    "/files": "http://localhost:5000/v1", // /files/a   -> http://localhost:5000/v1/files/a
+  },
+}
+```
+
+- A prefix takes whole path segments (`/api` and `/api/users`, not `/apis`), and
+  the longest one wins. `"/"` takes everything but Krate's own `/__krate/`
+  endpoints and the health checks.
+- The path is not rewritten. A path in the target goes in front of it.
+- The backend sees the `Host` of the dev server (`localhost:3000`), the same as
+  `changeOrigin: false` in Vite, with `X-Forwarded-Host`, `X-Forwarded-For` and
+  `X-Forwarded-Proto` beside it. A hosted API that picks a site by `Host` needs a
+  small [API route](/docs/features/api-routes/) that calls it instead.
+- Request and response bodies, event streams and WebSockets pass through as they
+  arrive. `server.maxBodySize` (1 MB by default) applies to uploads: a larger
+  one is a `413`.
+- When the backend is down the answer is a `502` that names the target, and the
+  terminal shows the error.
+- The proxy runs before middleware, redirects and API routes. `krate start` has no
+  proxy: use `rewrites` or your web server there.
 
 ## Logs
 
@@ -406,8 +435,8 @@ logs: {
 ```
 
 With `logs.enabled`, `krate dev`, `build`, `serve`, `start`, `check` and `deploy`
-write everything they print to `<dir>/<timestamp>.log` (colors removed, each line
-stamped in UTC) and print the path when they finish. Add the directory to
+write everything they print to `<dir>/<timestamp>.log` (colors removed, the name
+and each line stamped in UTC) and print the path when they finish. Add the directory to
 `.gitignore`; the default `.krate/logs` is already inside `.krate`.
 
 ## Update notifier
@@ -422,6 +451,9 @@ line on stderr when a newer krate version exists:
 ```
 Update available: krate v0.5.0 -> v0.5.1. Run `krate upgrade` to update ...
 ```
+
+A prerelease such as `0.7.0-alpha.3` hears about its own channel (`alpha`) and
+about newer releases; a release only about `latest`.
 
 The line comes from a cached lookup, so it never slows a command down. The cache
 (`update-check.json` in your user cache directory) is refreshed from the npm
@@ -798,6 +830,7 @@ docs({
   rootLayout: false,       // wrap docs pages in the app's root _layout (default false)
   defaultTheme: "system",  // "light" | "dark" | "system" when no choice is stored
   themeScript: true,       // the pre-paint colour-mode script (default true)
+  pageMarkdown: true,      // write each page's Markdown as <page>/index.md (default true)
 })
 ```
 

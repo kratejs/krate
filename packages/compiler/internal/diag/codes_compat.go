@@ -115,7 +115,11 @@ func init() {
 				"data that only exists at runtime) and the component has no client code that could fill it " +
 				"in, so the page renders it as empty text. Move the value into component state or an " +
 				"effect, compute it from values the build can see, or make the component interactive so " +
-				"the browser evaluates it.",
+				"the browser evaluates it. Content and attributes of a component with client code are " +
+				"reported when only the browser can compute them (they read `location`, say): the page's " +
+				"HTML is without them until the script has run, so a reader without JavaScript and a " +
+				"search engine never see them. Start from a value the build can compute, and read the " +
+				"browser's in an effect.",
 		},
 		CodeInfo{
 			Code:  CodeReactLibNotInIsland,

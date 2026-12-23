@@ -35,7 +35,8 @@ const USE_ID: &str = "$krateCssId";
 
 /// Rewrites the scope roots and parts of a module, or None when it has
 /// none.
-pub fn lower(path: &str, source: &str) -> Option<String> {
+/// `key` is the path class names are made of.
+pub fn lower(path: &str, key: &str, source: &str) -> Option<String> {
     if !source.contains("@krate/runtime")
         || !(source.contains(".trigger(")
             || source.contains(".panel(")
@@ -59,7 +60,7 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
             None => break,
         }
     }
-    if let Some(next) = rewrite_roots(path, &text, source_type) {
+    if let Some(next) = rewrite_roots(key, &text, source_type) {
         text = next;
         changed = true;
     }
@@ -361,7 +362,7 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
 
 /// The descriptor of a scope: its kind, class and the `as` preset's ARIA
 /// surface, as a JavaScript object literal.
-fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> (String, String) {
+fn descriptor(key: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> (String, String) {
     use krate_css::signals::{Kind, preset_role};
     let kind = match factory {
         "createCSSRange" => Kind::Range,
@@ -372,6 +373,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     };
     let mut as_ = String::new();
     let mut label = "undefined".to_owned();
+    let (mut name, mut disabled) = (String::new(), Vec::new());
     let (mut min, mut max, mut step) = ("0".to_owned(), "10".to_owned(), "1".to_owned());
     if let Some(Expression::ObjectExpression(o)) = call
         .arguments
@@ -390,6 +392,26 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
                         }
                     }
                     "label" => label = "__LABEL__".into(),
+                    "name" => {
+                        if let Expression::StringLiteral(s) = p.value.without_parentheses() {
+                            name = s.value.as_str().unwrap_or_default().to_owned();
+                        }
+                    }
+                    "disabled" => {
+                        if let Expression::ArrayExpression(a) = p.value.without_parentheses() {
+                            disabled = a
+                                .elements
+                                .iter()
+                                .filter_map(|e| match e.as_expression()?.without_parentheses() {
+                                    Expression::StringLiteral(s) => {
+                                        Some(s.value.as_str()?.to_owned())
+                                    }
+                                    Expression::NumericLiteral(n) => Some(n.value.to_string()),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                    }
                     k @ ("min" | "max" | "step") => {
                         let v = match p.value.without_parentheses() {
                             Expression::NumericLiteral(n) => n.value.to_string(),
@@ -420,7 +442,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     let role = preset_role(kind, &as_);
     let class = format!(
         "krc{}",
-        &crate::app::content_hash(format!("{path}:{at}").as_bytes())[..8]
+        &crate::app::content_hash(format!("{key}:{at}").as_bytes())[..8]
     );
     let kind_name = match kind {
         Kind::Range => "range",
@@ -434,7 +456,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     } else {
         Vec::new()
     };
-    let d = json!({
+    let mut d = json!({
         "o": options,
         "k": kind_name,
         "c": class,
@@ -449,6 +471,12 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
         "nr": role.needs_runtime(),
         "i": initial,
     });
+    if !name.is_empty() {
+        d["n"] = json!(name);
+    }
+    if !disabled.is_empty() {
+        d["d"] = json!(disabled);
+    }
     (d.to_string(), label)
 }
 
@@ -487,7 +515,7 @@ fn props_arg(f: &Function<'_>, text: &str) -> String {
 
 /// Wraps each scope factory call in `__krateCssScope` and the returned
 /// markup of the component that makes it in the scope root.
-fn rewrite_roots(path: &str, text: &str, st: SourceType) -> Option<String> {
+fn rewrite_roots(key: &str, text: &str, st: SourceType) -> Option<String> {
     let alloc = Allocator::default();
     let program = parse(&alloc, text, st)?;
     let factories = factory_imports(&program);
@@ -524,7 +552,7 @@ fn rewrite_roots(path: &str, text: &str, st: SourceType) -> Option<String> {
                 else {
                     continue;
                 };
-                let (d, label) = descriptor(path, call.span.start, factory, call);
+                let (d, label) = descriptor(key, call.span.start, factory, call);
                 let label = if label == "__LABEL__" {
                     label_expr(call, text)
                 } else {
@@ -611,6 +639,7 @@ pub fn stylesheet(uses: &[krate_ir::CssScopeUse]) -> (String, bool) {
             };
             let mut s = parts_scope(kind, &u.class, &u.as_, &u.label, &u.initial, &u.options);
             s.live_text = u.live;
+            s.disabled = u.disabled.clone();
             Rc::new(s)
         })
         .collect();
@@ -640,7 +669,7 @@ export function Content(props: { value?: string; children?: any }) {
 
     #[test]
     fn parts_and_roots_are_rewritten() {
-        let out = lower("tabs.tsx", TABS).expect("rewritten");
+        let out = lower("tabs.tsx", "tabs.tsx", TABS).expect("rewritten");
         assert!(out.contains("__krateCssScope as $krateCssScope"), "{out}");
         assert!(
             out.contains("$krateCssScope(createCSSChoice<string>('', { as: 'tabs' }), {"),
@@ -689,7 +718,7 @@ export function A(props) {
   const s = Ctx.use();
   return <div {...s.panel('a')}><button {...s.close()}>x</button><i {...other.trigger()} /></div>;
 }"#;
-        let out = lower("a.tsx", src).expect("rewritten");
+        let out = lower("a.tsx", "a.tsx", src).expect("rewritten");
         assert!(
             out.contains("<label {...s.$close()} class={s.$closeCls(undefined)}>x</label>"),
             "{out}"
@@ -708,7 +737,7 @@ export default function Level() {
     <button type="button" {...level.trigger(2)}>2</button></section>;
 }
 "#;
-        let out = lower("level.tsx", src).unwrap();
+        let out = lower("level.tsx", "level.tsx", src).unwrap();
         assert!(
             out.contains(r#""o":["0","1","2","3"]"#) && out.contains(r#""k":"range""#),
             "{out}"
@@ -746,7 +775,7 @@ export default function Level() {
 
     #[test]
     fn modules_without_scopes_are_left_alone() {
-        assert!(lower("a.tsx", "export const a = 1;").is_none());
-        assert!(lower("a.tsx", "import {x} from '@krate/runtime';\nconst o = {}; export const A = () => <b {...o.trigger()} />;").is_none());
+        assert!(lower("a.tsx", "a.tsx", "export const a = 1;").is_none());
+        assert!(lower("a.tsx", "a.tsx", "import {x} from '@krate/runtime';\nconst o = {}; export const A = () => <b {...o.trigger()} />;").is_none());
     }
 }

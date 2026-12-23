@@ -889,6 +889,12 @@ export interface DocsPluginOptions {
    * manages the colour mode itself.
    */
   themeScript?: boolean;
+  /**
+   * Write the Markdown of each page as `<page>/index.md`, for the "Copy page"
+   * button and for tools that read Markdown (default true). Pages behind
+   * `auth.protect` get no file.
+   */
+  pageMarkdown?: boolean;
 }
 
 export type {

@@ -23,6 +23,24 @@ pub struct PageRoute {
     /// The route params of a page expanded from a dynamic route; a
     /// catch-all param is a list.
     pub params: Vec<(String, RouteParam)>,
+    /// Whether the HTML is made now, where no variable of the environment is
+    /// known but those the defines replaced, not per request.
+    pub prerendered: bool,
+}
+
+/// The start of a param's placeholder in a fallback template
+/// (`__KRATE_PARAM_id__`), which the server fills per request.
+pub const PARAM_PLACEHOLDER: &str = "__KRATE_PARAM_";
+
+impl PageRoute {
+    /// Whether the page is a dynamic route's fallback template: its params
+    /// are placeholders.
+    pub fn is_template(&self) -> bool {
+        self.params.iter().any(|(_, v)| match v {
+            RouteParam::One(s) => s.starts_with(PARAM_PLACEHOLDER),
+            RouteParam::Many(list) => list.iter().any(|s| s.starts_with(PARAM_PLACEHOLDER)),
+        })
+    }
 }
 
 /// One route param value.
@@ -30,6 +48,34 @@ pub struct PageRoute {
 pub enum RouteParam {
     One(String),
     Many(Vec<String>),
+}
+
+/// Whether a layout gets a `params` prop: always on a page of a dynamic
+/// route; elsewhere (`{}`) only when its source names it, so a layout
+/// that reads `params.locale` also renders on the pages without one.
+pub fn layout_takes_params(dynamic: bool, source: &str) -> bool {
+    dynamic || source.contains("params")
+}
+
+/// The `params` prop of a layout, which gets what the page's has: a
+/// catch-all is its segments joined with `/`.
+pub(crate) fn params_prop<'a>(
+    route: Option<&PageRoute>,
+    source: &str,
+) -> Option<Vec<(String, Value<'a>)>> {
+    let params = route.map_or(&[][..], |r| &r.params);
+    layout_takes_params(!params.is_empty(), source).then(|| {
+        params
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    RouteParam::One(s) => s.clone(),
+                    RouteParam::Many(list) => list.join("/"),
+                };
+                (k.clone(), Value::str(v))
+            })
+            .collect()
+    })
 }
 
 /// The path without a trailing slash, as Next.js reports it ("/" stays).

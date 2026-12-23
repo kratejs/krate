@@ -90,7 +90,7 @@ export default function Home() {
     let html = read(&cfg.out_dir, "index.html");
     let body = root_html(&html);
     let class = krate_css::process_module(
-        &krate_diag::paths::native(root.join("src/pages/Card.module.css")).to_string_lossy(),
+        "src/pages/Card.module.css",
         ".card { color: red; }",
     )
     .1["card"]
@@ -249,6 +249,59 @@ export function Badge(){return jsx('b',{children:useContext(Context)})}"#,
     );
     for n in [2, 4, 8] {
         assert!(snapshot(n) == first, "output differs on {n} threads");
+    }
+}
+
+/// Every file name, id and class name comes from the project's own paths: a
+/// copy in another directory gives the same files.
+#[test]
+fn the_output_does_not_depend_on_the_directory() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let outputs: Vec<_> = ["copy-a", "copy-b/deeper than that/z"]
+        .into_iter()
+        .map(|name| {
+            let root = project(name);
+            link_package(&root, "preact", &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap());
+            for (file, text) in [
+                ("src/ui/box.module.css", ".box { color: red }"),
+                ("src/ui/Count.tsx", "import { createSignal } from '@krate/runtime';\nimport s from './box.module.css';\nexport function Count() { const [n, set] = createSignal(0); return <button class={s.box} onClick={() => set(n() + 1)}>{n()}</button>; }\n"),
+                ("src/ui/Isle.tsx", "'use client';\nimport { useState } from 'react';\nexport function Isle() { const [n, set] = useState(0); return <b onClick={() => set(n + 1)}>{n}</b>; }\n"),
+                ("src/pages/_layout.tsx", "import { Count } from '../ui/Count';\nexport default function L({ children }) { return <div><Count/>{children}</div>; }\n"),
+                ("src/pages/index.tsx", "import { createCSSToggle } from '@krate/runtime';\nexport default function P() { const open = createCSSToggle(false); return <main><button onClick={() => open.toggle()}>t</button><p showIf={open()}>x</p></main>; }\n"),
+                ("src/pages/isle.tsx", "import { useId } from 'react';\nimport { Isle } from '../ui/Isle';\nexport default function P() { return <main id={useId()}><Isle/></main>; }\n"),
+                ("src/pages/live.tsx", "import { Count } from '../ui/Count';\nimport { Isle } from '../ui/Isle';\nexport default async function P() { return <main><Count/><Isle/></main>; }\n"),
+            ] {
+                write(&root, file, text);
+            }
+            let mut cfg = config(&root);
+            cfg.minify = true;
+            build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+            let mut files = std::collections::BTreeMap::new();
+            let mut dirs = vec![cfg.out_dir.clone()];
+            while let Some(dir) = dirs.pop() {
+                for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = e.path();
+                    if e.file_name() == ".krate" {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else {
+                        let rel = path.strip_prefix(&cfg.out_dir).unwrap().to_owned();
+                        files.insert(rel, String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned());
+                    }
+                }
+            }
+            files
+        })
+        .collect();
+    let names = |i: usize| outputs[i].keys().collect::<Vec<_>>();
+    assert_eq!(names(0), names(1));
+    for (name, text) in &outputs[0] {
+        assert_eq!(text, &outputs[1][name], "{}", name.display());
     }
 }
 

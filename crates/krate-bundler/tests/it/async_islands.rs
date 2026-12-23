@@ -3,15 +3,14 @@
 //! the page's awaited data, are server-rendered at build time where their
 //! tier allows, and hydrate in the browser (`KRATE_BROWSER=chromium`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
@@ -53,9 +52,7 @@ fn site(name: &str) -> (tempfile::TempDir, AppConfig) {
     link_package(
         &root,
         "preact",
-        &krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        &krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
     );
     for n in ["react", "react-dom"] {
         link_package(&root, n, &oracle(n));
@@ -392,6 +389,43 @@ export default async function Page() {
     );
 }
 
+/// An installed package is a copy below node_modules, not a link to a folder
+/// outside it as in this workspace: its files import each other all the same.
+#[test]
+fn components_of_an_installed_package_import_each_other() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-installed");
+    let root = &cfg.root;
+    write(
+        root,
+        "node_modules/@krate/kit/package.json",
+        r#"{"name":"@krate/kit","version":"1.0.0","type":"module","exports":{".":"./src/index.ts"}}"#,
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/index.ts",
+        "export * from './button/button';\nexport * from './form/form';\n",
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/button/button.tsx",
+        "export function Button(props: any) { const { onClick, children, ...rest } = props; return <button {...rest} onClick={(e: any) => onClick && onClick(e)}>{children}</button>; }\n",
+    );
+    write(
+        root,
+        "node_modules/@krate/kit/src/form/form.tsx",
+        "import { Button } from '../button/button';\nexport function Submit(props: any) { return <Button {...props} type=\"submit\" />; }\n",
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        "import { Submit } from '@krate/kit';\nexport default async function Page() {\n  const label = await Promise.resolve('Save it');\n  return <main><Submit title={label}>go</Submit></main>;\n}\n",
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
 #[test]
 fn async_island_builds_are_deterministic() {
     if !ready() {
@@ -477,6 +511,8 @@ fn async_page_islands_hydrate_in_the_browser() {
         &browser,
         serde_json::json!([{ "path": "/", "holdIdle": true, "steps": [
             { "wait": "#react" },
+            // A click before its island is mounted is lost.
+            { "until": "['#inc','#stepper','#react','#layout-toggle'].every((s) => document.querySelector(s).closest('krate-island').__krateHandle)" },
             { "eval": kept, "is": [] },
             { "text": "#title", "is": TITLE },
             // The Krate island: its awaited props, its signal reaching its
@@ -770,4 +806,872 @@ export default async function Page() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+/// A page and a layout that render client components of an installed Krate
+/// package (a copy below node_modules) and of the project without a "use
+/// client" wrapper: a barrel of star exports, a renamed export, parts of
+/// compound components, a namespace import, an import exported again.
+fn direct_site(name: &str) -> (tempfile::TempDir, AppConfig) {
+    let (dir, cfg) = site(name);
+    let root = &cfg.root;
+    link_package(
+        root,
+        "@krate/components",
+        &repo().join("packages/components"),
+    );
+    // Node loads it for the compiled package below.
+    link_package(root, "@krate/runtime", &repo().join("packages/runtime"));
+    let button = |name: &str, extra: &str| {
+        format!(
+            r#"import {{ createSignal, onMount }} from '@krate/runtime';
+import {{ useId }} from 'react';
+export function {name}(props: any) {{
+  const [n, setN] = createSignal(0);
+  const [up, setUp] = createSignal(false);
+  const key = useId();
+  onMount(() => setUp(true));
+  return <span data-key={{key}}><button id={{props.id}} onClick={{() => setN(n() + 1)}}>{{props.label}} {{n()}} {{up() ? 'up' : 'down'}}</button>{{props.children}}</span>;
+}}
+{extra}"#
+        )
+    };
+    for (file, text) in [
+        (
+            "package.json",
+            r#"{"name":"@krate/kit","version":"1.0.0","type":"module","exports":{".":"./src/index.ts"}}"#.to_owned(),
+        ),
+        (
+            "src/index.ts",
+            "export * from './theme/theme';\nexport * from './panel/panel';\nexport { Knob as Dial } from './knob';\nexport * as extra from './knob';\n".to_owned(),
+        ),
+        ("src/theme/theme.tsx", button("Theme", "")),
+        ("src/panel/panel-trigger.tsx", button("PanelTrigger", "")),
+        (
+            "src/panel/panel.tsx",
+            r#"import { PanelTrigger } from './panel-trigger';
+export { PanelTrigger } from './panel-trigger';
+export function Panel(props: any) { return <section class="panel">{props.children}</section>; }
+export function PanelTitle(props: any) { return <h2 class="title">{props.children}</h2>; }
+export interface Panel { Title: typeof PanelTitle; Trigger: typeof PanelTrigger; }
+Panel.Title = PanelTitle;
+Panel.Trigger = PanelTrigger;
+"#.to_owned(),
+        ),
+        ("src/knob.tsx", button("Knob", "")),
+    ] {
+        write(root, &format!("node_modules/@krate/kit/{file}"), &text);
+    }
+    // Compiled components for the Krate runtime, as a third party ships them.
+    write(
+        root,
+        "node_modules/acme-dials/package.json",
+        r#"{"name":"acme-dials","version":"1.0.0","type":"module","main":"index.js","peerDependencies":{"@krate/runtime":"*"}}"#,
+    );
+    write(
+        root,
+        "node_modules/acme-dials/index.js",
+        r#"import { createSignal, h, onMount } from '@krate/runtime';
+export function Acme(props) {
+  const [n, setN] = createSignal(0);
+  const [up, setUp] = createSignal(false);
+  onMount(() => setUp(true));
+  return h('button', { id: props.id, onClick: () => setN(n() + 1) }, () => `${props.label} ${n()} ${up() ? 'up' : 'down'}`);
+}
+"#,
+    );
+    write(root, "src/ui/later.tsx", &button("Later", ""));
+    write(
+        root,
+        "src/ui/klass.tsx",
+        r#"import { Component } from 'react';
+export class Klass extends Component<any, any> {
+  state = { n: 0, up: false };
+  componentDidMount() { this.setState({ up: true }); }
+  render() { return <button id={this.props.id} onClick={() => this.setState({ n: this.state.n + 1 })}>{this.props.label} {this.state.n} {this.state.up ? 'up' : 'down'}</button>; }
+}
+"#,
+    );
+    write(root, "src/ui/switch.tsx", &button("Switch", ""));
+    write(
+        root,
+        "src/ui/index.ts",
+        r#"import { Switch } from './switch';
+function Root(props: any) { return props.children; }
+export { Switch };
+export const Field = Object.assign(Root, { Control: Switch });
+export const Bar = { Root, Item: Switch } as const;
+"#,
+    );
+    write(
+        root,
+        "src/pages/_layout.tsx",
+        r#"import { Panel, Theme } from '@krate/kit';
+export default async function Layout({ children }: any) {
+  const who = await Promise.resolve('ann');
+  return <div><header><Theme id="layout-theme" label={who} /><Panel.Trigger id="layout-trigger" label={who} /></header>{children}</div>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        r#"import { Dial, extra, Panel, Theme } from '@krate/kit';
+import * as kit from '@krate/kit';
+import { PasswordToggleField } from '@krate/components';
+import { lazy } from 'react';
+import { Acme } from 'acme-dials';
+import { Bar, Field, Switch } from '../ui';
+import { Klass } from '../ui/klass';
+const Later = lazy(() => import('../ui/later').then((m) => ({ default: m.Later })));
+export const dynamic = 'force-static';
+export default async function Page() {
+  const label = await Promise.resolve('awaited');
+  return (
+    <main>
+      <Theme id="theme" label={label}><i id="child">child {label}</i></Theme>
+      <Panel><Panel.Title>{label}</Panel.Title><Panel.Trigger id="trigger" label={label} /></Panel>
+      <Dial id="dial" label={label} />
+      <kit.Theme id="ns" label={label} />
+      <extra.Knob id="extra" label={label} />
+      <Switch id="switch" label={label} />
+      <Field.Control id="field" label={label} />
+      <Bar.Item id="bar" label={label} />
+      <Later id="later" label={label} />
+      <Acme id="acme" label={label} />
+      <Klass id="klass" label={label} />
+      <PasswordToggleField id="password" name={label} />
+    </main>
+  );
+}
+"#,
+    );
+    // Pages that are not async, under the async layout.
+    write(
+        root,
+        "src/pages/plain.tsx",
+        r#"import { useState } from 'react';
+import { Theme } from '@krate/kit';
+export const dynamic = 'force-static';
+export const metadata = { title: 'Plain title' };
+export default function Plain() {
+  const [n, setN] = useState(0);
+  return <main><h1>Plain</h1><button id="plain" onClick={() => setN(n + 1)}>plain {n}</button><Theme id="inner" label={`at ${n}`} /></main>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/pages/live.tsx",
+        r#"import { useState } from 'react';
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Live title' };
+export default function Live({ searchParams }: any) {
+  const [n, setN] = useState(0);
+  return <main><button id="live" onClick={() => setN(n + 1)}>{searchParams.q} {n}</button></main>;
+}
+"#,
+    );
+    (dir, cfg)
+}
+
+const DIRECT: [&str; 13] = [
+    "layout-theme",
+    "layout-trigger",
+    "theme",
+    "trigger",
+    "dial",
+    "ns",
+    "extra",
+    "switch",
+    "field",
+    "bar",
+    "later",
+    "acme",
+    "klass",
+];
+
+#[test]
+fn client_components_need_no_wrapper_in_async_pages_and_layouts() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = direct_site("async-islands-direct");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+    // Each of them and the password field; the static parts of the
+    // compound component stay markup.
+    let krate = caps(body).iter().filter(|c| c["t"] == "krate").count();
+    assert_eq!(krate, DIRECT.len() + 1, "{body}");
+    assert!(body.contains("<h2 class=\"title\">awaited</h2>"), "{body}");
+    assert!(body.contains("child awaited"), "{body}");
+}
+
+/// A page with state under an async layout is one island: prerendered when
+/// it is static, rendered by the server otherwise, with its own metadata.
+#[test]
+fn a_client_page_under_an_async_layout_renders_on_the_server() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = direct_site("async-islands-client-page");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let html = read(&cfg.out_dir, "plain/index.html");
+    assert!(html.contains("<title>Plain title</title>"), "{html}");
+    let body = root_html(&html);
+    // The two of the layout and the page.
+    assert_eq!(caps(body).len(), 3, "{body}");
+    for text in ["ann 0 down", ">plain 0</button>", ">at 0 0 down</button>"] {
+        assert!(body.contains(text), "{text}: {body}");
+    }
+    let live = out
+        .server_bundles
+        .iter()
+        .find(|b| b.route == "/live/")
+        .expect("the server bundle of /live/");
+    // An island that rendered itself would never end.
+    let script = format!(
+        "setTimeout(() => {{ console.error('no answer'); process.exit(1); }}, 20000).unref();\nconst m = await import({:?}); process.stdout.write(JSON.stringify([m.dynamic, m.__krateMetadata.at(-1).metadata.title, await m.render({{ searchParams: {{ q: 'asked' }} }})]));",
+        krate_diag::paths::file_url(cfg.out_dir.join(&live.file))
+    );
+    let run = std::process::Command::new("node")
+        .args([
+            "--max-old-space-size=256",
+            "--input-type=module",
+            "-e",
+            &script,
+        ])
+        .current_dir(&cfg.root)
+        .output()
+        .expect("node");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let got: Vec<String> = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(got[..2], ["force-dynamic", "Live title"]);
+    assert!(got[2].contains(">asked 0</button>"), "{}", got[2]);
+    assert!(got[2].contains("ann 0 down"), "{}", got[2]);
+}
+
+#[test]
+fn client_components_without_a_wrapper_react_in_the_browser() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (_dir, cfg) = direct_site("async-islands-direct-browser");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut steps = Vec::new();
+    for id in DIRECT {
+        let label = if id.starts_with("layout") {
+            "ann"
+        } else {
+            "awaited"
+        };
+        steps.push(serde_json::json!({ "until": format!("document.querySelector('#{id}').textContent === '{label} 0 up'") }));
+        steps.push(serde_json::json!({ "click": format!("#{id}") }));
+        steps.push(serde_json::json!({ "text": format!("#{id}"), "is": format!("{label} 1 up") }));
+    }
+    steps.extend([
+        serde_json::json!({ "text": "#child", "is": "child awaited" }),
+        serde_json::json!({ "eval": "document.querySelector('#password').type", "is": "password" }),
+        serde_json::json!({ "click": "[aria-label='Show password']" }),
+        serde_json::json!({ "eval": "document.querySelector('#password').type", "is": "text" }),
+    ]);
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([
+            { "path": "/", "steps": steps },
+            { "path": "/plain/", "steps": [
+                { "until": "document.querySelector('#inner').textContent === 'at 0 0 up'" },
+                { "click": "#plain" },
+                { "text": "#plain", "is": "plain 1" },
+                { "text": "#inner", "is": "at 1 0 up" },
+                { "click": "#layout-theme" },
+                { "text": "#layout-theme", "is": "ann 1 up" }
+            ]}
+        ]),
+    );
+    assert_clean(&r);
+}
+
+/// Pages whose client component `Stage` ends up at a heavy one, each another
+/// way, and pages that load the heavy one lazily themselves.
+fn heavy_site(name: &str) -> (tempfile::TempDir, AppConfig) {
+    let (dir, cfg) = site(name);
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    write(
+        root,
+        "src/ui/canvas.tsx",
+        "import { useState } from 'react';\nexport const weight = 'HEAVY_CANVAS';\nexport default function Canvas({ id }: any) { const [n, setN] = useState(0); return <button id={id ?? 'canvas'} title={weight} onClick={() => setN(n + 1)}>canvas {n}</button>; }\n",
+    );
+    let viewer = |canvas: &str| {
+        [
+            (
+                "lazy",
+                format!(
+                    "import {{ lazy, Suspense, useState }} from 'react';\nconst Canvas = lazy(() => import('{canvas}'));\nexport function Viewer() {{ const [on, setOn] = useState(false); return <div><button class=\"open\" onClick={{() => setOn(true)}}>open {{on ? 'yes' : 'no'}}</button>{{on ? <Suspense fallback={{<i>wait</i>}}><Canvas /></Suspense> : null}}</div>; }}\n"
+                ),
+            ),
+            (
+                "effect",
+                format!(
+                    "import {{ useEffect, useState }} from 'react';\nexport function Viewer() {{ const [on, setOn] = useState(false); const [w, setW] = useState(''); useEffect(() => {{ if (on) import('{canvas}').then((m) => setW(m.weight)); }}, [on]); return <div><button class=\"open\" onClick={{() => setOn(true)}}>open {{on ? 'yes' : 'no'}}</button><b id=\"canvas\">{{w}}</b></div>; }}\n"
+                ),
+            ),
+        ]
+    };
+    let page = |name: &str, head: &str, body: &str| {
+        write(
+            root,
+            &format!("src/pages/{name}.tsx"),
+            &format!(
+                "{head}\nexport const dynamic = 'force-static';\nexport default async function P() {{ const t = await Promise.resolve('x'); return <main><h1>{{t}}</h1>{body}</main>; }}\n"
+            ),
+        );
+    };
+    let stage = |from: &str| {
+        format!(
+            "'use client';\nimport {{ useState }} from 'react';\nimport {{ Viewer }} from '{from}';\nexport function Stage() {{ const [n, setN] = useState(0); return <section><button id=\"stage\" onClick={{() => setN(n + 1)}}>stage {{n}}</button><Viewer /></section>; }}\n"
+        )
+    };
+    for (kind, text) in viewer("./canvas") {
+        write(root, &format!("src/ui/viewer-{kind}.tsx"), &text);
+        write(
+            root,
+            &format!("src/ui/stage-{kind}.tsx"),
+            &stage(&format!("./viewer-{kind}")),
+        );
+        page(
+            kind,
+            &format!("import {{ Stage }} from '../ui/stage-{kind}';"),
+            "<Stage />",
+        );
+    }
+    // The viewer in a workspace package, linked from outside the project.
+    let package = root.join("packages/viewer");
+    for (file, text) in [
+        (
+            "package.json",
+            r#"{"name":"@site/viewer","version":"1.0.0","type":"module","exports":{".":"./src/index.ts"}}"#.to_owned(),
+        ),
+        ("src/index.ts", "export { Viewer } from './viewer';\n".to_owned()),
+        ("src/viewer.tsx", viewer("./canvas")[0].1.clone()),
+        (
+            "src/canvas.tsx",
+            std::fs::read_to_string(root.join("src/ui/canvas.tsx")).unwrap(),
+        ),
+    ] {
+        write(&package, file, &text);
+    }
+    link_package(root, "@site/viewer", &package);
+    write(root, "src/ui/stage-package.tsx", &stage("@site/viewer"));
+    page(
+        "package",
+        "import { Stage } from '../ui/stage-package';",
+        "<Stage />",
+    );
+    page(
+        "both",
+        "import { Stage } from '../ui/stage-lazy';\nimport { Viewer } from '../ui/viewer-lazy';",
+        "<Stage /><p id=\"own\"><Viewer /></p>",
+    );
+    // Lazy in the page itself, and a schedule.
+    page(
+        "own-lazy",
+        "import { lazy } from 'react';\nconst Canvas = lazy(() => import('../ui/canvas'));",
+        "<Canvas />",
+    );
+    page(
+        "idle",
+        "import Canvas from '../ui/canvas';",
+        "<Canvas client:idle />",
+    );
+    (dir, cfg)
+}
+
+/// A component that only puts the handlers of its props on an element is an
+/// island where a prop turns one on, and markup elsewhere.
+#[test]
+fn handlers_from_props_make_an_island_only_where_they_are_on() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-prop-events");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    write(
+        root,
+        "src/ui/btn.tsx",
+        "export function Btn(props: any) { const { loading, onClick, children, ...rest } = props; const guard = (e: any) => { if (props.loading) e.preventDefault(); }; return <button {...rest} onClick={loading === undefined ? onClick : guard}>{children}</button>; }\n",
+    );
+    write(
+        root,
+        "src/ui/counter.tsx",
+        "import { useState } from 'react';\nexport function Counter() { const [n, setN] = useState(0); return <i onClick={() => setN(n + 1)}>{n}</i>; }\n",
+    );
+    for (page, body) in [
+        (
+            "plain",
+            "<form action=\"/x\"><Btn type=\"submit\" title={t}>Go</Btn></form>",
+        ),
+        ("busy", "<Btn loading={t === 'x'}>Go</Btn>"),
+        ("inside", "<Btn type=\"submit\">Go <Counter /></Btn>"),
+    ] {
+        write(
+            root,
+            &format!("src/pages/{page}.tsx"),
+            &format!(
+                "import {{ Btn }} from '../ui/btn';\nimport {{ Counter }} from '../ui/counter';\nexport const dynamic = 'force-static';\nexport default async function P() {{ const t = await Promise.resolve('x'); return <main>{body}</main>; }}\n"
+            ),
+        );
+    }
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    for (page, islands) in [("plain", 0), ("busy", 1), ("inside", 1)] {
+        let html = read(&cfg.out_dir, &format!("{page}/index.html"));
+        let body = root_html(&html);
+        assert_eq!(caps(body).len(), islands, "{page}: {html}");
+        assert!(body.contains("<button") && body.contains("Go"), "{html}");
+        let built = out
+            .pages
+            .iter()
+            .find(|p| p.route == format!("/{page}/"))
+            .unwrap();
+        assert_eq!(built.scripts.is_empty(), islands == 0, "{page}: {built:?}");
+    }
+    // An error page that takes `reset` needs the browser for it, another not.
+    write(
+        root,
+        "src/pages/_layout.tsx",
+        "export default async function L({ children }: any) { return <div>{children}</div>; }\n",
+    );
+    let (pages, _) = krate_bundler::app::discover_pages(&cfg.pages_dir);
+    let mut error = pages.iter().find(|p| p.route == "/plain/").unwrap().clone();
+    error.route = "/__500/".into();
+    error.slug = "error".into();
+    error.source = root.join("src/pages/error.tsx");
+    error.html_file = "500.html".into();
+    let mut cfg = cfg.clone();
+    cfg.pages = Some(vec![error]);
+    for (props, on, scripts) in [
+        ("{ reset }", "onClick={reset}", true),
+        ("{ error }", "title={error?.name}", false),
+    ] {
+        write(
+            root,
+            "src/pages/error.tsx",
+            &format!(
+                "import {{ Btn }} from '../ui/btn';\nexport default function E({props}: any) {{ return <main><button {on}>a</button><Btn {on}>b</Btn></main>; }}\n"
+            ),
+        );
+        let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let error = out
+            .pages
+            .iter()
+            .find(|p| p.html_file == "500.html")
+            .unwrap();
+        assert_eq!(!error.scripts.is_empty(), scripts, "{error:?}");
+    }
+}
+
+/// What a client component renders is part of its island, and what is loaded
+/// lazily stays out of what the page loads up front.
+#[test]
+fn only_the_server_tree_starts_islands_and_lazy_code_stays_lazy() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = heavy_site("async-islands-heavy");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let heavy: Vec<&str> = out
+        .client
+        .files
+        .iter()
+        .filter(|f| String::from_utf8_lossy(&f.contents).contains("HEAVY_CANVAS"))
+        .map(|f| f.path.as_str())
+        .collect();
+    assert!(!heavy.is_empty());
+    for (page, islands) in [
+        ("lazy", 1),
+        ("effect", 1),
+        ("package", 1),
+        ("both", 2),
+        ("own-lazy", 1),
+        ("idle", 1),
+    ] {
+        let html = read(&cfg.out_dir, &format!("{page}/index.html"));
+        assert_eq!(caps(root_html(&html)).len(), islands, "{page}: {html}");
+        let built = out
+            .pages
+            .iter()
+            .find(|p| p.route == format!("/{page}/"))
+            .unwrap();
+        for file in &heavy {
+            assert!(!html.contains(file), "{page} preloads {file}: {html}");
+            assert!(
+                !built.scripts.iter().any(|s| s.contains(file)),
+                "{page}: {:?}",
+                built.scripts
+            );
+        }
+        // The island table: each entry is a module of its own.
+        let entry = out.client.entry(page).unwrap();
+        let mut up_front = BTreeSet::new();
+        for file in out.client.static_closure(&entry.path) {
+            let modules = &out.client.file(&file).unwrap().modules;
+            up_front.extend(
+                modules
+                    .iter()
+                    .filter(|m| m.contains("krate:server-island/"))
+                    .cloned(),
+            );
+        }
+        let lazy = matches!(page, "own-lazy" | "idle");
+        assert_eq!(
+            up_front.len(),
+            if lazy { 0 } else { islands },
+            "{page}: {up_front:?}"
+        );
+    }
+}
+
+#[test]
+fn lazy_code_of_islands_loads_in_the_browser_when_it_is_used() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (_dir, cfg) = heavy_site("async-islands-heavy-browser");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let stage = [
+        serde_json::json!({ "click": "#stage" }),
+        serde_json::json!({ "text": "#stage", "is": "stage 1" }),
+        serde_json::json!({ "click": "section .open" }),
+        serde_json::json!({ "text": "section .open", "is": "open yes" }),
+        serde_json::json!({ "wait": "#canvas" }),
+    ];
+    let canvas = [
+        serde_json::json!({ "until": "document.querySelector('#canvas')?.textContent === 'canvas 0'" }),
+        serde_json::json!({ "until": "(document.querySelector('#canvas').click(), document.querySelector('#canvas').textContent !== 'canvas 0')" }),
+    ];
+    let steps = |parts: &[&[serde_json::Value]]| parts.concat();
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([
+            { "path": "/lazy/", "steps": steps(&[&stage, &canvas]) },
+            { "path": "/package/", "steps": steps(&[&stage, &canvas]) },
+            { "path": "/effect/", "steps": steps(&[&stage, &[serde_json::json!({ "until": "document.querySelector('#canvas').textContent === 'HEAVY_CANVAS'" })]]) },
+            { "path": "/both/", "steps": steps(&[&stage, &canvas, &[
+                serde_json::json!({ "click": "#own .open" }),
+                serde_json::json!({ "text": "#own .open", "is": "open yes" })
+            ]]) },
+            { "path": "/own-lazy/", "steps": steps(&[&canvas]) },
+            { "path": "/idle/", "steps": steps(&[&canvas]) }
+        ]),
+    );
+    assert_clean(&r);
+}
+
+/// An island that cannot be bundled for the server is left to the browser,
+/// with a warning; the others keep their HTML, on its page and elsewhere.
+#[test]
+fn an_island_the_server_cannot_bundle_leaves_the_others_their_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-left-out");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    for (name, import) in [
+        ("Good", "useState"),
+        ("Fine", "useState"),
+        ("Bad", "useState, createRef"),
+    ] {
+        let extra = if name == "Bad" {
+            "const r = createRef();"
+        } else {
+            ""
+        };
+        write(
+            root,
+            &format!("src/ui/{name}.tsx"),
+            &format!(
+                "import {{ {import} }} from 'react';\n{extra}\nexport function {name}() {{ const [n, setN] = useState(0); return <button onClick={{() => setN(n + 1)}}>{name} {{n}}</button>; }}\n"
+            ),
+        );
+    }
+    let page = |names: &[&str]| {
+        let mut out = String::new();
+        for n in names {
+            out.push_str(&format!("import {{ {n} }} from '../ui/{n}';\n"));
+        }
+        let tags: String = names.iter().map(|n| format!("<{n} />")).collect();
+        format!(
+            "{out}export const dynamic = 'force-dynamic';\nexport default async function P() {{ return <main>{tags}</main>; }}\n"
+        )
+    };
+    write(root, "src/pages/index.tsx", &page(&["Good", "Bad", "Fine"]));
+    write(root, "src/pages/other.tsx", &page(&["Fine"]));
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let found: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8008")
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", out.diagnostics);
+    let d = found[0];
+    assert!(
+        d.is_warning() && d.file.ends_with("index.tsx") && d.line == 5,
+        "{d:#?}"
+    );
+    assert!(
+        d.message.contains("Bad.tsx") && d.message.contains("createRef"),
+        "{d:#?}"
+    );
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/");
+    assert!(
+        html.contains(">Good 0</button>") && html.contains(">Fine 0</button>"),
+        "{html}"
+    );
+    assert!(!html.contains("Bad 0"), "{html}");
+    assert!(render("/other/").contains(">Fine 0</button>"));
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// Library components in a page rendered per request: the attributes of a
+/// table head and the query of the pagination links are in the HTML, and
+/// initials need no script.
+#[test]
+fn library_components_are_complete_in_the_server_html() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = site("async-islands-library");
+    let root = &cfg.root;
+    std::fs::remove_dir_all(root.join("src/pages")).unwrap();
+    // A copy, as an install makes it: its modules are below node_modules.
+    copy_dir(
+        &repo().join("packages/components/src"),
+        &root.join("node_modules/@krate/components/src"),
+    );
+    std::fs::copy(
+        repo().join("packages/components/package.json"),
+        root.join("node_modules/@krate/components/package.json"),
+    )
+    .unwrap();
+    write(
+        root,
+        "src/pages/list.tsx",
+        "import { Avatar, LinkButton, Pagination, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><LinkButton variant=\"outline\" href=\"/a\">Go</LinkButton><Table><Table.Header><Table.Row data-id=\"7\"><Table.Head aria-sort=\"ascending\" className=\"wide\">Name</Table.Head></Table.Row></Table.Header></Table><Pagination page={2} total={5} /></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/plain.tsx",
+        "import { Avatar, Table } from '@krate/components';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main><Avatar fallback=\"AB\" /><Table><Table.Body><Table.Row><Table.Cell>x</Table.Cell></Table.Row></Table.Body></Table></main>; }\n",
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let render = |route: &str| {
+        let bundle = out
+            .server_bundles
+            .iter()
+            .find(|b| b.route == route)
+            .unwrap();
+        let run = std::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(format!(
+                "const m = await import({:?}); const {{ AsyncLocalStorage }} = await import('node:async_hooks'); const store = globalThis[Symbol.for('krate.request.store')] ??= new AsyncLocalStorage(); const searchParams = {{ q: 'a b', page: '2', sort: 'name' }}; process.stdout.write(await store.run({{ url: '/list/?q=a%20b&page=2&sort=name', headers: new Headers(), cookies: new Map(), params: {{}}, searchParams }}, () => m.render({{ searchParams }})));",
+                krate_diag::paths::file_url(cfg.out_dir.join(&bundle.file))
+            ))
+            .current_dir(root)
+            .output()
+            .expect("node");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+    let html = render("/list/");
+    for part in [
+        "aria-sort=\"ascending\"",
+        "krate-table-head wide",
+        "data-id=\"7\"",
+        "krate-link-button-outline",
+        "krate-avatar-fallback\">AB<",
+        "q=a+b&amp;sort=name&amp;page=3",
+    ] {
+        assert!(html.contains(part), "no {part}: {html}");
+    }
+    let plain = render("/plain/");
+    assert!(
+        plain.contains(">AB<") && !plain.contains("krate-island"),
+        "{plain}"
+    );
+}
+
+/// What the compiler cannot make an island is reported, with the place.
+#[test]
+fn client_components_that_are_no_island_are_reported() {
+    if !ready() {
+        return;
+    }
+    let (_dir, cfg) = direct_site("async-islands-reported");
+    let root = &cfg.root;
+    write(
+        root,
+        "src/ui/odd.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export function Odd() { return <p>odd</p>; }
+function Part() { const [n, setN] = createSignal(0); return <button onClick={() => setN(n() + 1)}>{n()}</button>; }
+Odd.Part = [Part][0];
+"#,
+    );
+    let page = |head: &str, body: &str| {
+        format!(
+            "import {{ Theme, Panel }} from '@krate/kit';\nimport {{ Odd }} from '../ui/odd';\n{head}\nfunction Row({{ as: Tag }}: any) {{ return <Tag id=\"row\" />; }}\nexport const dynamic = 'force-static';\nexport default async function Page() {{\n  const wide = await Promise.resolve(true);\n  {body}\n}}\n"
+        )
+    };
+    // Once each, as `krate build` prints them.
+    let reported = |text: String| -> Vec<(String, i64)> {
+        write(root, "src/pages/index.tsx", &text);
+        let diagnostics = match build(&cfg) {
+            Ok(out) => out.diagnostics,
+            Err(e) => e,
+        };
+        let mut found: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.code.as_str() == "KR7110")
+            .inspect(|d| assert!(d.is_warning() && d.hint.contains("use client"), "{d:#?}"))
+            .map(|d| (d.message.split(" needs").next().unwrap().to_owned(), d.line))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    let one = |name: &str, line: i64| vec![(name.to_owned(), line)];
+    assert_eq!(
+        reported(page(
+            "",
+            "const Tag = wide ? Theme : Row; return <main><Tag id=\"x\" /></main>;"
+        )),
+        one("Theme", 8)
+    );
+    assert_eq!(
+        reported(page("", "return <main><Row as={Panel.Trigger} /></main>;")),
+        one("Panel.Trigger", 8)
+    );
+    assert_eq!(
+        reported(page(
+            "const tags = { theme: Theme };",
+            "const Tag = tags.theme; return <main><Tag id=\"x\" /></main>;"
+        )),
+        one("Theme", 8)
+    );
+    assert_eq!(
+        reported(page("", "return <main><Odd.Part /></main>;")),
+        one("<Odd.Part>", 8)
+    );
+    assert_eq!(
+        reported(page(
+            "",
+            "return <main><button onClick={() => {}}>x</button></main>;"
+        )),
+        one("onClick on <button>", 8)
+    );
+    assert_eq!(
+        reported(page(
+            "",
+            "return <main>{[1].map((n) => <Panel><i onInput={() => n}>x</i></Panel>)}</main>;"
+        )),
+        one("onInput on <i>", 8)
+    );
+    assert_eq!(
+        reported(page(
+            "",
+            "const { Theme: T } = await import('@krate/kit'); return <main><T id=\"x\" /></main>;"
+        )),
+        one("\"@krate/kit\"", 8)
+    );
+    assert_eq!(
+        reported(page(
+            "import { useState } from 'react';\nfunction Own() { const [n, setN] = useState(0); return <button onClick={() => setN(n + 1)}>{n}</button>; }",
+            "return <main><Own /></main>;"
+        )),
+        one("Own", 4)
+    );
+    // A layout that is alive on static pages, once for all its async pages.
+    write(
+        root,
+        "src/pages/sub/_layout.tsx",
+        r#"import { useState } from 'react';
+export default function Menu({ children }: any) { const [open, setOpen] = useState(false); return <div><button onClick={() => setOpen(!open)}>menu</button>{open ? <i>open</i> : null}{children}</div>; }
+"#,
+    );
+    let plain = "export const dynamic = 'force-static';\nexport default async function Page() { return <p>x</p>; }\n";
+    write(root, "src/pages/sub/one.tsx", plain);
+    write(root, "src/pages/sub/two.tsx", plain);
+    assert_eq!(reported(page("", "return <main />;")), one("The layout", 2));
+    std::fs::remove_dir_all(root.join("src/pages/sub")).unwrap();
+    // Code of an island is the browser's.
+    write(
+        root,
+        "src/ui/own.tsx",
+        r#"import { useState } from 'react';
+import { Theme } from '@krate/kit';
+export function Own() { const [n, setN] = useState(0); const Tag = n > 1 ? Theme : 'p'; return <button onClick={() => setN(n + 1)}><Tag>{n}</Tag></button>; }
+"#,
+    );
+    assert_eq!(
+        reported(page(
+            "import { Own } from '../ui/own';",
+            "return <main><Own /></main>;"
+        )),
+        vec![]
+    );
+    assert_eq!(
+        reported(page(
+            "",
+            "return <main><Odd /><Theme id=\"x\" /><Panel /></main>;"
+        )),
+        vec![]
+    );
 }

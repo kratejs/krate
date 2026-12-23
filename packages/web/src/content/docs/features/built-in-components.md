@@ -156,8 +156,8 @@ Inline CSS is captured into `<head>`.
   `target="_blank"` auto-adds `rel="noopener noreferrer"`.
 - **Attributes** - `className` (-> `class`), `target`, `rel`, `title`, `id`,
   `aria-label`, and other static attributes are forwarded.
-- **Active link** - after navigation, the link matching the current path gets
-  `aria-current="page"`.
+- **Active link** - the link to the current page gets `aria-current="page"`, in the
+  HTML, after a navigation and when it appears later.
 
 ## `<Icon>`
 
@@ -193,6 +193,19 @@ Inline CSS is captured into `<head>`.
 - An icon that is not in `icons/` and cannot be fetched fails the build with
   [KR8840](/docs/reference/diagnostics/) and the file and line of the `<Icon>`.
   Nothing about the failure is written into the page.
+- The browser gets only the icons its own code can render: a name written on
+  the tag ships with the component that has the tag, and an icon of a server
+  component ships none. Where a client component computes the name, the page's
+  script has the icons that tag rendered at build time and those named by the
+  rule for computed names below.
+- On pages rendered per request the icons are part of the server bundle, so
+  no request waits for the API. The build collects the names written on the tags, and
+  for a computed name (`<Icon name={item.icon} />`) the strings the code writes
+  under the same name: `icon: "lucide:home"`, `<Row icon="lucide:home" />`,
+  `const icon = "lucide:home"`. A name that only exists at request time, such as
+  one from a database, renders an empty `<span>` and is reported in the server's log;
+  list the possible names in the code (`const icon = { a: "lucide:home" }`,
+  then `<Icon name={icon[row.kind]} />`).
 
 ## `<Image>`
 

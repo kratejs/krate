@@ -61,8 +61,14 @@ fn hydration_keeps_built_images_and_icons() {
     );
     write(
         root,
+        "icons/third.svg",
+        r#"<svg><ellipse cx="4" cy="4" rx="3" ry="2"/></svg>"#,
+    );
+    write(
+        root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
+const GLYPHS = { a: "first", b: "second", c: "third" };
 export default function Page() {
   const [n, setN] = createSignal(0);
   return (
@@ -74,6 +80,7 @@ export default function Page() {
         <Image src={n() ? "/hero.png?v=2" : "/hero.png"} width={400} alt="live" />
         <Icon name={n() ? "second" : "first"} class="live" size={20+n()} />
         {n() > 0 && <Icon name="first" class="mounted" />}
+        <Icon name={GLYPHS["abc"[n()]]} class="named" />
         <SyntaxHighlight lang="ts">{'  const a = ' + n() + '  '}</SyntaxHighlight>
       </section>
       <button id="b" onClick={() => setN(n() + 1)}>{n()}</button>
@@ -112,7 +119,8 @@ export default function Page() {
             "22",
             "/hero.png?v=2",
             "const a = 2",
-            "language-ts"
+            "language-ts",
+            true
         ]),
         "{v}"
     );

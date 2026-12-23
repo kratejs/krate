@@ -6,8 +6,10 @@
 //! itself. Rules of hooks make the hoist safe: a hook call is
 //! unconditional and runs once per render either way.
 //!
-//! A custom hook is a `useX` function of the module or an import from a
-//! local module (a package's hooks are not compiled to getters).
+//! A custom hook is a `useX` function of the module or an imported one that
+//! is compiled as the module is (a package's hooks give no getters).
+
+use std::collections::BTreeMap;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -19,7 +21,13 @@ use oxc_span::{GetSpan, SourceType, Span};
 use crate::islands::apply_edits;
 
 /// The module with its inline custom hook calls hoisted, or None.
-pub fn lower(path: &str, source: &str) -> Option<String> {
+/// `imported` gives the imported hooks (see
+/// [`krate_renderer::client::ResolvedImports`]).
+pub fn lower(
+    path: &str,
+    source: &str,
+    imported: &dyn Fn(&str) -> BTreeMap<String, usize>,
+) -> Option<String> {
     if !source.contains("use") || !source.contains("return") {
         return None;
     }
@@ -35,24 +43,10 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
     let program = ret.program;
     let semantic = SemanticBuilder::new().build(&program).semantic;
     let scoping = semantic.scoping();
-    let mut local_imports = Vec::new();
-    for stmt in &program.body {
-        if let Statement::ImportDeclaration(d) = stmt
-            && d.source
-                .value
-                .as_str()
-                .is_some_and(krate_diag::paths::is_path_specifier)
-        {
-            for spec in d.specifiers.iter().flatten() {
-                if let Some(sym) = spec.local().symbol_id.get() {
-                    local_imports.push(sym);
-                }
-            }
-        }
-    }
+    let imported = imported(source);
     let mut v = Hoist {
         scoping,
-        local_imports: &local_imports,
+        imported: &imported,
         source,
         edits: Vec::new(),
         n: 0,
@@ -70,7 +64,7 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
 
 struct Hoist<'s> {
     scoping: &'s Scoping,
-    local_imports: &'s [oxc_syntax::symbol::SymbolId],
+    imported: &'s BTreeMap<String, usize>,
     source: &'s str,
     edits: Vec<(Span, String)>,
     n: usize,
@@ -88,24 +82,29 @@ fn is_component_name(n: &str) -> bool {
 
 impl Hoist<'_> {
     fn custom_hook(&self, call: &CallExpression<'_>) -> bool {
-        let Expression::Identifier(id) = call.callee.without_parentheses() else {
-            return false;
+        let (id, name) = match call.callee.without_parentheses() {
+            Expression::Identifier(id) => (id, id.name.to_string()),
+            // `cart.useCart()` of a namespace import.
+            Expression::StaticMemberExpression(m) => {
+                let Expression::Identifier(ns) = m.object.without_parentheses() else {
+                    return false;
+                };
+                (ns, format!("{}.{}", ns.name, m.property.name))
+            }
+            _ => return false,
         };
-        if !is_hook_name(id.name.as_str()) {
-            return false;
-        }
-        let Some(sym) = id
+        let Some(flags) = id
             .reference_id
             .get()
             .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            .map(|s| self.scoping.symbol_flags(s))
         else {
             return false;
         };
-        self.local_imports.contains(&sym)
-            || self
-                .scoping
-                .symbol_flags(sym)
-                .contains(oxc_syntax::symbol::SymbolFlags::Function)
+        if flags.contains(oxc_syntax::symbol::SymbolFlags::Import) {
+            return self.imported.contains_key(&name);
+        }
+        is_hook_name(&name) && flags.contains(oxc_syntax::symbol::SymbolFlags::Function)
     }
 
     /// Hoists the inline custom hook calls of the top-level returns of a
@@ -201,7 +200,8 @@ mod tests {
     #[test]
     fn inline_custom_hooks_are_hoisted() {
         let src = "import { useCount } from './count';\nimport { useState } from 'react';\nexport function Reader() {\n  const [a] = useState(0);\n  return <span onClick={() => useCount()}>{useCount().n}{a}</span>;\n}\n";
-        let out = lower("a.tsx", src).unwrap();
+        let hooks = |_: &str| BTreeMap::from([("useCount".to_owned(), 0)]);
+        let out = lower("a.tsx", src, &hooks).unwrap();
         assert!(
             out.contains("  const __krateHook0 = useCount(); return <span onClick={() => useCount()}>{__krateHook0.n}{a}</span>;"),
             "{out}"
@@ -212,6 +212,6 @@ mod tests {
     #[test]
     fn package_hooks_and_plain_functions_stay() {
         let src = "import { useThing } from 'pkg';\nfunction helper() { return useThing().x; }\nexport function A() { return <b>{useThing().x}</b>; }\n";
-        assert!(lower("a.tsx", src).is_none());
+        assert!(lower("a.tsx", src, &|_| BTreeMap::new()).is_none());
     }
 }

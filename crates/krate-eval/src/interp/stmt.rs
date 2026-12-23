@@ -222,23 +222,57 @@ impl<'a> Evaluator<'a, '_> {
         }
         for decl in &d.declarations {
             self.tick(1)?;
-            let v = match &decl.init {
-                Some(init) => match &decl.id {
-                    BindingPattern::BindingIdentifier(id) => {
-                        self.eval_named(init, env, id.name.as_str().into())?
+            let pending = self.pending_reads;
+            let mut unknown = false;
+            let done = self.exec_declarator(decl, d.kind, env, &mut unknown);
+            if self.pending_reads == pending {
+                done?;
+                continue;
+            }
+            let ids = decl.id.get_binding_identifiers();
+            match done {
+                Err(Abort::Throw(_)) => {
+                    for id in &ids {
+                        self.init_binding(id, Value::Unknown, env)?;
                     }
-                    _ => self.eval_expr(init, env)?,
-                },
-                None => {
-                    if d.kind == VariableDeclarationKind::Var {
+                }
+                done => {
+                    done?;
+                    if !unknown {
                         continue;
                     }
-                    Value::Undefined
                 }
-            };
-            self.bind_pattern(&decl.id, v, env)?;
+            }
+            let module = self.cur;
+            self.pending_bindings.extend(
+                ids.iter()
+                    .filter_map(|id| Some((module, id.symbol_id.get()?))),
+            );
         }
         Ok(())
+    }
+
+    /// Runs one declaration; `unknown` tells whether its value has unknown
+    /// parts.
+    fn exec_declarator(
+        &mut self,
+        decl: &'a VariableDeclarator<'a>,
+        kind: VariableDeclarationKind,
+        env: &Env<'a>,
+        unknown: &mut bool,
+    ) -> R<'a, ()> {
+        let v = match &decl.init {
+            Some(init) => match &decl.id {
+                BindingPattern::BindingIdentifier(id) => {
+                    self.eval_named(init, env, id.name.as_str().into())?
+                }
+                _ => self.eval_expr(init, env)?,
+            },
+            None if kind == VariableDeclarationKind::Var => return Ok(()),
+            None => Value::Undefined,
+        };
+        *unknown = v.contains_unknown();
+        self.bind_pattern(&decl.id, v, env)
     }
 
     fn copy_scope(&mut self, env: &Env<'a>) -> Env<'a> {
@@ -436,6 +470,8 @@ impl<'a> Evaluator<'a, '_> {
             if let Some(test) = &case.test {
                 let t = self.eval_expr(test, &inner)?;
                 self.known(&t)?;
+                self.examine(&d);
+                self.examine(&t);
                 if d.strict_equals(&t) {
                     start = Some(i);
                     break;

@@ -60,10 +60,15 @@ pub struct AppConfig {
     pub runtime_dist: PathBuf,
     pub minify: bool,
     pub spa: bool,
+    /// Middleware, redirects or rewrites may answer another query of a
+    /// page's URL differently, so the client router asks the server.
+    pub url_rules: bool,
     /// `react.islands`: packages that run on real React.
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
     pub server_bundles: bool,
+    /// The output goes to a host that runs no code of the site.
+    pub static_host: bool,
     /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
@@ -168,8 +173,10 @@ impl AppConfig {
             root,
             minify: true,
             spa: true,
+            url_rules: false,
             react_islands: Vec::new(),
             server_bundles: true,
+            static_host: false,
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
@@ -213,6 +220,15 @@ impl AppConfig {
     }
 }
 
+/// An `error.tsx` around a page: a boundary for what is thrown below it in
+/// the browser (see `js/error-boundary.js`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ErrorBoundary {
+    /// How many of the page's layouts are around it.
+    pub layouts: usize,
+    pub source: PathBuf,
+}
+
 /// A page of the app.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Page {
@@ -223,6 +239,9 @@ pub struct Page {
     pub source: PathBuf,
     /// Layout modules, outermost first.
     pub layouts: Vec<PathBuf>,
+    /// The error boundaries around it, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorBoundary>,
     /// The HTML file, relative to the output directory.
     pub html_file: String,
     /// The props the page component is rendered with, as a JSON object
@@ -235,6 +254,23 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page of an `error.tsx`. The server renders it without `reset`
+    /// and `retry`: in the browser they reload the page.
+    pub(crate) fn is_error_page(&self) -> bool {
+        Path::new(&self.html_file)
+            .file_name()
+            .is_some_and(|f| f == "500.html")
+    }
+
+    /// The attributes a page gets besides its props.
+    pub(crate) fn handlers(&self) -> &'static str {
+        if self.is_error_page() {
+            " reset={() => location.reload()} retry={() => location.reload()}"
+        } else {
+            ""
+        }
+    }
+
     /// An error page (`404.html`, `docs/500.html`): it answers URLs that
     /// match no route, so no link is the current page on it.
     pub fn is_status_page(&self) -> bool {
@@ -260,6 +296,16 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
     /// Sanitized SVG for icons that can mount in the browser.
     fn client_icon(&self, _name: &str) -> Option<serde_json::Value> {
         None
+    }
+
+    /// An icon for the server bundle of `pages` (see the `server_icons`
+    /// module): Ok(None) without icons, Err when it does not exist.
+    fn server_icon(
+        &self,
+        _pages: &[&Page],
+        _name: &str,
+    ) -> Result<Option<crate::ServerIcon>, String> {
+        Ok(None)
     }
 
     /// Take responsibility for a final, minified document in this generation.
@@ -391,6 +437,7 @@ pub fn discover_pages(pages_dir: &Path) -> (Vec<Page>, Vec<PathBuf>) {
             slug,
             source: f,
             layouts,
+            errors: Vec::new(),
             html_file,
             props: None,
             pattern: None,
@@ -435,6 +482,9 @@ pub struct IslandUse {
     /// waits with, as templates.
     #[serde(default)]
     pub waiting: Option<String>,
+    /// Only an error page of the page renders it.
+    #[serde(default)]
+    pub on_error: bool,
 }
 
 /// A page after compilation, before bundling.
@@ -450,8 +500,8 @@ pub struct CompiledPage {
     /// layouts', innermost first.
     pub heads: Vec<String>,
     pub ids: Option<Vec<String>>,
-    /// Icon names resolved through props during server rendering.
-    pub rendered_icons: BTreeSet<String>,
+    /// The icons the page's HTML has: the module of the tag, and the name.
+    pub rendered_icons: BTreeSet<(String, String)>,
     /// Project modules the page reaches through Krate code.
     pub modules: Vec<String>,
     pub islands: Vec<IslandUse>,
@@ -477,6 +527,9 @@ pub struct CompiledPage {
     /// For each layout: it takes its children as its parameter
     /// (`function Layout(children)`).
     pub layout_children: Vec<bool>,
+    /// For each layout: it gets a `params` prop
+    /// ([`krate_ir::layout_takes_params`]).
+    pub layout_params: Vec<bool>,
     pub diagnostics: Vec<Diagnostic>,
     /// The stylesheet of the CSS scopes whose parts are in other
     /// components, and whether they need the keyboard and ARIA enhancer.
@@ -509,6 +562,10 @@ pub struct CompiledPage {
     /// A module the page keeps has CSS signal styles.
     #[serde(default)]
     pub signal_styles: bool,
+    /// The page's error boundaries, when it has code that can throw in the
+    /// browser (see [`Page::errors`]).
+    #[serde(default)]
+    pub errors: Vec<ErrorBoundary>,
 }
 
 impl CompiledPage {
@@ -562,6 +619,7 @@ fn settle(c: &mut CompiledPage, shared: &mut BTreeSet<String>) -> String {
     c.ids = None;
     c.rendered_icons = BTreeSet::new();
     c.layout_children = Vec::new();
+    c.layout_params = Vec::new();
     c.body.shrink_to_fit();
     own
 }
@@ -712,17 +770,30 @@ impl SourceLoader for KrateLoader<'_> {
             return Some(crate::client::stylesheet_module(&sheet));
         }
         if path.ends_with(".json") {
-            let text = std::fs::read_to_string(path).ok()?;
-            // Only well-formed JSON becomes a module (its default export).
-            serde_json::from_str::<serde_json::Value>(&text).ok()?;
-            let literal = serde_json::to_string(&text).ok()?;
-            return Some(format!("export default JSON.parse({literal});\n"));
+            return json_module(&std::fs::read_to_string(path).ok()?);
         }
         self.compiler
             .read(path)
             .ok()
             .map(|source| self.compiler.prepare(path, source))
     }
+}
+
+/// The module of a JSON file: its value as the default export, and the keys
+/// of an object by name. None when it is not well-formed JSON.
+fn json_module(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let literal = serde_json::to_string(text).ok()?;
+    let mut out = format!("const data = JSON.parse({literal});\nexport default data;\n");
+    for (i, (key, _)) in value.as_object().into_iter().flatten().enumerate() {
+        if key != "default" && oxc_syntax::identifier::is_identifier_name(key) {
+            out.push_str(&format!(
+                "const v{i} = data.{key};\nexport {{ v{i} as {key} }};\n"
+            ));
+        }
+    }
+    Some(out)
 }
 
 /// Builds the app: compiles, bundles and writes it to `cfg.out_dir`, as
@@ -761,6 +832,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .map(|p| Page {
                 source: one(&p.source),
                 layouts: p.layouts.iter().map(one).collect(),
+                errors: p
+                    .errors
+                    .iter()
+                    .map(|e| ErrorBoundary {
+                        source: one(&e.source),
+                        ..e.clone()
+                    })
+                    .collect(),
                 ..p.clone()
             })
             .collect();
@@ -807,13 +886,20 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
                 .with_sources(cfg.module_source.clone())
                 .with_actions(cfg.actions.clone(), action_runtime(cfg))
+                .with_root(&cfg.root)
                 .with_source_memo(),
         ),
     };
     // Pages and layouts run on the Krate runtime whatever they import.
     let entries: BTreeSet<String> = pages
         .iter()
-        .flat_map(|p| p.layouts.iter().chain(std::iter::once(&p.source)))
+        .flat_map(|p| {
+            let errors = p.errors.iter().map(|e| &e.source);
+            p.layouts
+                .iter()
+                .chain(std::iter::once(&p.source))
+                .chain(errors)
+        })
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let compiler = Arc::new(
@@ -861,6 +947,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let mut shared_modules: BTreeSet<String> = BTreeSet::new();
     let mut settled: BTreeSet<String> = BTreeSet::new();
     let mut t_meta_elapsed = Duration::ZERO;
+    let doing = krate_diag::progress::phase("pages", Some(pages.len()));
     for window in pages.chunks(PAGE_WINDOW) {
         let meta_flags = std::sync::Mutex::new(BTreeMap::new());
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -879,6 +966,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                             done = true;
                             break;
                         };
+                        let _item = doing.item(&p.route);
                         let item = if let Some(hit) = cfg.cache.as_ref().and_then(|c| c.page(p)) {
                             (hit, true)
                         } else {
@@ -976,6 +1064,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         }
         compiled.extend(part);
     }
+    drop(doing);
+    let doing = krate_diag::progress::phase("shared modules", None);
     // A settled page's module that another page imports is part of that
     // page's code: compile it again if it was released before or after.
     shared_modules.extend(compiled.iter().flat_map(|c| &c.modules).cloned());
@@ -996,11 +1086,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let cache_misses = compiled.len() - cache_hits;
     // Async pages rendered at build time, with their islands' props.
     let t_prerender = Instant::now();
+    drop(doing);
+    let doing = compiled
+        .iter()
+        .any(|c| c.server_islands.is_some())
+        .then(|| krate_diag::progress::phase("async pages", None));
     let krate_islands =
         crate::server_islands::prerender(cfg, &mut compiled, bundler, &tiers, &compiler, &ctx);
     let t_prerender_elapsed = t_prerender.elapsed();
+    drop(doing);
     if std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty()) {
-        eprintln!(
+        krate_diag::errln!(
             "  [compile breakdown] pages={t_pages_done:.1?} meta_batch={t_meta_elapsed:.1?} precompile={t_pre_elapsed:.1?} prerender={t_prerender_elapsed:.1?}"
         );
     }
@@ -1034,37 +1130,41 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let t_srv = Instant::now();
             let srv_bundles_handle = scope.spawn(|| {
                 if cfg.server_bundles {
+                    let _doing = krate_diag::progress::phase("server code", None);
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
                 } else {
-                    Ok(Vec::new())
+                    Ok(Default::default())
                 }
             });
             let srv_routes_handle = scope.spawn(|| {
+                let _doing = (!cfg.server_routes.api.is_empty())
+                    .then(|| krate_diag::progress::phase("API routes", None));
                 crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)
             });
 
             // Island bundle: both tiers in one, so modules without React are
             // shared by both kinds of island.
             let t1 = Instant::now();
-    let users: Vec<&CompiledPage> = compiled
-        .iter()
-        .filter(|c| c.islands.iter().any(|u| u.island.tier != Tier::Krate))
-        .collect();
-    let island_out = if users.is_empty() {
-        None
-    } else {
-        let mut req = island_request(cfg, &users, &compiler, &tiers);
-        req.resolve_hook = Some(Arc::new(AliasHook::new(tiers.clone())));
-        let out = bundle_cached(cfg, "islands", &req, bundler, &compiler)?;
-        // react-reconciler outside the React context: a package pulled it
-        // into a Preact island.
-        if let Some(m) = out.files.iter().flat_map(|f| f.modules.iter()).find(|m| {
-            m.replace('\\', "/")
+            let users: Vec<&CompiledPage> = compiled
+                .iter()
+                .filter(|c| c.islands.iter().any(|u| u.island.tier != Tier::Krate))
+                .collect();
+            let island_out = if users.is_empty() {
+                None
+            } else {
+                let _doing = krate_diag::progress::phase("island bundle", None);
+                let mut req = island_request(cfg, &users, &compiler, &tiers);
+                req.resolve_hook = Some(Arc::new(AliasHook::new(tiers.clone())));
+                let out = bundle_cached(cfg, "islands", &req, bundler, &compiler)?;
+                // react-reconciler outside the React context: a package pulled it
+                // into a Preact island.
+                if let Some(m) = out.files.iter().flat_map(|f| f.modules.iter()).find(|m| {
+                    m.replace('\\', "/")
                         .contains("/node_modules/react-reconciler/")
-                && !m.contains("?krate-ctx=react")
-                && tiers.reaches_react(m)
-        }) {
-            return Err(vec![
+                        && !m.contains("?krate-ctx=react")
+                        && tiers.reaches_react(m)
+                }) {
+                    return Err(vec![
                 Diagnostic::error(format!(
                     "a Preact island pulls in react-reconciler ({m}), which needs real React"
                 ))
@@ -1073,143 +1173,144 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     "list the package that uses it in krate.config.ts: react: { islands: [\"package-name\"] }",
                 ),
             ]);
-        }
-        diagnostics.extend(out.warnings.iter().cloned());
-        Some(out)
-    };
-    // Server-rendered islands: the Preact and the real React render run
-    // side by side (their keys are distinct).
-    let mut client_only_islands = Vec::new();
-    let ssr = if cfg.island_ssr {
-        let (preact, react) = std::thread::scope(|s| {
-            let react = s.spawn(|| {
-                crate::react_ssr::render_react_islands(cfg, &compiled, bundler, &tiers, &compiler)
-            });
-            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers);
-            (
-                preact,
-                react.join().expect("the React island render panicked"),
-            )
-        });
-        let mut html = match preact {
-            Ok(r) => {
-                diagnostics.extend(r.warnings);
-                r.html
-            }
-            Err(w) => {
-                diagnostics.extend(w);
+                }
+                diagnostics.extend(out.warnings.iter().cloned());
+                Some(out)
+            };
+            // Server-rendered islands: the Preact and the real React render run
+            // side by side (their keys are distinct).
+            let mut client_only_islands = Vec::new();
+            let ssr = if cfg.island_ssr {
+                let _doing = (!users.is_empty())
+                    .then(|| krate_diag::progress::phase("island rendering", None));
+                let (preact, react) = std::thread::scope(|s| {
+                    let react = s.spawn(|| {
+                        crate::react_ssr::render_react_islands(
+                            cfg, &compiled, bundler, &tiers, &compiler,
+                        )
+                    });
+                    let preact =
+                        crate::ssr::render_islands(cfg, &compiled, bundler, &tiers, &compiler);
+                    (
+                        preact,
+                        react.join().expect("the React island render panicked"),
+                    )
+                });
+                let mut html = match preact {
+                    Ok(r) => {
+                        diagnostics.extend(r.warnings);
+                        r.html
+                    }
+                    Err(w) => {
+                        diagnostics.extend(w);
+                        BTreeMap::new()
+                    }
+                };
+                html.extend(react.html.html);
+                diagnostics.extend(react.html.warnings);
+                client_only_islands = react.client_only;
+                html
+            } else {
                 BTreeMap::new()
-            }
-        };
-        html.extend(react.html.html);
-        diagnostics.extend(react.html.warnings);
-        client_only_islands = react.client_only;
-        html
-    } else {
-        BTreeMap::new()
-    };
-    let mut ssr = ssr;
-    ssr.extend(krate_islands);
-    timings.push(("islands", t1.elapsed()));
+            };
+            let mut ssr = ssr;
+            ssr.extend(krate_islands);
+            timings.push(("islands", t1.elapsed()));
 
-    // The Krate client bundle.
-    let t2 = Instant::now();
-    let any_islands = compiled.iter().any(|c| !c.islands.is_empty());
-    let compiled_modules = compiler.compiled();
-    // The island entry of an async page also gives a Krate island in a
-    // Preact island's slot that island's context (provide, createSignal).
-    let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
-    let usage = runtime_usage(
-        compiled_modules.values().map(|m| &m.client),
-        if server_islands {
-            &[
-                "hydrateRoot",
-                "el",
-                "krateHydrateIds",
-                "provide",
-                "createSignal",
-            ]
-        } else {
-            &["hydrateRoot", "el", "krateHydrateIds"]
-        },
-        any_islands,
-    );
-    // The dev server builds pages one at a time: numbers would repeat
-    // across them, so it keeps the long names.
-    let names = Arc::new(if cfg.runtime_url.is_some() {
-        crate::scope_names::ScopeNames::default()
-    } else {
-        scope_names(&compiled, &compiler)
-    });
-    let (mut prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
-    if let Some(hooks) = &cfg.hooks {
-        let icons: BTreeSet<_> = compiled_modules
-            .values()
-            .flat_map(|m| &m.client.icon_names)
-            .chain(
-                compiled
-                    .iter()
-                    .filter(|c| ships_entry(c))
-                    .flat_map(|c| &c.rendered_icons),
-            )
-            .collect();
-        for name in icons {
-            if let Some(icon) = hooks.client_icon(name) {
-                prelude.push_str(&format!(
-                    "\niconAssets.set({}, {icon});",
-                    serde_json::json!(name)
-                ));
+            // The Krate client bundle.
+            let t2 = Instant::now();
+            let doing = krate_diag::progress::phase("client bundle", None);
+            let any_islands = compiled.iter().any(|c| !c.islands.is_empty());
+            let compiled_modules = compiler.compiled();
+            // The island entry of an async page also gives a Krate island in a
+            // Preact island's slot that island's context (provide, createSignal).
+            let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
+            let usage = runtime_usage(
+                compiled_modules.values().map(|m| &m.client),
+                if server_islands {
+                    &[
+                        "hydrateRoot",
+                        "el",
+                        "krateHydrateIds",
+                        "provide",
+                        "createSignal",
+                    ]
+                } else {
+                    &["hydrateRoot", "el", "krateHydrateIds"]
+                },
+                any_islands,
+            );
+            // The dev server builds pages one at a time: numbers would repeat
+            // across them, so it keeps the long names.
+            let names = Arc::new(if cfg.runtime_url.is_some() {
+                crate::scope_names::ScopeNames::default()
+            } else {
+                scope_names(&compiled, &compiler)
+            });
+            let icons = Arc::new(match &cfg.hooks {
+                Some(hooks) => crate::client_icons::ClientIcons::collect(
+                    &compiled,
+                    &compiled_modules,
+                    &tiers,
+                    &compiler,
+                    hooks.as_ref(),
+                ),
+                None => Default::default(),
+            });
+            let (mut prelude, prelude_names) =
+                krate_renderer::runtime::trimmed_prelude(&usage.names);
+            if let Some(table) = &icons.table {
+                prelude = krate_renderer::client::with_icon_table(&prelude, table);
             }
-        }
-    }
-    let mut usage = usage;
-    usage.names.extend(prelude_names);
-    // A served runtime is whole: every page imports the same modules. The
-    // page's own helpers above stay trimmed.
-    if cfg.runtime_url.is_some() {
-        usage.names.extend(manifest.esm.values().flatten().cloned());
-    }
-    if cfg.spa {
-        usage.names.insert("disposeNode".into());
-    }
-    // Runtime exports a package reads from the global object (an engine
-    // bundled like an npm dependency uses the page's runtime that way).
-    let mut globals: BTreeSet<String> = compiled_modules
-        .values()
-        .flat_map(|m| &m.client.globals)
-        .filter(|n| manifest.module_of(n).is_some())
-        .cloned()
-        .collect();
-    // Renderer children (`sceneChildren`) render the page's components
-    // with the renderer's `h`: the facade's `h` defers to it.
-    if compiled_modules
-        .values()
-        .any(|m| m.client.client.contains("sceneChildren"))
-    {
-        globals.insert("h".into());
-    }
-    usage.names.extend(globals.iter().cloned());
-    compiler.seal_facade(usage.names.clone());
-    // A package that swaps `globalThis.h` (a renderer evaluating its scene
-    // children) gets the elements compiled code creates meanwhile: the
-    // facade's `h` defers to it (see global_runtime).
-    let swaps_h = globals.contains("h");
-    let mut facade_usage = usage.clone();
-    if swaps_h {
-        facade_usage.names.remove("h");
-    }
-    // An older runtime release lacks helpers this compiler's client code
-    // calls: those come from the compatibility module (built on what the
-    // release exports); anything else missing fails the build.
-    let compat_module = crate::runtime_compat::module(&manifest, &cfg.runtime_dist);
-    let facade = match runtime_facade(&facade_usage, &manifest, &cfg.runtime_dist) {
-        Ok(f) => f,
-        Err(missing) => {
-            let (shimmed, rest): (Vec<String>, Vec<String>) = missing
-                .into_iter()
-                .partition(|n| crate::runtime_compat::provides(n) && compat_module.is_some());
-            if !rest.is_empty() {
-                return Err(vec![
+            let mut usage = usage;
+            usage.names.extend(prelude_names);
+            // A served runtime is whole: every page imports the same modules. The
+            // page's own helpers above stay trimmed.
+            if cfg.runtime_url.is_some() {
+                usage.names.extend(manifest.esm.values().flatten().cloned());
+            }
+            if cfg.spa {
+                usage.names.insert("disposeNode".into());
+            }
+            // Runtime exports a package reads from the global object (an engine
+            // bundled like an npm dependency uses the page's runtime that way).
+            let mut globals: BTreeSet<String> = compiled_modules
+                .values()
+                .flat_map(|m| &m.client.globals)
+                .filter(|n| manifest.module_of(n).is_some())
+                .cloned()
+                .collect();
+            // Renderer children (`sceneChildren`) render the page's components
+            // with the renderer's `h`: the facade's `h` defers to it.
+            if compiled_modules
+                .values()
+                .any(|m| m.client.client.contains("sceneChildren"))
+            {
+                globals.insert("h".into());
+            }
+            usage.names.extend(globals.iter().cloned());
+            compiler.seal_facade(usage.names.clone());
+            // A package that swaps `globalThis.h` (a renderer evaluating its scene
+            // children) gets the elements compiled code creates meanwhile: the
+            // facade's `h` defers to it (see global_runtime).
+            let swaps_h = globals.contains("h");
+            let mut facade_usage = usage.clone();
+            if swaps_h {
+                facade_usage.names.remove("h");
+            }
+            // An older runtime release lacks helpers this compiler's client code
+            // calls: those come from the compatibility module (built on what the
+            // release exports); anything else missing fails the build.
+            let compat_module = crate::runtime_compat::module(&manifest, &cfg.runtime_dist);
+            let facade = match runtime_facade(&facade_usage, &manifest, &cfg.runtime_dist) {
+                Ok(f) => f,
+                Err(missing) => {
+                    let (shimmed, rest): (Vec<String>, Vec<String>) =
+                        missing.into_iter().partition(|n| {
+                            crate::runtime_compat::provides(n) && compat_module.is_some()
+                        });
+                    if !rest.is_empty() {
+                        return Err(vec![
                     Diagnostic::error(format!(
                         "the runtime at {} is older than this compiler: it does not export {}",
                         cfg.runtime_dist.display(),
@@ -1219,339 +1320,374 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         "install the @krate/runtime release that matches this compiler, or set KRATE_RUNTIME_DIST to a matching runtime's dist directory",
                     ),
                 ]);
+                    }
+                    let mut usage = facade_usage.clone();
+                    usage.names.retain(|n| !shimmed.contains(n));
+                    let mut f =
+                        runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|m| {
+                            vec![Diagnostic::error(format!(
+                                "runtime exports missing: {}",
+                                m.join(", ")
+                            ))]
+                        })?;
+                    f.push_str(&format!(
+                        "export {{ {} }} from {:?};\n",
+                        shimmed.join(", "),
+                        crate::runtime_compat::SPECIFIER
+                    ));
+                    f
+                }
+            };
+            let facade = facade + &global_runtime(&globals, &manifest, &cfg.runtime_dist);
+            let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
+            req.minify = cfg.minify;
+            crate::actions::add_proxies(&mut req, cfg);
+            let dedup =
+                lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names, &icons);
+            let inner_transform = KrateTransform {
+                compiler: compiler.clone(),
+                names: names.clone(),
+                icons: icons.clone(),
+            };
+            req.transform = if dedup.overrides.is_empty() {
+                Some(Arc::new(inner_transform))
+            } else {
+                Some(Arc::new(lazy_dedup::DedupTransform {
+                    inner: inner_transform,
+                    overrides: dedup.overrides,
+                }))
+            };
+            req.transform_key = format!("{} {}", names.key(), icons.key());
+            req.virtual_modules
+                .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
+            // Only the island entries of async pages read the context registry
+            // (its Provider `value` prop would otherwise keep the form runtime).
+            if server_islands {
+                req.virtual_modules.insert(
+                    crate::context_keys::SPECIFIER.into(),
+                    crate::context_keys::SOURCE.into(),
+                );
             }
-            let mut usage = facade_usage.clone();
-            usage.names.retain(|n| !shimmed.contains(n));
-            let mut f = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|m| {
-                vec![Diagnostic::error(format!(
-                    "runtime exports missing: {}",
-                    m.join(", ")
-                ))]
-            })?;
-            f.push_str(&format!(
-                "export {{ {} }} from {:?};\n",
-                shimmed.join(", "),
-                crate::runtime_compat::SPECIFIER
-            ));
-            f
-        }
-    };
-    let facade = facade + &global_runtime(&globals, &manifest, &cfg.runtime_dist);
-    let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
-    req.minify = cfg.minify;
-    crate::actions::add_proxies(&mut req, cfg);
-    let dedup = lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names);
-    let inner_transform = KrateTransform {
-        compiler: compiler.clone(),
-        names: names.clone(),
-    };
-    req.transform = if dedup.overrides.is_empty() {
-        Some(Arc::new(inner_transform))
-    } else {
-        Some(Arc::new(lazy_dedup::DedupTransform {
-            inner: inner_transform,
-            overrides: dedup.overrides,
-        }))
-    };
-    req.transform_key = names.key();
-    req.virtual_modules
-        .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
-    // Only the island entries of async pages read the context registry
-    // (its Provider `value` prop would otherwise keep the form runtime).
-    if server_islands {
-        req.virtual_modules.insert(
-            crate::context_keys::SPECIFIER.into(),
-            crate::context_keys::SOURCE.into(),
-        );
-    }
-    req.virtual_modules
-        .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
-    if let Some(compat) = &compat_module {
-        req.virtual_modules
-            .insert(crate::runtime_compat::SPECIFIER.into(), compat.clone());
-    }
-    req.virtual_modules
-        .insert("krate:islands".into(), ISLANDS_JS.into());
-    for (id, code) in dedup.shared_modules {
-        req.virtual_modules.insert(id, code);
-    }
-    for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
-        if !dedup.used_lazy_html.contains(id) {
-            continue;
-        }
-        req.virtual_modules.insert(
-            id.clone(),
-            krate_renderer::client::lazy_html_module(&names.apply(html)),
-        );
-    }
-    req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
-    if let Some(url) = &cfg.runtime_url {
-        req.served = vec![(cfg.runtime_dist.clone(), url.clone())];
-    }
-    req.alias = krate_compat_alias();
-    req.define = client_defines(cfg);
-    // Host modules the client code imports: each importer gets one built
-    // for what it and the modules it reaches read, so a page's chunks do
-    // not change when content only other pages read changes. Equal
-    // modules are one (their id is their content's hash).
-    let mut host_ids: BTreeMap<(String, String), String> = BTreeMap::new();
-    if let Some(hosts) = &cfg.hosts {
-        for (path, m) in &compiled_modules {
-            for spec in hosts.specifiers() {
-                let quoted = [format!("\"{spec}\""), format!("'{spec}'")];
-                if !quoted.iter().any(|q| m.client.code.contains(q.as_str())) {
+            req.virtual_modules
+                .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
+            if let Some(compat) = &compat_module {
+                req.virtual_modules
+                    .insert(crate::runtime_compat::SPECIFIER.into(), compat.clone());
+            }
+            req.virtual_modules
+                .insert("krate:islands".into(), ISLANDS_JS.into());
+            if compiled.iter().any(|c| !c.errors.is_empty()) {
+                req.virtual_modules.insert(
+                    ERROR_BOUNDARY.into(),
+                    error_boundary_module(&manifest, &cfg.runtime_dist),
+                );
+            }
+            for (id, code) in dedup.shared_modules {
+                req.virtual_modules.insert(id, code);
+            }
+            for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
+                if !dedup.used_lazy_html.contains(id) {
                     continue;
                 }
-                let mut seen = BTreeSet::from([path.clone()]);
-                let mut queue = vec![path.clone()];
-                while let Some(p) = queue.pop() {
-                    for t in tiers.import_targets(&p) {
-                        if compiled_modules.contains_key(&t) && seen.insert(t.clone()) {
-                            queue.push(t);
+                req.virtual_modules.insert(
+                    id.clone(),
+                    krate_renderer::client::lazy_html_module(&names.apply(html)),
+                );
+            }
+            req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
+            if let Some(url) = &cfg.runtime_url {
+                req.served = vec![(cfg.runtime_dist.clone(), url.clone())];
+            }
+            req.alias = krate_compat_alias();
+            req.define = client_defines(cfg);
+            // Host modules the client code imports: each importer gets one built
+            // for what it and the modules it reaches read, so a page's chunks do
+            // not change when content only other pages read changes. Equal
+            // modules are one (their id is their content's hash).
+            let mut host_ids: BTreeMap<(String, String), String> = BTreeMap::new();
+            if let Some(hosts) = &cfg.hosts {
+                for (path, m) in &compiled_modules {
+                    for spec in hosts.specifiers() {
+                        let quoted = [format!("\"{spec}\""), format!("'{spec}'")];
+                        if !quoted.iter().any(|q| m.client.code.contains(q.as_str())) {
+                            continue;
+                        }
+                        let mut seen = BTreeSet::from([path.clone()]);
+                        let mut queue = vec![path.clone()];
+                        while let Some(p) = queue.pop() {
+                            for t in tiers.import_targets(&p) {
+                                if compiled_modules.contains_key(&t) && seen.insert(t.clone()) {
+                                    queue.push(t);
+                                }
+                            }
+                        }
+                        let names = client_names(
+                            seen.iter()
+                                .filter_map(|p| compiled_modules.get(p))
+                                .map(|m| m.client.code.as_str()),
+                        );
+                        if let Some(code) = hosts.client_module(spec, &names) {
+                            let id = format!("krate:host-{}.js", content_hash(code.as_bytes()));
+                            req.virtual_modules.insert(id.clone(), code);
+                            host_ids.insert((path.clone(), (*spec).to_owned()), id);
                         }
                     }
                 }
-                let names = client_names(
-                    seen.iter()
-                        .filter_map(|p| compiled_modules.get(p))
-                        .map(|m| m.client.code.as_str()),
-                );
-                if let Some(code) = hosts.client_module(spec, &names) {
-                    let id = format!("krate:host-{}.js", content_hash(code.as_bytes()));
-                    req.virtual_modules.insert(id.clone(), code);
-                    host_ids.insert((path.clone(), (*spec).to_owned()), id);
+            }
+            req.resolve_hook = Some(Arc::new(AliasHook::with_hosts(tiers.clone(), host_ids)));
+            // Pages whose entries are the same module (the pages of one dynamic
+            // route read their params from the URL) share one entry chunk, so a
+            // route with thousands of param sets costs one entry.
+            let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
+            let mut by_source: BTreeMap<String, String> = BTreeMap::new();
+            for c in compiled.iter().filter(|c| ships_entry(c)) {
+                let id = format!("krate:entry/{}", c.page.slug);
+                let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
+                    .into_iter()
+                    .filter_map(|t| {
+                        let f = island_out.as_ref()?.entry(&format!(
+                            "islands-{}-{}",
+                            t.as_str(),
+                            c.page.slug
+                        ))?;
+                        Some((t, cfg.url(&format!("/{}", f.path))))
+                    })
+                    .collect();
+                let source = if c.server_only {
+                    crate::server_islands::client_entry(c, &island_entries, cfg.spa)
+                } else {
+                    hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path)
+                };
+                if let Some(name) = by_source.get(&source) {
+                    entry_of.insert(c.page.slug.clone(), name.clone());
+                    continue;
+                }
+                by_source.insert(source.clone(), c.page.slug.clone());
+                entry_of.insert(c.page.slug.clone(), c.page.slug.clone());
+                req.virtual_modules.insert(id.clone(), source);
+                req.entries.push(EntryPoint {
+                    name: c.page.slug.clone(),
+                    module: id,
+                });
+            }
+            for a in compiled.iter().filter_map(|c| c.server_islands.as_ref()) {
+                for (id, code) in &a.krate_modules {
+                    req.virtual_modules.insert(
+                        crate::server_islands::krate_module_id(id),
+                        icons.apply(&names.apply(code)).into_owned(),
+                    );
                 }
             }
-        }
-    }
-    req.resolve_hook = Some(Arc::new(AliasHook::with_hosts(tiers.clone(), host_ids)));
-    // Pages whose entries are the same module (the pages of one dynamic
-    // route read their params from the URL) share one entry chunk, so a
-    // route with thousands of param sets costs one entry.
-    let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
-    let mut by_source: BTreeMap<String, String> = BTreeMap::new();
-    for c in compiled.iter().filter(|c| ships_entry(c)) {
-        let id = format!("krate:entry/{}", c.page.slug);
-        let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
-            .into_iter()
-            .filter_map(|t| {
-                let f = island_out.as_ref()?.entry(&format!(
-                    "islands-{}-{}",
-                    t.as_str(),
-                    c.page.slug
-                ))?;
-                Some((t, cfg.url(&format!("/{}", f.path))))
-            })
-            .collect();
-        let source = if c.server_only {
-            crate::server_islands::client_entry(c, &island_entries, cfg.spa)
-        } else {
-            hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path)
-        };
-        if let Some(name) = by_source.get(&source) {
-            entry_of.insert(c.page.slug.clone(), name.clone());
-            continue;
-        }
-        by_source.insert(source.clone(), c.page.slug.clone());
-        entry_of.insert(c.page.slug.clone(), c.page.slug.clone());
-        req.virtual_modules.insert(id.clone(), source);
-        req.entries.push(EntryPoint {
-            name: c.page.slug.clone(),
-            module: id,
-        });
-    }
-    for a in compiled.iter().filter_map(|c| c.server_islands.as_ref()) {
-        for (id, code) in &a.krate_modules {
-            req.virtual_modules.insert(
-                crate::server_islands::krate_module_id(id),
-                names.apply(code).into_owned(),
-            );
-        }
-    }
-    if cfg.spa && !req.entries.is_empty() {
-        // The boot module mounts the page; it imports the router lazily.
-        req.virtual_modules
-            .insert("krate:boot".into(), include_str!("js/boot.js").into());
-        req.virtual_modules
-            .insert("krate:router".into(), include_str!("js/router.js").into());
-        req.entries.push(EntryPoint {
-            name: "krate-boot".into(),
-            module: "krate:boot".into(),
-        });
-    }
-    let client = if req.entries.is_empty() {
-        BundleOutput::default()
-    } else if cfg.runtime_url.is_some() {
-        bundle_cached(cfg, "client", &req, bundler, &compiler)?
-    } else {
-        bundle_lean(cfg, &req, bundler, &compiler, &facade_usage)?
-    };
-    diagnostics.extend(client.warnings.iter().cloned());
-    timings.push(("client", t2.elapsed()));
-
-    // Every stylesheet the bundles import, processed before the shared
-    // Tailwind sheet is generated: their directives configure it.
-    for out in std::iter::once(&client).chain(island_out.as_ref()) {
-        for f in &out.files {
-            for m in f.modules.iter().filter(|m| m.ends_with(".css")) {
-                compiler.stylesheet(m);
+            if cfg.spa && !req.entries.is_empty() {
+                // The boot module mounts the page; it imports the router lazily.
+                req.virtual_modules
+                    .insert("krate:boot".into(), include_str!("js/boot.js").into());
+                req.virtual_modules
+                    .insert("krate:router".into(), include_str!("js/router.js").into());
+                req.entries.push(EntryPoint {
+                    name: "krate-boot".into(),
+                    module: "krate:boot".into(),
+                });
             }
-        }
-    }
-    for c in &compiled {
-        for s in &c.stylesheets {
-            compiler.stylesheet(s);
-        }
-    }
-    let style_errors = compiler.style_errors();
-    if !style_errors.is_empty() {
-        return Err(style_errors);
-    }
-    for w in compiler.style_warnings() {
-        if !diagnostics.contains(&w) {
-            diagnostics.push(w);
-        }
-    }
-    // A custom shader that does not compile fails the build; the scene
-    // fallbacks are warnings.
-    let scene = compiler.scene_diagnostics();
-    if scene.iter().any(|d| d.severity == Severity::Error) {
-        return Err(scene
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect());
-    }
-    for w in scene {
-        if !diagnostics.contains(&w) {
-            diagnostics.push(w);
-        }
-    }
-    let t_tw = Instant::now();
-    let global_css = match &cfg.tailwind {
-        Some(tw) => {
-            let mut sources: Vec<String> = compiler.compiled().into_keys().collect();
-            sources.extend(
-                compiled
-                    .iter()
-                    .flat_map(|c| c.page.layouts.iter().chain(std::iter::once(&c.page.source)))
-                    .map(|p| p.to_string_lossy().into_owned()),
-            );
+            let client = if req.entries.is_empty() {
+                BundleOutput::default()
+            } else if cfg.runtime_url.is_some() {
+                bundle_cached(cfg, "client", &req, bundler, &compiler)?
+            } else {
+                bundle_lean(cfg, &req, bundler, &compiler, &facade_usage)?
+            };
+            diagnostics.extend(client.warnings.iter().cloned());
+            timings.push(("client", t2.elapsed()));
+            // The environment reads in the code the browser gets (KR8310).
+            for (module, names) in std::iter::once(&client)
+                .chain(island_out.as_ref())
+                .flat_map(|out| &out.env_reads)
+            {
+                let Ok(written) = tiers.read_module(module) else {
+                    continue;
+                };
+                let defines = &cfg.env_defines;
+                for d in crate::defines::unexposed_env_reads(module, &written, defines, names) {
+                    if !diagnostics.contains(&d) {
+                        diagnostics.push(d);
+                    }
+                }
+            }
+            drop(doing);
+            let doing = krate_diag::progress::phase("styles", None);
+
+            // Every stylesheet the bundles import, processed before the shared
+            // Tailwind sheet is generated: their directives configure it.
             for out in std::iter::once(&client).chain(island_out.as_ref()) {
                 for f in &out.files {
-                    sources.extend(f.modules.iter().cloned());
+                    for m in f.modules.iter().filter(|m| m.ends_with(".css")) {
+                        compiler.stylesheet(m);
+                    }
                 }
             }
-            let sheet = tw.global_sheet(&sources);
-            for w in sheet.warnings {
-                let d = Diagnostic::error(w).with_severity(Severity::Warning);
-                if !diagnostics.contains(&d) {
-                    diagnostics.push(d);
+            for c in &compiled {
+                for s in &c.stylesheets {
+                    compiler.stylesheet(s);
                 }
             }
-            if let Some((file, found)) = tw.disabled_use() {
-                let file = Path::new(&file)
-                    .strip_prefix(&cfg.root)
-                    .map_or(file.clone(), |r| r.to_string_lossy().into_owned());
-                diagnostics.push(
+            let style_errors = compiler.style_errors();
+            if !style_errors.is_empty() {
+                return Err(style_errors);
+            }
+            for w in compiler.style_warnings() {
+                if !diagnostics.contains(&w) {
+                    diagnostics.push(w);
+                }
+            }
+            // A custom shader that does not compile fails the build; the scene
+            // fallbacks are warnings.
+            let scene = compiler.scene_diagnostics();
+            if scene.iter().any(|d| d.severity == Severity::Error) {
+                return Err(scene
+                    .into_iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .collect());
+            }
+            for w in scene {
+                if !diagnostics.contains(&w) {
+                    diagnostics.push(w);
+                }
+            }
+            let t_tw = Instant::now();
+            let global_css = match &cfg.tailwind {
+                Some(tw) => {
+                    let mut sources: Vec<String> = compiler.compiled().into_keys().collect();
+                    sources.extend(
+                        compiled
+                            .iter()
+                            .flat_map(|c| {
+                                c.page.layouts.iter().chain(std::iter::once(&c.page.source))
+                            })
+                            .map(|p| p.to_string_lossy().into_owned()),
+                    );
+                    for out in std::iter::once(&client).chain(island_out.as_ref()) {
+                        for f in &out.files {
+                            sources.extend(f.modules.iter().cloned());
+                        }
+                    }
+                    let sheet = tw.global_sheet(&sources);
+                    for w in sheet.warnings {
+                        let d = Diagnostic::error(w).with_severity(Severity::Warning);
+                        if !diagnostics.contains(&d) {
+                            diagnostics.push(d);
+                        }
+                    }
+                    if let Some((file, found)) = tw.disabled_use() {
+                        let file = Path::new(&file)
+                            .strip_prefix(&cfg.root)
+                            .map_or(file.clone(), |r| r.to_string_lossy().into_owned());
+                        diagnostics.push(
                     Diagnostic::error(format!("{found} found but Tailwind is not enabled, so no Tailwind CSS (preflight or utilities) is generated"))
                         .with_severity(Severity::Warning)
                         .with_code("KR7140")
                         .with_span(file, 1, 1)
                         .with_hint("set `tailwind: { enabled: true }` in krate.config.ts, or remove the Tailwind config and directives if you do not use it"),
                 );
-            }
-            let css = if cfg.minify {
-                krate_css::minify(&sheet.css)
-            } else {
-                sheet.css
-            };
-            if css.trim().is_empty() {
-                None
-            } else {
-                let mut css = prefix_css_urls(cfg, &css);
-                if any_islands || server_islands {
-                    // Forward sibling spacing (`space-y-*` / `space-x-*`)
-                    // margins across `display:contents` island wrappers without
-                    // overriding explicit utility or author margins.
-                    css.push_str(
+                    }
+                    let css = if cfg.minify {
+                        krate_css::minify(&sheet.css)
+                    } else {
+                        sheet.css
+                    };
+                    if css.trim().is_empty() {
+                        None
+                    } else {
+                        let mut css = prefix_css_urls(cfg, &css);
+                        if any_islands || server_islands {
+                            // Forward sibling spacing (`space-y-*` / `space-x-*`)
+                            // margins across `display:contents` island wrappers without
+                            // overriding explicit utility or author margins.
+                            css.push_str(
                         "\n@layer components{:where(krate-island>:first-child){margin-block-start:inherit;margin-inline-start:inherit}:where(krate-island>:last-child){margin-block-end:inherit;margin-inline-end:inherit}}\n",
                     );
+                        }
+                        let name =
+                            format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
+                        write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
+                        Some(name)
+                    }
                 }
-                let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
-                write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
-                Some(name)
+                None => None,
+            };
+            timings.push(("tailwind", t_tw.elapsed()));
+            drop(doing);
+
+            // Write.
+            let t3 = Instant::now();
+            write_bundle(&cfg.out_dir, &client)?;
+            if let Some(out) = &island_out {
+                write_bundle(&cfg.out_dir, out)?;
             }
-        }
-        None => None,
-    };
-    timings.push(("tailwind", t_tw.elapsed()));
+            // Plan and write deduplicated CSS stylesheets across all pages before
+            // writing HTML in parallel.
+            let planned_css = css_plan::plan_and_write_all(
+                cfg,
+                &compiled,
+                &entry_of,
+                &client,
+                island_out.as_ref(),
+                &compiler,
+                global_css.as_deref(),
+                &names,
+            )?;
+            let mut built = Vec::new();
+            // Pages are written in parallel; the results keep route order.
+            let writer = PageWriter {
+                cfg,
+                client: &client,
+                islands: island_out.as_ref(),
+                ssr: &ssr,
+                names: &names,
+            };
+            let doing = krate_diag::progress::phase("writing pages", Some(compiled.len()));
+            let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
+                .par_iter()
+                .zip(planned_css.par_iter())
+                .map(|(c, css_plan)| {
+                    let _item = doing.item(&c.page.route);
+                    let entry = entry_of
+                        .get(&c.page.slug)
+                        .map_or(c.page.slug.as_str(), String::as_str);
+                    write_page(&writer, c, entry, css_plan)
+                })
+                .collect();
+            drop(doing);
+            // The first failing page in route order reports, whatever finished first.
+            for page in pages {
+                built.push(page?);
+            }
+            // A cached bundle first resolves relative CSS URLs while writing pages.
+            for asset in compiler.assets().values() {
+                write_file(
+                    &cfg.out_dir.join(asset.url.trim_start_matches('/')),
+                    &asset.bytes,
+                )?;
+            }
+            timings.push(("write", t3.elapsed()));
 
-    // Write.
-    let t3 = Instant::now();
-    write_bundle(&cfg.out_dir, &client)?;
-    if let Some(out) = &island_out {
-        write_bundle(&cfg.out_dir, out)?;
-    }
-    // Plan and write deduplicated CSS stylesheets across all pages before
-    // writing HTML in parallel.
-    let planned_css = css_plan::plan_and_write_all(
-        cfg,
-        &compiled,
-        &entry_of,
-        &client,
-        island_out.as_ref(),
-        &compiler,
-        global_css.as_deref(),
-        &names,
-    )?;
-    let mut built = Vec::new();
-    // Pages are written in parallel; the results keep route order.
-    let writer = PageWriter {
-        cfg,
-        client: &client,
-        islands: island_out.as_ref(),
-        ssr: &ssr,
-        names: &names,
-    };
-    let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
-        .par_iter()
-        .zip(planned_css.par_iter())
-        .map(|(c, css_plan)| {
-            let entry = entry_of
-                .get(&c.page.slug)
-                .map_or(c.page.slug.as_str(), String::as_str);
-            write_page(&writer, c, entry, css_plan)
-        })
-        .collect();
-    // The first failing page in route order reports, whatever finished first.
-    for page in pages {
-        built.push(page?);
-    }
-    // A cached bundle first resolves relative CSS URLs while writing pages.
-    for asset in compiler.assets().values() {
-        write_file(
-            &cfg.out_dir.join(asset.url.trim_start_matches('/')),
-            &asset.bytes,
-        )?;
-    }
-    timings.push(("write", t3.elapsed()));
-
-    let server_bundles = srv_bundles_handle
-        .join()
-        .expect("server bundles thread panicked")?;
-    let server_routes = srv_routes_handle
-        .join()
-        .expect("server routes thread panicked")?;
-    timings.push(("server", t_srv.elapsed()));
-    Ok::<_, Vec<Diagnostic>>((
-        built,
-        client,
-        island_out,
-        client_only_islands,
-        server_bundles,
-        server_routes,
-    ))
-    })?;
+            let server_bundles = srv_bundles_handle
+                .join()
+                .expect("server bundles thread panicked")?;
+            let server_routes = srv_routes_handle
+                .join()
+                .expect("server routes thread panicked")?;
+            timings.push(("server", t_srv.elapsed()));
+            let (server_bundles, warnings) = server_bundles;
+            diagnostics.extend(warnings);
+            Ok::<_, Vec<Diagnostic>>((
+                built,
+                client,
+                island_out,
+                client_only_islands,
+                server_bundles,
+                server_routes,
+            ))
+        })?;
     diagnostics.sort_by(|a, b| {
         (&a.file, a.line, a.col, &a.message).cmp(&(&b.file, b.line, b.col, &b.message))
     });
@@ -1653,7 +1789,7 @@ pub(crate) fn bundle_cached(
     };
     let key = crate::cache::request_key(req);
     if let Some(out) = cache.bundle(name, &key) {
-        for f in &out.watch_files {
+        for f in out.watch_files.iter().chain(&out.data_modules) {
             if crate::client::is_asset(f) {
                 let _ = compiler.asset_module(f);
             }
@@ -1711,8 +1847,8 @@ fn bundle_lean(
         }
     }
     used.par_extend(codes.into_par_iter().flat_map_iter(lean::used_by));
-    let dist = krate_diag::paths::canonicalize(&cfg.runtime_dist)
-        .unwrap_or(cfg.runtime_dist.clone());
+    let dist =
+        krate_diag::paths::canonicalize(&cfg.runtime_dist).unwrap_or(cfg.runtime_dist.clone());
     for _ in 0..lean::ALL.len() {
         let left: BTreeSet<lean::Feature> = lean::ALL
             .into_iter()
@@ -1838,7 +1974,7 @@ pub fn runtime_self_resolve(dist: &Path) -> Vec<(String, PathBuf)> {
 
 /// Whether a page loads a client entry: every page but an async one
 /// without islands.
-fn ships_entry(c: &CompiledPage) -> bool {
+pub(crate) fn ships_entry(c: &CompiledPage) -> bool {
     (!c.server_only && !c.client_static) || !c.islands.is_empty()
 }
 
@@ -1970,7 +2106,7 @@ fn compile_page_in<'a>(
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
-        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
+        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props, page.handlers()) {
             Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
             Err(d) => {
                 diagnostics.push(*d);
@@ -1979,7 +2115,7 @@ fn compile_page_in<'a>(
         },
         _ => None,
     };
-    if let Some(c) = cache {
+    if let Some(c) = cache.as_deref_mut() {
         set.load_imports_cached(alloc, c, &ctx.tiers, &KrateLoader { tiers, compiler });
     } else {
         set.load_imports(alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
@@ -1989,18 +2125,34 @@ fn compile_page_in<'a>(
     // layout (`await` in a layout), whose layout runs on the server only.
     let is_async = |i: usize| {
         let m = set.get(i);
-        m.components
-            .entry()
-            .is_some_and(|id| match m.components.get(id).function {
-                krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
-                krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
-            })
+        match m.components.entry() {
+            Some(id) => m.components.get(id).function.is_async(),
+            // It has no JSX: a page that only redirects.
+            None => default_is_async(m.program),
+        }
+    };
+    // A page rendered per request that does nothing in the browser itself
+    // and reaches server code (a database, a private variable) is a server
+    // component too: the browser cannot run it again.
+    let runs_on_server = |i: usize| {
+        let m = set.get(i);
+        Some(i) == entry
+            && krate_frontend::graph::route_exports(m.program, m.source, m.path)
+                .render_mode
+                .0
+                != krate_frontend::graph::RenderMode::Ssg
+            && m.components
+                .entry()
+                .is_some_and(|id| !m.components.get(id).hydrates())
+            && (tiers.reaches_server_only(m.path)
+                || tiers.needs_server(m.path, compiler.env_defines()))
     };
     let is_server_entry = |i: usize| {
         let m = set.get(i);
         is_async(i)
             || component_class(m.path, m.source) == "server"
             || tiers.reaches_server_marker(m.path)
+            || runs_on_server(i)
     };
     let server_layouts: Vec<usize> = layout_ids
         .iter()
@@ -2025,6 +2177,30 @@ fn compile_page_in<'a>(
         _ => None,
     };
 
+    // The error pages around it are client code of its entry. They are not
+    // part of what it renders, and no reason to load an entry: whether it
+    // does is decided without them.
+    let own_modules = set.modules().len();
+    let mut error_ids = Vec::new();
+    for e in &page.errors {
+        let p = e.source.to_string_lossy().into_owned();
+        let Ok(src) = compiler.read(&p) else { continue };
+        let src = compiler.prepare(&p, src);
+        let added = match cache.as_deref_mut() {
+            Some(c) => set.add_cached_entry(alloc, c, &p, &src, &ctx.tiers),
+            None => set.add_entry(alloc, &p, &src, &ctx.tiers),
+        };
+        match added {
+            Ok(id) => error_ids.push(id),
+            Err(_) => diagnostics.extend(compiler.compile_path(&p).diagnostics.iter().cloned()),
+        }
+    }
+    if !error_ids.is_empty() {
+        let loader = KrateLoader { tiers, compiler };
+        set.load_added_imports(alloc, cache, &ctx.tiers, &loader, own_modules);
+    }
+    let mut error_modules = Vec::new();
+
     // Client modules (and their islands), for every module the page
     // reaches through Krate code.
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
@@ -2035,11 +2211,14 @@ fn compile_page_in<'a>(
     // others.
     let roots: Vec<usize> = layout_ids.iter().copied().chain(entry).collect();
     let reached = crate::reach::reach(&set, &roots, tiers);
+    let client_page = server_islands
+        .as_ref()
+        .is_some_and(crate::server_islands::AsyncIslands::has_krate_page);
     for (i, m) in set.modules().iter().enumerate() {
         if m.path.ends_with(".css")
             || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
-            || (server_only && Some(i) == entry)
+            || (server_only && Some(i) == entry && !client_page)
             || server_layouts.contains(&i)
             || Some(i) == wrapper
             || Some(i) == loading_id
@@ -2050,10 +2229,14 @@ fn compile_page_in<'a>(
         if reached.modules.contains(&i) && module_has_client_work(m.source, &c) {
             client_work_modules.insert(m.path.to_owned());
         }
+        diagnostics.extend(c.diagnostics.iter().cloned());
+        if i >= own_modules {
+            error_modules.push(m.path.to_owned());
+            continue;
+        }
         for i in &c.islands {
             islands.insert((i.module.clone(), i.start), i.clone());
         }
-        diagnostics.extend(c.diagnostics.iter().cloned());
         modules.push(m.path.to_owned());
     }
     // Go's composition rule: a client or static module cannot import a
@@ -2100,7 +2283,7 @@ fn compile_page_in<'a>(
             if let Some(t) = tiers.resolve(m.path, &r.specifier)
                 && !in_node_modules(&t)
             {
-                imported.push(t);
+                imported.push(krate_frontend::resolve::file_of_module(&t).to_owned());
             }
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
             // An import only types refer to is erased, never resolved.
@@ -2128,7 +2311,12 @@ fn compile_page_in<'a>(
                     "install the package (it is not in node_modules), or check the spelling of its name"
                 };
                 let d = Diagnostic::error(format!("could not resolve {:?}", r.specifier))
-                    .with_span(m.path, m.line_of(r.start) as i64, m.col_of(r.start) as i64)
+                    .with_code("KR1002")
+                    .with_span(
+                        m.path,
+                        m.line_of(r.specifier_start) as i64,
+                        m.col_of(r.specifier_start) as i64,
+                    )
                     .with_hint(hint);
                 // A lazy import that is missing fails when it runs.
                 diagnostics.push(if dynamic {
@@ -2164,11 +2352,11 @@ fn compile_page_in<'a>(
                 .chars()
                 .count() as i64
                 + 1;
-            diagnostics.push(Diagnostic::error(e.message.clone()).with_span(
-                path.as_str(),
-                line,
-                col,
-            ));
+            diagnostics.push(
+                Diagnostic::error(e.message.clone())
+                    .with_code("KR1001")
+                    .with_span(path.as_str(), line, col),
+            );
         }
     }
     // A page that failed to parse is compiled by the client compiler for
@@ -2183,6 +2371,10 @@ fn compile_page_in<'a>(
         }
     }
 
+    let layout_params: Vec<bool> = layout_ids
+        .iter()
+        .map(|&id| krate_ir::layout_takes_params(page.pattern.is_some(), set.get(id).source))
+        .collect();
     let layout_children: Vec<bool> = layout_ids
         .iter()
         .map(|&id| {
@@ -2195,11 +2387,13 @@ fn compile_page_in<'a>(
     let mut uses = Vec::new();
     let mut body = String::new();
     let mut head = String::new();
+    let mut env_reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut heads = Vec::new();
     let mut ids = None;
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
     let mut per_request = false;
+    let mut examines_params = false;
     let mut holes = Vec::new();
     let mut streaming = false;
     let mut scope_css = String::new();
@@ -2229,9 +2423,37 @@ fn compile_page_in<'a>(
             wrapper.unwrap_or(entry),
             &layout_ids,
             host_modules.as_deref(),
-            page_route(page),
+            page_route(page).map(|r| krate_ir::PageRoute {
+                prerendered: !request_time,
+                ..r
+            }),
         ) {
             Ok(ir) => {
+                // A fallback template that depends on what a param says is
+                // rendered per request. Not one the build could not wholly
+                // evaluate: it may need the browser (localStorage), and
+                // gets its params there.
+                // So is one whose generateMetadata does.
+                let evaluated = ir.unresolved == 0 && ir.declined.is_empty();
+                if evaluated
+                    && !per_request
+                    && !has_async
+                    && cfg.server_bundles
+                    && page_route(page).is_some_and(|r| r.is_template())
+                    && (ir.examines_params
+                        || crate::metadata::template_needs_request(
+                            page, tiers, compiler, hosts, cfg,
+                        ))
+                {
+                    if cfg.static_host {
+                        // As a file: the browser renders it with the params.
+                        diagnostics.push(template_on_static_host(page));
+                    } else {
+                        per_request = true;
+                        request_time = true;
+                        examines_params = true;
+                    }
+                }
                 let uses_cell = std::cell::RefCell::new(Vec::new());
                 let failed = std::cell::RefCell::new(Vec::new());
                 let external = |x: &krate_ir::ir::External<'_>| {
@@ -2246,13 +2468,16 @@ fn compile_page_in<'a>(
                         cap: None,
                         id_prefix: None,
                         waiting: None,
+                        on_error: false,
                     });
                     Some(format!("<!--krate:island:{key}-->"))
                 };
                 let builtin = |b: &krate_ir::ir::Builtin<'_>| match hooks?.builtin(page, b) {
                     Ok(html) => {
                         if let krate_ir::ir::BuiltinData::Icon { name: Some(name) } = b.data {
-                            rendered_icons.borrow_mut().insert(name.to_owned());
+                            rendered_icons
+                                .borrow_mut()
+                                .insert((b.module.to_owned(), name.to_owned()));
                         }
                         html
                     }
@@ -2261,9 +2486,11 @@ fn compile_page_in<'a>(
                         None
                     }
                 };
+                let error_layouts: Vec<usize> = page.errors.iter().map(|e| e.layouts).collect();
                 let render_hooks_of = Hooks {
                     external: &external,
                     builtin: &builtin,
+                    errors: &error_layouts,
                 };
                 let (html, parts) = krate_renderer::html::render_document_parts(
                     ir.root,
@@ -2290,7 +2517,10 @@ fn compile_page_in<'a>(
                     loading_html = krate_renderer::html::render_document_parts(
                         lir.root,
                         HtmlOptions::default(),
-                        render_hooks_of,
+                        Hooks {
+                            errors: &[],
+                            ..render_hooks_of
+                        },
                         lir.page,
                         0,
                     )
@@ -2332,6 +2562,15 @@ fn compile_page_in<'a>(
                 // renders it then).
                 if !per_request {
                     diagnostics.extend(crate::ir_notes::page(&ir, &set));
+                }
+                for (module, at) in &ir.env_reads {
+                    let name = set
+                        .index_of(module)
+                        .and_then(|i| set.get(i).source.get(*at as usize..))
+                        .and_then(crate::defines::env_read_at);
+                    if let Some(name) = name {
+                        env_reads.entry(module.clone()).or_default().insert(name);
+                    }
                 }
                 // A page rendered per request computes its head then.
                 for h in ir.deferred_heads().into_iter().filter(|_| !per_request) {
@@ -2406,6 +2645,12 @@ fn compile_page_in<'a>(
                 if krate_frontend::graph::module_info(m.program, m.source, m.path)
                     .exports
                     .has_default => {}
+            Err(krate_ir::CompileError::NoEntry { path }) => diagnostics.push(
+                Diagnostic::error("this page has no default-exported component to render")
+                    .with_code("KR1003")
+                    .with_span(path, 0, 0)
+                    .with_hint("add `export default function Page() { ... }`, or move the file out of the pages directory"),
+            ),
             Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
                 page.source.to_string_lossy(),
                 0,
@@ -2427,6 +2672,7 @@ fn compile_page_in<'a>(
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             })
             .collect();
         islands.clear();
@@ -2442,32 +2688,74 @@ fn compile_page_in<'a>(
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             });
         }
     }
     let _ = island_id;
-    // Environment reads the defines left (KR8310), in the client and
-    // static modules that reach the browser or the static HTML. On a page
-    // rendered per request only `"client"` modules reach the browser.
-    for (i, m) in set.modules().iter().enumerate() {
-        let cls = component_class(m.path, m.source);
-        if in_node_modules(m.path)
-            || !matches!(cls, "client" | "static")
-            || ((server_only || request_time || server_islands.is_some())
-                && (cls != "client" || !reached.modules.contains(&i)))
-            || m.source.contains("\"server-only\"")
-            || m.source.contains("'server-only'")
-        {
-            continue;
-        }
-        let Ok(written) = compiler.read(m.path) else {
-            continue;
+    // The error boundaries, on a page with code that can throw: its entry,
+    // or a Krate island of a server page.
+    let catches = !page.errors.is_empty()
+        && match &server_islands {
+            Some(a) => !a.krate_modules.is_empty(),
+            None => !client_static || !uses.is_empty(),
         };
-        diagnostics.extend(crate::defines::unexposed_env_reads(
-            m.path,
-            &written,
-            compiler.env_defines(),
-        ));
+    let mut stylesheets = reached.stylesheets;
+    let mut kept: Vec<String> = reached
+        .modules
+        .iter()
+        .map(|&i| set.get(i).path.to_owned())
+        .collect();
+    if catches {
+        modules.append(&mut error_modules);
+        let of_errors = crate::reach::reach(&set, &error_ids, tiers);
+        for &i in &of_errors.modules {
+            let path = set.get(i).path;
+            if kept.iter().all(|k| k != path) {
+                kept.push(path.to_owned());
+            }
+            if !modules.iter().any(|m| m == path) {
+                continue;
+            }
+            for island in &compiler.compile_path(path).islands {
+                if !uses.iter().any(|u| u.island.id == island.id) {
+                    uses.push(IslandUse {
+                        island: island.clone(),
+                        react_key: None,
+                        key: String::new(),
+                        props: None,
+                        cap: None,
+                        id_prefix: None,
+                        waiting: None,
+                        on_error: true,
+                    });
+                }
+            }
+        }
+        for s in of_errors.stylesheets {
+            if !stylesheets.contains(&s) {
+                stylesheets.push(s);
+            }
+        }
+    } else if !page.errors.is_empty() {
+        for n in 0..page.errors.len() {
+            body = body.replace(&krate_renderer::html::error_open(n), "");
+        }
+        body = body.replace(krate_renderer::html::ERROR_CLOSE, "");
+    }
+    // Environment reads the static render ran into (KR8310): the HTML has
+    // none of them. Those of browser code are found in the bundle.
+    if !server_only && !request_time && server_islands.is_none() {
+        for (module, names) in &env_reads {
+            if !in_node_modules(module)
+                && let Ok(written) = compiler.read(module)
+            {
+                let defines = compiler.env_defines();
+                diagnostics.extend(crate::defines::unexposed_env_reads(
+                    module, &written, defines, names,
+                ));
+            }
+        }
     }
     // Record AST metadata export flags from the already-parsed ModuleSet so
     // `metadata::apply_all` can batch static QuickJS evaluations once across
@@ -2478,7 +2766,7 @@ fn compile_page_in<'a>(
         .iter()
         .enumerate()
         .filter(|(i, _)| Some(*i) != wrapper)
-        .map(|(_, m)| m.path.to_owned())
+        .map(|(_, m)| krate_frontend::resolve::file_of_module(m.path).to_owned())
         .collect();
     inputs.extend(tiers.local_inputs(imported));
     inputs.sort();
@@ -2491,11 +2779,12 @@ fn compile_page_in<'a>(
     CompiledPage {
         inputs,
         signal_styles: false,
-        reached: reached
-            .modules
-            .iter()
-            .map(|&i| set.get(i).path.to_owned())
-            .collect(),
+        reached: kept,
+        errors: if catches {
+            page.errors.clone()
+        } else {
+            Vec::new()
+        },
         page: page.clone(),
         body,
         head,
@@ -2509,17 +2798,45 @@ fn compile_page_in<'a>(
         holes,
         streaming,
         server_only,
-        dynamic: false,
+        dynamic: examines_params,
         server_islands,
         layout_children,
+        layout_params,
         diagnostics,
         scope_css,
         scope_aria,
         client_static,
         loading_html,
         plugin_styles,
-        stylesheets: reached.stylesheets,
+        stylesheets,
     }
+}
+
+/// Whether the default export of a module is an async function.
+fn default_is_async(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind as Kind, Expression, Statement};
+    let of = |e: &Expression<'_>| match e.get_inner_expression() {
+        Expression::FunctionExpression(f) => f.r#async,
+        Expression::ArrowFunctionExpression(a) => a.r#async,
+        _ => false,
+    };
+    program.body.iter().any(|s| match s {
+        Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+            Kind::FunctionDeclaration(f) => f.r#async,
+            // `const Page = async () => ...; export default Page`.
+            Kind::Identifier(id) => program.body.iter().any(|s| match s {
+                Statement::FunctionDeclaration(f) => {
+                    f.r#async && f.id.as_ref().is_some_and(|n| n.name == id.name)
+                }
+                Statement::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                    d.id.get_identifier_name() == Some(id.name) && d.init.as_ref().is_some_and(of)
+                }),
+                _ => false,
+            }),
+            other => other.as_expression().is_some_and(of),
+        },
+        _ => false,
+    })
 }
 
 /// `html` without the region and list markers of hydration
@@ -2910,6 +3227,41 @@ fn is_change_callback(name: &str) -> bool {
         .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
+/// Error boundaries in the browser (`js/error-boundary.js`).
+const ERROR_BOUNDARY: &str = "krate:error-boundary";
+const ERROR_BOUNDARY_JS: &str = include_str!("js/error-boundary.js");
+
+/// The boundary module, its import from the runtime split into one from each
+/// module in `dist` that defines a name.
+fn error_boundary_module(manifest: &RuntimeManifest, dist: &Path) -> String {
+    let (head, code) = ERROR_BOUNDARY_JS
+        .split_once("} from 'krate:runtime';")
+        .expect("the boundary module imports from the runtime");
+    let (before, names) = head.rsplit_once("import {").expect("an import statement");
+    let mut out = before.to_owned();
+    for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let from = match manifest.module_of(name) {
+            Some(m) => dist.join(m).to_string_lossy().into_owned(),
+            None => crate::runtime_compat::SPECIFIER.to_owned(),
+        };
+        out.push_str(&format!("import {{ {name} }} from {from:?};\n"));
+    }
+    out + code
+}
+
+/// The imports of an entry whose page has error boundaries: `name` from
+/// their module, and the error pages (`E0`, outermost first).
+pub(crate) fn error_imports(c: &CompiledPage, name: &str) -> String {
+    let mut out = format!("import {{ {name} }} from {ERROR_BOUNDARY:?};\n");
+    for (i, e) in c.errors.iter().enumerate() {
+        out.push_str(&format!(
+            "import E{i} from {:?};\n",
+            e.source.to_string_lossy()
+        ));
+    }
+    out
+}
+
 /// The page's hydration entry: hydrates #root with its layouts and page,
 /// after telling the island hosts where their entries are.
 fn hydration_entry(
@@ -2937,6 +3289,9 @@ fn hydration_entry(
         "import Page from {:?};\n",
         c.page.source.to_string_lossy()
     ));
+    if !c.errors.is_empty() {
+        out.push_str(&error_imports(c, "ErrorBoundary"));
+    }
     if spa {
         out.push_str("import { disposeNode } from 'krate:runtime';\nexport function mount() {\n");
     }
@@ -2950,30 +3305,58 @@ fn hydration_entry(
             loaders.join(", ")
         ));
     }
+    // The pages of a dynamic route share an entry: it reads their params
+    // from the URL.
     let props = match (&c.page.pattern, &c.page.props) {
-        // A fallback template serves any params: read them from the URL.
-        (Some(pattern), _) => format!(
-            "{{ params: krateRouteParams({}, location.pathname, {}) }}",
-            serde_json::to_string(pattern).unwrap_or_default(),
-            serde_json::to_string(base_path).unwrap_or_default()
-        ),
+        (Some(pattern), _) => {
+            out.push_str(&route_script(pattern));
+            out.push_str(ROUTE_PARAMS_JS);
+            out.push_str(&format!(
+                "const props = {{ params: krateRouteParams({}, location.pathname, {}) }};\n",
+                serde_json::to_string(pattern).unwrap_or_default(),
+                serde_json::to_string(base_path).unwrap_or_default()
+            ));
+            "props".to_owned()
+        }
+        // The server puts the digest of the failure in the document.
+        (None, Some(p)) if c.page.is_error_page() => {
+            out.push_str(&format!(
+                "const data = document.getElementById('__krate_error');\nconst props = {p};\nprops.error.digest = data ? JSON.parse(data.textContent).digest : '';\nprops.reset = props.retry = () => location.reload();\n"
+            ));
+            "props".to_owned()
+        }
         (None, Some(p)) => p.clone(),
         (None, None) => "{}".to_owned(),
     };
-    if c.page.pattern.is_some() {
-        out.push_str(ROUTE_PARAMS_JS);
+    // The content below `layouts` layouts, in the error boundaries there.
+    let caught = |layouts: usize, mut root: String| {
+        for (i, _) in c
+            .errors
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.layouts == layouts)
+        {
+            root = format!("el(ErrorBoundary, {{ page: E{i}, content: () => {root} }})");
+        }
+        root
+    };
+    let mut root = caught(names.len(), format!("el(Page, {props})"));
+    for (i, n) in names.iter().enumerate().rev() {
+        let params = match c.layout_params.get(i) {
+            Some(true) if c.page.pattern.is_some() => ", params: props.params",
+            Some(true) => ", params: {}",
+            _ => "",
+        };
+        root = caught(i, format!("el({n}, {{ children: {root}{params} }})"));
     }
-    let mut root = format!("el(Page, {props})");
-    for n in names.iter().rev() {
-        root = format!("el({n}, {{ children: {root} }})");
-    }
-    let component = if names.is_empty() {
-        "Page".to_owned()
+    let (component, props) = if names.is_empty() && c.errors.is_empty() {
+        ("Page", props.as_str())
     } else {
         out.push_str(&format!("const Root = () => {root};\n"));
-        "Root".to_owned()
+        ("Root", "{}")
     };
-    let call = format!("hydrateRoot({component}, {{}}, \"root\")");
+    let call = format!("hydrateRoot({component}, {props}, \"root\")");
     match ids {
         Some(ids) => out.push_str(&format!(
             "krateHydrateIds({}, () => {call});\n",
@@ -2982,9 +3365,30 @@ fn hydration_entry(
         None => out.push_str(&format!("{call};\n")),
     }
     if spa {
-        out.push_str("return () => disposeNode(document.getElementById('root'));\n}\n");
+        out.push_str(dispose_script(&c.page));
+        out.push_str("}\n");
     }
     out
+}
+
+/// Tells the runtime's router hooks the route pattern of the page
+/// (`/blog/[slug]`), which useParams() matches the URL against. It is in
+/// the entry of a dynamic route, not in its HTML, and the entry's dispose
+/// takes it back ([`dispose_script`]).
+pub(crate) fn route_script(pattern: &str) -> String {
+    format!(
+        "globalThis.__KRATE_ROUTE__ = {};\n",
+        serde_json::to_string(pattern).unwrap_or_default()
+    )
+}
+
+/// The end of an entry's mount(): what the router calls to remove the page.
+pub(crate) fn dispose_script(page: &Page) -> &'static str {
+    if page.pattern.is_some() {
+        "return () => { delete globalThis.__KRATE_ROUTE__; disposeNode(document.getElementById('root')); };\n"
+    } else {
+        "return () => disposeNode(document.getElementById('root'));\n"
+    }
 }
 
 /// Reads a dynamic route's params from a path (below the base path):
@@ -3124,8 +3528,8 @@ const ISLAND_TAGS: &str = "krate:island-tags";
 /// The virtual modules behind ISLAND_RUNTIME; empty for a runtime without
 /// its React-model navigation hooks.
 pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
-    let dist = krate_diag::paths::canonicalize(&cfg.runtime_dist)
-        .unwrap_or(cfg.runtime_dist.clone());
+    let dist =
+        krate_diag::paths::canonicalize(&cfg.runtime_dist).unwrap_or(cfg.runtime_dist.clone());
     let nav = dist.join("navigation-react.js");
     if !nav.is_file() {
         return Vec::new();
@@ -3156,13 +3560,138 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
     ]
 }
 
+/// The page's URL path below the base path as the browser reports it: the
+/// param values of a dynamic route are percent-encoded, and its template
+/// has the placeholders the server fills.
+fn page_pathname(page: &Page, params: &[(String, krate_ir::RouteParam)]) -> String {
+    let Some(pattern) = &page.pattern else {
+        return page.route.clone();
+    };
+    let mut out = String::new();
+    for seg in pattern.split('/').filter(|s| !s.is_empty()) {
+        let Some((name, _)) = route_param(seg) else {
+            out.push('/');
+            out.push_str(seg);
+            continue;
+        };
+        let values = match params.iter().find(|(k, _)| k == name) {
+            Some((_, krate_ir::RouteParam::One(v))) => std::slice::from_ref(v),
+            Some((_, krate_ir::RouteParam::Many(v))) => v.as_slice(),
+            None => &[],
+        };
+        for v in values.iter().filter(|v| !v.is_empty()) {
+            out.push('/');
+            encode_segment(v, &mut out);
+        }
+    }
+    if out.is_empty() || page.route.ends_with('/') {
+        out.push('/');
+    }
+    out
+}
+
+/// The fallback template of a page that depends on what its params say, on
+/// a host that cannot render it.
+fn template_on_static_host(page: &Page) -> Diagnostic {
+    Diagnostic::error(format!(
+        "{} depends on what its params say, and a static host cannot render it for a URL the build did not list: the file for those URLs has placeholders for the params, which the browser replaces only on a page with client code",
+        page.route
+    ))
+    .with_severity(Severity::Warning)
+    .with_span(page.source.to_string_lossy(), 0, 0)
+    .with_hint("list the params in generateStaticParams (each becomes a page of its own), or deploy to a target that runs the site's code: node, docker, vercel, netlify or cloudflare")
+}
+
+/// The name of a `[id]`, `[...slug]` or `[[...slug]]` segment and whether
+/// it takes the rest of the path.
+pub(crate) fn route_param(seg: &str) -> Option<(&str, bool)> {
+    let inner = seg.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|i| i.strip_suffix(']'))
+        .unwrap_or(inner);
+    Some(match inner.strip_prefix("...") {
+        Some(name) => (name, true),
+        None => (inner, false),
+    })
+}
+
+/// [`krate_ir::PARAM_PLACEHOLDER`] in a URL's path and inside a JSON string
+/// is marked as such, so the value gets the escaping of that place too.
+const PLACEHOLDER: &str = krate_ir::PARAM_PLACEHOLDER;
+const PLACEHOLDER_URL: &str = "__KRATE_PARAMURL_";
+const PLACEHOLDER_JSON: &str = "__KRATE_PARAMJSON_";
+
+/// Marks the placeholders in the props islands carry as JSON.
+fn mark_json_placeholders(html: String) -> String {
+    const CAP: &str = " data-krate-cap=\"";
+    if !html.contains(PLACEHOLDER) || !html.contains(CAP) {
+        return html;
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html.as_str();
+    while let Some(at) = rest.find(CAP) {
+        let (before, value) = rest.split_at(at + CAP.len());
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        out.push_str(&value[..end].replace(PLACEHOLDER, PLACEHOLDER_JSON));
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Marks the placeholders in the attributes of head tags that are URLs.
+pub(crate) fn mark_url_placeholders(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(at) = rest.find("=\"") {
+        let (before, value) = rest.split_at(at + 2);
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        let url = ["/", "http://", "https://"]
+            .iter()
+            .any(|p| value.starts_with(p));
+        if url {
+            out.push_str(&value[..end].replace(PLACEHOLDER, PLACEHOLDER_URL));
+        } else {
+            out.push_str(&value[..end]);
+        }
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Appends a path segment with the characters a URL's path encodes (and a
+/// literal `%`) percent-encoded.
+fn encode_segment(s: &str, out: &mut String) {
+    use std::fmt::Write as _;
+    if let Some(name) = s.strip_prefix(PLACEHOLDER) {
+        out.push_str(PLACEHOLDER_URL);
+        out.push_str(name);
+        return;
+    }
+    for b in s.bytes() {
+        if b <= b' ' || b >= 0x7f || b"\"#%/<>?\\^`{}".contains(&b) {
+            let _ = write!(out, "%{b:02X}");
+        } else {
+            out.push(char::from(b));
+        }
+    }
+}
+
 /// The route the router hooks read while the page is built: None for a
-/// dynamic route's template (its params come from the URL) and for a
-/// status page (it answers any URL).
+/// dynamic page without params and for a status page (it answers any URL).
 pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     if (page.pattern.is_some() && page.props.is_none()) || page.is_status_page() {
         return None;
     }
+    let catch_all = page
+        .pattern
+        .as_deref()
+        .and_then(|p| route_param(p.trim_end_matches('/').rsplit('/').next()?))
+        .and_then(|(name, rest)| rest.then_some(name));
     let props = page
         .props
         .as_deref()
@@ -3171,6 +3700,13 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
     if let Some(serde_json::Value::Object(map)) = props.as_ref().and_then(|p| p.get("params")) {
         for (k, v) in map {
             let v = match v {
+                // The hooks give a catch-all as a list, none as no param.
+                serde_json::Value::String(s) if catch_all == Some(k.as_str()) => {
+                    if s.is_empty() {
+                        continue;
+                    }
+                    krate_ir::RouteParam::Many(s.split('/').map(str::to_owned).collect())
+                }
                 serde_json::Value::String(s) => krate_ir::RouteParam::One(s.clone()),
                 serde_json::Value::Array(items) => krate_ir::RouteParam::Many(
                     items
@@ -3184,19 +3720,21 @@ pub(crate) fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
         }
     }
     Some(krate_ir::PageRoute {
-        pathname: page.route.clone(),
+        pathname: page_pathname(page, &params),
         params,
+        prerendered: false,
     })
 }
 
 /// The page a build-time island render is for, as the runtime reads it
 /// (`globalThis.__KRATE_PRERENDER__`), so usePathname() is the page's path;
-/// None for a template of a dynamic route (its params are not known).
+/// None for a dynamic page without params.
 pub(crate) fn prerender_nav(page: &Page) -> Option<String> {
     if page.pattern.is_some() && page.props.is_none() {
         return None;
     }
-    let mut nav = serde_json::json!({ "pathname": page.route });
+    let params = page_route(page).map(|r| r.params).unwrap_or_default();
+    let mut nav = serde_json::json!({ "pathname": page_pathname(page, &params) });
     if let Some(p) = &page.pattern {
         nav["route"] = serde_json::json!(p);
     }
@@ -3499,7 +4037,7 @@ fn write_page(
             let preload = c
                 .islands
                 .iter()
-                .any(|u| u.island.tier == tier && !u.island.deferred);
+                .any(|u| u.island.tier == tier && !u.island.deferred && !u.on_error);
             for s in out.static_closure(&f.path) {
                 if preload && !eager.contains(&s) {
                     eager.push(s.clone());
@@ -3587,6 +4125,9 @@ fn write_page(
         );
         body = body.replacen(&placeholder, &host, 1);
     }
+    if c.page.pattern.is_some() {
+        body = mark_json_placeholders(body);
+    }
 
     let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {
@@ -3607,9 +4148,17 @@ fn write_page(
         let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
-                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
+                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
                 src(&boot.path),
-                src(&e.path)
+                src(&e.path),
+                // Read by js/router.js; a page the build settled has none.
+                if c.per_request {
+                    " data-krate-varies=\"page\""
+                } else if cfg.url_rules {
+                    " data-krate-varies=\"url\""
+                } else {
+                    ""
+                }
             )
         } else {
             format!(
@@ -3769,6 +4318,88 @@ fn cssaria_js() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn routed(pattern: Option<&str>, route: &str, params: serde_json::Value) -> Page {
+        Page {
+            route: route.into(),
+            slug: "p".into(),
+            source: "p.tsx".into(),
+            layouts: Vec::new(),
+            errors: Vec::new(),
+            html_file: "p/index.html".into(),
+            props: Some(serde_json::json!({ "params": params }).to_string()),
+            pattern: pattern.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn router_hooks_get_the_url_and_params_of_a_dynamic_page() {
+        use krate_ir::RouteParam::{Many, One};
+        let of = |pattern: &str, route: &str, params: serde_json::Value| {
+            let r = page_route(&routed(Some(pattern), route, params)).unwrap();
+            (r.pathname, r.params)
+        };
+        assert_eq!(
+            of(
+                "/v/[id]",
+                "/v/caf\u{e9} 50%/",
+                serde_json::json!({ "id": "caf\u{e9} 50%" })
+            ),
+            (
+                "/v/caf%C3%A9%2050%25/".into(),
+                vec![("id".into(), One("caf\u{e9} 50%".into()))]
+            )
+        );
+        assert_eq!(
+            of("/d/[...s]", "/d/a/b/", serde_json::json!({ "s": "a/b" })),
+            (
+                "/d/a/b/".into(),
+                vec![("s".into(), Many(vec!["a".into(), "b".into()]))]
+            )
+        );
+        // An optional catch-all that matched nothing is absent.
+        assert_eq!(
+            of("/d/[[...s]]", "/d/", serde_json::json!({ "s": "" })),
+            ("/d/".into(), vec![])
+        );
+        // The template's placeholder is filled as a path.
+        assert_eq!(
+            of(
+                "/v/[id]",
+                "/v/[id]/",
+                serde_json::json!({ "id": "__KRATE_PARAM_id__" })
+            ),
+            (
+                "/v/__KRATE_PARAMURL_id__/".into(),
+                vec![("id".into(), One("__KRATE_PARAM_id__".into()))]
+            )
+        );
+        assert_eq!(of("/[[...s]]", "/", serde_json::json!({ "s": "" })).0, "/");
+    }
+
+    #[test]
+    fn placeholders_in_island_props_are_filled_as_json() {
+        let html = "<b a=\"__KRATE_PARAM_id__\">__KRATE_PARAM_id__</b><krate-island data-krate-cap=\"{&quot;id&quot;:&quot;__KRATE_PARAM_id__&quot;}\">__KRATE_PARAM_id__</krate-island>";
+        assert_eq!(
+            mark_json_placeholders(html.into()),
+            "<b a=\"__KRATE_PARAM_id__\">__KRATE_PARAM_id__</b><krate-island data-krate-cap=\"{&quot;id&quot;:&quot;__KRATE_PARAMJSON_id__&quot;}\">__KRATE_PARAM_id__</krate-island>"
+        );
+    }
+
+    #[test]
+    fn only_dynamic_pages_tell_the_browser_their_route() {
+        let dynamic = routed(Some("/v/[id]"), "/v/x/", serde_json::json!({ "id": "x" }));
+        assert!(dispose_script(&dynamic).contains("delete globalThis.__KRATE_ROUTE__"));
+        assert_eq!(
+            route_script("/v/[id]"),
+            "globalThis.__KRATE_ROUTE__ = \"/v/[id]\";\n"
+        );
+        let fixed = routed(None, "/about/", serde_json::json!({}));
+        assert_eq!(
+            dispose_script(&fixed),
+            "return () => disposeNode(document.getElementById('root'));\n"
+        );
+    }
 
     #[test]
     fn malformed_route_segment_stays_raw() {

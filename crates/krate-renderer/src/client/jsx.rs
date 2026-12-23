@@ -29,6 +29,9 @@ enum Tag<'a> {
     Suspense,
     Provider(Expression<'a>),
     Consumer(Expression<'a>),
+    /// `<X.Provider>` or `<X.Consumer>` of an X that may be a context: X
+    /// and the helper that finds out when it renders.
+    Part(&'static str, Expression<'a>),
     /// The global `<Show when fallback>` (krate-ir lowers it as a
     /// conditional).
     Show,
@@ -95,11 +98,18 @@ impl<'a> Lower<'a, '_> {
                     _ => {}
                 }
                 let prop = m.property.name.as_str();
-                if prop == "Provider" || prop == "Consumer" {
+                let known = match &m.object {
+                    JSXMemberExpressionObject::IdentifierReference(r) => {
+                        self.context_of(self.symbol_of(r))
+                    }
+                    _ => None,
+                };
+                if (prop == "Provider" || prop == "Consumer") && known != Some(false) {
                     let obj = match &m.object {
-                        JSXMemberExpressionObject::IdentifierReference(r) => {
-                            self.g.id(r.name.as_str())
-                        }
+                        JSXMemberExpressionObject::IdentifierReference(r) => Expression::Identifier(
+                            self.g
+                                .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+                        ),
                         JSXMemberExpressionObject::MemberExpression(inner) => {
                             self.jsx_member(inner)
                         }
@@ -108,10 +118,11 @@ impl<'a> Lower<'a, '_> {
                         }
                     };
                     let obj = self.lowered(obj);
-                    return if prop == "Provider" {
-                        Tag::Provider(obj)
-                    } else {
-                        Tag::Consumer(obj)
+                    return match (known, prop) {
+                        (None, "Provider") => Tag::Part("provider", obj),
+                        (None, _) => Tag::Part("consumerPart", obj),
+                        (_, "Provider") => Tag::Provider(obj),
+                        _ => Tag::Consumer(obj),
                     };
                 }
                 let e = self.lowered(e);
@@ -141,8 +152,13 @@ impl<'a> Lower<'a, '_> {
         // A list row's root: its key is the row's key (the list's), not a
         // remount trigger. Only this element sees the flag.
         let row_root = std::mem::take(&mut self.list_row_root);
-        let tag = self.tag(&el.opening_element.name);
-        let attrs = el.opening_element.attributes.take_in(&self.g);
+        let mut attrs = el.opening_element.attributes.take_in(&self.g);
+        let tag = if self.is_icon(&el.opening_element.name) {
+            let written = self.mark_icon_attrs(&mut attrs);
+            Tag::Component(self.icon_helper(written))
+        } else {
+            self.tag(&el.opening_element.name)
+        };
         let children = el.children.take_in(&self.g);
         let mut key = None;
         let out = match tag {
@@ -199,16 +215,6 @@ impl<'a> Lower<'a, '_> {
                     }
                     _ => None,
                 };
-                if matches!(api, Some(super::api::ImportKind::Api(Api::Icon))) {
-                    for attr in &attrs {
-                        if let JSXAttributeItem::Attribute(a) = attr
-                            && Self::attr_name(&a.name) == "name"
-                            && let Some(expr) = self.attr_expr(a.value.as_ref())
-                        {
-                            self.collect_icons(&expr);
-                        }
-                    }
-                }
                 let code = matches!(api, Some(super::api::ImportKind::Api(Api::SyntaxHighlight)));
                 let renderer = match &el.opening_element.name {
                     JSXElementName::IdentifierReference(id) => {
@@ -288,6 +294,12 @@ impl<'a> Lower<'a, '_> {
                 let render = kids.into_iter().next().unwrap_or_else(|| self.g.null());
                 let f = self.cl("consumer");
                 self.g.call(f, vec![ctx, render])
+            }
+            Tag::Part(helper, x) => {
+                let (props, k) = self.component_props(attrs, children, false, false);
+                key = k;
+                let f = self.cl(helper);
+                self.g.call(f, vec![x, props])
             }
             Tag::Show => self.show(attrs, children),
             Tag::For => self.for_each(attrs, children),
@@ -545,6 +557,15 @@ impl<'a> Lower<'a, '_> {
                         let f = self.cl("selectValue");
                         refs.push(self.g.call(f, vec![self.thunk(self.clone_expr(&x))]));
                     }
+                    props.push(self.g.prop(&name, self.thunk(x)));
+                    continue;
+                }
+                "defaultValue" if tag == "textarea" && dynamic => {
+                    // As on an input, a new default reaches the element: a
+                    // form action resets the field to it.
+                    let x = self.lowered(x);
+                    let untrack = self.rt("untrack");
+                    text_child = Some(self.g.call(untrack, vec![self.thunk(self.clone_expr(&x))]));
                     props.push(self.g.prop(&name, self.thunk(x)));
                     continue;
                 }
@@ -865,23 +886,68 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    fn collect_icons(&mut self, expr: &Expression<'a>) {
-        match expr.without_parentheses() {
-            Expression::StringLiteral(s) => {
-                if let Some(name) = s.value.as_str() {
-                    self.icon_names.insert(name.to_owned());
-                }
+    /// Whether a tag is `Icon` from @krate/runtime.
+    fn is_icon(&self, name: &JSXElementName<'a>) -> bool {
+        matches!(name, JSXElementName::IdentifierReference(id) if matches!(
+            self.symbol_of(id).and_then(|sym| self.imports.kind(sym)),
+            Some(super::api::ImportKind::Api(Api::Icon))
+        ))
+    }
+
+    /// The helper of an `<Icon>`: the one with the table of names, unless
+    /// every name it can have is written on it.
+    fn icon_helper(&mut self, written: bool) -> Expression<'a> {
+        self.cl(if written { "icon" } else { "iconNamed" })
+    }
+
+    /// Marks the icon names in an expression for the bundler, which puts
+    /// the pictures there ([`super::icon_marker`]). Returns whether the
+    /// expression has no other name.
+    fn mark_icons(&mut self, expr: &mut Expression<'a>) -> bool {
+        let expr = expr.get_inner_expression_mut();
+        if let Expression::StringLiteral(s) = expr {
+            let name = s.value.as_str().filter(|n| super::is_icon_name(n));
+            if let Some(name) = name.map(str::to_owned) {
+                *expr = self.g.str(&super::icon_marker(&name));
+                self.icon_names.insert(name);
             }
+            return true;
+        }
+        match expr {
             Expression::ConditionalExpression(c) => {
-                self.collect_icons(&c.consequent);
-                self.collect_icons(&c.alternate);
+                let a = self.mark_icons(&mut c.consequent);
+                self.mark_icons(&mut c.alternate) && a
             }
             Expression::LogicalExpression(l) => {
-                self.collect_icons(&l.left);
-                self.collect_icons(&l.right);
+                // What `a && b` gives for a falsy `a` names no icon.
+                let a = self.mark_icons(&mut l.left) || l.operator.is_and();
+                self.mark_icons(&mut l.right) && a
             }
-            _ => {}
+            Expression::NullLiteral(_) | Expression::BooleanLiteral(_) => true,
+            Expression::Identifier(id) => id.name == "undefined",
+            _ => false,
         }
+    }
+
+    /// [`Self::mark_icons`] for the attributes of an `<Icon>`.
+    fn mark_icon_attrs(&mut self, attrs: &mut [JSXAttributeItem<'a>]) -> bool {
+        let mut written = true;
+        for item in attrs {
+            match item {
+                JSXAttributeItem::SpreadAttribute(_) => written = false,
+                JSXAttributeItem::Attribute(a) if Self::attr_name(&a.name) == "name" => {
+                    let Some(mut name) = self.attr_expr(a.value.as_ref()) else {
+                        continue;
+                    };
+                    written &= self.mark_icons(&mut name);
+                    a.value = Some(JSXAttributeValue::ExpressionContainer(
+                        self.g.boxed(JSXExpressionContainer::new(SPAN, name.into(), &self.g)),
+                    ));
+                }
+                JSXAttributeItem::Attribute(_) => {}
+            }
+        }
+        written
     }
 
     /// Props of a component element; returns them and the `key`.
@@ -1123,7 +1189,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let left = {
                     let x = l.left.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let right = {
                     let x = l.right.take_in(&self.g);
@@ -1160,7 +1226,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 let test = {
                     let x = c.test.take_in(&self.g);
-                    self.lowered(x)
+                    self.test(x)
                 };
                 let a = {
                     let x = c.consequent.take_in(&self.g);
@@ -1485,7 +1551,8 @@ impl<'a> Lower<'a, '_> {
                     other => {
                         let body = other.into_expression();
                         self.list_row_root = true;
-                        let body = self.child(body);
+                        // The component's setup cannot keep state per row.
+                        let body = self.runs_once(|lw| lw.child(body));
                         self.list_row_root = false;
                         a.body = ArrowFunctionBody::from(body);
                     }
@@ -1674,17 +1741,12 @@ impl<'a> Lower<'a, '_> {
                 }
             }
         }
-        let is_icon = match &els[0].opening_element.name {
-            JSXElementName::IdentifierReference(id) => matches!(
-                self.symbol_of(id).and_then(|sym| self.imports.kind(sym)),
-                Some(super::api::ImportKind::Api(Api::Icon))
-            ),
-            _ => false,
-        };
+        let is_icon = self.is_icon(&els[0].opening_element.name);
+        let mut written = true;
         let tests: Vec<Expression<'a>> = tests.iter().map(|t| self.clone_expr(t)).collect();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
         for name in &names {
-            let values: Vec<Expression<'a>> = els
+            let mut values: Vec<Expression<'a>> = els
                 .iter()
                 .map(|e| {
                     for a in &e.opening_element.attributes {
@@ -1727,8 +1789,8 @@ impl<'a> Lower<'a, '_> {
                 })
                 .collect();
             if is_icon && name == "name" {
-                for v in &values {
-                    self.collect_icons(v);
+                for v in &mut values {
+                    written &= self.mark_icons(v);
                 }
             }
             let v = self.pick(&tests, values);
@@ -1767,6 +1829,7 @@ impl<'a> Lower<'a, '_> {
             props.push(self.g.getter("children", acc));
         }
         let callee = match &els[0].opening_element.name {
+            _ if is_icon => self.icon_helper(written),
             JSXElementName::IdentifierReference(r) => {
                 let e = Expression::Identifier(
                     self.g

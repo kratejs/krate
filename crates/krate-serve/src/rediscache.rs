@@ -211,7 +211,7 @@ impl Bus {
                 Ok(c) => c,
                 Err(e) => {
                     if first {
-                        eprintln!("  [krate] shared cache: {e}");
+                        krate_diag::errln!("  [krate] shared cache: {e}");
                     }
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(Duration::from_secs(5));

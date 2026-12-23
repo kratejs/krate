@@ -263,7 +263,8 @@ function classify(e) {
     const permanent = (e && e.__krateRedirectStatus === 308) || parts[3] === '308' || parts[3] === '301';
     return { status: permanent ? 308 : 307, location };
   }
-  return { status: 500, error: msg || String(e), stack: e && e.stack ? String(e.stack) : '' };
+  const stack = e && e.stack ? String(e.stack) : '';
+  return { status: 500, error: msg || String(e), stack, digest: d || createHash('sha256').update(stack || String(e)).digest('hex').slice(0, 10) };
 }
 
 function requestContext(body) {
@@ -277,6 +278,8 @@ function requestContext(body) {
   }
   return {
     url: urlPath,
+    // The pattern of the page ("/blog/[slug]"), for useParams().
+    ...(body.route ? { route: body.route } : {}),
     method: body.method || 'GET',
     headers,
     cookies: parseCookies(headers.get('cookie')),
@@ -322,10 +325,14 @@ async function renderOne(mod, id, body, deferred) {
   const scope = { route: body.route || '', tags: new Set(), revalidate: 0, noStore: false };
   const ctx = requestContext(body);
   const props = { params: thenable(ctx.params), searchParams: thenable(ctx.searchParams) };
+  // An error page: rendered again without the layouts that fail.
+  const errorPage = id === 'page' && body.error && typeof mod.renderError === 'function';
+  if (body.error) props.error = body.error;
   try {
     let html = await requestStore.run(ctx, () =>
       renderStore.run(scope, () =>
         Promise.resolve().then(() => {
+          if (errorPage) return mod.renderError(props);
           // The page streams its slow <Suspense> boundaries: they come
           // after the page frame, each in a frame of its own.
           if (id === 'page' && deferred && typeof mod.renderStream === 'function') {
@@ -352,7 +359,7 @@ async function renderOne(mod, id, body, deferred) {
     return frame;
   } catch (e) {
     const c = classify(e);
-    if (c.status === 500) console.error(`[krate] render error in ${body.route || '?'} (${id}):`, e && e.stack ? e.stack : e);
+    if (c.status === 500) console.error(`[krate] render error in ${body.route || '?'} (${id}, digest ${c.digest}):`, e && e.stack ? e.stack : e);
     return { id, ...c, noStore: true };
   }
 }
@@ -363,7 +370,7 @@ async function boundaryFrame(d, route) {
     return { id: d.id, html: String((await d.work) ?? '') };
   } catch (e) {
     const c = classify(e);
-    if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}):`, e && e.stack ? e.stack : e);
+    if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}, digest ${c.digest}):`, e && e.stack ? e.stack : e);
     return { id: d.id, ...c, noStore: true };
   }
 }

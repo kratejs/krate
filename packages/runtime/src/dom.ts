@@ -459,6 +459,12 @@ function linkHref(href: unknown): unknown {
   return href;
 }
 
+/** Sets a link's URL; the client router, once it is there, marks it when it is active. */
+function setLinkHref(el: Element, href: unknown): void {
+  setAttr(el, 'href', href);
+  (globalThis as { [k: symbol]: { mark?: (el: Element) => void } | undefined })[Symbol.for('krate.router')]?.mark?.(el);
+}
+
 // Props applied once the element's children are in place: its ref (React
 // attaches refs in the commit) and a select's value (it needs the options).
 function isLate(el: Element, key: string): boolean {
@@ -469,13 +475,15 @@ function isLate(el: Element, key: string): boolean {
 function applyProps(el: Element, props: Record<string, unknown>, late?: boolean, adopting?: boolean): void {
   for (const key in props) {
     if (late !== undefined && isLate(el, key) !== late) continue;
-    const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
+    const link = key === 'href' && isLinkProps(props);
+    const value = link ? linkHref(props[key]) : props[key];
+    const set = link && 'data-krate-link' in props ? (v: unknown) => setLinkHref(el, v) : (v: unknown) => setAttr(el, key, v);
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
     } else if (typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref') {
-      trackEffect(el, createEffect(() => setAttr(el, key, (value as () => unknown)())));
+      trackEffect(el, createEffect(() => set((value as () => unknown)())));
     } else {
-      setAttr(el, key, value);
+      set(value);
     }
   }
   // An adopted element keeps the server's markup, as React's hydration
@@ -513,7 +521,8 @@ export function krateSpread(el: Element, get: () => Record<string, unknown> | nu
         if (key === 'children' || key === 'key' || key === 'dangerouslySetInnerHTML') continue;
         next.add(key);
         const isLink = key === 'href' && (isLinkProps(props) || (el.hasAttribute('data-krate-link') && !('data-krate-no-base' in props)));
-        setAttr(el, key, isLink ? linkHref(props[key]) : props[key]);
+        if (isLink) setLinkHref(el, linkHref(props[key]));
+        else setAttr(el, key, props[key]);
       }
       spreadKeys.set(el, next);
     })
@@ -855,8 +864,10 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
       if (v.props) applyProps(el, v.props, false, true);
-      // With scripting enabled the parser leaves noscript content as raw text.
-      if (v.tag !== 'noscript' && (!v.props || !v.props.dangerouslySetInnerHTML)) {
+      // With scripting enabled the parser leaves noscript content as raw text,
+      // and the text of a textarea is the default value the props just set.
+      const ownText = v.tag === 'noscript' || (v.tag === 'textarea' && v.children.length === 0);
+      if (!ownText && (!v.props || !v.props.dangerouslySetInnerHTML)) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);
         removeRest(inner, null);
@@ -928,7 +939,8 @@ export function h(
     // component call gets an effect owner, so its React effects run
     // children-before-parents and are cleaned up when its nodes are disposed.
     const p = props || {};
-    if (children.length > 0 || !('children' in p)) p.children = children;
+    // Absent when there are none, as in React: `props.children || fallback`.
+    if (children.length > 0) p.children = children;
     const { value, owner } = krateWithOwner(() => tag(p));
     trackOwner(value, owner);
     return value;

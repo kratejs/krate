@@ -42,6 +42,7 @@ export default defineConfig({
 | Option            | Description |
 | ----------------- | ----------- |
 | `themeStorageKey` | `localStorage` key for the light/dark choice (default `theme`). |
+| `copyPage`        | The "Copy page" button, which copies the page as Markdown (default `true`). |
 | `feedback`        | `{ repo, discussions?, label? }`. Thumbs up/down open a prefilled GitHub issue (or a discussion when `discussions` is true) on `owner/repo`. |
 
 Search behavior (engine, hotkey, placeholder, result count) is configured on

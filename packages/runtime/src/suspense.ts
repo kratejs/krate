@@ -1066,5 +1066,7 @@ connectActionTransitions();
 // boundary without importing this module.
 (globalThis as { __krateSuspenseHook?: unknown }).__krateSuspenseHook = {
   current: currentBoundary,
-  suspend: (boundary: Boundary | null, promise: PromiseLike<unknown>) => suspendOn(boundary, promise),
+  suspend: (boundary: Boundary | null, promise: PromiseLike<unknown> | null) => {
+    if (boundary && promise) suspendOn(boundary, promise);
+  },
 };

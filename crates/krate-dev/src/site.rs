@@ -21,11 +21,14 @@ use krate_diag::{Diagnostic, Severity};
 use krate_serve::body::{self, Body, Response};
 use krate_serve::server::App;
 use krate_serve::shell::Shell;
+use krate_serve::sidecar::LogSink;
 use krate_serve::site::{
-    BoxFuture, Intercept, Mode, Page, Params, Prepare, Resolved, RoutePattern, ServerParts, Site,
+    BoxFuture, HostNews, HostOutput, Intercept, Mode, Page, Params, Prepare, Resolved,
+    RoutePattern, ServerParts, Site,
 };
 use tokio::sync::watch;
 
+use crate::feed::{Event, Mark};
 use crate::hub::{Hub, Kind};
 use crate::sched::{HIGH, LOW, MID, Scheduler};
 use crate::text_patch;
@@ -133,6 +136,15 @@ pub struct Stats {
 /// The dev site's state (shared by the server, the watcher and the
 /// build slots).
 pub struct Inner {
+    /// Keys of the pages an edit is building again, with the files of the
+    /// edit.
+    edited: Mutex<HashMap<String, Edited>>,
+    /// Keys of the pages whose last build failed, with the errors printed.
+    broken: Mutex<HashMap<String, String>>,
+    /// The page record each page rendered per request had when it was last
+    /// built. An edit may drop its entry between a request's build and its
+    /// render: the file in the output is only the page's shell.
+    built_pages: Mutex<HashMap<String, Arc<Page>>>,
     pub session: Arc<DevSession>,
     pub hub: Arc<Hub>,
     sched: Scheduler,
@@ -140,6 +152,7 @@ pub struct Inner {
     /// URL path to the entry key that answers it.
     resolved: Mutex<HashMap<String, Option<String>>>,
     server: ServerParts,
+    proxy: Option<crate::proxy::Proxy>,
     pub server_inputs: Mutex<BTreeSet<PathBuf>>,
     pub app: OnceLock<Weak<App>>,
     out: PathBuf,
@@ -169,6 +182,8 @@ pub struct Inner {
     pub restart: tokio::sync::watch::Sender<bool>,
     /// The file watcher, for the files pages read outside the project.
     watcher: OnceLock<crate::watch::Watcher>,
+    /// The compiler of the Rust API routes.
+    pub(crate) rust: crate::rustapi::Compiler,
 }
 
 /// The dev server's site. Cloning shares the state.
@@ -183,6 +198,8 @@ pub struct SiteOptions {
     pub limits: Limits,
     pub slots: usize,
     pub verbose: bool,
+    /// `devServer.proxy`.
+    pub proxy: Option<crate::proxy::Proxy>,
 }
 
 impl DevSite {
@@ -194,6 +211,7 @@ impl DevSite {
             entries: Mutex::default(),
             resolved: Mutex::default(),
             server: opts.server,
+            proxy: opts.proxy,
             server_inputs: Mutex::new(opts.server_inputs),
             app: OnceLock::new(),
             out,
@@ -207,12 +225,16 @@ impl DevSite {
             site_files: Mutex::new(false),
             site_seq: AtomicU64::new(0),
             pagefind: Mutex::new(false),
+            edited: Mutex::default(),
+            broken: Mutex::default(),
+            built_pages: Mutex::default(),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
             started_at: crate::hub::now_ms(),
             rt: tokio::runtime::Handle::current(),
             restart: tokio::sync::watch::channel(false).0,
             watcher: OnceLock::new(),
+            rust: Default::default(),
             session,
             hub,
         }))
@@ -264,6 +286,7 @@ fn is_site_file(path: &str) -> bool {
             | "/llms-full.txt"
     ) || path.starts_with("/docs/data/")
         || path.starts_with("/docs/search/")
+        || path.starts_with("/docs/") && path.ends_with("/index.md")
         || is_metadata_file(path)
 }
 
@@ -369,10 +392,21 @@ impl Inner {
         }
     }
 
-    fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
+    pub(crate) fn watch_outside(&self, inputs: &BTreeSet<PathBuf>) {
         if let Some(w) = self.watcher.get() {
             w.watch_outside(inputs);
         }
+    }
+
+    /// The page record of a build, kept in [`Inner::built_pages`].
+    fn page_record(&self, key: &str, built: &Built) -> Option<Arc<Page>> {
+        let page = request_time_page(&self.out, built);
+        let mut all = self.built_pages.lock().expect("built pages");
+        match &page {
+            Some(p) => all.insert(key.to_owned(), p.clone()),
+            None => all.remove(key),
+        };
+        page
     }
 
     /// Runs on a build slot.
@@ -389,7 +423,7 @@ impl Inner {
                     .iter()
                     .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
                     .collect();
-                let page = request_time_page(&self.out, &built);
+                let page = self.page_record(&target.key, &built);
                 Ok(Arc::new(Ready {
                     built,
                     source_before,
@@ -442,6 +476,10 @@ impl Inner {
         {
             app.isr.invalidate(|_| true);
         }
+        if dirty {
+            // Before the build that ends here gives up its mark.
+            self.mark_edited(&target.key, &BTreeSet::new());
+        }
         let _ = flight.done.send(Some(outcome));
         if dirty {
             // It read a file that changed while it ran: its output and its
@@ -449,10 +487,31 @@ impl Inner {
             self.session.drop_cached(target);
             let me = self.clone();
             let key = target.key.clone();
-            self.rt
-                .spawn(async move { me.invalidate_keys(vec![key], Vec::new()).await });
+            self.rt.spawn(async move {
+                me.invalidate_keys(vec![key.clone()], Vec::new()).await;
+                me.unmark_edited(&key);
+            });
         }
         self.evict();
+    }
+
+    /// Builds of this page belong to an edit of these files until
+    /// [`Self::unmark_edited`].
+    fn mark_edited(&self, key: &str, files: &BTreeSet<PathBuf>) {
+        let mut all = self.edited.lock().expect("edited");
+        let e = all.entry(key.to_owned()).or_default();
+        e.builds += 1;
+        e.files.extend(files.iter().cloned());
+    }
+
+    fn unmark_edited(&self, key: &str) {
+        let mut all = self.edited.lock().expect("edited");
+        if let Some(e) = all.get_mut(key) {
+            e.builds -= 1;
+            if e.builds == 0 {
+                all.remove(key);
+            }
+        }
     }
 
     fn log_build(&self, t: &Target, outcome: &Outcome, took: Duration) {
@@ -467,32 +526,59 @@ impl Inner {
         };
         let hub = &self.hub;
         hub.note_build();
+        // Pages an edit builds again are one line, printed with the edit.
+        let edited = self.edited.lock().expect("edited").contains_key(&t.key);
         match outcome {
             Ok(r) => {
-                hub.log(
-                    "krate",
-                    &format!(
-                        "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
-                        r.built.mode, took
-                    ),
-                    false,
+                let logged = format!(
+                    "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
+                    r.built.mode, took
                 );
-                for w in &r.built.warnings {
-                    hub.log(
-                        "krate",
-                        &format!("  {C_YELLOW}warning{C_RESET} {}", diag_line(w)),
-                        false,
+                if self.broken.lock().expect("broken").remove(&t.key).is_some() {
+                    hub.event(
+                        Event::new(Mark::Done, format!("{path} fixed"), "").took(took),
+                        &logged,
+                    );
+                } else if edited {
+                    hub.quiet(&logged);
+                } else {
+                    hub.event(
+                        Event::new(Mark::Done, path, r.built.mode.as_str()).took(took),
+                        &logged,
                     );
                 }
+                self.report(&r.built.warnings);
             }
             Err(f) => {
-                hub.log(
-                    "krate",
+                // The errors by what and where they are: the lines around one
+                // may be what was edited.
+                let text: String = f
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("{}:{}:{} {}\n", d.file, d.line, d.col, d.message))
+                    .collect();
+                let before = self
+                    .broken
+                    .lock()
+                    .expect("broken")
+                    .insert(t.key.clone(), text.clone());
+                // An edit that leaves the error as it was does not print it
+                // again.
+                let same = edited && before.is_some_and(|b| b == text);
+                hub.event(
+                    Event::new(
+                        Mark::Failed,
+                        path,
+                        if same { "still failing" } else { "failed" },
+                    )
+                    .took(took),
                     &format!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}"),
-                    true,
                 );
-                for d in &f.diagnostics {
-                    hub.log("krate", &format!("    {}", diag_line(d)), true);
+                if same {
+                    let all = krate_diag::report::for_terminal(self.session.root(), &f.diagnostics);
+                    hub.quiet(all.trim_end());
+                } else {
+                    self.report(&f.diagnostics);
                 }
             }
         }
@@ -608,10 +694,9 @@ impl Inner {
         if app.sidecar.get().is_some() {
             return;
         }
-        self.hub.log(
-            "krate",
-            &format!("  {C_YELLOW}{why}; starting the renderer{C_RESET}"),
-            false,
+        self.hub.event(
+            Event::new(Mark::Note, "renderer", format!("started: {why}")),
+            &format!("  {why}; starting the renderer"),
         );
         if let Err(e) = app.ensure_sidecar() {
             self.hub
@@ -630,10 +715,9 @@ impl Inner {
         else {
             return false;
         };
-        self.hub.log(
-            "krate",
-            "  \x1b[33mrestarting the sidecar (requested by the dev overlay)...\x1b[0m",
-            false,
+        self.hub.event(
+            Event::new(Mark::Restart, "renderer", "restarted from the overlay"),
+            "  restarting the sidecar (requested by the dev overlay)...",
         );
         sc.restart();
         true
@@ -684,9 +768,7 @@ impl Inner {
                     }
                 }
                 Err(d) => {
-                    for x in &d {
-                        eprintln!("    {}", diag_line(x));
-                    }
+                    self.report(&d);
                     self.hub.send(
                         Kind::BuildError,
                         serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
@@ -1011,6 +1093,7 @@ impl Inner {
     /// Drops entries: the open ones build again now and their tabs
     /// reload; the others build on their next request.
     pub async fn invalidate_keys(self: &Arc<Self>, keys: Vec<String>, files: Vec<PathBuf>) {
+        let started = Instant::now();
         let open = self.open_keys();
         let mut rebuild = Vec::new();
         let mut refresh = Vec::new();
@@ -1054,11 +1137,10 @@ impl Inner {
                 {
                     before.push((k.clone(), html));
                 }
-                let was_ready = matches!(entry.state, State::Ready(_));
                 e.map.remove(k);
                 if open.contains(k) {
                     rebuild.push(target);
-                } else if was_ready && refresh.len() < REFRESH_MAX {
+                } else if refresh.len() < REFRESH_MAX {
                     refresh.push(target);
                 }
             }
@@ -1066,12 +1148,29 @@ impl Inner {
         if patterns.is_empty() {
             return;
         }
-        // Built pages no tab shows build again in the background after the
-        // open ones, so their next request finds them ready (Go rebuilds
-        // them at edit time). Pages never requested stay unbuilt.
+        // Pages no tab shows build again in the background after the open
+        // ones, so their next request finds them ready (Go rebuilds them at
+        // edit time) and one that failed says when it is fixed. Pages never
+        // requested stay unbuilt.
         let _refresh = Refresh {
             site: self.clone(),
             targets: refresh,
+            files: files.iter().cloned().collect(),
+        };
+        // The pages the edit concerns, with those an earlier save of the same
+        // file is still building.
+        let concerned = {
+            let e = self.entries.lock().expect("entries");
+            let edited = self.edited.lock().expect("edited");
+            let again = edited
+                .iter()
+                .filter(|(_, of)| files.iter().any(|f| of.files.contains(f)))
+                .filter_map(|(key, _)| e.map.get(key))
+                .map(|entry| reload_pattern(&entry.target));
+            again
+                .chain(patterns.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .len()
         };
         // Stylesheets alone changed: open tabs swap their sheets (Go's
         // `cssOnly`).
@@ -1083,12 +1182,38 @@ impl Inner {
             read.retain(|f| stylesheet(f));
         }
         let shown: Vec<&PathBuf> = if read.is_empty() {
-            files.iter().collect()
+            // Not what an editor wrote and moved into place, unless a file
+            // that is gone is all there is.
+            let there: Vec<&PathBuf> = files.iter().filter(|f| f.exists()).collect();
+            if there.is_empty() {
+                files.iter().collect()
+            } else {
+                there
+            }
         } else {
             read.into_iter().collect()
         };
         let rel: Vec<String> = shown.iter().map(|f| self.session.rel(f)).collect();
+        let edit = |how: &str, built: bool| {
+            let Some(first) = rel.first() else { return };
+            let what = match rel.len() {
+                1 => first.clone(),
+                n => format!("{first} +{}", n - 1),
+            };
+            let pages = crate::feed::count(concerned, "page");
+            let how = format!("{pages}, {how}");
+            let logged = format!("  {what} changed: {how}");
+            let event = Event::new(Mark::Change, what, how);
+            // Without a tab nothing was built for it yet.
+            let event = if built {
+                event.took(started.elapsed())
+            } else {
+                event
+            };
+            self.hub.event(event, &logged);
+        };
         if rebuild.is_empty() {
+            edit("no tab open", false);
             self.hub
                 .reload(Some(patterns.into_iter().collect()), css_only);
             return;
@@ -1104,11 +1229,19 @@ impl Inner {
             |_| true,
         );
         let t0 = Instant::now();
+        let edit_files: BTreeSet<PathBuf> = files.iter().cloned().collect();
+        let building: Vec<String> = rebuild.iter().map(|t| t.key.clone()).collect();
+        for key in &building {
+            self.mark_edited(key, &edit_files);
+        }
         let builds = rebuild.into_iter().map(|t| {
             let me = self.clone();
             async move { ((*t).clone(), me.ensure((*t).clone(), HIGH).await) }
         });
         let results = join_all(builds).await;
+        for key in &building {
+            self.unmark_edited(key);
+        }
         let mut failed: Vec<(Target, Arc<Failed>)> = Vec::new();
         let mut patch = serde_json::Map::new();
         for (t, r) in results {
@@ -1169,6 +1302,12 @@ impl Inner {
             }
             return;
         }
+        let how = match (css_only, patch.is_empty()) {
+            (true, _) => "styles swapped",
+            (false, false) => "text patched",
+            (false, true) => "reloaded",
+        };
+        edit(how, true);
         self.hub.reload_with(
             Some(patterns.into_iter().collect()),
             css_only,
@@ -1223,18 +1362,28 @@ impl Inner {
         self.hub.reload(None, false);
     }
 
-    /// Go compile errors: shown in every tab until a build succeeds.
-    pub(crate) fn set_go_errors(&self, d: Vec<Diagnostic>) {
+    /// Compile errors of an API host (`go` or `rust`): shown in the terminal
+    /// and in every tab until a build succeeds.
+    pub(crate) fn api_errors(&self, key: &str, label: &str, d: &[Diagnostic], took: Duration) {
+        self.hub.event(
+            Event::new(Mark::Failed, label, "failed").took(took),
+            &format!("  {C_RED}{label} Compilation Error{C_RESET}"),
+        );
+        self.report(d);
+        self.show_api_errors(key, label, d);
+    }
+
+    pub(crate) fn show_api_errors(&self, key: &str, label: &str, d: &[Diagnostic]) {
         let err = serde_json::json!({
             "kind": "server",
-            "source": "Go API",
+            "source": label,
             "message": d.first().map_or_else(String::new, |x| x.message.clone()),
             "detail": d.iter().map(diag_line).collect::<Vec<_>>().join("\n"),
         });
-        self.hub.server_error("go", err);
+        self.hub.server_error(key, err);
         self.hub.send(
             Kind::BuildError,
-            serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+            serde_json::json!({ "diagnostics": diag_json(d, &self.session) }),
             |_| true,
         );
     }
@@ -1242,92 +1391,132 @@ impl Inner {
     /// A `.go` file changed: the Go host is compiled again (Go's
     /// BuildAllGoAPI) and, when it built, restarted with the new routes.
     pub(crate) async fn go_changed(self: &Arc<Self>) {
-        self.hub
-            .log("krate", "  Compiling changed Go API routes...", false);
+        self.hub.quiet("  Compiling changed Go API routes...");
+        let started = Instant::now();
         let root = self.session.root().to_path_buf();
         let cfg = self.session.config().clone();
         let res = tokio::task::spawn_blocking(move || krate_build::goapi::build(&root, &cfg)).await;
         match res {
             Ok(Ok(built)) => {
                 self.hub.clear_server_error("go");
-                let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+                let Some(app) = self.app() else {
                     return;
                 };
-                match (&app.go, built) {
-                    (Some(g), Some(_)) => match g.restart().await {
-                        Ok(n) => self.hub.log(
-                            "krate",
+                if built.is_none() {
+                    app.go.stop().await;
+                } else {
+                    match app.go.restart().await {
+                        Ok(n) => self.hub.event(
+                            Event::new(
+                                Mark::Change,
+                                "Go API",
+                                format!("restarted, {}", crate::feed::count(n, "route")),
+                            )
+                            .took(started.elapsed()),
                             &format!("  * Go API sidecar restarted ({n} routes)"),
-                            false,
                         ),
                         Err(e) => self.hub.log("go", &format!("  ! Go API: {e}"), true),
-                    },
-                    (None, Some(_)) => {
-                        // The first Go route: the server starts its host.
-                        let _ = self.restart.send(true);
                     }
-                    (Some(g), None) => g.stop().await,
-                    (None, None) => {}
                 }
                 self.hub.reload(None, false);
             }
-            Ok(Err(d)) => {
-                self.hub.log(
-                    "krate",
-                    &format!("  {C_RED}Go API Compilation Error{C_RESET}"),
-                    true,
-                );
-                for x in &d {
-                    self.hub
-                        .log("krate", &format!("    {}", diag_line(x)), true);
-                }
-                self.set_go_errors(d);
-            }
+            Ok(Err(d)) => self.api_errors("go", "Go API", &d, started.elapsed()),
             Err(_) => {}
         }
     }
 
-    /// Restarts the Go API host (restart-sidecar `go`); false when there
-    /// is none.
-    pub(crate) async fn restart_go(&self) -> bool {
-        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+    /// Restarts an API host (restart-sidecar `go` or `rust`); false when it
+    /// does not run.
+    pub(crate) fn restart_api_host(&self, target: &str) -> bool {
+        let Some(app) = self.app() else {
             return false;
         };
-        let Some(g) = app.go.clone() else {
-            return false;
+        let (go, label) = match target {
+            "go" if app.go.active() => (true, "Go API"),
+            "rust" if app.rust.active() => (false, "Rust API"),
+            _ => return false,
         };
-        let hub = self.hub.clone();
+        let (hub, src) = (self.hub.clone(), target.to_owned());
         tokio::spawn(async move {
-            if let Err(e) = g.restart().await {
-                hub.log("go", &format!("  ! Go API: {e}"), true);
+            let done = if go {
+                app.go.restart().await
+            } else {
+                app.rust.restart().await
+            };
+            match done {
+                Ok(_) => hub.event(
+                    Event::new(Mark::Restart, label, "restarted from the overlay"),
+                    &format!("  * {label} host restarted from the overlay"),
+                ),
+                Err(e) => hub.log(&src, &format!("  ! {label}: {e}"), true),
             }
         });
         true
     }
 
+    /// The server's state, while it runs.
+    pub(crate) fn app(&self) -> Option<Arc<App>> {
+        self.app.get()?.upgrade()
+    }
+
+    /// A changed config that does not load: said here and in open tabs, while
+    /// the server goes on.
+    pub(crate) fn settings_failed(&self, file: &str, text: &str) {
+        self.hub.event(
+            Event::new(Mark::Failed, file, "still using the previous settings"),
+            &format!("  {file} failed to load; the previous settings stay"),
+        );
+        self.hub.log("krate", text.trim_end(), true);
+        let message = krate_diag::term::plain(text);
+        self.hub.send(
+            Kind::BuildError,
+            serde_json::json!({ "diagnostics": [{
+                "file": file,
+                "message": message.trim(),
+                "hint": "the dev server goes on with the previous settings until the file loads",
+                "severity": "error",
+            }] }),
+            |_| true,
+        );
+    }
+
+    /// The config is again what the server runs with.
+    pub(crate) fn settings_repaired(&self, file: &str) {
+        self.hub.event(
+            Event::new(Mark::Done, format!("{file} fixed"), ""),
+            &format!("  {file} loads again"),
+        );
+        self.hub.reload(None, false);
+    }
+
+    /// Prints diagnostics, and keeps them for the overlay's log panel.
+    pub(crate) fn report(&self, diags: &[Diagnostic]) {
+        if !diags.is_empty() {
+            let text = krate_diag::report::for_terminal(self.session.root(), diags);
+            self.hub.log("krate", text.trim_end(), true);
+        }
+    }
+
     async fn rebuild_server_routes(self: &Arc<Self>) {
+        let started = Instant::now();
         let session = self.session.clone();
         let res = tokio::task::spawn_blocking(move || session.build_server_routes()).await;
         match res {
             Ok(Ok(routes)) => {
                 self.watch_outside(&routes.inputs);
                 *self.server_inputs.lock().expect("server inputs") = routes.inputs;
-                self.hub.log(
-                    "krate",
+                self.hub.event(
+                    Event::new(Mark::Change, "API routes", "rebuilt").took(started.elapsed()),
                     &format!("  {C_GREEN}rebuilt{C_RESET} API routes"),
-                    false,
                 );
                 self.hub.clear_server_error("api");
             }
             Ok(Err(d)) => {
-                self.hub.log(
-                    "krate",
+                self.hub.event(
+                    Event::new(Mark::Failed, "API routes", "failed").took(started.elapsed()),
                     &format!("  {C_RED}failed{C_RESET} API routes"),
-                    true,
                 );
-                for x in &d {
-                    eprintln!("    {}", diag_line(x));
-                }
+                self.report(&d);
                 self.hub.send(
                     Kind::BuildError,
                     serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
@@ -1395,7 +1584,7 @@ impl Inner {
                     return Some(response);
                 }
                 Err(e) => {
-                    eprintln!("static GET {path}: {e}");
+                    krate_diag::errln!("static GET {path}: {e}");
                     return Some(body::text(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "static GET build failed",
@@ -1434,9 +1623,10 @@ impl Inner {
             }
         };
         self.remember(path, Some(target.key.clone()));
-        let request_time = target.mode != "ssg";
         match self.ensure(target.clone(), priority).await {
-            Ok(_) => {
+            Ok(r) => {
+                // An async page may not say so: its build finds out.
+                let request_time = target.mode != "ssg" || r.page.is_some();
                 if request_time {
                     let why = format!(
                         "{} renders per request",
@@ -1464,6 +1654,7 @@ impl Inner {
     /// (its source was deleted or renamed): the file server would answer
     /// with it. Files a plugin wrote stay.
     fn drop_page_file(&self, path: &str) {
+        let path = &*krate_build::routes::storable_path(path);
         let key = format!("{}/index.html", path.trim_matches('/'));
         let key = key.trim_start_matches('/');
         if !self.written.lock().expect("written pages").remove(key) {
@@ -1513,7 +1704,7 @@ impl Inner {
             let session = self.session.clone();
             if let Ok(Err(e)) = tokio::task::spawn_blocking(move || session.pagefind(&files)).await
             {
-                eprintln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
+                krate_diag::errln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
             }
             *self.pagefind.lock().expect("pagefind") = true;
         }
@@ -1535,14 +1726,10 @@ impl Inner {
         let session = self.session.clone();
         match tokio::task::spawn_blocking(move || session.write_site_files(&heads)).await {
             Ok(Ok(warnings)) => {
-                for w in warnings {
-                    eprintln!("  {C_YELLOW}warning{C_RESET} {}", diag_line(&w));
-                }
+                self.report(&warnings);
             }
             Ok(Err(d)) => {
-                for x in d {
-                    eprintln!("  {C_RED}error{C_RESET} {}", diag_line(&x));
-                }
+                self.report(&d);
             }
             Err(_) => {}
         }
@@ -1584,14 +1771,15 @@ impl Inner {
             "<p>{} did not build. Fix the errors below; this page reloads when it builds.</p><pre style=\"white-space:pre-wrap\">",
             esc(&self.session.rel(&t.route.source))
         ));
-        for d in &f.diagnostics {
-            html.push_str(&esc(&diag_line(d)));
-            if !d.hint.is_empty() {
-                html.push_str("\n  hint: ");
-                html.push_str(&esc(&d.hint));
-            }
-            html.push_str("\n\n");
-        }
+        let text = krate_diag::report::render(
+            &f.diagnostics,
+            krate_diag::report::Style {
+                root: self.session.root(),
+                unicode: true,
+                width: 100,
+            },
+        );
+        html.push_str(&krate_diag::escape::html(&krate_diag::term::plain(&text)));
         html.push_str("</pre>");
         html.push_str(&self.session.bootstrap_tags());
         html.push_str("</body></html>");
@@ -1683,7 +1871,7 @@ impl Inner {
                             .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                             .collect();
                         self.watch_outside(&built.inputs);
-                        let page = request_time_page(&self.out, &built);
+                        let page = self.page_record(&t.key, &built);
                         State::Ready(Arc::new(Ready {
                             built,
                             source_before: None,
@@ -1708,7 +1896,7 @@ impl Inner {
             }
             drop(e);
             built_count += batch_len;
-            println!(
+            krate_diag::outln!(
                 "  warmed {ok}/{batch_len} pages ({built_count}/{total}) in {:.1?}",
                 t0.elapsed()
             );
@@ -1740,7 +1928,7 @@ impl Inner {
                 })
                 .collect();
             if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
-                eprintln!(
+                krate_diag::errln!(
                     "  eager: plan {:?}, build {:?}, digests {:?}",
                     t1 - t0,
                     t2 - t1,
@@ -1764,7 +1952,7 @@ impl Inner {
                         .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                         .collect();
                     self.watch_outside(&built.inputs);
-                    let page = request_time_page(&self.out, &built);
+                    let page = self.page_record(&t.key, &built);
                     State::Ready(Arc::new(Ready {
                         built,
                         source_before: None,
@@ -1774,9 +1962,7 @@ impl Inner {
                 }
                 Err(f) => {
                     failed += 1;
-                    for d in &f.diagnostics {
-                        eprintln!("    {}", diag_line(d));
-                    }
+                    self.report(&f.diagnostics);
                     State::Failed(Arc::new(f))
                 }
             };
@@ -1870,6 +2056,14 @@ fn reload_pattern(t: &Target) -> String {
     }
 }
 
+/// A page an edit builds again.
+#[derive(Default)]
+struct Edited {
+    /// The builds that end this; a save during one starts another.
+    builds: usize,
+    files: BTreeSet<PathBuf>,
+}
+
 /// Stale pages rebuilt in the background at most per edit.
 const REFRESH_MAX: usize = 256;
 
@@ -1878,14 +2072,19 @@ const REFRESH_MAX: usize = 256;
 struct Refresh {
     site: Arc<Inner>,
     targets: Vec<Arc<Target>>,
+    /// The files of the edit.
+    files: BTreeSet<PathBuf>,
 }
 
 impl Drop for Refresh {
     fn drop(&mut self) {
         for t in std::mem::take(&mut self.targets) {
             let me = self.site.clone();
+            // The edit has its line already.
+            me.mark_edited(&t.key, &self.files);
             self.site.rt.spawn(async move {
                 let _ = me.ensure((*t).clone(), MID).await;
+                me.unmark_edited(&t.key);
             });
         }
     }
@@ -1945,6 +2144,8 @@ fn diag_json(ds: &[Diagnostic], session: &DevSession) -> serde_json::Value {
             } else {
                 session.rel(Path::new(&d.file))
             };
+            let path = session.root().join(&file);
+            let text = std::fs::read_to_string(&path).ok().filter(|_| d.line > 0);
             serde_json::json!({
                 "file": file,
                 "line": d.line,
@@ -1952,6 +2153,10 @@ fn diag_json(ds: &[Diagnostic], session: &DevSession) -> serde_json::Value {
                 "message": d.message,
                 "hint": d.hint,
                 "code": d.code,
+                "source": d.source,
+                "title": krate_diag::lookup(d.code.as_str()).map(|c| c.title),
+                "docs": krate_diag::report::docs_url(d.code.as_str()),
+                "frame": krate_diag::report::frame(d, text.as_deref()),
                 "severity": if d.severity == Severity::Error { "error" } else { "warning" },
             })
         })
@@ -1984,18 +2189,50 @@ where
     out
 }
 
+/// Console lines of a server process, by its log source.
+fn log_of(hub: &Arc<Hub>, src: &str) -> LogSink {
+    let hub = Arc::downgrade(hub);
+    let src = src.to_owned();
+    Arc::new(move |text: &str, stderr: bool| match hub.upgrade() {
+        Some(h) => h.log(&src, text, stderr),
+        None if stderr => krate_diag::errln!("{text}"),
+        None => krate_diag::outln!("{text}"),
+    })
+}
+
+/// An API host exited by itself, or is back.
+fn host_news(hub: &Hub, label: &str, news: HostNews) {
+    match news {
+        HostNews::Exited(how) => hub.event(
+            Event::new(Mark::Failed, label, format!("exited, {how}")),
+            &format!("  [krate] the {label} host exited ({how}); restarting"),
+        ),
+        HostNews::Back => hub.event(
+            Event::new(Mark::Restart, label, "restarted"),
+            &format!("  * {label} host restarted"),
+        ),
+    }
+}
+
 impl Site for DevSite {
     fn out_dir(&self) -> &Path {
         &self.0.out
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        if let Some(key) = self.0.key_for(path)
-            && let Some(r) = self.0.ready(&key)
-            && let Some(page) = r.page.clone()
-            && let Some(params) = page.pattern.matches(path)
-        {
-            return Some((page, params));
+        if let Some(key) = self.0.key_for(path) {
+            let page = match self.0.ready(&key) {
+                Some(r) => r.page.clone(),
+                None => {
+                    let all = self.0.built_pages.lock().expect("built pages");
+                    all.get(&key).cloned()
+                }
+            };
+            if let Some(page) = page
+                && let Some(params) = page.pattern.matches(path)
+            {
+                return Some((page, params));
+            }
         }
         // Fallback: match any ready request-time template page by pattern
         // (e.g. dynamic routes built by `--eager` before a concrete path was
@@ -2031,7 +2268,8 @@ impl Site for DevSite {
     }
 
     fn resolve(&self, path: &str) -> Option<Resolved> {
-        for dir in [&self.0.out, &self.0.public] {
+        let stored = krate_build::routes::storable_path(path);
+        for (dir, path) in [(&self.0.out, &*stored), (&self.0.public, path)] {
             let Some(file) = krate_serve::files::safe_join(dir, path) else {
                 continue;
             };
@@ -2051,7 +2289,7 @@ impl Site for DevSite {
             }
         }
         if !path.ends_with('/') && !krate_serve::url::is_file_like(path) {
-            let html = krate_serve::files::safe_join(&self.0.out, path)?.with_extension("html");
+            let html = krate_serve::files::safe_join(&self.0.out, &stored)?.with_extension("html");
             if html.is_file() {
                 return Some(Resolved::File(html));
             }
@@ -2079,7 +2317,7 @@ impl Site for DevSite {
         Box::pin(async move {
             self.0.ensure_status(code, path).await;
             if let Some(t) = self.0.session.status_target(code, path)
-                && t.mode != "ssg"
+                && (t.mode != "ssg" || self.0.ready(&t.key).is_some_and(|r| r.page.is_some()))
             {
                 let why = format!(
                     "{} renders per request",
@@ -2114,20 +2352,25 @@ impl Site for DevSite {
 
     /// The sidecar's lines reach the overlay's log panel as `ssr` (Go's
     /// attachSidecarOutput); the terminal and dev log get them as before.
-    fn sidecar_log(&self) -> Option<krate_serve::sidecar::LogSink> {
-        self.sidecar_log_for("ssr")
+    fn sidecar_log(&self) -> Option<LogSink> {
+        Some(log_of(&self.0.hub, "ssr"))
     }
 
-    fn sidecar_log_for(&self, src: &str) -> Option<krate_serve::sidecar::LogSink> {
+    fn api_host_output(&self, language: &str) -> HostOutput {
+        let label = if language == "go" {
+            "Go API"
+        } else {
+            "Rust API"
+        };
         let hub = Arc::downgrade(&self.0.hub);
-        let src = src.to_owned();
-        Some(Arc::new(move |text: &str, stderr: bool| {
-            match hub.upgrade() {
-                Some(h) => h.log(&src, text, stderr),
-                None if stderr => eprintln!("{text}"),
-                None => println!("{text}"),
-            }
-        }))
+        HostOutput {
+            log: Some(log_of(&self.0.hub, language)),
+            news: Some(Arc::new(move |news| {
+                if let Some(h) = hub.upgrade() {
+                    host_news(&h, label, news);
+                }
+            })),
+        }
     }
 
     fn intercept(&self, req: Request<hyper::body::Incoming>) -> Intercept {
@@ -2141,7 +2384,13 @@ impl Site for DevSite {
                 | "/__krate/open"
         ) || crate::devapi::is_endpoint(path);
         if !endpoint {
-            return Intercept::Pass(req);
+            let Some(proxy) = &self.0.proxy else {
+                return Intercept::Pass(req);
+            };
+            return match proxy.answer(req) {
+                Ok(answer) => Intercept::Answer(answer),
+                Err(req) => Intercept::Pass(req),
+            };
         }
         let inner = self.0.clone();
         Intercept::Answer(Box::pin(async move {

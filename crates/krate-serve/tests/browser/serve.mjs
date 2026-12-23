@@ -17,16 +17,26 @@ try {
   });
 
   // Streaming: the shell, the fast hole and the fallback show before the
-  // slow hole has rendered; the slow hole then replaces the fallback.
+  // slow hole has rendered; the slow hole then replaces the fallback. The
+  // page itself notes what is there when the fallback appears: asked from
+  // here, a busy machine answers after the slow hole came.
+  await page.addInitScript(() => {
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('#fallback')) return;
+      const has = (id) => !!document.querySelector(id);
+      window.__early = { fast: has('#fast'), slow: has('#slow') };
+      seen.disconnect();
+    });
+    seen.observe(document, { childList: true, subtree: true });
+  });
   const start = Date.now();
   await page.goto(`${base}/stream/`, { waitUntil: 'commit' });
-  await page.waitForSelector('#fallback', { state: 'attached' });
-  out.fallbackAt = Date.now() - start;
-  out.fastEarly = await page.evaluate(() => !!document.querySelector('#fast'));
-  out.slowEarly = await page.evaluate(() => !!document.querySelector('#slow'));
   await page.waitForSelector('#slow', { state: 'attached' });
   out.slowAt = Date.now() - start;
   await page.waitForLoadState('load');
+  const early = await page.evaluate(() => window.__early);
+  out.fastEarly = early?.fast;
+  out.slowEarly = early?.slow;
   out.fallbackGone = await page.evaluate(() => !document.querySelector('#fallback'));
   out.fastText = await page.textContent('#fast');
   // Hydration keeps the runtime components' markup and makes the page live.

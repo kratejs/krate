@@ -45,9 +45,10 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::app::{AppConfig, CompiledPage, IslandUse, KrateLoader, Page, PageHooks};
-use crate::bundler::{BundleRequest, Bundler, EntryPoint, FileKind};
+use crate::bundler::{BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind};
 use crate::client::ClientCompiler;
 use crate::islands::Island;
+use crate::prop_events::Needs;
 use crate::tiers::{Tier, TierAnalyzer};
 
 /// The server stub of `krate:islands`.
@@ -68,9 +69,12 @@ pub struct AsyncIslands {
     pub prerender: bool,
     #[serde(default)]
     pub(crate) request_default: bool,
-    /// A client page under an async layout runs as one package island.
+    /// A client page under an async layout runs as one island.
     #[serde(default)]
     client_page: Option<String>,
+    /// The props a Krate page names in its signature; None passes them all.
+    #[serde(default)]
+    client_page_props: Option<Vec<String>>,
     /// Every island of the page's server modules, by module and offset.
     pub islands: Vec<Island>,
     /// The server form of the modules that have islands, by path.
@@ -79,10 +83,58 @@ pub struct AsyncIslands {
     pub krate_modules: BTreeMap<String, String>,
 }
 
+impl AsyncIslands {
+    /// Whether the page itself is a Krate island, under an async layout.
+    pub(crate) fn has_krate_page(&self) -> bool {
+        self.krate_page_host().is_some()
+    }
+
+    /// The module that renders such a page as its island.
+    pub(crate) fn krate_page_host(&self) -> Option<String> {
+        self.client_page
+            .as_ref()
+            .filter(|id| self.krate_modules.contains_key(*id))
+            .map(|id| client_page_host(id))
+    }
+}
+
+/// The props the default export of a module names in its signature. None when
+/// it takes them as a whole.
+fn named_props(m: &krate_ir::Module<'_>) -> Option<Vec<String>> {
+    let page = m
+        .components
+        .iter()
+        .find(|c| c.parent.is_none() && c.export == krate_ir::analysis::Export::Default)?;
+    let params = page.function.params();
+    if params.rest.is_some() {
+        return None;
+    }
+    let Some(first) = params.items.first() else {
+        return Some(Vec::new());
+    };
+    match &first.pattern {
+        oxc_ast::ast::BindingPattern::ObjectPattern(o) if o.rest.is_none() => o
+            .properties
+            .iter()
+            .map(|p| p.key.static_name()?.as_str().map(str::to_owned))
+            .collect(),
+        _ => None,
+    }
+}
+
+/// The props of an error page that render the content again.
+fn is_reset(prop: &str) -> bool {
+    matches!(prop, "reset" | "retry")
+}
+
+fn client_page_host(id: &str) -> String {
+    format!("krate:client-page/{id}.js")
+}
+
 /// The components of a module set that hydrate on their own, as
-/// (module, export name; "default" for the default export).
-fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
-    let mut out = BTreeSet::new();
+/// (module, name; also "default" for the default export).
+fn client_components(set: &ModuleSet<'_>) -> BTreeMap<(String, String), Needs> {
+    let mut out = BTreeMap::new();
     for m in set.modules() {
         if crate::app::component_class(m.path, m.source) == "server" {
             continue;
@@ -91,15 +143,71 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
             if c.parent.is_some() || !c.hydrates() || c.function.is_async() {
                 continue;
             }
-            let name = match c.export {
-                krate_ir::analysis::Export::Default => "default",
-                krate_ir::analysis::Export::Named if !c.name.is_empty() => c.name,
-                _ => continue,
-            };
-            out.insert((m.path.to_owned(), name.to_owned()));
+            let needs = Needs::of(c, m.semantic.scoping());
+            if c.export == krate_ir::analysis::Export::Default {
+                out.insert((m.path.to_owned(), "default".to_owned()), needs.clone());
+            }
+            // By its own name: it can be exported under another, or be a
+            // part of a compound component.
+            if !c.name.is_empty() {
+                out.insert((m.path.to_owned(), c.name.to_owned()), needs);
+            }
+        }
+        // A class component has state and a lifecycle.
+        for c in &m.components.classes {
+            if c.default_export {
+                out.insert((m.path.to_owned(), "default".to_owned()), Needs::Always);
+            }
+            if !c.name.is_empty() {
+                out.insert((m.path.to_owned(), c.name.to_owned()), Needs::Always);
+            }
         }
     }
     out
+}
+
+/// Whether the source has a tag of this name.
+fn renders_tag(source: &str, name: &str) -> bool {
+    let tag = format!("<{name}");
+    source.match_indices(&tag).any(|(at, _)| {
+        !source[at + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+    })
+}
+
+/// Reports the components with client code of the file of a page or layout: the
+/// ones it declares and renders, and a layout that has state itself. The file
+/// of a server component is not sent to the browser.
+fn local_client_components(
+    m: &krate_ir::Module<'_>,
+    is_layout: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for c in m.components.iter() {
+        if c.parent.is_none()
+            && c.hydrates()
+            && !c.function.is_async()
+            && Needs::of(c, m.semantic.scoping()).browser(&[])
+        {
+            // A layout with state is alive on its other pages.
+            let (name, why) = match c.export {
+                krate_ir::analysis::Export::Default if is_layout => (
+                    "The layout",
+                    "a page below it is a server component (async), so on that page the layout is one too",
+                ),
+                krate_ir::analysis::Export::None if renders_tag(m.source, c.name) => {
+                    (c.name, "it is declared in the file of a server component")
+                }
+                _ => continue,
+            };
+            diagnostics.push(crate::islands::not_an_island(
+                m.path,
+                m.source,
+                c.function.span().start,
+                name,
+                why,
+            ));
+        }
+    }
 }
 
 /// Whether `name` of a project module outside the page's module set
@@ -113,20 +221,32 @@ fn outside_client(
     config: &krate_ir::analysis::TierConfig,
     compiler: &ClientCompiler,
 ) -> bool {
+    let names = outside_clients(path, tiers, config, compiler);
+    names.contains_key(name) || (name == "*" && !names.is_empty())
+}
+
+/// The client components of a module outside the page's module set.
+fn outside_clients(
+    path: &str,
+    tiers: &TierAnalyzer,
+    config: &krate_ir::analysis::TierConfig,
+    compiler: &ClientCompiler,
+) -> std::sync::Arc<BTreeMap<String, Needs>> {
     if let Some(names) = compiler
         .outside_clients
         .read()
         .expect("outside_clients")
         .get(path)
     {
-        return names.contains(name);
+        return names.clone();
     }
-    let names: BTreeSet<String> = if krate_frontend::resolve::in_node_modules(path)
+    let names: BTreeMap<String, Needs> = if (krate_frontend::resolve::in_node_modules(path)
+        && !crate::client::is_krate_package_source(tiers, path))
         || !krate_ir::modules::is_source_path(path)
         || tiers.module_tier(path) != Tier::Krate
         || tiers.reaches_server_only(path)
     {
-        BTreeSet::new()
+        BTreeMap::new()
     } else {
         krate_frontend::with_allocator(|alloc| {
             let mut set = ModuleSet::new();
@@ -137,17 +257,17 @@ fn outside_client(
             }
             client_components(&set)
                 .into_iter()
-                .map(|(_, name)| name)
+                .map(|((_, name), needs)| (name, needs))
                 .collect()
         })
     };
-    let found = names.contains(name);
+    let names = std::sync::Arc::new(names);
     compiler
         .outside_clients
         .write()
         .expect("outside_clients")
-        .insert(path.to_owned(), std::sync::Arc::new(names));
-    found
+        .insert(path.to_owned(), names.clone());
+    names
 }
 
 /// The path of a Krate island's module (virtual, beside the module the
@@ -183,11 +303,42 @@ pub(crate) fn analyze(
     let client = client_components(set);
     let in_set: BTreeSet<&str> = set.modules().iter().map(|m| m.path).collect();
     let is_client = |target: &str, name: &str| {
-        if in_set.contains(target) {
-            client.contains(&(target.to_owned(), name.to_owned()))
+        // Any component of it can be one: as an island it also renders on
+        // the server, and nothing it does in the browser is lost.
+        if !in_set.contains(target) && tiers.is_runtime_package(target) {
+            return name != "*";
+        }
+        // The set knows a package's modules by their real path.
+        let real = (!in_set.contains(target) && krate_frontend::resolve::in_node_modules(target))
+            .then(|| krate_diag::paths::canonicalize(target).ok())
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned());
+        let target = real.as_deref().unwrap_or(target);
+        if name != "*" && in_set.contains(target) {
+            client.contains_key(&(target.to_owned(), name.to_owned()))
         } else {
             outside_client(target, name, tiers, config, compiler)
         }
+    };
+    let needs = |target: &str, name: &str| {
+        let key = (target.to_owned(), name.to_owned());
+        client.get(&key).cloned().or_else(|| {
+            // By the real path, or outside the page's module set.
+            let real = krate_frontend::resolve::in_node_modules(target)
+                .then(|| krate_diag::paths::canonicalize(target).ok())
+                .flatten()
+                .map(|p| p.to_string_lossy().into_owned());
+            let target = real.unwrap_or(key.0);
+            if in_set.contains(target.as_str()) {
+                return client.get(&(target, key.1)).cloned();
+            }
+            if tiers.is_runtime_package(&target) {
+                return None;
+            }
+            outside_clients(&target, tiers, config, compiler)
+                .get(name)
+                .cloned()
+        })
     };
     let mut out = AsyncIslands::default();
     let mut visited: BTreeSet<String> = BTreeSet::new();
@@ -201,39 +352,117 @@ pub(crate) fn analyze(
             continue;
         }
         visited.insert(m.path.to_owned());
+        let tier = tiers.module_tier(m.path);
+        // A page with state or handlers under an async layout: the page is
+        // client code, only the layout around it is the server's.
+        // An error page that takes `reset` needs the browser for it.
+        let resets = page.is_error_page()
+            && i == entry
+            && named_props(m).is_none_or(|p| p.iter().any(|n| is_reset(n)));
+        let client_page = i == entry
+            && if tier == Tier::Krate || resets {
+                (resets || client.contains_key(&(m.path.to_owned(), "default".to_owned())))
+                    && !tiers.reaches_server_only(m.path)
+            } else {
+                m.program
+                    .directives
+                    .iter()
+                    .any(|d| d.directive == "use client")
+            };
+        let is_layout = page.layouts.iter().any(|l| Path::new(m.path) == l);
+        if (i == entry && !client_page) || is_layout {
+            local_client_components(m, is_layout, diagnostics);
+        }
         // The page itself has no parent JSX tag to extract. Give it a
-        // host so its package hooks run in the correct renderer.
-        if i == entry
-            && m.program
-                .directives
-                .iter()
-                .any(|d| d.directive == "use client")
-            && let tier = tiers.module_tier(m.path)
-            && tier != Tier::Krate
-        {
-            let id = crate::islands::island_id(m.path, 0);
+        // host so its hooks run in the correct renderer.
+        if client_page {
+            let id = crate::islands::island_id(&tiers.stable_path(m.path), 0);
             out.client_page = Some(id.clone());
             let module = serde_json::to_string(m.path).unwrap();
-            out.islands.push(Island {
-                id, tier, module: m.path.into(), start: 0,
-                source: format!("import Page from {module};\nexport default function ClientPage({{__props}}) {{ return <Page {{...__props}}/>; }}"),
-                props: vec!["...".into()], captures: vec![], handler_captures: vec![],
-                fallback: None, deferred: false, slot: false, parts: 0,
-            });
+            let island = Island {
+                id,
+                tier,
+                module: m.path.into(),
+                start: 0,
+                // The form of every island module (render_krate looks for it).
+                source: format!(
+                    "import Page from {module};\nexport default function KrateIsland(__cap: any) {{\n  const {{ __props }} = __cap;\n  return (\n<Page {{...__props}}{reset}/>\n  );\n}}\n",
+                    reset = page.handlers()
+                ),
+                props: vec!["...".into()],
+                captures: vec![],
+                handler_captures: vec![],
+                fallback: None,
+                deferred: false,
+                lazy: false,
+                slot: false,
+                parts: 0,
+            };
+            out.client_page_props = named_props(m)
+                .map(|p| p.into_iter().filter(|n| !page.is_error_page() || !is_reset(n)).collect());
+            if tier == Tier::Krate {
+                let compiled = compiler.compile(&island_module_path(&island), &island.source);
+                diagnostics.extend(compiled.diagnostics.iter().cloned());
+                out.krate_modules
+                    .insert(island.id.clone(), compiled.client.code.clone());
+            }
+            out.islands.push(island);
             continue;
         }
         extra_queue.push(m.path.to_owned());
     }
+    // Only what the server renders starts Krate islands. The other modules of
+    // the page are the client components' own: what those render is part of
+    // their island. Their package islands still need a server form.
+    let real = |target: String| {
+        if in_set.contains(target.as_str()) || !krate_frontend::resolve::in_node_modules(&target) {
+            return target;
+        }
+        krate_diag::paths::canonicalize(&target)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(target)
+    };
+    let walk = |roots: Vec<String>, next: &dyn Fn(&str) -> Vec<String>| {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pending = roots;
+        while let Some(path) = pending.pop() {
+            if seen.insert(path.clone()) {
+                pending.extend(next(&path).into_iter().map(&real));
+            }
+        }
+        seen
+    };
+    let entry_path = set.get(entry).path.to_owned();
+    let layouts = || {
+        let paths = page.layouts.iter();
+        paths.map(|l| l.to_string_lossy().into_owned())
+    };
+    let mut roots: Vec<String> = layouts().collect();
+    if out.client_page.is_none() {
+        roots.push(entry_path.clone());
+    }
+    let server_tree = walk(roots, &|p| {
+        crate::islands::server_targets(tiers, &is_client, &needs, p)
+    });
+    let reached = walk(layouts().chain([entry_path.clone()]).collect(), &|p| {
+        let mut targets = tiers.import_targets(p);
+        targets.retain(|t| crate::islands::follows(tiers, t));
+        targets
+    });
+    let no_client = |_: &str, _: &str| false;
     let mut idx = 0;
     while idx < extra_queue.len() {
         let mod_path = extra_queue[idx].clone();
         idx += 1;
         let targets = tiers.import_targets(&mod_path);
+        // A module the walk does not know (a generated one) is the server's.
+        let on_server = server_tree.contains(&mod_path) || !reached.contains(&mod_path);
+        let of_error = page.is_error_page() && mod_path == entry_path;
         let extract_key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             for target in &targets {
-                for (m, name) in client.range((target.clone(), String::new())..) {
+                for ((m, name), _) in client.range((target.clone(), String::new())..) {
                     if m != target {
                         break;
                     }
@@ -241,6 +470,8 @@ pub(crate) fn analyze(
                     name.hash(&mut h);
                 }
             }
+            on_server.hash(&mut h);
+            of_error.hash(&mut h);
             (mod_path.clone(), h.finish())
         };
         let x = if let Some(cached) = compiler
@@ -258,8 +489,19 @@ pub(crate) fn analyze(
             let source = tiers
                 .inline_actions(&mod_path, &source, crate::tiers::InlineReader::Server)
                 .unwrap_or(source);
+            let is_client: &dyn Fn(&str, &str) -> bool =
+                if on_server { &is_client } else { &no_client };
+            // `<Button onClick={reset}>`: the server has no `reset` to give.
+            let without_handlers = |target: &str, name: &str| {
+                needs(target, name).map(|n| match n {
+                    Needs::Handlers(_) => Needs::Never,
+                    n => n,
+                })
+            };
+            let needs: &dyn Fn(&str, &str) -> Option<Needs> =
+                if of_error { &without_handlers } else { &needs };
             let extracted = std::sync::Arc::new(crate::islands::extract_with(
-                &mod_path, &source, tiers, &is_client,
+                &mod_path, &source, tiers, is_client, needs,
             ));
             compiler
                 .server_island_extract
@@ -349,9 +591,112 @@ impl crate::bundler::ResolveHook for ServerResolver {
 pub(crate) fn server_request(
     req: &mut BundleRequest,
     pages: &[&CompiledPage],
-    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
+    render: Option<&Renderers<'_>>,
 ) {
     server_request_in(req, pages, render, false);
+}
+
+/// The islands a server bundle renders.
+pub(crate) struct Renderers<'a> {
+    pub cfg: &'a AppConfig,
+    pub tiers: &'a std::sync::Arc<TierAnalyzer>,
+    /// Krate islands too, not only the Preact and React ones.
+    pub krate: bool,
+    /// Islands left to the browser, by id.
+    pub without: &'a BTreeSet<String>,
+}
+
+/// An island whose module cannot be bundled for the server, with why.
+pub(crate) type LeftOut = (String, Vec<Diagnostic>);
+
+/// Bundles pages with the renderers of their islands `ids`. When that
+/// fails, finds the islands it fails for and bundles without those: `bundle`
+/// makes the bundle without a set of them. An error of the pages' own code
+/// is the result's.
+pub(crate) fn bundle_with_islands(
+    ids: BTreeSet<String>,
+    bundle: impl Fn(&BTreeSet<String>) -> Result<BundleOutput, Vec<Diagnostic>>,
+) -> Result<(BundleOutput, Vec<LeftOut>), Vec<Diagnostic>> {
+    let first = match bundle(&BTreeSet::new()) {
+        Ok(out) => return Ok((out, Vec::new())),
+        Err(e) if ids.is_empty() => return Err(e),
+        Err(e) => e,
+    };
+    let bare = bundle(&ids)?;
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    let mut parts = vec![ids.iter().cloned().collect::<Vec<_>>()];
+    while let Some(part) = parts.pop() {
+        let without = ids.iter().filter(|i| !part.contains(i)).cloned().collect();
+        match bundle(&without) {
+            Ok(_) => {}
+            Err(e) if part.len() == 1 => left_out.push((part[0].clone(), e)),
+            Err(_) => {
+                let (a, b) = part.split_at(part.len() / 2);
+                parts.push(b.to_vec());
+                parts.push(a.to_vec());
+            }
+        }
+    }
+    let without = left_out.iter().map(|(id, _)| id.clone()).collect();
+    match bundle(&without) {
+        Ok(out) => Ok((out, left_out)),
+        // Islands that only fail together.
+        Err(_) => Ok((
+            bare,
+            ids.into_iter().map(|id| (id, first.clone())).collect(),
+        )),
+    }
+}
+
+/// The ids of the islands of async pages a server bundle can render.
+pub(crate) fn island_ids(pages: &[&CompiledPage], krate: bool) -> BTreeSet<String> {
+    pages
+        .iter()
+        .filter_map(|p| p.server_islands.as_ref())
+        .flat_map(|a| &a.islands)
+        .filter(|i| krate || i.tier != Tier::Krate)
+        .map(|i| i.id.clone())
+        .collect()
+}
+
+/// The warnings for the islands of these pages that were left out.
+pub(crate) fn left_out_warnings(
+    pages: &[&CompiledPage],
+    left_out: &[LeftOut],
+    compiler: &ClientCompiler,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (id, errors) in left_out {
+        let Some(island) = pages
+            .iter()
+            .filter_map(|p| p.server_islands.as_ref())
+            .flat_map(|a| &a.islands)
+            .find(|i| i.id == *id)
+        else {
+            continue;
+        };
+        let source = compiler.read(&island.module).unwrap_or_default();
+        let (line, col) = crate::islands::line_col(&source, island.start);
+        let why = errors.first().map_or_else(String::new, |e| {
+            // The id of an island module is no file of the project.
+            let of = if e.file.is_empty() || e.file.contains("krate:") {
+                String::new()
+            } else {
+                format!("{}: ", e.file)
+            };
+            format!(" ({of}{})", e.message)
+        });
+        out.push(
+            Diagnostic::error(format!(
+                "this component cannot be bundled for the server, so it is rendered in the browser only{why}"
+            ))
+            .with_code("KR8008")
+            .with_severity(Severity::Warning)
+            .with_span(island.module.as_str(), line, col)
+            .with_hint("the page is sent with an empty place for it. Use what the server has too, or load the browser's part in an effect with import()"),
+        );
+    }
+    out
 }
 
 /// [`server_request`]; with `slots_only` (a build-time prerender) only the
@@ -360,7 +705,7 @@ pub(crate) fn server_request(
 fn server_request_in(
     req: &mut BundleRequest,
     pages: &[&CompiledPage],
-    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
+    render: Option<&Renderers<'_>>,
     slots_only: bool,
 ) {
     // Client modules can initialize context at module scope even when
@@ -372,30 +717,49 @@ fn server_request_in(
     if let Some(tags) = req.virtual_modules.get_mut("krate:runtime-server-tags") {
         tags.push_str("\nexport { onMount } from \"@krate/runtime/server\";\n");
     }
-    if let Some((_, tiers, _)) = render {
-        req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(tiers.clone())));
+    if let Some(r) = render {
+        req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(r.tiers.clone())));
     }
-    let with_krate = render.is_some_and(|(_, _, k)| k);
+    let rendered = |i: &Island| {
+        render.is_some_and(|r| (r.krate || i.tier != Tier::Krate) && !r.without.contains(&i.id))
+    };
     let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
         if let Some(a) = &p.server_islands {
             if let Some(id) = &a.client_page
                 && let Some(island) = a.islands.iter().find(|i| i.id == *id)
             {
+                let host = client_page_host(id);
                 // Only the default server context gets the host. The
-                // island context imports the actual page module.
-                let host = format!("krate:client-page/{id}.js");
-                req.alias
-                    .push((format!("{}$", island.module), host.clone()));
+                // island context imports the actual page module. A Krate
+                // island renders in the default context too, where an alias
+                // would make it render itself: the page's entry names the
+                // host (AsyncIslands::krate_page_host).
+                if island.tier != Tier::Krate {
+                    req.alias
+                        .push((format!("{}$", island.module), host.clone()));
+                }
+                // The props go to the browser. Reading searchParams makes a
+                // page render per request, so only what it takes is read.
+                let props = match &a.client_page_props {
+                    None => "props".to_owned(),
+                    Some(names) => {
+                        let named: Vec<String> = names
+                            .iter()
+                            .map(|n| format!("[{n:?}]: props[{n:?}]"))
+                            .collect();
+                        format!("{{ {} }}", named.join(", "))
+                    }
+                };
                 req.virtual_modules.insert(host, format!(
-                    "import {{ island }} from 'krate:islands';\nexport default function Page(props) {{ return island({id:?}, {:?}, () => ({{ __props: props }})); }}", island.tier.as_str()
+                    "import {{ island }} from 'krate:islands';\nexport default function Page(props) {{ return island({id:?}, {:?}, () => ({{ __props: {props} }})); }}", island.tier.as_str()
                 ));
             }
             for (path, code) in &a.sources {
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
             for i in &a.islands {
-                if with_krate || i.tier != Tier::Krate {
+                if rendered(i) {
                     islands.entry(i.id.clone()).or_insert(i);
                 }
             }
@@ -406,7 +770,7 @@ fn server_request_in(
         ISLANDS_SERVER_JS.replace("let renderers = null;", "let renderers = __krateRenderers;")
     );
     req.virtual_modules.insert("krate:islands".into(), stub);
-    let Some((cfg, tiers, _)) = render.filter(|_| !islands.is_empty()) else {
+    let Some(&Renderers { cfg, tiers, .. }) = render.filter(|_| !islands.is_empty()) else {
         req.virtual_modules.insert(
             "krate:island-renderers".into(),
             "export const renderers = null;\n".into(),
@@ -551,6 +915,7 @@ fn server_request_in(
             }
         }
     }
+    crate::actions::add_island_proxies(req, cfg);
     req.contexts = Some(std::sync::Arc::new(ids));
 }
 
@@ -685,17 +1050,48 @@ pub(crate) fn client_entry(
     out.push_str(
         "function inScope(K, s) {\n  const [vals, set] = createSignal(s.vals);\n  s.subs.push(() => set(s.vals));\n  const own = s.vals.map((e) => [e.k, krateContext(e.k)]).filter((e) => e[1]);\n  if (!own.length) return K;\n  return (p) => own.reduce((build, [k, c]) => () => provide(c, () => (vals().find((e) => e.k === k) || {}).v, build), () => el(K, p))();\n}\n",
     );
+    // What an island throws goes to the error page of the segment it is in.
+    let mut hydrate = String::from(
+        "const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();",
+    );
+    if !c.errors.is_empty() {
+        out.push_str(&crate::app::error_imports(c, "mountIsland"));
+        let pages: Vec<String> = (0..c.errors.len()).map(|i| format!("E{i}")).collect();
+        hydrate = format!(
+            "mountIsland(K, host, [{}], (K) => {{\n  {hydrate}\n  }});",
+            pages.join(", ")
+        );
+    }
     let mut table = Vec::new();
+    let mut later = Vec::new();
     if let Some(a) = &c.server_islands {
         for (i, id) in a.krate_modules.keys().enumerate() {
+            // Its component is loaded lazily, or it waits for its schedule.
+            if a.islands
+                .iter()
+                .filter(|i| i.id == *id)
+                .all(|i| i.lazy || i.deferred)
+            {
+                later.push(format!("{id:?}: () => import({:?})", krate_module_id(id)));
+                continue;
+            }
             out.push_str(&format!("import K{i} from {:?};\n", krate_module_id(id)));
             table.push(format!("{id:?}: K{i}"));
         }
     }
-    out.push_str(&format!(
-        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
-        table.join(", ")
-    ));
+    if later.is_empty() {
+        out.push_str(&format!(
+            "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  {hydrate}\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
+            table.join(", ")
+        ));
+    } else {
+        // The server's markup stays in the host until the code is there.
+        out.push_str(&format!(
+            "import {{ krateGetOwner, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n  {hydrate}\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }});\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
+            table.join(", "),
+            later.join(", ")
+        ));
+    }
     let mut loaders: Vec<String> = island_entries
         .iter()
         .map(|(t, url)| format!("{}: () => import({url:?})", t.as_str()))
@@ -706,12 +1102,15 @@ pub(crate) fn client_entry(
     } else {
         "{\n"
     });
+    if let Some(pattern) = &c.page.pattern {
+        out.push_str(&crate::app::route_script(pattern));
+    }
     out.push_str(&format!(
         "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (!host.isConnected || (host.parentElement && host.parentElement.closest('krate-island'))) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
         loaders.join(", ")
     ));
     if spa {
-        out.push_str("return () => disposeNode(document.getElementById('root'));\n");
+        out.push_str(crate::app::dispose_script(&c.page));
     }
     out.push_str("}\n");
     out
@@ -773,12 +1172,12 @@ console.warn = (...a) => {
   if (typeof a[0] === "string" && a[0].startsWith("[krate] island ")) warned.push(a[0].slice(8));
   else warn(...a);
 };
-for (const [slug, file, props, route] of pages) {
+for (const [slug, file, props, route, url] of pages) {
   const params = props.params || {};
   // Navigation hooks resolve the pattern against the request's params.
   // Keep the raw props (including arrays) for the page component.
   const routeParams = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, Array.isArray(v) ? v.join("/") : v]));
-  const scope = { prerender: true, url: route, method: "GET", headers: new Headers(), cookies: new Map(), params: routeParams, searchParams: {} };
+  const scope = { prerender: true, url, route, method: "GET", headers: new Headers(), cookies: new Map(), params: routeParams, searchParams: {} };
   warned = [];
   try {
     const m = await import(file);
@@ -892,10 +1291,16 @@ pub(crate) fn prerender(
         })
     });
     let base = req.clone();
-    let request = |renderers: bool| {
+    let request = |without: &BTreeSet<String>| {
         let mut req = base.clone();
-        if renderers {
-            server_request_in(&mut req, &group, Some((cfg, tiers, false)), true);
+        if slotted {
+            let renderers = Renderers {
+                cfg,
+                tiers,
+                krate: false,
+                without,
+            };
+            server_request_in(&mut req, &group, Some(&renderers), true);
         } else {
             server_request(&mut req, &group, None);
         }
@@ -913,14 +1318,23 @@ pub(crate) fn prerender(
     // Island modules the server cannot bundle render in the browser only:
     // their slots wait in their hosts.
     // The pages render on every build; only their code comes from the cache.
-    let bundle = |renderers: bool| {
-        crate::app::bundle_cached(cfg, "prerender", &request(renderers), bundler, compiler)
+    let ids = if slotted {
+        island_ids(&group, false)
+    } else {
+        BTreeSet::new()
     };
-    let bundled = match bundle(slotted) {
-        Err(_) if slotted => bundle(false),
-        r => r,
-    };
-    let out = match bundled {
+    let bundled = bundle_with_islands(ids, |without| {
+        crate::app::bundle_cached(cfg, "prerender", &request(without), bundler, compiler)
+    })
+    .and_then(|(mut o, left_out)| {
+        crate::server_icons::fill(cfg, &group, &mut o, compiler)?;
+        let warnings: Vec<(usize, Vec<Diagnostic>)> = pages
+            .iter()
+            .map(|&i| (i, left_out_warnings(&[&compiled[i]], &left_out, compiler)))
+            .collect();
+        Ok((o, warnings))
+    });
+    let (out, warnings) = match bundled {
         Ok(o) => o,
         Err(errs) => {
             for &i in &pages {
@@ -956,7 +1370,7 @@ pub(crate) fn prerender(
         {
             // The props are parsed, never spliced into the script as code.
             driver.push_str(&format!(
-                "  [{:?}, {:?}, JSON.parse({}), {}],\n",
+                "  [{:?}, {:?}, JSON.parse({}), {}, {}],\n",
                 p.page.slug,
                 format!("./{}", f.path.replace('\\', "/")),
                 script_json(&Value::String(
@@ -964,6 +1378,10 @@ pub(crate) fn prerender(
                 )),
                 script_json(&Value::String(
                     p.page.pattern.as_ref().unwrap_or(&p.page.route).clone()
+                )),
+                script_json(&Value::String(
+                    crate::app::page_route(&p.page)
+                        .map_or_else(|| p.page.route.clone(), |r| r.pathname)
                 )),
             ));
         }
@@ -984,6 +1402,9 @@ pub(crate) fn prerender(
             serde_json::from_slice::<BTreeMap<String, Rendered>>(&bytes).map_err(|e| e.to_string())
         });
     drop(work);
+    for (i, w) in warnings {
+        compiled[i].diagnostics.extend(w);
+    }
     let results = match ran {
         Ok(r) => r,
         Err(msg) => {
@@ -1082,7 +1503,13 @@ pub(crate) fn prerender(
                             cap: None,
                             id_prefix: None,
                             waiting: None,
+                            on_error: false,
                         });
+                    }
+                }
+                for u in std::mem::take(&mut c.islands) {
+                    if u.on_error && !all.iter().any(|o| o.island.id == u.island.id) {
+                        all.push(u);
                     }
                 }
                 c.islands = all;
@@ -1337,6 +1764,7 @@ impl PagePrerender<'_> {
             cap: None,
             id_prefix: None,
             waiting: None,
+            on_error: false,
         });
         let mut inner = None;
         let mut parts: Vec<(String, String)> = Vec::new();
@@ -1623,6 +2051,7 @@ impl PagePrerender<'_> {
                 cap: None,
                 id_prefix: None,
                 waiting: None,
+                on_error: false,
             });
             Some(format!("<!--krate:island:{k}-->"))
         };
@@ -1641,6 +2070,7 @@ impl PagePrerender<'_> {
             Hooks {
                 external: &external,
                 builtin: &builtin,
+                errors: &[],
             },
         );
         self.diagnostics.extend(failed.into_inner());
@@ -1658,6 +2088,7 @@ impl PagePrerender<'_> {
                     cap: None,
                     id_prefix: None,
                     waiting: None,
+                    on_error: false,
                 });
             }
         }

@@ -56,3 +56,34 @@ fn w4b_spread_el_applies_attributes_before_ref_commit() {
     assert!(prelude.contains("applySpread(el, view)"));
     assert!(prelude.contains("applySpread(v, view)"));
 }
+
+/// `<Form action={save}>` spreads its props onto the form: calling the
+/// function to read a value would run the action, again and again when it
+/// changes state.
+#[test]
+fn a_form_action_in_a_spread_is_bound_and_not_called() {
+    let prelude = include_str!("../../src/client/prelude.js");
+    let apply = prelude.split("function applySpread(").nth(1).unwrap();
+    let apply = apply.split("\n}\n").next().unwrap();
+    let bind = apply.find("bindSpreadAction(el, view, key)").expect("bound");
+    assert!(bind < apply.find("value()").unwrap(), "{apply}");
+}
+
+#[test]
+fn a_changing_default_value_of_a_textarea_stays_live() {
+    let source = r#"
+import { useState } from "react";
+export function Note() {
+  const [text, setText] = useState("a");
+  return <form><textarea name="n" defaultValue={text} /><button onClick={() => setText("b")}>x</button></form>;
+}
+"#;
+    let m = krate_renderer::client::compile_module("note.tsx", source).expect("compile");
+    assert!(m.code.contains("defaultValue: () =>"), "{}", m.code);
+    let fixed = krate_renderer::client::compile_module(
+        "fixed.tsx",
+        "export function Note() { return <textarea defaultValue=\"a\" onInput={() => {}} />; }",
+    )
+    .expect("compile");
+    assert!(!fixed.code.contains("defaultValue: () =>"), "{}", fixed.code);
+}

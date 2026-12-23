@@ -129,6 +129,14 @@ static pages from a platform target, pass `--static-only`:
 krate deploy --target netlify --static-only
 ```
 
+A dynamic page that [looks its params up](/docs/features/typed-routes/) renders per
+request for the URLs `generateStaticParams` does not list, which is a server feature
+too: on Vercel, Netlify and Cloudflare a site with such a page is deployed with a
+function. With `--static-only` and on `gh-pages` it stays a static site. The build
+then names the page in a warning: the file for its unlisted URLs has placeholders,
+which the browser replaces only on a page with client code, and the host needs a
+rewrite to serve that file. List the params in `generateStaticParams` to have a real page for each.
+
 Server-only folders under `dist/.krate/` are removed from the output of every
 platform target so they cannot be uploaded.
 
@@ -384,7 +392,8 @@ With it the revalidation warning above does not apply.
 ### What is refused
 
 `krate deploy` fails, naming the feature and suggesting `--target docker`, for
-anything that cannot run in JavaScript: Go API routes (`src/api/*.go`), Go
+anything that cannot run in JavaScript: Go and Rust API routes (`src/api/*.go`,
+`src/api/*.rs`), Go
 components rendered at request time, a custom API sidecar (`api.sidecar`),
 `compat.userAgent`, and community plugins (they may use serve hooks). Legacy
 `(req, res)` API handlers are not supported by the portable server: export
@@ -490,8 +499,8 @@ in only what `krate start` reads:
 - `krate.config.*` (the server evaluates it, imports included),
 - `package.json` and `node_modules` without dev dependencies.
 
-No sources and no Go toolchain end up in the runtime image (Go API routes compile
-in the build stage). The image runs as the unprivileged `node` user, has a
+No sources, no Go toolchain and no cargo end up in the runtime image (Go and Rust
+API routes compile in the build stage). The image runs as the unprivileged `node` user, has a
 `HEALTHCHECK` on `/healthz`, and starts `krate start` (SSR, ISR, API routes,
 actions and middleware all work) without rebuilding.
 

@@ -61,6 +61,7 @@ pub(crate) fn optimize_client_modules(
     compiled: &[CompiledPage],
     compiled_modules: &BTreeMap<String, Arc<CompiledModule>>,
     names: &ScopeNames,
+    icons: &crate::client_icons::ClientIcons,
 ) -> DedupPlan {
     // Pages whose server HTML already renders their static markdown prose.
     let mut static_html_pages: FxHashMap<String, String> = FxHashMap::default();
@@ -104,7 +105,7 @@ pub(crate) fn optimize_client_modules(
     let mut literals: BTreeMap<String, Vec<LiteralUse>> = BTreeMap::new();
 
     for (path, m) in compiled_modules {
-        let code = names.apply(&m.client.code).into_owned();
+        let code = icons.apply(&names.apply(&m.client.code)).into_owned();
         let static_body = static_html_pages.get(path);
         let is_static_html = static_body.is_some();
         let has_sidebar = code.contains("sidebarItems");

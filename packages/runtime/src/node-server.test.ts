@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createNodeStaticLayer, nodeRequestListener } from "./node-server.js";
+import { createNodeStaticLayer, listenHost, nodeRequestListener } from "./node-server.js";
 import type { KrateHandler } from "./server-handler.js";
 
 let tmp: string;
@@ -168,5 +168,14 @@ describe("requestFromNode", () => {
       expect(r.headers["content-encoding"]).toBe("br");
       expect(zlib.brotliDecompressSync(r.body).toString("utf8")).toBe(body);
     });
+  });
+});
+
+describe("listenHost", () => {
+  it("does not take a container's own name for a choice", () => {
+    expect(listenHost({}, "box")).toBe("0.0.0.0");
+    expect(listenHost({ HOSTNAME: "box" }, "box")).toBe("0.0.0.0");
+    expect(listenHost({ HOSTNAME: "127.0.0.1" }, "box")).toBe("127.0.0.1");
+    expect(listenHost({ HOST: "::1", HOSTNAME: "box" }, "box")).toBe("::1");
   });
 });

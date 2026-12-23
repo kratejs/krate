@@ -155,7 +155,10 @@ impl<'a> Evaluator<'a, '_> {
             Expression::AwaitExpression(_) => Err(self.decline("await")),
             Expression::YieldExpression(_) => Err(self.decline("yield")),
             Expression::ImportExpression(_) => Err(self.decline("dynamic import")),
-            Expression::ImportMeta(_) => Err(self.decline("import.meta")),
+            Expression::ImportMeta(m) => {
+                self.env_reads.insert((self.cur, m.span.start));
+                Err(self.decline("import.meta"))
+            }
             Expression::NewTarget(_) => Err(self.decline("new.target")),
             Expression::PrivateInExpression(_) => Err(self.decline("private name")),
             Expression::V8IntrinsicExpression(_) => Err(self.decline("v8 intrinsic")),
@@ -274,7 +277,12 @@ impl<'a> Evaluator<'a, '_> {
             None if builtins::browser_only_global(id.name.as_str()) => {
                 Err(self.throw(ErrorKind::ReferenceError))
             }
-            None => Ok(builtins::global(id.name.as_str()).unwrap_or(Value::Unknown)),
+            None => {
+                if id.name == "process" {
+                    self.env_reads.insert((self.cur, id.span.start));
+                }
+                Ok(builtins::global(id.name.as_str()).unwrap_or(Value::Unknown))
+            }
         }
     }
 
@@ -625,6 +633,10 @@ impl<'a> Evaluator<'a, '_> {
         m: &'a MemberExpression<'a>,
         env: &Env<'a>,
     ) -> R<'a, Option<Value<'a>>> {
+        if self.no_env && self.is_env(m.object()) {
+            let _ = self.eval_expr(m.object(), env);
+            return Ok(Some(Value::Undefined));
+        }
         let Some((obj, key, is_super)) = self.eval_member_ref(m, env)? else {
             return Ok(None);
         };
@@ -633,6 +645,21 @@ impl<'a> Evaluator<'a, '_> {
             return self.get_with_receiver(&obj, &key, &this).map(Some);
         }
         self.get(&obj, &key).map(Some)
+    }
+
+    /// `process.env` of the global `process`, or `import.meta.env`.
+    fn is_env(&mut self, e: &'a Expression<'a>) -> bool {
+        let Expression::StaticMemberExpression(m) = e.without_parentheses() else {
+            return false;
+        };
+        m.property.name == "env"
+            && match m.object.without_parentheses() {
+                Expression::ImportMeta(_) => true,
+                Expression::Identifier(id) => {
+                    id.name == "process" && matches!(self.symbol_of(id), Ok(None))
+                }
+                _ => false,
+            }
     }
 
     fn eval_this_value(&mut self, env: &Env<'a>) -> R<'a> {
@@ -976,6 +1003,12 @@ impl<'a> Evaluator<'a, '_> {
     /// Applies a binary operator to evaluated operands.
     pub(crate) fn binary(&mut self, op: BinaryOperator, l: &Value<'a>, r: &Value<'a>) -> R<'a> {
         use BinaryOperator as B;
+        // Against null or undefined only its presence counts.
+        let text = |v: &Value<'a>| matches!(v, Value::String(_));
+        if op.is_equality() && text(l) && text(r) || op.is_compare() && !op.is_equality() {
+            self.examine(l);
+            self.examine(r);
+        }
         match op {
             B::StrictEquality | B::StrictInequality => {
                 self.known(l)?;

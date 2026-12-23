@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createResource } from './resource';
 import { jsx, renderToStreamAsync, renderToStringAsync, Suspense } from './server';
 import { use, useState, useReducer, useRef, useMemo, useDeferredValue, useSyncExternalStore } from './react-server';
 
@@ -36,6 +37,28 @@ describe('server hooks', () => {
 });
 
 describe('renderToStreamAsync', () => {
+  it('shows the fallback of a boundary that reads a loading resource', async () => {
+    const load = () => new Promise<string>(() => {});
+    function Slow(props: { options?: object }) {
+      const [r] = createResource(1, load, props.options as {});
+      return jsx('b', { children: r() });
+    }
+    function Careful() {
+      const [r] = createResource(1, load);
+      return jsx('b', { children: r.loading ? 'busy' : r() });
+    }
+    const render = (child: unknown) =>
+      renderToStreamAsync(jsx(Suspense, { fallback: jsx('i', { children: 'wait' }), children: child }), {
+        defer: () => {},
+      });
+    const fallback = '<!--k:ks0:fallback--><i>wait</i><!--/k:ks0:fallback-->';
+    expect(await render(jsx(Slow, {}))).toBe(fallback);
+    expect(await render(jsx(Slow, { options: {} }))).toBe(fallback);
+    expect(await render(jsx(Slow, { options: { initialData: 'now' } }))).toBe('<!--k:ks0--><b>now</b><!--/k:ks0-->');
+    expect(await render(jsx(Careful, {}))).toBe('<!--k:ks0--><b>busy</b><!--/k:ks0-->');
+    expect((globalThis as { __krateSuspenseHook?: unknown }).__krateSuspenseHook).toBeUndefined();
+  });
+
   it('defers slow boundaries with their fallback and inlines ready ones', async () => {
     const deferred: Array<{ id: string; html: Promise<string> }> = [];
     const page = jsx('main', {

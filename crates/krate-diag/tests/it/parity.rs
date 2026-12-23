@@ -33,28 +33,35 @@ fn b64(s: &str) -> Vec<u8> {
     out
 }
 
+/// Codes with the meaning they had and a longer explanation. KR8011 is also
+/// reported for attributes, and KR8358 no longer for en-US numbers.
+const REWORDED: &[&str] = &["KR8011", "KR8358"];
+
 #[test]
 fn registry_matches_go() {
     let want = fixture("diag_registry.json");
     let want = want.as_array().unwrap();
     let got = krate_diag::codes();
-    assert_eq!(got.len(), want.len());
-    assert!(got.len() >= 200);
-    for (g, w) in got.iter().zip(want) {
-        assert_eq!(g.code, w["code"].as_str().unwrap());
-        assert_eq!(g.title, w["title"].as_str().unwrap(), "{}", g.code);
-        assert_eq!(
-            g.explanation,
-            w["explanation"].as_str().unwrap(),
+    assert!(got.len() >= want.len());
+    // A code keeps its meaning: those of the last Go release are here as
+    // they were, whatever was added since.
+    for w in want {
+        let code = w["code"].as_str().unwrap();
+        let g = krate_diag::lookup(code).unwrap_or_else(|| panic!("{code} is gone"));
+        if REWORDED.contains(&code) {
+            assert_eq!(g.title, w["title"].as_str().unwrap(), "{code}");
+            continue;
+        }
+        assert_eq!(serde_json::to_value(g).unwrap(), *w, "{code}");
+    }
+    for g in got {
+        assert_eq!(krate_diag::lookup(g.code), Some(g));
+        assert!(
+            !g.title.is_empty() && g.explanation.len() > 40,
             "{}",
             g.code
         );
-        assert_eq!(krate_diag::lookup(g.code), Some(g));
     }
-    assert_eq!(
-        serde_json::to_value(got).unwrap(),
-        Value::Array(want.clone())
-    );
 }
 
 #[test]
@@ -83,18 +90,24 @@ fn diagnostics_match_go() {
             }
         }
         let refs: Vec<&(dyn Error + 'static)> = owned.iter().map(|b| &**b).collect();
+        // Go printed 0:0 for a diagnostic without a position.
         let formatted = case["formatted"].as_str().unwrap();
-        assert_eq!(format_errors(&refs), formatted, "{name} format_errors");
+        let formatted = &formatted.replace(":0:0: ", ": ").replace("0:0: ", "");
+        assert_eq!(format_errors(&refs), *formatted, "{name} format_errors");
         if diags.len() == entries.len() {
             assert_eq!(
                 format_diagnostics(&diags),
-                formatted,
+                *formatted,
                 "{name} format_diagnostics"
             );
         }
         let want_errors: Vec<&str> = case["errors"]
             .as_array()
             .map_or(vec![], |a| a.iter().map(|v| v.as_str().unwrap()).collect());
+        let want_errors: Vec<String> = want_errors
+            .iter()
+            .map(|e| e.replace(":0:0: ", ": ").replace("0:0: ", ""))
+            .collect();
         assert_eq!(errors, want_errors, "{name} Error()");
         let want_json: Vec<&str> = case["json"]
             .as_array()
@@ -173,5 +186,18 @@ fn docs_page_is_up_to_date() {
     );
     let got = std::fs::read_to_string(&path).unwrap();
     let want = krate_diag::docs::render_diagnostics_doc(krate_diag::codes());
+    if std::env::var_os("KRATE_UPDATE_DOCS").is_some() {
+        std::fs::write(&path, &want).unwrap();
+        return;
+    }
+    // Every link an error prints has its heading; the docs site makes a
+    // heading's anchor of its lower-case text.
+    for c in krate_diag::codes() {
+        let url = krate_diag::report::docs_url(c.code).unwrap();
+        let (page, anchor) = url.split_once('#').unwrap();
+        assert!(page.ends_with("/docs/reference/diagnostics/"), "{url}");
+        let heading = format!("### {}\n", anchor.to_ascii_uppercase());
+        assert_eq!(want.matches(&heading).count(), 1, "{url}");
+    }
     assert!(got == want, "{path} differs from the registry rendering");
 }

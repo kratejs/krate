@@ -259,6 +259,23 @@ URL matching the pattern is answered at request time. That answer has status
 `generateStaticParams` keeps its template too. To close the set explicitly,
 whatever the render mode, use `dynamicParams`:
 
+The template has a placeholder for each param, which the server fills in. That
+is right for a page that only writes its params out (`<h1>{params.slug}</h1>`).
+When the page depends on what a param says (it looks it up, compares or
+transforms it), the build notices and serves the other params per request
+instead: the route then shows as `ssr` in the build output, and `krate start`
+renders it with the real params. `krate deploy` to Vercel, Netlify or Cloudflare
+then makes a function for it. On a host that runs no code (`--target gh-pages`,
+`--static-only`, `output: "static"`) the route keeps its template and the build
+warns with the name of the page. There the browser puts the params in when the page
+hydrates; a page without client code keeps the placeholders. List the params in
+`generateStaticParams` to get real files for them.
+
+`generateMetadata` follows the same rule. When it only writes the params, its tags
+are in the template; when it looks one up, fetches or reads `searchParams`, the
+route renders per request. A page that needs the browser to render
+(`localStorage`) keeps the template and gets its params when it hydrates.
+
 ```tsx
 // src/pages/blog/[slug].tsx
 export function generateStaticParams() {

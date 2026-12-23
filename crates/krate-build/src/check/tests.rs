@@ -199,6 +199,14 @@ fn report_format_matches_go() {
         "  /\n    ! seo/og-image  missing og:image\n        -> hint: Set it.\n\n  /a\n    x a11y/img-alt  m\n"
     );
     assert_eq!(summary(1, 2, false), "1 error(s) - 2 warning(s)");
+    assert_eq!(
+        summary(0, 2, true),
+        "\x1b[90m0 error(s)\x1b[0m\x1b[90m - \x1b[0m\x1b[33m2 warning(s)\x1b[0m"
+    );
+    assert_eq!(
+        summary(1, 0, true),
+        "\x1b[91m1 error(s)\x1b[0m\x1b[90m - \x1b[0m\x1b[90m0 warning(s)\x1b[0m"
+    );
 }
 
 #[test]

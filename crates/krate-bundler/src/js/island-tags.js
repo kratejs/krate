@@ -13,6 +13,10 @@ function basePath() {
   if (!bp || bp === "/") return "";
   return "/" + bp.replace(/^\/+|\/+$/g, "");
 }
+// The client router marks the link of the page it is on.
+function markLink(el) {
+  if (el) globalThis[Symbol.for("krate.router")]?.mark?.(el);
+}
 export function Link(props) {
   var href = props.href || "";
   var out = {};
@@ -21,7 +25,8 @@ export function Link(props) {
   }
   if (href) {
     var bp = basePath();
-    out.href = bp && props.basePath !== false && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47 ? bp + href : href;
+    var based = !bp || href === bp || href.indexOf(bp + "/") === 0;
+    out.href = !based && props.basePath !== false && href.charCodeAt(0) === 47 && href.charCodeAt(1) !== 47 ? bp + href : href;
   }
   var external = props.basePath === false || /^(https?:|mailto:|tel:|#|javascript:)/.test(href) || href.indexOf("//") === 0 || props.target === "_blank" || props.download !== undefined;
   if (external) {
@@ -29,6 +34,7 @@ export function Link(props) {
     if (props.basePath === false) out["data-krate-no-base"] = "";
   } else {
     out["data-krate-link"] = "";
+    out.ref = markLink;
     if (props.prefetch !== false) out["data-prefetch"] = props.prefetch === "viewport" ? "viewport" : "";
     if (props.replace) out["data-krate-replace"] = "";
     if (props.scroll === false) out["data-krate-scroll"] = "false";

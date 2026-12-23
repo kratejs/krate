@@ -3,9 +3,14 @@
 //! Port of `packages/compiler/internal/diag` and `internal/escape`.
 
 mod codes_table;
+pub mod console;
 pub mod docs;
 pub mod escape;
 pub mod paths;
+pub mod progress;
+pub mod report;
+pub mod term;
+pub mod text;
 
 use std::error::Error;
 use std::fmt;
@@ -13,6 +18,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub use codes_table::CODES;
+
+/// Where a prerendered error page shows the digest of a failure: the server
+/// puts the digest there. Invisible in a file another server sends as it is.
+pub const ERROR_DIGEST: &str = "\u{2063}\u{2064}\u{2063}";
 
 /// Escapes text for HTML bodies and attributes. Alias of [`escape::html`].
 pub fn escape_html(input: &str) -> String {
@@ -207,6 +216,11 @@ impl Diagnostic {
         } else {
             format!("[{}] ", self.code)
         };
+        // Most messages about a whole file or project have no position.
+        if self.line == 0 && self.col == 0 {
+            let loc = if loc.is_empty() { loc } else { loc + " " };
+            return format!("{loc}{code}{}", self.message);
+        }
         format!("{loc}{}:{}: {code}{}", self.line, self.col, self.message)
     }
 }

@@ -3,6 +3,9 @@
 //! environment variables, the working directory or other global state.
 
 mod char_boundaries;
+#[path = "../../../recorded/mod.rs"]
+mod recorded;
+
 mod core_golden;
 mod core_unit;
 mod signals_golden;

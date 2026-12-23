@@ -8,6 +8,7 @@
 //! sidecar ([`sidecar`]) and revalidation ([`revalidate`]).
 
 pub mod actions;
+mod apihost;
 pub mod auth;
 pub mod body;
 pub mod compress;
@@ -19,6 +20,7 @@ pub mod rediscache;
 pub mod render;
 pub mod revalidate;
 pub mod rules;
+pub mod rustapi;
 pub mod server;
 pub mod shell;
 pub mod sidecar;

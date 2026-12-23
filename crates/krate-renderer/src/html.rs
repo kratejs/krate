@@ -83,6 +83,18 @@ pub type BuiltinHtml<'f> = &'f dyn Fn(&Builtin<'_>) -> Option<String>;
 pub struct Hooks<'f> {
     pub external: ExternalHtml<'f>,
     pub builtin: BuiltinHtml<'f>,
+    /// The error boundaries around the page, outermost first, each as the
+    /// number of layouts around it: what is inside one is written between
+    /// [`error_open`] and [`ERROR_CLOSE`] (by [`render_document_parts`]).
+    pub errors: &'f [usize],
+}
+
+/// Ends the content of an error boundary.
+pub const ERROR_CLOSE: &str = "<!--/krate:error-->";
+
+/// Starts the content of the page's error boundary `n`.
+pub fn error_open(n: usize) -> String {
+    format!("<!--krate:error:{n}-->")
 }
 
 impl Default for Hooks<'_> {
@@ -90,6 +102,7 @@ impl Default for Hooks<'_> {
         Hooks {
             external: &|_| None,
             builtin: &|_| None,
+            errors: &[],
         }
     }
 }
@@ -286,9 +299,30 @@ impl<'f, 'h> Writer<'f, 'h> {
         }
     }
 
+    /// Renders an instance's body between the marks of the error
+    /// boundaries it is the content of.
+    fn owned(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
+        let around = self.owners.as_ref().and_then(|o| {
+            if o.page == Some(i.id) {
+                Some(o.layouts)
+            } else {
+                (i.layout && o.owner != 0).then_some(o.depth)
+            }
+        });
+        let errors = self.hooks.errors;
+        let own = || (0..errors.len()).filter(|&n| Some(errors[n]) == around);
+        for n in own() {
+            self.out.push_str(&error_open(n));
+        }
+        self.owned_body(i, f);
+        for _ in own() {
+            self.out.push_str(ERROR_CLOSE);
+        }
+    }
+
     /// Renders an instance's body with the head owner it sets, and with
     /// the dev inspector's marks on its output.
-    fn owned(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
+    fn owned_body(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
         if !self.opts.dev_inspect || self.text_only > 0 {
             return self.owned_head(i, f);
         }

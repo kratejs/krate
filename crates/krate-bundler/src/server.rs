@@ -15,7 +15,7 @@
 //! from (what a dev server watches to rebuild it) and `<page>.css.json` the
 //! class maps of the CSS modules it uses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -48,12 +48,12 @@ pub fn build_server_bundles(
     compiler: &Arc<ClientCompiler>,
     bundler: &dyn Bundler,
     tiers: &Arc<crate::tiers::TierAnalyzer>,
-) -> Result<Vec<ServerBundle>, Vec<Diagnostic>> {
+) -> Result<(Vec<ServerBundle>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let pages: Vec<&CompiledPage> = pages.iter().filter(|p| p.request_time).collect();
     let dir = cfg.out_dir.join(SERVER_BUNDLE_DIR);
     if pages.is_empty() {
         let _ = std::fs::remove_dir_all(&dir);
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     // Async pages (server components) are bundled apart: their modules
     // are in server form, with their islands as hosts.
@@ -61,16 +61,23 @@ pub fn build_server_bundles(
     let (server, plain): (Vec<&CompiledPage>, Vec<&CompiledPage>) =
         pages.into_iter().partition(|p| p.server_islands.is_some());
     let mut outs = Vec::new();
+    let mut warnings = Vec::new();
     for group in [plain, server] {
         if group.is_empty() {
             continue;
         }
-        let request = |krate: bool| {
+        let has_islands = group[0].server_islands.is_some();
+        let request = |without: &BTreeSet<String>| {
             let mut req = server_request(cfg, compiler);
             req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
-            crate::actions::add_proxies(&mut req, cfg);
-            if group[0].server_islands.is_some() {
-                crate::server_islands::server_request(&mut req, &group, Some((cfg, tiers, krate)));
+            if has_islands {
+                let renderers = crate::server_islands::Renderers {
+                    cfg,
+                    tiers,
+                    krate: true,
+                    without,
+                };
+                crate::server_islands::server_request(&mut req, &group, Some(&renderers));
             }
             for p in &group {
                 let id = format!("krate:server/{}", p.page.slug);
@@ -82,39 +89,36 @@ pub fn build_server_bundles(
             }
             req
         };
-        // Krate islands whose modules the server runtime cannot bundle
-        // (React's createContext has no server form there) render in the
-        // browser only.
-        let cache_name = if group[0].server_islands.is_some() {
-            "server-islands"
+        // Islands whose modules cannot be bundled for the server render in
+        // the browser only.
+        let (cache_name, ids) = if has_islands {
+            (
+                "server-islands",
+                crate::server_islands::island_ids(&group, true),
+            )
         } else {
-            "server-plain"
+            ("server-plain", BTreeSet::new())
         };
-        let out =
-            match crate::app::bundle_cached(cfg, cache_name, &request(true), bundler, compiler) {
-                Ok(o) => o,
-                Err(_) if group[0].server_islands.is_some() => crate::app::bundle_cached(
-                    cfg,
-                    "server-islands-fallback",
-                    &request(false),
-                    bundler,
-                    compiler,
-                )?,
-                Err(e) => return Err(e),
-            };
-        outs.push((out, group));
+        let (mut out, left_out) = crate::server_islands::bundle_with_islands(ids, |without| {
+            crate::app::bundle_cached(cfg, cache_name, &request(without), bundler, compiler)
+        })?;
+        warnings.extend(crate::server_islands::left_out_warnings(
+            &group, &left_out, compiler,
+        ));
+        let icons = crate::server_icons::fill(cfg, &group, &mut out, compiler)?;
+        outs.push((out, group, icons));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    for (out, _) in &outs {
+    for (out, _, _) in &outs {
         for f in &out.files {
             let contents = crate::app::server_file(cfg, &f.path, &f.contents);
             write_file(&dir.join(&f.path), &contents)?;
         }
     }
     let mut bundles = Vec::new();
-    for (out, p) in outs
+    for (out, p, icons) in outs
         .iter()
-        .flat_map(|(o, g)| g.iter().map(move |p| (o, *p)))
+        .flat_map(|(o, g, i)| g.iter().map(move |p| (o, *p, i)))
     {
         let entry = out.entry(&p.page.slug).ok_or_else(|| {
             vec![Diagnostic::error(format!(
@@ -127,6 +131,7 @@ pub fn build_server_bundles(
         for f in out.static_closure(&entry.path) {
             let Some(file) = out.file(&f) else { continue };
             for m in &file.modules {
+                let m = &krate_frontend::resolve::file_of_module(m).to_owned();
                 if !PathBuf::from(m).is_absolute() || watch.contains(m) {
                     continue;
                 }
@@ -142,6 +147,11 @@ pub fn build_server_bundles(
         for m in &p.modules {
             if !watch.contains(m) {
                 watch.push(m.clone());
+            }
+        }
+        for f in icons {
+            if !watch.contains(f) {
+                watch.push(f.clone());
             }
         }
         watch.sort();
@@ -166,7 +176,7 @@ pub fn build_server_bundles(
         });
     }
     bundles.sort_by_key(|b| order.iter().position(|r| *r == b.route));
-    Ok(bundles)
+    Ok((bundles, warnings))
 }
 
 const RUNTIME_TAGS: &str = "krate:runtime-server-tags";
@@ -275,7 +285,7 @@ pub fn build_server_routes(
         let (secs, warnings) =
             krate_frontend::graph::route::api_max_duration(&ret.program, &src, &path);
         for w in warnings {
-            eprintln!("  {path}: {w}");
+            krate_diag::errln!("  {path}: {w}");
         }
         if secs > 0 {
             built.max_duration.insert(route.clone(), secs);
@@ -303,19 +313,22 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
     req.virtual_modules.insert(
         RUNTIME_TAGS.into(),
         format!(
-            "export * from {:?};\nexport {{ Head, Suspense, Script, Style, Link, Image, Icon, SyntaxHighlight }} from \"@krate/runtime/server\";\n",
-            cfg.runtime_dist.join("index.js").to_string_lossy()
+            "export * from {:?};\nexport {{ Head, Suspense, Script, Style, Link, Image, SyntaxHighlight }} from \"@krate/runtime/server\";\nexport {{ Icon }} from {:?};\n",
+            cfg.runtime_dist.join("index.js").to_string_lossy(),
+            crate::server_icons::MODULE
         ),
+    );
+    req.virtual_modules.insert(
+        crate::server_icons::MODULE.into(),
+        crate::server_icons::SOURCE.into(),
     );
     req.alias
         .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.external_packages = Some(vec!["@krate/runtime".into()]);
-    if let Some(reg) = cfg
-        .actions
-        .as_ref()
-        .filter(|r| !r.inline_modules().is_empty())
-    {
+    if let Some(reg) = cfg.actions.as_ref().filter(|r| !r.is_empty()) {
+        req.virtual_modules
+            .insert(crate::actions::SERVER_MODULE.into(), reg.server_source());
         req.virtual_modules.insert(
             crate::inline_actions::HELPER_MODULE.into(),
             crate::inline_actions::helper_source(reg.base_path()),
@@ -329,8 +342,14 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
 
 pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let page = p.page.source.to_string_lossy();
+    // Its metadata and settings stay the page module's.
+    let host = p
+        .server_islands
+        .as_ref()
+        .and_then(crate::server_islands::AsyncIslands::krate_page_host);
+    let rendered = host.as_deref().unwrap_or(&page);
     let mut out = format!(
-        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
     );
     // The metadata of the layouts and the page (outermost first), resolved
     // per request with the runtime's rules.
@@ -348,17 +367,68 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         "export {{ resolveMetadata as __krateResolveMetadata, renderMetadataTags as __krateRenderMetadataTags }} from \"@krate/runtime/server\";\nexport const __krateMetadata = [{}];\n",
         segments.join(", ")
     ));
-    let mut tree = "jsx(Page, props)".to_owned();
+    // The browser finds what an error page replaces by these marks.
+    if !p.errors.is_empty() {
+        out.push_str(&format!(
+            "function KrateSegment({{ n, children }}) {{\n  return [{{ __raw: `{}` }}, children, {{ __raw: {:?} }}];\n}}\n",
+            krate_renderer::html::error_open(0).replace('0', "${n}"),
+            krate_renderer::html::ERROR_CLOSE
+        ));
+    }
+    let marked = |layouts: usize, mut tree: String| {
+        for (n, _) in p
+            .errors
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.layouts == layouts)
+        {
+            tree = format!("jsx(KrateSegment, {{ n: {n}, children: {tree} }})");
+        }
+        tree
+    };
+    let mut tree = marked(p.page.layouts.len(), "jsx(Page, props)".to_owned());
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
         out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
-        tree = format!(
-            "jsx({}, {{ children: {tree} }})",
-            crate::app::layout_ref(p, i)
+        tree = marked(
+            i,
+            format!(
+                "jsx({}, {{ children: {tree}{} }})",
+                crate::app::layout_ref(p, i),
+                if p.layout_params.get(i).copied().unwrap_or(false) {
+                    ", params: props.params ?? {}"
+                } else {
+                    ""
+                }
+            ),
         );
     }
     out.push_str(&format!(
         "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n/** render() that hands slow <Suspense> boundaries to `sink` (streaming). */\nexport function renderStream(props = {{}}, sink) {{\n  return renderToStreamAsync({tree}, sink);\n}}\n"
     ));
+    if p.page.is_error_page() {
+        // A layout may be what failed: the page renders again in the ones
+        // around it.
+        let mut around = String::new();
+        for i in 0..p.page.layouts.len() {
+            let at = p.page.layouts.len() - 1 - i;
+            let layout = format!(
+                "jsx({}, {{ children: tree{} }})",
+                crate::app::layout_ref(p, at),
+                if p.layout_params.get(at).copied().unwrap_or(false) {
+                    ", params: props.params ?? {}"
+                } else {
+                    ""
+                }
+            );
+            around.push_str(&format!("  if (n > {at}) tree = {};\n", marked(at, layout)));
+        }
+        out.push_str(&format!(
+            "function __krateIn(props, n) {{\n  let tree = {};\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return await renderToStringAsync(__krateIn(props, n));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
+            marked(p.page.layouts.len(), "jsx(Page, props)".to_owned()),
+            p.page.layouts.len()
+        ));
+    }
     if !p.holes.is_empty() {
         // The runtime components of the shell, by hole id, with the props
         // the build evaluated.

@@ -105,12 +105,24 @@ export const A = () => <div popover="hint">x</div>;
 `;
 
 const plainApp = `
+function Item(props: { text: string }) { return <p>{props.text}</p>; }
 export default function Home() {
-  return <main><Link href="/">home</Link><Head><title>t</title></Head><div>hi</div></main>;
+  return <main>{['a'].map((text) => <Item key={text} text={text} />)}<Link href="/">home</Link><Head><title>t</title></Head><div>hi</div></main>;
 }
 `;
 
-describe('@krate/runtime/react-types', () => {
+// What @krate/components is made of, used from an app with React types.
+const krateApp = `
+import type { ReactNode } from 'react';
+declare const Ctx: { Provider: (props: { value: string; children?: any }) => Node };
+declare function Slot(props: { children?: unknown }): Node | null;
+function Row(props: { children?: ReactNode }) { return <tr>{props.children}</tr>; }
+export const A = () => <Ctx.Provider value="x"><Slot><b>x</b></Slot></Ctx.Provider>;
+export const B = () => <tbody>{[1, 2].map((n) => <Row key={n}><td>{n}</td></Row>)}</tbody>;
+`;
+
+// Each case runs the TypeScript compiler.
+describe('@krate/runtime/react-types', { timeout: 60_000 }, () => {
   it('ships its source declaration file', () => {
     expect(existsSync(bridge)).toBe(true);
     expect(existsSync(resolve(stubDir, 'react/index.d.ts'))).toBe(true);
@@ -136,6 +148,10 @@ describe('@krate/runtime/react-types', () => {
       expect(check(nodeApp, { mode, react: true, bridge: true })).toEqual([]);
     });
   }
+
+  it('accepts components that return a Node, and key on any component (jsx: preserve)', () => {
+    expect(check(krateApp, { mode: 'preserve', react: true, bridge: true })).toEqual([]);
+  });
 
   // The global <Image> is the DOM Image constructor (its instance type carries
   // __jsxProps). The bridge's ElementType must accept it in the preserve mode

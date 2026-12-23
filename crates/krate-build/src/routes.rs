@@ -22,6 +22,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use krate_bundler::app::ErrorBoundary;
 use krate_diag::Diagnostic;
 
 use crate::site::{SegmentKind as ParamKind, segment_param};
@@ -48,6 +49,8 @@ pub struct RouteFile {
     pub pattern: String,
     /// Layouts, outermost first.
     pub layouts: Vec<PathBuf>,
+    /// The error pages that catch what the page throws, outermost first.
+    pub errors: Vec<ErrorBoundary>,
 }
 
 impl RouteFile {
@@ -85,6 +88,9 @@ pub struct Scan {
 
 const SCRIPT_EXTENSIONS: &[&str] = &["tsx", "jsx", "ts", "js"];
 const LAYOUT_NAMES: &[&str] = &["_layout.tsx", "_layout.ts", "_layout.jsx", "_layout.js"];
+/// Error pages that are also boundaries in the browser. A 500.tsx is only
+/// the server's page.
+const ERROR_NAMES: &[&str] = &["error.tsx", "error.ts", "error.jsx", "error.js"];
 fn status_of(base: &str) -> Option<u16> {
     Some(match base {
         "404" | "not-found" => 404,
@@ -105,7 +111,7 @@ pub fn scan(pages_dir: &Path) -> Scan {
     walk(pages_dir, &mut files);
     files.sort();
     let mut out = Scan::default();
-    let mut layouts = HashMap::new();
+    let mut segments = HashMap::new();
     for f in files {
         let rel_path = f.strip_prefix(pages_dir).unwrap_or(&f);
         let rel_full = rel_path.to_string_lossy().replace('\\', "/");
@@ -156,8 +162,24 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 .push((f.clone(), "metadata routes are not pages"));
             continue;
         }
-        if (ext == "ts" || ext == "js") && !has_default_export(&f) {
-            continue;
+        if ext == "ts" || ext == "js" {
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            let own = has_default_export(&src);
+            if !own && !reexports_default(&src) {
+                continue;
+            }
+            if ext == "ts"
+                && let Some(at) = krate_bundler::entry_exports::borrowed_component(&src)
+            {
+                out.diagnostics.push(borrowed_page(&f, &src, at, own));
+            }
+            if !own && ext == "ts" {
+                out.skipped.push((
+                    f.clone(),
+                    "a page that exports the component of another module is a .tsx file",
+                ));
+                continue;
+            }
         }
         let rel = match rel_full.rsplit_once('.') {
             Some((r, _)) => r.to_owned(),
@@ -178,16 +200,25 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 url_of(r)
             }
         };
-        let layouts = f
+        let Segment {
+            layouts,
+            mut errors,
+        } = f
             .parent()
-            .map(|dir| layouts_of(dir, pages_dir, &mut layouts))
+            .map(|dir| segment_of(dir, pages_dir, &mut segments))
             .unwrap_or_default();
+        // An error page renders outside its own boundary: what it throws
+        // goes to the next one up.
+        if kind == PageKind::Status(500) {
+            errors.retain(|e| e.source.parent() != f.parent());
+        }
         out.routes.push(RouteFile {
             source: f,
             rel,
             kind,
             pattern,
             layouts,
+            errors,
         });
     }
     // Two files for one URL (index.tsx and home.tsx, about.tsx and
@@ -256,30 +287,36 @@ pub(crate) fn entry_is_dir(e: &std::fs::DirEntry) -> bool {
     }
 }
 
-/// `_layout` files from the pages directory down to `dir`. The files of
-/// one directory share them, so each directory is looked up once.
-fn layouts_of(
-    dir: &Path,
-    pages_dir: &Path,
-    known: &mut HashMap<PathBuf, Vec<PathBuf>>,
-) -> Vec<PathBuf> {
-    if let Some(l) = known.get(dir) {
-        return l.clone();
+/// What wraps the pages of a directory.
+#[derive(Clone, Default)]
+struct Segment {
+    layouts: Vec<PathBuf>,
+    errors: Vec<ErrorBoundary>,
+}
+
+/// The `_layout` and `error` files from the pages directory down to `dir`.
+/// The files of one directory share them, so each directory is looked up
+/// once. An error page is inside the layout next to it.
+fn segment_of(dir: &Path, pages_dir: &Path, known: &mut HashMap<PathBuf, Segment>) -> Segment {
+    if let Some(s) = known.get(dir) {
+        return s.clone();
     }
-    let mut layouts = match dir.parent() {
+    let mut segment = match dir.parent() {
         Some(parent) if dir != pages_dir && dir.starts_with(pages_dir) => {
-            layouts_of(parent, pages_dir, known)
+            segment_of(parent, pages_dir, known)
         }
-        _ => Vec::new(),
+        _ => Segment::default(),
     };
-    layouts.extend(
-        LAYOUT_NAMES
-            .iter()
-            .map(|n| dir.join(n))
-            .find(|p| p.is_file()),
-    );
-    known.insert(dir.to_path_buf(), layouts.clone());
-    layouts
+    let find = |names: &[&str]| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    segment.layouts.extend(find(LAYOUT_NAMES));
+    if let Some(source) = find(ERROR_NAMES) {
+        segment.errors.push(ErrorBoundary {
+            layouts: segment.layouts.len(),
+            source,
+        });
+    }
+    known.insert(dir.to_path_buf(), segment.clone());
+    segment
 }
 
 /// The layouts of the pages directory's root (a generated page that asks
@@ -293,13 +330,49 @@ pub fn root_layouts(pages_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a `.ts`/`.js` file in the pages directory default-exports
-/// something (a page component); other modules there are helpers.
-fn has_default_export(path: &Path) -> bool {
-    let Ok(src) = std::fs::read_to_string(path) else {
-        return false;
+/// The warning for a `.ts` page whose component is another module's: a page
+/// renders it as a tag, which only a `.tsx` file can hold. `built` is for the
+/// forms that still render in the browser.
+fn borrowed_page(path: &Path, src: &str, at: usize, built: bool) -> Diagnostic {
+    let line = src[..at].matches('\n').count() + 1;
+    let col = at - src[..at].rfind('\n').map_or(0, |i| i + 1) + 1;
+    let what = if built {
+        "this .ts page takes its component from another module, so its HTML is empty until the browser has run its script"
+    } else {
+        "this .ts file is not built: a page that takes its component from another module has to be a .tsx file"
     };
+    let name = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Diagnostic::error(what)
+        .with_severity(krate_diag::Severity::Warning)
+        .with_span(path.to_string_lossy(), line as i64, col as i64)
+        .with_hint(format!(
+            "rename it to {name}.tsx, or start its name with an underscore when it is not a page"
+        ))
+}
+
+/// Whether the text of a `.ts`/`.js` file in the pages directory
+/// default-exports something (a page component); other modules there are
+/// helpers.
+fn has_default_export(src: &str) -> bool {
     src.contains("export default") || src.contains("as default")
+}
+
+/// Whether a file exports the default export of another module as its own:
+/// `export { default } from "./Home"`.
+fn reexports_default(src: &str) -> bool {
+    src.match_indices("export").any(|(i, word)| {
+        src[i + word.len()..]
+            .trim_start()
+            .strip_prefix('{')
+            .and_then(|rest| rest.split_once('}'))
+            .is_some_and(|(names, rest)| {
+                rest.trim_start().starts_with("from")
+                    && names.split(',').any(|n| n.trim() == "default")
+            })
+    })
 }
 
 /// The params of one page of a dynamic route.
@@ -369,6 +442,49 @@ pub(crate) fn portable_segment(p: &str) -> bool {
             && stem.len() == 4
             && stem.as_bytes()[3].is_ascii_digit());
     !device
+}
+
+/// The path of a page's files for a URL path. `krate dev` renders URLs no one
+/// listed, whose segments may not be file names on Windows: those have the
+/// characters in question percent-encoded, on every system.
+pub fn storable_path(path: &str) -> std::borrow::Cow<'_, str> {
+    // A segment that looks encoded is encoded too, so no two URLs share a file.
+    let encoded = |s: &str| {
+        s.as_bytes()
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
+    };
+    let kept = |s: &str| s.is_empty() || (portable_segment(s) && !encoded(s));
+    if path.split('/').all(kept) {
+        return path.into();
+    }
+    let segments: Vec<String> = path
+        .split('/')
+        .map(|s| {
+            if kept(s) {
+                return s.to_owned();
+            }
+            let mut out = String::with_capacity(s.len() + 8);
+            for (i, c) in s.char_indices() {
+                let end = i + c.len_utf8() == s.len();
+                let device = i == 0 && !portable_segment(s) && portable_segment(&format!("_{s}"));
+                if c.is_control()
+                    || matches!(c, '%' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    || (end && matches!(c, '.' | ' '))
+                    || device
+                {
+                    let mut utf8 = [0; 4];
+                    for b in c.encode_utf8(&mut utf8).bytes() {
+                        out.push_str(&format!("%{b:02X}"));
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        })
+        .collect();
+    segments.join("/").into()
 }
 
 fn param_text(v: &serde_json::Value) -> Result<String, String> {
@@ -472,6 +588,43 @@ mod tests {
     }
 
     #[test]
+    fn ts_pages_that_borrow_their_component_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("a.ts", "// a\n  export { default } from '../Home';"),
+            ("b.ts", "import H from '../Home';\nexport default H;"),
+            ("c.ts", "export { Home as default } from '../Home';"),
+            ("d.ts", "export default function D() { return null; }"),
+            ("e.ts", "export const helper = 1;"),
+            ("f.js", "export { default } from '../Home';"),
+            ("g.tsx", "export { default } from '../Home';"),
+        ] {
+            std::fs::write(dir.path().join(file), text).unwrap();
+        }
+        let s = scan(dir.path());
+        let built: Vec<&str> = s.routes.iter().map(|r| r.rel.as_str()).collect();
+        assert_eq!(built, ["b", "c", "d", "f", "g"]);
+        let warned: Vec<(String, i64, i64, bool)> = s
+            .diagnostics
+            .iter()
+            .map(|d| {
+                assert!(d.is_warning() && d.hint.contains(".tsx"), "{d:?}");
+                let file = Path::new(&d.file).file_name().unwrap();
+                let left_out = d.message.contains("not built");
+                (file.to_string_lossy().into_owned(), d.line, d.col, left_out)
+            })
+            .collect();
+        assert_eq!(
+            warned,
+            [
+                ("a.ts".into(), 2, 3, true),
+                ("b.ts".into(), 2, 1, false),
+                ("c.ts".into(), 1, 1, false)
+            ]
+        );
+    }
+
+    #[test]
     fn scans_conventions() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
@@ -532,10 +685,64 @@ mod tests {
         );
         assert_eq!(s.markdown.len(), 1);
         assert_eq!(s.skipped.len(), 3);
+        // The error page is around the pages of its directory, inside the
+        // layout there, and not around itself.
+        let errors: Vec<usize> = s.routes.iter().map(|r| r.errors.len()).collect();
+        assert_eq!(errors, [0, 0, 0, 1, 0, 1, 0, 0]);
+        assert_eq!(
+            s.routes[5].errors,
+            [ErrorBoundary {
+                layouts: 2,
+                source: dir.join("blog/error.tsx"),
+            }]
+        );
         let blog_error = &s.routes[4];
         assert_eq!(blog_error.html_file("/blog"), "blog/500.html");
         assert_eq!(s.routes[1].html_file("/"), "404.html");
         assert_eq!(s.routes[2].html_file("/about"), "about/index.html");
+    }
+
+    /// Go's findRouteStack: from the inside out, an error page outside its
+    /// own boundary but inside the ones above; 500.tsx is only a page.
+    #[test]
+    fn error_boundaries_of_nested_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        for f in [
+            "error.tsx",
+            "a/_layout.tsx",
+            "a/error.jsx",
+            "a/not-found.tsx",
+            "a/b/500.tsx",
+            "a/b/index.tsx",
+        ] {
+            let p = tmp.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let s = scan(tmp.path());
+        let got: Vec<(&str, Vec<(usize, String)>)> = s
+            .routes
+            .iter()
+            .map(|r| {
+                let of = |e: &ErrorBoundary| {
+                    let rel = e.source.strip_prefix(tmp.path()).unwrap();
+                    (e.layouts, rel.to_string_lossy().replace('\\', "/"))
+                };
+                (r.rel.as_str(), r.errors.iter().map(of).collect())
+            })
+            .collect();
+        let root = (0, "error.tsx".to_owned());
+        let a = (1, "a/error.jsx".to_owned());
+        assert_eq!(
+            got,
+            [
+                ("a/b/500", vec![root.clone(), a.clone()]),
+                ("a/b/index", vec![root.clone(), a.clone()]),
+                ("a/error", vec![root.clone()]),
+                ("a/not-found", vec![root, a]),
+                ("error", vec![]),
+            ]
+        );
     }
 
     #[test]
@@ -555,5 +762,25 @@ mod tests {
                 .message
                 .contains("are both the page for /about")
         );
+    }
+
+    #[test]
+    fn urls_have_files_on_every_system() {
+        for same in ["/", "/blog/a", "/caf\u{e9} 50%/[slug]", "/a/"] {
+            assert_eq!(storable_path(same), same);
+        }
+        for (url, file) in [
+            ("/a\"<", "/a%22%3C"),
+            ("/a%22", "/a%2522"),
+            ("/con/x", "/%63on/x"),
+            ("/NUL.txt", "/%4EUL.txt"),
+            ("/a./b ", "/a%2E/b%20"),
+            ("/\u{1}?", "/%01%3F"),
+            ("/c:/..", "/c%3A/.%2E"),
+        ] {
+            let stored = storable_path(url);
+            assert_eq!(stored, file);
+            assert!(stored.split('/').skip(1).all(portable_segment), "{stored}");
+        }
     }
 }

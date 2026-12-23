@@ -9,6 +9,28 @@ description: Handle build-time, render-time, and client-side errors in a Krate a
 Krate fails loudly at build time and degrades gracefully at runtime. This guide
 covers where errors surface and how to handle each kind.
 
+## How errors are shown
+
+`krate build`, `dev`, `check` and `deploy` print problems in one format, and the
+browser overlay of `krate dev` shows the same code, hint and link:
+
+```text
+  ✗ KR1002  Import could not be resolved
+    could not resolve "./gone"
+    src/pages/about.tsx:1:1
+
+    › 1 │  import x from './gone';
+        │  ^^^^^^
+      2 │  import { Badge } from '../lib/badge';
+
+    hint  no file matches that path; check the spelling and the file extension
+    docs  https://krate.js.org/docs/reference/diagnostics/#kr1002
+```
+
+A code such as `KR1002` never changes its meaning. `krate explain KR1002` prints
+its explanation, and the [diagnostics reference](/docs/reference/diagnostics/)
+lists them all. Warnings start with `!` and come before errors.
+
 ## Build-time errors
 
 Compile errors (lexer/parser/bundler/renderer) are reported with
@@ -41,10 +63,10 @@ Request-time pages are rendered by the Node SSR sidecar. If a page throws:
   error and stack go to the server log with the same digest:
 
   ```
-  [krate] Error rendering /blog/post (digest 3f9a1c20b4): Error: database is down
+  [krate] render error in /blog/post/ (page, digest 3f9a1c20b4): Error: database is down
   ```
 
-  `krate dev` passes the real message and stack instead.
+  Under an async layout `krate dev` passes the real message and stack instead.
 - Without any error page the server answers `500` with a plain
   `Internal Server Error` document, or, for a page whose body can still be
   shown, the baked shell.
@@ -225,15 +247,32 @@ while rendering, in an effect, or in a reactive update replaces the segment's
 content with this page while the layouts stay mounted, and `reset()` mounts the
 content again. Event-handler errors are not caught; handle them where they
 happen. Nested `error.tsx` files catch from the inside out, and an error page
-that fails hands the error to the next one up.
+that fails hands the error to the next one up. An error inside a Preact or React
+island stays in that island, which then says "This component could not load.";
+an error in the page's own code, such as a prop it computes for the island, is
+the page's.
+
+`error` is always an object with `message` and `digest`, on the server and in the
+browser, in `krate dev`, `krate start` and a deployed server. For a render that
+failed on the server the message is generic and the digest names the failure in
+the log. For an error in the browser the message is the real one and the digest is
+empty; it is also empty when no render failed, for example when the file is
+opened directly.
 
 Under an [async layout](/docs/features/server-components/#async-layouts) the
-page renders per request, so `error.tsx` catches on the server instead: a page
+page renders per request, the error page too: a page
 that throws renders the error page inside the layout (status `500` with
-`Cache-Control: no-store`, a generic message and a `digest`), and `reset()` reloads the page.
-`retry` is the same function under another name. When the async layout itself
-fails, the error page is the prerendered one, built without that layout, so it
-never depends on the renderer.
+`Cache-Control: no-store`, a generic message and a `digest`). A client component
+that throws in the browser puts the error page in place of the segment there
+too. `reset()` reloads the page in both cases.
+`retry` is the same function under another name. When a layout itself fails, the
+error page renders without that layout and the ones inside it. The status is
+`500` then for every URL, also for one that would be a `404`.
+
+A `404.tsx` or `not-found.tsx` under an async layout renders per request too:
+the layout sees the cookies and headers of the visitor, and a `redirect()` in it
+(to a sign-in page) counts. A missing file such as an image or a script gets the
+prerendered page.
 
 `forbidden.tsx` (403) and `unauthorized.tsx` (401) work the same way for the
 `forbidden()` and `unauthorized()` calls; see

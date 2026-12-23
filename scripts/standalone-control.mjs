@@ -50,7 +50,7 @@ function diagnostics(text, dir) {
   // Keep the complete diagnostic text and relative paths. Only drop known
   // progress lines and the elapsed time from the check summary.
   return stripVTControlCharacters(text).replaceAll(dir, '<site>').split(/\r?\n/)
-    .filter(line => !/^ {2}(?:Building <site> -> |[>*] | {2}\+ |Done! \(built in )/.test(line))
+    .filter(line => !/^ {2}(?:Building <site> -> |[>*] | {2}\+ |Done! (?:\d+ pages? )?\(built in )/.test(line))
     .map(line => line.replace(/(Checks: \d+ error\(s\) - \d+ warning\(s\)) in [\d.]+(?:µs|ms|s)$/, '$1'))
     .filter(line => line.trim());
 }

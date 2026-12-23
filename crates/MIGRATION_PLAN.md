@@ -326,9 +326,13 @@ intact and serve as the live compatibility oracle throughout the migration.
     are `createSignal(.., krateHookState)`/`createReducer`, render values are
     `krateDerived` getters with the component's re-render triggers, effects
     are `createEffectDeps` hook effects (errors guarded to error boundaries),
-    reads of reactive bindings become getter calls, destructured props stay
+    reads of reactive bindings become getter calls, property reads on a
+    resource stay reads wherever it went (`client/live.rs` follows it through
+    aliases, functions and imports), destructured props stay
     live reads of the props object, custom hooks take getter arguments and
-    return derived values. Class components run on the runtime's class
+    return derived values. What an import is depends on the file it
+    resolves to and where the hook is defined (`ClientCompiler::compiles`,
+    `client/hook_exports.rs`), never on the text of the specifier. Class components run on the runtime's class
     controller (`__krateClass`).
   - JSX becomes `h()` calls whose changing attributes are bindings. Component
     elements are descriptions (`el`) instantiated where they are placed, so
@@ -467,6 +471,58 @@ intact and serve as the live compatibility oracle throughout the migration.
     markers are written) needs the bundler stage.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
     bundling and moved to Stage 6.
+
+- **Output fixes (2026-12-22):** the rules that were wrong, each with
+  browser tests in `krate-build/tests/it/client_state.rs` (Chromium,
+  Firefox, WebKit) unless named otherwise.
+  - A call that creates state (`createSignal`, project functions built on
+    it, `client/state.rs`) runs once per mount, whatever its arguments read.
+  - A hook call inside an expression is lifted into a declaration
+    (`client/hook_values.rs`, `krate-bundler/tests/it/hook_values_browser.rs`).
+  - `children` is absent when there are none and the value itself when there
+    is one, in the browser and per request; a test of changing children
+    tests what they render.
+  - Patterns read any key, nested defaults and rests (`PathSeg`).
+  - `<X.Provider>`, `<X.Consumer>` and `X.use()` belong to a context by what
+    X is. A module exports its contexts as `<Name>` among the reactive names.
+  - krate-eval trusts an object constant when nothing writes to it before
+    the first render ends. Handlers, refs, effects and timers run later, and
+    a write to an object its writer has just made, or a part given to a
+    component, changes nothing else (`interp/lazy.rs`).
+  - `PageIr::left_out` lists content with no value at build time that waits
+    for the browser; the build reports it (KR8011).
+    `left_out_attrs` is the same for attributes. What a loading resource
+    leaves out is in neither.
+  - Numbers formatted for `en-US` have a value (`krate-eval/src/builtins/
+    intl.rs`), compared with Node's in `tests/it/number_format.rs`.
+  - `?raw` and `?url` imports are modules of their own (the file's path with
+    the query, `resolve::data_query`), constants in pages, islands, Node
+    bundles and dev; JSON has its keys as named exports
+    (`krate-bundler/tests/it/assets.rs`).
+  - A page or layout that exports the component of another module is read as
+    one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
+    an async component or a class keeps its tier
+    (`krate-build/tests/it/entries.rs`). TSX cannot stand in a `.ts` file:
+    such a page is a warning of the route scan (`krate-build/src/routes.rs`).
+  - Icons in browser code (`krate-bundler/src/client_icons.rs`): a name
+    written on `<Icon>` compiles to a marker that the bundler replaces with
+    the picture, so it is tree-shaken with its component. A computed name
+    uses another helper, `iconNamed`, whose table has what the modules the
+    page's entries reach can name.
+  - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
+    named import (`krate-bundler/src/namespaces.rs`).
+  - Server code in the browser bundle: a module that reads private variables
+    or leads to a Node built-in has no side effects there, so a barrel that
+    names it does not ship it (`rolldown_backend.rs`, `ServerCode`; a second
+    pass runs only for a site that has such code). A built-in the bundle
+    still uses is KR8009 at the project's import. A page rendered per request
+    that does nothing in the browser itself and reaches server code is a
+    server component.
+  - Ids and class names are made of paths from the project's directory
+    (`TierAnalyzer::stable_path`), so a copy elsewhere gives the same files.
+  - KR8310 is about reads that are in the browser's code or that the static
+    render ran, not about the modules a page can reach. Static HTML has such
+    a read as undefined, as the browser does.
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
 - **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,
@@ -844,7 +900,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     URL and a dynamic page's params), as Go's routehooks.go. A dynamic
     route's template and status pages have none, so what reads them is
     left to the browser. Test: `tests/runtime_apis.rs`.
-  - Runtime APIs: `createResource` (loading, `unresolved`, data unknown),
+  - Runtime APIs: `createResource` (loading, `unresolved`; the data is
+    `undefined` as in the browser, and a declaration that throws on it is
+    unknown instead of ending the render),
     `createReducer`, `createExternalStore` (server snapshot, else the
     snapshot), `createDeferredValue`, `createMemoDeps`,
     `createCallbackDeps`, `createEffectEvent`, `createEffectDeps` and
@@ -1611,6 +1669,57 @@ Method:
     `async_islands` (request-time render), `crates/krate-serve/tests/
     islands.rs` (force-dynamic page through the server; Chromium keeps
     the server elements through hydration).
+  - Client components without a "use client" wrapper in async pages and
+    layouts: a tag whose component hydrates is a Krate island, followed
+    through barrels, renamed exports, compound parts, namespace imports,
+    `lazy()` and functions that make components. What the build cannot
+    follow is a KR7110 warning. A page with state under an async layout is
+    one island: its server entry renders the host (no alias of the page
+    module, which the island itself imports) and passes the props its
+    signature names, so a static page stays prerendered. Only modules the
+    server tree renders from start Krate islands (`server_targets`); lazy
+    and scheduled ones are `import()`ed by the page's entry; a component
+    with only the handlers of its props is one per use (`prop_events.rs`).
+    Tests: bundler `async_islands` (`client_components_*`,
+    `a_client_page_*`, `only_the_server_tree_*`, `handlers_from_props_*`).
+  - `<Icon>` in server bundles (`crates/krate-bundler/src/
+    server_icons.rs`; Go leaves an empty span): the bundle carries the
+    icons its modules can name, filled in after bundling, with the static
+    render's markup and KR8840 for a name on a tag that does not exist.
+    Test: `icons_in_pages_rendered_by_a_server_bundle`.
+  - An island that cannot be bundled for the server is left to the
+    browser on its own (KR8008 with the module and the reason; Go drops
+    them all without a message): `bundle_with_islands` in
+    `server_islands.rs` halves the set until it has the ones that fail.
+    Test: `an_island_the_server_cannot_bundle_leaves_the_others_their_html`.
+  - Not-found and error pages (`App::status_page`, `render_status`):
+    under an async layout they render for the request, the error page too
+    (Go prerenders that one without the layout). `renderError` of its
+    bundle leaves out the layouts that fail. The digest is made in
+    `sidecar.mjs`; a prerendered error page has a placeholder for it
+    (`krate_diag::ERROR_DIGEST`). An error page that takes `reset` or
+    `retry` hydrates, and both reload. Tests: serve `status_pages`.
+    Deploy targets do the same through `segments[].dynamic`
+    (`server-handler.ts`): a not-found page whose layout fails is the 500
+    page there too, and one whose layout redirects is that redirect.
+  - `error.tsx` in the browser (Go's generated boundary layout):
+    `Page::errors` lists the error pages around a page, and the entry puts
+    `ErrorBoundary` of `js/error-boundary.js` around the content of each.
+    The HTML has `<!--krate:error:N-->` marks where that content is
+    (`Hooks::errors` in the static render, `KrateSegment` in server
+    bundles), so no element is added. A page without an entry has neither.
+    On async pages an island that fails replaces the segment around it, by
+    the same marks (Go catches nothing there), and `reset` reloads. The
+    boundary imports the runtime's owner tree from its own modules, not
+    through the `krate:runtime` facade, or every page would load it; the
+    hooks it sets in `signal.js` and `effects.js` are in the chunk all
+    pages share (+0.17 kB gzip for the other pages of such a site, nothing
+    for a site without `error.tsx`). onMount callbacks are caught too,
+    through `krateMountGate`. Preact and React islands keep their errors
+    and show Go's "This component could not load."; a prop the page fails
+    to compute goes to the page's boundary (Go computes it in the
+    island). Tests: serve `error_boundary`, routes `error_boundaries_of_
+    nested_directories`.
   - Inline `"use server"` actions (`crates/krate-bundler/src/
     inline_actions.rs`, Go's inlineaction): hoisted into action bundles
     with Go's names and ids, captured values as leading parameters,
@@ -1986,8 +2095,7 @@ Method:
     route's address; the Go host on Windows uses loopback TCP (untested).
   - Not ported: the dev snapshot for anonymous probes, Go components
     (removed by design), native dev frames.
-  - Lost events still drop every page; a new Go API route (none before)
-    restarts the dev server to start the host.
+  - Lost events still drop every page.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
@@ -2360,9 +2468,9 @@ Method:
   4. Done (2026-12-18, Stage 9 portable server): serverless deploy
      output and Go's portable Node `server.mjs`.
   5. Done (2026-12-19): scene3d (Stage 11).
-  6. Plugins in dev builds; the CLI's types, typecheck and upgrade
-     commands (the MCP tools exist). Done (2026-12-19): inspect's
+  6. Plugins in dev builds. Done (2026-12-19): inspect's
      dependency lists and the info/doctor/inspect/init differences.
+     Done (2026-12-22): the remaining commands (next section).
   7. Done (2026-12-18): krate-rs serves server actions, inline ones
      included (was: a Stage 9 gap; the MCP
      action tools list them).
@@ -2373,6 +2481,71 @@ Method:
      built as ssg where Go streams, and the examples home page leaving a
      `showIf={false}` button out of the static HTML (Go renders it
      hidden). Binary size is out of scope by decision (2026-12-18).
+
+### The npm wrapper and the scaffolders (TypeScript, not ported)
+
+- `@krate/core` starts the compiler once. The version check compares its
+  `package.json` with the platform package's; only `KRATE_BINARY` and source
+  builds are still asked with `krate version`.
+- The wrapper owns `init` and `create`. Everything else, `krate` without a
+  command included, goes to the binary, so its help is the only list of
+  commands and has to name both (`packages/core/test/start.test.ts` and
+  `scripts/smoke-install.mjs` check it).
+- `create-krate-app` and `create-krate-docs` share nine source files, kept
+  identical by a test. `scripts/smoke-install.mjs` builds what they scaffold,
+  add-ons and Tailwind included, on every system.
+
+### CLI parity (2026-12-22)
+
+`types`, `typecheck`, `upgrade`, `plugin add` and `go:init` exist, and every
+command was compared with Go's for flags, exit codes and output.
+
+- One parser: `krate_config::cli::parse_flags` returns every flag, and
+  `krate-cli/src/cli.rs` hands commands the flags, the project and its run
+  log. Unknown flags and bad values fail for every command, as in Go
+  (`krate fix --aply` used to be a dry run).
+- Shared code: `Builder::generate_types` (types, typecheck),
+  `krate_tools::typecheck` (typecheck, the MCP tool), `upgrade::execute`
+  (upgrade, `doctor --fix`), `krate-dev`'s console capture (dev.log and the
+  logs of the `logs` config, on Windows through the standard handles).
+- Package managers are found on PATH by their file (`npm.cmd` on Windows).
+- `upgrade` and the update notice follow the channel of the installed
+  prerelease (`versions::Published`); Go asks for `latest` only. The update
+  cache keeps `latest` for that tag, since older releases read it, and has the
+  other tags under `channels`.
+- `krate build` prints the page count and time; the route table is behind
+  `--table` (decided 2026-12-22; Go prints it by default). Sizes are kept
+  either way. Budget warnings are listed, not only counted. `--no-summary` is
+  accepted and does nothing.
+- Builds show a progress tree on a terminal (`--simple` turns it off).
+  `krate_diag::progress` is a fixed table of atomics the build and the bundler
+  report to, `krate-cli/src/tree.rs` renders a snapshot, `display.rs` draws it.
+  `krate_diag::term` decides once what the terminal can do, and everything
+  prints through `krate_diag::console`; a test in krate-diag rejects a direct
+  `println!` or a second terminal check in the crates of a build.
+- Every command, the dev server and the overlay show diagnostics through
+  `krate_diag::report`. KR1001 to KR1009 are new (syntax, imports, project
+  setup); the registry is kept in Rust from now on, and a test holds the codes
+  of the last Go release to what they were.
+- `krate dev` prints a header and one line per event (`krate_dev::feed`: pure
+  functions of their data, tested on their text). Edits have one line with what
+  the browser did; pages built again behind it have none. The same event in a
+  row changes its line on a terminal. Keys (o, r, c, q, ?) need stdin and stdout
+  on a terminal and the foreground; `krate_diag::term` holds the terminal's
+  modes and gives them back on every exit, Ctrl+Z and panics included. dev.log
+  and the overlay's log panel keep their old lines. Unlike Go, a config that
+  does not load leaves the server running with the previous settings.
+- On Windows `selfexe.rs` frees the running krate.exe before the package
+  manager runs; Go does not, and its upgrade cannot replace itself there.
+- On purpose not as Go: prereleases compare as semver (alpha.10 is newer than
+  alpha.9), `upgrade` leaves `workspace:`, `link:` and `file:` packages alone,
+  `typecheck` also finds tsgo, `types` fails for errors but not warnings, `os`
+  in `info` stays Go's name, run logs are named in UTC. `--cpuprofile` and
+  `--memprofile` say that they wrote Go profiles and do nothing.
+- Go binary plugins are not run (owner's decision): `plugin add` and builds
+  say so. Go component declarations are not generated for the same reason.
+- Not checked: the examples project does not type-check with either compiler
+  (127 errors in its own sources); `packages/web` does.
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
@@ -2396,6 +2569,168 @@ without the two Go-component pages; the fixture is the standalone
 control's quality-check stage; the MCP case sends the 24 requests of the
 parity script in one session. `check` includes the build (plugins and
 docs included). Every command is faster in Rust.
+
+### Rust API routes (`src/api/*.rs`, new in the Rust version)
+- **Crates:** `krate-build::rustapi` (scan, generate, compile),
+  `krate-serve::apihost` (supervision and proxy, shared with `goapi`),
+  `krate-dev`. The handler crate is `crates/krate-build/src/rustapi/krate`,
+  embedded in the binary and written into the project, never published.
+- **File conventions** are those of the other languages: `index.rs`,
+  `[param]`, `[...rest]`, `[[...rest]]`, nested folders. A file or folder
+  whose name starts with `_` is a helper module, reached as `crate::_db` or
+  `super::_db`. A route file exports one function per method (`GET`, `HEAD`,
+  `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) or `ANY` for the rest. A file
+  that exports none, a private handler, and two files (of any language) that
+  serve one route are build errors. Across languages the more specific
+  pattern wins; HEAD, OPTIONS and 405 with Allow are answered as for Go.
+- **Handlers** take the request or nothing, are async or not (one that is
+  not runs on a blocking thread), and return anything that is a response:
+
+  ```rust
+  // src/api/users/[id].rs
+  use krate::prelude::*;
+  use crate::_state::State;
+
+  pub const MAX_DURATION: u64 = 60;
+
+  pub async fn GET(req: Request) -> Result<Json<User>> {
+      let id: u64 = req.param("id")?;                    // 400 when not a number
+      let user = krate::state::<State>().db.find(id).await?; // 500, logged
+      Ok(Json(user.ok_or(Error::not_found("no such user"))?))
+  }
+
+  pub async fn PUT(mut req: Request) -> Result<Response> {
+      let user: User = req.json().await?;
+      krate::revalidate_path("/users").await?;
+      Ok(Response::json(&user).status(201).header("x-saved", "1"))
+  }
+  ```
+
+  `Response::stream` and `Response::events` run a closure that writes to the
+  client; it is dropped when the client leaves. `src/api/_state.rs` with
+  `pub async fn init() -> krate::Result<State>` makes the shared state, once,
+  before the first request.
+- **Generated files:** `.krate/rust-api/krate` (the handler crate) and
+  `.krate/rust-api/host` (a package with its own `[workspace]`: a library of
+  `mod.rs` files that name the route files by relative `#[path]`, and a
+  two-line `main.rs`). The sources are never copied, so compiler messages,
+  panics and rust-analyzer show the user's files. Dependencies, features,
+  patches and profiles of the project's `Cargo.toml` (`src/api/Cargo.toml`,
+  else the root's) are merged into the host's manifest; the project's
+  `Cargo.lock`, else one embedded in Krate, pins the versions. For
+  rust-analyzer the project's own `Cargo.toml` names the generated library
+  as its `[lib]` path (`krate doctor --fix` writes one).
+- **Process model:** the Go host's. One supervised child on a private Unix
+  socket (loopback TCP elsewhere) that answers only requests with a
+  per-process secret. The server matches the route and passes its number and
+  parameters, so routing exists once; middleware, CORS, body limit, budgets
+  and base path are applied in front. A new host starts before the old one
+  stops, a crashed one is started again with a growing delay, and it exits
+  when its stdin closes, so a killed server leaves no orphan.
+- **Caching:** cargo runs on every build with its target directory in
+  `.krate/cache/rust-api`; its own fingerprints cover `include_str!`, `env!`
+  and path dependencies, which a hash of ours would miss. The executable is
+  copied to `.krate/rust-api/{dev,release}/host-<hash>`, so a running host is
+  never overwritten (Windows refuses that) and `krate dev` never changes what
+  `krate start` runs. `routes.json` beside it names the file.
+- **Dev:** the server is ready at once and compiles in the background;
+  requests to a Rust route wait for the first host, then the last good one
+  serves while a newer one compiles. An edit during a compile stops it and
+  starts over. The files cargo reports as inputs are watched.
+  Compiles, errors and restarts are events of `krate_dev::feed`. A site can
+  take a host's exits and returns as news (`krate_serve::site::HostOutput`), which
+  the dev server prints as events; other servers print a line. `krate build`
+  shows the compile in the progress tree, and says that a first one takes
+  longer where there is no tree.
+- **Types in handlers are `pub`:** rustc checks a handler's signature from the
+  generated module that registers it. Pulling the files in with `include!`
+  would lift that, but breaks `//!` comments and paths in rust-analyzer; the
+  error names the type to change instead.
+- **Size:** the dev profile has line tables only and no debug info for
+  crates. The target directory is emptied once it is over twice its first
+  size plus 512 MiB; `krate clean` removes it. A project with "%" in its
+  path has it in the user's cache folder: LLVM's linker takes each "%" of an
+  output path for a random digit.
+- **Shared with Go routes, and changed for them:** a crashed host is started
+  again (Go left it down), a rebuild swaps hosts without a gap, connections
+  are kept open, the first Go route no longer restarts the dev server, a
+  deploy to a static or serverless target names Go routes instead of
+  publishing without them, and the Dockerfile has Go's toolchain again.
+- **`krate inspect`** has a new `api` list with the routes of every language.
+- **Cost and speed (2026-12-22, 12 cores, shared machine under load 24 to
+  39, so for comparison only):** one JSON route (563 bytes, a query
+  parameter, 20 objects) written alike in each language, behind an optimized
+  `krate-rs start` without LTO; autocannon, three interleaved rounds, medians
+  of two runs. 64 connections: JavaScript 3,275 and 2,582 requests/s, Go
+  10,268 and 12,362, Rust 15,812 and 13,396; p99 47 and 62 ms, 31 and 22 ms,
+  19 and 24 ms. One connection, mean latency: 1.00 and 1.23 ms, 0.63 and
+  0.74 ms, 0.66 and 0.59 ms: Go and Rust are equal within the noise. A first
+  build of that site took 13 s with an empty cargo output, one without
+  changes 0.15 s; the output is 95 MB (release) and the host 1.7 MB.
+- **Checked by:** `krate-build` (`rustapi`, `it rust_api::`), `krate-serve`
+  (`apihost` through `it rust_api::`, which sends the same requests to equal
+  routes in JavaScript, Go and Rust), `krate-dev`
+  (`it dev::rust_api_routes_compile_beside_the_server`), `krate-cli`
+  (`it project_cli::doctor_and_build_help_with_rust_api_routes`) and
+  `scripts/rust-site-smoke.mjs`.
+
+### Route params in the browser
+
+Go writes the route pattern into each dynamic page (`#__krate_page`). Here the
+page's hydration entry sets `globalThis.__KRATE_ROUTE__`, which the runtime
+reads too: the pages of a route share that entry, so their HTML carries
+nothing about the route and no param is ever written into a script. The
+entry's dispose removes it when the router replaces the page. The server's
+render context has the pattern as `route`, next to the request's own `url`.
+Layouts get `params` as well (Go gives them none).
+
+A fallback template is built with placeholders. The evaluator notes when a
+page does more with one than write it (`examined_stand_in`: comparisons,
+lookups, string and number operations), and such a page renders per request;
+Go shows what the page made of the placeholder until it hydrates.
+
+### State in the URL
+
+The client router changes only the address for a new hash, and for a new
+query of a page the build rendered. The boot script's `data-krate-varies`
+says when a document depends on more than its path: `page` (rendered per
+request) or `url` (middleware or conditional rules, where the server is
+asked and the same page stays). Go always loads the document.
+
+### Dev proxy (`devServer.proxy`)
+
+`krate-dev/src/proxy.rs`, behind the dev site's `intercept`, so the
+production server has none of it. As in Go: whole-segment prefixes, longest
+first, the path kept below the target's, the browser's Host kept. Beyond Go:
+a rule that cannot be used is reported instead of skipped in silence, a 502
+says which target failed, and a path that climbs out of its prefix (also
+encoded) is a 400.
+
+### Server actions called on the server
+
+A server bundle holds a `"use server"` module as written, plus one call that
+marks its functions with their id, URL and `bind` (`krate:server-action`,
+`krate_bundler::actions`), so a server component that calls one runs it in the
+render. Browser bundles, and the Preact and React islands a server bundle
+renders, keep the proxies. The server form of an inline action is the function
+itself; its captured values are sealed when a form or a client component reads
+the URL, not when it is declared. Go gives server components the proxy.
+
+### Fallback templates: metadata and static hosts
+
+`generateMetadata` of a template (its own or a layout's) runs in the static
+evaluator with placeholders, `async` and `await` taken out. When it only writes
+its params the tags are in the file (`__KRATE_PARAMURL_` in URLs); when it
+examines one, or the evaluator cannot tell, the route renders per request, like
+a page that does. For a host that runs no code (`Builder::static_host`: gh-pages,
+`--static-only`, `output: "static"`, a platform that cannot run the project) such
+a route stays a file and the build warns with its name.
+
+### Active links in the browser
+
+`js/router.js` marks the links of the document when it starts and after a
+navigation, and has `mark(el)`, which the runtime's `<Link>` and the islands' one
+call for each link they make.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.

@@ -11,6 +11,11 @@
 //! Fresh literal arrays with only read-only uses need no scope-wide check.
 //! Linked module bindings retain identity for the life of the realm.
 //!
+//! What runs only after the first render (event handlers, refs, effects,
+//! timers, and functions used by nothing else) cannot change what that render reads
+//! and is left out of these checks. So are writes to an object the writing
+//! code has just made.
+//!
 //! Residual assumptions: unlinked functions and components receiving these
 //! values as props do not mutate them, and the array-copying methods
 //! (`slice`, `filter`, `map`, ...) return a new array, so `xs.slice().sort()`
@@ -207,6 +212,13 @@ fn member_name<'a>(e: &Expression<'a>) -> Option<&'a str> {
     }
 }
 
+fn is_function(e: &Expression<'_>) -> bool {
+    matches!(
+        unwrap_expr(e),
+        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+    )
+}
+
 fn unwrap_expr<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
     match e {
         Expression::ParenthesizedExpression(p) => unwrap_expr(&p.expression),
@@ -217,7 +229,173 @@ fn unwrap_expr<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
     }
 }
 
+/// Calls whose function argument runs after the render that makes them.
+const LATER: &[&str] = &[
+    "useEffect",
+    "useLayoutEffect",
+    "useInsertionEffect",
+    "useImperativeHandle",
+    "createEffect",
+    "createEffectDeps",
+    "createRenderEffect",
+    "onMount",
+    "onCleanup",
+    "setTimeout",
+    "setInterval",
+    "requestAnimationFrame",
+    "requestIdleCallback",
+    "queueMicrotask",
+];
+
+/// `onClick`: a prop that takes an event handler.
+fn is_event_name(name: &str) -> bool {
+    name.strip_prefix("on")
+        .and_then(|s| s.chars().next())
+        .is_some_and(|c| c.is_ascii_uppercase())
+}
+
 impl<'a> Evaluator<'a, '_> {
+    /// Whether the code at `node` runs only after the first render.
+    fn runs_later(&self, node: NodeId, budget: &mut u32) -> bool {
+        let nodes = self.semantic().nodes();
+        nodes.ancestor_ids(node).any(|id| {
+            matches!(
+                nodes.kind(id),
+                AstKind::ArrowFunctionExpression(_) | AstKind::Function(_)
+            ) && self.function_runs_later(id, budget)
+        })
+    }
+
+    /// Whether every use of the function at `id` is one that calls it later.
+    fn function_runs_later(&self, id: NodeId, budget: &mut u32) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let nodes = self.semantic().nodes();
+        if let AstKind::Function(f) = nodes.kind(id)
+            && f.r#type == FunctionType::FunctionDeclaration
+        {
+            return f
+                .id
+                .as_ref()
+                .and_then(|i| i.symbol_id.get())
+                .is_some_and(|s| self.symbol_runs_later(s, id, budget));
+        }
+        self.used_later(id, budget)
+    }
+
+    /// Whether the function-valued expression at `id` is only handed to
+    /// something that calls it later.
+    fn used_later(&self, id: NodeId, budget: &mut u32) -> bool {
+        let nodes = self.semantic().nodes();
+        let span = nodes.kind(id).span();
+        let parent = nodes.parent_id(id);
+        match nodes.kind(parent) {
+            AstKind::ParenthesizedExpression(_)
+            | AstKind::TSAsExpression(_)
+            | AstKind::TSNonNullExpression(_)
+            | AstKind::TSSatisfiesExpression(_)
+            | AstKind::ConditionalExpression(_)
+            | AstKind::LogicalExpression(_) => self.used_later(parent, budget),
+            AstKind::JSXExpressionContainer(_) => matches!(
+                nodes.parent_kind(parent),
+                AstKind::JSXAttribute(a)
+                    if matches!(&a.name, JSXAttributeName::Identifier(n)
+                        if n.name == "ref" || is_event_name(&n.name))
+            ),
+            AstKind::CallExpression(c) => {
+                let argument = c.arguments.iter().any(|a| a.span() == span);
+                let name = match unwrap_expr(&c.callee) {
+                    Expression::Identifier(f) => f.name.as_str(),
+                    Expression::StaticMemberExpression(m) => m.property.name.as_str(),
+                    _ => return false,
+                };
+                argument
+                    && (LATER.contains(&name)
+                        || name == "addEventListener"
+                        // The function useCallback gives back.
+                        || name == "useCallback" && self.used_later(parent, budget))
+            }
+            AstKind::VariableDeclarator(d) => match &d.id {
+                BindingPattern::BindingIdentifier(b) => {
+                    self.symbol_runs_later(b.symbol_id(), id, budget)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn symbol_runs_later(&self, sym: SymbolId, function: NodeId, budget: &mut u32) -> bool {
+        let scoping = self.scoping();
+        let nodes = self.semantic().nodes();
+        if scoping.symbol_is_mutated(sym)
+            || scoping.symbol_scope_id(sym) == scoping.root_scope_id()
+                && !self.module_rec(self.cur).unsafe_exports.is_empty()
+        {
+            return false;
+        }
+        let own = nodes.kind(function).span();
+        let mut used = false;
+        let later = scoping.get_resolved_references(sym).all(|r| {
+            let id = r.node_id();
+            let span = nodes.kind(id).span();
+            if span.start >= own.start && span.end <= own.end {
+                return true;
+            }
+            used = true;
+            self.used_later(id, budget) || self.runs_later(id, budget)
+        });
+        later && used
+    }
+
+    /// Whether a write goes to an object its writer has just made and named:
+    /// `const out = {}; out[k] = v; out.list.push(v)` is one only for `out`.
+    fn writes_own(&self, target: &Expression<'a>) -> bool {
+        let Expression::Identifier(id) = unwrap_expr(target) else {
+            return false;
+        };
+        let scoping = self.scoping();
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+        else {
+            return false;
+        };
+        if scoping.symbol_is_mutated(sym) {
+            return false;
+        }
+        let d = match self
+            .semantic()
+            .nodes()
+            .kind(scoping.symbol_declaration(sym))
+        {
+            // `Menu.Item = Item`: only the function changes, and what reads
+            // it is checked by its own uses.
+            AstKind::Function(_) | AstKind::Class(_) => return true,
+            AstKind::VariableDeclarator(d) => d,
+            _ => return false,
+        };
+        matches!(d.id, BindingPattern::BindingIdentifier(_))
+            && match d.init.as_ref().map(unwrap_expr) {
+                Some(
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_),
+                ) => true,
+                Some(Expression::NewExpression(n)) => self.is_global_ref(
+                    &n.callee,
+                    &["Map", "Set", "Array", "Date", "WeakMap", "WeakSet", "URL"],
+                ),
+                Some(Expression::CallExpression(c)) => {
+                    matches!(unwrap_expr(&c.callee), Expression::Identifier(f)
+                        if matches!(f.name.as_str(), "useRef" | "createRef"))
+                }
+                Some(e) => is_fresh(e),
+                None => false,
+            }
+    }
+
     pub(crate) fn resolve_lazy(&mut self, sym: SymbolId) -> R<'a> {
         if let Some(state) = self.lazy.get(&(self.cur, sym)) {
             return match state {
@@ -323,11 +501,16 @@ impl<'a> Evaluator<'a, '_> {
             return Ok(Value::Unknown);
         }
         self.lazy.insert((self.cur, sym), None);
+        let pending = self.pending_reads;
         let result = self.eval_lazy_declarator(decl, init, sym);
         match result {
             Ok(v) => {
                 let stable = v.is_primitive()
                     || v.is_unknown()
+                    // As a function declaration: calls do not change it.
+                    || (is_function(init)
+                        && matches!(decl.id, BindingPattern::BindingIdentifier(_))
+                        && self.aliases_safe(sym))
                     || (self.is_stable(sym) && !self.factory_state_used(sym, init))
                     || (self.self_contained(init)
                         && self.aliases_safe(sym)
@@ -346,6 +529,9 @@ impl<'a> Evaluator<'a, '_> {
                 // A declaration that throws or declines resolves to unknown:
                 // the read itself must not throw on its behalf.
                 let _ = e;
+                if self.pending_reads != pending {
+                    self.pending_bindings.insert((self.cur, sym));
+                }
                 self.lazy.insert((self.cur, sym), Some(Value::Unknown));
                 Ok(Value::Unknown)
             }
@@ -579,6 +765,9 @@ impl<'a> Evaluator<'a, '_> {
             let AstKind::StaticMemberExpression(m) = nodes.parent_kind(id) else {
                 return false;
             };
+            if self.runs_later(id, &mut 64) {
+                return false;
+            }
             let name = m.property.name.as_str();
             matches!(nodes.parent_kind(nodes.parent_id(id)), AstKind::CallExpression(c) if c.callee.span() == m.span)
                 && !BUILTIN_METHODS.contains(&name)
@@ -789,10 +978,12 @@ impl<'a> Evaluator<'a, '_> {
                     AssignmentTarget::StaticMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
                             && !own(&m.object)
+                            && !self.writes_own(&m.object)
                     }
                     AssignmentTarget::ComputedMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
                             && !own(&m.object)
+                            && !self.writes_own(&m.object)
                     }
                     AssignmentTarget::PrivateFieldExpression(m) => !own(&m.object),
                     _ => true,
@@ -802,10 +993,12 @@ impl<'a> Evaluator<'a, '_> {
                     SimpleAssignmentTarget::StaticMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
                             && !own(&m.object)
+                            && !self.writes_own(&m.object)
                     }
                     SimpleAssignmentTarget::ComputedMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
                             && !own(&m.object)
+                            && !self.writes_own(&m.object)
                     }
                     SimpleAssignmentTarget::PrivateFieldExpression(m) => !own(&m.object),
                     _ => true,
@@ -816,7 +1009,13 @@ impl<'a> Evaluator<'a, '_> {
                 AstKind::CallExpression(c) => {
                     let callee = unwrap_expr(&c.callee);
                     match member_name(callee) {
-                        Some(name) => MUTATORS.contains(&name) && !mutates_fresh_only(c),
+                        Some(name) => {
+                            MUTATORS.contains(&name)
+                                && !mutates_fresh_only(c)
+                                && !callee
+                                    .as_member_expression()
+                                    .is_some_and(|m| self.writes_own(m.object()))
+                        }
                         None => matches!(callee, Expression::ComputedMemberExpression(_)),
                     }
                 }
@@ -828,7 +1027,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 _ => false,
             };
-            if mutation {
+            if mutation && !self.runs_later(node.id(), &mut 64) {
                 return false;
             }
         }
@@ -1048,21 +1247,27 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
-    /// True for a function declaration that cannot hand itself out: every
-    /// reference to it inside its own body is a call.
+    /// True for a function that cannot hand itself out: every reference to
+    /// it inside its own body is a call.
     fn returns_no_alias(&self, sym: SymbolId) -> bool {
         let scoping = self.scoping();
         let nodes = self.semantic().nodes();
-        if !scoping.symbol_flags(sym).contains(SymbolFlags::Function) {
-            return false;
-        }
-        let AstKind::Function(f) = nodes.kind(scoping.symbol_declaration(sym)) else {
-            return false;
+        let own = match nodes.kind(scoping.symbol_declaration(sym)) {
+            AstKind::Function(f) => f.span,
+            AstKind::VariableDeclarator(d)
+                if matches!(d.id, BindingPattern::BindingIdentifier(_)) =>
+            {
+                match &d.init {
+                    Some(init) if is_function(init) => init.span(),
+                    _ => return false,
+                }
+            }
+            _ => return false,
         };
         scoping.get_resolved_references(sym).all(|r| {
             let id = r.node_id();
             let span = nodes.kind(id).span();
-            if span.start < f.span.start || span.end > f.span.end {
+            if span.start < own.start || span.end > own.end {
                 return true;
             }
             matches!(nodes.parent_kind(id), AstKind::CallExpression(c)
@@ -1070,15 +1275,9 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
+    /// True when no use of `sym` before the first render is over can write
+    /// to its value.
     pub(super) fn aliases_safe(&self, sym: SymbolId) -> bool {
-        self.check_aliases(sym, false)
-    }
-
-    pub(super) fn import_aliases_safe(&self, sym: SymbolId) -> bool {
-        self.check_aliases(sym, true)
-    }
-
-    fn check_aliases(&self, sym: SymbolId, imported: bool) -> bool {
         let nodes = self.semantic().nodes();
         let scoping = self.scoping();
         let mut work: Vec<NodeId> = scoping
@@ -1110,16 +1309,7 @@ impl<'a> Evaluator<'a, '_> {
             true
         };
         while let Some(start) = work.pop() {
-            // Inline DOM listeners run after the initial render. Component
-            // props may invoke callbacks during render, so keep checking them.
-            if imported && nodes.ancestor_ids(start).any(|id| {
-                let AstKind::ArrowFunctionExpression(_) = nodes.kind(id) else { return false };
-                let container = nodes.parent_id(id);
-                if !matches!(nodes.kind(container), AstKind::JSXExpressionContainer(_)) { return false; }
-                let attr = nodes.parent_id(container);
-                matches!(nodes.kind(attr), AstKind::JSXAttribute(a) if matches!(&a.name, JSXAttributeName::Identifier(n) if n.name.as_str().strip_prefix("on").and_then(|s| s.chars().next()).is_some_and(|c| c.is_ascii_uppercase())))
-                    && matches!(nodes.parent_kind(attr), AstKind::JSXOpeningElement(e) if matches!(e.name, JSXElementName::Identifier(_)))
-            }) {
+            if self.runs_later(start, &mut 64) {
                 continue;
             }
             let mut child = start;

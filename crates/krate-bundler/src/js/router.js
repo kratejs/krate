@@ -8,6 +8,13 @@ let current = new URL(location.href);
 // Entries live under <base>/assets/; the first page's tells the base path.
 const assets = script.dataset.kratePage.slice(0, script.dataset.kratePage.indexOf('/assets/') + 8);
 const positions = new Map();
+// How a change of only the query is shown: '' in place (the build rendered
+// the page, whatever its query), else from a new document. The build marks
+// pages rendered per request ('page') and those of a site whose middleware
+// or rules may answer another URL differently ('url'). A page without a
+// script cannot say, so it is asked for.
+let varies = script.dataset.krateVaries ?? '';
+let shown = script.dataset.kratePage;
 let sequence = history.state?.krateEntry ?? 0;
 let mounted = sequence;
 // Documents fetched ahead of a navigation (hover, focus), by URL.
@@ -54,7 +61,7 @@ function fetchDocument(url, signal) {
 function prefetch(link) {
   const url = new URL(link.href, location.href);
   const key = url.href.split('#')[0];
-  if (url.origin !== location.origin || prefetched.has(key) || key === location.href.split('#')[0]) return;
+  if (url.origin !== location.origin || prefetched.has(key) || key === location.href.split('#')[0] || stays(new URL(url))) return;
   const doc = fetch(url, { headers: { 'X-Krate-Prefetch': '1' } }).then(readDocument);
   doc.catch(() => prefetched.delete(key));
   prefetched.set(key, { at: Date.now(), doc });
@@ -254,6 +261,31 @@ function swap(next, changedPath) {
   return active;
 }
 
+// Where the focus is, to find it again in new markup: an element by its id,
+// else the nth one that looks the same, and its selection.
+const looks = (el) => [el.localName, ...['type', 'name', 'role', 'aria-label', 'placeholder', 'href'].map((a) => el.getAttribute(a))].join('\0');
+const alike = (el, sig) => [...root.querySelectorAll(el.localName)].filter((e) => looks(e) === sig);
+function markFocus() {
+  const el = document.activeElement;
+  if (!el || el === root || !root.contains(el)) return null;
+  const sig = looks(el);
+  let range = null;
+  try { range = [el.selectionStart, el.selectionEnd]; } catch { /* a type without a selection */ }
+  return { el, sig, at: alike(el, sig).indexOf(el), range };
+}
+function refocus({ el, sig, at, range }) {
+  if (el.isConnected) {
+    if (document.activeElement !== el) el.focus({ preventScroll: true });
+    return true;
+  }
+  const same = document.getElementById(el.id);
+  const next = same && root.contains(same) ? same : alike(el, sig)[at];
+  if (!next) return false;
+  next.focus({ preventScroll: true });
+  if (range?.[0] != null) try { next.setSelectionRange(...range); } catch { /* as above */ }
+  return document.activeElement === next;
+}
+
 function restoreFocus(active) {
   if (active && active !== document.body) {
     const target = active.isConnected ? active : root.querySelector('main, [role=main]') || root.querySelector('h1');
@@ -284,6 +316,23 @@ function setStatus(next) {
   }
 }
 
+// The link to the page gets aria-current="page" and data-krate-active="exact",
+// one to a page above it data-krate-active="segment", as the server writes
+// them (links.rs). An aria-current of the site's own stays.
+const route = (path) => (base && (path === base || path.startsWith(base + '/')) ? path.slice(base.length) : path).replace(/\/+$/, '') || '/';
+function mark(link) {
+  const at = route(location.pathname);
+  const to = link.origin === location.origin ? route(link.pathname) : '';
+  const was = link.getAttribute('data-krate-active');
+  const now = !link.hasAttribute('href') ? '' : to === at ? 'exact' : to && to !== '/' && at.startsWith(to + '/') ? 'segment' : '';
+  if (now === 'exact') {
+    if (!link.hasAttribute('aria-current')) link.setAttribute('aria-current', 'page');
+  } else if (was === 'exact' && link.getAttribute('aria-current') === 'page') link.removeAttribute('aria-current');
+  if (now) link.setAttribute('data-krate-active', now);
+  else if (was) link.removeAttribute('data-krate-active');
+}
+const markAll = () => document.querySelectorAll('a[data-krate-link]').forEach(mark);
+
 function runMutation(mutate, animate) {
   if (!animate || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     mutate();
@@ -307,6 +356,27 @@ function runMutation(mutate, animate) {
   return Promise.resolve();
 }
 
+// Shows a URL of the page that is there: only the address changes.
+function stay(url, push, key, opts = {}) {
+  pending?.abort();
+  endLoading();
+  mounted = push ? pushEntry(url, opts.replace) : key;
+  current = url;
+  if (opts.scroll === false && !url.hash) positions.delete(mounted);
+  else restore(url, mounted);
+  setStatus('idle');
+  dispatchEvent(new CustomEvent('krate:navigate-end', { detail: { url: location.href, status: 200 } }));
+}
+
+// Whether going to url leaves the page as it is: another fragment always
+// does, another query when no document depends on it.
+function stays(url) {
+  // "/list" and "/list/" are one page, at the address it has.
+  if (url.pathname.replace(/\/$/, '') !== current.pathname.replace(/\/$/, '')) return false;
+  url.pathname = current.pathname;
+  return (url.search === current.search && !!url.hash) || varies === '';
+}
+
 async function navigate(url, push, key, opts = {}) {
   const origin = location.href;
   pending?.abort();
@@ -324,10 +394,17 @@ async function navigate(url, push, key, opts = {}) {
     }
     const doc = new DOMParser().parseFromString(fetched.text, 'text/html');
     if (controller.signal.aborted) return;
-    const page = doc.querySelector(selector)?.dataset.kratePage;
+    const data = doc.querySelector(selector)?.dataset;
+    const page = data?.kratePage;
+    const samePage = current.pathname === url.pathname;
     const next = doc.getElementById('root');
     if (!next || (page && !page.startsWith(assets))) throw new Error('Missing page root');
     // A page with nothing to hydrate has no entry: it is swapped in as it is.
+    // The same built page behind another query: nothing to swap.
+    if (samePage && varies === 'url' && page === shown && data.krateVaries === 'url' && !opts.refresh) {
+      endLoading();
+      return stay(url, push, key, opts);
+    }
     const entry = page ? await import(page) : null;
     if (controller.signal.aborted || location.href !== (push ? origin : asked)) return;
     const styles = await syncStyles(doc);
@@ -338,19 +415,23 @@ async function navigate(url, push, key, opts = {}) {
     mounted = push ? pushEntry(url, opts.replace) : key;
     if (!push && url.href !== asked) history.replaceState(history.state, '', url);
     let active;
-    const animate = opts.animate !== false && current.pathname !== url.pathname;
+    const focused = samePage ? markFocus() : null;
+    const animate = opts.animate !== false && !samePage;
     await runMutation(() => {
       document.title = doc.title;
       syncHead(doc);
       syncLoading(doc);
       endLoading();
-      active = swap(next, current.pathname !== url.pathname);
+      active = swap(next, !samePage);
       styles.drop();
       runBoot(doc);
       current = url;
+      shown = page;
+      varies = data ? data.krateVaries ?? '' : 'page';
       dispose = entry ? entry.mount() : () => {};
+      markAll();
     }, animate);
-    restoreFocus(active);
+    if (!focused || !refocus(focused)) restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
     else restore(url, mounted);
     dispatchEvent(new CustomEvent('krate:navigate-end', { detail: { url: location.href, status: 200 } }));
@@ -375,7 +456,14 @@ function go(u, replace, opts = {}) {
     location[replace ? 'replace' : 'assign'](url.href);
     return Promise.resolve();
   }
-  return navigate(url, true, undefined, { replace, scroll: opts.scroll !== false });
+  const here = stays(url);
+  // The URL the page is at adds no history entry.
+  const to = { replace: replace || url.href === current.href, scroll: opts.scroll !== false };
+  if (here) {
+    stay(url, true, undefined, to);
+    return Promise.resolve();
+  }
+  return navigate(url, true, undefined, to);
 }
 
 // The router the runtime's useRouter() and navigation hooks use (Go's
@@ -387,7 +475,7 @@ const api = {
   refresh() {
     const url = new URL(location.href);
     prefetched.delete(url.href.split('#')[0]);
-    return navigate(url, false, mounted, { scroll: false });
+    return navigate(url, false, mounted, { scroll: false, refresh: true });
   },
   prefetch(u) {
     prefetch({ href: new URL(withBase(String(u)), location.href).href });
@@ -400,6 +488,7 @@ const api = {
     return () => listeners.delete(fn);
   },
   getState: state,
+  mark,
   invalidate(u) {
     if (u) prefetched.delete(new URL(withBase(String(u)), location.href).href.split('#')[0]);
     else prefetched.clear();
@@ -411,6 +500,8 @@ const api = {
 export function start(initial, trigger) {
   dispose = initial;
   globalThis[Symbol.for('krate.router')] = api;
+  // Links the page made before the router was there.
+  markAll();
   dispatchEvent(new Event('krate:router-ready'));
   history.scrollRestoration = 'manual';
   history.replaceState({ ...history.state, krateEntry: mounted }, '');
@@ -423,16 +514,11 @@ export function start(initial, trigger) {
     if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return;
     event.preventDefault();
     // A link to the page itself does not add a history entry.
+    const here = stays(url);
     const same = url.pathname === current.pathname && url.search === current.search;
-    const replace = link.hasAttribute('data-krate-replace') || (same && !url.hash);
-    if (same && url.hash) {
-      pending?.abort();
-      mounted = pushEntry(url, replace);
-      current = url;
-      restore(url, mounted);
-      return;
-    }
-    navigate(url, true, undefined, { replace, scroll: link.getAttribute('data-krate-scroll') !== 'false' });
+    const opts = { replace: link.hasAttribute('data-krate-replace') || (same && !url.hash), scroll: link.getAttribute('data-krate-scroll') !== 'false' };
+    if (here) stay(url, true, undefined, opts);
+    else navigate(url, true, undefined, opts);
   });
   // Links prefetch their page on hover or focus.
   let hoverTimer;
@@ -457,13 +543,9 @@ export function start(initial, trigger) {
     } else {
       sequence = Math.max(sequence, key);
     }
-    if (current.pathname !== next.pathname || current.search !== next.search) {
-      navigate(next, false, key);
-    } else {
-      mounted = key;
-      current = next;
-      restore(next, key);
-    }
+    const same = current.pathname === next.pathname && current.search === next.search;
+    if (same || stays(next)) stay(next, false, key);
+    else navigate(next, false, key);
   });
   return api;
 }

@@ -287,12 +287,14 @@ pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
         })
 }
 
-/// Whether a resolved import is an asset file.
+/// Whether a resolved import is a constant of the build: an asset file (its
+/// URL), or any file imported with `?raw` or `?url`.
 pub fn is_asset(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    krate_frontend::resolve::data_query(path).is_some()
+        || Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// The URL of an asset: `/assets/<name>-<hash>.<ext>`, the hash of its
@@ -403,6 +405,48 @@ impl AssetRoots {
     }
 }
 
+/// What an exported hook is, the surest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hook {
+    /// From a module that is not compiled here: called as written.
+    Foreign,
+    /// A value made in a compiled module (`create(...)`).
+    Unknown,
+    /// Compiled here, with the arguments its callers must pass.
+    Compiled(usize),
+}
+
+/// The members of namespace imports that a module calls (`ns.useCart()`).
+fn member_calls<T>(
+    program: &oxc_ast::ast::Program<'_>,
+    namespaces: &BTreeMap<String, T>,
+) -> BTreeSet<(String, String)> {
+    use oxc_ast::ast::{CallExpression, Expression};
+    use oxc_ast_visit::{Visit, walk};
+    struct Calls<'n, T> {
+        namespaces: &'n BTreeMap<String, T>,
+        found: BTreeSet<(String, String)>,
+    }
+    impl<'a, T> Visit<'a> for Calls<'_, T> {
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(m) = c.callee.without_parentheses()
+                && let Expression::Identifier(ns) = m.object.without_parentheses()
+                && self.namespaces.contains_key(ns.name.as_str())
+            {
+                self.found
+                    .insert((ns.name.to_string(), m.property.name.to_string()));
+            }
+            walk::walk_call_expression(self, c);
+        }
+    }
+    let mut calls = Calls {
+        namespaces,
+        found: BTreeSet::new(),
+    };
+    calls.visit_program(program);
+    calls.found
+}
+
 /// An imported asset: the bytes that were hashed are the bytes published.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
@@ -472,6 +516,12 @@ pub struct ClientCompiler {
     /// The module-level signal and memo getters each project module
     /// exports (with its re-exports followed), by path.
     reactive_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
+    /// The resources (and what holds or makes them) each project module
+    /// exports, by path, and whether its imports can lead to one.
+    live_exports: Mutex<BTreeMap<String, Arc<BTreeMap<String, client::Live>>>>,
+    leads_to_live: Mutex<BTreeMap<String, bool>>,
+    /// The custom hooks each module compiled here exports, by path.
+    hook_exports: Mutex<BTreeMap<String, Arc<client::HookExports>>>,
     /// Exported renderer components of a module (see `renderer_exports_of`).
     renderer_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// Runtime globals (`globalThis.<name>`) read transitively by each `krate.vendor` file.
@@ -515,8 +565,9 @@ pub struct ClientCompiler {
         std::sync::RwLock<rustc_hash::FxHashMap<(String, u64), Arc<crate::islands::Extracted>>>,
     /// The client components of modules outside a page's module set, by
     /// path (see `server_islands::outside_client`).
-    pub(crate) outside_clients:
-        std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<BTreeSet<String>>>>,
+    pub(crate) outside_clients: std::sync::RwLock<
+        rustc_hash::FxHashMap<String, Arc<BTreeMap<String, crate::prop_events::Needs>>>,
+    >,
 }
 
 impl ClientCompiler {
@@ -547,6 +598,9 @@ impl ClientCompiler {
             signal_errors: Mutex::default(),
             package_roots: Default::default(),
             reactive_exports: Default::default(),
+            live_exports: Default::default(),
+            leads_to_live: Default::default(),
+            hook_exports: Default::default(),
             renderer_exports: Default::default(),
             vendor_globals: Default::default(),
             metadata: Default::default(),
@@ -739,7 +793,19 @@ impl ClientCompiler {
 
     /// The source of a module (see [`TierAnalyzer::read_module`]).
     pub fn read(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        self.tiers.read_module(path)
+        let source = self.tiers.read_module(path)?;
+        let source = match self.is_entry(path) {
+            true => {
+                crate::entry_exports::own_component(path, &source, &self.tiers).unwrap_or(source)
+            }
+            false => source,
+        };
+        Ok(crate::namespaces::name_members(path, &source).unwrap_or(source))
+    }
+
+    /// Whether a module is a page or a layout.
+    fn is_entry(&self, path: &str) -> bool {
+        self.entries.contains(path)
     }
 
     /// The tier a project module runs on: entries always on Krate.
@@ -790,7 +856,13 @@ impl ClientCompiler {
         let mut metadata = self.metadata.lock().expect("metadata");
         let mut reactive = self.reactive_exports.lock().expect("reactive exports");
         let mut renderers = self.renderer_exports.lock().expect("renderer exports");
+        let mut live = self.live_exports.lock().expect("live exports");
+        let mut leads = self.leads_to_live.lock().expect("live imports");
+        let mut hooks = self.hook_exports.lock().expect("hook exports");
         for p in paths {
+            hooks.remove(p);
+            live.remove(p);
+            leads.remove(p);
             modules.remove(p);
             prepared.remove(p);
             infos.remove(p);
@@ -841,7 +913,7 @@ impl ClientCompiler {
         let source = self.scenes(path, &source).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css, nojs)) =
-            crate::signals::lower_mode(path, &source, self.compat)
+            crate::signals::lower_mode(path, &self.tiers.stable_path(path), &source, self.compat)
         {
             self.signal_css
                 .lock()
@@ -858,8 +930,9 @@ impl ClientCompiler {
             source
         };
         let source = crate::show_if::lower(path, &source).unwrap_or(source);
-        let source = crate::hook_calls::lower(path, &source).unwrap_or(source);
-        crate::scope_parts::lower(path, &source).unwrap_or(source)
+        let imported = |s: &str| self.resolved_imports(path, s).hooks;
+        let source = crate::hook_calls::lower(path, &source, &imported).unwrap_or(source);
+        crate::scope_parts::lower(path, &self.tiers.stable_path(path), &source).unwrap_or(source)
     }
 
     /// The renderer boundary components `source` declares or imports
@@ -955,8 +1028,154 @@ impl ClientCompiler {
         names
     }
 
+    /// Whether the client compiler compiles the module at `path`: the
+    /// project's sources, those of workspace packages and of Krate's own
+    /// packages. Everything else is bundled as it is: installed packages,
+    /// `krate.vendor` code and compiled JavaScript.
+    ///
+    /// This decides what an import is, never the text of its specifier: an
+    /// alias (`@/cart`, `#cart`, `lib/cart`) can name a project file, and a
+    /// package name can be a link to a workspace package.
+    pub(crate) fn compiles(&self, path: &str) -> bool {
+        let linked = in_node_modules(path)
+            .then(|| krate_diag::paths::canonicalize(path).ok())
+            .flatten();
+        let path = linked.as_ref().and_then(|p| p.to_str()).unwrap_or(path);
+        let built = path.ends_with(".js")
+            && Path::new(path)
+                .components()
+                .any(|c| c.as_os_str() == "dist");
+        is_script(path)
+            && !path.ends_with(".d.ts")
+            && !built
+            && !is_vendor_file(path)
+            && (!in_node_modules(path) || is_krate_package_source(&self.tiers, path))
+    }
+
+    /// The imports of `source` that are compiled here, and which of them
+    /// are custom hooks, by following each to where it is defined.
+    pub(crate) fn resolved_imports(&self, path: &str, source: &str) -> client::ResolvedImports {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let mut out = client::ResolvedImports::default();
+        if !source.contains("import") {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        let mut namespaces = BTreeMap::new();
+        for stmt in &ret.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(spec) = d.source.value.as_str() else {
+                continue;
+            };
+            if d.import_kind.is_type() || client::is_runtime_api_source(spec) {
+                continue;
+            }
+            let Some(target) = self.tiers.resolve(path, spec) else {
+                // Reported where the module is bundled.
+                if krate_diag::paths::is_path_specifier(spec) {
+                    out.source.insert(spec.to_owned());
+                }
+                continue;
+            };
+            if !self.compiles(&target) {
+                continue;
+            }
+            out.source.insert(spec.to_owned());
+            // A hook that cannot be followed to its definition is one of the
+            // project by its name; Krate's packages say what theirs are.
+            let krate = is_krate_source_package(package_name(spec));
+            let mut add = |imported: &str, local: String| {
+                if let Some(n) = self.hook_arguments(&target, imported, &local, krate) {
+                    out.hooks.insert(local, n);
+                }
+            };
+            for s in d.specifiers.iter().flatten() {
+                let local = s.local().name.to_string();
+                match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        add(s.imported.name().as_str(), local);
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => add("default", local),
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                        namespaces.insert(local, (target.clone(), krate));
+                    }
+                }
+            }
+        }
+        if !namespaces.is_empty() {
+            for (ns, member) in member_calls(&ret.program, &namespaces) {
+                let (target, krate) = &namespaces[&ns];
+                if let Some(n) = self.hook_arguments(target, &member, &member, *krate) {
+                    out.hooks.insert(format!("{ns}.{member}"), n);
+                }
+            }
+        }
+        out
+    }
+
+    /// The arguments callers of a compiled hook must pass; None when the
+    /// import `local` is no hook that is compiled here.
+    fn hook_arguments(&self, target: &str, name: &str, local: &str, krate: bool) -> Option<usize> {
+        match self.hook_of(target, name, 0) {
+            Some(Hook::Compiled(n)) => Some(n),
+            Some(Hook::Foreign) => None,
+            Some(Hook::Unknown) | None => (!krate && client::is_hook_name(local)).then_some(0),
+        }
+    }
+
+    /// What the export `name` of the module at `path` is; None when the
+    /// module exports no hook under that name.
+    fn hook_of(&self, path: &str, name: &str, depth: usize) -> Option<Hook> {
+        if depth > 16 {
+            return None;
+        }
+        if !self.compiles(path) {
+            return Some(Hook::Foreign);
+        }
+        let exports = self.hook_exports_of(path);
+        let follow = |spec: &str, name: &str| match self.tiers.resolve(path, spec) {
+            Some(target) => self.hook_of(&target, name, depth + 1),
+            None => Some(Hook::Foreign),
+        };
+        match exports.names.get(name) {
+            Some(client::HookExport::Hook(n)) => Some(Hook::Compiled(*n)),
+            Some(client::HookExport::Unknown) => Some(Hook::Unknown),
+            Some(client::HookExport::From { specifier, name }) => follow(specifier, name),
+            // What a package exports is not known: a module that is
+            // compiled here wins.
+            None => exports
+                .stars
+                .iter()
+                .filter_map(|spec| follow(spec, name))
+                .max(),
+        }
+    }
+
+    fn hook_exports_of(&self, path: &str) -> Arc<client::HookExports> {
+        if let Some(e) = self.hook_exports.lock().expect("hook exports").get(path) {
+            return e.clone();
+        }
+        let exports = self
+            .read(path)
+            .map(|source| client::hook_exports(path, &source))
+            .unwrap_or_default();
+        let exports = Arc::new(exports);
+        self.hook_exports
+            .lock()
+            .expect("hook exports")
+            .insert(path.to_owned(), exports.clone());
+        exports
+    }
+
     /// The local names `source` imports that are module-level signal or
-    /// memo getters of the project modules they come from.
+    /// memo getters of the project modules they come from, as `name()` the
+    /// functions that create state (see `client::created_by`) and as
+    /// `<name>` contexts (`client::context_named`).
     fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
         use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
         let mut out = BTreeSet::new();
@@ -977,23 +1196,31 @@ impl ClientCompiler {
             let Some(target) = self.tiers.resolve(path, spec) else {
                 continue;
             };
-            if in_node_modules(&target) {
+            if !self.compiles(&target) {
                 continue;
             }
             let exports = self.reactive_exports_of(&target, 0);
             for s in d.specifiers.iter().flatten() {
-                if let ImportDeclarationSpecifier::ImportSpecifier(s) = s
-                    && exports.contains(s.imported.name().as_str())
-                {
-                    out.insert(s.local.name.to_string());
+                let ImportDeclarationSpecifier::ImportSpecifier(s) = s else {
+                    continue;
+                };
+                let (imported, local) = (s.imported.name(), s.local.name.as_str());
+                if exports.contains(imported.as_str()) {
+                    out.insert(local.to_owned());
+                }
+                for mark in [client::created_by, client::context_named] {
+                    if exports.contains(&mark(imported.as_str())) {
+                        out.insert(mark(local));
+                    }
                 }
             }
         }
         out
     }
 
-    /// The module-level signal and memo getters the project module at
-    /// `path` exports, its re-exports followed (cached).
+    /// The module-level signal and memo getters and the state creating
+    /// functions the project module at `path` exports, its re-exports and
+    /// the functions it calls followed (cached).
     fn reactive_exports_of(&self, path: &str, depth: usize) -> Arc<BTreeSet<String>> {
         if let Some(e) = self.reactive_exports.lock().expect("reactive").get(path) {
             return e.clone();
@@ -1005,11 +1232,21 @@ impl ClientCompiler {
         {
             let found = krate_renderer::client::reactive_exports(path, &source);
             names = found.names;
+            for (exported, spec, imported) in found.calls {
+                if let Some(target) = self.tiers.resolve(path, &spec)
+                    && self.compiles(&target)
+                    && self
+                        .reactive_exports_of(&target, depth + 1)
+                        .contains(&client::created_by(&imported))
+                {
+                    names.insert(client::created_by(&exported));
+                }
+            }
             for (spec, list) in found.reexports {
                 let Some(target) = self.tiers.resolve(path, &spec) else {
                     continue;
                 };
-                if in_node_modules(&target) {
+                if !self.compiles(&target) {
                     continue;
                 }
                 let inner = self.reactive_exports_of(&target, depth + 1);
@@ -1017,6 +1254,11 @@ impl ClientCompiler {
                     None => names.extend(inner.iter().cloned()),
                     Some(pairs) => {
                         for (imported, exported) in pairs {
+                            for mark in [client::created_by, client::context_named] {
+                                if inner.contains(&mark(&imported)) {
+                                    names.insert(mark(&exported));
+                                }
+                            }
                             if inner.contains(&imported) {
                                 names.insert(exported);
                             }
@@ -1031,6 +1273,153 @@ impl ClientCompiler {
             .expect("reactive")
             .insert(path.to_owned(), names.clone());
         names
+    }
+
+    /// The local names `source` imports from project modules that are, hold
+    /// or make a resource (see `krate_renderer::client::live_exports`).
+    fn live_imports(
+        &self,
+        path: &str,
+        source: &str,
+        depth: usize,
+    ) -> BTreeMap<String, client::Live> {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let mut out = BTreeMap::new();
+        if depth > 8
+            || !self
+                .tiers
+                .import_targets(path)
+                .iter()
+                .any(|t| self.leads_to_live(t))
+        {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        for stmt in &ret.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(target) = d
+                .source
+                .value
+                .as_str()
+                .and_then(|spec| self.tiers.resolve(path, spec))
+                .filter(|t| self.leads_to_live(t))
+            else {
+                continue;
+            };
+            let exports = self.live_exports_of(&target, depth + 1);
+            for s in d.specifiers.iter().flatten() {
+                let live = match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        exports.get(s.imported.name().as_str()).cloned()
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => {
+                        exports.get("default").cloned()
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                        (!exports.is_empty()).then(|| client::Live::Record((*exports).clone()))
+                    }
+                };
+                if let Some(live) = live {
+                    out.insert(s.local().name.to_string(), live);
+                }
+            }
+        }
+        out
+    }
+
+    /// What `live_imports` finds behind the project module at `path`, its
+    /// re-exports followed (cached).
+    fn live_exports_of(&self, path: &str, depth: usize) -> Arc<BTreeMap<String, client::Live>> {
+        if let Some(e) = self.live_exports.lock().expect("live exports").get(path) {
+            return e.clone();
+        }
+        let mut names = BTreeMap::new();
+        if depth < 8
+            && krate_ir::modules::is_source_path(path)
+            && let Ok(source) = self.read(path)
+        {
+            for (spec, list) in client::reactive_exports(path, &source).reexports {
+                let Some(target) = self
+                    .tiers
+                    .resolve(path, &spec)
+                    .filter(|t| self.leads_to_live(t))
+                else {
+                    continue;
+                };
+                let inner = self.live_exports_of(&target, depth + 1);
+                match list {
+                    None => names.extend(inner.iter().map(|(k, v)| (k.clone(), v.clone()))),
+                    Some(pairs) => {
+                        for (imported, exported) in pairs {
+                            if let Some(live) = inner.get(&imported) {
+                                names.insert(exported, live.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let imported = client::ImportFacts {
+                live: self.live_imports(path, &source, depth),
+                resolved: Some(self.resolved_imports(path, &source)),
+                ..Default::default()
+            };
+            names.extend(client::live_exports(path, &source, &imported));
+        }
+        let names = Arc::new(names);
+        self.live_exports
+            .lock()
+            .expect("live exports")
+            .insert(path.to_owned(), names.clone());
+        names
+    }
+
+    /// Whether a project module, or one it reaches through imports, can
+    /// make a resource. A text search, so that the modules of a site
+    /// without one are not analyzed for them.
+    fn leads_to_live(&self, path: &str) -> bool {
+        if let Some(found) = self.leads_to_live.lock().expect("live imports").get(path) {
+            return *found;
+        }
+        let mut seen = BTreeSet::from([path.to_owned()]);
+        let mut queue = vec![path.to_owned()];
+        let mut found = false;
+        while let Some(p) = queue.pop() {
+            if !self.compiles(&p) {
+                continue;
+            }
+            let known = self
+                .leads_to_live
+                .lock()
+                .expect("live imports")
+                .get(&p)
+                .copied();
+            match known {
+                Some(false) => continue,
+                Some(true) => found = true,
+                None => found = self.read(&p).is_ok_and(|s| client::mentions_live(&s)),
+            }
+            if found {
+                break;
+            }
+            for t in self.tiers.import_targets(&p) {
+                if seen.insert(t.clone()) {
+                    queue.push(t);
+                }
+            }
+        }
+        let mut memo = self.leads_to_live.lock().expect("live imports");
+        if found {
+            memo.insert(path.to_owned(), true);
+        } else {
+            // Nothing the search reached leads to one.
+            memo.extend(seen.into_iter().map(|p| (p, false)));
+        }
+        found
     }
 
     /// Runtime globals (`globalThis.<name>`) read by `krate.vendor` modules
@@ -1158,12 +1547,20 @@ impl ClientCompiler {
         let cacheable = self.facade.get().is_none() && !crate::scene3d::mentions(source);
         // Reads of signals other modules export render reactively.
         let reactive = self.reactive_imports(path, source);
+        let live = self.live_imports(path, source, 0);
+        let resolved = self.resolved_imports(path, source);
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);
             for name in reactive.iter() {
                 key.push_str("\0reactive:");
                 key.push_str(name);
+            }
+            for (name, live) in &live {
+                key.push_str(&format!("\0live:{name}:{live:?}"));
+            }
+            if !resolved.hooks.is_empty() {
+                key.push_str(&format!("\0hooks:{:?}", resolved.hooks));
             }
             if source.contains(".env") {
                 key.push('\0');
@@ -1228,30 +1625,34 @@ impl ClientCompiler {
         } = extract(path, &blanked, &self.tiers);
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
-        let renderers = self.renderer_imports(path, source);
-        let mut client =
-            match client::compile_module_full(&self.root, path, &code, &reactive, &renderers) {
-                Ok(mut m) => {
-                    if let Some(manifest) = &self.manifest {
-                        let sealed = self.facade.get();
-                        through_facade(&mut m, |n| match sealed {
-                            Some(names) => names.contains(n),
-                            None => manifest.module_of(n).is_some(),
-                        });
+        let imports = client::ImportFacts {
+            renderers: self.renderer_imports(path, source),
+            reactive: reactive.clone(),
+            live: live.clone(),
+            resolved: Some(resolved.clone()),
+        };
+        let mut client = match client::compile_module_full(&self.root, path, &code, &imports) {
+            Ok(mut m) => {
+                if let Some(manifest) = &self.manifest {
+                    let sealed = self.facade.get();
+                    through_facade(&mut m, |n| match sealed {
+                        Some(names) => names.contains(n),
+                        None => manifest.module_of(n).is_some(),
+                    });
+                }
+                m
+            }
+            Err(errs) => {
+                diagnostics.extend(errs.into_iter().map(|d| {
+                    if d.file.is_empty() {
+                        d.with_span(path, 0, 0)
+                    } else {
+                        d
                     }
-                    m
-                }
-                Err(errs) => {
-                    diagnostics.extend(errs.into_iter().map(|d| {
-                        if d.file.is_empty() {
-                            d.with_span(path, 0, 0)
-                        } else {
-                            d
-                        }
-                    }));
-                    ClientModule::default()
-                }
-            };
+                }));
+                ClientModule::default()
+            }
+        };
         client.globals.extend(self.vendor_globals(path, source));
         diagnostics.extend(client.diagnostics.iter().cloned().map(|d| {
             if d.file.is_empty() {
@@ -1266,7 +1667,7 @@ impl ClientCompiler {
                 path,
                 source,
                 &self.base_path,
-                &renderers,
+                &imports.renderers,
             ));
         }
         let m = Arc::new(CompiledModule {
@@ -1307,15 +1708,41 @@ impl ClientCompiler {
             .clone()
     }
 
-    /// The module an asset import becomes: its URL as the default export.
-    /// The file is read once; its URL is the hash of those bytes, and they
-    /// are what the build publishes.
+    /// The module an asset import becomes: its URL as the default export, or
+    /// the text of a `?raw` import. The file of a URL is read once; its URL is
+    /// the hash of those bytes, and they are what the build publishes.
     pub fn asset_module(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
-        let url = self.asset(path)?;
+        use krate_frontend::resolve::{DataQuery, data_query};
+        let value = match data_query(path) {
+            Some((file, DataQuery::Raw)) => {
+                let bytes = self.asset_bytes(file)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Some((file, DataQuery::Url)) => self.asset(file)?,
+            None => self.asset(path)?,
+        };
         Ok(format!(
             "export default {};\n",
-            serde_json::to_string(&url).unwrap_or_default()
+            serde_json::to_string(&value).unwrap_or_default()
         ))
+    }
+
+    /// The content of an imported file, when the project may publish it.
+    fn asset_bytes(&self, path: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        let roots = self.asset_roots.get_or_init(AssetRoots::default);
+        roots
+            .check(path)
+            .and_then(|real| std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}")))
+            .map_err(|msg| {
+                let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
+                    "keep imported files inside the project, or install them as a package",
+                );
+                self.asset_errors
+                    .lock()
+                    .expect("asset errors")
+                    .push(d.clone());
+                vec![d]
+            })
     }
 
     /// The published URL of an asset file (under the base path), read and
@@ -1325,23 +1752,7 @@ impl ClientCompiler {
         let asset = match existing {
             Some(a) => a,
             None => {
-                let roots = self.asset_roots.get_or_init(AssetRoots::default);
-                let loaded = roots.check(path).and_then(|real| {
-                    std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}"))
-                });
-                let bytes = match loaded {
-                    Ok(b) => b,
-                    Err(msg) => {
-                        let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
-                            "keep imported files inside the project, or install them as a package",
-                        );
-                        self.asset_errors
-                            .lock()
-                            .expect("asset errors")
-                            .push(d.clone());
-                        return Err(vec![d]);
-                    }
-                };
+                let bytes = self.asset_bytes(path)?;
                 let asset = Asset {
                     url: asset_url(path, &bytes),
                     bytes: bytes.into(),
@@ -1453,7 +1864,7 @@ impl ClientCompiler {
             None => text,
         };
         let sheet = if path.ends_with(".module.css") {
-            let (css, mapping) = krate_css::process_module(path, &text);
+            let (css, mapping) = krate_css::process_module(&self.tiers.stable_path(path), &text);
             Stylesheet {
                 path: path.to_owned(),
                 css,
@@ -2017,6 +2428,7 @@ pub struct KrateTransform {
     pub compiler: Arc<ClientCompiler>,
     /// The app's short scope class names.
     pub(crate) names: Arc<crate::scope_names::ScopeNames>,
+    pub(crate) icons: Arc<crate::client_icons::ClientIcons>,
 }
 
 impl SourceTransform for KrateTransform {
@@ -2028,29 +2440,21 @@ impl SourceTransform for KrateTransform {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(Ok(stylesheet_module(&sheet)));
         }
-        if (in_node_modules(path) && !is_krate_package_source(&self.compiler.tiers, path))
-            || is_vendor_file(path)
-            || !is_script(path)
-            || path.ends_with(".d.ts")
-        {
+        if !self.compiler.compiles(path) {
             return None;
         }
-        // Workspace packages that ship compiled JavaScript stay as they are.
-        if Path::new(path)
-            .components()
-            .any(|c| c.as_os_str() == "dist")
-            && path.ends_with(".js")
+        // What the build reads for the module: a Markdown file's page
+        // module, the component a page names, named runtime imports.
+        let read;
+        let source = if crate::sources::is_markdown(path)
+            || self.compiler.is_entry(path)
+            || source.contains("* as ")
         {
-            return None;
-        }
-        // A Markdown module is compiled from its page module.
-        let markdown;
-        let source = if crate::sources::is_markdown(path) {
-            markdown = match self.compiler.read(path) {
+            read = match self.compiler.read(path) {
                 Ok(s) => s,
                 Err(d) => return Some(Err(d)),
             };
-            markdown.as_str()
+            read.as_str()
         } else {
             source
         };
@@ -2073,7 +2477,8 @@ impl SourceTransform for KrateTransform {
                 .cloned()
                 .collect()));
         }
-        Some(Ok(self.names.apply(&m.client.code).into_owned()))
+        let code = self.names.apply(&m.client.code);
+        Some(Ok(self.icons.apply(&code).into_owned()))
     }
 }
 
@@ -2118,7 +2523,14 @@ impl StyleTransform {
         }
         if !path.ends_with(".css") {
             if !Self::is_source(path) {
-                return strip_tier_decorators(path, source).map(Ok);
+                let stripped = strip_tier_decorators(path, source);
+                // An installed package of Krate components uses the built-in
+                // tags as globals too.
+                let code = stripped.as_deref().unwrap_or(source);
+                let tags = (path.ends_with(".tsx") || path.ends_with(".jsx"))
+                    .then(|| with_builtin_imports(path, code))
+                    .flatten();
+                return tags.or(stripped).map(Ok);
             }
             let stripped = strip_tier_decorators(path, source);
             let source = stripped.as_deref().unwrap_or(source);
@@ -2189,7 +2601,17 @@ impl SourceTransform for ServerTransform {
             Some(out) => Some(Ok(out)),
             None => defined.or_else(|| sealed.clone()).map(Ok),
         };
-        style.keyed(path, sealed.as_deref().unwrap_or(original), out)
+        let out = style.keyed(path, sealed.as_deref().unwrap_or(original), out);
+        let marks = self
+            .compiler
+            .tiers
+            .actions()
+            .and_then(|r| r.server_marks(path));
+        match (marks, out) {
+            (Some(m), None) => Some(Ok(format!("{source}{m}"))),
+            (Some(m), Some(Ok(text))) => Some(Ok(text + &m)),
+            (_, out) => out,
+        }
     }
 }
 

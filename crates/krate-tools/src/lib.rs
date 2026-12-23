@@ -8,3 +8,4 @@ pub mod paths;
 pub mod jsxedit;
 pub mod mcp;
 pub mod migrate;
+pub mod typecheck;

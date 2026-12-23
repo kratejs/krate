@@ -4,7 +4,7 @@
  * would. Unit tests and manifest checks all passed for two releases whose
  * install failed with EACCES, so this checks the outcome instead of a cause:
  * tarballs made by the publishing pnpm, installed by npm in a clean folder, and
- * a scaffolded project built by the installed `krate`. Every released package
+ * scaffolded projects built by the installed `krate`. Every released package
  * is then installed together into one more project, where its entry points,
  * peer ranges and the versions the scaffolders write are checked.
  *
@@ -21,8 +21,9 @@
  * CI runs it on Linux, macOS and Windows, and in node:alpine.
  */
 
-import { spawnSync } from 'node:child_process';
-import { constants, accessSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,13 +35,18 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 // The packages the scaffolded projects build with.
 const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'base-docs-theme', 'core'];
-// Each entry is [name, template directories copied in order, expected output].
-// create-krate-app templates are the shared base plus one overlay.
+const addonDirs = [...templateDirs, 'auth'];
+// Each entry is [name, scaffolder, its options]. The projects are made by the
+// scaffolders themselves, in a folder whose path has a space and a letter
+// outside ASCII.
 const templates = [
-  ['app-react', ['create-krate-app/templates/base', 'create-krate-app/templates/react'], 'dist/index.html'],
-  ['app-krate', ['create-krate-app/templates/base', 'create-krate-app/templates/krate'], 'dist/index.html'],
-  ['docs', ['create-krate-docs/templates/docs'], 'dist/index.html'],
+  ['app-react', 'create-krate-app', ['--template', 'react']],
+  ['app-krate', 'create-krate-app', ['--template', 'krate', '--tailwind']],
+  ['app-addons', 'create-krate-app', ['--with', 'auth,drizzle,vitest']],
+  ['app-dashboard', 'create-krate-app', ['--template', 'dashboard']],
+  ['docs', 'create-krate-docs', []],
 ];
+const output = 'dist/index.html';
 
 class SmokeError extends Error {}
 
@@ -127,7 +133,8 @@ function checkEveryPackage(work, tarballs, version, isRust) {
       if (!target.includes('*') && !existsSync(join(pkgDir, target))) fail(`${name}: ${where} is ${target}, which is not in the package`);
     }
     for (const file of packageFiles(pkgDir)) {
-      if (/\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
+      // The files of a scaffolder's add-on belong to the project, tests included.
+      if (!file.startsWith('addons/') && /\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
     }
     if (name === '@krate/docs') {
       for (const file of ['INDEX.md', 'llms.txt', 'docs/index.md', 'docs/getting-started.md']) {
@@ -143,6 +150,7 @@ function checkEveryPackage(work, tarballs, version, isRust) {
 
   run('npx', ['--no', '--', 'create-krate-app', 'scaffold-app', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-app', 'package.json'), scaffoldRange(version), 'create-krate-app');
+  checkAdd(join(app, 'scaffold-app'), version);
   run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
   if (!isRust) {
@@ -151,7 +159,89 @@ function checkEveryPackage(work, tarballs, version, isRust) {
   }
 }
 
-function main() {
+// Signs in to the dashboard as a person without JavaScript does: the server
+// renders the pages, runs the actions and writes the data file.
+async function checkDashboard(app, command) {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const env = dotenv(app);
+  const [program, args, vars] = command(String(port));
+  const server = spawn(program, args, { cwd: app, env: { ...process.env, ...vars, AUTH_URL: base }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => (log += chunk));
+  const cookies = new Map();
+  const get = async (path, init = {}) => {
+    const res = await fetch(base + path, { redirect: 'manual', ...init, headers: { cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; '), origin: base, referer: `${base}/`, ...init.headers } });
+    for (const line of res.headers.getSetCookie()) cookies.set(line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1).split(';')[0]);
+    return { status: res.status, location: res.headers.get('location') ?? '', text: await res.text() };
+  };
+  const signIn = async (password) => {
+    const page = await get('/');
+    const action = /<form[^>]*action="([^"]*__krate\/action[^"]*)"/.exec(page.text)?.[1].replaceAll('&amp;', '&');
+    if (!action) fail(`the sign-in page has no form for the server:\n${page.text.slice(-2000)}`);
+    return get(action, { method: 'POST', body: new URLSearchParams({ email: env.ADMIN_EMAIL, password, callbackUrl: '/dashboard' }) });
+  };
+  try {
+    for (let i = 0; i < 100; i++) {
+      try {
+        await fetch(base);
+        break;
+      } catch {
+        await new Promise((done) => setTimeout(done, 200));
+      }
+    }
+    const out = await get('/dashboard/');
+    if (out.status < 300 || out.status >= 400) fail(`the dashboard answered ${out.status} without a session`);
+    const refused = await signIn('wrong');
+    if (!refused.location.includes('error=CredentialsSignin')) fail(`a wrong password led to ${refused.status} ${refused.location}`);
+    const done = await signIn(env.ADMIN_PASSWORD);
+    if (!done.location.includes('/dashboard')) fail(`signing in led to ${done.status} ${done.location}\n${done.text.slice(0, 500)}`);
+    const list = await get('/dashboard/customers/?q=opal');
+    if (list.status !== 200 || !list.text.includes('Opal Eyewear') || list.text.includes('Alder Labs')) fail(`the customers page answered ${list.status}:\n${list.text.slice(-2000)}`);
+    const missing = await get('/dashboard/customers/nobody/');
+    if (missing.status !== 404 || !missing.text.includes('Customer not found')) fail(`an unknown customer answered ${missing.status}`);
+    if (!existsSync(join(app, 'data', 'customers.json'))) fail('the dashboard wrote no data/customers.json');
+  } catch (err) {
+    fail(`app-dashboard: ${err.message}\n${log.slice(-3000)}`);
+  } finally {
+    const gone = new Promise((done) => server.once('exit', done));
+    server.kill();
+    await gone;
+  }
+}
+
+/** The variables of the project's .env. */
+function dotenv(app) {
+  const lines = readFileSync(join(app, '.env'), 'utf8').split(/\r?\n/).filter((line) => /^[A-Z]/.test(line));
+  return Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+}
+
+function freePort() {
+  return new Promise((done, failed) => {
+    const probe = createServer();
+    probe.once('error', failed);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => done(port));
+    });
+  });
+}
+
+// `add` in an existing project, run as a user does. It changes package.json and
+// nothing else that exists.
+function checkAdd(app, version) {
+  const before = new Map(packageFiles(app).map((file) => [file, readFileSync(join(app, file), 'utf8')]));
+  const cli = join(app, '..', 'node_modules', 'create-krate-app', 'dist', 'index.js');
+  const said = run('node', [cli, 'add', 'auth', 'vitest', '--skip-install'], app);
+  if (!said.includes('Left to do')) fail(`create-krate-app add printed no next steps:\n${said}`);
+  for (const [file, text] of before) {
+    if (file !== 'package.json' && readFileSync(join(app, file), 'utf8') !== text) fail(`create-krate-app add changed ${file}`);
+  }
+  for (const file of ['src/auth.ts', 'src/api/auth/[...all].ts', 'vitest.config.ts']) if (!existsSync(join(app, file))) fail(`create-krate-app add wrote no ${file}`);
+  krateDeps(join(app, 'package.json'), scaffoldRange(version), 'create-krate-app add');
+}
+
+async function main() {
   const target = platformFor(platforms);
   if (!target) fail(`no platform package for ${process.platform}-${process.arch}`);
   const platformDir = join(root, 'dist-platform', target.pkg);
@@ -176,12 +266,13 @@ function main() {
     mkdirSync(tarballDir);
     const platformTarball = pack(platformDir, tarballDir);
     const packed = new Map(releasePackages.map((dir) => [dir, pack(join(root, 'packages', dir), tarballDir)]));
-    const tarballs = [platformTarball, ...templateDirs.map((dir) => packed.get(dir))];
+    const projects = join(work, 'my projects \u00E9');
+    mkdirSync(projects);
 
-    for (const [template, dirs, output] of templates) {
-      const app = join(work, template);
-      for (const dir of dirs) cpSync(join(root, 'packages', dir), app, { recursive: true });
-      renameSync(join(app, 'gitignore'), join(app, '.gitignore'));
+    for (const [template, scaffolder, options] of templates) {
+      const app = join(projects, template);
+      run('node', [join(root, 'packages', scaffolder, 'dist', 'index.js'), template, ...options, '--skip-install', '--no-git'], projects);
+      const tarballs = [platformTarball, ...(/addons|dashboard/.test(template) ? addonDirs : templateDirs).map((dir) => packed.get(dir))];
 
       // @krate/* are not on the registry at this version yet, so they come from
       // the tarballs. Everything else installs as it would for a user.
@@ -241,8 +332,21 @@ function main() {
 
       const viaNpx = run('npx', ['--no', 'krate', 'version'], app);
       if (!viaNpx.includes(version)) fail(`npx krate version printed ${viaNpx.trim()}, expected ${version}`);
+      // The wrapper has no list of commands: a bare krate is the compiler's help
+      // (and the exit code, in words).
+      const bare = spawnSync(binary, [], { cwd: app, encoding: 'utf8' });
+      const wrapped = spawnSync(process.execPath, [join(app, 'node_modules', '@krate', 'core', 'bin', 'krate.js')], { cwd: app, encoding: 'utf8' });
+      const text = (r) => r.stdout + r.stderr;
+      if (!text(wrapped).includes(text(bare)) || wrapped.status !== bare.status) fail(`krate without a command differs from the compiler's help (exit ${wrapped.status}, expected ${bare.status}):\n${text(wrapped)}`);
+      for (const name of ['init', 'create']) if (!new RegExp(`\\b${name}\\b`).test(text(bare))) fail(`the help of krate does not list ${name}`);
       run('npx', ['--no', 'krate', 'build'], app);
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
+      if (options.includes('--with')) run('npm', ['test'], app);
+      if (template === 'app-dashboard') {
+        await checkDashboard(app, (port) => [binary, ['start', '--port', port], {}]);
+        run('npx', ['--no', 'krate', 'deploy', '--target', 'node'], app);
+        await checkDashboard(app, (port) => [process.execPath, [join('dist', '.krate', 'server', 'server.mjs')], { ...dotenv(app), PORT: port }]);
+      }
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
     const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);
@@ -260,7 +364,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (err) {
   if (!(err instanceof SmokeError)) throw err;
   console.error(`smoke-install: ${err.message}`);
