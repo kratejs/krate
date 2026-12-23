@@ -310,8 +310,11 @@ hand, and CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
   `system-ui` is the font of messages, which depends on the language of Windows. Symbols count as
   letters of the script around them, so the fonts that have them are named for Latin, Greek
   and Cyrillic (`krate-doc/src/fonts.rs`).
-- **Smoothing** is in shades of gray, as on the other systems. Tiles are drawn before it is known
-  what is under them, which ClearType would need.
+- **Smoothing** is in shades of gray, as the webview draws the pages of these apps. Coverage goes
+  through Skia's table for the colour of the text, with Chromium's gamma and contrast of Windows
+  or those of the ClearType tuner (`krate-doc/src/glyphs.rs`); Linux blends it as it is, as
+  Chromium does there. Subpixel text is drawn into opaque tiles when asked for with
+  `KRATE_TEXT=lcd=rgb`, and is off: `KRATE_TEXT=off` hands glyphs back to the rasterizer.
 - **The clipboard.** The bitmap of a copied image is promised and made when somebody pastes it.
   An image that another program copied as a bitmap reads as a PNG too.
 - **Packages** are those of the webview shell without its WebView2 runtime. The shell is

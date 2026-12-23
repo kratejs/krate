@@ -84,3 +84,15 @@ fn a_bold_face_is_made_of_a_regular_one() {
     let (regular, bold) = (ink(400), ink(700));
     assert!(bold * 100 > regular * 108, "{regular} {bold}");
 }
+
+#[test]
+fn a_line_colour_mixed_with_the_text_colour_keeps_its_alpha() {
+    let (width, pixels) = draw(
+        "<span style='color: #f00; text-decoration: underline 2px; \
+         text-decoration-color: color-mix(in srgb, currentColor 35%, transparent)'>\
+         &#160;&#160;&#160;&#160;</span>",
+    );
+    let pale = |p: &[u8; 4]| p[0] == 255 && p[1].abs_diff(166) <= 2;
+    let lines: Vec<_> = pixels.chunks_exact(width).map(|row| row[2]).collect();
+    assert_eq!(lines.iter().filter(|p| pale(p)).count(), 2, "{lines:?}");
+}

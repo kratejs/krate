@@ -155,7 +155,6 @@ pub(crate) fn resolve_decoration_entry(
 
     let itext = styles.get_inherited_text();
     let text = styles.get_text();
-    let text_color = itext.color.as_color_color();
     let fill_color = itext
         ._webkit_text_fill_color
         .resolve_to_absolute(&itext.color)
@@ -201,11 +200,11 @@ pub(crate) fn resolve_decoration_entry(
     let decoration = (!is_contents && line.intersects(drawn_lines)).then(|| {
         // `text-decoration-color: currentColor` (the initial value) resolves against
         // the decorating box's own colour, not the descendant run's.
+        // A colour made of it, as `color-mix` with `currentColor`, too.
         let color = text
             .text_decoration_color
-            .as_absolute()
-            .map(ToColorColor::as_color_color)
-            .unwrap_or(text_color);
+            .resolve_to_absolute(&styles.get_inherited_text().color)
+            .as_color_color();
 
         ResolvedDecoration {
             line,
