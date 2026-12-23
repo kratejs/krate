@@ -146,6 +146,11 @@ fn ranges_the_selection_commands_and_their_events() {
 }
 
 #[test]
+fn popovers_open_and_close_by_script_and_by_their_buttons() {
+    check("popover");
+}
+
+#[test]
 fn labels_are_left_from_inside_a_try() {
     check("jumps");
 }

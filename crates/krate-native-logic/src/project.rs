@@ -117,7 +117,8 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
             }
         }
         let sources = seen.iter().filter_map(|k| plan.scripts.get(*k));
-        let needed = web::needed(sources.map(String::as_str));
+        let markup = p.popovers.then_some("popover");
+        let needed = web::needed(sources.map(String::as_str).chain(markup));
         if !matches!(p.runs, Runs::Engine(_)) {
             used.extend(needed.iter().map(|p| (p.url(), p.source())));
             parts.insert(name, needed);

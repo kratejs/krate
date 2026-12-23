@@ -12,6 +12,8 @@ pub struct PageScripts {
     pub order: Vec<String>,
     /// Scripts of another origin.
     pub remote: BTreeSet<String>,
+    /// The markup has popovers, which work without a script naming them.
+    pub popovers: bool,
 }
 
 #[derive(Debug)]
@@ -162,6 +164,7 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
         }
         now.append(&mut later);
         page.order = now;
+        page.popovers = html.contains("popovertarget") || html.contains(" popover");
         site.pages.insert(name, page);
     }
     Ok(site)

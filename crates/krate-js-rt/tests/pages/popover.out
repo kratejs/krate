@@ -1,0 +1,9 @@
+auto auto manual null
+a
+acm
+m
+true am false m
+m
+auto false
+NotSupportedError
+before a open | before c open | before m open | before c closed | before a closed | before a open | before a closed | before a open | before c open | before c closed | before a closed | toggle a closed>closed | toggle c closed>closed | toggle m closed>open

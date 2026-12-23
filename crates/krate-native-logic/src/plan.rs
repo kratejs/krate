@@ -23,6 +23,8 @@ pub struct Page {
     pub loads: Vec<String>,
     /// Every script the page can reach, `import()` included.
     pub reaches: BTreeSet<String>,
+    /// The markup has popovers.
+    pub popovers: bool,
 }
 
 #[derive(Debug, Default)]
@@ -131,6 +133,7 @@ pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
                 order: p.order.clone(),
                 loads,
                 reaches: seen,
+                popovers: p.popovers,
             },
         );
     }

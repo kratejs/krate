@@ -91,12 +91,41 @@ pub(super) fn install<'g>(cx: Cx<'g>, native: &'g Obj<'g>) {
         1,
         FnKind::Arrow,
     );
-    for f in [&EDITING, &NODE_OF, &ON_USER] {
+    static ON_POPOVER: FnInfo = FnInfo::new(
+        "onPopover",
+        |cx, _, _, a| {
+            dom(cx)
+                .hooks
+                .popover
+                .set(a.first().copied().unwrap_or(V::Undef));
+            Ok(V::Undef)
+        },
+        1,
+        FnKind::Arrow,
+    );
+    for f in [&EDITING, &NODE_OF, &ON_USER, &ON_POPOVER] {
         cx.define(native, cx.atom(f.name), cx.func(f, &[]), E);
     }
 }
 
 impl<'g> crate::rt::Ctx<'g> {
+    /// Tells the part that has popovers, when the page has it; whether it
+    /// did something.
+    pub(super) fn popover(&'g self, kind: &str, target: Option<Node>) -> bool {
+        let hook = dom(self).hooks.popover.get();
+        if !matches!(hook, V::Obj(_)) {
+            return false;
+        }
+        let at = target.map_or(V::Null, |t| node(self, t));
+        match self.call(hook, V::Undef, &[self.str(kind), at]) {
+            Ok(done) => done.truthy(),
+            Err(_) => {
+                self.report();
+                false
+            }
+        }
+    }
+
     /// What the renderer says of an edit, the clipboard, a drag or the
     /// selection (`krate_doc::editing::script::Scripted::told`). True when a
     /// listener prevented what comes next.

@@ -20,6 +20,8 @@ pub(super) struct Hooks<'g> {
     pub mutation: Cell<V<'g>>,
     /// Told of the events of editing, the clipboard and dragging.
     pub user: Cell<V<'g>>,
+    /// The part that has popovers: their buttons, light dismiss, Escape.
+    pub popover: Cell<V<'g>>,
     /// A part asked for a frame.
     pub wanted: Cell<bool>,
     /// Observers are connected: each rendered frame is one for them.
@@ -37,6 +39,7 @@ impl<'g> Hooks<'g> {
         t.value(self.answer.get());
         t.value(self.mutation.get());
         t.value(self.user.get());
+        t.value(self.popover.get());
     }
 }
 

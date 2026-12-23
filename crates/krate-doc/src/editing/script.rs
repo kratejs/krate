@@ -6,6 +6,7 @@ use crate::editing::sel::{self, Toward, Unit};
 use crate::editing::transfer::{Allowed, Bytes, Effect, FileItem, Format, Item, Mode, Transfer};
 use crate::editing::{self, field, ranges, words, Editor};
 use crate::events::{Change, Dispatcher, UserEvent, UserKind};
+use crate::toplayer::{self, PopoverKind};
 use blitz_dom::live::Place;
 use blitz_dom::{BaseDocument, NodeId};
 use std::cell::{Cell, RefCell};
@@ -299,6 +300,43 @@ impl Scripted {
                     None => Answer::default(),
                 }
             }
+            "popKind" => match toplayer::popover_kind(doc, nid(n(0))) {
+                Some(PopoverKind::Auto) => texts(["auto"]),
+                Some(PopoverKind::Manual) => texts(["manual"]),
+                Some(PopoverKind::Hint) => texts(["hint"]),
+                None => Answer::default(),
+            },
+            "popOpen" => number(f64::from(u8::from(toplayer::popover_open(doc, nid(n(0)))))),
+            "popSet" => {
+                let invoker = (n(2) >= 0.0).then(|| nid(n(2)));
+                toplayer::set_popover_open(doc, nid(n(0)), n(1) != 0.0, invoker);
+                Answer::default()
+            }
+            "popAncestor" => number(toplayer::popover_ancestor(doc, nid(n(0))).map_or(-1.0, num)),
+            "popHideUntil" => {
+                let until = (n(0) >= 0.0).then(|| nid(n(0)));
+                numbers(
+                    toplayer::hide_until(doc, until)
+                        .into_iter()
+                        .map(num)
+                        .collect(),
+                )
+            }
+            "popInvoked" => toplayer::invoked(doc, nid(n(0)))
+                .map_or_else(Answer::default, |(target, action)| {
+                    texts([num(target).to_string(), action])
+                }),
+            "topLayer" => numbers(toplayer::items(doc).into_iter().map(num).collect()),
+            "isModal" => number(f64::from(u8::from(toplayer::is_modal(doc, nid(n(0)))))),
+            "setPrevFocus" => {
+                let previous = (n(1) >= 0.0).then(|| nid(n(1)));
+                toplayer::set_previous_focus(doc, nid(n(0)), previous);
+                Answer::default()
+            }
+            "takePrevFocus" => {
+                number(toplayer::take_previous_focus(doc, nid(n(0))).map_or(-1.0, num))
+            }
+            "autofocusIn" => number(toplayer::autofocus_target(doc, nid(n(0))).map_or(-1.0, num)),
             _ => self.data(name, &n, &text, s),
         };
         answer.copied = copied;

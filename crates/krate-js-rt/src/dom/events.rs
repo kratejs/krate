@@ -324,12 +324,21 @@ impl<'g> Ctx<'g> {
         );
         let r = ev.and_then(|ev| dispatch(self, node(self, target), ev));
         self.run_jobs();
+        // Light dismiss of popovers, which nothing prevents.
+        if matches!(kind, "pointerdown" | "pointerup") {
+            self.popover(kind, Some(target));
+            self.run_jobs();
+        }
         match r {
             Ok(true) if kind == "click" && self.activate(target) => {
                 self.run_jobs();
                 krate_logic_abi::outcome::HANDLED
             }
-            Ok(true) if kind == "keydown" && text == "Escape" && self.close_dialog(target) => {
+            Ok(true)
+                if kind == "keydown"
+                    && text == "Escape"
+                    && (self.popover("escape", None) || self.close_dialog(target)) =>
+            {
                 self.run_jobs();
                 krate_logic_abi::outcome::HANDLED
             }
@@ -347,7 +356,9 @@ impl<'g> Ctx<'g> {
     pub fn activate(&'g self, target: NodeId) -> bool {
         // Without the part that has forms nothing listens for them, and every
         // click would pay for the look around.
-        if !dom(self).hooks.tags.borrow().contains_key("form") {
+        let forms = dom(self).hooks.tags.borrow().contains_key("form");
+        let popovers = matches!(dom(self).hooks.popover.get(), V::Obj(_));
+        if !forms && !popovers {
             return false;
         }
         let h = host(self);
@@ -355,6 +366,13 @@ impl<'g> Ctx<'g> {
         let Some(button) = found.first().copied() else {
             return false;
         };
+        let on = h.attribute(button, "disabled").is_none();
+        if popovers && on && self.popover("invoke", Some(button)) {
+            return true;
+        }
+        if !forms {
+            return false;
+        }
         let kind = h
             .attribute(button, "type")
             .unwrap_or_default()
@@ -366,7 +384,7 @@ impl<'g> Ctx<'g> {
             "" if !input => "requestSubmit",
             _ => return false,
         };
-        if h.attribute(button, "disabled").is_some() {
+        if !on {
             return false;
         }
         let this = node(self, button);

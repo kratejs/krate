@@ -409,6 +409,38 @@ n.onUser((o) => {
 expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, ClipboardEvent, DragEvent, StaticRange });
 "#;
 
+fn popovers() -> String {
+    let toggles = passage(HTML, "// Popovers (the HTML standard", "// A popovertarget button");
+    let rest = passage(HTML, "// A popovertarget button", "function followLink");
+    let members = passage(HTML, "  get popover() {", "  set inert(v) {");
+    format!(
+        "{EDITING_SHIM}{POPOVER_SHIM}\n{toggles}\n{rest}\nconst members = {{\n{}}};\n{POPOVER_TAIL}",
+        members.replace("\n  }\n", "\n  },\n")
+    )
+}
+
+const POPOVER_SHIM: &str = r#"
+for (const name of ['popHideUntil', 'topLayer']) n[name] = many(name);
+for (const name of ['popOpen', 'popSet', 'popAncestor', 'setPrevFocus', 'takePrevFocus', 'autofocusIn', 'isModal']) n[name] = one(name);
+n.popKind = one('popKind');
+n.popInvoked = (node) => { const found = n.editing('popInvoked', node); return found.length === 0 ? undefined : found; };
+class ToggleEvent extends Event {}
+"#;
+
+const POPOVER_TAIL: &str = r#"
+Object.defineProperties(Element.prototype, Object.getOwnPropertyDescriptors(members));
+n.onPopover((kind, target) => {
+  if (kind === 'invoke') return invokePopover(target);
+  if (kind === 'escape') {
+    const open = n.topLayer().length > 0;
+    closeWatcher();
+    return open;
+  }
+  return lightDismiss(kind, target);
+});
+expose({ ToggleEvent });
+"#;
+
 fn clipboard() -> String {
     let item = passage(NET, "class ClipboardItem", "class FormData");
     let board = passage(WINDOW, "const refused = ", "const navigator = ");
@@ -596,6 +628,19 @@ pub static PARTS: &[Part] = &[
         ],
         needs: &["web_ranges", "web_net"],
         body: editing,
+    },
+    Part {
+        name: "web_popover",
+        triggers: &[
+            "popover",
+            "popovertarget",
+            "popoverTargetElement",
+            "showPopover",
+            "hidePopover",
+            "togglePopover",
+        ],
+        needs: &["web_exception"],
+        body: popovers,
     },
     Part {
         name: "web_canvas",
