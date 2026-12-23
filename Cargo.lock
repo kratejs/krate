@@ -3361,6 +3361,7 @@ name = "krate-soft"
 version = "0.6.0"
 dependencies = [
  "bytes",
+ "http",
  "krate-doc",
  "krate-native-platform",
  "krate-native-renderer",

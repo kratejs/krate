@@ -24,3 +24,14 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+http = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
+
+# The loop of winit needs the main thread, which the test harness keeps for
+# itself.
+[[test]]
+name = "it"
+harness = false

@@ -1,0 +1,20 @@
+//! The window layer alone on a real display, with another X client as the user.
+//!
+//! It needs a display with a window manager and nobody else on it, so it runs
+//! only with `KRATE_NATIVE_GUI=1`.
+
+#[cfg(target_os = "linux")]
+mod x11;
+
+fn main() {
+    // As the harness would list them, for tools that ask.
+    if std::env::args().any(|a| a == "--list") {
+        return;
+    }
+    if std::env::var_os("KRATE_NATIVE_GUI").is_none_or(|v| v != "1") {
+        println!("skipped: set KRATE_NATIVE_GUI=1 to test the windows on this display");
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    x11::run();
+}
