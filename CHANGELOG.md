@@ -8,8 +8,8 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 ## 0.7.0-alpha.4 (2026-12-23)
 
 The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
-`npm install @krate/core@alpha`. Upgrade from alpha.3: it does not start on Debian 12 and Ubuntu 22.04, does not
-build on Windows, and leaves some values on a page at their first value.
+`npm install @krate/core@alpha`. Upgrade from alpha.3: `krate dev` and builds fail on Windows, and some values
+on a page stay at their first value.
 
 ### Changed
 
@@ -47,6 +47,7 @@ build on Windows, and leaves some values on a page at their first value.
 - Icons, client components and installed packages in async pages; links under a base path; state that a new prop
   reset; form actions in `<Form>`.
 - `krate dev` on Windows, also for URLs with characters that Windows has no file names for.
+- `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
 - The node server listens on localhost in a container. A request right after a crash of an API host waits for the
   next one.
 
