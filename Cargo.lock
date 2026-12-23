@@ -3320,6 +3320,7 @@ dependencies = [
  "blitz-dom",
  "krate-doc",
  "krate-logic-abi",
+ "krate-native-logic",
  "regress",
  "smallvec",
  "url",
