@@ -11,9 +11,9 @@ sidebar:
 # Krate Native (Labs)
 
 > **Labs.** Krate Native is in [Labs](/docs/guides/labs/): outside the core stability promise and under active development. `krate native init`, `check`,
-> `dev`, `build` (also `--release`), `profile`, `package`, `sign`, `notarize` and
-> `keygen` and `doctor` work today. Names, options and the SDK may change between releases, without a deprecation period.
-> Linux is the most tested platform. The CI native job also runs the shell, the plugin and packaging tests on macOS and Windows; what each feature has been tested with on each OS is in the [compatibility matrix](/docs/guides/compatibility/#krate-native), and manual-only checks (real key presses, tray clicks, notarization) are listed as limits there.
+> `dev`, `build` (also `--release`), `test`, `profile`, `package`, `sign`, `notarize`,
+> `keygen`, `rollout`, `patch` and `doctor` work today. [Native plugins](/docs/native/plugins/) are missing. Names, options and the SDK may change between releases, without a deprecation period.
+> Linux is the most tested platform. CI also opens windows, and builds, installs, signs and updates an app, on macOS and Windows; what each feature has been tested with on each OS is in the [compatibility matrix](/docs/guides/compatibility/#krate-native), and manual-only checks (real key presses, tray clicks, notarization) are listed as limits there.
 
 Krate Native compiles a Krate app into a desktop app. The UI is TSX shown in the
 system webview. Code that must run in the native process, such as file access,
@@ -59,11 +59,10 @@ prerendered at build time.
 - [Remote content](/docs/native/remote/) - web pages in views and windows with their own
   storage, an origin allowlist, request rules, user agent, proxy, certificates
   and logins, and no access to the app.
-- [Release builds](/docs/native/release/) - one executable per platform, SDK
-  shaking, derived permissions, per-window scopes and profile-guided builds.
-- [Native plugins](/docs/native/plugins/) - reusable native capabilities as a Go
-  package with a manifest, generated TypeScript and declared permissions;
-  `native.plugins` turns one on.
+- [Release builds](/docs/native/release/) - one executable per platform,
+  derived permissions, per-window scopes and profile-guided builds.
+- [Native plugins](/docs/native/plugins/) - missing in this version: what they were,
+  and how to move one into host code.
 - [Packaging](/docs/native/packaging/) - `krate native package`: installers
   and archives for macOS, Windows and Linux, icons and Windows resources.
 - [Signing and notarization](/docs/native/signing/) - `krate native sign` and
@@ -121,7 +120,7 @@ modules it found.
 | `deepLinks` | none | URL schemes without `://` |
 | `fileAssociations` | none | File types the app opens: `ext` (without the dot), `name`, `mime`, `role` (`editor` or `viewer`), `icon`. See [Files](/docs/native/files/) |
 | `host` | `runtime: "quickjs"` | `runtime` is `quickjs`, `node`, `bun`, `deno` or `scriptc`; `scriptc` needs `experimental.scriptc: true`; `islands` maps a package to `node`, `bun`, `deno` or `quickjs` |
-| `release` | `compile: "auto"`, `pgo: "native.pgo"` | `compile` is `auto`, `always` or `never` ([release builds](/docs/native/release/#compile-modes)); `pgo` is the CPU profile `krate native profile` writes and `--release` uses |
+| `release` | `compile: "auto"`, `pgo: "native.pgo"` | `compile: "never"` keeps the shell and the app directory apart; `auto` and `always` make one executable ([release builds](/docs/native/release/)); `pgo` is the CPU profile of the Go host that `krate native profile` writes and `--release` uses |
 | `bundle` | none | `macos.category`, `windows.publisher`, `windows.installer` (`msix` or `nsis`), `windows.webview2` (`download`, `embed`, `fixed` or `none`) with `windows.webview2Path`, `linux.formats` (`deb`, `rpm`, `appimage`) |
 | `updater` | none | `url` (https, may contain `{target}`, `{version}`, `{channel}`) and `publicKey`, both required; optional `channel`, `maxStarts`, `healthTimeout`, `confirm` (see [Updates](/docs/native/updater/)) |
 

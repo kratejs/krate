@@ -18,10 +18,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 pub use node::{
-    Conditions, INDEX_FILES, PkgJson, ResolutionContext, SOURCE_EXTENSIONS, Stat, cache_enabled,
-    client_conditions, exists, file, is_compiled_dependency, is_node_builtin, is_vendor_path,
-    node_module, node_module_dir, node_module_with, package_dir, package_dir_of, package_import,
-    read_pkg_json, server_conditions, stat_path, vendor_prefixes,
+    Conditions, INDEX_FILES, NODE_BUILTINS, PkgJson, ResolutionContext, SOURCE_EXTENSIONS, Stat,
+    cache_enabled, client_conditions, exists, file, is_compiled_dependency, is_node_builtin,
+    is_vendor_path, node_module, node_module_dir, node_module_with, package_dir, package_dir_of,
+    package_import, read_pkg_json, server_conditions, stat_path, vendor_prefixes,
 };
 
 /// One tsconfig `paths` entry (Go's pathAlias / config.PathAlias).

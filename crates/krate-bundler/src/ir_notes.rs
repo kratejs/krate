@@ -38,11 +38,15 @@ fn warn(module: &str, (line, col): (i64, i64), code: &str, msg: String, hint: &s
         .with_span(module, line, col)
         .with_hint(hint)
         .with_severity(Severity::Warning);
-    if code.is_empty() { d } else { d.with_code(code) }
+    if code.is_empty() {
+        d
+    } else {
+        d.with_code(code)
+    }
 }
 
 /// The warnings for a page rendered at build time.
-pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
+pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>, native: bool) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
     for u in ir.unsupported.iter().filter(|u| !u.client) {
         let Some((line, col, text)) = at(set, &u.module, u.span) else {
@@ -73,14 +77,18 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
                 &u.module,
                 pos,
                 "KR8320",
-                format!("<{t}> is an element type held in a variable the build cannot resolve to one tag"),
+                format!(
+                    "<{t}> is an element type held in a variable the build cannot resolve to one tag"
+                ),
                 "pass the tag as a string the build can see (a const, a prop or its default), render each case as its own element, or choose the tag per request in a *.runtime.tsx component",
             ),
             (None, r) if r.starts_with("lazy module default") => warn(
                 &u.module,
                 pos,
                 "KR4007",
-                format!("lazy() component {text}: its module has no default export that is a component"),
+                format!(
+                    "lazy() component {text}: its module has no default export that is a component"
+                ),
                 "export the component with `export default function Name()`, or map a named export with .then((m) => ({ default: m.Name }))",
             ),
             (None, "value cannot be rendered as a child") => warn(
@@ -104,12 +112,17 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
             out.push(d);
         }
     }
-    let content = ir.left_out.iter().map(|(module, span)| (module, span, None));
+    let content = ir
+        .left_out
+        .iter()
+        .map(|(module, span)| (module, span, None));
     let attrs = ir
         .left_out_attrs
         .iter()
         .map(|(module, span, name)| (module, span, Some(name.as_str())));
-    for (module, span, attr) in content.chain(attrs) {
+    // Nothing reads the files of an app but its own windows, and what they get
+    // from the host is never there at build time.
+    for (module, span, attr) in content.chain(attrs).filter(|_| !native) {
         let Some((line, col, text)) = at(set, module, *span) else {
             continue;
         };
@@ -140,7 +153,9 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>) -> Vec<Diagnostic> {
             module,
             (line, col),
             "KR8011",
-            format!("{what} no value at build time, so it only appears once the browser has run the page's script"),
+            format!(
+                "{what} no value at build time, so it only appears once the browser has run the page's script"
+            ),
             "compute it from values the build can run (constants, props, project functions that read no browser globals), or start from a value and read the browser's in an effect",
         );
         if !out.contains(&w) {

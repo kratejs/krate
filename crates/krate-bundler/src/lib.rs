@@ -35,6 +35,7 @@ pub mod entry_exports;
 pub mod events;
 mod hook_calls;
 mod html_min;
+mod inert;
 pub mod inline_actions;
 mod ir_notes;
 pub mod islands;
@@ -72,10 +73,10 @@ pub use app::{
 };
 pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
-    SourceTransform,
+    ScriptForm, ScriptOptions, SourceTransform,
 };
 pub use cache::{BuildCache, CachedModule};
-pub use server_icons::ServerIcon;
 pub use rolldown_backend::{RolldownBundler, RolldownThreads};
+pub use server_icons::ServerIcon;
 pub use sources::{HostProvider, ModuleSource};
 pub use tiers::{Tier, TierAnalyzer};

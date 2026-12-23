@@ -13,14 +13,14 @@ after(async () => {
   await app?.close();
 });
 
-test("the main page opens a sidebar and a log view", async () => {
+test("the main page opens a sidebar, a log and a toolbar view", async () => {
   // The first wait covers the cold start: the main page loads, hydrates and
-  // only then opens the two views, which took over 5s on a CI runner.
-  await app.waitForViewCount(3, { timeout: 30_000 });
+  // only then opens the three views, which took over 5s on a CI runner.
+  await app.waitForViewCount(4, { timeout: 30_000 });
   const windows = await app.windows();
   assert.deepEqual(
     windows.map((w) => [w.id, w.views.map((v) => v.id)]),
-    [["main", ["main", "sidebar", "log"]]],
+    [["main", ["main", "sidebar", "log", "toolbar"]]],
   );
   assert.deepEqual((await app.window("main").views()).filter((v) => v.primary).map((v) => v.id), ["main"]);
 });

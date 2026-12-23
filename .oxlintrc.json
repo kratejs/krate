@@ -372,6 +372,8 @@
         "packages/native/hostjs/**",
         "packages/native/internal/chrome/**",
         "crates/krate-jseval/js/**",
+        "crates/krate-shell/js/**",
+        "crates/krate-shell/src/chrome.js",
         "crates/krate-css/src/tailwind/exec_config.js",
         "packages/compiler/internal/renderer/cssaria.js",
         "packages/compiler/internal/plugin/searchassets/search.js",

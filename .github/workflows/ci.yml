@@ -121,14 +121,6 @@ jobs:
         with:
           key: install-smoke
 
-      # krate-shell, the Krate Native shell in the same package, is still Go.
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/compiler/go.mod
-          cache-dependency-path: packages/*/go.sum
-          cache: true
-
       - name: Enable pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -153,20 +145,21 @@ jobs:
       - name: Build JS packages
         run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
 
-      - name: Build krate
-        run: cargo build -p krate-cli
-
       - name: Build the platform package
-        run: node scripts/build-platform-packages.mjs
+        run: node scripts/build-platform-packages.mjs ${{ matrix.platform }}
         env:
-          KRATE_ONLY_PLATFORM: ${{ matrix.platform }}
-          KRATE_COMPILER_BIN: target/debug/krate-rs${{ runner.os == 'Windows' && '.exe' || '' }}
+          KRATE_BUILD_PROFILE: dev
 
       - name: Test the release scripts
-        run: node --test scripts/smoke-helpers.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/go-module-tag.test.mjs
+        run: node --test scripts/smoke-helpers.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
 
       - name: Install and run the packages
         run: node scripts/smoke-install.mjs
+
+      - name: Build and release a desktop app with the packed programs
+        run: node scripts/rust-native-smoke.mjs dist-platform/${{ matrix.platform }}/bin/krate${{ runner.os == 'Windows' && '.exe' || '' }}
+        env:
+          KRATE_SMOKE_ONLY: build,release
 
       - name: Save the icon cache
         if: always()
@@ -195,14 +188,6 @@ jobs:
         with:
           key: install-smoke-musl
 
-      # krate-shell, the Krate Native shell in the same package, is still Go.
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: packages/compiler/go.mod
-          cache-dependency-path: packages/*/go.sum
-          cache: true
-
       - name: Enable pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -226,16 +211,10 @@ jobs:
       - name: Build JS packages
         run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
 
-      - name: Build krate
-        run: cargo build --target x86_64-unknown-linux-musl -p krate-cli
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-
       - name: Build the platform package
-        run: node scripts/build-platform-packages.mjs
+        run: node scripts/build-platform-packages.mjs core-linux-x64-musl
         env:
-          KRATE_ONLY_PLATFORM: core-linux-x64-musl
-          KRATE_COMPILER_BIN: target/x86_64-unknown-linux-musl/debug/krate-rs
+          KRATE_BUILD_PROFILE: dev
 
       # The icon cache is the workspace's, at its path in the container. The
       # container runs as root: what it fetched is handed back to the runner's
@@ -244,7 +223,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo \
             -e KRATE_ICON_CACHE_DIR=/repo/.krate/icon-cache -e HOST_OWNER="$(id -u):$(id -g)" node:22-alpine sh -c \
-            'npm install --global pnpm@11.9.0 >/dev/null && node scripts/smoke-install.mjs; status=$?; chown -R "$HOST_OWNER" .krate/icon-cache; exit $status'
+            'npm install --global pnpm@11.9.0 >/dev/null && node scripts/smoke-install.mjs && KRATE_SMOKE_ONLY=build,release node scripts/rust-native-smoke.mjs dist-platform/core-linux-x64-musl/bin/krate; status=$?; chown -R "$HOST_OWNER" .krate/icon-cache; exit $status'
 
       - name: Save the icon cache
         if: always()

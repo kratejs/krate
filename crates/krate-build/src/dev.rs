@@ -229,7 +229,7 @@ impl DevSession {
         // Component inspector markers (dev only; see krate_renderer::devmarks).
         base.dev_inspect = true;
         let cfg = &builder.config;
-        let bootstrap = serde_json::json!({
+        let mut bootstrap = serde_json::json!({
             "sse": "/__krate/hotreload",
             "errors": "/__krate/client-error",
             "open": "/__krate/open",
@@ -239,6 +239,19 @@ impl DevSession {
             "toolbar": cfg.dev_server.toolbar.unwrap_or(true),
             "basePath": base.base_path,
         });
+        if builder.overlays.is_some() {
+            // The shell of the app stands between its windows and this server,
+            // and knows which one an error is from. Webviews have no
+            // EventSource for its scheme, so it makes frames of the news.
+            for (key, path) in [
+                ("frames", "/__krate/hmr"),
+                ("errors", "/__krate/dev/client-error"),
+                ("events", "/__krate/dev/events"),
+                ("memory", "/__krate/dev/memory"),
+            ] {
+                bootstrap[key] = path.into();
+            }
+        }
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let bundler_threads = (threads / 2).clamp(1, 4);
         let bundler = RolldownBundler::with_threads(bundler_threads);
@@ -560,6 +573,7 @@ impl DevSession {
                 provider.clone(),
                 images.clone(),
                 md_env.clone(),
+                b.overlays.clone(),
             );
             // Dev pages carry the inspector's markers: their records are
             // never a production build's.
@@ -794,7 +808,7 @@ impl DevSession {
         let mut app = self.base.clone();
         app.actions = self.actions();
         if let Ok(s) = self.shared() {
-            app.module_source = Some(Arc::new(markdown::MarkdownModules(s.md_env.clone())));
+            app.module_source = Some(self.builder.module_source(&s.md_env));
             app.hosts = s
                 .provider
                 .clone()
@@ -957,7 +971,7 @@ impl DevSession {
         app.hooks = Some(hooks.clone());
         app.cache = Some(recorder.clone() as Arc<dyn BuildCache>);
         app.asset_index = Some(shared.imported.clone());
-        app.module_source = Some(Arc::new(markdown::MarkdownModules(shared.md_env.clone())));
+        app.module_source = Some(self.builder.module_source(&shared.md_env));
         app.hosts = shared
             .provider
             .clone()
@@ -1222,6 +1236,9 @@ impl DevSession {
             })
             .collect();
         cfg["sse"] = format!("/__krate/hotreload?page={key}").into();
+        if self.builder.overlays.is_some() {
+            cfg["frames"] = format!("/__krate/hmr?page={key}").into();
+        }
         cfg["page"] = serde_json::json!({
             "route": t.route.pattern,
             "source": self.builder.rel(&t.route.source),
@@ -1244,7 +1261,7 @@ impl DevSession {
         let staging = self.staging.join(format!("{}-api-{n}", std::process::id()));
         app.out_dir = staging.clone();
         if let Ok(s) = self.shared() {
-            app.module_source = Some(Arc::new(markdown::MarkdownModules(s.md_env.clone())));
+            app.module_source = Some(self.builder.module_source(&s.md_env));
             app.hosts = s
                 .provider
                 .clone()

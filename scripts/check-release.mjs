@@ -11,7 +11,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { platformManifest, platforms } from "./platform-package.mjs";
+import { platformManifest, platforms, programs } from "./platform-package.mjs";
 import { releasePackages, trustedPublisher } from "./release-packages.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -133,15 +133,16 @@ for (const target of platforms) {
   }
 }
 
-// The compiler finds the Krate Native shell next to itself, so every generated
-// package (when dist-platform/ exists) must hold it beside krate.
+// The compiler finds the Krate Native shells next to itself, so every generated
+// package (when dist-platform/ exists) must hold all of them beside krate.
 for (const target of platforms) {
   const binDir = path.join(root, "dist-platform", target.pkg, "bin");
-  if (fs.existsSync(path.join(binDir, `krate${target.ext}`)) && !fs.existsSync(path.join(binDir, `krate-shell${target.ext}`))) {
-    fail(`dist-platform/${target.pkg}/bin has krate${target.ext} but no krate-shell${target.ext}`);
-  }
   const exec = platformManifest(target, coreVersion).publishConfig?.executableFiles ?? [];
-  if (!exec.includes(`./bin/krate-shell${target.ext}`)) fail(`${target.pkg}: krate-shell${target.ext} is not in executableFiles`);
+  for (const name of programs) {
+    const file = name + target.ext;
+    if (fs.existsSync(binDir) && !fs.existsSync(path.join(binDir, file))) fail(`dist-platform/${target.pkg}/bin has no ${file}`);
+    if (!exec.includes(`./bin/${file}`)) fail(`${target.pkg}: ${file} is not in executableFiles`);
+  }
 }
 
 // 8. The compiler must arrive executable. The mode comes from the packer, not
@@ -161,8 +162,7 @@ for (const target of platforms.filter((t) => t.os !== "win32")) {
   const dir = path.join(packRoot, target.pkg);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "bin", "krate"), "binary");
-  fs.writeFileSync(path.join(dir, "bin", "krate-shell"), "binary");
+  for (const name of programs) fs.writeFileSync(path.join(dir, "bin", name), "binary");
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(platformManifest(target, coreVersion)));
   const packed = spawnSync("pnpm", ["pack"], { cwd: dir, encoding: "utf8", shell: process.platform === "win32" });
   const tgz = fs.readdirSync(dir).find((f) => f.endsWith(".tgz"));
@@ -170,7 +170,7 @@ for (const target of platforms.filter((t) => t.os !== "win32")) {
     fail(`${target.pkg}: pnpm pack failed: ${packed.stderr || packed.stdout}`);
     continue;
   }
-  for (const file of ["krate", "krate-shell"]) {
+  for (const file of programs) {
     const mode = tarMode(path.join(dir, tgz), `package/bin/${file}`);
     if (mode === undefined || (mode & 0o111) !== 0o111) {
       fail(`${target.pkg}: bin/${file} would be published as ${mode?.toString(8)}, so every install fails with EACCES`);

@@ -1,0 +1,18 @@
+{
+ "feed": {
+  "version": "1.1.0",
+  "url": "/files/file.AppImage",
+  "signature": "s/lfozZIR7J1MXGOiO9f78lkaaeF00RvnhYUuDM49TtjqNUaACbp6ItFo4I3+U+Wdmc+ayRTA//aDujRrGCEBA==",
+  "size": 8005,
+  "patches": [
+   {
+    "from": "1.0.0",
+    "url": "/files/file.krpatch",
+    "signature": "pq04LgXQffXG+M7uasoHc3H+voNNOmnb4Kiy4kRqM8w1gr1hqYoR5ciL4fBWgY2qLjfqhbHoMTB4RDV6BEdMDg==",
+    "size": 445,
+    "sha512": "49ee4e8cf5c03116e77eca89519f51fbd4220c688386504b77ca3688c5e1294f47e9d7a5cd828a93491a13669c0bd8840c21a53d44f1d350167b05ff0886e891"
+   }
+  ]
+ },
+ "public": "8T/m5hhCGpf2tztTveTfKIU0R/YVT6fYIPJdk135WC4="
+}

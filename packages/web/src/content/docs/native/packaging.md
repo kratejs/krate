@@ -23,8 +23,10 @@ machine. A few formats need a platform tool; the table says which.
 `package` looks in `dist-native/` for one of two layouts:
 
 1. A **release executable**: `dist-native/<os>-<arch>/<productName>[.exe]`, one
-   binary with the app embedded (`krate native build --release`). Anything
-   else in that directory is shipped next to it.
+   file with the app inside (`krate native build --release`). Anything
+   else in that directory is shipped next to it. Go host code, which such a file
+   unpacks when it starts first, becomes a program beside the app, so an
+   installed app writes nothing and your signature covers it.
 2. The **prebuilt shell**: `dist-native/<os>-<arch>/<productName>[.exe]`, the
    `krate-shell` binary under the product name, with `app/` next to it. `krate
    native build` writes this when it finds a shell (see
@@ -52,6 +54,7 @@ with `KR7220` and says which build command to run.
 | macOS | `app` | compiler | `<Name>.app`, kept under `packages/darwin-<arch>/` |
 | macOS | `zip` | compiler | always; the update file. Keeps modes and symlinks |
 | macOS | `dmg` | `hdiutil` | only on macOS; elsewhere you get the `.zip` and a note |
+| macOS | `pkg` | `pkgbuild` | an installer that puts the app into `/Applications`; only on macOS |
 | macOS | `mas` | compiler, `codesign`, `productbuild` | the Mac App Store variant, a sandboxed `.app` and a `.pkg`; see [Stores](/docs/native/distribution/#mac-app-store) |
 | Windows | `zip` | compiler | always; the update file |
 | Windows | `nsis` | `makensis` | install dir, shortcuts, uninstaller, URL protocols, WebView2 check |
@@ -59,7 +62,7 @@ with `KR7220` and says which build command to run.
 | Windows | `msix-store` | compiler | the Microsoft Store package, `.msixupload` and (x64 + arm64) `.msixbundle`; see [Stores](/docs/native/distribution/#microsoft-store) |
 | Linux | `tar.gz` | compiler | always; the update file |
 | Linux | `deb` | compiler | default Linux installer |
-| Linux | `rpm` | compiler | via the `rpmpack` library |
+| Linux | `rpm` | compiler | |
 | Linux | `appimage` | `appimagetool` | needs a squashfs writer, so the tool is required |
 | Linux | `flatpak` | compiler, `flatpak-builder` | manifest, metainfo and Flathub manifest always; the `.flatpak` bundle needs the tool. [Details](/docs/native/distribution/#flatpak) |
 | Linux | `snap` | compiler, `snapcraft` | `snapcraft.yaml` always; the `.snap` needs the tool. [Details](/docs/native/distribution/#snap) |
@@ -90,7 +93,7 @@ export default defineConfig({
 ## Icons
 
 `native.icons` is one PNG, ideally 1024 x 1024. The packager makes everything
-else in pure Go:
+else:
 
 - `.icns` with PNG elements `ic07` to `ic10` (128 to 1024 pixels) and the
   retina and small variants.
@@ -126,11 +129,9 @@ from `bundle.macos.category` (`productivity` or a full
 and, for `deepLinks`, `CFBundleURLTypes`; for `fileAssociations`, `CFBundleDocumentTypes` and `UTExportedTypeDeclarations`
 ([Files](/docs/native/files/#file-associations)).
 
-**Signatures.** The Go linker signs `darwin/arm64` executables ad hoc, which is
-enough for Apple silicon to run them (checked: `LC_CODE_SIGNATURE` with the
-ad hoc flag). The `.app` as a whole has no `_CodeSignature`; that needs
-`codesign`, so run `krate native sign` on a Mac. A pure Go bundle signer is not
-implemented. See [Signing](/docs/native/signing/).
+**Signatures.** A release signs `darwin/arm64` executables ad hoc, which is enough
+for Apple silicon to run them. The `.app` as a whole has no `_CodeSignature`; that
+needs `codesign`, so run `krate native sign` on a Mac. See [Signing](/docs/native/signing/).
 
 ## Windows
 
@@ -192,35 +193,25 @@ runtime being present and on the message box above. The package targets Windows
 
 `--target windows/arm64` (and `linux/arm64`, `darwin/arm64`) builds and packages
 for ARM: the `.deb`/`.rpm` architecture, the MSIX `ProcessorArchitecture`, the
-AppImage `ARCH` and the Windows resource object follow the target. CI runs the
-packaging steps natively on `ubuntu-24.04-arm` and `windows-11-arm` as well as on
-x64 and Apple silicon. Bun and Deno publish no Windows on ARM builds, so a
+AppImage `ARCH` and the shell inside follow the target. Bun and Deno publish no Windows on ARM builds, so a
 Windows on ARM machine can use Node (or QuickJS) host code only.
 
 ### Icon and version resources
 
-An `.exe` shows its icon and version in Explorer only if they are linked in.
-`pkg.WindowsResources` writes a `.syso` object that the Go linker picks up:
-
-```go
-// in a build step
-err := pkg.WindowsResources(root, cfg, "rsrc_windows_amd64.syso")
-```
-
-Put `rsrc_windows_amd64.syso` (and `rsrc_windows_arm64.syso`) next to the
-`main.go` of the executable; the file name suffix keeps other platforms from
-linking it. It contains the icon (`RT_GROUP_ICON` and `RT_ICON`), the version
-information (`RT_VERSION`) and a manifest that turns on per-monitor DPI
-awareness, long paths and Common Controls v6. The release build calls it.
+The executable has the icon, the version information that Explorer shows, and a
+manifest that turns on per-monitor DPI awareness, long paths and Common Controls
+v6. `krate native build --release` writes them into the copy of the shell, on every
+system.
 
 ## Linux
 
-The `.deb` installs a single executable to `/usr/bin/<name>`. With support
-files (the shell layout) the executable and files go to `/usr/lib/<name>/` and
+The `.deb` installs a single executable to `/usr/bin/<name>`. With files beside it
+(a Go host, compiled host children, the shell layout) the executable and files go to `/usr/lib/<name>/` and
 `/usr/bin/<name>` is a symlink. It also installs
 `/usr/share/applications/<appId>.desktop` (with
 `MimeType=` entries for `deepLinks` and `fileAssociations`, plus
-`/usr/share/mime/packages/<appId>.xml` for the file types), hicolor icons and an
+`/usr/share/mime/packages/<appId>.xml` for the file types), the AppStream metainfo
+that software centers show, hicolor icons and an
 `md5sums` file. `Depends:` lists `libwebkit2gtk-4.1-0` and `libgtk-3-0`; the
 `.rpm` requires `webkit2gtk4.1` and `gtk3`. Check a `.deb` with
 `dpkg-deb --info` and `--contents`.

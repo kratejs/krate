@@ -14,7 +14,7 @@
  *
  * Needs built JS packages and dist-platform/ for this machine:
  *   node scripts/set-version.mjs 0.0.0-smoke.0
- *   KRATE_ONLY_PLATFORM=core-linux-x64 node scripts/build-platform-packages.mjs
+ *   node scripts/build-platform-packages.mjs core-linux-x64
  *   node scripts/smoke-install.mjs
  *
  * On Alpine it picks core-linux-x64-musl, as @krate/core does at run time.
@@ -27,7 +27,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { platforms } from './platform-package.mjs';
+import { platforms, shells } from './platform-package.mjs';
 import { releasePackages } from './release-packages.mjs';
 import { platformFor, spawnPlan } from './smoke-helpers.mjs';
 
@@ -116,7 +116,7 @@ function scaffoldRange(version) {
 // with ERESOLVE when a peer range does not accept this release, a manifest may
 // point at a file the tarball lacks, and the scaffolders must write this
 // release's version.
-function checkEveryPackage(work, tarballs, version, isRust) {
+function checkEveryPackage(work, tarballs, version) {
   const app = join(work, 'all');
   mkdirSync(app);
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'krate-smoke-all', version: '0.0.0', private: true, type: 'module' }, null, 2));
@@ -153,10 +153,8 @@ function checkEveryPackage(work, tarballs, version, isRust) {
   checkAdd(join(app, 'scaffold-app'), version);
   run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
-  if (!isRust) {
-    run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
-    krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
-  }
+  run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
+  krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
 }
 
 // Signs in to the dashboard as a person without JavaScript does: the server
@@ -246,7 +244,7 @@ async function main() {
   if (!target) fail(`no platform package for ${process.platform}-${process.arch}`);
   const platformDir = join(root, 'dist-platform', target.pkg);
   if (!existsSync(join(platformDir, 'bin', `krate${target.ext}`))) {
-    fail(`${platformDir} has no binary; run KRATE_ONLY_PLATFORM=${target.pkg} node scripts/build-platform-packages.mjs first`);
+    fail(`${platformDir} has no binary; run node scripts/build-platform-packages.mjs ${target.pkg} first`);
   }
 
   const version = JSON.parse(readFileSync(join(platformDir, 'package.json'), 'utf8')).version;
@@ -299,36 +297,35 @@ async function main() {
       }
       const direct = run(binary, ['version'], app);
       if (!direct.includes(version)) fail(`the binary reports ${direct.trim()}, expected ${version}`);
-      const isRust = direct.includes('(rust)');
 
-      // The shell sits next to the compiler, and the compiler finds it there.
-      const shell = join(app, 'node_modules', '@krate', target.pkg, 'bin', `krate-shell${target.ext}`);
-      if (!existsSync(shell)) fail(`${shell} is missing from the platform package`);
-      if (!isWindows) {
-        try {
-          accessSync(shell, constants.X_OK);
-        } catch {
-          fail(`${shell} was installed without the executable bit`);
+      // The shells sit next to the compiler, and the compiler finds them there.
+      for (const { name } of shells) {
+        const shell = join(app, 'node_modules', '@krate', target.pkg, 'bin', name + target.ext);
+        if (!existsSync(shell)) fail(`${shell} is missing from the platform package`);
+        if (!isWindows) {
+          try {
+            accessSync(shell, constants.X_OK);
+          } catch {
+            fail(`${shell} was installed without the executable bit`);
+          }
         }
-      }
-      let shellReport;
-      try {
-        shellReport = JSON.parse(run(shell, ['--doctor'], app));
-      } catch (err) {
-        fail(`krate-shell --doctor did not print JSON: ${err.message}`);
-      }
-      if (shellReport.schema !== 1) fail(`krate-shell --doctor reported schema ${shellReport.schema}`);
-      if (!isRust) {
-        const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
-        let found;
+        let report;
         try {
-          found = JSON.parse(doctor.stdout).items.find((i) => i.name === 'krate-shell');
+          report = JSON.parse(run(shell, ['--doctor'], app));
         } catch (err) {
-          fail(`krate native doctor --json did not print JSON: ${err.message}`);
+          fail(`${name} --doctor did not print JSON: ${err.message}`);
         }
-        // The webview may be absent on a CI runner; the shell lookup must not be.
-        if (found?.status !== 'ok') fail(`krate native doctor did not find the shell next to krate: ${JSON.stringify(found)}`);
+        if (report.schema !== 1) fail(`${name} --doctor reported schema ${report.schema}`);
       }
+      const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
+      let found;
+      try {
+        found = JSON.parse(doctor.stdout).items.find((i) => i.name === 'krate-shell');
+      } catch (err) {
+        fail(`krate native doctor --json did not print JSON: ${err.message}`);
+      }
+      // The webview may be absent on a CI runner; the shell lookup must not be.
+      if (found?.status !== 'ok') fail(`krate native doctor did not find the shell next to krate: ${JSON.stringify(found)}`);
 
       const viaNpx = run('npx', ['--no', 'krate', 'version'], app);
       if (!viaNpx.includes(version)) fail(`npx krate version printed ${viaNpx.trim()}, expected ${version}`);
@@ -349,8 +346,7 @@ async function main() {
       }
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
-    const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);
-    checkEveryPackage(work, [platformTarball, ...packed.values()], version, verCheck.includes('(rust)'));
+    checkEveryPackage(work, [platformTarball, ...packed.values()], version);
     console.log(`smoke-install: ${releasePackages.length} packages ok`);
   } finally {
     // Windows can hold a just-run executable for a moment; a leftover temp

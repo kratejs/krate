@@ -76,7 +76,26 @@ impl Cli {
 
     /// Loads the project's config and prints its warnings, or what is wrong.
     pub fn load(&self) -> Result<Project, ExitCode> {
-        let loaded = load_command(&self.invocation()).map_err(|msg| {
+        self.load_with(&self.invocation())
+    }
+
+    /// [`Self::load`] for a command whose first argument may be something
+    /// else than the project.
+    pub fn load_from(&self, dir: &str) -> Result<Project, ExitCode> {
+        let mut argv = vec![self.command().to_owned(), dir.to_owned()];
+        for (flag, value) in [
+            ("--config", &self.flags.config_path),
+            ("--mode", &self.flags.mode),
+        ] {
+            if !value.is_empty() {
+                argv.push(format!("{flag}={value}"));
+            }
+        }
+        self.load_with(&Invocation::from_process(argv))
+    }
+
+    fn load_with(&self, invocation: &Invocation) -> Result<Project, ExitCode> {
+        let loaded = load_command(invocation).map_err(|msg| {
             krate_diag::err!("{msg}");
             ExitCode::FAILURE
         })?;

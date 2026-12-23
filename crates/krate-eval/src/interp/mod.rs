@@ -133,6 +133,10 @@ pub struct Evaluator<'a, 's> {
     pub(crate) pending_reads: u32,
     /// Bindings that are unknown only because such data is.
     pub(crate) pending_bindings: FxHashSet<(ModuleId, SymbolId)>,
+    /// Initializers of module constants being evaluated.
+    loading: u32,
+    /// `globalThis`, with what the page's code put on it.
+    global_this: Option<Obj<'a>>,
 }
 
 /// One module of the realm.
@@ -141,7 +145,9 @@ pub(crate) struct ModuleRec<'a, 's> {
     /// Import specifiers to the modules they resolve to.
     pub(crate) links: FxHashMap<String, ModuleId>,
     cells: FxHashMap<link::Binding, Value<'a>>,
-    unsafe_exports: FxHashSet<link::Binding>,
+    /// Exports other modules may change: true when one may write to it,
+    /// false when it only calls a method that changes a collection.
+    unsafe_exports: FxHashMap<link::Binding, bool>,
     cyclic: bool,
     /// The module's exports, scanned on first use.
     pub(crate) exports: Option<Rc<crate::interp::link::Exports<'a>>>,
@@ -179,6 +185,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             no_env: false,
             pending_reads: 0,
             pending_bindings: FxHashSet::default(),
+            loading: 0,
+            global_this: None,
         };
         ev.add_module(semantic);
         ev
@@ -250,7 +258,7 @@ impl<'a, 's> Evaluator<'a, 's> {
             semantic,
             links: FxHashMap::default(),
             cells: FxHashMap::default(),
-            unsafe_exports: FxHashSet::default(),
+            unsafe_exports: FxHashMap::default(),
             cyclic: false,
             exports: None,
         });
@@ -1090,10 +1098,45 @@ impl<'a, 's> Evaluator<'a, 's> {
             Value::Intrinsic(i) => Value::Intrinsic(*i),
             Value::Object(o) => match self.own_lookup(o, key)? {
                 Some(slot) => return self.read_slot(slot, base),
+                // Anything else may have put it there.
+                None if self.is_global_this(base) => {
+                    return Ok(builtins::global(key.as_str()).unwrap_or(Value::Unknown));
+                }
                 None => o.proto(),
             },
         };
         self.get_from_proto(proto, key, base)
+    }
+
+    /// Whether the code that runs is a module's, which runs once.
+    pub fn loads_module(&self) -> bool {
+        self.loading > 0
+    }
+
+    /// The object `globalThis` names.
+    pub(crate) fn global_this(&mut self) -> Value<'a> {
+        if self.global_this.is_none() {
+            let object = self.alloc(ObjectKind::Ordinary, Value::Null);
+            self.global_this = Some(object);
+        }
+        Value::Object(self.global_this.clone().expect("just made"))
+    }
+
+    pub(crate) fn is_global_this(&self, v: &Value<'a>) -> bool {
+        matches!((v, &self.global_this), (Value::Object(o), Some(g)) if o.ptr_eq(g))
+    }
+
+    /// Whether `object.key` is a property of `globalThis` that nothing has
+    /// set yet: `globalThis.store ||= make()` makes it on a new page.
+    pub(crate) fn is_unset_global(&mut self, object: &Value<'a>, key: &JsStr<'a>) -> R<'a, bool> {
+        let Value::Object(o) = object else {
+            return Ok(false);
+        };
+        let name = key.as_str();
+        Ok(self.is_global_this(object)
+            && builtins::global(name).is_none()
+            && !builtins::browser_only_global(name)
+            && self.own_lookup(o, key)?.is_none())
     }
 
     fn get_from_proto(

@@ -18,6 +18,11 @@ members = [
   "crates/krate-dev",
   "crates/krate-tools",
   "crates/krate-native",
+  "crates/krate-native-embed",
+  "crates/krate-native-proto",
+  "crates/krate-native-platform",
+  "crates/krate-native-update",
+  "crates/krate-shell",
   "crates/krate-cli",
 ]
 
@@ -52,6 +57,11 @@ krate-serve = { path = "crates/krate-serve" }
 krate-dev = { path = "crates/krate-dev" }
 krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
+krate-native-embed = { path = "crates/krate-native-embed" }
+krate-native-proto = { path = "crates/krate-native-proto" }
+krate-native-platform = { path = "crates/krate-native-platform" }
+krate-native-update = { path = "crates/krate-native-update" }
+krate-shell = { path = "crates/krate-shell" }
 
 # oxc crates move together; keep every oxc_* on the same version.
 oxc_allocator = "0.163"
@@ -72,6 +82,21 @@ serde_json = "1"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# The shell of native apps, which every app has a copy of: small first. What
+# does the work, the engines in C, keeps its speed.
+[profile.shell]
+inherits = "release"
+lto = "fat"
+opt-level = "s"
+[profile.shell.package.libsqlite3-sys]
+opt-level = 2
+[profile.shell.package.rquickjs-sys]
+opt-level = 3
+[profile.shell.package.ring]
+opt-level = 3
+[profile.shell.package.zlib-rs]
+opt-level = 3
 
 # Image codecs run in tests and debug builds: unoptimized, an AVIF encode
 # takes minutes.
@@ -96,6 +121,9 @@ opt-level = 3
 [profile.dev.package.brotli]
 opt-level = 3
 [profile.dev.package.zlib-rs]
+opt-level = 3
+# Patches between programs sort all their bytes.
+[profile.dev.package.krate-native-update]
 opt-level = 3
 # Highlighting compiles hundreds of patterns.
 [profile.dev.package.regex-automata]

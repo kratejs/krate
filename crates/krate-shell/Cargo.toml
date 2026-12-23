@@ -1,0 +1,52 @@
+[package]
+name = "krate-shell"
+description = "The desktop shell that runs Krate Native apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["sqlite", "typescript"]
+# The areas db and kv.
+sqlite = ["dep:rusqlite"]
+# QuickJS, for TypeScript host code in the process of the shell.
+typescript = ["dep:rquickjs"]
+
+[dependencies]
+bytes = { version = "1", features = ["serde"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+krate-diag.workspace = true
+krate-native-embed.workspace = true
+krate-native-platform.workspace = true
+krate-native-proto.workspace = true
+krate-native-update.workspace = true
+ring = "0.17"
+rquickjs = { version = "0.15", optional = true }
+rusqlite = { version = "0.37", features = ["bundled", "limits"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "process", "signal", "sync", "time", "macros"] }
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

@@ -217,19 +217,69 @@ fn client_adopts_the_server_html_as_it_is() {
             .ok_or_else(|| format!("{page} step {step}: want out={out:?} kept={kept:?}\n{s:#}"))
     };
     for check in [
-        expect("cond/index.html", 0, "first no gone last 0 toggle back", &["first", "last"]),
-        expect("cond/index.html", 1, "first and yes count 1 last 1 toggle back", &["first", "last"]),
-        expect("keyed/index.html", 0, "C A B rotate insert remove", &["a", "b", "c"]),
-        expect("keyed/index.html", 1, "C A D rotate insert remove", &["a", "c"]),
-        expect("nested/index.html", 0, "g1 y z g2 w change", &["g1", "g1y", "g2"]),
-        expect("text/index.html", 0, "Hello Ada, you have 2 new messages. 22-4 0more frag 2 one two2 inc", &["p"]),
+        expect(
+            "cond/index.html",
+            0,
+            "first no gone last 0 toggle back",
+            &["first", "last"],
+        ),
+        expect(
+            "cond/index.html",
+            1,
+            "first and yes count 1 last 1 toggle back",
+            &["first", "last"],
+        ),
+        expect(
+            "keyed/index.html",
+            0,
+            "C A B rotate insert remove",
+            &["a", "b", "c"],
+        ),
+        expect(
+            "keyed/index.html",
+            1,
+            "C A D rotate insert remove",
+            &["a", "c"],
+        ),
+        expect(
+            "nested/index.html",
+            0,
+            "g1 y z g2 w change",
+            &["g1", "g1y", "g2"],
+        ),
+        expect(
+            "text/index.html",
+            0,
+            "Hello Ada, you have 2 new messages. 22-4 0more frag 2 one two2 inc",
+            &["p"],
+        ),
         // Show's branches are both a <p>: the server node is reused for the
         // new branch, as React keeps a same-type element; For's rows are
         // index-keyed, so the server <li>s are updated in place.
-        expect("showfor/index.html", 0, "open q r go", &["closed", "p", "q"]),
-        expect("components/index.html", 0, "a:1 b:1 later inc", &["rowa", "rowb"]),
-        expect("rows/index.html", 0, "count: 3 2 20 3 30 1 10 tail 2,3,1 go", &["d1", "d2", "t1", "t2"]),
-        expect("portal/index.html", 0, "before after 1 inc", &["after", "before", "modal"]),
+        expect(
+            "showfor/index.html",
+            0,
+            "open q r go",
+            &["closed", "p", "q"],
+        ),
+        expect(
+            "components/index.html",
+            0,
+            "a:1 b:1 later inc",
+            &["rowa", "rowb"],
+        ),
+        expect(
+            "rows/index.html",
+            0,
+            "count: 3 2 20 3 30 1 10 tail 2,3,1 go",
+            &["d1", "d2", "t1", "t2"],
+        ),
+        expect(
+            "portal/index.html",
+            0,
+            "before after 1 inc",
+            &["after", "before", "modal"],
+        ),
     ] {
         if let Err(e) = check {
             failures.push(e);
@@ -238,7 +288,10 @@ fn client_adopts_the_server_html_as_it_is() {
     // The portal content moved into its container is the server's node and
     // stays live.
     if v["portal/index.html"]["steps"][0]["ids"]["modal"] != "modal 1" {
-        failures.push(format!("portal content not updated: {:#}", v["portal/index.html"]));
+        failures.push(format!(
+            "portal content not updated: {:#}",
+            v["portal/index.html"]
+        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
@@ -270,7 +323,11 @@ fn inspector_markers_are_dev_only_and_keep_hydration() {
     let pages: Vec<String> = PAGES
         .iter()
         .map(|(p, _)| {
-            let name = std::path::Path::new(p).file_stem().unwrap().to_string_lossy().into_owned();
+            let name = std::path::Path::new(p)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             format!("{name}/index.html")
         })
         .collect();
@@ -280,12 +337,18 @@ fn inspector_markers_are_dev_only_and_keep_hydration() {
         .args(&pages)
         .output()
         .expect("node");
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     for page in &pages {
         let r = &v[page];
         assert!(
-            r["errors"] == serde_json::json!([]) && r["added"] == serde_json::json!([]) && r["removed"] == serde_json::json!([]),
+            r["errors"] == serde_json::json!([])
+                && r["added"] == serde_json::json!([])
+                && r["removed"] == serde_json::json!([]),
             "{page}: {r:#}"
         );
     }

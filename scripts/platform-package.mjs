@@ -11,14 +11,29 @@ export const repo = {
 };
 
 export const platforms = [
-  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', goos: 'windows', goarch: 'amd64', ext: '.exe' },
-  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', goos: 'windows', goarch: 'arm64', ext: '.exe' },
-  { pkg: 'core-linux-x64', os: 'linux', cpu: 'x64', goos: 'linux', goarch: 'amd64', ext: '' },
-  { pkg: 'core-linux-x64-musl', os: 'linux', cpu: 'x64', goos: 'linux', goarch: 'amd64', ext: '', musl: true },
-  { pkg: 'core-linux-arm64', os: 'linux', cpu: 'arm64', goos: 'linux', goarch: 'arm64', ext: '' },
-  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', goos: 'darwin', goarch: 'amd64', ext: '' },
-  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', goos: 'darwin', goarch: 'arm64', ext: '' },
+  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', rust: 'x86_64-pc-windows-msvc', ext: '.exe' },
+  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', rust: 'aarch64-pc-windows-msvc', ext: '.exe' },
+  { pkg: 'core-linux-x64', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-gnu', ext: '' },
+  { pkg: 'core-linux-x64-musl', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-musl', ext: '', musl: true },
+  { pkg: 'core-linux-arm64', os: 'linux', cpu: 'arm64', rust: 'aarch64-unknown-linux-gnu', ext: '' },
+  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', rust: 'x86_64-apple-darwin', ext: '' },
+  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', rust: 'aarch64-apple-darwin', ext: '' },
 ];
+
+/**
+ * The shells of Krate Native, by the cargo features each is built with. A
+ * release of an app takes the smallest one that has what the app needs; the
+ * names are those of `Parts` in crates/krate-native/src/app/shell.rs.
+ */
+export const shells = [
+  { name: 'krate-shell', features: ['typescript', 'sqlite'] },
+  { name: 'krate-shell-ts', features: ['typescript'] },
+  { name: 'krate-shell-db', features: ['sqlite'] },
+  { name: 'krate-shell-lean', features: [] },
+];
+
+/** Every program of a platform package, without its ending. */
+export const programs = ['krate', ...shells.map((s) => s.name)];
 
 /**
  * The package.json of one platform package.
@@ -35,15 +50,14 @@ export const platforms = [
  * other file as 0644 whatever its mode on disk, and a binary with no exec bit
  * fails with EACCES on every install outside Windows.
  *
- * The package holds two binaries side by side: krate, and krate-shell, the
- * prebuilt Krate Native shell. The compiler finds the shell by looking next to
- * its own executable, so both must stay in bin/.
+ * The package holds the compiler and the four shells side by side. The compiler
+ * finds a shell by looking next to its own executable, so all stay in bin/.
  */
 export function platformManifest(target, version) {
   return {
     name: `@krate/${target.pkg}`,
     version,
-    description: `The Krate compiler binary and the Krate Native shell (krate-shell) for ${target.os} ${target.cpu}${target.musl ? ' (musl)' : ''}.`,
+    description: `The Krate compiler binary and the Krate Native shells (krate-shell) for ${target.os} ${target.cpu}${target.musl ? ' (musl)' : ''}.`,
     license: 'Apache-2.0',
     os: [target.os],
     cpu: [target.cpu],
@@ -52,7 +66,7 @@ export function platformManifest(target, version) {
     bugs: { url: repo.bugs },
     keywords: ['krate', 'ssg', 'compiler', target.os, target.cpu],
     files: ['bin', 'NOTICE'],
-    publishConfig: { executableFiles: [`./bin/krate${target.ext}`, `./bin/krate-shell${target.ext}`] },
+    publishConfig: { executableFiles: programs.map((name) => `./bin/${name}${target.ext}`) },
   };
 }
 

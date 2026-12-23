@@ -24,6 +24,7 @@ fn page_with(imports: &str, setup: &str, markup: &str, live: &BTreeMap<String, L
         &source,
         &ImportFacts {
             live: live.clone(),
+            inert: BTreeMap::from([("plain".to_owned(), None)]),
             ..Default::default()
         },
     )
@@ -187,10 +188,10 @@ fn reads_are_live_through_imports() {
             "$$dyn(() => everything[0].state)",
             "$$dyn(() => other.error)",
             "$$dyn(() => third.loading)",
-            "$$dyn(() => q.loading)",
+            "$$dyn(() => q().loading)",
             "().error)",
+            "$$dyn(() => q().name)",
             ", p.state, ",
-            ", q.name, ",
         ],
     );
 }
@@ -225,8 +226,8 @@ fn the_current_route_is_live() {
 }
 
 #[test]
-fn other_property_reads_stay_static() {
-    let src = "import config from './config';\nimport { getThing } from './thing';\nconst local = { loading: false, state: 'x' };\nexport default function Page() {\nconst t = getThing(); const o = { state: 'NY', error: null }; const [a] = getThing();\nreturn <p title={t.state}>{t.loading}{o.state}{local.loading}{config.error}{a.state}{['a'].map((x) => <i>{x.state}</i>)}</p>;\n}";
+fn reads_of_data_stay_static() {
+    let src = "function getThing() { return [{ state: 'on' }]; }\nconst config = { error: 'none' };\nconst local = { loading: false, state: 'x' };\nexport default function Page() {\nconst t = getThing(); const o = { state: 'NY', error: null }; const [a] = getThing();\nreturn <p title={t.state}>{t.loading}{o.state}{local.loading}{config.error}{a.state}{['a'].map((x) => <i>{x.state}</i>)}</p>;\n}";
     let code = flat(&compile_module("page.tsx", src).unwrap().code);
     for never in ["dyn(", "cond(", "krateDerived", "() => t.", "() => o."] {
         assert!(!code.contains(never), "`{never}` in\n{code}");

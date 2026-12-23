@@ -89,12 +89,9 @@ export default function Home() {
     assert_eq!(out.pages.len(), 1);
     let html = read(&cfg.out_dir, "index.html");
     let body = root_html(&html);
-    let class = krate_css::process_module(
-        "src/pages/Card.module.css",
-        ".card { color: red; }",
-    )
-    .1["card"]
-        .clone();
+    let class =
+        krate_css::process_module("src/pages/Card.module.css", ".card { color: red; }").1["card"]
+            .clone();
     assert_eq!(
         body,
         format!(
@@ -147,10 +144,7 @@ export default function P() {{
         link_package(
             &root,
             name,
-            &krate_diag::paths::canonicalize(repo()
-                .join(base)
-                .join("node_modules")
-                .join(name))
+            &krate_diag::paths::canonicalize(repo().join(base).join("node_modules").join(name))
                 .unwrap(),
         );
     }
@@ -691,7 +685,12 @@ fn client_pages_cannot_import_runtime_components() {
         .collect();
     assert_eq!(rule.len(), 1, "{:#?}", out.diagnostics);
     assert!(
-        rule[0].file.replace('\\', "/").ends_with("src/pages/index.tsx") && rule[0].line == 1 && !rule[0].is_warning(),
+        rule[0]
+            .file
+            .replace('\\', "/")
+            .ends_with("src/pages/index.tsx")
+            && rule[0].line == 1
+            && !rule[0].is_warning(),
         "{rule:#?}"
     );
     let routes: Vec<&str> = out.pages.iter().map(|p| p.route.as_str()).collect();
@@ -1064,7 +1063,10 @@ export default function O() { return <main><Tabs><Trigger value="a">A</Trigger><
     let out = build(&config(&root)).expect("the other pages build");
     let errs: Vec<_> = out.diagnostics.iter().filter(|d| !d.is_warning()).collect();
     assert_eq!(errs.len(), 2, "{errs:#?}");
-    let bad = errs.iter().find(|d| d.file.ends_with("bad.tsx")).expect("bad");
+    let bad = errs
+        .iter()
+        .find(|d| d.file.ends_with("bad.tsx"))
+        .expect("bad");
     assert_eq!((bad.line, bad.col), (5, 3));
     assert!(
         bad.message.starts_with("createCSS* in Bad:5: the state is assigned to a variable")
@@ -1072,7 +1074,10 @@ export default function O() { return <main><Tabs><Trigger value="a">A</Trigger><
         "{}",
         bad.message
     );
-    let unbound = errs.iter().find(|d| d.file.ends_with("tabs.tsx")).expect("unbound");
+    let unbound = errs
+        .iter()
+        .find(|d| d.file.ends_with("tabs.tsx"))
+        .expect("unbound");
     assert_eq!(unbound.line, 10, "{unbound:#?}");
     assert_eq!(
         unbound.message,
@@ -1123,7 +1128,11 @@ export default function P() {
         .iter()
         .filter(|d| d.code.as_str().starts_with("KR83"))
         .map(|d| {
-            let file = std::path::Path::new(&d.file).file_name().unwrap().to_string_lossy().into_owned();
+            let file = std::path::Path::new(&d.file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             format!("{} {file}:{}:{} {}", d.code, d.line, d.col, d.message)
         })
         .collect();
@@ -1131,7 +1140,7 @@ export default function P() {
         got,
         [
             "KR8320 index.tsx:3:66 <T> is an element type held in a variable the build cannot resolve to one tag",
-            "KR8352 index.tsx:11:16 cannot evaluate <Card> at build time: property of unknown value (in its render); the page has only the part the build could render",
+            "KR8352 index.tsx:11:16 cannot evaluate <Card> at build time: call of unknown function (in its render); the page has only the part the build could render",
             "KR8321 index.tsx:11:60 <ns.Missing> does not resolve to a component",
         ],
         "{:#?}",

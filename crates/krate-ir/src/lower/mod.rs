@@ -680,9 +680,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let cells = self.alloc.alloc_slice_copy(&cells);
         let mut server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
         self.discard_ambiguous_ids(&mut server_ids);
-        let (css_scopes, mut diagnostics) = {
+        let (reads_signals, css_scopes, mut diagnostics) = {
             let mut host = self.host.borrow_mut();
             (
+                host.signal_read,
                 std::mem::take(&mut host.css_scopes),
                 std::mem::take(&mut host.diagnostics),
             )
@@ -695,6 +696,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             slot_count: self.next_slot,
             unsupported: self.unsupported,
             unresolved: self.unresolved,
+            reads_signals,
             examines_params: self.evaluator.examined_stand_in(),
             left_out: self
                 .left_out
@@ -1109,11 +1111,12 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             props: call.prop_deps,
             spread: call.spread_deps,
         });
-        let (prev, prev_ids) = {
+        let (prev, prev_ids, signal_read) = {
             let mut host = self.host.borrow_mut();
             (
                 host.current.replace(id),
                 std::mem::take(&mut host.local_ids),
+                host.signal_read,
             )
         };
 
@@ -1236,6 +1239,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             }
             host.current = prev;
             host.local_ids = prev_ids;
+            // The server renders it.
+            if boundary_kind == Some(BoundaryKind::Runtime) {
+                host.signal_read = signal_read;
+            }
         }
         if partial && let Some(component) = comp {
             self.unknown_regions.push((m, component.function.span()));

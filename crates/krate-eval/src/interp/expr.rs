@@ -281,6 +281,9 @@ impl<'a> Evaluator<'a, '_> {
                 if id.name == "process" {
                     self.env_reads.insert((self.cur, id.span.start));
                 }
+                if id.name == "globalThis" {
+                    return Ok(self.global_this());
+                }
                 Ok(builtins::global(id.name.as_str()).unwrap_or(Value::Unknown))
             }
         }
@@ -947,7 +950,15 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(v)
             }
             op if op.is_logical() => {
-                let cur = self.read_place(&place, env)?;
+                let unset = match &place {
+                    Place::Property(object, key) => self.is_unset_global(object, key)?,
+                    Place::Symbol(_) => false,
+                };
+                let cur = if unset {
+                    Value::Undefined
+                } else {
+                    self.read_place(&place, env)?
+                };
                 let assign = match op {
                     AssignmentOperator::LogicalAnd => self.to_boolean(&cur)?,
                     AssignmentOperator::LogicalOr => !self.to_boolean(&cur)?,

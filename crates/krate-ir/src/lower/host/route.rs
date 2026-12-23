@@ -158,14 +158,16 @@ pub(super) fn value<'a>(
         RouteHook::Params => params_object(cx, route)?,
         RouteHook::SearchParams => {
             // The query is a request value: a static page has none.
-            let get = cx.host_function(Rc::new(Getter { value: Value::Null }));
+            let get = cx.host_function(Rc::new(Getter { value: Value::Null, signal: None }));
             let all = cx.array(Vec::new())?;
-            let get_all = cx.host_function(Rc::new(Getter { value: all }));
+            let get_all = cx.host_function(Rc::new(Getter { value: all, signal: None }));
             let has = cx.host_function(Rc::new(Getter {
                 value: Value::Bool(false),
+                signal: None,
             }));
             let to_string = cx.host_function(Rc::new(Getter {
                 value: Value::str(""),
+                signal: None,
             }));
             cx.object(vec![
                 ("get".into(), get),

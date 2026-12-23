@@ -352,7 +352,7 @@ impl<'a> Lower<'a, '_> {
                 .arguments
                 .iter()
                 .filter_map(|a| a.as_expression())
-                .all(|a| is_function(a.without_parentheses()) || !self.is_dynamic(a))
+                .all(|a| is_function(a.without_parentheses()) || !self.follows_state(a))
                 .then_some(Creates::Memo),
             Some(creates) => Some(creates),
             None => {

@@ -116,6 +116,36 @@ pub struct BundleRequest {
     /// What else the transform's output depends on, for the bundle cache
     /// (the app's scope class numbering).
     pub transform_key: String,
+    /// The bundle is a script for a JavaScript runtime of its own, as the host
+    /// code of a native app is. The output then has source maps, and tells the
+    /// module graph.
+    pub script: Option<ScriptOptions>,
+}
+
+/// What a script is to its runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScriptForm {
+    #[default]
+    Module,
+    /// One call of a function, which leaves nothing in the global scope.
+    Enclosed,
+    /// The script of a Node program in one file, which is not a module.
+    CommonJs,
+}
+
+/// What only a bundle for a JavaScript runtime of its own needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptOptions {
+    pub form: ScriptForm,
+    /// The version of the language, as `es2020`.
+    pub target: String,
+    /// The conditions of package exports, in place of the platform's.
+    pub conditions: Vec<String>,
+    /// The fields of a package that name its module, or none for those of the
+    /// platform.
+    pub main_fields: Option<Vec<String>>,
+    /// Put before the code.
+    pub banner: String,
 }
 
 impl BundleRequest {
@@ -141,6 +171,7 @@ impl BundleRequest {
             asset_names: "assets/[name]-[hash][extname]".into(),
             single_file: false,
             transform_key: String::new(),
+            script: None,
         }
     }
 }
@@ -229,6 +260,10 @@ pub struct BundleOutput {
     /// The environment variables a browser bundle's project modules read in
     /// the code that is in it ("" for a read of the whole object).
     pub env_reads: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// For a script ([`ScriptOptions`]): each module and what it imports, by
+    /// module id, or by specifier for what is left external.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graph: BTreeMap<String, Vec<String>>,
     pub warnings: Vec<Diagnostic>,
 }
 

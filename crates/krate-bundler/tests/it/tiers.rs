@@ -15,15 +15,12 @@ use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
 fn preact() -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("examples/node_modules/preact"))
+    krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact"))
         .expect("preact in examples/node_modules (pnpm install)")
 }
 
@@ -317,6 +314,57 @@ export default function Page() {
         );
         assert_clean(&r);
     }
+}
+
+/// An island in a list row takes its props from the row, and one in a
+/// condition from what the condition guards: when the row or the content goes,
+/// its props are not read once more.
+#[test]
+fn an_island_that_goes_does_not_read_its_props_again() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-dropped");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createMemo, createSignal } from '@krate/runtime';
+import { Badge } from 'fake-lib';
+export default function Page() {
+  const [n, setN] = createSignal(3);
+  const [user, setUser] = createSignal<{ name: string } | null>({ name: 'ann' });
+  const rows = createMemo(() => ['a', 'b', 'c'].slice(3 - n()));
+  return (
+    <main>
+      <ul>{rows().map((r, i) => <li key={r}><Badge label={i > 0 ? rows()[i - 1].toUpperCase() + r : r} /></li>)}</ul>
+      <p>{user() ? <Badge label={user()!.name} /> : null}</p>
+      <button id="less" onClick={() => { setUser(null); setN(1); }}>less</button>
+      <button id="more" onClick={() => { setUser({ name: 'bob' }); setN(3); }}>more</button>
+    </main>
+  );
+}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let Some(b) = browser() else {
+        return;
+    };
+    let mut steps = vec![serde_json::json!({ "text": "ul", "is": "aAbBc" })];
+    for _ in 0..2 {
+        steps.extend([
+            serde_json::json!({ "click": "#less" }),
+            serde_json::json!({ "text": "ul", "is": "c" }),
+            serde_json::json!({ "text": "p", "is": "" }),
+            serde_json::json!({ "click": "#more" }),
+            serde_json::json!({ "text": "ul", "is": "aAbBc" }),
+            serde_json::json!({ "text": "p", "is": "bob" }),
+        ]);
+    }
+    let r = smoke(
+        &cfg,
+        &b,
+        serde_json::json!([{ "path": "/", "steps": steps }]),
+    );
+    assert_clean(&r);
 }
 
 /// Preact numbers useId() from P0-0 in every root: each island root takes

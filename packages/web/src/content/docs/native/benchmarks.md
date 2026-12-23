@@ -11,6 +11,10 @@ description: Krate Native against Electron and Tauri on one small app - cold sta
 > shared developer machine (see [Caveats](#caveats)). Read them as a first data
 > point, not as a verdict.
 
+> **Numbers of the Go version.** Everything measured on this page was measured with
+> the shell of the Go version. Missing: the same table for this version. The harness
+> still builds its Krate app with the Go compiler.
+
 The same small app is built three ways: a Krate Native app (TSX page plus a Go
 host function), an Electron app (the same page as HTML and JavaScript,
 `contextIsolation` on, a preload script exposing two functions) and a Tauri v2
@@ -28,8 +32,8 @@ not install it.
 | Installer size | The files each tool produces for a user to download: `deb` and AppImage on Linux, `dmg` on macOS, an NSIS installer on Windows. |
 | On-disk size | The app as installed, without the installer: the release directory (Krate), the unpacked app directory (Electron), the release binary or `.app` bundle (Tauri). |
 
-Memory numbers come from `packages/native/memstat`, the code behind
-`krate native profile --memory`, through the small `krate-memtree` command, so
+Memory numbers come from `packages/native/memstat`, which reads what
+`krate native profile --memory` reads, through the small `krate-memtree` command, so
 all three apps are read the same way:
 
 | OS | Number | Notes |
@@ -60,7 +64,7 @@ Windows target); CI builds and measures it.
 
 What this does and does not say:
 
-- **Size** is the clear result. The Krate release executable is the Go shell with
+- **Size** is the clear result. The Krate release executable was the Go shell with
   the app embedded; the system's WebKitGTK is a package dependency, not part of
   the download. Electron ships Chromium. Tauri also uses the system webview, and
   on Windows and macOS so does Krate (WebView2 and WKWebView are part of or

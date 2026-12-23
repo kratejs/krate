@@ -122,8 +122,7 @@ App-wide decisions are stored in `permissions.json` in the app data directory
 (mode 0600); decisions for a view live as long as the view. A corrupt file is
 ignored.
 
-In Go host code (linked into the shell, or in the Go host child, which reaches
-the shell over its socket):
+In Go host code, which reaches the shell over its socket:
 
 ```go
 import "github.com/kratejs/krate/packages/native/sdk/media"
@@ -221,12 +220,12 @@ Real devices are not available in CI, so:
 - **Linux**: set `KRATE_NATIVE_MOCK_CAPTURE=1` and WebKitGTK uses its mock
   capture devices (`enable-mock-capture-devices`); they need the GStreamer base
   plugins (`libgstapp`, `libgstvideotestsrc`) that `libwebkit2gtk` depends on.
-  `TestGUIPermission*` in `platform/linux` and `TestNativeE2EMediaGUI` use it.
+  The `permissions` scenarios of `krate-native-platform` use it.
 - **Windows**: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--use-fake-device-for-media-stream`
-  gives Chromium fake devices. `TestGUIPermission*` in `platform/windows` use it.
+  gives Chromium fake devices. The same scenarios use it.
 - **macOS**: a runner has no camera, so WebKit rejects `getUserMedia` before it
-  asks the app. `TestGUIPermissionDelegate` calls the delegate methods of the
-  real web view with blocks of its own, as WebKit does.
+  asks the app. The test calls the delegate methods of the real web view itself,
+  as WebKit does.
 - In UI tests `@krate/app/testing` and `createFakeHost` serve the
   `krate/media.*` ids.
 

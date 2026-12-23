@@ -122,6 +122,8 @@ pub struct DevOptions {
     pub restarted: Option<(String, Instant)>,
     /// `--mode`: which .env files apply.
     pub env_mode: Option<String>,
+    /// The site is the UI of a desktop app.
+    pub native: Option<Native>,
 }
 
 impl DevOptions {
@@ -143,6 +145,7 @@ impl DevOptions {
             check_config: None,
             restarted: None,
             env_mode: None,
+            native: None,
         }
     }
 }
@@ -218,6 +221,55 @@ impl ConfigSnapshot {
     }
 }
 
+/// What the UI of a desktop app needs of the dev server.
+#[derive(Clone)]
+pub struct Native {
+    /// What the UI is built from in the place of files with host code.
+    pub overlays: Arc<krate_build::overlay::Overlays>,
+    /// Called with changed files before any page is built from them.
+    pub host: Arc<dyn HostChanges>,
+}
+
+/// Follows the edits of host code.
+pub trait HostChanges: Send + Sync {
+    /// Brings the host code up to date and gives the files that are changes
+    /// for the UI, or what is wrong. Runs on a thread that may block.
+    fn changed(
+        &self,
+        batch: &watch::Batch,
+        hub: &hub::Hub,
+    ) -> Result<BTreeSet<PathBuf>, Vec<krate_diag::Diagnostic>>;
+}
+
+/// The error of host code in the tabs.
+const HOST: &str = "host";
+
+/// Lets the host code of an app follow a batch, which has the changes of the
+/// UI afterwards. False when it is broken: its last state keeps running, with
+/// the error in every window.
+async fn host_changed(native: &Native, inner: &Arc<site::Inner>, batch: &mut watch::Batch) -> bool {
+    let (host, hub, given) = (native.host.clone(), inner.hub.clone(), batch.clone());
+    let started = Instant::now();
+    let done = tokio::task::spawn_blocking(move || host.changed(&given, &hub)).await;
+    match done {
+        Ok(Ok(paths)) => {
+            batch.paths = paths;
+            if inner.hub.has_server_error(HOST) {
+                inner.hub.clear_server_error(HOST);
+                // Takes the error away in every window. No route has this
+                // name, so none of them loads again.
+                inner.hub.reload(Some(vec!["/__krate_clear".into()]), false);
+            }
+            true
+        }
+        Ok(Err(errors)) => {
+            inner.api_errors(HOST, "Host code", &errors, started.elapsed());
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Runs the dev server until `shutdown` resolves or a restart is needed.
 pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
     let t0 = Instant::now();
@@ -241,6 +293,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     builder.dev_mode = true;
     builder.env_mode = opts.env_mode.clone();
     builder.verbose = opts.verbose;
+    builder.overlays = opts.native.as_ref().map(|n| n.overlays.clone());
     let session = Arc::new(
         DevSession::open(builder, out.clone())
             .map_err(|d| krate_diag::report::for_terminal(&root, &d))?,
@@ -483,17 +536,22 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let api_dir = krate_diag::paths::native(root.join("src/api"));
     let config = opts.config.clone();
     let started_with = opts.snapshot.clone();
+    let native = opts.native.clone();
     let changes = tokio::spawn(async move {
         let mut broken_settings: Option<String> = None;
-        while let Some(batch) = rx.recv().await {
+        // The edits that wait for host code to be repaired.
+        let mut held = BTreeSet::new();
+        while let Some(mut batch) = rx.recv().await {
             if inner.verbose {
                 krate_diag::outln!("  changed: {:?}", batch.paths);
             }
             // A Go API source: the host is compiled again and restarted.
-            if batch
-                .paths
-                .iter()
-                .any(|p| p.extension().is_some_and(|e| e == "go"))
+            // In an app it is host code, which is no API.
+            if native.is_none()
+                && batch
+                    .paths
+                    .iter()
+                    .any(|p| p.extension().is_some_and(|e| e == "go"))
             {
                 inner.go_changed().await;
             }
@@ -522,6 +580,17 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 // A broken edit was undone: the settings are those in use.
                 if let Some(name) = broken_settings.take() {
                     inner.settings_repaired(&name);
+                    continue;
+                }
+            }
+            if let Some(native) = &native {
+                batch.paths.append(&mut held);
+                let all = batch.paths.clone();
+                if !host_changed(native, &inner, &mut batch).await {
+                    held = all;
+                    continue;
+                }
+                if batch.paths.is_empty() && !batch.rescan {
                     continue;
                 }
             }

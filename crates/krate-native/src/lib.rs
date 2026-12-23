@@ -1,23 +1,29 @@
-//! Direct OS desktop runtime (macOS AppKit/WebKit via objc2, Linux GTK4/WebKit6,
-//! Windows Win32/WebView2 via windows + webview2-com), custom URI scheme,
-//! signal burst flushing, multi-view layout, and updater.
+//! The `krate native` commands: from the source of a project to a desktop app.
+//!
+//! The design is in DESIGN.md. This crate knows nothing of windows: what it
+//! makes is a directory that the shell of `krate-shell` runs.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Platform {
-    Darwin,
-    Linux,
-    Windows,
-    Other,
-}
+pub mod app;
+pub mod capability;
+mod code;
+pub mod dev;
+pub mod doctor;
+pub mod features;
+pub mod go;
+pub mod host;
+pub mod lean;
+pub mod memory;
+pub mod package;
+pub mod placement;
+pub mod project;
+pub mod release;
+mod runtime;
+pub mod scaffold;
+mod sites;
+mod step;
+pub mod target;
+pub mod testing;
 
-pub fn current_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::Darwin
-    } else if cfg!(target_os = "linux") {
-        Platform::Linux
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else {
-        Platform::Other
-    }
-}
+pub use code::Code;
+pub use placement::{HostFunc, HostModule, Placement, Source};
+pub use project::Project;

@@ -27,8 +27,10 @@ import {
   insertAt,
   krateAttachRef,
   krateContextGetter,
+  krateDerived,
   krateEventRoot,
   krateGetOwner,
+  krateHosted,
   krateList,
   krateLookup,
   krateMountFields,
@@ -268,8 +270,6 @@ function region(read, build) {
     let prev;
     // A read that suspends re-runs once its promise settles.
     const [retry, setRetry] = createSignal(0);
-    // A dynamic helper can guard nested JSX just like a conditional.
-    // Both must dispose their descendants before those read cleared props.
     const dispose = krateBranchEffect(() => {
       retry();
       let v;
@@ -321,9 +321,7 @@ export function dyn(fn) {
 
 // A region that re-renders only when the branch `pick` selects changes.
 function select(pick, build) {
-  // The region already skips equal selections. Subscribe it directly so
-  // the outer guard disposes its children before they read cleared data.
-  // A separate memo queues that disposal a flush pass too late.
+  // The region already skips equal selections, so this needs no memo.
   const r = region(pick, build);
   r.__read = () => build(pick());
   return r;
@@ -506,6 +504,7 @@ function isSuspend(err) {
 }
 
 function placeholder(thenable, retry, owner) {
+  retry = krateHosted(retry);
   const marker = document.createComment('');
   const boundary = krateLookup(SUSPENSE, owner);
   let disposed = false;
@@ -627,6 +626,31 @@ export function once(obj, key, fn) {
   if (!m) onceCache.set(obj, (m = new Map()));
   if (!m.has(key)) m.set(key, fn());
   return m.get(key);
+}
+
+// Whether a value was made for its caller: a function, an instance, or an
+// object that holds functions or getters.
+const isMade = (v) => {
+  if (typeof v === 'function') return true;
+  if (!v || typeof v !== 'object' || [Array, Date, Map, Set].some((t) => v instanceof t)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return !!proto && proto !== Object.prototype;
+};
+
+/**
+ * What a call the compiler cannot see through gives, as a getter: something
+ * it made is kept, data is read again when what the call read changes.
+ */
+export function now(read) {
+  const get = krateDerived(read);
+  const v = untrack(get);
+  const parts = v && typeof v === 'object' ? Object.values(Object.getOwnPropertyDescriptors(v)) : [];
+  return isMade(v) || parts.some((p) => p.get || isMade(p.value)) ? () => v : get;
+}
+
+/** A prop such a call gives, read first when the component does. */
+export function nowProp(obj, key, read) {
+  return once(obj, key, () => now(read))();
 }
 
 /** The props of `src` except `omit`, read live (`{ a, ...rest }`). */
@@ -1170,7 +1194,7 @@ function suspenseBoundary(fallback, content) {
     let loads = false;
     krateProvide(SUSPENSE, { suspend: (t) => early.push(t), load: (t) => (loads = !!early.push(t)) }, inner);
     let fallbackOwner;
-    const showFallback = (adopt) => {
+    const showFallback = krateHosted((adopt) => {
       fallbackOwner = withOwner(owner, () => krateWithOwner(() => {})).owner;
       const before = adopt ? s : e.previousSibling;
       withOwner(fallbackOwner, () => {
@@ -1184,7 +1208,7 @@ function suspenseBoundary(fallback, content) {
       const nodes = [];
       for (let n = before.nextSibling; n && n !== e; n = n.nextSibling) nodes.push(n);
       return nodes;
-    };
+    });
     krateTrackNode(s, () => { if (fallbackOwner) krateUnmount(fallbackOwner); });
     const body = document.createDocumentFragment();
     // A copy of the server content, shown if the client's render of it
@@ -1573,8 +1597,25 @@ function iconTag(props, find) {
     attrs.dangerouslySetInnerHTML = { __html: asset[1] };
     return h('svg', attrs);
   };
+  // The server's icon stays until another one, or another size, shows. An
+  // empty span stands for one the build did not know.
+  const bind = (el) => {
+    let shown;
+    const dispose = createEffect(() => {
+      const next = withDOM(make);
+      if (shown ? !next.isEqualNode(shown) : next.localName === 'svg' && el.localName !== 'svg') {
+        el.replaceWith(next);
+        el = next;
+        // The first run ends before there is a dispose: tracked below.
+        if (shown) krateTrackNode(el, dispose);
+      }
+      shown = next;
+    });
+    krateTrackNode(el, dispose);
+  };
+  const plain = !Object.keys(props).some((key) => key === 'ref' || /^on[A-Z]/.test(key));
   return builtTag(props, 'svg', hasBindings(props) ? () => dyn(() => withDOM(make)) : make,
-    undefined, () => find(props.name));
+    plain ? bind : undefined, () => find(props.name));
 }
 
 // An <Icon> whose names are written on it: the build puts the sanitized SVG

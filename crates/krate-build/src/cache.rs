@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::content::{ContentProvider, Reads};
 use crate::images::{Images, Job};
 use crate::markdown::MarkdownEnv;
+use crate::overlay::Overlays;
 use crate::packs::{Object, Packs, Segments};
 
 /// Bump when the record format or what records mean changes.
@@ -94,6 +95,7 @@ pub struct DiskCache {
     content: Option<Arc<ContentProvider>>,
     images: Arc<Images>,
     markdown: Arc<MarkdownEnv>,
+    overlays: Option<Arc<Overlays>>,
     builtin_inputs: Mutex<BTreeMap<String, BTreeSet<String>>>,
     stats: Mutex<Stats>,
     /// Build state outside the page's inputs that its record depends on
@@ -142,6 +144,7 @@ impl DiskCache {
         content: Option<Arc<ContentProvider>>,
         images: Arc<Images>,
         markdown: Arc<MarkdownEnv>,
+        overlays: Option<Arc<Overlays>>,
     ) -> Self {
         let dir = root.join(".krate/cache/build");
         let mut previous = std::fs::read(dir.join("index.json"))
@@ -180,6 +183,7 @@ impl DiskCache {
             content,
             images,
             markdown,
+            overlays,
             builtin_inputs: Mutex::default(),
             stats: Mutex::default(),
             page_salt: Mutex::default(),
@@ -194,7 +198,8 @@ impl DiskCache {
         if let Some(d) = self.digests.lock().expect("digests").get(path) {
             return d.clone();
         }
-        let d = file_digest(path);
+        let text = self.overlays.as_ref().and_then(|o| o.get(path));
+        let d = text.map_or_else(|| file_digest(path), |t| Some(digest_str(&t)));
         self.digests
             .lock()
             .expect("digests")
@@ -575,8 +580,16 @@ mod tests {
             Arc::new(krate_highlight::Registry::new()),
             None,
         ));
-        let open =
-            |id: &str| DiskCache::open(root, id.into(), None, images.clone(), markdown.clone());
+        let open = |id: &str| {
+            DiskCache::open(
+                root,
+                id.into(),
+                None,
+                images.clone(),
+                markdown.clone(),
+                None,
+            )
+        };
         let keep = |cache: &DiskCache, text: &str| {
             let object = cache.packs.put(text.as_bytes()).unwrap();
             let index = &mut cache.current.lock().unwrap().modules;

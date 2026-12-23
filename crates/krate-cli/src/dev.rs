@@ -195,15 +195,15 @@ pub fn run(cli: &Cli) -> ExitCode {
 
 /// The shortcuts of a running server.
 #[derive(Default)]
-struct Pressed {
-    restart: tokio::sync::Notify,
-    quit: tokio::sync::Notify,
-    url: std::sync::Mutex<String>,
+pub(crate) struct Pressed {
+    pub restart: tokio::sync::Notify,
+    pub quit: tokio::sync::Notify,
+    pub url: std::sync::Mutex<String>,
 }
 
 impl Pressed {
     /// Reads keys from now on; false where the terminal has none.
-    fn listen(this: &Arc<Self>) -> bool {
+    pub fn listen(this: &Arc<Self>) -> bool {
         let Some(mut keys) = term::keys() else {
             return false;
         };
@@ -237,7 +237,7 @@ impl Pressed {
 
 /// Waits until a file that restarts the server differs from the snapshot;
 /// false when the server is asked to stop.
-async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
+pub(crate) async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
     let differs = async {
         while before.changes(&ConfigSnapshot::capture(root)).is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;

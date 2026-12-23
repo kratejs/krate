@@ -119,6 +119,9 @@ pub fn request_key(req: &BundleRequest) -> String {
         feed_str(&mut h, u);
     }
     feed_str(&mut h, &req.transform_key);
+    if let Some(script) = &req.script {
+        feed_str(&mut h, &format!("{script:?}"));
+    }
     let digest = h.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for b in digest {

@@ -477,6 +477,11 @@ impl Hub {
         self.state.lock().expect("hub").server_errors.remove(source);
     }
 
+    pub fn has_server_error(&self, source: &str) -> bool {
+        let state = self.state.lock().expect("hub");
+        state.server_errors.contains_key(source)
+    }
+
     pub fn server_errors(&self) -> Vec<serde_json::Value> {
         self.state
             .lock()

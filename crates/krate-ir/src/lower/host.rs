@@ -130,6 +130,8 @@ pub(crate) struct HostState<'a> {
     pub loading_reads: Vec<(usize, Span)>,
     /// All of them: what they leave out of the page is not reported.
     pub pending_reads: rustc_hash::FxHashSet<(usize, Span)>,
+    /// Whether what the browser renders called the getter of a signal.
+    pub signal_read: bool,
     /// The page's route, for the router hooks (None: unknown, a dynamic
     /// route's template or a status page).
     pub route: Option<crate::lower::PageRoute>,
@@ -213,6 +215,26 @@ impl<'a> ApiFn<'a> {
         self.state
             .borrow_mut()
             .cell(self.module, cx.span(), kind, initial, self.alloc)
+    }
+
+    /// The getter of a signal.
+    fn signal(&self, value: Value<'a>) -> Getter<'a> {
+        Getter {
+            value,
+            signal: Some(self.state.clone()),
+        }
+    }
+
+    /// Calls `f` where what it reads does not make its caller follow it.
+    fn unread(
+        &self,
+        cx: &mut HostCall<'a, '_, '_>,
+        f: &Value<'a>,
+    ) -> Result<Value<'a>, Abort<'a>> {
+        let read = self.state.borrow().signal_read;
+        let v = cx.call(f, Value::Undefined, &[]);
+        self.state.borrow_mut().signal_read = read;
+        v
     }
 
     fn setter(&self, cx: &mut HostCall<'a, '_, '_>) -> Value<'a> {
@@ -361,7 +383,7 @@ impl<'a> ApiFn<'a> {
                 let value = if ready { initial } else { Value::Undefined };
                 self.cell(cx, CellKind::Store, &value);
                 let read = if ready {
-                    cx.host_function(Rc::new(Getter { value }))
+                    cx.host_function(Rc::new(self.signal(value)))
                 } else {
                     cx.host_function(Rc::new(LoadingGetter {
                         state: self.state.clone(),
@@ -390,7 +412,7 @@ impl<'a> ApiFn<'a> {
                     arg(args, 1)
                 };
                 self.cell(cx, CellKind::Reducer, &v);
-                let get = cx.host_function(Rc::new(Getter { value: v }));
+                let get = cx.host_function(Rc::new(self.signal(v)));
                 let dispatch = self.setter(cx);
                 cx.array(vec![get, dispatch])
             }
@@ -410,7 +432,7 @@ impl<'a> ApiFn<'a> {
                     r => r?,
                 };
                 self.cell(cx, CellKind::Store, &v);
-                Ok(cx.host_function(Rc::new(Getter { value: v })))
+                Ok(cx.host_function(Rc::new(self.signal(v))))
             }
             Api::CreateDeferredValue => {
                 let v = if args.len() > 1 {
@@ -419,17 +441,18 @@ impl<'a> ApiFn<'a> {
                     Self::init(cx, arg(args, 0))?
                 };
                 self.cell(cx, CellKind::State, &v);
-                Ok(cx.host_function(Rc::new(Getter { value: v })))
+                Ok(cx.host_function(Rc::new(self.signal(v))))
             }
             Api::CreateEffectEvent => Ok(arg(args, 0)),
             Api::CreateMemoDeps => {
-                let v = cx.call(&arg(args, 0), Value::Undefined, &[])?;
-                Ok(cx.host_function(Rc::new(Getter { value: v })))
+                let v = self.unread(cx, &arg(args, 0))?;
+                Ok(cx.host_function(Rc::new(self.signal(v))))
             }
             Api::CreateCallbackDeps => Ok(cx.host_function(Rc::new(Getter {
                 value: arg(args, 0),
+                signal: None,
             }))),
-            Api::Untrack => cx.call(&arg(args, 0), Value::Undefined, &[]),
+            Api::Untrack => self.unread(cx, &arg(args, 0)),
             Api::KrateCssScope => css_scope::decorate(&self.state, cx, args),
             // Rendered as a tag (see `lower_slot`); called directly it is not known.
             Api::Slot => Ok(Value::Unknown),
@@ -449,6 +472,7 @@ impl<'a> ApiFn<'a> {
                         key.as_str().to_owned(),
                         cx.host_function(Rc::new(Getter {
                             value: Value::Bool(false),
+                            signal: None,
                         })),
                     ));
                 }
@@ -457,6 +481,7 @@ impl<'a> ApiFn<'a> {
                 let scope = cx.array(vec![get, set])?;
                 let is = cx.host_function(Rc::new(Getter {
                     value: Value::Bool(false),
+                    signal: None,
                 }));
                 cx.set(&scope, "is", is)?;
                 for name in ["trigger", "panel", "close"] {
@@ -472,6 +497,7 @@ impl<'a> ApiFn<'a> {
                 let initial = arg(args, 0);
                 let get = cx.host_function(Rc::new(Getter {
                     value: initial.clone(),
+                    signal: None,
                 }));
                 let set = self.setter(cx);
                 let scope = cx.array(vec![get.clone(), set])?;
@@ -488,14 +514,13 @@ impl<'a> ApiFn<'a> {
             Api::CreateSignal => {
                 let v = arg(args, 0);
                 self.cell(cx, CellKind::Signal, &v);
-                let get = cx.host_function(Rc::new(Getter { value: v }));
+                let get = cx.host_function(Rc::new(self.signal(v)));
                 let set = self.setter(cx);
                 cx.array(vec![get, set])
             }
             Api::CreateMemo => {
-                let f = arg(args, 0);
-                let v = cx.call(&f, Value::Undefined, &[])?;
-                Ok(cx.host_function(Rc::new(Getter { value: v })))
+                let v = self.unread(cx, &arg(args, 0))?;
+                Ok(cx.host_function(Rc::new(self.signal(v))))
             }
             Api::UseRef => {
                 let v = arg(args, 0);
@@ -723,6 +748,8 @@ impl<'a> HostFunction<'a> for ScopeMethod<'a> {
 
 struct Getter<'a> {
     value: Value<'a>,
+    /// Set for a signal: its reads are noted.
+    signal: Option<Shared<'a>>,
 }
 
 /// The getter of a resource that is loading: undefined, as in the browser
@@ -751,7 +778,13 @@ impl<'a> HostFunction<'a> for Getter<'a> {
         "get"
     }
 
-    fn call(&self, _: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        // A constant of a module reads it once, when the module loads.
+        if let Some(state) = &self.signal
+            && !cx.evaluator().loads_module()
+        {
+            state.borrow_mut().signal_read = true;
+        }
         Ok(self.value.clone())
     }
 }

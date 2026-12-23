@@ -41,7 +41,10 @@ fn renderer_vendor(name: &str, linked: bool) -> (std::path::PathBuf, AppConfig) 
     if linked {
         link_package(&root, "@krate/fakethree", &root.join("fakethree"));
     } else {
-        copy_fixture(&root.join("fakethree"), &root.join("node_modules/@krate/fakethree"));
+        copy_fixture(
+            &root.join("fakethree"),
+            &root.join("node_modules/@krate/fakethree"),
+        );
         std::fs::remove_dir_all(root.join("fakethree")).unwrap();
     }
     link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
@@ -81,9 +84,7 @@ export default function Page() {
 
 fn scene(out_dir: &std::path::Path, page: &str) -> serde_json::Value {
     let out = std::process::Command::new("node")
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/renderer_scene.mjs"),
-        )
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/renderer_scene.mjs"))
         .arg(out_dir)
         .arg(page)
         .output()
@@ -124,8 +125,17 @@ fn renderer_children_skip_html_and_compile_to_a_scene_thunk() {
         );
         let html = read(&cfg.out_dir, "index.html");
         let body = root_html(&html).to_ascii_lowercase();
-        assert!(body.contains("id=\"title\"") && body.contains("<canvas"), "{body}");
-        for tag in ["<mesh", "<ambientlight", "<boxgeometry", "<pointlight", "<group"] {
+        assert!(
+            body.contains("id=\"title\"") && body.contains("<canvas"),
+            "{body}"
+        );
+        for tag in [
+            "<mesh",
+            "<ambientlight",
+            "<boxgeometry",
+            "<pointlight",
+            "<group",
+        ] {
             assert!(!body.contains(tag), "{tag} in {body}");
         }
         // A Suspense inside renderer children belongs to the renderer: the
@@ -147,9 +157,7 @@ fn renderer_children_skip_html_and_compile_to_a_scene_thunk() {
         // function props stay functions (Go compiles a renderer copy that
         // thunks them; see MIGRATION_PLAN Wave 3B).
         let skin = serde_json::json!(["component:Skin", ["meshBasicMaterial", {"color": thunk, "attach": fn_}]]);
-        let box_ = |_x: serde_json::Value| {
-            serde_json::json!(["component:Box", ["mesh", {"position-x": thunk}, ["sphereGeometry", {}], skin.clone()]])
-        };
+        let box_ = |_x: serde_json::Value| serde_json::json!(["component:Box", ["mesh", {"position-x": thunk}, ["sphereGeometry", {}], skin.clone()]]);
         assert_eq!(
             v["scene"],
             serde_json::json!([

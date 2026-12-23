@@ -1,0 +1,18 @@
+{
+ "feed": {
+  "version": "1.1.0",
+  "url": "/files/tree.tar.gz",
+  "signature": "4cdt1Rb/IMnMdDI8G7M1f+9J8ADwWPsG45gae+JZEy5tfA8p6v8TtE4v2PX+E7WLu4oTdjI/FpcLy7Ag3eO8Bg==",
+  "size": 5713,
+  "patches": [
+   {
+    "from": "1.0.0",
+    "url": "/files/tree.krpatch",
+    "signature": "zoPAbsyEhKKnNi1hjI0cGwf8qZUdALiCUgD90xn4ZRdGfILnJxjTVBpwNHDhfS5mUlFD3yF/QHiLaKPs5/2WAg==",
+    "size": 1772,
+    "sha512": "9e7c7c01c370d49b11eb71b11e3baa8cbbe1cf9d6dea2a2e6d80f95fac06a79db2e87c8181db3bd4a1e3bb233b9d121265015805e1d4c17b7809479a5a09adcf"
+   }
+  ]
+ },
+ "public": "jjPM8K4LfIxf5iNoPTZgM9Ih14rNoNh9RpaMIoLYReM="
+}

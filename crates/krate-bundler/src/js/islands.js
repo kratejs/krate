@@ -6,7 +6,7 @@
 // into it when loaded. Props are a getter: it runs in an effect, so the
 // island re-renders with new props when the signals it reads change.
 
-import { createEffect, createSignal, disposeNode, insertAt, krateGetOwner, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
+import { createEffect, createSignal, disposeNode, insertAt, krateGetOwner, krateHosted, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
 
 let entries = {};
 // Islands a router swap brought in before the new page's entry set its
@@ -45,7 +45,8 @@ function start(id, tier, props, node, schedule) {
       delete node.__krateHandle;
     }
   });
-  const run = (m) => {
+  // The island may load after the effect that placed it has ended.
+  const run = krateHosted((m) => {
     if (gone) return;
     const p = krateSetOwner(owner);
     try {
@@ -60,7 +61,7 @@ function start(id, tier, props, node, schedule) {
     } finally {
       krateSetOwner(p);
     }
-  };
+  });
   const mount = () => (handle ? run() : load().then(run));
   if (handle) mount();
   else if (schedule === 'idle' && window.requestIdleCallback) {

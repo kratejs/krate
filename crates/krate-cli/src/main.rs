@@ -13,6 +13,7 @@ mod help;
 mod mcp;
 mod migrate;
 mod misc;
+mod native;
 mod notify;
 mod pkgmgr;
 mod plugin;
@@ -84,8 +85,9 @@ fn start(argv: Vec<String>) -> ExitCode {
     selfexe::sweep();
     // `krate native` has flags of its own.
     if argv.first().is_some_and(|c| c == "native") {
-        krate_diag::errln!("krate-rs: subcommand `native` is scheduled in a later feat/rust stage");
-        return ExitCode::FAILURE;
+        let code = native::run(argv[1..].to_vec());
+        notify::finish();
+        return code;
     }
     let cli = match Cli::parse(argv) {
         Ok(c) => c,

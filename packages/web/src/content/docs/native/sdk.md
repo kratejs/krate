@@ -32,8 +32,6 @@ console.log(await appDataDir(), (await info()).os);
 
 ## Permissions
 
-(Native plugins define their own permissions, `plugin:<plugin>.<permission>`; see
-[Native plugins](/docs/native/plugins/#permissions).)
 
 `app.json` has a `permissions` list. Go and TypeScript host code are trusted and
 never checked (a TypeScript call through `__krateHost.call` reaches the ungated
@@ -251,8 +249,7 @@ their Go names (`src/lib/tasks.List`).
 | `krate/remote.auth` | `remote:network` | stream | `RemoteAuthChallenge` |
 | `krate/remote.answerAuth` | `remote:network` | `id: number, user: string, password: string, ok: boolean` | nothing |
 
-`packages/native/sdk/ids.go` is the source of truth for this table; a Go test
-checks it against the registrations, the TypeScript wrappers and this page.
+`crates/krate-native-proto/data/ids.json` is the source of truth for this table.
 
 ## os
 
@@ -328,7 +325,8 @@ no), `is_directory`, `too_large`.
 
 ## db
 
-Go: `package db` (`packages/native/sdk/db`), on `modernc.org/sqlite` (no cgo).
+Go: `package db` (`packages/native/sdk/db`), on `modernc.org/sqlite` (no cgo) in the
+Go host. TypeScript host code and pages use the SQLite of the shell; both open the same files.
 
 ```go
 d, err := db.Open("app")                       // app.db in the app data directory

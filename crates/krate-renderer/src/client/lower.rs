@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::api::{Api, ApiImports, ImportKind, is_hook_name};
 use super::build::Gen;
+use super::inert::Piece;
 use super::scan::{RenderFns, RenderKind};
 use super::state::{Creates, Creators};
 
@@ -131,6 +132,10 @@ pub(crate) struct Lower<'a, 's> {
     /// Module-level signal and memo getters, declared here or imported:
     /// a call to one is a reactive read.
     pub reactive: FxHashSet<SymbolId>,
+    /// Derived `let` and `var` bindings that nothing assigns.
+    pub variables: FxHashSet<SymbolId>,
+    /// What is shown not to change.
+    pub inert: super::inert::Inert,
     /// Resources and what holds them.
     pub live: super::live::LiveValues,
     /// The imported custom hooks compiled as this module is.
@@ -218,6 +223,8 @@ impl<'a, 's> Lower<'a, 's> {
             inherited: FxHashMap::default(),
             row_functions: FxHashMap::default(),
             reactive: FxHashSet::default(),
+            variables: FxHashSet::default(),
+            inert: Default::default(),
             live: Default::default(),
             hook_imports: Default::default(),
             lifted: FxHashSet::default(),
@@ -401,35 +408,109 @@ impl<'a, 's> Lower<'a, 's> {
 
     // Dynamic analysis.
 
-    /// Whether an expression can change after it first ran: it reads a
-    /// getter, props, a module binding that is reassigned, `this` in a
-    /// class render, or calls a local function.
+    /// Whether an expression can change after it first ran. It can unless
+    /// it is shown to read nothing that does (see [`super::inert`]).
     pub fn is_dynamic(&self, e: &Expression<'a>) -> bool {
-        let mut d = Dynamic {
-            lw: self,
-            found: false,
-        };
-        d.visit_expression(e);
-        d.found
+        match self.liveness(|d| d.visit_expression(e)) {
+            Liveness::Fixed => false,
+            Liveness::State => true,
+            // Read later, a variable of a loop has another value.
+            Liveness::Unknown => self.reassigned_locals(e).is_empty(),
+        }
     }
 
-    /// Whether an arrow body reads anything that can change.
-    pub fn is_dynamic_body(&self, b: &ArrowFunctionBody<'a>) -> bool {
-        let mut d = Dynamic {
+    /// The names of reassigned local variables an expression reads: the
+    /// index of a loop, a cursor.
+    fn reassigned_locals(&self, e: &Expression<'a>) -> Vec<&'a str> {
+        struct Reads<'l, 'a, 's> {
+            lw: &'l Lower<'a, 's>,
+            names: Vec<&'a str>,
+        }
+        impl<'a> Visit<'a> for Reads<'_, 'a, '_> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                let scoping = self.lw.scoping;
+                if let Some(sym) = self.lw.symbol_of(id)
+                    && scoping.symbol_is_mutated(sym)
+                    && scoping.symbol_scope_id(sym) != scoping.root_scope_id()
+                    && !self.lw.binds.contains_key(&sym)
+                    && !self.names.contains(&id.name.as_str())
+                {
+                    self.names.push(id.name.as_str());
+                }
+            }
+        }
+        let mut r = Reads {
             lw: self,
-            found: false,
+            names: Vec::new(),
         };
-        walk::walk_arrow_function_body(&mut d, b);
-        d.found
+        r.visit_expression(e);
+        r.names
     }
 
-    /// Whether a function body reads anything that can change.
-    pub fn is_dynamic_function_body(&self, b: &FunctionBody<'a>) -> bool {
+    /// The variables a live expression of a render must take with it, as they
+    /// are where the markup is made. Elsewhere the caller follows what the
+    /// function reads.
+    pub(super) fn captured_locals(&self, e: &Expression<'a>) -> Vec<&'a str> {
+        if !self.in_render()
+            || self.liveness(|d| d.visit_expression(e)) != Liveness::Unknown
+        {
+            return Vec::new();
+        }
+        self.reassigned_locals(e)
+    }
+
+    /// `((i) => () => e)(i)`, or `() => e` without names.
+    pub(super) fn thunk_with(&self, names: &[&str], e: Expression<'a>) -> Expression<'a> {
+        let thunk = self.thunk(e);
+        if names.is_empty() {
+            return thunk;
+        }
+        let args = names.iter().map(|n| self.g.id(n)).collect();
+        self.g.call(self.g.arrow(names, thunk), args)
+    }
+
+    /// Whether what an expression gives has properties that can change.
+    pub fn holds_live(&self, e: &Expression<'a>) -> bool {
+        let none = FxHashSet::default();
+        !(self.inert).shows(self.scoping, self.fns, Piece::Value(e), &none)
+    }
+
+    /// Whether an expression reads something known to change: a getter,
+    /// props, a module binding that is reassigned, `this` in a class render,
+    /// or a function of the component.
+    pub fn follows_state(&self, e: &Expression<'a>) -> bool {
+        self.liveness(|d| d.visit_expression(e)) == Liveness::State
+    }
+
+    /// [`Self::follows_state`] for an arrow body.
+    pub fn body_follows_state(&self, b: &ArrowFunctionBody<'a>) -> bool {
+        self.liveness(|d| walk::walk_arrow_function_body(d, b)) == Liveness::State
+    }
+
+    /// [`Self::follows_state`] for a function body.
+    pub fn function_body_follows_state(&self, b: &FunctionBody<'a>) -> bool {
+        self.liveness(|d| walk::walk_function_body(d, b)) == Liveness::State
+    }
+
+    /// Whether the value of a form field follows an expression. A `let` or
+    /// `var` of the component gives the field its first value only: the
+    /// field owns its edits.
+    pub(super) fn controls_field(&self, e: &Expression<'a>) -> bool {
+        let live = self.liveness(|d| {
+            d.variables = false;
+            d.visit_expression(e)
+        });
+        live != Liveness::Fixed && self.is_dynamic(e)
+    }
+
+    pub(super) fn liveness(&self, visit: impl FnOnce(&mut Dynamic<'_, 'a, '_>)) -> Liveness {
         let mut d = Dynamic {
             lw: self,
-            found: false,
+            found: Liveness::Fixed,
+            shown: false,
+            variables: true,
         };
-        walk::walk_function_body(&mut d, b);
+        visit(&mut d);
         d.found
     }
 
@@ -1180,7 +1261,7 @@ impl<'a, 's> Lower<'a, 's> {
             && let BindingPattern::BindingIdentifier(id) = &d.id
             && let Some(sym) = id.symbol_id.get()
             && self.dep_functions.contains(&sym)
-            && self.is_dynamic_fn(&init)
+            && self.function_follows_state(&init)
         {
             let init = self.lowered(init);
             let thunk = self.thunk(init);
@@ -1191,9 +1272,22 @@ impl<'a, 's> Lower<'a, 's> {
             out.push(self.g.declare(kind, d.id.take_in(&self.g), call));
             return;
         }
-        let dynamic = !is_fn && self.is_dynamic(&init);
+        let live = if is_fn {
+            Liveness::Fixed
+        } else {
+            self.liveness(|v| v.visit_expression(&init))
+        };
+        let dynamic = live == Liveness::State;
+        // `let x = count()` that nothing assigns is a constant.
+        let constant = kind == VariableDeclarationKind::Const
+            || d.id.get_binding_identifiers().iter().all(|id| {
+                id.symbol_id.get().is_some_and(|s| {
+                    !self.scoping.symbol_is_mutated(s)
+                        && self.scoping.symbol_redeclarations(s).is_empty()
+                })
+            });
         if dynamic
-            && kind == VariableDeclarationKind::Const
+            && constant
             && let Some(creates) = self.creates_state(&init)
         {
             // State lives as long as the component: its initial value is
@@ -1209,13 +1303,28 @@ impl<'a, 's> Lower<'a, 's> {
             out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
             return;
         }
-        if dynamic && kind == VariableDeclarationKind::Const {
+        // Something the compiler cannot see through: what it gave is kept if
+        // it was made here, and read again if it is data.
+        let unknown = (live == Liveness::Unknown
+            || !is_fn && !d.id.is_binding_identifier() && self.holds_live(&init))
+            && self.reassigned_locals(&init).is_empty();
+        if constant && (dynamic || unknown && !self.sets_up(&init)) {
+            if kind != VariableDeclarationKind::Const {
+                let ids = d.id.get_binding_identifiers();
+                self.variables
+                    .extend(ids.iter().filter_map(|id| id.symbol_id.get()));
+            }
             // A value React recomputes on every render.
             let init = self.runs_again(|lw| lw.lowered(init));
             let thunk = self.thunk(init);
-            let triggers = self.render_triggers();
-            let derived = self.rt("krateDerived");
-            let call = self.g.call(derived, vec![thunk, triggers]);
+            let call = if dynamic {
+                let triggers = self.render_triggers();
+                let derived = self.rt("krateDerived");
+                self.g.call(derived, vec![thunk, triggers])
+            } else {
+                let now = self.cl("now");
+                self.g.call(now, vec![thunk])
+            };
             match &d.id {
                 BindingPattern::BindingIdentifier(id) => {
                     if let Some(sym) = id.symbol_id.get() {
@@ -1233,6 +1342,57 @@ impl<'a, 's> Lower<'a, 's> {
         }
         let init = self.lowered(init);
         out.push(self.g.declare(kind, d.id.take_in(&self.g), init));
+    }
+
+    /// Whether an expression is a part of what a call that creates state
+    /// gives: `createSignal(0)[0]`, `make(id).loading`.
+    fn makes_state(&self, e: &Expression<'a>) -> bool {
+        match e.get_inner_expression() {
+            Expression::StaticMemberExpression(m) => self.makes_state(&m.object),
+            Expression::ComputedMemberExpression(m) => self.makes_state(&m.object),
+            Expression::CallExpression(c) => {
+                self.creates(&c.callee).is_some()
+                    || self.live.makes_one(self.scoping, e)
+                    || self.makes_state(&c.callee)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an initializer sets something up that lives as long as the
+    /// component: it creates state, calls a hook or a function of the
+    /// runtime, or makes an instance.
+    fn sets_up(&self, init: &Expression<'a>) -> bool {
+        let mut e = init.get_inner_expression();
+        loop {
+            e = match e {
+                Expression::StaticMemberExpression(m) => m.object.get_inner_expression(),
+                Expression::ComputedMemberExpression(m) => m.object.get_inner_expression(),
+                Expression::AwaitExpression(_)
+                | Expression::ImportExpression(_)
+                | Expression::NewExpression(_) => return true,
+                _ => break,
+            };
+        }
+        let Expression::CallExpression(c) = e else {
+            return false;
+        };
+        let (name, from) = match c.callee.get_inner_expression() {
+            Expression::Identifier(id) => (id.name.as_str(), Some(id)),
+            Expression::StaticMemberExpression(m) => (
+                m.property.name.as_str(),
+                match m.object.get_inner_expression() {
+                    Expression::Identifier(id) => Some(id),
+                    _ => None,
+                },
+            ),
+            _ => ("", None),
+        };
+        is_hook_name(name)
+            || from
+                .and_then(|id| self.symbol_of(id))
+                .is_some_and(|s| self.imports.is_runtime(s))
+            || self.creates_state(init).is_some()
     }
 
     /// Whether an initializer with a live value gives the same one for the
@@ -1265,7 +1425,7 @@ impl<'a, 's> Lower<'a, 's> {
                             {
                                 true
                             }
-                            Some(e) => !self.is_dynamic(e),
+                            Some(e) => !self.follows_state(e),
                             None => false,
                         }
                     })
@@ -1460,73 +1620,144 @@ fn root_ident<'a>(mut expr: &'a Expression<'a>) -> Option<&'a IdentifierReferenc
     }
 }
 
-struct Dynamic<'l, 'a, 's> {
+/// What makes an expression live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Liveness {
+    /// Nothing: it has one value.
+    Fixed,
+    /// It calls or reads into something the compiler cannot see through.
+    Unknown,
+    /// It reads state, props or a function of the component.
+    State,
+}
+
+pub(super) struct Dynamic<'l, 'a, 's> {
     lw: &'l Lower<'a, 's>,
-    found: bool,
+    found: Liveness,
+    /// Inside a call or a read that is shown not to change: only what was
+    /// bound since then counts.
+    shown: bool,
+    /// Whether [`Lower::variables`] count.
+    variables: bool,
+}
+
+impl Dynamic<'_, '_, '_> {
+    fn find(&mut self, found: Liveness) {
+        self.found = self.found.max(found);
+    }
+
+    /// Walks a call or a read of a property, which is live unless it is
+    /// shown not to be. `makes`: it creates state, which a read that runs
+    /// again would create again, forever.
+    fn part(
+        &mut self,
+        piece: Piece<'_, '_>,
+        live: Liveness,
+        makes: bool,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let outer = self.shown;
+        if makes && live != Liveness::State {
+            self.shown = true;
+        } else if !outer {
+            let none = FxHashSet::default();
+            let given = if self.variables { &none } else { &self.lw.variables };
+            self.shown = (self.lw.inert).shows(self.lw.scoping, self.lw.fns, piece, given);
+            if !self.shown {
+                self.find(live);
+            }
+        }
+        walk(self);
+        self.shown = outer;
+    }
 }
 
 impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        self.found |= self.lw.lifted.contains(&id.name);
-        if let Some(sym) = self.lw.symbol_of(id)
-            && (self.lw.binds.contains_key(&sym) || self.lw.mutable.contains(&sym))
-        {
-            self.found = true;
+        let live = |s: SymbolId| {
+            self.lw.mutable.contains(&s)
+                || self.lw.binds.contains_key(&s)
+                    && (self.variables || !self.lw.variables.contains(&s))
+        };
+        if self.lw.lifted.contains(&id.name) || self.lw.symbol_of(id).is_some_and(live) {
+            self.find(Liveness::State);
         }
     }
     fn visit_this_expression(&mut self, _: &ThisExpression) {
         if self.lw.class_depth > 0 {
-            self.found = true;
+            self.find(Liveness::State);
         }
     }
     fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
-        self.found |=
-            self.lw
-                .live
-                .is_live_read(self.lw.scoping, &m.object, Some(m.property.name.as_str()));
-        walk::walk_static_member_expression(self, m);
+        let name = m.property.name.as_str();
+        let live = if self.lw.live.is_live_read(self.lw.scoping, &m.object, Some(name)) {
+            Liveness::State
+        } else {
+            Liveness::Unknown
+        };
+        let makes = self.lw.makes_state(&m.object);
+        self.part(Piece::Member(m), live, makes, |d| {
+            walk::walk_static_member_expression(d, m)
+        });
     }
     fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
         let name = m.static_property_name();
-        self.found |= self.lw.live.is_live_read(
-            self.lw.scoping,
-            &m.object,
-            name.as_ref().and_then(|n| n.as_str()),
-        );
-        walk::walk_computed_member_expression(self, m);
+        let name = name.as_ref().and_then(|n| n.as_str());
+        let live = if self.lw.live.is_live_read(self.lw.scoping, &m.object, name) {
+            Liveness::State
+        } else {
+            Liveness::Unknown
+        };
+        let makes = self.lw.makes_state(&m.object);
+        self.part(Piece::Computed(m), live, makes, |d| {
+            walk::walk_computed_member_expression(d, m)
+        });
+    }
+    fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
+        self.part(Piece::Template(t), Liveness::Unknown, false, |d| {
+            walk::walk_tagged_template_expression(d, t)
+        });
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+        // Parts whose attributes follow their own signals.
+        if self.lw.imports.api_of(self.lw.scoping, &c.callee) == Some(Api::CssScope) {
+            walk::walk_call_expression(self, c);
+            return;
+        }
         let callee_root = match c.callee.without_parentheses() {
             Expression::Identifier(id) => Some(id.as_ref()),
             Expression::StaticMemberExpression(m) => root_ident(&m.object),
             Expression::ComputedMemberExpression(m) => root_ident(&m.object),
             _ => None,
         };
-        if let Some(id) = callee_root
-            && let Some(sym) = self.lw.symbol_of(id)
-            && (self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
-                || self.lw.reactive.contains(&sym))
-        {
-            // A local function or method on a local object/parameter (such as
-            // `state.cityId()`) may read reactive state.
-            self.found = true;
-            return;
-        }
-        self.visit_expression(&c.callee);
-        for a in &c.arguments {
-            match a.as_expression().map(|e| e.without_parentheses()) {
-                // A callback argument (`items.filter(x => ...)`) runs now.
-                Some(Expression::ArrowFunctionExpression(f)) => {
-                    walk::walk_arrow_function_body(self, &f.body)
-                }
-                Some(Expression::FunctionExpression(f)) => {
-                    if let Some(b) = &f.body {
-                        walk::walk_function_body(self, b);
+        // A signal, a function of the component or a method of an object
+        // it has (such as `state.cityId()`).
+        let own = callee_root
+            .and_then(|id| self.lw.symbol_of(id))
+            .filter(|sym| self.variables || !self.lw.variables.contains(sym))
+            .is_some_and(|sym| {
+                self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
+                    || self.lw.reactive.contains(&sym)
+            });
+        let live = if own { Liveness::State } else { Liveness::Unknown };
+        let makes = self.lw.creates(&c.callee).is_some() || self.lw.makes_state(&c.callee);
+        self.part(Piece::Call(c), live, makes, |d| {
+            d.visit_expression(&c.callee);
+            for a in &c.arguments {
+                match a.as_expression().map(|e| e.without_parentheses()) {
+                    // A callback argument (`items.filter(x => ...)`) runs now.
+                    Some(Expression::ArrowFunctionExpression(f)) => {
+                        walk::walk_arrow_function_body(d, &f.body)
                     }
+                    Some(Expression::FunctionExpression(f)) => {
+                        if let Some(b) = &f.body {
+                            walk::walk_function_body(d, b);
+                        }
+                    }
+                    _ => d.visit_argument(a),
                 }
-                _ => self.visit_argument(a),
             }
-        }
+        });
     }
     fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}

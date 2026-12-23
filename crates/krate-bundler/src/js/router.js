@@ -42,11 +42,17 @@ function pushEntry(url, replace) {
   return sequence;
 }
 
+// Whether a URL or a link is on this site. The pages of a desktop app have a
+// scheme of their own, whose origin engines do not agree on.
+function onSite(url) {
+  return url.protocol === location.protocol && url.host === location.host;
+}
+
 // A same-origin HTML response, followed through same-origin redirects (a
 // trailing slash, say): its text and final URL.
 function readDocument(response) {
   const at = new URL(response.url || location.href);
-  if (!response.ok || at.origin !== location.origin || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
+  if (!response.ok || !onSite(at) || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
   return response.text().then((text) => ({ text, url: response.redirected ? at : null }));
 }
 
@@ -61,7 +67,7 @@ function fetchDocument(url, signal) {
 function prefetch(link) {
   const url = new URL(link.href, location.href);
   const key = url.href.split('#')[0];
-  if (url.origin !== location.origin || prefetched.has(key) || key === location.href.split('#')[0] || stays(new URL(url))) return;
+  if (!onSite(url) || prefetched.has(key) || key === location.href.split('#')[0] || stays(new URL(url))) return;
   const doc = fetch(url, { headers: { 'X-Krate-Prefetch': '1' } }).then(readDocument);
   doc.catch(() => prefetched.delete(key));
   prefetched.set(key, { at: Date.now(), doc });
@@ -322,7 +328,7 @@ function setStatus(next) {
 const route = (path) => (base && (path === base || path.startsWith(base + '/')) ? path.slice(base.length) : path).replace(/\/+$/, '') || '/';
 function mark(link) {
   const at = route(location.pathname);
-  const to = link.origin === location.origin ? route(link.pathname) : '';
+  const to = onSite(link) ? route(link.pathname) : '';
   const was = link.getAttribute('data-krate-active');
   const now = !link.hasAttribute('href') ? '' : to === at ? 'exact' : to && to !== '/' && at.startsWith(to + '/') ? 'segment' : '';
   if (now === 'exact') {
@@ -333,8 +339,17 @@ function mark(link) {
 }
 const markAll = () => document.querySelectorAll('a[data-krate-link]').forEach(mark);
 
+// `viewTransitions: false` of the site's config, which the document carries.
+const animates = (() => {
+  try {
+    return JSON.parse(document.getElementById('__krate_cfg__').textContent).viewTransitions !== false;
+  } catch {
+    return true;
+  }
+})();
+
 function runMutation(mutate, animate) {
-  if (!animate || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+  if (!animate || !animates || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     mutate();
     return Promise.resolve();
   }
@@ -452,7 +467,7 @@ function withBase(u) {
 
 function go(u, replace, opts = {}) {
   const url = new URL(withBase(String(u)), location.href);
-  if (url.origin !== location.origin) {
+  if (!onSite(url)) {
     location[replace ? 'replace' : 'assign'](url.href);
     return Promise.resolve();
   }
@@ -511,7 +526,7 @@ export function start(initial, trigger) {
     if (!link || link.hasAttribute('download') || link.hasAttribute('data-krate-external') ||
         link.relList.contains('external') || (link.target && link.target !== '_self')) return;
     const url = new URL(link.href, location.href);
-    if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return;
+    if (!onSite(url)) return;
     event.preventDefault();
     // A link to the page itself does not add a history entry.
     const here = stays(url);

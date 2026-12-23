@@ -129,6 +129,40 @@ jobs:
         env:
           KRATE_BROWSER: ${{ matrix.browser }}
 
+      - name: Set up Go for the host code of an app
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache: false
+
+      - name: Install the Linux webview and a display
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox rpm
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = 'C:\Program Files (x86)\NSIS'
+          if (-not (Test-Path "$dir\makensis.exe")) { choco install nsis -y --no-progress }
+          Add-Content $env:GITHUB_PATH $dir
+
+      - name: Create, build, package, develop and test a desktop app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          KRATE_NATIVE_GUI: "1"
+          # Installs the app that it packaged, and removes it.
+          KRATE_NATIVE_INSTALL: "1"
+        run: |
+          cargo build -p krate-shell
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display node scripts/rust-native-smoke.mjs "$KRATE_BIN"
+
       # The docs site has over 140 pages, workspace packages and 3D scenes.
       - name: Build the docs site
         if: ${{ !cancelled() }}
@@ -152,7 +186,7 @@ jobs:
           - { name: Windows, os: windows-latest }
           - { name: macOS, os: macos-26-intel }
           - part: compiler
-            crates: -p krate-config -p krate-css -p krate-diag -p krate-eval -p krate-frontend -p krate-highlight -p krate-ir -p krate-jseval -p krate-markdown -p krate-renderer -p krate-tools
+            crates: -p krate-config -p krate-css -p krate-diag -p krate-eval -p krate-frontend -p krate-highlight -p krate-ir -p krate-jseval -p krate-markdown -p krate-native -p krate-renderer -p krate-tools
           - part: sites
             crates: -p krate-build -p krate-bundler -p krate-cli -p krate-dev -p krate-serve
     env:
@@ -172,9 +206,9 @@ jobs:
         with:
           key: ${{ matrix.part }}
 
-      # Go API routes are compiled by the project's own Go.
+      # Go API routes and the Go host code of native apps are compiled by the
+      # project's own Go.
       - name: Set up Go
-        if: matrix.part == 'sites'
         uses: actions/setup-go@v5
         with:
           go-version-file: packages/compiler/go.mod
@@ -220,6 +254,148 @@ jobs:
       - name: Save the icon cache
         if: always()
         uses: ./.github/actions/icon-cache-save
+
+  # Krate Native: the shell that runs desktop apps. Linux opens real windows
+  # (WebKitGTK under Xvfb with a window manager). macOS and Windows run what
+  # needs no window, including the shell binary in browser mode; set `gui` for
+  # them when their window layers exist.
+  rust-native:
+    name: Rust native (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-26-intel }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUST_BACKTRACE: "1"
+      CRATES: -p krate-native-embed -p krate-native-proto -p krate-native-platform -p krate-native-update -p krate-shell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Built first: the shell loads the system webview at run time and must
+      # not need it, or its headers, to compile.
+      - name: Build the tests
+        run: cargo test $CRATES --no-run
+
+      - name: Install the Linux webview and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb openbox xdotool gnome-keyring
+
+      - name: Describe the machine (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object name, pv, location | Format-List
+          Get-Process -Id $PID | Select-Object SessionId
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+
+      - name: Describe the machine (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          launchctl managername
+          system_profiler SPDisplaysDataType | head -30
+
+      # Everything that needs no window. A failure here says nothing about the
+      # windows, so those steps run all the same.
+      - name: Run the tests without windows
+        run: cargo test $CRATES --no-fail-fast
+
+      - name: The credential store
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          KRATE_TEST_SECRETS: "1"
+        run: |
+          run() { cargo test -p krate-shell --test it sdk::secrets; }
+          if [ "$RUNNER_OS" = Linux ]; then
+            export -f run
+            dbus-run-session -- bash -c 'echo test | gnome-keyring-daemon --unlock --components=secrets >/dev/null; run'
+          else
+            run
+          fi
+
+      # The tests play the desktop: notifications, the tray and the portals.
+      - name: The services of a Linux desktop
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 5
+        env:
+          KRATE_TEST_BUS: "1"
+        run: |
+          dbus-run-session --config-file=crates/krate-native-platform/tests/session-bus.conf -- cargo test -p krate-native-platform --lib linux::
+
+      # One process for each scenario, each with its own time limit. What
+      # fails prints its last requests and events and the state of its windows.
+      - name: Scenarios in real windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          KRATE_NATIVE_GUI: "1"
+          KRATE_NATIVE_TRACE: "1"
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display cargo test -p krate-native-platform --test it
+
+      - name: Set up Go
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache: false
+
+      - name: Build a Go host for the shell
+        if: ${{ !cancelled() }}
+        run: go build -C crates/krate-shell/tests/gohost -o "$PWD/target/gohost.exe" .
+
+      - name: Go host code beside the shell
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: KRATE_TEST_GOHOST="$PWD/target/gohost.exe" cargo test -p krate-shell --test it child::a_go_child
+
+      - name: The shell in real windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          KRATE_NATIVE_GUI: "1"
+        run: |
+          export KRATE_TEST_GOHOST="$PWD/target/gohost.exe"
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display cargo test -p krate-shell --test it binary:: -- --test-threads=1 --nocapture
+
+      - name: Take a picture of the screen
+        if: ${{ failure() && runner.os != 'Linux' }}
+        continue-on-error: true
+        run: |
+          mkdir -p shots
+          if [ "$RUNNER_OS" = macOS ]; then
+            screencapture -x shots/screen.png
+          else
+            powershell -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \$i = New-Object System.Drawing.Bitmap \$b.Width, \$b.Height; [System.Drawing.Graphics]::FromImage(\$i).CopyFromScreen(\$b.Location, [System.Drawing.Point]::Empty, \$b.Size); \$i.Save('shots/screen.png')"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && runner.os != 'Linux' }}
+        with:
+          name: rust-native-screen-${{ matrix.name }}
+          path: shots
+          if-no-files-found: ignore
 
   # The server side of a built site (API routes, actions, SSR, the deployed
   # server.mjs) under every Node version Krate supports.

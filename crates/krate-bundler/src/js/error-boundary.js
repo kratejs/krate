@@ -20,6 +20,7 @@ import {
   krateMountGate,
   krateRefsBatch,
   krateSetMountGate,
+  krateHosted,
   krateSetOwner,
   onCleanup,
   setBoundary,
@@ -122,14 +123,14 @@ export function ErrorBoundary({ page, content }) {
     failed = false;
     show(inside());
   };
-  const show = (node) => {
+  const show = krateHosted((node) => {
     try {
       replace(open, close, owner, node);
     } catch (error) {
       if (!failed) caught(error);
       else if (!krateHandleError(error, owner)) throw error;
     }
-  };
+  });
   // The content goes once the running render or update is over.
   const caught = (thrown) => {
     // redirect() navigates and throws to stop the render.

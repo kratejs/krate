@@ -16,7 +16,7 @@ never runs the [self-updater](/docs/native/updater/).
 
 What was tested where is in the
 [compatibility matrix](/docs/guides/compatibility/#krate-native). The package
-structure of every format here is checked by Go tests on any OS; running the
+structure of every format here is checked by tests on any OS; running the
 result inside Flatpak, Snap, the App Store sandbox or the Microsoft Store is
 listed there as tested only where CI does it.
 
@@ -30,8 +30,9 @@ krate native package --arch universal          # both builds exist already
 or `native.bundle.macos.universal: true` (it applies when you pass no
 `--target`). `--target darwin/universal` is the same thing.
 
-A release build compiles `darwin/arm64` and `darwin/amd64` (Go cross compiles
-both from any OS). `package` then merges them in pure Go into one `.app`: the
+A release build makes `darwin/arm64` and `darwin/amd64`, from any OS: the shells
+are prebuilt, and Go cross compiles Go host code. `package` then merges them into
+one `.app`: the
 executable, and every Mach-O file the two builds share (the Go host child,
 compiled Node, Bun and Deno hosts), becomes a universal file with a
 `FAT_MAGIC` header, one `fat_arch` entry per slice and each slice aligned to
@@ -45,12 +46,12 @@ Host runtimes need a tool per architecture:
 
 | Runtime | Universal build |
 |---------|-----------------|
-| `quickjs` | Nothing extra: it is linked into the executable |
+| `quickjs` | Nothing extra: it is in the executable |
 | `bun`, `deno` | Cross compile by themselves (`bun build --compile --target`, `deno compile --target`) |
 | `node` | A single executable application is one `node` binary per architecture. The one that runs on the machine is used; the other comes from `KRATE_NODE_DARWIN_ARM64` or `KRATE_NODE_DARWIN_AMD64` (download it from nodejs.org). Without it the build stops with a diagnostic that names the variable |
 
-The prebuilt-shell layout holds one platform, so a universal build needs the
-compiled-executable layout (Go installed).
+The layout with the app beside the shell holds one platform, so a universal build
+needs the layout with one executable (`native.release.compile` is not `never`).
 
 ### Updates
 
@@ -205,11 +206,9 @@ What differs from a direct build:
   are merged).
 - **Helper executables** (compiled host children) are signed with
   `app-sandbox` and `inherit` only, so they run in the app's sandbox.
-- **No updater.** `native.updater` is removed from the packaged `app.json` with a
-  warning, and a running sandboxed app refuses updater calls. A release
-  executable carries its `app.json` inside, so the refusal is what protects it;
-  drop `native.updater` from the config you build for the store if you want the
-  block gone as well.
+- **No updater.** `native.updater` and its permission are removed from the
+  `app.json` inside the executable, with a note, and a running sandboxed app refuses
+  updater calls.
 - **Provisioning profile** embedded as `Contents/embedded.provisionprofile`.
   Krate checks that it names `TEAMID.<appId>` (`KR7301` if not).
 - **Signing** with `codesign` (no hardened runtime, which the store does not need)
@@ -222,7 +221,7 @@ What differs from a direct build:
   ad hoc with the sandbox entitlement (without the restricted identifiers a
   profile would be needed for): it runs on the machine that built it, which is
   what CI tests, but it cannot be uploaded.
-- **Output:** `packages/darwin-<arch>/<App>.app` and
+- **Output:** `packages/mas-<arch>/<App>.app` and
   `<app>-<version>-darwin-<arch>-mas.pkg`. No zip, dmg or feed.
 
 **Inside the sandbox** the app's home directory is its container
@@ -274,13 +273,11 @@ map; the packages inside are stored uncompressed.
 check, among much else, that the package is a full-trust desktop app with the
 `runFullTrust` capability (Partner Center asks you to justify it when you
 submit), that the identity matches the reserved one, that the version ends in
-`.0`, that the logos exist, and that nothing updates itself. Krate checks what
-can be checked without Windows after building and refuses the package
-(`KR7301`) when the identity, executable, logos, capability or version are
-wrong, or when the package holds a self-updater (`native.updater` in `app.json`,
-`Update.exe`). `native.updater` is removed from the packaged `app.json` with a
-warning; the marker `krate-dist.json` next to the executable turns the updater
-off for a release executable too. Run the Windows App Certification Kit on a
+`.0`, that the logos exist, and that nothing updates itself. Krate writes the
+package that way, and stops with `KR7301` when one of the three values is missing
+or the publisher id is not a distinguished name. `native.updater` and its
+permission are removed from the `app.json` inside the executable, with a note, and
+the marker `krate-dist.json` next to it turns the updater calls off. Run the Windows App Certification Kit on a
 Windows machine before you submit; Krate cannot run it.
 
 **Requirements outside the package:** the app needs the WebView2 Runtime, which

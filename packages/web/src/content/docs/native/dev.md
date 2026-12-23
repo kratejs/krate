@@ -13,9 +13,14 @@ krate native dev [dir] [--browser] [--port <n>] [--shell <path>]
                  [--debug-go [--debug-addr <host:port>] [--debug-config vscode]] [--debug-host]
 ```
 
-It builds the app directory into `.krate/native/dev/app` (the manifest has
-`debug: true`, so the webview's developer tools are on), starts the shell with
-`krate-shell --dev`, and watches the project.
+It builds the host code into `.krate/native/dev/app` (the manifest has
+`debug: true`, so the webview's developer tools are on), starts the dev server
+of [`krate dev`](/docs/cli/) on a loopback port for the pages, starts the
+shell with `krate-shell --dev`, and watches the project.
+
+The pages build when a window opens them, so an app with many pages starts as
+fast as one with few. `--eager` builds all of them first, `--warm` builds the
+others while nothing else is going on.
 
 ## On macOS: a dev app bundle
 
@@ -64,22 +69,23 @@ go command is shown in full, with the command line.
 If the `go` command is not on `PATH`, the build stops at once with a hint to
 install Go from <https://go.dev/doc/install>.
 
-## Two processes
+## The processes
 
 The prebuilt shell owns the window. Your Go code and the generated glue run in
 a Go host child process of the shell. `krate native dev` itself is a third,
-separate process that builds and tells the shell what to do over the shell's
-stdin (`reload-hostjs`, `restart-gohost`, `hmr <json>`, `quit`).
+separate process that builds, has the pages, and tells the shell what to do over
+the shell's stdin (`reload-hostjs`, `restart-gohost`, `quit`).
 
 | You edit | What happens |
 | --- | --- |
 | a `.go` file or `go.mod` | the glue is regenerated, the Go host binary is rebuilt, the shell restarts only that child. The window, scroll position and UI state stay; host signals resend their current values on reconnect. |
 | TypeScript host code (`*.host.ts`, `@host` functions, files the host bundle imports) | the host bundle is rebuilt and re-evaluated in place in QuickJS. |
-| a page, component or stylesheet | the web dev server's incremental rebuild runs and the page reloads (CSS-only edits swap the stylesheet without a reload). |
+| a page, component or stylesheet | the dev server builds the pages that are open again and they reload. An edit of text is patched in place and an edit of CSS swaps the stylesheet, without a reload. |
 | `krate.config.*`, `tsconfig.json`, `.env*` | everything is rebuilt and the shell is restarted (the window closes and reopens). |
 
-If an edit changes what the UI can call (a new function, another signature),
-the UI is rebuilt completely.
+If an edit changes what the UI can call (a new function, another signature), the
+pages that import it are built again. An edit inside of a host function changes
+no page, so the windows keep their state.
 
 ## Errors
 
@@ -117,14 +123,13 @@ A failing first build ends the command; fix it and run again.
 
 ## How HMR reaches the window
 
-The app origin serves `GET /__krate/hmr` in dev: a stream of frames
-`{"hmr": <message>}` (see the host call protocol). The dev overlay in the page
-reads it with a streaming `fetch`; it uses the stream instead of `EventSource`
-when the build is a native dev build, or the origin is `krate://app` or
-`https://app.localhost`. The CLI turns its hub events into messages and hands
-them to the shell as `hmr <json>` control lines, which the shell fans out to
-every open stream. No extra port or token is involved, so it works the same in
-window and browser mode. Pages are served with `Cache-Control: no-cache`.
+A window loads the app from its own origin, and in dev the shell gets the pages
+from the dev server (`krate-shell --dev --pages http://127.0.0.1:<port>`, loopback
+addresses only). `GET /__krate/hmr` is a stream of frames `{"hmr": <message>}` (see
+the host call protocol) with the news of the dev server for that page: the overlay
+reads it with a streaming `fetch`, because webviews have no `EventSource` for the
+scheme of an app. Host calls never leave the shell. It works the same in window and
+browser mode. Pages are served with `Cache-Control: no-cache`.
 
 ## Browser mode
 
@@ -265,9 +270,8 @@ In order:
 3. a `krate-shell` (`krate-shell.exe` on Windows) in the directory of the
    running `krate` executable, with symlinks resolved. The
    `@krate/core-<platform>` npm packages put the shell there, next to `krate`,
-   so an installed `@krate/core` needs no setup;
-4. inside a Krate checkout, a build of `packages/native/cmd/krate-shell` kept in
-   `.krate/native/bin` and rebuilt when its sources are newer.
+   so an installed `@krate/core` needs no setup. In a checkout of Krate
+   `cargo build` does.
 
 With none of these `krate native dev` stops and lists them. `krate native doctor`
 shows which shell was found and whether the webview it needs is installed.
@@ -282,15 +286,6 @@ shows which shell was found and whether the webview it needs is installed.
   parts of the dev panel that need the web dev server's `/__krate/dev` endpoints
   (the Activity tab, the dev server's log lines, route sizes, and the routes and
   dev actions of the command menu).
-
-## Plugins
-
-An app with [native plugins](/docs/native/plugins/) runs under a shell that
-`krate native dev` builds for it with the Go toolchain (cached in
-`.krate/native/bin`), instead of the prebuilt `krate-shell`; `--shell` and
-`$KRATE_SHELL` are refused. Every plugin op is linked in dev. Editing the Go code,
-`go.mod` or manifest of a plugin inside the project restarts the session, because
-plugins are linked into the shell and not into the Go host child.
 
 ## Testing
 

@@ -14,10 +14,10 @@ description: Memory profiles, feature detection, Linux levers, shared web proces
 
 ## Profiles and config
 
-A native app is several processes: the shell (the window, the Go runtime and
-the QuickJS host), the system webview's web process and network process, and
-a Go host child when the app has Go host code and is not linked into one
-executable. The profile decides how hard Krate trims them.
+A native app is several processes: the shell (the window and the QuickJS
+host), the system webview's web process and network process, and a Go host
+child when the app has Go host code. The profile decides how hard Krate trims
+them.
 
 ```ts
 // krate.config.ts
@@ -37,7 +37,7 @@ load. One path carries the profile and the features to every platform layer.
 
 | Profile | What it does |
 |---------|--------------|
-| `performance` | The engine defaults. No lever below runs. This is how the preview behaved before profiles existed. |
+| `performance` | The engine defaults. No lever below runs, except that an idle host VM is still collected. |
 | `balanced` (default) | Switches off the webview features the app does not use, uses the document-viewer cache model, drops the HTTP disk cache, sets memory pressure thresholds, lowers the host limits and returns freed memory to the OS when the app is idle. No measurable CPU cost. |
 | `minimal` | Everything in `balanced` with tighter thresholds and limits, and JavaScriptCore's JIT turned off in the web and network processes (Linux). Page script runs several times slower than with the JIT. Pick it for apps whose scripts are light. |
 
@@ -75,8 +75,8 @@ every feature on.
 
 ## Linux levers
 
-Verified on Linux. Each lever is a small function in `platform/linux` that checks
-that the loaded WebKitGTK has the symbol it needs and skips itself otherwise.
+The shell loads WebKitGTK when it starts. A lever whose function the installed
+version does not have is skipped.
 
 | Lever | Profiles | What it saves |
 |-------|----------|---------------|
@@ -87,28 +87,32 @@ that the loaded WebKitGTK has the symbol it needs and skips itself otherwise.
 | Spell checking follows the `spellcheck` feature | balanced, minimal | The enchant dictionaries are not loaded. |
 | Throwaway HTTP disk cache directory, favicons off, intelligent tracking prevention off | balanced, minimal | Nothing is written to a cache that the app origin never fills. `localStorage` and IndexedDB stay in the app's data directory and persist. |
 | `JSC_useJIT=false` for the web and network processes | minimal | The JIT code region. Costs CPU on script-heavy pages. A `JSC_useJIT` you set yourself wins. |
-| `malloc_trim(0)` (glibc, found with `dlsym`, skipped on musl) | balanced, minimal | Returns freed GTK and GLib heap pages to the kernel. |
-| `debug.FreeOSMemory()` and a QuickJS full GC | balanced, minimal | Returns the Go heap and collects cycles in the host VM. |
-| Go soft memory limit (`GOMEMLIMIT`) 64 MiB (balanced) or 32 MiB (minimal), unless the variable is set | balanced, minimal | Keeps the Go heap from growing past the limit when idle. It is a soft limit: a program whose live heap is larger still works, with more GC. Applies to the shell, the Go host child and the one-process executable. |
+| Go soft memory limit (`GOMEMLIMIT`) 64 MiB (balanced) or 32 MiB (minimal), unless the variable is set | balanced, minimal | Keeps the heap of the Go host child from growing past the limit when idle. It is a soft limit: a program whose live heap is larger still works, with more GC. The shell has no garbage collector of its own. |
 | QuickJS heap limit 64 MiB (balanced), 32 MiB (minimal) instead of 256 MiB; `native.host.memoryMB` overrides | balanced, minimal | A runaway host script fails early instead of growing. |
 
-Trimming happens 2 seconds after the app first goes quiet (the first page has
-loaded), when a window closes, and after 30 seconds (15 on `minimal`) without
-a request reaching the host.
+### Idle memory goes back
 
-### One process for apps with Go host code
+These run in every profile and on every system:
 
-`krate native build` links an app that has Go host code into **one
-executable** when Go is installed, like `--release`. The Go host child's
-runtime (its own heap, scheduler and socket) is gone. `krate native build
---layout shell` keeps the prebuilt shell with a Go host child; `krate native
-dev` always runs two processes so that Go code can be rebuilt without closing
-the window.
+- When TypeScript host code has had nothing to do for a second, its VM is
+  collected and the free heap of the shell goes back to the system
+  (`malloc_trim` with glibc, the pressure relief of the allocator on macOS,
+  `HeapCompact` on Windows; musl has no such call). A VM that is busy with
+  timers all the time is trimmed every 30 seconds.
+- On Linux the same trim follows a window that is hidden, released or closed.
+- The Go host child returns its free heap when it is idle.
+
+### Go host code is a process of its own
+
+The shell is compiled ahead, so Go code is never linked into it: an app with Go
+host code has a child process, in development and in a release. It costs what
+the runtime of Go needs, about 7 MB PSS and 2 MB private dirty for a small
+host. TypeScript host code runs in the shell and costs no process.
 
 ## Windows and background mode
 
 A webview is most of an app's memory: the web process of one window costs
-more than the Go shell and the host code together. Three things keep that
+more than the shell and the host code together. Three things keep that
 cost low as windows come and go.
 
 ### Windows share one web process
@@ -142,8 +146,8 @@ await win.get("settings").hide({ release: true });
 await win.get("settings").show();
 ```
 
-When every window is released the web process is gone; what is left is the Go
-shell, the Go host and, on Linux, the WebKit network process. Before the
+When every window is released the web process is gone; what is left is the
+shell, the Go host if there is one, and, on Linux, the WebKit network process. Before the
 webview is destroyed the shell asks the page for `location.pathname +
 location.search + location.hash` and the scroll position (a page that does
 not answer within 1.5 seconds is released with the route WebKit reports).
@@ -187,9 +191,8 @@ the page, then trims its own heap:
   wraps it and returns a function that stops listening). It fires on `Hide`
   and when the window is minimized; it does not fire when the window is merely
   covered.
-- The shell runs the same trim as the idle reaper (a Go collection that
-  returns free heap to the system and, on Linux, glibc `malloc_trim`), about
-  400 ms later (once for a burst of hides).
+- On Linux the shell gives its free heap back to the system, about 400 ms
+  later (once for a burst of hides).
 
 | OS | Also |
 |----|------|
@@ -279,29 +282,15 @@ a closed panel costs nothing.
 
 ## macOS and Windows
 
-> **Run in CI, savings not asserted.** The levers were written on Linux from
-> Apple's WebKit headers and the WebView2 headers and documentation. The CI
-> native job opens windows with them on macOS and Windows runners (the platform
-> GUI tests), and on full runs its `Native memory report` step runs
-> `krate native profile --memory` on `examples/native-tasks` for the `balanced`
-> and `performance` profiles and uploads `report.json`. No test asserts what a
-> lever saves, and the macOS and Windows budgets are planned (the `Native memory
-> budget comparison` step prints the numbers next to the linux-amd64 limits and
-> is informational).
->
-> The last green run (commit 8cef55f3) measured, after the page had been idle
-> for 10 seconds: on macOS (Apple silicon runner, `phys_footprint`) a total of
-> 52.4 MB for `balanced` and 52.1 MB for `performance`, with the web content
-> process at 21.3 and 21.7 MB, so the profile made no visible difference there;
-> on Windows (`PrivateUsage`) 144.6 MB and 149.4 MB, with the web process at 23.2
-> and 26.6 MB. Treat the savings on these two systems as unproven. The window
-> release and hide behavior described above has no macOS or Windows test.
+> **Savings not measured.** The levers follow Apple's WebKit headers and the
+> WebView2 documentation. CI opens windows with them on macOS and Windows, but
+> no test asserts what a lever saves there. `krate native profile --memory`
+> tells you for your app; treat the savings on these two systems as unproven.
 
-Every lever is guarded. A missing Objective-C selector, a failed
-`QueryInterface` or a rejected argument skips that lever and logs one line to
-stderr (on macOS only in debug mode, see below); it never stops the app from
-starting. If the WebView2 runtime refuses
-the memory arguments, the app starts again without them.
+Every lever is guarded. A missing Objective-C selector or a failed
+`QueryInterface` skips that lever; it never stops the app from starting. If the
+WebView2 runtime refuses the memory arguments, the app starts again without
+them.
 
 Inputs, read from `app.json`: `memory` (`balanced` when missing or unknown) and
 `features` (`media`, `webaudio`, `webgl`, `webrtc`, `spellcheck`). When the
@@ -315,7 +304,7 @@ unused and its lever applies.
 | --- | --- | --- |
 | `performance` | Nothing changes. | Nothing changes. |
 | `balanced` | Page cache off, scripts cannot open windows on their own, unused features off. | One renderer process, spare renderer and back/forward cache off, unused features off. |
-| `minimal` | `balanced`, plus the WebKit memory cache is purged after the first load and every two minutes. | `balanced`, plus a 512 MB JavaScript heap limit, no on-disk shader cache and `MemoryUsageTargetLevel` LOW while visible. |
+| `minimal` | `balanced`, plus the WebKit memory cache is emptied 5 seconds after the start and every two minutes. | `balanced`, plus a 512 MB JavaScript heap limit, no on-disk shader cache and `MemoryUsageTargetLevel` LOW while visible. |
 
 ### macOS
 
@@ -326,54 +315,31 @@ cookies persist. All windows already share one `WKProcessPool`.
 | --- | --- | --- |
 | `mediaTypesRequiringUserActionForPlayback = all` | public | `balanced`, `minimal`, when `media` is unused |
 | `javaScriptCanOpenWindowsAutomatically = NO` | public | `balanced`, `minimal` |
-| Remove `WKWebsiteDataTypeMemoryCache` with `removeDataOfTypes:modifiedSince:completionHandler:` | public | `minimal` |
-| WebGL off (`WebGLEnabled`, `_setWebGLEnabled:`) | private | `balanced`, `minimal`, when `webgl` is unused |
-| Web Audio off (`WebAudioEnabled`, `_setWebAudioEnabled:`) | private | when `webaudio` is unused |
-| `navigator.mediaDevices` off (`MediaDevicesEnabled`, `_setMediaDevicesEnabled:`) | private | when `webrtc` is unused |
-| Back/forward page cache off (`UsesBackForwardCache`, `_setUsesBackForwardCache:` or `_setPageCacheEnabled:`) | private | `balanced`, `minimal` |
+| WebGL off (`_setWebGLEnabled:`) | private | `balanced`, `minimal`, when `webgl` is unused |
+| Web Audio off (`_setWebAudioEnabled:`) | private | when `webaudio` is unused |
+| `navigator.mediaDevices` off (`_setMediaDevicesEnabled:`) | private | when `webrtc` is unused |
+| Remove `WKWebsiteDataTypeMemoryCache` from the data store | public | `minimal` |
+| Back/forward page cache off (`_setUsesPageCache:`) | private | `balanced`, `minimal` |
 
-Nothing here can crash the app on a WebKit that lacks a selector. Every
-selector the memory code sends goes through one guard: the target object must
-exist (a missing class or a nil `preferences` skips the lever), and it must
-answer `respondsToSelector:`, because an unknown selector raises an Objective-C
-exception that Go cannot catch. The result of `+[WKPreferences _features]` is
-also checked to be an `NSArray` and each feature key to be an `NSString`. A
-skipped lever is logged once, at debug level only (when the app runs with
-`Debug` on, as `krate native dev` does). The levers are one table in
-`platform/darwin/memory.go` (`planLevers`); the Objective-C side applies
-nothing outside it, and a unit test pins the selectors each profile uses:
-
-| Profile | Selectors that may be sent |
-| --- | --- |
-| `performance` | none |
-| `balanced` | `preferences`, `setJavaScriptCanOpenWindowsAutomatically:`, `setMediaTypesRequiringUserActionForPlayback:` (media unused), and the private `_features`, `key`, `_setEnabled:forFeature:`, `_setWebGLEnabled:`, `_setWebAudioEnabled:`, `_setMediaDevicesEnabled:`, `_setUsesBackForwardCache:`, `_setPageCacheEnabled:` |
-| `minimal` | the `balanced` set plus `defaultDataStore` and `removeDataOfTypes:modifiedSince:completionHandler:` |
-
-The private levers use `WKPreferencesPrivate.h` names remembered without access
-to the header. They try `-[WKPreferences _setEnabled:forFeature:]` with a
-feature found by key in `+[WKPreferences _features]`, then the direct setters,
-each only after `respondsToSelector:`. They are not public API, may change in
-any macOS release and can be absent, in which case they are skipped. The
-completion handler of `removeDataOfTypes:...` is declared non-null, so a
-no-op block is passed.
+Nothing here can crash the app on a WebKit that lacks a selector: each private
+one is sent only after `respondsToSelector:`. They are no public API, may
+change in any macOS release and can be absent, in which case they are skipped.
 
 ### Windows
 
 Windows has one WebView2 environment for the whole app, so the browser
-arguments are set once through an `ICoreWebView2EnvironmentOptions` object
-implemented in Go (`AdditionalBrowserArguments`). WebView2 requires identical
+arguments are set once (`AdditionalBrowserArguments` of
+`ICoreWebView2EnvironmentOptions`). WebView2 requires identical
 arguments for one user data folder: a second copy of the app started with a
 different `memory` profile while the first runs falls back to starting without
 the arguments.
 
-Every switch and feature name below was checked against the Chromium sources
-(`content_switches.cc`, `gpu_switches.cc`, `content_features.cc`) and
-Microsoft's WebView2 browser flag list, and a unit test lists each emitted name
-with its source, so an argument cannot be added without that check. That a
-name exists does not mean WebView2 honors it or that it saves memory: no
-number has been measured on Windows. Microsoft's own page says browser flags
-are for development and may change; the arguments are also skipped
-automatically if the runtime refuses them.
+The names come from the Chromium sources (`content_switches.cc`,
+`gpu_switches.cc`, `content_features.cc`) and Microsoft's list of WebView2
+browser flags. That a name exists does not mean that WebView2 honors it or that
+it saves memory: no number has been measured on Windows. Microsoft's own page
+says browser flags are for development and may change; the arguments are left
+out when the runtime refuses them.
 
 | Argument | Profiles | Why |
 | --- | --- | --- |
@@ -413,53 +379,44 @@ for p in $(pgrep -P $APP_PID) $APP_PID; do
 done
 ```
 
-Edit `memory` in a built `app.json` (prebuilt-shell layout) to compare profiles
-without rebuilding.
+Edit `memory` in the `app.json` of `dist-native/app` and run `krate-shell` with
+that directory to compare profiles without rebuilding.
 
 ## Measured
 
-Linux only. WebKitGTK 2.54 under Xvfb with software rendering, on a shared
-12-core machine (load average below 2 during the runs). The example is
-`examples/native-tasks` with a scenario script baked into the page. Every
-number is the median of 5 runs, interleaved between the "before" build
-(the tree before profiles, shared web process and the one-process layout) and
-the "after" build, sampled 14 s after launch from `/proc/<pid>/smaps_rollup`
-summed over the process tree. Cells are **PSS / private dirty** in MB; the
-Total column is the median of the totals, so a row need not equal the sum of
-its cells.
+Linux only: WebKitGTK 2.54 under Xvfb with software rendering, on a shared 12-core
+machine. The app is `examples/native-tasks` with the `balanced` profile, TypeScript
+host code in the shell and a Go host child. Each number is the median of three runs of
+`krate native profile --memory`, in MB as **PSS / private dirty**.
 
-| Setup | Shell | Web process(es) | Network process | Go host child | Total |
-|-------|-------|-----------------|-----------------|---------------|-------|
-| Blank page, before | 70 / 29 | 76 / 17 | 32 / 13 | none | **183 / 64** |
-| Blank page, after | 73 / 33 | 74 / 15 | 34 / 15 | none | **182 / 63** |
-| 1 window, before (shell + Go host child) | 77 / 35 | 86 / 18 | 30 / 11 | 10 / 5 | **205 / 72** |
-| 1 window, after (`krate native build`, one process, `balanced`) | 76 / 35 | 87 / 19 | 32 / 13 | none | **195 / 67** |
-| 1 window, after, `--layout shell` (`balanced`) | 76 / 34 | 86 / 19 | 30 / 11 | 10 / 5 | **203 / 69** |
-| 1 window, after, `minimal` | 74 / 33 | 81 / 19 | 30 / 11 | none | **186 / 64** |
-| 3 windows, before (3 web processes) | 72 / 31 | 149 / 60 | 25 / 12 | 10 / 5 | **256 / 109** |
-| 3 windows, after (1 web process) | 84 / 35 | 105 / 29 | 30 / 11 | none | **220 / 76** |
-| After, all windows released (`keepAlive`) | 90 / 32 | none | 38 / 11 | none | **131 / 47** |
+20 s after the page loaded:
 
-What to read from this:
+| Process | App | Floor | App minus floor |
+|---------|-----|-------|-----------------|
+| Shell | 86 / 24 | 84 / 24 | +3 / +0 |
+| Go host child | 7 / 2 | none | +7 / +2 |
+| WebKit web process | 83 / 18 | 74 / 16 | +9 / +3 |
+| WebKit network process | 29 / 12 | 29 / 12 | 0 / 0 |
+| **Total** | **207 / 56** | **187 / 51** | **+20 / +5** |
 
-- **Windows are where the big saving is.** Three windows cost 256 / 109 before
-  (three web processes) and 220 / 76 after (one). Releasing every window of a
-  tray app drops the web process: 131 / 47, most of what is left being the
-  shell and the network process.
-- **The one-process layout removes the Go host child**, about 10 / 5 per app
-  (compare the two "after" 1 window rows with `--layout shell`).
-- **`balanced` does not lower an idle small app by itself.** The blank page is
-  the same before and after (183 / 64 and 182 / 63), and the app minus the
-  blank page shrinks from 22 / 7 to 13 / 4, which is mostly the host child.
-  Its levers bound growth (caches, unused subsystems, a growing heap) rather
-  than lowering the first number.
-- **`minimal` saves about 9 / 3 more**, mostly in the web process, by turning
-  the JIT off.
-- **Noise is large.** Run to run, the PSS total of one configuration varied by
-  up to 30 MB (for example 193 to 225 for the 1 window before row), so
-  differences under about 15 MB between single-window rows are not
-  significant; the 3-window and released rows are. Private dirty is steadier
-  than PSS, which also counts shared library pages and moves with whatever
-  else uses WebKit on the machine.
-- Not measured: macOS and Windows, hardware rendering, apps with media, WebGL
-  or large pages, and a page that grows its heap over time.
+After every page was visited three times:
+
+| Process | App | Floor | App minus floor |
+|---------|-----|-------|-----------------|
+| Shell | 91 / 25 | 89 / 25 | +3 / +1 |
+| Go host child | 8 / 2 | none | +8 / +2 |
+| WebKit web process | 86 / 23 | 71 / 16 | +15 / +6 |
+| WebKit network process | 29 / 12 | 29 / 12 | 0 / 0 |
+| **Total** | **215 / 62** | **189 / 53** | **+26 / +9** |
+
+- **The webview is nearly all of it.** The floor, a blank page in the same shell, is
+  what WebKitGTK and GTK cost before the app does anything.
+- **The app adds its page and its Go host.** The shell is no larger with TypeScript
+  host code than without.
+- **PSS moves** with whatever else uses WebKit on the machine, by 10 MB and more.
+  Private dirty is steadier.
+
+Missing: numbers of this version for `minimal`, for several windows, for released
+windows, and for macOS and Windows. The Go version measured for three windows
+220 / 76 MB in one web process against 256 / 109 MB in three, and 131 / 47 MB with all
+windows released. The webview decides those, and the shell asks it for the same.

@@ -106,8 +106,7 @@ cross-compiles the binary.
 The `//go:debug` lines make Windows treat NTFS junctions, which pnpm uses to
 link `node_modules`, as symlinks, as Go did before 1.23: `os.Lstat` reports
 them as links and `filepath.EvalSymlinks` follows them. Every binary Krate
-generates (the Go host, the release shell, the dev shell with plugins) carries
-them. If your own Go code resolves paths through such links outside those
+builds from Go carries them. If your own Go code resolves paths through such links outside those
 binaries (its tests, another command in the module), add the same setting to
 your `go.mod`:
 

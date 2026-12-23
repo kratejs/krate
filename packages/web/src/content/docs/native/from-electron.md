@@ -12,10 +12,10 @@ description: Move an Electron app to Krate Native - concepts, a full API mapping
 > workaround that does not exist.
 
 An Electron app is a Node.js main process, one or more Chromium renderer
-processes and a preload script between them. A Krate Native app is a Go shell
-that shows your pages in the **system webview** (WebKitGTK on Linux, WKWebView
+processes and a preload script between them. A Krate Native app is a small
+shell that shows your pages in the **system webview** (WebKitGTK on Linux, WKWebView
 on macOS, WebView2 on Windows) and runs your **host code** (Go, or TypeScript
-on an embedded QuickJS) in the native process. The UI is TSX that Krate
+on an embedded QuickJS) beside them. The UI is TSX that Krate
 compiles; the page is plain HTML, CSS and a small signal runtime.
 
 What carries over: HTML, CSS and the web platform your pages use, TypeScript,
@@ -522,7 +522,7 @@ page runs, and the rest differs in these ways.
 | Universal macOS build | `--target darwin/universal` or `--arch universal` |
 | `.icns` / `.ico` from a source image | `native.icons` (one PNG; the packager writes the rest) |
 | asar | none; the app directory is copied as is, or embedded in a [release executable](/docs/native/release/) |
-| Bundled Chromium and Node | none: the system webview and a Go shell. A release is one executable per platform with the app embedded; the shell binary alone is about 16 MB on Linux, 11 MB stripped (see [Getting started](/docs/native/getting-started/#footprint-linux-measured)) |
+| Bundled Chromium and Node | none: the system webview and a shell of 9 to 12 MB on Linux. A release is one executable per platform with the app embedded (see [Getting started](/docs/native/getting-started/#footprint-linux-measured)) |
 | `CSC_LINK`, `WIN_CSC_LINK`, `notarize` | `krate native sign` and `notarize`, `KRATE_MACOS_IDENTITY`, `KRATE_WINDOWS_PFX`, `KRATE_GPG_KEY`, notary credentials ([Signing](/docs/native/signing/)) |
 | `latest.yml`, `electron-updater` publish providers | A JSON feed you host anywhere over https (`latest-{target}.json`, written by `package` with `--update-base-url`) and an Ed25519 key from `krate native keygen` |
 | Differential updates (blockmap) | `--delta-from <dir>`: signed bsdiff patches against earlier releases, with fallback to the full download |
@@ -539,10 +539,9 @@ Differences to plan for:
   update. You need both, and Krate does not sign for you without your keys.
 - **Stores forbid self-updating.** Under Flatpak, Snap, the Mac App Store and the
   Microsoft Store the `updater` calls report the store's own mechanism.
-- **Building.** `krate native build` runs without a Go toolchain when a shell is
-  available and the app has no Go host code or plugins; Go host code, plugins and
-  `--release` single-file executables need Go. Cross-compiling uses
-  `CGO_ENABLED=0`, so you can build every platform from one machine, apart from
+- **Building.** `krate native build` needs a toolchain only for Go host code, with
+  `--release` too: the shells are compiled ahead, and the one of another platform
+  is downloaded. So you can build every platform from one machine, apart from
   formats that need a platform tool (`dmg`, `makensis`, `appimagetool`).
 
 ## Testing
@@ -603,9 +602,8 @@ See [Development](/docs/native/dev/).
   actions are errors in a native build. Move per-request work into host code.
 - **Routing.** Use `<Link>` for navigation. A plain `<a href>` is a full page
   load. Dynamic routes are prerendered as a shell that matches at run time.
-- **Startup and size.** Cold start to a visible window is about 0.2 s and a
-  release executable about 16 MB (10.9 MB stripped) on the Linux test machine;
-  memory is mostly the system webview. These are order-of-magnitude figures; see
+- **Size and memory.** A release executable is 9 to 13 MB on Linux, and Go host
+  code adds a few more; memory is mostly the system webview. See
   [Getting started](/docs/native/getting-started/#footprint-linux-measured).
 - **Window lifetime.** The app quits when the last window closes, unless
   `native.window.keepAlive` is set. The tray exists as long as it is set.

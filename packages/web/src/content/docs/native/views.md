@@ -116,8 +116,7 @@ split("horizontal", pane("main"), split("vertical", pane(a), pane(b), 0.6), 0.5)
   [release](#memory).
 
 The layout arithmetic (tree to rectangles, divider hit-testing, drag to ratio,
-minimum sizes) is plain Go in `platform/caps/layout.go` with unit tests that run on
-every OS; the Windows implementation uses it directly to place its controllers,
+minimum sizes) is shared code with unit tests that run on every OS; the Windows implementation uses it directly to place its controllers,
 and the Linux and macOS ones use it to edit the tree and validate layouts while
 GTK's `GtkPaned` and AppKit's `NSSplitView` draw the dividers. A split with a fixed
 pane is a `GtkBox` on Linux and a plain view with Auto Layout constraints on macOS.

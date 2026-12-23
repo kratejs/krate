@@ -117,6 +117,11 @@ export function krateBranchEffect(fn) {
   return __rt_createEffect(fn);
 }
 
+// They also run a dropped effect once more when it was queued first.
+export function krateHosted(fn) {
+  return fn;
+}
+
 // Rendering can precede the declarations used by dependency expressions.
 // With no observer API on older releases, subscribe to a one-shot signal
 // instead. The first update then collects the real dependencies.

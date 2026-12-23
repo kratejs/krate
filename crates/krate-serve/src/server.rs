@@ -646,8 +646,7 @@ impl App {
         // A missing script or image needs no page of its own.
         if (req.wants_html() || !crate::url::is_file_like(&req.path))
             && let Some(page) = self.site.status_ssr_page(code.as_u16(), &req.path)
-            && let Some(res) =
-                crate::render::render_status(self, &page, code, req, error).await?
+            && let Some(res) = crate::render::render_status(self, &page, code, req, error).await?
         {
             return Ok(res);
         }
@@ -1398,7 +1397,7 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
             }
             match crate::files::read_small(&f).await {
                 Some(b) => {
-                    let html = fill_template(&String::from_utf8_lossy(&b), &params);
+                    let html = krate_diag::params::fill(&String::from_utf8_lossy(&b), &params);
                     let mut r = body::html(StatusCode::OK, html);
                     r.headers_mut()
                         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -1425,64 +1424,6 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
             not_found(app, &ctx, &path).await
         }
     }
-}
-
-/// Fills a dynamic route's fallback template: every `__KRATE_PARAM_<name>__`
-/// placeholder becomes the URL's value, HTML-escaped (they are in text and
-/// attribute values). The build marks those inside a JSON string
-/// (`__KRATE_PARAMJSON_<name>__`) and in a URL's path (`__KRATE_PARAMURL_`),
-/// whose value is escaped for that first. One pass: a value that looks like
-/// a placeholder stays a value.
-pub fn fill_template(html: &str, params: &crate::site::Params) -> String {
-    const START: &str = "__KRATE_PARAM";
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(at) = rest.find(START) {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + START.len()..];
-        let kind = ["_", "JSON_", "URL_"]
-            .into_iter()
-            .find(|k| after.starts_with(k))
-            .unwrap_or("");
-        let named = &after[kind.len()..];
-        let param = params.iter().find_map(|(name, value)| {
-            let end = named.strip_prefix(name.as_str())?.strip_prefix("__")?;
-            Some((value, end))
-        });
-        match param {
-            Some((value, end)) if !kind.is_empty() => {
-                let text = match kind {
-                    "JSON_" => {
-                        let quoted = serde_json::Value::from(value.as_str()).to_string();
-                        quoted[1..quoted.len() - 1].to_owned()
-                    }
-                    "URL_" => path_text(value),
-                    _ => value.clone(),
-                };
-                out.push_str(&krate_diag::escape::html(&text));
-                rest = end;
-            }
-            _ => {
-                out.push_str(START);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// A decoded path as a browser writes it (and a literal `%` encoded).
-fn path_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b <= b' ' || b >= 0x7f || b"\"#%<>?\\^`{}".contains(&b) {
-            out.push_str(&format!("%{b:02X}"));
-        } else {
-            out.push(char::from(b));
-        }
-    }
-    out
 }
 
 /// Request headers never passed to the sidecar from the client.

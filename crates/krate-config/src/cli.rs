@@ -65,6 +65,64 @@ pub struct Flags {
     /// `krate dev --eager` and `--warm`.
     pub eager: bool,
     pub warm: bool,
+    pub native: NativeFlags,
+}
+
+/// The flags that only `krate native` has a use for.
+#[derive(Debug, Default, Clone)]
+pub struct NativeFlags {
+    /// `--out`, the directory of the output.
+    pub out: String,
+    pub shell: String,
+    pub layout: String,
+    /// Every `--target`, which a release can have several of.
+    pub targets: Vec<String>,
+    pub release: bool,
+    /// Packages what was built.
+    pub package: bool,
+    /// One app for both processors of Macs.
+    pub universal: bool,
+    pub formats: Vec<String>,
+    pub update_base_url: String,
+    pub sign: bool,
+    pub notarize: bool,
+    pub identity: String,
+    pub installer_identity: String,
+    pub entitlements: String,
+    pub pfx: String,
+    pub thumbprint: String,
+    pub timestamp_url: String,
+    pub gpg_key: String,
+    pub keychain_profile: String,
+    pub key_out: String,
+    pub notes: String,
+    pub delta_from: Vec<String>,
+    pub delta_count: usize,
+    pub channel: String,
+    pub rollout: String,
+    pub rollout_start: String,
+    pub rollout_ramp: String,
+    pub min_version: String,
+    pub critical: bool,
+    pub uncritical: bool,
+    pub halt: bool,
+    pub feeds: Vec<String>,
+    /// The flags of `patch` by their names, without `--patch-`.
+    pub patch: BTreeMap<String, String>,
+    /// `init --go`.
+    pub go: bool,
+    pub browser: bool,
+    pub debug_go: bool,
+    pub debug_addr: String,
+    pub debug_config: String,
+    pub debug_host: bool,
+    pub grep: String,
+    pub workers: String,
+    pub list: bool,
+    pub memory: bool,
+    pub idle: String,
+    pub scriptc: bool,
+    pub scriptc_fail_on: String,
 }
 
 /// Flags that take a value (`--flag value` or `--flag=value`), as in Go.
@@ -86,6 +144,37 @@ const VALUED_FLAGS: &[&str] = &[
     "--out",
     "--shell",
     "--layout",
+    "--format",
+    "--arch",
+    "--update-base-url",
+    "--identity",
+    "--installer-identity",
+    "--entitlements",
+    "--pfx",
+    "--thumbprint",
+    "--timestamp-url",
+    "--gpg-key",
+    "--keychain-profile",
+    "--key-out",
+    "--notes",
+    "--delta-from",
+    "--delta-count",
+    "--channel",
+    "--rollout",
+    "--rollout-start",
+    "--rollout-ramp-hours",
+    "--min-version",
+    "--feed",
+    "--patch-old",
+    "--patch-new",
+    "--patch-kind",
+    "--patch-from",
+    "--patch-to",
+    "--patch-app-id",
+    "--patch-target",
+    "--patch-exe",
+    "--patch-out",
+    "--patch-url",
     "--scriptc-fail-on",
     "--idle",
     "--grep",
@@ -94,20 +183,8 @@ const VALUED_FLAGS: &[&str] = &[
     "--debug-config",
 ];
 
-/// Flags of `krate native` (which parses them itself) and flags that do
-/// nothing: accepted everywhere, as in Go.
-const OTHER_FLAGS: &[&str] = &[
-    "--no-summary",
-    "--update-package",
-    "--release",
-    "--list",
-    "--browser",
-    "--go",
-    "--debug-go",
-    "--debug-host",
-    "--memory",
-    "--scriptc",
-];
+/// Flags that do nothing: accepted everywhere, as in Go.
+const OTHER_FLAGS: &[&str] = &["--no-summary", "--update-package"];
 
 /// A `--port` or `PORT` value (Go's parsePortValue).
 pub fn parse_port(source: &str, v: &str) -> Result<u16, String> {
@@ -155,7 +232,10 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--config" => flags.config_path = val,
                 "--mode" => flags.mode = val,
                 "--out-dir" => flags.out_dir = val,
-                "--target" => flags.target = val,
+                "--target" => {
+                    flags.native.targets.extend(comma_list(&val));
+                    flags.target = val;
+                }
                 "--report" => flags.report = val,
                 "--token" => flags.token = val,
                 "--root" => flags.roots.push(val),
@@ -169,6 +249,57 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--memprofile" => flags.mem_profile = val,
                 "--host" => flags.host = val,
                 "--port" => flags.port = Some(parse_port("--port", &val).map_err(fail)?),
+                "--out" => flags.native.out = val,
+                "--shell" => flags.native.shell = val,
+                "--layout" if val == "shell" || val == "executable" => flags.native.layout = val,
+                "--layout" => {
+                    return Err(fail(format!(
+                        "--layout must be shell or executable, got {val:?}"
+                    )));
+                }
+                "--arch" if val == "universal" => flags.native.universal = true,
+                "--arch" => {
+                    return Err(fail(format!(
+                        "--arch must be universal, got {val:?}; --target names one processor"
+                    )));
+                }
+                "--format" => flags.native.formats.extend(comma_list(&val)),
+                "--update-base-url" => flags.native.update_base_url = val,
+                "--identity" => flags.native.identity = val,
+                "--installer-identity" => flags.native.installer_identity = val,
+                "--entitlements" => flags.native.entitlements = val,
+                "--pfx" => flags.native.pfx = val,
+                "--thumbprint" => flags.native.thumbprint = val,
+                "--timestamp-url" => flags.native.timestamp_url = val,
+                "--gpg-key" => flags.native.gpg_key = val,
+                "--keychain-profile" => flags.native.keychain_profile = val,
+                "--key-out" => flags.native.key_out = val,
+                "--notes" => flags.native.notes = val,
+                "--delta-from" => flags.native.delta_from.extend(comma_list(&val)),
+                "--delta-count" => match val.parse() {
+                    Ok(n) if n > 0 => flags.native.delta_count = n,
+                    _ => {
+                        return Err(fail(format!(
+                            "--delta-count needs a positive number, got {val:?}"
+                        )));
+                    }
+                },
+                "--channel" => flags.native.channel = val,
+                "--rollout" => flags.native.rollout = val,
+                "--rollout-start" => flags.native.rollout_start = val,
+                "--rollout-ramp-hours" => flags.native.rollout_ramp = val,
+                "--min-version" => flags.native.min_version = val,
+                "--feed" => flags.native.feeds.extend(comma_list(&val)),
+                name if name.starts_with("--patch-") => {
+                    let name = name.trim_start_matches("--patch-").to_owned();
+                    flags.native.patch.insert(name, val);
+                }
+                "--debug-addr" => flags.native.debug_addr = val,
+                "--debug-config" => flags.native.debug_config = val,
+                "--grep" => flags.native.grep = val,
+                "--workers" => flags.native.workers = val,
+                "--idle" => flags.native.idle = val,
+                "--scriptc-fail-on" => flags.native.scriptc_fail_on = val,
                 _ => {}
             }
             i += 1;
@@ -204,6 +335,20 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--repl" => flags.repl = true,
             "--eager" => flags.eager = true,
             "--warm" => flags.warm = true,
+            "--release" => flags.native.release = true,
+            "--package" => flags.native.package = true,
+            "--sign" => flags.native.sign = true,
+            "--notarize" => flags.native.notarize = true,
+            "--critical" => flags.native.critical = true,
+            "--uncritical" => flags.native.uncritical = true,
+            "--halt" => flags.native.halt = true,
+            "--go" => flags.native.go = true,
+            "--browser" => flags.native.browser = true,
+            "--debug-go" => flags.native.debug_go = true,
+            "--debug-host" => flags.native.debug_host = true,
+            "--list" => flags.native.list = true,
+            "--memory" => flags.native.memory = true,
+            "--scriptc" => flags.native.scriptc = true,
             "--global" | "-g" => flags.global = true,
             "--help" | "-h" | "--version" | "-v" => rest.push(a.clone()),
             s if OTHER_FLAGS.contains(&s) => {}

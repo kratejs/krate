@@ -8,13 +8,32 @@ name: Release
 # parallel), the version and package checks, the docs site build and the
 # install smoke test of the exact tarballs that get published.
 
+#
+# Started by hand it is a dry run: the same packages are built, checked and
+# installed for the version given, and every step that publishes, tags or
+# releases is skipped. gh workflow run release.yml --ref <branch>
+
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the dry run. Nothing is published
+        default: 0.0.0-dry.0
+
+# A dry run replaces the one before it on the same branch. A release never
+# cancels another.
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
+
+env:
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
 
 jobs:
   # Fails here, before any build, for a version npm cannot tag (1.0.0-1), keeps
@@ -39,7 +58,7 @@ jobs:
       - name: Determine npm dist-tag
         id: tag
         shell: bash
-        run: node scripts/release-tag.mjs "${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: node scripts/release-tag.mjs "${VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Check every package is on npm
         run: node scripts/publish-packages.mjs --check-registered
@@ -48,6 +67,7 @@ jobs:
   # must have passed (scripts/release-ci-gate.mjs).
   ci-gate:
     name: CI passed for this commit
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 160
     permissions:
@@ -73,33 +93,33 @@ jobs:
           - name: linux-x64
             runner: ubuntu-latest
             rust_targets: x86_64-unknown-linux-gnu
-            packages: core-linux-x64=x86_64-unknown-linux-gnu
+            packages: core-linux-x64
           - name: linux-x64-musl
             runner: ubuntu-latest
             rust_targets: x86_64-unknown-linux-musl
-            packages: core-linux-x64-musl=x86_64-unknown-linux-musl
+            packages: core-linux-x64-musl
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             rust_targets: aarch64-unknown-linux-gnu
-            packages: core-linux-arm64=aarch64-unknown-linux-gnu
+            packages: core-linux-arm64
           - name: windows
             runner: windows-latest
             rust_targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
-            packages: core-win32-x64=x86_64-pc-windows-msvc core-win32-arm64=aarch64-pc-windows-msvc
-            ext: ".exe"
+            packages: core-win32-x64 core-win32-arm64
     uses: ./.github/workflows/platform-packages.yml
     with:
       name: ${{ matrix.name }}
       runner: ${{ matrix.runner }}
       rust_targets: ${{ matrix.rust_targets }}
       packages: ${{ matrix.packages }}
-      ext: ${{ matrix.ext || '' }}
+      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
 
   # macOS runners are scarce, so release-macos.yml builds both macOS packages
   # on an Intel and an Apple silicon runner at once. This takes the packages
   # of whichever finishes first and cancels the other.
   macos:
     name: Platform packages (macos)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 250
     permissions:
@@ -135,9 +155,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ steps.build.outputs.run_id }}
 
+  # A dry run has no tag that release-macos.yml could build.
+  macos-dry-run:
+    name: Platform packages (macos, dry run)
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/platform-packages.yml
+    with:
+      name: macos
+      runner: macos-latest
+      rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+      packages: core-darwin-arm64 core-darwin-x64
+      version: ${{ inputs.version || '0.0.0-dry.0' }}
+
   publish:
-    name: Publish
-    needs: [preflight, ci-gate, platforms, macos]
+    name: ${{ github.event_name == 'push' && 'Publish' || 'Check the packages (dry run)' }}
+    needs: [preflight, ci-gate, platforms, macos, macos-dry-run]
+    # Written out, because one of the jobs is always skipped.
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' && needs.platforms.result == 'success'
+      && (github.event_name == 'push' && needs.ci-gate.result == 'success' && needs.macos.result == 'success'
+      || github.event_name != 'push' && needs.macos-dry-run.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -171,7 +208,7 @@ jobs:
           run_install: false
 
       - name: Sync package versions
-        run: node scripts/set-version.mjs "${GITHUB_REF_NAME#v}"
+        run: node scripts/set-version.mjs "${VERSION#v}"
 
       # set-version.mjs above rewrites the workspace versions, so the lockfile
       # no longer matches by design.
@@ -211,13 +248,11 @@ jobs:
           ls dist-platform
 
       # Re-run now that dist-platform/ exists, so the generated manifests are
-      # checked too (no platform package may declare bin, and each holds
-      # krate-shell next to krate).
+      # checked too (no platform package may declare bin, and each holds the
+      # four shells next to krate).
       - name: Check generated platform packages
         run: pnpm run check:release
 
-      # Every package carries the compiler and the Krate Native shell
-      # (cross-compiled with CGO_ENABLED=0 on Linux runners).
       - name: Report platform package sizes
         run: node scripts/report-platform-sizes.mjs
 
@@ -226,7 +261,7 @@ jobs:
       - name: Check @krate/core ships no compiler binary
         working-directory: packages/core
         run: |
-          if npm pack --dry-run --json | grep -E '"path": "bin/krate(-shell)?(\.exe)?"'; then
+          if npm pack --dry-run --json | grep -E '"path": "bin/krate(-shell(-[a-z]+)?)?(\.exe)?"'; then
             echo "@krate/core would publish a compiler binary" >&2
             exit 1
           fi
@@ -234,12 +269,18 @@ jobs:
       - name: Install the release from its tarballs
         run: node scripts/smoke-install.mjs
 
+      - name: Build and release a desktop app with the packed programs
+        run: node scripts/rust-native-smoke.mjs dist-platform/core-linux-x64/bin/krate
+        env:
+          KRATE_SMOKE_ONLY: build,release
+
       # Both steps skip a version that is already on npm, so a failed release
       # can be fixed and the job re-run instead of needing a new version. They
       # publish through trusted publishing (OIDC, see permissions); pnpm falls
       # back to NODE_AUTH_TOKEN only for a package that does not trust this
       # workflow yet. npm stops accepting token publishes in January 2027.
       - name: Publish platform packages
+        if: github.event_name == 'push'
         run: >-
           node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
           dist-platform/core-win32-x64 dist-platform/core-win32-arm64
@@ -252,6 +293,7 @@ jobs:
       # @krate/core goes last: its optional dependencies and @krate/plugin must
       # already exist when it is installable.
       - name: Publish npm packages
+        if: github.event_name == 'push'
         run: >-
           node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
           packages/runtime packages/components packages/plugin packages/ts-plugin
@@ -261,6 +303,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Compute compiler SDK changelog
+        if: github.event_name == 'push'
         id: sdk
         shell: bash
         run: |
@@ -367,6 +410,7 @@ jobs:
           } > compiler-sdk-notes.md
 
       - name: Tag Go module
+        if: github.event_name == 'push'
         shell: bash
         run: |
           set -e
@@ -382,19 +426,21 @@ jobs:
             echo "pushed ${GO_TAG}"
           fi
 
-      # krate native build --release of an app without Go code requires
+      # The go.mod of an app with Go host code requires
       # github.com/kratejs/krate/packages/native at the compiler's version, and
       # Go resolves that by the tag packages/native/v<version>. Every release
       # gets it, prereleases too, like the compiler tag. Safe to re-run: a tag
       # already on this commit is skipped, one on another commit fails the job
       # and is never moved (RELEASE.md, "Native module tags").
       - name: Tag native Go module
+        if: github.event_name == 'push'
         run: node scripts/go-module-tag.mjs packages/native "${GITHUB_REF_NAME}" --expect "${GITHUB_SHA}"
 
       # Resolves the module straight from GitHub (no proxy or checksum
-      # database, which can lag behind a new tag), the way a release build
-      # outside the monorepo resolves it, and checks it is this commit.
+      # database, which can lag behind a new tag), the way an app outside the
+      # monorepo resolves it, and checks it is this commit.
       - name: Check the native Go module resolves
+        if: github.event_name == 'push'
         shell: bash
         env:
           GOPROXY: direct
@@ -421,6 +467,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

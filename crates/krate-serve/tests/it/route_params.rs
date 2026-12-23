@@ -394,11 +394,11 @@ async fn params_are_in_the_html_and_escaped() {
 #[test]
 fn a_template_escapes_a_param_for_its_place() {
     let fill = |html: &str, params: &[(&str, &str)]| {
-        let params = params
+        let params: Vec<(String, String)> = params
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        krate_serve::server::fill_template(html, &params)
+        krate_diag::params::fill(html, &params)
     };
     assert_eq!(
         fill(
