@@ -847,3 +847,24 @@ fn modules_that_were_compiled_ahead() {
     );
     drop(value);
 }
+
+#[test]
+fn children_by_number_do_not_wrap_the_others() {
+    let items = "<li>x</li> ".repeat(500);
+    let root = site("kids", &[("index.html", &format!("{DOC}<ul id=u>{items}</ul></body>"))]);
+    let mut page = open(&root, "index.html");
+    let js = "(() => { const u = document.getElementById('u'), a = u.childNodes, b = u.children;
+        return [a.length, b.length, u.childElementCount, a[2].localName, a[3].nodeType, b[2] === a[4], b.item(499) === a[998],
+          a[1000], b[500], a.item(-1), a.item(1e9), b.item(-1)].join() })()";
+    assert_eq!(
+        eval(&mut page, &js.replace('\n', " ")),
+        "\"1000,500,500,li,3,true,true,,,,,\""
+    );
+    let heap = ok(&mut page, "heap");
+    let wrappers = heap.split("\"wrappers\":").nth(1).expect("wrappers");
+    let wrappers: u32 = wrappers[..wrappers.find(',').unwrap()].parse().unwrap();
+    assert!(wrappers < 30, "{heap}");
+    // They stay live.
+    let live = "(() => { const u = document.getElementById('u'), a = u.childNodes; a[0].remove(); return [a.length, a[0].nodeType].join() })()";
+    assert_eq!(eval(&mut page, live), "\"999,3\"");
+}

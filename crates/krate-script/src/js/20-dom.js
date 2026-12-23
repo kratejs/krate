@@ -313,12 +313,13 @@ class HTMLCollection {
   }
 }
 
-// A live list over a function that computes it.
-function liveList(proto, all) {
+// A live list over a function that computes it. `get` and `len` answer without
+// making all of it: a page goes through the children of a node by number.
+function liveList(proto, all, get, len) {
   const list = Object.create(proto);
   list._all = all;
-  list._get = (i) => all()[i] || null;
-  list._len = () => all().length;
+  list._get = get || ((i) => all()[i] || null);
+  list._len = len || (() => all().length);
   return new Proxy(list, liveHandler);
 }
 
@@ -386,7 +387,7 @@ class Node extends EventTarget {
   get childNodes() {
     let s = this[kState];
     if (s === undefined) s = this[kState] = {};
-    if (s.childNodes === undefined) s.childNodes = liveList(NodeList.prototype, () => wrapAll(n.kids(this[kId]), this));
+    if (s.childNodes === undefined) s.childNodes = liveList(NodeList.prototype, () => wrapAll(n.kids(this[kId]), this), (i) => wrap(n.kid(this[kId], Number(i) || 0), this), () => n.kidCount(this[kId]));
     return s.childNodes;
   }
   hasChildNodes() {
@@ -660,7 +661,7 @@ const ParentNode = {
   get children() {
     let s = this[kState];
     if (s === undefined) s = this[kState] = {};
-    if (s.children === undefined) s.children = liveList(HTMLCollection.prototype, () => wrapAll(n.elKids(this[kId]), this));
+    if (s.children === undefined) s.children = liveList(HTMLCollection.prototype, () => wrapAll(n.elKids(this[kId]), this), (i) => wrap(n.elKid(this[kId], Number(i) || 0), this), () => n.elKidCount(this[kId]));
     return s.children;
   },
   get firstElementChild() {
@@ -670,7 +671,7 @@ const ParentNode = {
     return wrap(n.lastEl(this[kId]), this);
   },
   get childElementCount() {
-    return n.elKids(this[kId]).length;
+    return n.elKidCount(this[kId]);
   },
   append(...nodes) {
     if (nodes.length > 0) insertNode(this, nodesOf(nodes), null);

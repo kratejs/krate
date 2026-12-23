@@ -1179,6 +1179,23 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             .map(|c| num(*c))
             .collect()
     });
+    def!("kid", |s, id: f64, i: f64| -> f64 {
+        let doc = s.doc();
+        let found = (i >= 0.0).then(|| kids(doc, nid(id)).get(i as usize).copied());
+        found.flatten().map_or(-1.0, num)
+    });
+    def!("kidCount", |s, id: f64| -> f64 { kids(s.doc(), nid(id)).len() as f64 });
+    def!("elKid", |s, id: f64, i: f64| -> f64 {
+        let doc = s.doc();
+        let mut all = kids(doc, nid(id)).iter().filter(|c| is_element(doc, **c));
+        let found = (i >= 0.0).then(|| all.nth(i as usize).copied());
+        found.flatten().map_or(-1.0, num)
+    });
+    def!("elKidCount", |s, id: f64| -> f64 {
+        let doc = s.doc();
+        let all = kids(doc, nid(id)).iter();
+        all.filter(|c| is_element(doc, **c)).count() as f64
+    });
     def!("connected", |s, id: f64| connected(s.doc(), nid(id)) as i32);
     def!(
         "contains",
