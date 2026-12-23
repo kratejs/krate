@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use krate_doc::ax::{Action, Target};
 use krate_doc::editing::transfer::{Allowed, Effect, Format};
-use krate_doc::profile::{Phase, logged};
+use krate_doc::profile::{Phase, logged, mark};
 use krate_doc::tiles::Frame;
 use krate_doc::{
     Button, CursorIcon, Doc, EditCommand, FontConfig, Generic, KeyPress, MOD_ALT, MOD_CTRL,
@@ -104,6 +104,8 @@ pub struct Page {
     loading: u64,
     coming: Option<Coming>,
     since: Instant,
+    /// The scripts of the document were looked at once.
+    ticked: bool,
     /// Pixels of the window, and those of the device for each.
     viewport: (u32, u32),
     scale: f32,
@@ -172,6 +174,7 @@ impl Page {
             loading: 0,
             coming: None,
             since: Instant::now(),
+            ticked: false,
             viewport: (1, 1),
             scale,
             zoom: 1.0,
@@ -271,6 +274,7 @@ impl Page {
             eprintln!("krate: a page did not load");
             return;
         };
+        mark("document here");
         let path = &loaded.url[krate_doc::ORIGIN.len()..];
         let path = path.split(['?', '#']).next().unwrap_or_default();
         let mut options = krate_doc::Options::new("", path.trim_start_matches('/'));
@@ -282,6 +286,7 @@ impl Page {
         options.scrollbars = scrollbars();
         // An error of the app is a page like any other.
         let mut doc = Doc::load(&String::from_utf8_lossy(&loaded.body), &options);
+        mark("document parsed");
         doc.inner_mut().set_base_url(&loaded.url);
         doc.inner_mut().set_smooth_wheel(true);
         self.adopt(doc, coming.navigation.as_ref());
@@ -299,10 +304,12 @@ impl Page {
     fn adopt(&mut self, doc: Doc, navigation: Option<&Navigation>) {
         self.leave();
         self.document += 1;
+        self.ticked = false;
         self.composer = Composer::default();
         let doc = self.doc.insert(doc);
         self.since = Instant::now();
         self.script.loaded(doc, navigation);
+        mark("scripts opened");
         self.ask(Ask::Cursor(CursorIcon::Default));
         self.redraw();
         self.net.wake();
@@ -398,10 +405,17 @@ impl Page {
         if !self.script.running() {
             return None;
         }
+        let first = !std::mem::replace(&mut self.ticked, true);
+        if first {
+            mark("scripts start");
+        }
         let tick = {
             let _span = logged(Phase::Events);
             self.script.tick(doc)
         };
+        if first {
+            mark("scripts ran");
+        }
         self.note_changes();
         // The callbacks of an animation run before a frame, which need not
         // change anything.

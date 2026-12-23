@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use krate_doc::profile::mark;
 use krate_doc::{
     BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook, UserEvent,
     UserHook, UserKind, window_node,
@@ -337,6 +338,7 @@ impl Scripts {
         let Some(entry) = app.entry() else {
             return false;
         };
+        mark("library here");
         let (state, table) = self.host.get_or_insert_with(|| {
             let state = Rc::new(State::new(
                 self.net.clone(),
@@ -358,6 +360,7 @@ impl Scripts {
         // SAFETY: the table is never freed, and both sides have this version or
         // the answer is null.
         let logic = state.enter(doc, || unsafe { entry(VERSION, *table) });
+        mark("runtime here");
         // SAFETY: a table of logic starts with its version.
         if logic.is_null() || unsafe { (*logic).version } != VERSION {
             eprintln!(

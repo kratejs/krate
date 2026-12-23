@@ -22,6 +22,8 @@ def main():
         last = None
         for line in filter(None, lines):
             f = json.loads(line)
+            if "mark" in f:
+                continue
             ended = f.pop("ended")
             if ended < begin:
                 continue

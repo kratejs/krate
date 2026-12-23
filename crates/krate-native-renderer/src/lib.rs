@@ -36,6 +36,7 @@ mod storage;
 mod view;
 pub mod window;
 
+use krate_doc::profile::mark;
 use krate_native_platform::backend::{Backend, EventLoop};
 use krate_native_platform::{AppHandle, Error, Options, Result, probe};
 
@@ -116,6 +117,7 @@ impl Backend for Renderer {
     }
 
     fn start(&self, options: Options) -> Result<Box<dyn EventLoop>> {
+        mark("renderer");
         let chosen = &options.renderer;
         let system = self.window_system(&chosen.window)?;
         let logic = logic::App::load(&options.renderer);
@@ -125,8 +127,10 @@ impl Backend for Renderer {
         // The first document needs them after the window is open.
         options.runtime.spawn_blocking(krate_doc::prepare);
         let ends = system.start(&options)?;
+        mark("window system");
         let storage = storage::of_app(&options.app_id);
         let core = native::Renderer::start(ends.toolkit(), options, storage, logic)?;
+        mark("event loop");
         Ok(Box::new(Running {
             handle: core.handle.clone(),
             ends,

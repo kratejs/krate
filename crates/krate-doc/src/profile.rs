@@ -173,6 +173,42 @@ pub fn log_frame() {
     }
 }
 
+/// Writes a line with a name to the frame log: where the start of an app is.
+/// With what the calling thread and all threads together ran by then, how long
+/// the calling one waited for a processor, and its page faults, where the
+/// system says so in files.
+pub fn mark(name: &str) {
+    let Some(log) = log() else { return };
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed();
+    let at = since.map_or(0.0, |t| t.as_secs_f64() * 1000.0);
+    let numbers = |path: &std::path::Path| -> Vec<f64> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let after = text.rsplit(')').next().unwrap_or_default();
+        let words = after.split_whitespace();
+        words.map(|w| w.parse().unwrap_or(0.0)).collect()
+    };
+    let at_index = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+    let ran = numbers("/proc/thread-self/schedstat".as_ref());
+    let stat = numbers("/proc/thread-self/stat".as_ref());
+    let all: f64 = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|t| at_index(&numbers(&t.path().join("schedstat")), 0))
+        .sum();
+    let line = format!(
+        "{{\"mark\":{name:?},\"at\":{at:.3},\"ran\":{:.3},\"waited\":{:.3},\"all\":{:.3},\"faults\":{},\"major\":{}}}\n",
+        at_index(&ran, 0) / 1e6,
+        at_index(&ran, 1) / 1e6,
+        all / 1e6,
+        at_index(&stat, 7),
+        at_index(&stat, 9),
+    );
+    if let Ok(mut file) = log.lock() {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 /// Per-phase samples of a run of frames.
 #[derive(Default)]
 pub struct Breakdown {
