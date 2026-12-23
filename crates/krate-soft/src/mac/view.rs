@@ -623,14 +623,10 @@ impl Canvas {
         }
     }
 
-    /// Whether a command of a menu has something to do.
+    /// Whether a command of a menu may have something to do. The view does not know
+    /// what is selected, and a field for a password tells nothing of itself.
     fn can_do(&self, action: Option<Sel>) -> bool {
-        let types = self.ivars().caret.get().is_some();
-        if action == Some(sel!(paste:)) {
-            return types && clipboard::formats().iter().any(|f| f == TEXT);
-        }
-        // A page can only be copied from.
-        types || ![sel!(cut:), sel!(delete:)].map(Some).contains(&action)
+        action != Some(sel!(paste:)) || clipboard::formats().iter().any(|f| f == TEXT)
     }
 
     /// Shows a key with Command to the page. True when that took it.
