@@ -26,3 +26,14 @@ CPU=1 python3 compare.py $TRIAL/bin/compiled-page
 The scripts read `TRIAL`, `BENCH_DIST` (the built bench app of
 `crates/krate-native-shell/tools/bench`), `BENCH_TOOLS` (that directory, for the
 sampler) and `CARGO_TARGET_DIR`.
+
+## test262
+
+`test262/list.txt` is a sample of the suite (a few tests of each directory of
+what bundled web code uses), `test262/expected.tsv` what of it fails on compiled
+scripts. The suite itself is not in the repository. `test262/test262.py` fetches
+nothing: its text says how to get the suite, compile the list (`src/bin/test262.rs`
+writes a workspace) and run it, each test in a realm of its own, next to the same
+tests on QuickJS. A run exits 1 when the set of failures changed; `--update`
+writes the new one. Tests of a directory `test262.py pick` leaves out: `eval` and
+`Function`, module code, realms, threads and proposals.
