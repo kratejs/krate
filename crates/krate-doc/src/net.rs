@@ -6,8 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The origin every page is loaded under. Site-root paths such as
-/// `/assets/app.css` resolve against it and map back to the directory.
-pub const ORIGIN: &str = "http://krate.invalid";
+/// `/assets/app.css` resolve against it and map back to the directory. Scripts
+/// see it too: it is the one an app has on Windows, which the SDK knows as a
+/// native one, and a scheme URL parsers know.
+pub const ORIGIN: &str = "https://app.localhost";
 
 /// What happened to the requests of one document.
 #[derive(Clone, Debug, Default)]

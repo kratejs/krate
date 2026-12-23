@@ -74,7 +74,7 @@ node surface.mjs --bin $BIN --examples <dist> --repo <repo root> --out ../../cra
 
 - Attributes are sorted by name: their order is not observable to the code
   under test and differs between the parsers for duplicate handling only.
-- The origin (`http://127.0.0.1:PORT` in Chromium, `http://krate.invalid`
+- The origin (`http://127.0.0.1:PORT` in Chromium, `https://app.localhost`
   natively) is replaced in attribute values and console messages.
 - `<script type="speculationrules">` is left out, and not counted when
   elements are numbered: Chromium supports Speculation Rules, the native

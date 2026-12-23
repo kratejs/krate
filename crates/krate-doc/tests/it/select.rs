@@ -218,13 +218,13 @@ fn links_and_images_under_a_context_menu() {
     let para = doc.select("#para").unwrap();
     assert_eq!(
         doc.link_of(pic).as_deref(),
-        Some("http://krate.invalid/about/")
+        Some("https://app.localhost/about/")
     );
     assert_eq!(doc.link_of(link), doc.link_of(pic));
     assert_eq!(doc.link_of(para), None);
     assert_eq!(
         doc.image_of(pic).as_deref(),
-        Some("http://krate.invalid/pic.png")
+        Some("https://app.localhost/pic.png")
     );
     assert_eq!(doc.image_of(link), None);
 }

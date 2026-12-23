@@ -456,16 +456,16 @@ mod tests {
     #[test]
     fn history_entries() {
         let s = Session::new(None);
-        let (a, _) = s.enter("http://krate.invalid/", false, None);
-        let (b, _) = s.enter("http://krate.invalid/b/", false, None);
+        let (a, _) = s.enter("https://app.localhost/", false, None);
+        let (b, _) = s.enter("https://app.localhost/b/", false, None);
         assert_ne!(a, b);
         assert_eq!(s.history_len(), 2);
         let (c, scroll) = s.enter("", false, Some(0));
         assert_eq!(scroll, Some((0.0, 0.0)));
-        assert_eq!(s.url().as_deref(), Some("http://krate.invalid/"));
+        assert_eq!(s.url().as_deref(), Some("https://app.localhost/"));
         assert_eq!(s.history.borrow().entries[0].doc, c);
         // A new document from the first entry drops the forward entry.
-        s.enter("http://krate.invalid/c/", false, None);
+        s.enter("https://app.localhost/c/", false, None);
         assert_eq!(s.history_len(), 2);
     }
 }

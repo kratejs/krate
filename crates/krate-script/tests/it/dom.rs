@@ -251,7 +251,7 @@ fn modules_and_import_maps() {
     // to fetch it, here it is read at once.
     assert_eq!(
         eval(&mut page, "order.filter((o) => !o.startsWith('late')).join('|') + ' ' + document.readyState"),
-        "\"classic|inline|module lib http://krate.invalid/js/lib.js|deferred /js/deferred.js|ready complete\""
+        "\"classic|inline|module lib https://app.localhost/js/lib.js|deferred /js/deferred.js|ready complete\""
     );
     assert_eq!(
         eval(&mut page, "order.find((o) => o.startsWith('late'))"),
@@ -274,7 +274,7 @@ fn errors_reach_the_console() {
     let console = ok(&mut page, "console");
     assert!(console.contains("Uncaught ReferenceError"), "{console}");
     assert!(
-        console.contains("\"file\":\"http://krate.invalid/bad.js\",\"line\":3"),
+        console.contains("\"file\":\"https://app.localhost/bad.js\",\"line\":3"),
         "{console}"
     );
     assert!(

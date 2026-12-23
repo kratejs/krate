@@ -67,7 +67,7 @@ if (a['extra-init']) {
   fs.writeFileSync(joined, fs.readFileSync(DETERMINISTIC, 'utf8') + '\n' + fs.readFileSync(a['extra-init'], 'utf8'));
   DETERMINISTIC = joined;
 }
-const NATIVE_ORIGIN = 'http://krate.invalid';
+const NATIVE_ORIGIN = 'https://app.localhost';
 const STEP_LIMIT_MS = 60000;
 
 // Time after a step, in slices: a request answered in one slice is seen by

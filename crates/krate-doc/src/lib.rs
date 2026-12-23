@@ -590,11 +590,11 @@ mod tests {
         assert_eq!(url_path("/404.html"), "/404.html");
         assert_eq!(url_path("xindex.html"), "/xindex.html");
         assert_eq!(
-            page_of_url("http://krate.invalid/a/?q=1#top").as_deref(),
+            page_of_url("https://app.localhost/a/?q=1#top").as_deref(),
             Some("a/index.html")
         );
         assert_eq!(
-            page_of_url("http://krate.invalid/about").as_deref(),
+            page_of_url("https://app.localhost/about").as_deref(),
             Some("about")
         );
         assert_eq!(page_of_url("https://example.com/"), None);
