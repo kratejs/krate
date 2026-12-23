@@ -293,7 +293,7 @@ See the [CLI reference](https://krate.js.org/docs/cli/) for every command and fl
 | [`@krate/3d`](packages/3d/) | Google Filament 3D scenes in JSX, compiled to engine calls (Labs) |
 | [`@krate/konva`](packages/konva/) | Konva 2D canvas in JSX (react-konva API) (Labs) |
 | [`@krate/app`](packages/app/) | Client runtime and host bindings for Krate Native apps, and the test driver (Labs) |
-| [`packages/native`](packages/native/) | Go module behind Krate Native: shell, SDK, updater, host protocol (Labs) |
+| [`packages/native`](packages/native/) | The Go side of Krate Native: the SDK for Go host code and the host protocol. The shell is in `crates/krate-shell` (Labs) |
 | [`@krate/plugin`](packages/plugin/) | Types and helpers for writing plugins and docs themes |
 | [`@krate/base-docs-theme`](packages/base-docs-theme/) | The default docs theme |
 | [`@krate/simple-docs-theme`](packages/simple-docs-theme/) | A zero-JS docs theme built on CSS signals |

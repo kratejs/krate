@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use block2::RcBlock;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -172,6 +173,19 @@ impl Mac {
     pub fn clear_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
         clear(&self.store(), what, answer);
         Ok(())
+    }
+}
+
+/// Empties the cache in memory of the pages of the app, and nothing on disk.
+pub fn empty_memory_cache(mtm: MainThreadMarker) {
+    // SAFETY: constants of WebKit, and calls on the main thread.
+    unsafe {
+        WKWebsiteDataStore::defaultDataStore(mtm)
+            .removeDataOfTypes_modifiedSince_completionHandler(
+                &NSSet::from_slice(&[WKWebsiteDataTypeMemoryCache]),
+                &NSDate::dateWithTimeIntervalSince1970(0.0),
+                &RcBlock::new(|| {}),
+            );
     }
 }
 

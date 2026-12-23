@@ -36,9 +36,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use block2::RcBlock;
 use bytes::Bytes;
+use krate_native_proto::manifest::MemoryProfile;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -269,6 +271,21 @@ impl AppDelegate {
     }
 }
 
+/// Drops what WebKit keeps of the pages in memory, once the first one had time
+/// to load and then every two minutes. The app has all of it.
+async fn empty_cache(app: AppHandle) {
+    let mut wait = Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(wait).await;
+        app.post(|_| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                site::empty_memory_cache(mtm);
+            }
+        });
+        wait = Duration::from_secs(120);
+    }
+}
+
 /// Shows an image in the dock and in the switcher of apps. An app in a bundle
 /// with an icon keeps that one.
 fn show_in_dock(app: &NSApplication, png: &[u8]) {
@@ -332,7 +349,11 @@ impl App {
             launched: Cell::new(false),
             ended: Cell::new(false),
         };
-        let core = Core::new(native, options, AppHandle::new(queue));
+        let handle = AppHandle::new(queue);
+        if options.memory == MemoryProfile::Minimal {
+            options.runtime.spawn(empty_cache(handle.clone()));
+        }
+        let core = Core::new(native, options, handle);
         CORE.with(|c| c.set(core.clone()).ok());
         Ok(Self(core))
     }

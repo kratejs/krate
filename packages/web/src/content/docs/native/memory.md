@@ -304,7 +304,7 @@ unused and its lever applies.
 | --- | --- | --- |
 | `performance` | Nothing changes. | Nothing changes. |
 | `balanced` | Page cache off, scripts cannot open windows on their own, unused features off. | One renderer process, spare renderer and back/forward cache off, unused features off. |
-| `minimal` | The same as `balanced`. | `balanced`, plus a 512 MB JavaScript heap limit, no on-disk shader cache and `MemoryUsageTargetLevel` LOW while visible. |
+| `minimal` | `balanced`, plus the WebKit memory cache is emptied 5 seconds after the start and every two minutes. | `balanced`, plus a 512 MB JavaScript heap limit, no on-disk shader cache and `MemoryUsageTargetLevel` LOW while visible. |
 
 ### macOS
 
@@ -318,14 +318,12 @@ cookies persist. All windows already share one `WKProcessPool`.
 | WebGL off (`_setWebGLEnabled:`) | private | `balanced`, `minimal`, when `webgl` is unused |
 | Web Audio off (`_setWebAudioEnabled:`) | private | when `webaudio` is unused |
 | `navigator.mediaDevices` off (`_setMediaDevicesEnabled:`) | private | when `webrtc` is unused |
+| Remove `WKWebsiteDataTypeMemoryCache` from the data store | public | `minimal` |
 | Back/forward page cache off (`_setUsesPageCache:`) | private | `balanced`, `minimal` |
 
 Nothing here can crash the app on a WebKit that lacks a selector: each private
 one is sent only after `respondsToSelector:`. They are no public API, may
 change in any macOS release and can be absent, in which case they are skipped.
-
-Missing: the Go version also emptied the WebKit memory cache in `minimal`,
-after the first load and every two minutes.
 
 ### Windows
 
