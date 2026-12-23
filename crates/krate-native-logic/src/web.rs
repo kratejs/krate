@@ -162,6 +162,10 @@ fn net() -> String {
     let body = passage(NET, "// Text encoding", "");
     // Forms come with their own part; without it a `FormData` starts empty.
     "const defineHandlers = () => {};
+if (!String.prototype.toWellFormed) {
+  // The runtime's text is well formed where it leaves it.
+  Object.defineProperty(String.prototype, 'toWellFormed', { value() { return String(this); }, writable: true, configurable: true });
+}
 const formEntries = (form, submitter) => globalThis[Symbol.for('krate.formEntries')]?.(form, submitter) ?? [];
 "
     .to_string()

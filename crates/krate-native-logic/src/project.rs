@@ -82,6 +82,8 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         .flat_map(|p| &p.loads)
         .collect();
     let mut deps: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // The same with what `import()` may load.
+    let mut reaches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     while let Some(k) = queue.pop() {
         let Some((k, source)) = plan.scripts.get_key_value(k) else {
             continue;
@@ -100,6 +102,7 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
                 .filter_map(|d| plan.scripts.get_key_value(d))
                 .map(|d| d.0),
         );
+        reaches.insert(k, now.iter().chain(&later).cloned().collect());
         deps.insert(k, now);
     }
     // The parts of the platform each page needs, before its own scripts.
@@ -110,7 +113,7 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         let mut seen = BTreeSet::new();
         while let Some(k) = queue.pop() {
             if seen.insert(k) {
-                queue.extend(deps.get(k.as_str()).into_iter().flatten());
+                queue.extend(reaches.get(k.as_str()).into_iter().flatten());
             }
         }
         let sources = seen.iter().filter_map(|k| plan.scripts.get(*k));
