@@ -270,3 +270,28 @@ fn another_directory_is_not_written_over() {
     );
     assert!(f.root().join("app/notes.txt").is_file());
 }
+
+/// A build whose host code does not compile leaves a part of the app. The next
+/// one goes on from there.
+#[test]
+fn a_build_after_one_that_failed() {
+    use krate_native::rusthost::cargo_version;
+    if let Err(why) = cargo_version(Path::new(".")) {
+        assert!(std::env::var_os("KRATE_REQUIRE_E2E").is_none(), "{why}");
+        return;
+    }
+    let Some(f) = project(|_| {}) else { return };
+    let page = "import { one } from '../lib/one.rs';\nexport default () => <p onClick={() => one()}>a</p>;\n";
+    f.write("src/pages/index.tsx", page);
+    f.write("src/lib/one.rs", "pub fn one() -> u32 { nothing }\n");
+    let options = Build::new(f.root(), "");
+    let failed = make(&f, &options).err().expect("it does not compile");
+    assert_eq!(failed[0].code.as_str(), "KR7263", "{failed:#?}");
+    assert!(options.app().join("dist").is_dir() && !options.app().join("app.json").exists());
+    f.write("src/lib/one.rs", "pub fn one() -> u32 { 1 }\n");
+    let app = make(&f, &options).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(app.dir.join("app.json").is_file());
+    let left = std::fs::read_dir(&app.dir).expect("the app").flatten();
+    let hidden = left.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+    assert_eq!(hidden.count(), 0, "nothing of the failed one is left");
+}

@@ -35,6 +35,9 @@ use crate::{Before, Code, Project, lean};
 
 /// The output of native builds below the root.
 pub const OUT: &str = "dist-native";
+/// Is in an app directory until its manifest is written. A build that failed,
+/// such as one whose host code does not compile, leaves it for the next one.
+pub(crate) const UNFINISHED: &str = ".krate-unfinished";
 const TARGET: &str = "KR7204";
 const FAILED: &str = "KR7192";
 
@@ -132,14 +135,17 @@ pub(crate) fn check_out(app: &Path) -> Result<(), Vec<Diagnostic>> {
     let Ok(entries) = std::fs::read_dir(app) else {
         return Ok(());
     };
-    // A build that failed left nothing but the UI.
+    // A build that failed early left nothing but the UI.
     let ours =
         |name: &std::ffi::OsStr| name == "dist" || name.to_string_lossy().starts_with(".dist.");
     let mut other = entries
         .flatten()
         .map(|e| e.file_name())
         .filter(|n| !ours(n));
-    if app.join(MANIFEST_FILE).is_file() || other.next().is_none() {
+    let begun = [MANIFEST_FILE, UNFINISHED]
+        .iter()
+        .any(|f| app.join(f).is_file());
+    if begun || other.next().is_none() {
         return Ok(());
     }
     let message = format!("{} exists and is no app directory", app.display());

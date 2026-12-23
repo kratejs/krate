@@ -14,7 +14,7 @@ use krate_native_proto::manifest::{
 };
 use krate_native_proto::permission::PermissionTable;
 
-use super::{Build, icon, io_error, purpose, shell, workers};
+use super::{Build, UNFINISHED, icon, io_error, purpose, shell, workers};
 use crate::capability::{Needs, covers};
 use crate::features::Uses;
 use crate::host::{Kind, QUICKJS};
@@ -76,6 +76,8 @@ impl Making<'_> {
         needs: Option<Needs>,
         bundler: &dyn Bundler,
     ) -> Result<(Manifest, Option<Needs>), Errors> {
+        std::fs::write(self.app.join(UNFINISHED), "")
+            .map_err(|e| io_error("writing the app directory", &e))?;
         let develop = self.build.develop.is_some();
         let mut m = self.names();
         m.assets = "dist".into();
@@ -406,6 +408,7 @@ impl Making<'_> {
             return Err(vec![self.project.in_config(MANIFEST, &why, hint)]);
         }
         std::fs::write(self.app.join(MANIFEST_FILE), json)
+            .and_then(|()| std::fs::remove_file(self.app.join(UNFINISHED)))
             .map_err(|e| io_error("writing app.json", &e))
     }
 }

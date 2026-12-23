@@ -439,13 +439,15 @@ fn glue(e: &Export) -> String {
         (_, true) => format!("::krate::__reply!({call}{wait})"),
         (_, false) => format!("{HOST}::blocking(move || ::krate::__reply!({call})).await"),
     };
+    // Generated code is part of the user's `cargo check`, without warnings.
+    let taken = if e.params.is_empty() { "a" } else { "mut a" };
     let kind = if e.kind == Kind::Stream {
         "Stream"
     } else {
         "Func"
     };
     format!(
-        "{HOST}::Export::{kind}(|c, mut a| ::std::boxed::Box::pin(async move {{ {read}a.end()?; {run} }}))"
+        "{HOST}::Export::{kind}(|c, {taken}| ::std::boxed::Box::pin(async move {{ {read}a.end()?; {run} }}))"
     )
 }
 
@@ -726,7 +728,9 @@ impl RustHost {
             );
         }
         if let Some(triple) = triple
-            && e.message.starts_with("linking with")
+            && ["linking with", "linker `"]
+                .iter()
+                .any(|l| e.message.starts_with(l))
         {
             e.hint = format!(
                 "a linker for {triple} is needed: set `linker` for it in .cargo/config.toml, or build on that system"
