@@ -74,11 +74,12 @@ install Go from <https://go.dev/doc/install>.
 The prebuilt shell owns the window. Your Go code and the generated glue run in
 a Go host child process of the shell. `krate native dev` itself is a third,
 separate process that builds, has the pages, and tells the shell what to do over
-the shell's stdin (`reload-hostjs`, `restart-gohost`, `quit`).
+the shell's stdin (`reload-hostjs`, `restart-gohost`, `restart-rusthost`, `quit`).
 
 | You edit | What happens |
 | --- | --- |
 | a `.go` file or `go.mod` | the glue is regenerated, the Go host binary is rebuilt, the shell restarts only that child. The window, scroll position and UI state stay; host signals resend their current values on reconnect. |
+| a `.rs` file of host code, `Cargo.toml` or `Cargo.lock` | the same for the program of the [Rust host code](/docs/native/rust-host/). |
 | TypeScript host code (`*.host.ts`, `@host` functions, files the host bundle imports) | the host bundle is rebuilt and re-evaluated in place in QuickJS. |
 | a page, component or stylesheet | the dev server builds the pages that are open again and they reload. An edit of text is patched in place and an edit of CSS swaps the stylesheet, without a reload. |
 | `krate.config.*`, `tsconfig.json`, `.env*` | everything is rebuilt and the shell is restarted (the window closes and reopens). |

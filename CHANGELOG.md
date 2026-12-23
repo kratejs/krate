@@ -5,6 +5,18 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Added
+
+- Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
+  the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
+  ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
+
+### Changed
+
+- `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
+
 ## 0.7.0-alpha.4 (2026-12-23)
 
 The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
