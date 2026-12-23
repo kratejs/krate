@@ -47,3 +47,6 @@ rayon = "1"
 unicode-segmentation = "1"
 # Addresses of files that are copied and dragged.
 url = "2"
+# The outlines the text of tiles is rasterized from, of the version the
+# rasterizer uses.
+skrifa = "0.49"

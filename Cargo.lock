@@ -3224,6 +3224,7 @@ dependencies = [
  "png",
  "rayon",
  "selectors 0.43.0",
+ "skrifa",
  "stylo",
  "stylo_dom",
  "stylo_static_prefs",

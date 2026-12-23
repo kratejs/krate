@@ -460,7 +460,11 @@ pub(crate) fn stroke_text<'a>(
             };
             let run_node_id = brush_id;
             let run_x0 = glyph_run.offset() as f64;
-            let run_x1 = run_x0 + glyph_run.advance() as f64;
+            // White space hanging at the end of the line is not decorated.
+            let line_metrics = line.metrics();
+            let content_end = (line_metrics.offset + line_metrics.advance
+                - line_metrics.hanging_advance) as f64;
+            let run_x1 = (run_x0 + glyph_run.advance() as f64).min(content_end.max(run_x0));
 
             for entry in stack.iter() {
                 if entry.decoration.is_none() {
@@ -585,6 +589,8 @@ pub(crate) fn draw_glyph_run(
 
     let embolden = if FONT_EMBOLDEN_ENABLED {
         font_embolden(font_size as f64, color, transform)
+    } else if run.synthesis().embolden() {
+        synthetic_bold(font_size as f64)
     } else {
         kurbo::Vec2::default()
     };
@@ -646,6 +652,15 @@ pub(crate) fn draw_text_selection(
             AntiAliasing::Enabled,
         );
     });
+}
+
+/// How far Skia moves each side of an outline out to make a bold face of a
+/// regular one: its fake bold is 1/24 of the size at 9px down to 1/32 at 36px,
+/// in total.
+fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
+    let t = ((font_size - 9.0) / (36.0 - 9.0)).clamp(0.0, 1.0);
+    let extra = font_size * (1.0 / 24.0 + t * (1.0 / 32.0 - 1.0 / 24.0));
+    kurbo::Vec2::new(extra / 2.0, extra / 2.0)
 }
 
 /// Approximates macOS font smoothing (stem dilation). CoreGraphics dilates each side by an amount

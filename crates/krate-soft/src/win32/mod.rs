@@ -30,6 +30,8 @@ mod math;
 #[cfg(windows)]
 mod surface;
 #[cfg(windows)]
+mod text;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]

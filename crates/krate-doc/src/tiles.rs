@@ -4,6 +4,7 @@
 //! new.
 
 use crate::filter::{self, Step};
+use crate::glyphs::{self, Text};
 use anyrender::recording::RenderCommand;
 use anyrender::{ImageRenderer, Paint, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -538,6 +539,7 @@ fn describe(scene: &Scene, region: (u32, u32), scale: f64) -> Vec<Item> {
                 c.font_data.index.hash(&mut h);
                 c.font_size.to_bits().hash(&mut h);
                 c.hint.hash(&mut h);
+                glyphs::text_rendering().hash(&mut h);
                 c.normalized_coords.hash(&mut h);
                 hash_f64(&mut h, c.embolden.x);
                 hash_f64(&mut h, c.embolden.y);
@@ -863,7 +865,9 @@ impl Tile {
     /// The rows of a tile that is neither opaque nor clear, as runs of opaque
     /// and mixed pixels. Clear ones are left out.
     pub fn runs(&self) -> impl Iterator<Item = &Run> {
-        self.runs.iter().filter(|run| run.coverage != Coverage::Clear)
+        self.runs
+            .iter()
+            .filter(|run| run.coverage != Coverage::Clear)
     }
 
     pub fn coverage(&self) -> Coverage {
@@ -1054,7 +1058,8 @@ impl TileCache {
         for (key, slot) in self.tiles.extract_if(|_, slot| old(slot)) {
             self.evicted.push(key);
             if self.spare.len() < SPARE {
-                self.spare.extend(Rc::try_unwrap(slot.tile).map(|tile| tile.pixels));
+                self.spare
+                    .extend(Rc::try_unwrap(slot.tile).map(|tile| tile.pixels));
             }
         }
     }
@@ -1198,7 +1203,9 @@ impl TileCache {
                     let Some(job) = jobs.get(at) else { break };
                     let size = (TILE, TILE);
                     let commands = &job.commands;
-                    raster(renderer, frame, commands, job.origin, size, 0, rgba);
+                    raster(
+                        renderer, frame, commands, job.origin, size, 0, job.opaque, rgba,
+                    );
                     let memory = lock(&spare).pop().unwrap_or_default();
                     let tile = Tile::new(job.key, TILE, TILE, rgba, job.opaque, memory);
                     lock(&done).push(tile);
@@ -1299,14 +1306,26 @@ impl TileCache {
         let memory = self.spare.pop().unwrap_or_default();
         let tile = RENDERER.with_borrow_mut(|renderer| {
             let (renderer, rgba) = renderer.get_or_insert_with(tile_renderer);
-            raster(renderer, frame, commands, origin, (TILE, TILE), 0, rgba);
+            raster(
+                renderer,
+                frame,
+                commands,
+                origin,
+                (TILE, TILE),
+                0,
+                opaque,
+                rgba,
+            );
             if size == (TILE, TILE) {
                 return Tile::new(key, TILE, TILE, rgba, opaque, memory);
             }
             // A layer piece: the part of a tile it covers.
             let (w, h) = (size.0.min(TILE), size.1.min(TILE));
             let rows = rgba.chunks_exact(TILE as usize * 4).take(h as usize);
-            let cropped: Vec<u8> = rows.flat_map(|row| &row[..w as usize * 4]).copied().collect();
+            let cropped: Vec<u8> = rows
+                .flat_map(|row| &row[..w as usize * 4])
+                .copied()
+                .collect();
             Tile::new(key, w, h, &cropped, opaque, memory)
         });
         self.stats.rasterized += 1;
@@ -1404,6 +1423,7 @@ fn raster(
     origin: (i32, i32),
     size: (u32, u32),
     depth: u32,
+    canvas: bool,
     rgba: &mut Vec<u8>,
 ) {
     // By the index of the push: the backdrop under it, its content.
@@ -1435,7 +1455,16 @@ fn raster(
                     );
                     let mut sub = VelloCpuImageRenderer::new(w, h);
                     let mut rgba = Vec::new();
-                    raster(&mut sub, frame, &list, (x, y), (w, h), depth + 1, &mut rgba);
+                    raster(
+                        &mut sub,
+                        frame,
+                        &list,
+                        (x, y),
+                        (w, h),
+                        depth + 1,
+                        false,
+                        &mut rgba,
+                    );
                     // The canvas is under everything.
                     over_white(&mut rgba);
                     // Only the part inside the layer shows.
@@ -1472,7 +1501,16 @@ fn raster(
                 let list: Vec<u32> = (i + 1..item.pair).collect();
                 let mut sub = VelloCpuImageRenderer::new(w, h);
                 let mut rgba = Vec::new();
-                raster(&mut sub, frame, &list, (x, y), (w, h), depth + 1, &mut rgba);
+                raster(
+                    &mut sub,
+                    frame,
+                    &list,
+                    (x, y),
+                    (w, h),
+                    depth + 1,
+                    false,
+                    &mut rgba,
+                );
                 // The tile shows; the margin around it is what the filter
                 // reads.
                 let shown = (
@@ -1490,6 +1528,14 @@ fn raster(
     }
     let shift = Affine::translate((-origin.0 as f64, -origin.1 as f64));
     renderer.reset();
+    let text = glyphs::text_rendering().map(|how| {
+        let moved = Vec2::new(-origin.0 as f64, -origin.1 as f64);
+        let list = commands.iter().map(move |&i| {
+            let cmd = &frame.scene.commands[i as usize];
+            (i, cmd, frame.items[i as usize].bounds + moved)
+        });
+        Text::new(how, list, shift, size, depth == 0)
+    });
     renderer.render_to_vec(
         |painter| {
             let mut skip_to = 0u32;
@@ -1499,7 +1545,9 @@ fn raster(
                 }
                 let cmd = &frame.scene.commands[i as usize];
                 let RenderCommand::PushLayer(c) = cmd else {
-                    replay(painter, cmd, shift);
+                    if !text.as_ref().is_some_and(|text| text.draw(painter, i)) {
+                        replay(painter, cmd, shift);
+                    }
                     continue;
                 };
                 // One without filters, or whose backdrop is there already.
@@ -1542,6 +1590,45 @@ fn raster(
         },
         rgba,
     );
+    if let Some(text) = text.filter(Text::waiting) {
+        // Subpixel text needs the pixels it will be seen on.
+        if canvas {
+            over_white(rgba);
+        }
+        text.finish(rgba);
+    }
+}
+
+/// A recorded scene in one raster, its text drawn as that of tiles is.
+pub(crate) fn raster_scene(scene: Scene, width: u32, height: u32, scale: f64) -> Vec<u8> {
+    let items = describe(&scene, (width, height), scale);
+    let commands: Vec<u32> = (0..items.len() as u32).collect();
+    let frame = Frame {
+        scene,
+        items,
+        width,
+        height,
+        origin: (0, 0),
+        region: (width, height),
+        page_origin: (0, 0),
+        scale,
+        layers: Vec::new(),
+    };
+    let mut renderer = VelloCpuImageRenderer::new(width, height);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let size = (width, height);
+    raster(
+        &mut renderer,
+        &frame,
+        &commands,
+        (0, 0),
+        size,
+        0,
+        true,
+        &mut rgba,
+    );
+    over_white(&mut rgba);
+    rgba
 }
 
 /// The viewport of a frame as opaque RGBA8, rasterized tile by tile without
@@ -1767,7 +1854,9 @@ impl TileCache {
                 }
             }
         }
-        Some(at(Rc::new(Tile::new(key, width, height, &cut, whole, memory))))
+        Some(at(Rc::new(Tile::new(
+            key, width, height, &cut, whole, memory,
+        ))))
     }
 
     /// How much of each pixel the clip of a layer covers.

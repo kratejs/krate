@@ -38,6 +38,7 @@ pub fn probe() -> report::Display {
 }
 
 pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
+    super::text::apply();
     let hub = Hub::new();
     let icon = options.icon.as_deref();
     let desk = Desk::new(&options.app_id, icon, Some(on_message), Box::new(Ears))?;

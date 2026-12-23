@@ -11,6 +11,7 @@ mod ops;
 mod repro;
 mod select;
 mod sheets;
+mod text;
 mod tiles;
 mod toplayer;
 mod work;

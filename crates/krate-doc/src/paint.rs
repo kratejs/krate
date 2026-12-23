@@ -1,7 +1,5 @@
 //! CPU painting of a laid-out document.
 
-use anyrender::ImageRenderer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use std::io::Write;
 
@@ -36,13 +34,9 @@ pub fn render(doc: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Im
 pub fn render_whole(doc: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Image {
     let w = width.clamp(1, MAX_SIDE);
     let h = height.clamp(1, MAX_SIDE);
-    let mut renderer = VelloCpuImageRenderer::new(w, h);
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    renderer.render_to_vec(
-        |scene| blitz_paint::paint_scene(scene, doc, scale, w, h, 0, 0),
-        &mut rgba,
-    );
-    crate::tiles::over_white(&mut rgba);
+    let mut scene = anyrender::Scene::new();
+    blitz_paint::paint_scene(&mut scene, doc, scale, w, h, 0, 0);
+    let rgba = crate::tiles::raster_scene(scene, w, h, scale);
     Image {
         width: w,
         height: h,

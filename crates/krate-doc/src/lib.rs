@@ -15,6 +15,7 @@ mod events;
 mod filter;
 mod find;
 mod fonts;
+mod glyphs;
 mod input;
 mod markers;
 mod net;
@@ -41,6 +42,7 @@ pub use events::{
 };
 pub use find::{occurrences, FindOptions, Found};
 pub use fonts::{FontConfig, Generic};
+pub use glyphs::{set_system_text_rendering, text_rendering, Lcd, TextRendering};
 pub use input::{dom_click_event, focusable, Button, KeyPress, Swipe, SwipePhase, SwipeSource};
 pub use markers::{Marker, MarkerKind, Markers};
 pub use net::{DirProvider, NetLog, Source, ORIGIN};
