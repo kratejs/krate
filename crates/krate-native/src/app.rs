@@ -33,7 +33,7 @@ use crate::capability::Needs;
 use crate::features::{self, Uses};
 use crate::go::Purpose;
 use crate::project::is_script;
-use crate::{Before, Code, Project, lean};
+use crate::{Before, Code, Project, lean, webless};
 
 /// The output of native builds below the root.
 pub const OUT: &str = "dist-native";
@@ -187,6 +187,13 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
     let bundler = RolldownBundler;
     let code = Code::read(&project, &bundler, options.verbose, Before::default())?;
     let mut warnings = code.host.warnings.clone();
+    if webless::wanted(&native) {
+        let found = webless::check(&project, &native, &code.placement);
+        if found.iter().any(|d| d.severity == Severity::Error) {
+            return Err(found);
+        }
+        warnings.extend(found);
+    }
     let needs = options.develop.is_none().then(|| {
         warnings.extend(lean::check(&project, &code.placement));
         Needs::of(&project, &code.placement)
@@ -225,7 +232,7 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         warnings,
     };
     let (manifest, needs) = made.write(Some(&site), needs, &bundler)?;
-    if native.renderer == "native" && options.develop.is_none() {
+    if webless::wanted(&native) && options.develop.is_none() {
         scripts::compile(&app).map_err(|e| io_error("compiling the scripts", &e))?;
     }
     let manifest::Making {

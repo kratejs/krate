@@ -1044,6 +1044,24 @@ The UI imports a `.rs` file, and Rust host code is compiled with cargo, version 
 
 Every `.rs` file below `src` is a module by its path: `src/lib/tasks.rs` is `crate::lib::tasks`. Files do not declare each other with `mod x;`, except in a folder with a `mod.rs`, which is an ordinary module. API routes (`src/api`), `src/bin` and folders with a `Cargo.toml` of their own are not part of it. The code is also reported for a file that is not valid Rust.
 
+### KR7320
+
+**Needs a web engine**
+
+The app is built with `native.renderer: "native"`, which draws pages without a webview, and uses something only a web engine has: a frame with another site, WebRTC, the camera, microphone or screen, geolocation, protected (DRM) media, a PDF or a plugin in the page, `window.print`, or remote content, browser extensions, cookies, downloads, printing, the automation endpoint or the media prompts of `@krate/app`. It is an error where the code uses it without asking first. Code that checks first (`"geolocation" in navigator`, `supports()`, an early return) is not reported, and where that cannot be decided it is a warning. Remove the use, guard it, or build with `native.renderer: "webview"`. Only the source of the project is read, not that of packages.
+
+### KR7321
+
+**Not in the native renderer yet**
+
+The app is built with `native.renderer: "native"` and uses something the renderer does not have yet, such as a canvas, WebGL, video and audio playback, frames, WebSocket or workers in a page, IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM, or a library that draws on a canvas. Nothing here needs a web engine by definition; it is not written. The build goes on, and the page finds the feature missing when it runs. Code that checks for the feature first is not reported.
+
+### KR7323
+
+**Shell with the native renderer not found**
+
+An app with `native.renderer: "native"` runs on `krate-shell-native`, and none was found. It is looked for in `--shell`, `$KRATE_SHELL`, and next to the `krate` executable, where the `@krate/core-<platform>` package has it. Reinstall `@krate/core`, or build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and set `KRATE_SHELL`.
+
 ### KR7270
 
 **Image much larger than its rendered size**

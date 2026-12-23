@@ -13,10 +13,10 @@ use std::process::ExitCode;
 
 use krate_bundler::RolldownBundler;
 use krate_diag::Diagnostic;
-use krate_native::app::Lookup;
+use krate_native::app::{self, Lookup};
 use krate_native::capability::Needs;
 use krate_native::host::coverage;
-use krate_native::{HostModule, Project, doctor, lean, placement, target};
+use krate_native::{HostModule, Project, doctor, lean, placement, target, webless};
 
 use self::package::Task;
 use crate::cli::{C_BOLD, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail, report};
@@ -182,6 +182,14 @@ fn check(cli: &Cli) -> ExitCode {
     errors.extend(target::check(&project));
     errors.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     let warnings = lean::check(&project, &placed);
+    let native = app::effective(&loaded.config);
+    let engine = if webless::wanted(&native) {
+        webless::check(&project, &native, &placed)
+    } else {
+        Vec::new()
+    };
+    let (failed, told): (Vec<_>, Vec<_>) = engine.into_iter().partition(|d| !d.is_warning());
+    errors.extend(failed.clone());
 
     if loaded.config.native.is_none() {
         warn("No `native` block in the config; using defaults.");
@@ -189,6 +197,7 @@ fn check(cli: &Cli) -> ExitCode {
     placed.warnings.iter().for_each(|w| warn(w));
     report(root, &errors);
     report(root, &warnings);
+    report(root, &told);
     if !warnings.is_empty() {
         warn(&format!(
             "{} lean-page warning(s): memory hygiene for the webview (see docs native/memory)",
