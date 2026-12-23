@@ -128,16 +128,31 @@ impl Dev {
 
     /// Waits until no page builds, or will because of an edit.
     pub async fn idle(&self) -> serde_json::Value {
-        let mut st = self.state().await;
-        assert!(
-            eventually(WAIT, async || {
-                st = self.state().await;
-                st["busy"] == 0
-            })
-            .await,
-            "pages still build: {st}"
-        );
-        st
+        self.reaches("pages still build", |st| st["busy"] == 0).await
+    }
+
+    /// Waits for a state, for as long as it changes: a slow machine may have
+    /// many builds to do before.
+    async fn reaches(
+        &self,
+        what: &str,
+        mut there: impl FnMut(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let progress = |st: &serde_json::Value| (st["changed"].clone(), st["builds"].clone());
+        let mut last = serde_json::Value::Null;
+        let mut since = Instant::now();
+        loop {
+            let st = self.state().await;
+            if there(&st) {
+                return st;
+            }
+            if progress(&st) != progress(&last) {
+                since = Instant::now();
+            }
+            assert!(since.elapsed() < WAIT, "{what}: {st}");
+            last = st;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     /// Waits until the server has handled every change made so far, and
@@ -149,14 +164,12 @@ impl Dev {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let file = format!("src/settle-{n}.txt");
         std::fs::write(self.root.join(&file), "").unwrap();
-        assert!(
-            eventually(WAIT, async || {
-                let changed = self.state().await["changed"].clone();
-                changed.as_array().unwrap().iter().any(|f| *f == *file)
-            })
-            .await,
-            "the watcher did not tell of {file}"
-        );
+        let told = |st: &serde_json::Value| {
+            let changed = st["changed"].as_array().unwrap();
+            changed.iter().any(|f| *f == *file)
+        };
+        self.reaches(&format!("the watcher did not tell of {file}"), told)
+            .await;
         self.idle().await
     }
 

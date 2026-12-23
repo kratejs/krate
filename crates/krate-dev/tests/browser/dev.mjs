@@ -35,12 +35,17 @@ let files = 0;
 async function settled() {
   const file = `src/settle-driver-${files++}.txt`;
   await writeFile(path.join(root, file), '');
-  for (const end = Date.now() + LIMIT; ; await sleep(20)) {
-    const s = await state();
-    if (s.changed.includes(file)) break;
-    if (Date.now() > end) throw new Error(`the watcher did not tell of ${file}`);
+  // The limit counts from the last progress: a slow machine may have many
+  // builds to do before.
+  for (let told = false, last, since = Date.now(); ; await sleep(20)) {
+    const { changed, builds, busy } = await state();
+    told ||= changed.includes(file);
+    if (told && !busy) return;
+    const now = JSON.stringify([changed, builds]);
+    if (now !== last) since = Date.now();
+    last = now;
+    if (Date.now() - since > LIMIT) throw new Error(told ? 'pages still build' : `the watcher did not tell of ${file}`);
   }
-  for (const end = Date.now() + LIMIT; (await state()).busy; await sleep(20)) if (Date.now() > end) throw new Error('pages still build');
 }
 /** The dev client of the page that is shown is there and connected. */
 const connected = (tab) => tab.waitForFunction(() => window.__krate_dev_overlay?.conn === 'open');
