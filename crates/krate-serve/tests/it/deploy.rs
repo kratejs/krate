@@ -4,27 +4,8 @@
 //! request-time head and notFound, runtime holes, API routes, middleware),
 //! and the vercel function answers a request-time page.
 
-use std::time::Duration;
-
 use crate::common::*;
 use hyper::{Method, StatusCode};
-
-pub(crate) struct Child(pub(crate) std::process::Child);
-
-impl Drop for Child {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-pub(crate) fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn node_target_serves_the_build_with_the_portable_handler() {
@@ -37,29 +18,8 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
     let server = out.join(".krate/server/server.mjs");
     assert!(files.contains(&server), "{files:?}");
 
-    let port = free_port();
-    let _child = Child(
-        std::process::Command::new("node")
-            .arg(&server)
-            .env("PORT", port.to_string())
-            .env("HOST", "127.0.0.1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("node"),
-    );
-    let base = format!("http://127.0.0.1:{port}");
-    let mut up = false;
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            up = true;
-            break;
-        }
-    }
-    assert!(up, "server.mjs did not listen");
+    let server = node_server(&server, &[]).await;
+    let base = &server.base;
 
     let home = get(&format!("{base}/"), &[]).await;
     assert_eq!(home.status, StatusCode::OK);
@@ -73,12 +33,13 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
     assert!(!t.contains("krate:hole"), "{t}");
     assert_eq!(ssr.header("cache-control"), "no-store");
 
-    let a = get(&format!("{base}/isr/"), &[]).await;
+    // Fresh for as long as the test runs.
+    let a = get(&format!("{base}/kept/"), &[]).await;
     assert_eq!(a.status, StatusCode::OK);
     assert_eq!(a.header("x-krate-cache"), "MISS");
-    let b = get(&format!("{base}/isr/"), &[]).await;
+    let b = get(&format!("{base}/kept/"), &[]).await;
     assert_eq!(b.header("x-krate-cache"), "HIT");
-    assert!(b.header("cache-control").starts_with("public, s-maxage=1"));
+    assert!(b.header("cache-control").starts_with("public, s-maxage=86400"));
 
     let post = get(&format!("{base}/posts/7/"), &[]).await;
     assert_eq!(post.status, StatusCode::OK);
@@ -183,7 +144,7 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
         for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
             let o = tokio::process::Command::new("node")
                 .arg(&script)
-                .arg(&base)
+                .arg(base)
                 .arg(engine)
                 .output()
                 .await
@@ -329,27 +290,8 @@ export function GET() {
     assert!(server_dir.join("node_modules/dep-a/index.js").is_file());
     assert!(server_dir.join("data/info.txt").is_file());
 
-    let port = free_port();
-    let _child = Child(
-        std::process::Command::new("node")
-            .arg(server_dir.join("server.mjs"))
-            .current_dir(&server_dir)
-            .env("PORT", port.to_string())
-            .env("HOST", "127.0.0.1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("node"),
-    );
-    let base = format!("http://127.0.0.1:{port}");
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-    }
+    let server = node_server(&server_dir.join("server.mjs"), &[]).await;
+    let base = &server.base;
     let r = get(&format!("{base}/api/native"), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
@@ -378,14 +320,15 @@ async fn node_target_streams_suspense_pages() {
     write(
         &root,
         "src/pages/s.tsx",
-        r#"import { Suspense, use, useState } from "react";
-function later(v: string, ms: number) { return new Promise<string>((r) => setTimeout(() => r(v), ms)); }
+        &r#"import { Suspense, use, useState } from "react";
+function later(v: string) { return fetch("GATE").then(() => v); }
 function Slow(props: { source: Promise<string>; id: string }) { const t = use(props.source); return <p id={props.id}>{t}</p>; }
 export default function Page() {
-  const [slow] = useState(() => later("slow done", 600));
+  const [slow] = useState(() => later("slow done"));
   return <main><h1 id="h">stream</h1><Suspense fallback={<p id="fb-slow">loading slow</p>}><Slow source={slow} id="slow" /></Suspense><footer id="f">end</footer></main>;
 }
-"#,
+"#
+        .replace("GATE", &gate().url("deployed")),
     );
     let runtime = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
@@ -397,42 +340,20 @@ export default function Page() {
     assert!(report.succeeded(), "{:?}", report.diagnostics);
     let out = root.join("dist");
     krate_build::deploy::emit("node", &cfg, &root, &out, false).unwrap();
-    let port = free_port();
-    let _child = Child(
-        std::process::Command::new("node")
-            .arg(out.join(".krate/server/server.mjs"))
-            .env("PORT", port.to_string())
-            .env("HOST", "127.0.0.1")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("node"),
-    );
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-    }
-    let (res, chunks) = chunks(&format!("http://127.0.0.1:{port}/s/")).await;
+    let server = node_server(&out.join(".krate/server/server.mjs"), &[]).await;
+    // The slow part waits until the document is here.
+    gate().close("deployed");
+    let mut res = read(&format!("{}/s/", server.base)).await;
     assert_eq!(res.status, StatusCode::OK);
-    let at = |needle: &str| {
-        let mut seen = String::new();
-        for (t, c) in &chunks {
-            seen.push_str(&String::from_utf8_lossy(c));
-            if seen.contains(needle) {
-                return Some(*t);
-            }
-        }
-        None
-    };
-    let body = res.text();
-    let doc = at("id=\"f\"").unwrap_or_else(|| panic!("{body}"));
-    let slow = at("id=\"slow\"").unwrap_or_else(|| panic!("{body}"));
-    assert!(at("id=\"fb-slow\"").is_some_and(|t| t <= doc), "{body}");
-    assert!(doc + Duration::from_millis(300) <= slow, "{doc:?} {slow:?}");
+    res.until("id=\"f\"").await;
+    let doc = &res.text;
+    assert!(
+        doc.contains("id=\"fb-slow\"") && !doc.contains("id=\"slow\""),
+        "{doc}"
+    );
+    gate().open("deployed");
+    let body = res.rest().await;
+    assert!(body.contains("id=\"slow\""), "{body}");
     // The page's scripts come after the boundary.
     let tpl = body.rfind("data-krate-hole").unwrap();
     let module = body.find("type=\"module\"").unwrap();

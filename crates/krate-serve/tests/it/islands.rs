@@ -450,10 +450,18 @@ async fn kept_providers_take_new_server_children() {
         ),
     ];
     for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let expected: serde_json::Map<_, _> = wants
+            .iter()
+            .map(|(name, (has, not, mounted, unmounted, portals, _))| {
+                let want = serde_json::json!({ "has": has, "not": not, "mounted": mounted, "unmounted": unmounted, "portals": portals });
+                (name.to_string(), want)
+            })
+            .collect();
         let o = tokio::process::Command::new("node")
             .arg(&script)
             .arg(format!("http://{}", s.addr))
             .arg(engine)
+            .arg(serde_json::Value::Object(expected).to_string())
             .output()
             .await
             .expect("node");

@@ -44,9 +44,9 @@ fn fixture() -> &'static Path {
             r#"export const maxDuration = 1;
 let aborted = 0;
 export async function GET(req: Request) {
-  if (req.signal.aborted) aborted++;
-  else req.signal.addEventListener("abort", () => { aborted++; });
-  await new Promise((r) => setTimeout(r, 3000));
+  // Never answers by itself: only the limit ends it.
+  if (!req.signal.aborted) await new Promise((r) => req.signal.addEventListener("abort", r));
+  aborted++;
   return Response.json({ late: true });
 }
 export function POST() {
@@ -63,7 +63,7 @@ export function POST() {
         write(
             &root,
             "src/pages/isr.tsx",
-            "export const revalidate = 60;\nexport default function Isr() {\n  return <p id=\"t\">{String(Date.now())}</p>;\n}\n",
+            "export const revalidate = 86400;\nexport default function Isr() {\n  return <p id=\"t\">{String(Date.now())}</p>;\n}\n",
         );
         write(
             &root,
@@ -167,29 +167,24 @@ async fn api_routes_answer_504_at_their_max_duration() {
         return;
     }
     let srv = Running::start(fixture()).await;
-    // Loads the route first: the limit would count that too.
-    let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
-    assert_eq!(v["aborted"], 0, "{v}");
+    // Loads the route first: the limit counts that too, and a slow machine may
+    // need more than one request for it.
+    let loaded = async || {
+        json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 0
+    };
+    assert!(eventually(loaded).await, "the route does not load");
     let start = Instant::now();
     let r = get(&srv.url("/api/slow"), &[]).await;
     let took = start.elapsed();
     assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
     assert_eq!(json(&r)["error"], "Gateway Timeout");
     assert_eq!(r.header("cache-control"), "no-store");
-    assert!(
-        took >= Duration::from_millis(950) && took < Duration::from_millis(2500),
-        "{took:?}"
-    );
+    assert!(took >= Duration::from_millis(950) && took < WAIT, "{took:?}");
     // The handler saw its request aborted.
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
-        if v["aborted"] == 1 {
-            break;
-        }
-        assert!(v["aborted"] == 0 && Instant::now() < end, "{v}");
-    }
+    let aborted = async || {
+        json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 1
+    };
+    assert!(eventually(aborted).await, "the handler was not aborted");
     srv.stop().await;
 }
 
@@ -241,17 +236,23 @@ async fn the_sidecar_clusters_for_its_worker_settings() {
     }
     let srv =
         std::sync::Arc::new(Running::start_with(fixture(), |c| c.ssr.renderer_workers = 2).await);
-    let mut tasks = Vec::new();
-    for _ in 0..12 {
-        let srv = srv.clone();
-        tasks.push(tokio::spawn(async move {
-            json(&get(&srv.url("/api/pid"), &[]).await)
-        }));
-    }
+    // The system gives a connection to one of them; a slow machine may have
+    // only the first one up.
     let mut pids = std::collections::BTreeSet::new();
-    for t in tasks {
-        pids.insert(t.await.unwrap()["pid"].as_u64().unwrap());
-    }
+    let both = async || {
+        let mut tasks = Vec::new();
+        for _ in 0..12 {
+            let srv = srv.clone();
+            tasks.push(tokio::spawn(async move {
+                json(&get(&srv.url("/api/pid"), &[]).await)
+            }));
+        }
+        for t in tasks {
+            pids.insert(t.await.unwrap()["pid"].as_u64().unwrap());
+        }
+        pids.len() >= 2
+    };
+    assert!(eventually(both).await, "one worker answers everything");
     assert_eq!(pids.len(), 2, "{pids:?}");
     // Pages render too.
     assert_eq!(get(&srv.url("/m/x/"), &[]).await.status, StatusCode::OK);
@@ -277,8 +278,6 @@ async fn revalidations_reach_other_instances_through_redis() {
     };
     let a = Running::start_with(fixture(), shared).await;
     let b = Running::start_with(fixture(), shared).await;
-    // Subscriptions start with the servers.
-    tokio::time::sleep(Duration::from_millis(300)).await;
     for s in [&a, &b] {
         assert_eq!(
             get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
@@ -295,18 +294,16 @@ async fn revalidations_reach_other_instances_through_redis() {
         get(&a.url("/isr/"), &[]).await.header("x-krate-cache"),
         "MISS"
     );
-    let mut seen = String::new();
-    for _ in 0..20 {
-        seen = get(&b.url("/isr/"), &[])
-            .await
-            .header("x-krate-cache")
-            .to_owned();
-        if seen == "MISS" {
-            break;
-        }
+    // The other one may not have subscribed yet: then the next one reaches it.
+    let reached = async || {
+        request(Method::POST, &a.url("/api/reval"), &[], "").await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(seen, "MISS", "the other instance kept its cached page");
+        get(&b.url("/isr/"), &[]).await.header("x-krate-cache") == "MISS"
+    };
+    assert!(
+        eventually(reached).await,
+        "the other instance kept its cached page"
+    );
     a.stop().await;
     b.stop().await;
 }
