@@ -917,3 +917,62 @@ fn text_and_bytes() {
         "\"97 0 195 169 226 130 172 240 159 152 128|true|true|\u{e9}|120 239 191 189|a\u{fffd}b\u{fffd}|1|2|true|TypeError|TypeError|true|0\""
     );
 }
+
+/// Keeps what the page wants saved.
+#[derive(Default)]
+struct Saves(std::cell::RefCell<Vec<(String, String, Option<Vec<u8>>)>>);
+
+impl krate_script::Host for Saves {
+    fn fetch(&self, _: krate_script::FetchRequest, sink: krate_script::FetchSink) {
+        sink.error("nothing answers");
+    }
+
+    fn download(&self, url: &str, name: &str, body: Option<Vec<u8>>) {
+        let saved = (url.to_owned(), name.to_owned(), body);
+        self.0.borrow_mut().push(saved);
+    }
+}
+
+#[test]
+fn a_link_with_download_saves_and_blob_urls_answer() {
+    let root = site("downloads", &[("index.html", DOC)]);
+    let mut doc_options = krate_doc::Options::new(&root, "index.html");
+    doc_options.viewport = (800, 600);
+    let saves = Rc::new(Saves::default());
+    let mut page = Page::open(
+        doc_options,
+        Options::default(),
+        Rc::new(Session::new(None)),
+        true,
+        Some(Box::new({
+            let saves = saves.clone();
+            move |_| saves.clone() as Rc<dyn krate_script::Host>
+        })),
+    )
+    .expect("page");
+    // The URL is given up right after the click, as pages do.
+    eval(
+        &mut page,
+        "(() => { const a = document.createElement('a'); const url = URL.createObjectURL(new Blob(['made here'], { type: 'text/plain' })); a.href = url; a.download = 'a.txt'; a.click(); globalThis.kept = URL.createObjectURL(new Blob(['still here'])); URL.revokeObjectURL(url); globalThis.gone = url; a.href = 'data:text/plain,in%20the%20link'; a.click(); a.href = '/file.bin'; a.download = ''; a.click(); })()",
+    );
+    eval(
+        &mut page,
+        "fetch(kept).then(r => r.text()).then(t => globalThis.read = t), fetch(gone).then(() => globalThis.old = 'there', () => globalThis.old = 'gone'), 0",
+    );
+    ok(&mut page, "idle 2000");
+    assert_eq!(eval(&mut page, "[read, old]"), r#"["still here","gone"]"#);
+    let saved = saves.0.borrow();
+    let got: Vec<_> = saved
+        .iter()
+        .map(|(_, name, body)| (name.as_str(), body.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a.txt", Some(&b"made here"[..])),
+            ("a.txt", Some(&b"in the link"[..])),
+            ("", None),
+        ]
+    );
+    assert!(saved[2].0.ends_with("/file.bin"), "{}", saved[2].0);
+}

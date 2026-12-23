@@ -1986,8 +1986,12 @@ function followLink(a, ev) {
     return;
   }
   const target = n.attr(a[kId], 'target');
-  if (n.attr(a[kId], 'download') !== undefined) return;
   if (url.protocol === 'javascript:') return;
+  const file = n.attr(a[kId], 'download');
+  if (file !== undefined && (url.protocol === 'blob:' || url.protocol === 'data:' || url.origin === locationOrigin())) {
+    n.download(url.href, file);
+    return;
+  }
   if ((target !== undefined && target !== '' && target !== '_self') || (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) || url.origin !== locationOrigin()) {
     n.openExternal(url.href);
     return;

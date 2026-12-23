@@ -126,6 +126,16 @@ class URL {
     this[kUrl] = parts;
     this._search = null;
   }
+  // The bytes are kept where the document and `fetch` find them.
+  static createObjectURL(blob) {
+    if (!(blob instanceof Blob)) throw new TypeError(`Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.`);
+    const url = `blob:${locationOrigin()}/${crypto.randomUUID()}`;
+    n.blobPut(url, blob.type, blob._bytes);
+    return url;
+  }
+  static revokeObjectURL(url) {
+    n.blobDrop(String(url));
+  }
   static canParse(input, base) {
     return (base === undefined ? n.urlParse(String(input)) : n.urlParse(String(input), String(base))) !== undefined;
   }

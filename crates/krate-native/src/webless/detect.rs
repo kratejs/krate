@@ -559,7 +559,6 @@ fn sdk(module: &str, export: &str) -> Option<(Lack, &'static str)> {
             Lack::Engine,
             "browser extensions are loaded by a web engine",
         ),
-        "cookies" => (Lack::Engine, "cookies and site data belong to a web engine"),
         "automation" => (
             Lack::Engine,
             "the automation endpoint is the DevTools protocol of a web engine",
@@ -568,7 +567,6 @@ fn sdk(module: &str, export: &str) -> Option<(Lack, &'static str)> {
             Lack::Engine,
             "printing and PDF output are done by a web engine",
         ),
-        "downloads" => (Lack::Quiet, "downloads are those of a web engine"),
         "media" => (
             Lack::Quiet,
             "camera, microphone and screen prompts are those of a web engine",
@@ -654,7 +652,7 @@ pub fn script(f: &SourceFile, host: bool) -> Vec<Diagnostic> {
 /// Go host code reaches an area of the SDK by importing its package.
 pub fn go(f: &SourceFile) -> Vec<Diagnostic> {
     static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-        let areas = "remote|extension|cookies|downloads|automation|media";
+        let areas = "remote|extension|automation|media";
         Regex::new(&format!(
             r#"(?m)^\s*(?:import\s+)?(?:[\w.]+\s+)?"(?:[\w./-]+/)?krate[\w./-]*/sdk/({areas})""#
         ))

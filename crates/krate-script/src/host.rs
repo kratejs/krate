@@ -131,6 +131,9 @@ pub trait Host {
     fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>> {
         (format == TEXT).then(|| self.clipboard_read().map(String::into_bytes)).flatten()
     }
+    /// A link with `download` was followed. `body` has the bytes of a `data:`
+    /// or `blob:` URL; any other URL is of the site.
+    fn download(&self, _url: &str, _name: &str, _body: Option<Vec<u8>>) {}
     /// A link that leaves the site, or `window.open`.
     fn open_external(&self, _url: &str) {}
     /// `window.close()`.
@@ -316,6 +319,16 @@ impl LocalStore {
         Self {
             entries: RefCell::new(entries),
             file,
+        }
+    }
+}
+
+impl LocalStore {
+    /// Forgets everything, on disk too.
+    pub fn clear(&self) {
+        self.entries.borrow_mut().clear();
+        if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(file);
         }
     }
 }

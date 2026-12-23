@@ -53,6 +53,7 @@ pub trait Host {
     fn clipboard_write_formats(&self, formats: Vec<krate_doc::editing::transfer::Format>);
     fn clipboard_formats(&self) -> Option<Vec<String>>;
     fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>>;
+    fn download(&self, url: &str, name: &str, body: Option<Vec<u8>>);
     fn open_external(&self, url: &str);
     fn close(&self);
     fn wake(&self);
@@ -83,6 +84,8 @@ impl LocalStore {
     pub fn new(_: Option<std::path::PathBuf>) -> Self {
         Self::default()
     }
+
+    pub fn clear(&self) {}
 }
 
 /// The entries, cookies and storage of a view, as `krate_script::Session` keeps

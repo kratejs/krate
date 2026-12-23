@@ -2171,7 +2171,13 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
                             waker.store(true, std::sync::atomic::Ordering::Relaxed);
                         }),
                     };
-                    s.host.fetch(request, sink);
+                    if let Some((media, bytes)) = s.net.local(&request.url) {
+                        sink.head(200, "OK", vec![("content-type".into(), media)]);
+                        sink.chunk(bytes.to_vec());
+                        sink.end();
+                    } else {
+                        s.host.fetch(request, sink);
+                    }
                     s.wake();
                 },
             )?,
@@ -2248,6 +2254,26 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.wake();
     });
     def!("openExternal", |s, url: String| s.host.open_external(&url));
+    def!("download", |s, url: String, name: String| {
+        let body = s.net.local(&url).map(|(_, bytes)| bytes.to_vec());
+        if body.is_some() || !(url.starts_with("data:") || url.starts_with("blob:")) {
+            s.host.download(&url, &name, body);
+            s.wake();
+        }
+    });
+    {
+        let s = sh.clone();
+        o.set(
+            "blobPut",
+            Function::new(
+                ctx.clone(),
+                move |url: String, media: String, body: Value<'js>| {
+                    s.net.put_blob(url, media, bytes_of(&body).unwrap_or_default());
+                },
+            )?,
+        )?;
+    }
+    def!("blobDrop", |s, url: String| s.net.drop_blob(&url));
     def!("close", |s| s.host.close());
     def!("histLen", |s| s.session.history.borrow().entries.len()
         as i32);

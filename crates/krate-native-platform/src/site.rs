@@ -72,7 +72,7 @@ pub fn host_of(url: &str) -> Option<&str> {
 
 /// The address and the host of the site whose cookies a call is about. No engine
 /// keeps any for other schemes, and that of the app is one on Linux and macOS.
-pub(crate) fn cookie_site(url: &str) -> Result<(String, String)> {
+pub fn cookie_site(url: &str) -> Result<(String, String)> {
     let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
     let scheme = scheme.filter(|s| s == "http" || s == "https");
     match (scheme, host_of(url)) {
@@ -89,8 +89,7 @@ pub(crate) fn cookie_site(url: &str) -> Result<(String, String)> {
 }
 
 /// Whether a cookie of `domain` is sent to `host`.
-#[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn is_sent_to(domain: &str, host: &str) -> bool {
+pub fn is_sent_to(domain: &str, host: &str) -> bool {
     let (domain, host) = (domain.to_ascii_lowercase(), host.to_ascii_lowercase());
     let bare = domain.strip_prefix('.').unwrap_or(&domain);
     if bare.is_empty() || host.is_empty() {

@@ -18,6 +18,7 @@
 //! is there.
 
 mod access;
+mod cookies;
 mod dialog;
 mod ime;
 mod input;

@@ -26,6 +26,7 @@ use krate_native_platform::power::{Awake, Sample};
 use krate_native_platform::remote::Page as RemotePage;
 use krate_native_platform::screen::Display;
 use krate_native_platform::shortcut::Shortcut;
+use krate_native_platform::site::{Cookie, SiteData};
 use krate_native_platform::theme::{Appearance, Source};
 use krate_native_platform::tray::TrayIcon;
 use krate_native_platform::{
@@ -66,6 +67,7 @@ pub struct Renderer {
     runtime: Handle,
     debug: bool,
     icon: Option<Vec<u8>>,
+    jar: crate::cookies::Jar,
     local: Rc<LocalStore>,
     /// The compiled code of the app's pages.
     logic: Option<Rc<logic::App>>,
@@ -93,6 +95,7 @@ impl Renderer {
             runtime: options.runtime.clone(),
             debug: options.debug,
             icon: options.icon.clone(),
+            jar: crate::cookies::Jar::new(storage.as_deref()),
             local: Rc::new(LocalStore::new(storage)),
             logic,
             windows: RefCell::default(),
@@ -666,6 +669,29 @@ impl Native for Renderer {
 
     fn give_shortcut(&self, name: &str) {
         self.toolkit.give_shortcut(name);
+    }
+
+    fn cookies(&self, url: &str, answer: Answer<Result<Vec<Cookie>>>) -> Result<()> {
+        answer(self.jar.list(url));
+        Ok(())
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &Cookie, answer: Answer<Result<()>>) -> Result<()> {
+        answer(self.jar.set(url, cookie));
+        Ok(())
+    }
+
+    fn delete_cookie(&self, url: &str, name: &str, answer: Answer<Result<()>>) -> Result<()> {
+        answer(self.jar.delete(url, name));
+        Ok(())
+    }
+
+    fn clear_site_data(&self, what: SiteData, answer: Answer<Result<()>>) -> Result<()> {
+        if what.storage {
+            self.local.clear();
+        }
+        answer(if what.cookies { self.jar.clear() } else { Ok(()) });
+        Ok(())
     }
 
     fn power(&self) -> Result<Sample> {

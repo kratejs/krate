@@ -15,12 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use http::{HeaderMap, Method, header};
+use http::{HeaderMap, Method, StatusCode, header};
 use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::{Handler, Request, Response, ViewRef, percent_decode};
+use crate::{Body, Handler, Request, Response, ViewRef, percent_decode};
 
 /// How often a download tells its progress.
 pub(crate) const TELL_EVERY: Duration = Duration::from_millis(100);
@@ -275,11 +275,31 @@ impl Downloads {
     /// Downloads an address of the app origin. `target` is its path and query,
     /// and `name` what the page calls the file.
     pub fn start(self: &Arc<Self>, view: ViewRef, url: String, target: &str, name: String) {
+        let mut request = Request::new(Method::GET, target);
+        request.view = Some(view);
+        let handler = self.handler.clone();
+        self.fetch(view, url, name, async move { handler.handle(request).await });
+    }
+
+    /// Saves what a page made itself (a `blob:` or `data:` URL).
+    pub fn save(self: &Arc<Self>, view: ViewRef, url: String, name: String, bytes: Vec<u8>) {
+        let mut response = Response::new(StatusCode::OK);
+        let length = header::HeaderValue::from(bytes.len());
+        response.headers.insert(header::CONTENT_LENGTH, length);
+        response.body = Body::Full(bytes.into());
+        self.fetch(view, url, name, async { response });
+    }
+
+    fn fetch(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        name: String,
+        answer: impl Future<Output = Response> + Send + 'static,
+    ) {
         let id = self.next_id();
         let (cancel, canceled) = oneshot::channel();
         self.running().insert(id, cancel);
-        let mut request = Request::new(Method::GET, target);
-        request.view = Some(view);
         let this = self.clone();
         self.runtime.spawn(async move {
             let mut download = Download {
@@ -292,7 +312,7 @@ impl Downloads {
                 total: None,
                 error: String::new(),
             };
-            let end = this.run(&mut download, request, name, canceled).await;
+            let end = this.run(&mut download, answer, name, canceled).await;
             // Before the event: whoever hears it can no longer cancel.
             this.running().remove(&id);
             (download.state, download.error) = match end {
@@ -307,12 +327,12 @@ impl Downloads {
     async fn run(
         self: &Arc<Self>,
         download: &mut Download,
-        request: Request,
+        answer: impl Future<Output = Response> + Send + 'static,
         name: String,
         mut canceled: oneshot::Receiver<()>,
     ) -> Result<(), End> {
         // In a task of its own, which a handler that panics ends alone.
-        let answer = tokio::spawn(self.handler.clone().handle(request));
+        let answer = tokio::spawn(answer);
         let stop = answer.abort_handle();
         let response = tokio::select! {
             r = answer => r.map_err(|_| End::Failed("the app did not answer".into()))?,
@@ -405,9 +425,9 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Body, ResponseFuture};
+    use crate::ResponseFuture;
     use bytes::Bytes;
-    use http::{HeaderValue, StatusCode};
+    use http::HeaderValue;
     use tokio::sync::mpsc;
 
     #[test]

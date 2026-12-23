@@ -39,7 +39,7 @@ fn what_needs_a_web_engine_is_an_error_at_its_line() {
         "export default () =>\n <iframe src=\"https://example.com/a\" />",
         "export default () =>\n <embed src=\"/doc.pdf?v=2\" />",
         "export default () =>\n <object type=\"application/x-shockwave-flash\" data=\"/a.swf\" />",
-        "import { get } from '@krate/app/cookies'\nexport function f() { get('a') }",
+        "import { listExtensions } from '@krate/app/extension'\nexport function f() { listExtensions() }",
         "import * as page from '@krate/app/page'\nexport function f() { page.printToPdf() }",
     ] {
         let (errors, warnings) = page(source);
@@ -104,6 +104,8 @@ fn a_check_for_a_feature_is_not_a_use_of_it() {
         "// new WebSocket(x)\nexport const a = 'getContext(\"webgl\") <video>'",
         "import type { Cookie } from '@krate/app/cookies'\nexport const a: Cookie = b",
         "export function f() { fetch('/api/x'); fetch('https://app.localhost/x') }",
+        "import { get } from '@krate/app/cookies'\nexport function f() { get('a', 'https://a.test/') }",
+        "import { configure } from '@krate/app/downloads'\nexport function f() { configure({}) }",
     ] {
         let (errors, warnings) = page(source);
         assert_eq!((errors, warnings), (vec![], vec![]), "{source}");
@@ -132,7 +134,7 @@ fn host_code_tests_and_the_config() {
         ("src/pages/a.test.tsx", "new RTCPeerConnection()"),
         (
             "src/lib/a.go",
-            "package lib\nimport (\n\t\"github.com/kratejs/krate/packages/native/sdk/cookies\"\n)\n",
+            "package lib\nimport (\n\t\"github.com/kratejs/krate/packages/native/sdk/extension\"\n)\n",
         ),
     ]);
     let mut config = native();

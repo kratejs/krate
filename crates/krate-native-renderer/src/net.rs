@@ -318,6 +318,21 @@ impl Host for PageNet {
         crate::native::read_format(format).map(|f| f.data)
     }
 
+    fn download(&self, url: &str, name: &str, body: Option<Vec<u8>>) {
+        let Some(core) = crate::native::core() else {
+            return;
+        };
+        let (view, name) = (self.server.view, name.to_owned());
+        match body {
+            Some(bytes) => core.downloads.save(view, url.to_owned(), name, bytes),
+            None => {
+                if let Some(target) = url.strip_prefix(krate_doc::ORIGIN) {
+                    core.downloads.start(view, outside(url), target, name);
+                }
+            }
+        }
+    }
+
     fn open_external(&self, url: &str) {
         self.wishes.borrow_mut().push(Wish::Leave(url.to_owned()));
         self.wake();

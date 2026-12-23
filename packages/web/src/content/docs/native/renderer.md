@@ -207,8 +207,7 @@ Calls into these areas answer `unsupported`, or have no effect; guard them with
 `supports()`.
 
 **A web engine by definition**, so these will not come:
-[remote content](/docs/native/remote/) and browser extensions, cookies and site
-data, downloads of the engine, printing and PDF, the automation endpoint and the
+[remote content](/docs/native/remote/) and browser extensions, printing and PDF, the automation endpoint and the
 web inspector, camera, microphone, screen capture and location.
 
 **Not built yet:**
@@ -221,6 +220,11 @@ web inspector, camera, microphone, screen capture and location.
   which need a shadow DOM.
 - Wayland: windows go through XWayland.
 - Typing in an element with `contenteditable`.
+
+**Downloads** work for links with `download`, to a file of the app or to a
+`blob:` or `data:` URL, with `@krate/app/downloads` as with a web view.
+**Cookies** of `@krate/app/cookies` are kept for `http` and `https` addresses,
+and nothing sends them: pages reach their app only.
 
 ## What the build tells
 
@@ -240,11 +244,11 @@ and name what cannot work, with the file and line.
 | a PDF in `<iframe>`, `<embed>` or `<object>` | open the file with the program of the system |
 | a browser plugin (`type="application/x-..."`) | HTML |
 | `window.print()` | export a file |
-| `@krate/app` cookies, remote, extension, automation, `print`, `printToPdf` | guard with `supports()` |
+| `@krate/app` remote, extension, automation, `print`, `printToPdf` | guard with `supports()` |
 
 `native.extensions` in the config is an error too. Calls of `@krate/app/media`
-and `downloads` answer but nothing ever happens, so they are warnings, as are Go
-host files that import these areas.
+answer but nothing ever happens, so they are warnings, as are Go host files that
+import these areas.
 
 [KR7321](/docs/reference/diagnostics/#kr7321), **not written yet**. A warning;
 nothing here needs a web engine:

@@ -2,6 +2,7 @@
 //! document's own origin and `data:` URLs resolve.
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +39,8 @@ pub struct DirProvider {
     root: PathBuf,
     source: Option<Arc<dyn Source>>,
     log: Mutex<NetLog>,
+    /// What `URL.createObjectURL` named, with its media type.
+    blobs: Mutex<HashMap<String, (String, Bytes)>>,
 }
 
 impl DirProvider {
@@ -46,6 +49,7 @@ impl DirProvider {
             root: root.into(),
             source: None,
             log: Mutex::new(NetLog::default()),
+            blobs: Mutex::default(),
         }
     }
 
@@ -55,7 +59,30 @@ impl DirProvider {
             root: PathBuf::new(),
             source: Some(source),
             log: Mutex::new(NetLog::default()),
+            blobs: Mutex::default(),
         }
+    }
+
+    /// Names bytes by a `blob:` URL until [`DirProvider::drop_blob`].
+    pub fn put_blob(&self, url: String, media: String, bytes: Vec<u8>) {
+        let mut blobs = self.blobs.lock().unwrap();
+        blobs.insert(url, (media, Bytes::from(bytes)));
+    }
+
+    pub fn drop_blob(&self, url: &str) {
+        self.blobs.lock().unwrap().remove(url);
+    }
+
+    /// The media type and bytes of a `data:` or `blob:` URL, which need no
+    /// request.
+    pub fn local(&self, url: &str) -> Option<(String, Bytes)> {
+        let url = url.split('#').next().unwrap_or_default();
+        if let Some(rest) = url.strip_prefix("data:") {
+            let media = rest.split([',', ';']).next().unwrap_or_default();
+            let media = if media.is_empty() { "text/plain" } else { media };
+            return Some((media.to_owned(), Bytes::from(decode_data_url(rest)?)));
+        }
+        self.blobs.lock().unwrap().get(url).cloned()
     }
 
     pub fn source(&self) -> Option<Arc<dyn Source>> {
@@ -105,6 +132,13 @@ impl NetProvider for DirProvider {
             match decode_data_url(url.path()) {
                 Some(bytes) => handler.bytes(text, Bytes::from(bytes)),
                 None => handler.error(text, "malformed data URL".into()),
+            }
+            return;
+        }
+        if url.scheme() == "blob" {
+            match self.local(&text) {
+                Some((_, bytes)) => handler.bytes(text, bytes),
+                None => handler.error(text, "no such blob".into()),
             }
             return;
         }
