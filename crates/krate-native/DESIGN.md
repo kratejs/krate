@@ -624,6 +624,28 @@ The last row is the price of a host that is a process of its own: its Go runtime
 and packages come on top of the shell. The ordinary release profile gives
 16.56 MB for the first row.
 
+TypeScript host code on both shells, 2026-12-23: the same app in browser mode,
+medians of seven rounds in turns, on a machine with other work (load 5 to 25, so
+read the ratios and not the times). Go runs QuickJS translated to Go, Rust the C
+one. A call is one HTTP request, whose cost is in the numbers.
+
+| | Go | Rust | |
+| --- | --- | --- | --- |
+| Start without host code | 35.4 ms | 16.9 ms | 2.1x |
+| Start with the VM | 53.9 ms | 20.2 ms | 2.7x |
+| A small call | 0.87 ms | 0.70 ms | 1.2x |
+| 0.48 MB of JSON in | 169.9 ms | 30.6 ms | 5.6x |
+| 0.48 MB of JSON in and out | 614.6 ms | 93.1 ms | 6.6x |
+| 5 million steps of arithmetic | 2124 ms | 309 ms | 6.9x |
+| Sort of 100,000 objects | 708 ms | 302 ms | 2.3x |
+| 1 million characters built and split | 1558 ms | 352 ms | 4.4x |
+| Private memory, VM loaded | 4.9 MB | 1.7 MB | |
+| Private memory after all of it | 7.5 MB | 22.9 MB | worse |
+
+The last row is open: what the C heap frees after a burst stays with the process,
+also 12 s later, where Go gives it back. Nothing calls `JsHost::collect_garbage`
+yet; a VM that has been idle should collect and then trim the heap.
+
 ## 12. The commands: what is left
 
 `krate native` itself has no Rust yet but its config block (`krate-config::native`).

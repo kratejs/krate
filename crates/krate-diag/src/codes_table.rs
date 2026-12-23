@@ -626,7 +626,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7211",
         title: "Release executable failed to compile",
-        explanation: "`krate native build --release` puts the app into a copy of the shell for each target. There was no shell for the target, or the one found cannot carry an app. The shell for this machine comes with `@krate/core`; those for other systems are downloaded from the npm registry in the version of `krate`. Without the network, set `KRATE_SHELL_<OS>_<ARCH>` (for example `KRATE_SHELL_LINUX_ARM64`) to a `krate-shell` of the same version, or pass `--shell`.",
+        explanation: "`krate native build --release` links the platform layer, the SDK, the app's Go host code and the UI assets into one executable with `go build`. The output of the Go command is shown. Check that the Go host packages compile for the target (`CGO_ENABLED=0`, so cgo packages cannot be used), and run `go mod tidy` in the project.",
     },
     CodeInfo {
         code: "KR7212",
@@ -636,12 +636,17 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7213",
         title: "Cannot determine the native module version",
-        explanation: "Not reported any more. The Go compiler linked release executables from the source of the native module and had to know its version; releases now use a shell that is compiled ahead.",
+        explanation: "A release build of an app without Go code generates a small Go module that requires `github.com/kratejs/krate/packages/native`. Outside the Krate monorepo it needs the module version that matches this compiler. A development build of the compiler has none: set `KRATE_NATIVE_VERSION` (for example `v0.5.0`), or build from a release of `krate`.",
     },
     CodeInfo {
         code: "KR7214",
         title: "krate native profile cannot collect a profile",
         explanation: "`krate native profile` builds the app (a release executable when Go is available), runs it with `KRATE_CPUPROFILE` set and copies the profile to `native.release.pgo` when the app exits. The message says which step failed: the app produced no profile (it must exit normally, for example by closing its window or sending SIGINT), or the profile could not be copied.",
+    },
+    CodeInfo {
+        code: "KR7215",
+        title: "No shell for the target of a release",
+        explanation: "`krate native build --release` puts the app into a copy of the shell for each target. There was no shell for the target, or the one found cannot carry an app. The shell for this machine comes with `@krate/core`; those for other systems are downloaded from the npm registry in the version of `krate`. Without the network, set `KRATE_SHELL_<OS>_<ARCH>` (for example `KRATE_SHELL_LINUX_ARM64`) to a `krate-shell` of the same version, or pass `--shell`.",
     },
     CodeInfo {
         code: "KR7220",

@@ -73,7 +73,7 @@ names, and keeps the shells in its cache directory. To build without the network
 set `KRATE_SHELL_<OS>_<ARCH>` (`KRATE_SHELL_WINDOWS_ARM64`) to a `krate-shell`, or
 install the other package next to yours. `--shell` and `KRATE_SHELL` name the shell
 for this machine. No shell for a target is
-[KR7211](/docs/reference/diagnostics/#kr7211).
+[KR7215](/docs/reference/diagnostics/#kr7215).
 
 ## Compile modes
 

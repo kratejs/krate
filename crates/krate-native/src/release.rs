@@ -37,7 +37,7 @@ use crate::{Project, runtime};
 
 /// The directory of the programs beside the app.
 const HOST: &str = "host";
-const NO_SHELL: &str = "KR7211";
+const NO_SHELL: &str = "KR7215";
 
 /// Finds the shell for a target with what the app needs of it.
 pub type FindShell<'f> = &'f dyn Fn(&Target, Parts) -> Result<PathBuf, String>;

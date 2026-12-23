@@ -87,7 +87,7 @@ fn a_target_without_a_shell_is_an_error_with_a_hint() {
     };
     let built = release.build(Builder::for_project(f.root(), f.config.clone()));
     let errors = built.err().expect("refused");
-    assert_eq!(errors[0].code.as_str(), "KR7211");
+    assert_eq!(errors[0].code.as_str(), "KR7215");
     assert!(errors[0].message.contains("there is none") && errors[0].hint.contains("--shell"));
 }
 
