@@ -340,6 +340,8 @@ pub struct View<N: Native> {
     /// What waits for the first page: without one there is nothing to draw, and
     /// WebView2 calls it an error to ask.
     waiting: RefCell<Vec<Waiting<N>>>,
+    /// A search from before the webview was there.
+    sought: RefCell<Option<(String, FindOptions)>>,
     loaded: Cell<bool>,
     placed: Cell<Option<Rect>>,
     told: Rc<Told>,
@@ -432,6 +434,7 @@ impl<N: Native> View<N> {
             scroll: RefCell::default(),
             pending: RefCell::default(),
             waiting: RefCell::default(),
+            sought: RefCell::default(),
             loaded: Cell::new(false),
             placed: Cell::new(None),
             told: Rc::default(),
@@ -614,6 +617,13 @@ impl<N: Native> Core<N> {
         (w.webviews.get() != Webviews::Gone && !there).then_some(v)
     }
 
+    /// The view, when its webview is still being made. Windows does that after
+    /// the window is there.
+    fn unmade(&self, view: ViewRef) -> Option<Rc<View<N>>> {
+        let (w, v) = self.view(view).ok()?;
+        (w.webviews.get() != Webviews::Gone && v.webview().is_none()).then_some(v)
+    }
+
     /// A zoom key in a window, for the view that has the keyboard or else for
     /// the primary one.
     #[cfg_attr(windows, allow(dead_code))]
@@ -668,6 +678,11 @@ impl<N: Native> Core<N> {
         scripts.extend(v.pending.take());
         for js in scripts {
             self.native.run(&webview, &js);
+        }
+        if let Some((text, options)) = v.sought.take()
+            && let Err(e) = self.find(v.id, &text, options)
+        {
+            eprintln!("krate: a search in a new page: {e}");
         }
         for next in v.waiting.take() {
             next(self);
@@ -1298,10 +1313,18 @@ impl<N: Native> Desktop for Core<N> {
     }
 
     fn zoom(&self, view: ViewRef) -> Result<f64> {
+        if let Some(v) = self.unmade(view) {
+            return Ok(v.zoom.get().unwrap_or(1.0));
+        }
         self.native.zoom(&self.shown(view)?.2)
     }
 
     fn set_zoom(&self, view: ViewRef, zoom: f64) -> Result<()> {
+        // The webview gets it when it is there.
+        if let Some(v) = self.unmade(view) {
+            v.zoom.set(Some(zoom));
+            return Ok(());
+        }
         let (_, v, webview) = self.shown(view)?;
         self.native.set_zoom(&webview, zoom)?;
         v.zoom.set(Some(zoom));
@@ -1309,6 +1332,11 @@ impl<N: Native> Desktop for Core<N> {
     }
 
     fn find(&self, view: ViewRef, text: &str, options: FindOptions) -> Result<()> {
+        // The page gets it when it is there; the last one counts.
+        if let Some(v) = self.unmade(view) {
+            v.sought.replace(Some((text.to_owned(), options)));
+            return Ok(());
+        }
         let (_, v, webview) = self.shown(view)?;
         let fresh = !v.search.borrow_mut().start(text, options);
         let found = move |total| {
@@ -1324,6 +1352,10 @@ impl<N: Native> Desktop for Core<N> {
     }
 
     fn stop_find(&self, view: ViewRef) -> Result<()> {
+        if let Some(v) = self.unmade(view) {
+            v.sought.take();
+            return Ok(());
+        }
         let (_, v, webview) = self.shown(view)?;
         v.search.take();
         self.native.run(&webview, STOP_FIND);

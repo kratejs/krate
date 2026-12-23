@@ -19,6 +19,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   Rust API routes. `krate native build` goes on after a build whose host code did not compile.
 - `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
 
+### Fixed
+
+- Native apps on Windows: the zoom of a window, and a search in it, right after it was opened were refused.
+
 ## 0.7.0-alpha.4 (2026-12-23)
 
 The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
