@@ -381,7 +381,7 @@ impl Session {
     /// (a reload, `location.replace`); `traverse` moves to an entry that
     /// exists (back and forward across documents). Returns the document's
     /// number and the scroll offset to restore.
-    pub(crate) fn enter(
+    pub fn enter(
         &self,
         url: &str,
         replace: bool,

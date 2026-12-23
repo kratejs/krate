@@ -29,7 +29,7 @@ pub mod tiles;
 pub mod toplayer;
 
 pub use blitz_dom::{
-    css_property_is_supported, local_name, ns, Attribute, BaseDocument, NodeId, QualName,
+    css_property_is_supported, local_name, ns, Attribute, BaseDocument, Node as DomNode, NodeData, NodeId, QualName,
     ScrollBehavior, ScrollLogicalPosition,
 };
 /// The engine's event data, for listeners that need more than `Payload`.

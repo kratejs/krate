@@ -11,6 +11,7 @@
 mod sampler;
 mod embed;
 mod host;
+mod session;
 mod loader;
 mod editing;
 mod natives;
@@ -19,6 +20,7 @@ mod parse;
 
 pub use embed::{console_json, Embed, Tick};
 pub use host::{ConsoleEntry, DirHost, FetchRequest, FetchSink, Host, Level, LocalStore, Session};
+pub use session::Go;
 pub use page::Page;
 
 use blitz_dom::BaseDocument;
@@ -602,8 +604,8 @@ impl Script {
         let hook: ScriptHook = {
             let sh = sh.clone();
             Rc::new(
-                move |event: &DomEvent, doc: &mut BaseDocument, _prevented: bool| {
-                    natives::on_event(&sh, event, doc)
+                move |event: &DomEvent, doc: &mut BaseDocument, prevented: bool| {
+                    natives::on_event(&sh, event, doc, prevented)
                 },
             )
         };

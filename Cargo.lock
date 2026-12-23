@@ -3473,14 +3473,18 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "bytes",
+ "getrandom 0.4.4",
  "http",
  "krate-doc",
+ "krate-logic-abi",
  "krate-native-platform",
  "krate-native-proto",
  "krate-script",
+ "libloading",
  "png",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

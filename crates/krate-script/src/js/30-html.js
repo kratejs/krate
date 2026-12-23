@@ -2083,6 +2083,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
   if (scripted !== null && scripted._type === type) {
     const ev = scripted;
     scripted = null;
+    if ((flags & 8) !== 0 && ev._cancelable) ev._canceled = true;
     runEvent(target, ev, false);
     // The engine's own default actions are for input from the user.
     return (ev._canceled ? 1 : 0) | 2;
@@ -2151,6 +2152,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
       ev = new Event(type, { bubbles, cancelable });
   }
   ev._trusted = true;
+  if ((flags & 8) !== 0 && ev.cancelable) ev._canceled = true;
 
   if (kind === FOCUS_KIND && isTextControl(target)) {
     // `change` fires when a text control loses the focus with another

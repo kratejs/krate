@@ -628,6 +628,16 @@ pub fn play_with(
     pages: &[(&'static str, &str)],
     test: impl FnOnce(&Stage) + Send + 'static,
 ) {
+    play_in(Default::default(), keep_alive, pages, test);
+}
+
+/// The same, for an app whose files are in `app_dir`.
+pub fn play_in(
+    app_dir: std::path::PathBuf,
+    keep_alive: bool,
+    pages: &[(&'static str, &str)],
+    test: impl FnOnce(&Stage) + Send + 'static,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -668,7 +678,10 @@ pub fn play_with(
         extensions: false,
         keep_alive,
         agent: false,
-        renderer: Default::default(),
+        renderer: krate_native_platform::backend::Renderer {
+            app_dir,
+            ..Default::default()
+        },
     };
     // They live as long as the program, as those of a shell do.
     let paper: &'static Paper = Box::leak(Box::new(Paper(Mutex::new(Some((Box::new(test), log))))));

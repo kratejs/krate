@@ -21,6 +21,7 @@ mod access;
 mod dialog;
 mod ime;
 mod input;
+mod logic;
 mod menu;
 mod native;
 mod net;
@@ -38,6 +39,9 @@ use krate_native_platform::backend::{Backend, EventLoop};
 use krate_native_platform::{AppHandle, Error, Options, Result, probe};
 
 use crate::window::{Loop, WindowSystem};
+
+#[doc(hidden)]
+pub use logic::provide as provide_logic;
 
 /// The value of `renderer` in `app.json`.
 pub const NAME: &str = "native";
@@ -109,15 +113,15 @@ impl Backend for Renderer {
     fn start(&self, options: Options) -> Result<Box<dyn EventLoop>> {
         let chosen = &options.renderer;
         let system = self.window_system(&chosen.window)?;
-        if chosen.logic.is_some() && cfg!(not(feature = "script")) {
-            // Compiled pages plug in here.
+        let logic = logic::App::load(&options.renderer.app_dir);
+        if chosen.logic.is_some() && logic.is_none() && cfg!(not(feature = "script")) {
             return Err(Error::Unsupported("the compiled logic of pages".into()));
         }
         // The first document needs them after the window is open.
         options.runtime.spawn_blocking(krate_doc::prepare);
         let ends = system.start(&options)?;
         let storage = storage::of_app(&options.app_id);
-        let core = native::Renderer::start(ends.toolkit(), options, storage)?;
+        let core = native::Renderer::start(ends.toolkit(), options, storage, logic)?;
         Ok(Box::new(Running {
             handle: core.handle.clone(),
             ends,

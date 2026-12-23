@@ -4,6 +4,7 @@
 mod access;
 mod compose;
 mod input;
+mod logic;
 mod menus;
 mod pages;
 mod paper;

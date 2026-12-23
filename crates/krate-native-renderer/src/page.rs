@@ -20,7 +20,8 @@ use krate_native_platform::{Error, Queried, Result};
 
 use crate::ime::{Composer, Tell};
 use crate::net::{Loaded, PageNet, Wish, inside};
-use crate::script::{Embed, Evaluation, LocalStore, Navigation, Session};
+use crate::logic::Scripts;
+use crate::script::{Evaluation, Navigation};
 use crate::window::Ime;
 
 /// How far an arrow key scrolls.
@@ -91,7 +92,7 @@ impl Asked {
 pub struct Page {
     pub doc: Option<Doc>,
     net: Rc<PageNet>,
-    script: Embed,
+    script: Scripts,
     fonts: FontConfig,
     /// What the view showed, for a page without scripts. With them the engine
     /// has the history.
@@ -157,10 +158,7 @@ fn without_fragment(url: &str) -> &str {
 }
 
 impl Page {
-    pub fn new(net: Rc<PageNet>, local: Rc<LocalStore>, scheme: Scheme, scale: f32) -> Self {
-        let mut script = Embed::with_session(true, Session::sharing(local));
-        script.set_host(net.clone());
-        script.set_late_scripts(true);
+    pub fn new(net: Rc<PageNet>, script: Scripts, scheme: Scheme, scale: f32) -> Self {
         Self {
             doc: None,
             net,
@@ -222,7 +220,7 @@ impl Page {
             self.asks.push(Ask::Leave(url.to_owned()));
             return;
         };
-        if navigation.is_none() && !self.script.running() && self.go_to_fragment(&url) {
+        if navigation.is_none() && !self.script.engine_running() && self.go_to_fragment(&url) {
             return;
         }
         self.loading += 1;
@@ -239,6 +237,7 @@ impl Page {
         let Some(doc) = self.doc.as_mut().filter(|_| without_fragment(&now) == page) else {
             return false;
         };
+        self.script.fragment(doc, url);
         doc.inner_mut().set_base_url(url);
         let id = id.replace(['\\', '"'], "");
         if let Some(target) = doc.select(&format!("[id=\"{id}\"]")) {
@@ -315,6 +314,10 @@ impl Page {
 
     /// Back or forward.
     pub fn go(&mut self, by: i32) {
+        if self.doc.as_mut().is_some_and(|d| self.script.go(d, by)) {
+            self.after_input();
+            return;
+        }
         if self.script.running() {
             self.run(&format!("history.go({by})"));
             return;
@@ -850,7 +853,8 @@ impl Page {
     fn select_changed(&mut self, select: NodeId) {
         let Some(doc) = &mut self.doc else { return };
         doc.emit_select_events(select);
-        if self.script.running() {
+        // Compiled pages heard the listeners above.
+        if self.script.engine_running() {
             let number = select.as_u64();
             let js = format!("globalThis[Symbol.for('krate.user')]?.selectChanged({number})");
             if let Err(e) = self.script.eval_detached(doc, &js) {
@@ -923,7 +927,8 @@ impl Page {
         let script = &mut self.script;
         let mut tell = |doc: &mut Doc, field: NodeId, event: &'static str, data: &str| {
             let stops = doc.tell_composition(field, event, data);
-            if !script.running() {
+            // Compiled pages heard it as listeners, just now.
+            if !script.engine_running() {
                 return stops;
             }
             let data = serde_json::Value::from(data);

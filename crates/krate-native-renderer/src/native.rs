@@ -37,6 +37,7 @@ use tokio::runtime::Handle;
 use crate::input::Win;
 use crate::net::{PageNet, Server};
 use crate::page::Page;
+use crate::logic::{self, Scripts};
 use crate::script::LocalStore;
 use crate::view::View;
 use crate::window::{App, SurfaceEvent, Toolkit, WindowEvent, WindowSpec};
@@ -66,6 +67,8 @@ pub struct Renderer {
     debug: bool,
     icon: Option<Vec<u8>>,
     local: Rc<LocalStore>,
+    /// The compiled code of the app's pages.
+    logic: Option<Rc<logic::App>>,
     windows: RefCell<BTreeMap<WindowRef, Rc<Win>>>,
     views: RefCell<BTreeMap<ViewRef, Rc<View>>>,
     pub dark: Cell<bool>,
@@ -78,6 +81,7 @@ impl Renderer {
         toolkit: Rc<dyn Toolkit>,
         options: Options,
         storage: Option<std::path::PathBuf>,
+        logic: Option<Rc<logic::App>>,
     ) -> Result<Rc<Core<Self>>> {
         let waker = toolkit.waker();
         let queue = Arc::new(Queue::new(Box::new(move || waker())));
@@ -90,6 +94,7 @@ impl Renderer {
             debug: options.debug,
             icon: options.icon.clone(),
             local: Rc::new(LocalStore::new(storage)),
+            logic,
             windows: RefCell::default(),
             views: RefCell::default(),
             dark: Cell::new(false),
@@ -395,7 +400,8 @@ impl Native for Renderer {
         };
         let net = Rc::new(PageNet::new(server, self.toolkit.waker(), self.debug));
         let scale = window.os.scale() as f32;
-        let page = Page::new(net.clone(), self.local.clone(), self.scheme(), scale);
+        let scripts = Scripts::new(self.logic.clone(), net.clone(), self.local.clone());
+        let page = Page::new(net.clone(), scripts, self.scheme(), scale);
         let view = View::new(id, window.id, net, page);
         self.views.borrow_mut().insert(id, view.clone());
         window.add(view.clone());

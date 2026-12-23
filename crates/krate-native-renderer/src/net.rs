@@ -155,6 +155,10 @@ impl PageNet {
         }
     }
 
+    pub fn debug(&self) -> bool {
+        self.debug
+    }
+
     pub fn server(&self) -> &Server {
         &self.server
     }
@@ -177,20 +181,39 @@ impl PageNet {
     }
 }
 
-fn wake(woken: &AtomicBool, waker: &Waker) {
-    if !woken.swap(true, Ordering::AcqRel) {
-        waker();
+/// Takes the parts of an answer: the engine's sink, or that of compiled pages.
+pub trait Parts: Send + 'static {
+    fn head(&self, status: u16, status_text: &str, headers: Vec<(String, String)>);
+    /// `held` is dropped once the page has the chunk, so the producer waits.
+    fn chunk_held(&self, bytes: Vec<u8>, held: Box<dyn Send>);
+    fn end(&self);
+    fn error(&self, message: &str);
+}
+
+impl Parts for FetchSink {
+    fn head(&self, status: u16, status_text: &str, headers: Vec<(String, String)>) {
+        FetchSink::head(self, status, status_text, headers);
+    }
+    fn chunk_held(&self, bytes: Vec<u8>, held: Box<dyn Send>) {
+        FetchSink::chunk_held(self, bytes, held);
+    }
+    fn end(&self) {
+        FetchSink::end(self);
+    }
+    fn error(&self, message: &str) {
+        FetchSink::error(self, message);
     }
 }
 
-impl Drop for PageNet {
-    fn drop(&mut self) {
-        self.cancel_all();
+impl PageNet {
+    /// A function that wakes the view from any thread.
+    pub fn wake_from_thread(&self) -> impl Fn() + Send + 'static {
+        let (woken, waker) = (self.woken.clone(), self.waker.clone());
+        move || wake(&woken, &waker)
     }
-}
 
-impl Host for PageNet {
-    fn fetch(&self, request: FetchRequest, sink: FetchSink) {
+    /// Answers a request into `sink`, and wakes the view for each part.
+    pub fn start(&self, request: FetchRequest, sink: impl Parts) {
         let method = Method::from_bytes(request.method.as_bytes()).ok();
         let made = method.and_then(|m| self.server.request(m, &request.url));
         let Some(mut asked) = made else {
@@ -235,6 +258,24 @@ impl Host for PageNet {
             self.peak.set((running.len() * 2).max(64));
         }
         running.insert(request.id, task.abort_handle());
+    }
+}
+
+fn wake(woken: &AtomicBool, waker: &Waker) {
+    if !woken.swap(true, Ordering::AcqRel) {
+        waker();
+    }
+}
+
+impl Drop for PageNet {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
+impl Host for PageNet {
+    fn fetch(&self, request: FetchRequest, sink: FetchSink) {
+        self.start(request, sink);
     }
 
     fn fetch_abort(&self, id: u64) {

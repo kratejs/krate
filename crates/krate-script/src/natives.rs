@@ -806,10 +806,17 @@ fn script_event(
 }
 
 /// The document's hook: one DOM event on its way to its default action.
-pub(crate) fn on_event(sh: &Rc<Shared>, event: &DomEvent, doc: &mut Doc) -> Hooked {
+pub(crate) fn on_event(
+    sh: &Rc<Shared>,
+    event: &DomEvent,
+    doc: &mut Doc,
+    prevented: bool,
+) -> Hooked {
     use DomEventData as D;
     let name = crate::event_name(&event.data);
     let mut flags = (event.bubbles as i32) | ((event.cancelable as i32) << 1);
+    // A listener of the host prevented it: the page does not activate either.
+    flags |= (prevented as i32) << 3;
     let (mut kind, mut x, mut y, mut button, mut buttons, mut mods) = (0, 0.0f32, 0.0f32, 0, 0, 0);
     let (mut text, mut code) = (String::new(), String::new());
     let (mut dx, mut dy) = (0.0f64, 0.0f64);
@@ -2407,43 +2414,8 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             s.session.persist();
         }
     });
-    def!("cookieGet", |s| -> String {
-        s.session
-            .cookies
-            .borrow()
-            .iter()
-            .map(|(k, v)| {
-                if k.is_empty() {
-                    v.clone()
-                } else {
-                    format!("{k}={v}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("; ")
-    });
-    def!("cookieSet", |s, text: String| {
-        let mut parts = text.split(';');
-        let pair = parts.next().unwrap_or("").trim();
-        let (name, value) = match pair.split_once('=') {
-            Some((k, v)) => (k.trim().to_string(), v.trim().to_string()),
-            None => (String::new(), pair.to_string()),
-        };
-        if name.is_empty() && value.is_empty() {
-            return;
-        }
-        let expired = parts.any(|attribute| {
-            let a = attribute.trim().to_ascii_lowercase();
-            a == "max-age=0"
-                || a.starts_with("max-age=-")
-                || a.starts_with("expires=thu, 01 jan 1970")
-        });
-        let mut cookies = s.session.cookies.borrow_mut();
-        cookies.retain(|(k, _)| *k != name);
-        if !expired {
-            cookies.push((name, value));
-        }
-    });
+    def!("cookieGet", |s| -> String { s.session.cookies() });
+    def!("cookieSet", |s, text: String| s.session.set_cookie(&text));
     def!("clipWrite", |s, text: String| s.host.clipboard_write(&text));
     def!("selectAll", |s, id: f64| {
         s.redraw();
