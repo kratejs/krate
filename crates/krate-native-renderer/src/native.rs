@@ -13,7 +13,7 @@ use krate_doc::{KeyPress, Scheme};
 use krate_native_platform::backend::{Client, Core, Evaluated, Found, Native, Queue};
 use krate_native_platform::badge::BadgeChange;
 use krate_native_platform::chrome::{
-    ActivationPolicy, ChromeChange, ChromeState, Feature, Look, ShareItems,
+    ActivationPolicy, ChromeChange, ChromeState, Feature, JumpTask, Look, ShareItems, ThumbButton,
 };
 use krate_native_platform::clipboard::{Entry, TEXT, decode_text};
 use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
@@ -246,6 +246,7 @@ impl Native for Renderer {
     type Webview = Rc<View>;
     const DIVIDER: i32 = 6;
     const SLOP: i32 = 2;
+    const OVERLAYS: bool = cfg!(windows);
 
     fn current() -> Rc<Core<Self>> {
         core().expect("the app runs")
@@ -580,6 +581,14 @@ impl Native for Renderer {
 
     fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         self.toolkit.set_tray(icon)
+    }
+
+    fn set_thumbs(&self, window: &Rc<Win>, buttons: &[ThumbButton]) -> Result<()> {
+        window.os.set_thumbs(buttons)
+    }
+
+    fn set_jump_list(&self, tasks: &[JumpTask]) -> Result<()> {
+        self.toolkit.set_jump_list(tasks)
     }
 
     fn change_badge(&self, change: &BadgeChange) -> Result<()> {

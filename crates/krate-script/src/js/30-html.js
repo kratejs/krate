@@ -1963,6 +1963,13 @@ const INPUT_KIND = 3;
 const FOCUS_KIND = 4;
 const WHEEL_KIND = 5;
 
+// Which of several keys with one name it is.
+function keyLocation(code) {
+  const side = /^(?:Shift|Control|Alt|Meta)(Left|Right)$/.exec(code);
+  if (side !== null) return side[1] === 'Left' ? 1 : 2;
+  return code.startsWith('Numpad') ? 3 : 0;
+}
+
 // Called by the engine for every DOM event before its default action.
 // Returns bit 1 when a listener prevented the default and bit 2 when the
 // default action was run here.
@@ -2018,6 +2025,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         view: windowTarget,
         key: text,
         code,
+        location: keyLocation(code),
         repeat: (flags & 4) !== 0,
         shiftKey: (mods & 1) !== 0,
         ctrlKey: (mods & 2) !== 0,

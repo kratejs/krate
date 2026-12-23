@@ -229,7 +229,7 @@ pub fn of_page(view: ViewRef, kind: u8, message: &str, text: &str) -> Option<(bo
         return None;
     }
     let button = |b: &str| b.to_owned();
-    if let Some(system) = app.native.toolkit.dialogs() {
+    if let Some(system) = app.native.toolkit.dialogs().filter(|d| d.asks()) {
         let mut buttons = vec![button("OK")];
         if kind != 0 {
             buttons.push(button("Cancel"));

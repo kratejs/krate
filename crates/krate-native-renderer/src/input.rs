@@ -240,6 +240,18 @@ impl Win {
         }
     }
 
+    /// The buttons that are down will not go up here.
+    fn press_lost(&self) {
+        if self.dragging.replace(false)
+            && let Some(core) = core()
+        {
+            core.drop_divider(self.id);
+        }
+        if let Some(view) = self.held.take().and_then(|(v, _)| self.view(v)) {
+            view.with(|p| p.pointer_cancel());
+        }
+    }
+
     /// The press in a page that is going on. `None` when the button is up again:
     /// the window would stick to the pointer. An error when there was none.
     pub fn take_press(&self) -> Result<Option<()>> {
@@ -337,6 +349,8 @@ impl Win {
                 }
             }
             WindowEvent::Access(_) | WindowEvent::AccessAction(_) => {}
+            WindowEvent::PressLost => self.press_lost(),
+            WindowEvent::Thumb(slot) => core.thumb_clicked(self.id, slot),
             WindowEvent::SheetEnded => core.sheet_ended(self.id),
             WindowEvent::NewTab => core.new_tab(self.id),
             _ if blocked => {}
@@ -384,6 +398,9 @@ impl Win {
                 }
             }
             WindowEvent::Press(press) => {
+                if !press.repeat && popup::bar_key(self, &press.key, press.mods) {
+                    return;
+                }
                 if let Some(view) = self.focused() {
                     view.with(move |p| p.key_press(&press));
                 }

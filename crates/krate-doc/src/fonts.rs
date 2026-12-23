@@ -3,7 +3,8 @@
 
 use blitz_dom::FontContext;
 use parley::fontique::{
-    Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily, SourceCache, SourceKind,
+    Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily, Script, SourceCache,
+    SourceKind,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -192,11 +193,34 @@ pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
         }
     }
 
+    if config.system && cfg!(windows) {
+        add_symbols(c);
+    }
+
     let resolver = Resolver {
         ctx: ctx.clone(),
         aliases,
     };
     (ctx, resolver)
+}
+
+/// Arrows, check marks and other symbols count as letters of the script around
+/// them, and the font Windows gives for that script has few of them.
+fn add_symbols(c: &mut Collection) {
+    let names = [
+        "Segoe UI",
+        "Segoe UI Symbol",
+        "Segoe UI Emoji",
+        "Segoe UI Historic",
+        "Cambria Math",
+    ];
+    let families: Vec<_> = names.iter().filter_map(|name| c.family_id(name)).collect();
+    if families.is_empty() {
+        return;
+    }
+    for script in [b"Latn", b"Grek", b"Cyrl", b"Zyyy", b"Zinh"] {
+        c.set_fallbacks(Script::from_bytes(*script), families.iter().copied());
+    }
 }
 
 impl Resolver {

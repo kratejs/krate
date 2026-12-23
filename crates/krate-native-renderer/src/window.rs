@@ -20,7 +20,8 @@ use krate_doc::tiles::Frame;
 use krate_doc::{Button, CursorIcon, Image, KeyPress, Swipe};
 use krate_native_platform::badge::BadgeChange;
 use krate_native_platform::chrome::{
-    ActivationPolicy, ChromeChange, ChromeState, Edge, Feature, Look, ShareItems,
+    ActivationPolicy, ChromeChange, ChromeState, Edge, Feature, JumpTask, Look, ShareItems,
+    ThumbButton,
 };
 use krate_native_platform::clipboard::Entry;
 use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
@@ -142,6 +143,10 @@ pub enum WindowEvent {
     /// An item of a menu of the system, for what has the keyboard.
     Edit(PageCommand),
     Zoom(ZoomKey),
+    /// The system took the pointer while buttons were down. They will not go up.
+    PressLost,
+    /// The button in this slot of the taskbar thumbnail was clicked.
+    Thumb(usize),
     /// The sheet of the window has gone.
     SheetEnded,
     /// The button for a new tab.
@@ -310,6 +315,13 @@ pub trait Toolkit {
         Err(Error::Unsupported("a global shortcut".into()))
     }
     fn give_shortcut(&self, _name: &str) {}
+    fn set_jump_list(&self, _: &[JumpTask]) -> Result<()> {
+        Err(Feature::JumpList.missing())
+    }
+    /// The family of `system-ui`, where the language of the system decides it.
+    fn ui_font(&self) -> Option<String> {
+        None
+    }
     fn power(&self) -> Result<Sample> {
         Err(Error::Unsupported("power information".into()))
     }
@@ -347,6 +359,11 @@ pub trait SystemMenus {
 /// Messages the system shows.
 pub trait SystemDialogs {
     fn message(&self, over: Option<&dyn OsWindow>, _: &MessageDialog, _: Answer<Pressed>);
+    /// Whether [`Self::ask`] is there. Without it the renderer draws what a page
+    /// asks.
+    fn asks(&self) -> bool {
+        true
+    }
     /// The same for a page that waits: this runs an event loop until the user is
     /// done. With a text it has a field for one, and gives what is in that.
     fn ask(&self, _: &MessageDialog, text: Option<&str>) -> (Pressed, String);
@@ -399,6 +416,9 @@ pub trait OsWindow {
     /// Any change that has no method here.
     fn change_chrome(&self, change: &ChromeChange) -> Result<()> {
         Err(Error::Unsupported(format!("{change:?}")))
+    }
+    fn set_thumbs(&self, _: &[ThumbButton]) -> Result<()> {
+        Err(Feature::ThumbButtons.missing())
     }
     fn title_bar_double_click(&self) -> bool {
         false

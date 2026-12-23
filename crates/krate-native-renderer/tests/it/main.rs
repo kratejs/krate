@@ -6,3 +6,4 @@ mod menus;
 mod pages;
 mod paper;
 mod system;
+mod taskbar;

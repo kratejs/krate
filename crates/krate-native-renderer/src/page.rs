@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
-    Button, CursorIcon, Doc, EditCommand, FontConfig, KeyPress, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
+    Button, CursorIcon, Doc, EditCommand, FontConfig, Generic, KeyPress, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
     NodeId, Scheme, Swipe,
 };
 use krate_native_platform::dialog::Answer;
@@ -110,11 +110,17 @@ struct Coming {
 
 /// The same families as a browser on this machine, for comparisons with one.
 pub fn fonts() -> FontConfig {
-    std::env::var("KRATE_RENDER_FONTS")
+    let given = std::env::var("KRATE_RENDER_FONTS")
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| FontConfig::parse_map(&text).ok())
-        .unwrap_or_default()
+        .and_then(|text| FontConfig::parse_map(&text).ok());
+    given.unwrap_or_else(|| {
+        let own = crate::native::core().and_then(|c| c.native.toolkit.ui_font());
+        FontConfig {
+            generics: own.into_iter().map(|f| (Generic::SystemUi, f)).collect(),
+            ..FontConfig::default()
+        }
+    })
 }
 
 fn without_fragment(url: &str) -> &str {
@@ -611,10 +617,6 @@ impl Page {
     }
 
     pub fn key_down(&mut self, key: &str, mods: u32, repeat: bool) {
-        if mods == MOD_ALT && matches!(key, "ArrowLeft" | "ArrowRight") {
-            self.go(if key == "ArrowLeft" { -1 } else { 1 });
-            return;
-        }
         self.key_press(&KeyPress {
             key: key.to_owned(),
             mods,
@@ -625,6 +627,15 @@ impl Page {
 
     /// A key of a system whose key bindings come with it.
     pub fn key_press(&mut self, press: &KeyPress) {
+        // On a Mac they move by words.
+        let key = press.key.as_str();
+        if cfg!(not(target_os = "macos"))
+            && press.mods == MOD_ALT
+            && matches!(key, "ArrowLeft" | "ArrowRight")
+        {
+            self.go(if key == "ArrowLeft" { -1 } else { 1 });
+            return;
+        }
         let Some(doc) = &mut self.doc else { return };
         if !doc.key_press(press) {
             if !doc.focus_takes_text() {

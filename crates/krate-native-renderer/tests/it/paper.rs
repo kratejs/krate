@@ -88,6 +88,8 @@ pub struct PaperWindow {
     last: RefCell<Vec<Rc<krate_doc::tiles::Frame>>>,
     pub log: RefCell<Vec<String>>,
     pub caret: Cell<Option<[f64; 4]>>,
+    /// The smallest content the user can give it.
+    pub least: Cell<(i32, i32)>,
 }
 
 impl OsWindow for PaperWindow {
@@ -156,6 +158,9 @@ impl OsWindow for PaperWindow {
         }
         self.picture.replace(out);
     }
+    fn set_min_size(&self, width: i32, height: i32) {
+        self.least.set((width, height));
+    }
     fn drag(&self, edge: Option<Edge>) -> Result<()> {
         self.log.borrow_mut().push(format!("drag {edge:?}"));
         Ok(())
@@ -195,6 +200,8 @@ pub struct Kit {
     pub replies: RefCell<VecDeque<SurfaceEvent>>,
     /// Shows menus and messages itself, as macOS does.
     pub system: Cell<bool>,
+    /// Shows messages of the app itself but not those of a page, as Windows does.
+    pub messages: Cell<bool>,
     /// What it showed.
     pub said: RefCell<Vec<String>>,
     /// Waits for the choice in the menu that is open.
@@ -220,6 +227,7 @@ impl Toolkit for Kit {
             last: RefCell::default(),
             log: RefCell::default(),
             caret: Cell::default(),
+            least: Cell::default(),
         });
         self.windows.borrow_mut().push(Rc::downgrade(&window));
         Ok(window)
@@ -283,7 +291,7 @@ impl Toolkit for Kit {
         self.system.get().then_some(self as _)
     }
     fn dialogs(&self) -> Option<&dyn SystemDialogs> {
-        self.system.get().then_some(self as _)
+        (self.system.get() || self.messages.get()).then_some(self as _)
     }
     fn quit(&self) {
         self.ended.set(true);
@@ -339,6 +347,9 @@ impl SystemMenus for Kit {
 }
 
 impl SystemDialogs for Kit {
+    fn asks(&self) -> bool {
+        self.system.get()
+    }
     fn message(&self, over: Option<&dyn OsWindow>, d: &MessageDialog, answer: Answer<Pressed>) {
         self.say(format!("message {} {}", d.message, over.is_some()));
         answer(self.press().0);
