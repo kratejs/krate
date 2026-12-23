@@ -27,6 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { LIMIT, arrived, live, patient } from "./live.mjs";
 
 const [planPath, outPath] = process.argv.slice(2);
 const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
@@ -78,8 +79,6 @@ const probe = `<script>(() => {
   };
 })();</script>`;
 
-// The longest wait for a condition: a slow machine is no failure.
-const LIMIT = 20000;
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
 // Serve the fixture API handlers alongside the static build.
@@ -131,7 +130,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await browserType.launch();
 const results = {};
 for (const pg of plan.pages) {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   if (pg.holdIdle) await page.addInitScript(() => {
     const q = [];
     window.requestIdleCallback = (fn) => {
@@ -162,6 +161,8 @@ for (const pg of plan.pages) {
   });
   try {
     await page.goto(base + pg.path, { waitUntil: "networkidle" });
+    await live(page);
+    if (pg.captureMount) await page.waitForFunction(() => window.__mounted, null, { timeout: LIMIT }).catch(() => {});
     await page.waitForTimeout(100);
     const a = await page.evaluate((capture) => capture ? window.__mounted : window.__kAdoption?.(), pg.captureMount);
     if (!a) rec.failures.push("missing adoption snapshot");
@@ -169,7 +170,10 @@ for (const pg of plan.pages) {
     for (const s of pg.steps || []) {
       try {
         if (s.click) await page.click(s.click, { timeout: LIMIT });
-        else if (s.reload) await page.reload({ waitUntil: "networkidle" });
+        else if (s.reload) {
+          await page.reload({ waitUntil: "networkidle" });
+          await live(page);
+        }
         else if (s.caught) {
           const [error, diagnostic] = rec.errors;
           if (error?.split("\n")[0] === "console: Error: " + s.caught &&
@@ -194,6 +198,7 @@ for (const pg of plan.pages) {
           const got = await page.$eval(s.contains, (e) => e.textContent);
           if (!got.includes(s.has)) rec.failures.push(`${s.contains}: ${JSON.stringify(got)} lacks ${JSON.stringify(s.has)}`);
         } else if (s.count !== undefined) {
+          await page.waitForFunction(([sel, want]) => document.querySelectorAll(sel).length === want, [s.count, s.is], { timeout: LIMIT }).catch(() => {});
           const n = await page.$$eval(s.count, (e) => e.length);
           if (n !== s.is) rec.failures.push(`count ${s.count}: ${n} != ${s.is}`);
         } else if (s.eval !== undefined) {
@@ -201,6 +206,7 @@ for (const pg of plan.pages) {
           if (JSON.stringify(got) !== JSON.stringify(s.is)) rec.failures.push(`eval ${s.eval}: ${JSON.stringify(got)} != ${JSON.stringify(s.is)}`);
         }
         await page.waitForTimeout(30);
+        await arrived(page);
       } catch (e) {
         rec.failures.push(`step ${JSON.stringify(s)}: ${String(e.message || e).split("\n")[0]}`);
       }

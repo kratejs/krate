@@ -3,6 +3,7 @@
 // and prints for each, as JSON, the digest in the response and after
 // hydration, and the page after the button.
 import { createRequire } from 'node:module';
+import { live, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -12,7 +13,7 @@ const browser = await playwright[engine].launch();
 try {
   const all = await Promise.all(paths.map(async (path) => {
     const context = await browser.newContext();
-    const page = await context.newPage();
+    const page = patient(await context.newPage());
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
     page.on('console', (m) => {
@@ -20,10 +21,11 @@ try {
     });
     const res = await page.goto(origin + path, { waitUntil: 'networkidle' });
     const sent = (/id="d"[^>]*>(?:<!--[^>]*-->)?([0-9a-f]+)/.exec(await res.text()) || [])[1];
+    await live(page);
     const digest = await page.textContent('#d');
     await context.addCookies([{ name: 'ok', value: '1', url: origin }]);
     await page.click('button');
-    await page.waitForSelector('#fine', { timeout: 10000 }).catch((e) => errors.push(String(e)));
+    await page.waitForSelector('#fine').catch((e) => errors.push(String(e)));
     const after = await page.textContent('#fine', { timeout: 2000 }).catch(() => '');
     await context.close();
     return { path, status: res.status(), sent, digest, after, errors };

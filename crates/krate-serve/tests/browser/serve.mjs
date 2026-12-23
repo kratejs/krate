@@ -1,53 +1,45 @@
 // Drives a running Krate server in one browser engine:
-//   node serve.mjs <base URL> <chromium|firefox|webkit>
+//   node serve.mjs <base URL> <chromium|firefox|webkit> <gate URL>
+// (the gate holds the slow part of the page back, see common/mod.rs)
 // and prints what it saw as JSON.
 import { createRequire } from 'node:module';
+import { comes, live, patient, text } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
-const [base, engine] = process.argv.slice(2);
+const [base, engine, gate] = process.argv.slice(2);
 
 const browser = await playwright[engine].launch();
 const out = { engine, errors: [] };
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   page.on('pageerror', (e) => out.errors.push(String(e)));
   page.on('console', (m) => {
     if (m.type() === 'error') out.errors.push(m.text());
   });
 
-  // Streaming: the shell, the fast hole and the fallback show before the
-  // slow hole has rendered; the slow hole then replaces the fallback. The
-  // page itself notes what is there when the fallback appears: asked from
-  // here, a busy machine answers after the slow hole came.
-  await page.addInitScript(() => {
-    const seen = new MutationObserver(() => {
-      if (!document.querySelector('#fallback')) return;
-      const has = (id) => !!document.querySelector(id);
-      window.__early = { fast: has('#fast'), slow: has('#slow') };
-      seen.disconnect();
-    });
-    seen.observe(document, { childList: true, subtree: true });
-  });
-  const start = Date.now();
-  await page.goto(`${base}/stream/`, { waitUntil: 'commit' });
+  // Streaming: the shell, the fast hole and the fallback show while the slow
+  // hole has not rendered; it then replaces the fallback.
+  await fetch(`${gate}close/Shown`);
+  await page.goto(`${base}/shown/`, { waitUntil: 'commit' });
+  await page.waitForSelector('#fallback', { state: 'attached' });
+  // The parser may be at any element after it.
+  await page.waitForSelector('footer', { state: 'attached' });
+  const early = await page.evaluate(() => ['#fast', '#slow'].map((id) => !!document.querySelector(id)));
+  [out.fastEarly, out.slowEarly] = early;
+  await fetch(`${gate}open/Shown`);
   await page.waitForSelector('#slow', { state: 'attached' });
-  out.slowAt = Date.now() - start;
   await page.waitForLoadState('load');
-  const early = await page.evaluate(() => window.__early);
-  out.fastEarly = early?.fast;
-  out.slowEarly = early?.slow;
   out.fallbackGone = await page.evaluate(() => !document.querySelector('#fallback'));
   out.fastText = await page.textContent('#fast');
   // Hydration keeps the runtime components' markup and makes the page live.
-  await page.waitForFunction(() => document.querySelector('#inc'));
-  for (let i = 0; i < 20; i++) {
-    await page.click('#inc');
-    if ((await page.textContent('#inc')) !== '0') break;
-    await page.waitForTimeout(100);
-  }
+  await live(page);
+  await comes(page, () => {
+    if (document.querySelector('#inc').textContent === '0') document.querySelector('#inc').click();
+    return document.querySelector('#inc').textContent !== '0';
+  });
   await page.click('#inc');
-  out.count = await page.textContent('#inc');
+  out.count = await text(page, '#inc', '2');
   out.fastAfter = await page.textContent('#fast');
   out.slowAfter = await page.textContent('#slow');
   out.order = await page.evaluate(() =>

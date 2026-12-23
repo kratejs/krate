@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { live, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -23,11 +24,12 @@ const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch
 const out = {};
 for (const js of [false, true]) {
   const ctx = await browser.newContext({ javaScriptEnabled: js });
-  const page = await ctx.newPage();
+  const page = patient(await ctx.newPage());
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForLoadState('networkidle');
+  if (js) await live(page);
   const read = async () => [
     getComputedStyleContent(await page.evaluate(() => getComputedStyle(document.querySelector('#now .krc-live'), '::after').content)),
     (await page.isVisible('#p-settings')) ? 'settings' : '-',

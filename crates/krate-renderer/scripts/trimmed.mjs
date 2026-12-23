@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const runtimeRequire = createRequire(path.join(plan.repo, "packages", "runtime", "package.json"));
 const esbuild = runtimeRequire("esbuild");
+const LIMIT = 120000;
 const { chromium } = createRequire(path.join(plan.repo, "package.json"))("playwright");
 
 for (const page of plan.pages) {
@@ -72,12 +73,14 @@ const results = {};
 try {
   for (const page of plan.pages) {
     const tab = await browser.newPage();
+    tab.setDefaultTimeout(LIMIT);
     const errors = [];
     tab.on("pageerror", (e) => errors.push(e.message));
     await tab.goto(`${base}/${page.name}/`);
+    // The scripts are classic ones: they have run when the page has loaded.
     await tab.waitForTimeout(100);
     for (const sel of page.clicks) {
-      await tab.click(sel);
+      await tab.click(sel, { timeout: LIMIT });
       await tab.waitForTimeout(50);
     }
     const text = await tab.evaluate(() => document.getElementById("root").textContent);
