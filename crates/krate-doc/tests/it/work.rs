@@ -193,3 +193,37 @@ fn the_base_url_is_that_of_the_first_base_with_one() {
     doc.inner_mut().mutate().remove_and_drop_node(id);
     assert_eq!(doc.inner().base_href(), None);
 }
+
+/// Where the children of a long list are is noted anew for the list that changed,
+/// and hit tests and pictures follow.
+#[test]
+fn a_change_in_a_long_list_moves_what_is_hit() {
+    let mut doc = list("<p id=text>text</p>");
+    doc.pointer_move(100.0, 300.0, 0);
+    scroll_and_draw(&mut doc, 0.0);
+    let before = counts(&doc);
+    let text = doc.select("#text").unwrap();
+    doc.set_attribute(text, "style", "color: red");
+    scroll_and_draw(&mut doc, 10.0);
+    assert_eq!(counts(&doc).indexed, before.indexed);
+
+    let row = |doc: &Doc| doc.rect(hovered_row(doc)).unwrap();
+    let was = hovered_row(&doc);
+    let first = doc.select("#r0").unwrap();
+    for style in [
+        "height: 95px",
+        "margin-top: 60px",
+        "transform: translateY(280px); position: relative; background: blue",
+        "display: none",
+    ] {
+        doc.set_attribute(first, "style", style);
+        scroll_and_draw(&mut doc, 10.0);
+        let [_, top, _, height] = row(&doc);
+        assert!(top - 1.0 <= 310.0 && 310.0 <= top + height + 1.0, "{style}: {top}");
+        let picture = doc.render_viewport();
+        let whole = doc.render_viewport_whole();
+        let off = picture.rgba.iter().zip(&whole.rgba);
+        assert!(off.filter(|(a, b)| a.abs_diff(**b) > 8).count() < 200, "{style}");
+    }
+    assert_ne!(hovered_row(&doc), was);
+}

@@ -43,10 +43,6 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
-    /// Krate patch: bumped whenever a box got another place, size, overflow or
-    /// transform, but not by scrolling. What is kept about the boxes of a node
-    /// (see `layout::paint_index`) is valid for one generation.
-    layout_generation: AtomicU64,
     /// Krate patch: see `moves`.
     pub(crate) verified: u64,
     /// Krate patch: nodes that were styled `position: sticky`, for
@@ -62,7 +58,6 @@ impl NodeTree {
             map: SlotMap::with_key(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
-            layout_generation: AtomicU64::new(1),
             verified: 0,
             sticky: Mutex::default(),
             work: Work::default(),
@@ -74,15 +69,6 @@ impl NodeTree {
     /// verify that nothing does.
     pub fn moves(&self) -> u64 {
         self.geometry_generation() - self.verified
-    }
-
-    /// See the `layout_generation` field.
-    pub(crate) fn layout_generation(&self) -> u64 {
-        self.layout_generation.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn bump_layout_generation(&self) {
-        self.layout_generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {

@@ -156,7 +156,7 @@ impl LayoutPassState<'_> {
         };
         self.doc.nodes.work.rounded.add(1);
         if changed && !is_sticky {
-            self.doc.nodes.bump_layout_generation();
+            self.doc.forget_place_in_parent(id);
         }
         self.doc.clamp_node_scroll_offset(id);
         if last.current && last.own == at {

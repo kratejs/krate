@@ -383,7 +383,6 @@ impl BaseDocument {
             return transform.transform_rect_bbox(overflow);
         }
 
-        let old_transform = self.nodes[node_id].transform().as_deref().copied();
         let transform = self.nodes[node_id].set_transform(scale as f32);
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
@@ -424,9 +423,7 @@ impl BaseDocument {
         }
 
         // Krate patch: see `layout::paint_index`.
-        if transform != old_transform || *self.nodes[node_id].scrollable_overflow() != overflow {
-            self.nodes.bump_layout_generation();
-        }
+        self.forget_place_in_parent(node_id);
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 

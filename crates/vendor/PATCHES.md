@@ -602,9 +602,9 @@ cover it.
 ### 29. Children that are elsewhere are not looked at
 
 - What: `blitz-dom` `layout/paint_index.rs` (new), `Node::hit_inner`;
-  `blitz-paint` `render.rs` (`draw_children`); `NodeTree::layout_generation`.
+  `blitz-paint` `render.rs` (`draw_children`).
 - A node with 64 children or more keeps the area of each run of 32 of its
-  paint children, until a layout changes a box. The hit test and the painter
+  paint children, until one of them changes. The hit test and the painter
   look only at the runs that can be under the point or in the clip rectangle.
   A child that moves without a layout (sticky, fixed, absolute, a scroll
   container, one with hoisted content) counts as being everywhere.

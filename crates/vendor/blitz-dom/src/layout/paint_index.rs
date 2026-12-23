@@ -12,7 +12,7 @@ use blitz_traits::node_id::NodeId;
 use smallvec::SmallVec;
 use taffy::Rect;
 
-use crate::Node;
+use crate::{BaseDocument, Node};
 
 /// Children in a run.
 const RUN: usize = 32;
@@ -22,11 +22,10 @@ const MIN: usize = 2 * RUN;
 const ROOM: f32 = 2.0;
 
 /// The areas of the runs of `Node::paint_children`, in CSS pixels from the
-/// border box of the node, without its scroll offset. They hold for one layout
-/// generation.
-#[derive(Debug, Default)]
+/// border box of the node, without its scroll offset. Dropped when a child gets
+/// another place, size, overflow or transform, or there are other children.
+#[derive(Debug)]
 pub(crate) struct PaintIndex {
-    generation: u64,
     runs: Vec<Rect<f32>>,
 }
 
@@ -116,21 +115,19 @@ impl Node {
             return SmallVec::from_iter([0..children.len()]);
         }
         let mut index = self.paint_index.borrow_mut();
-        let index = index.get_or_insert_default();
         let tree = self.tree();
-        let generation = tree.layout_generation();
-        if index.generation != generation {
+        let index = index.get_or_insert_with(|| {
             tree.work.indexed.add(children.len() as u64);
-            index.generation = generation;
-            index.runs.clear();
-            index.runs.extend(children.chunks(RUN).map(|run| {
+            let area = |run: &[NodeId]| {
                 let nodes = run.iter().map(|id| match tree.get(*id) {
                     Some(child) => reach(self, child, scale),
                     None => EVERYWHERE,
                 });
                 nodes.reduce(union).unwrap_or(EVERYWHERE)
-            }));
-        }
+            };
+            let runs = children.chunks(RUN).map(area).collect();
+            Box::new(PaintIndex { runs })
+        });
         let mut near: SmallVec<[Range<usize>; 2]> = SmallVec::new();
         for (n, run) in index.runs.iter().enumerate() {
             let apart = run.left > area.right + ROOM
@@ -149,8 +146,17 @@ impl Node {
         near
     }
 
-    /// The children are other ones now.
+    /// The children are other ones now, or elsewhere.
     pub(crate) fn forget_paint_index(&mut self) {
         *self.paint_index.get_mut() = None;
+    }
+}
+
+impl BaseDocument {
+    /// A box is elsewhere in the one it is placed in, or reaches further.
+    pub(crate) fn forget_place_in_parent(&mut self, id: NodeId) {
+        if let Some(parent) = self.nodes[id].containing_block() {
+            self.nodes[parent].forget_paint_index();
+        }
     }
 }
