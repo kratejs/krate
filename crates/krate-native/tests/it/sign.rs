@@ -173,7 +173,11 @@ mod with_tools {
     const CODESIGN: &str = "case \"$last\" in *.app) case \"$*\" in *--verify*) ;; *) mkdir -p \"$last/Contents/_CodeSignature\"; echo s >\"$last/Contents/_CodeSignature/CodeResources\";; esac;; esac";
     const MAC: [(&str, &str); 4] = [
         ("codesign", CODESIGN),
-        ("hdiutil", "echo image >\"$last\""),
+        // Busy once, as on a Mac whose Spotlight looks at the new volume.
+        (
+            "hdiutil",
+            "if [ ! -e \"$0.once\" ]; then : >\"$0.once\"; echo 'hdiutil: create failed - Resource busy' >&2; exit 1; fi; echo image >\"$last\"",
+        ),
         ("ditto", "echo zip >\"$last\""),
         (
             "xcrun",
@@ -224,8 +228,9 @@ mod with_tools {
         assert_eq!(calls[5], format!("xcrun stapler staple {APP}"));
         assert_eq!(calls[6], format!("xcrun stapler validate {APP}"));
         assert!(calls[7].starts_with("hdiutil create "));
-        assert!(calls[8].starts_with("codesign --force --sign Developer ID Application: Acme (T) --timestamp out/packages/acme-notes-"));
-        assert_eq!(calls.len(), 9, "{calls:#?}");
+        assert_eq!(calls[7], calls[8], "once more when it was busy");
+        assert!(calls[9].starts_with("codesign --force --sign Developer ID Application: Acme (T) --timestamp out/packages/acme-notes-"));
+        assert_eq!(calls.len(), 10, "{calls:#?}");
         let plist = std::fs::read_to_string(app.root.join(STAGE).join("entitlements.plist"));
         let plist = plist.expect("there");
         assert!(plist.contains("<key>com.apple.security.device.camera</key>\n\t<true/>"));

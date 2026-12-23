@@ -459,6 +459,13 @@ dev tools cannot either. What the page sends goes through one function,
   machine, from one PNG.
 - Adding a view to a hidden window does not show the window.
 - A divider dragged to an edge stays there. Go refuses that last position.
+- Opening or closing a view and `setLayout` answer when every page of the app in the
+  window has its new size, and only then is a new view listed and its event sent. Go
+  answers when GTK has laid the widgets out, which a page hears of later: read right
+  after the answer, `innerWidth` is wrong in most cases there. `settle.rs` asks the
+  pages for their size and takes no time as proof; one that hangs is left behind after
+  a second. On Linux the dividers are also placed before the first allocation, so that
+  a page is not sent a size in between.
 - `setLayout` names views in its errors by the ids of the page.
 - A single-instance app holds a file lock next to its socket, so two copies
   that start at once cannot both win. On Windows it is a named pipe. An app that

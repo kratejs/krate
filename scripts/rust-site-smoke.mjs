@@ -353,6 +353,10 @@ async function caughtInBrowser(name, base, path) {
     await fail();
     const seen = await page.evaluate(() => [document.querySelector('#message').textContent, document.querySelector('#digest').textContent, !document.querySelector('#late')]);
     check(JSON.stringify(seen) === '["late failure","",true]', `${what} replaces it`, JSON.stringify(seen));
+    check(!errors.length, `${what} has no script errors`, errors.join('\n'));
+    // Under an async layout this loads the page again, and WebKit reports the
+    // imports that cuts off, on the page it leaves.
+    page.once('framenavigated', () => (errors.length = 0));
     await page.evaluate(() => document.querySelector('#again').click());
     await page.waitForSelector('#late');
     await fail();

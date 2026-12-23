@@ -4,12 +4,17 @@
 use krate_native_platform::layout::{Axis, Layout, Pane, Placement};
 use krate_native_platform::{
     Desktop, Event, Result, ViewEventKind, ViewOptions, ViewRef, WindowCommand as C,
-    WindowEventKind, WindowRef, WindowState,
+    WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
+use crate::remote::Web;
 use crate::{Test, input};
+
+/// How long the last change took on the main thread, in microseconds.
+static CALL: AtomicU64 = AtomicU64::new(0);
 
 const TALL: &str = "document.body.style.height = '5000px'; scrollTo(0, 700); sessionStorage.setItem('__krate_win', 'w7'); fetch('/report', {method: 'POST', body: '1'})";
 const WHERE: &str = "fetch('/report', {method: 'POST', body: JSON.stringify([location.pathname + location.search, scrollY])})";
@@ -53,7 +58,7 @@ impl Test {
             at,
             remote: None,
         };
-        let view = self.on_main(move |d| d.add_view(w, options)).await;
+        let view = self.settled(w, move |d| d.add_view(w, options)).await;
         let view = view.expect("a view");
         self.loaded(view, "/blank").await;
         view
@@ -140,21 +145,13 @@ impl Test {
             } else {
                 (160, 240)
             };
-            let (mut size, mut width, mut height) = Default::default();
-            // The toolkit lays out in steps, and a page is told of each.
-            for _ in 0..50 {
-                self.eval(view, "fetch('/report', {method: 'POST', body: JSON.stringify([innerWidth, innerHeight])})")
-                    .await;
-                size = self.report(view).await;
-                (width, height) = (size[0].as_i64().unwrap_or(0), size[1].as_i64().unwrap_or(0));
-                if near(width, want.0) && near(height, want.1) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            let (width, height) = (
+                self.measure(view, "innerWidth").await,
+                self.measure(view, "innerHeight").await,
+            );
             assert!(
                 near(width, want.0) && near(height, want.1),
-                "{view:?}: {size}, not {want:?}"
+                "{view:?}: {width} by {height}, not {want:?}"
             );
         }
         let Layout::Split(split) = self.layout(w).await else {
@@ -182,24 +179,15 @@ impl Test {
                 Layout::pane(third),
             ),
         );
-        self.on_main(move |d| d.set_layout(w, narrow))
+        self.settled(w, move |d| d.set_layout(w, narrow))
             .await
             .expect("valid");
-        self.size(first, "innerWidth", 200).await;
-        self.size(side, "innerHeight", 40).await;
-        // The toolkit may still be about to move the divider that the page has
-        // seen move.
-        let mut ratio = 0.0;
-        for _ in 0..100 {
-            let Layout::Split(split) = self.layout(w).await else {
-                panic!("the window is split")
-            };
-            ratio = split.ratio;
-            if (0.29..0.34).contains(&ratio) {
-                break;
-            }
-            sleep(Duration::from_millis(30)).await;
-        }
+        assert_eq!(self.measure(first, "innerWidth").await, 200);
+        assert_eq!(self.measure(side, "innerHeight").await, 40);
+        let Layout::Split(split) = self.layout(w).await else {
+            panic!("the window is split")
+        };
+        let ratio = split.ratio;
         assert!((0.29..0.34).contains(&ratio), "{ratio}");
         let refused = self
             .on_main(move |d| d.set_layout(w, Layout::pane(first)))
@@ -278,6 +266,108 @@ impl Test {
         let limit = medians[0] * 3 + Duration::from_millis(3);
         assert!(medians[2] < limit, "each layout is slower: {medians:?}");
         self.size(side, "innerHeight", 40).await;
+    }
+
+    /// Opens and closes a page of the web beside the main page, and changes
+    /// the layout. Whenever the answer is there, the main page has its size.
+    pub async fn sizes_at_the_answer(&mut self) {
+        const WIDTH: i64 = 1024;
+        const ROUNDS: usize = 50;
+        let options = WindowOptions {
+            width: WIDTH as i32,
+            height: 640,
+            path: "/blank".into(),
+            ..WindowOptions::default()
+        };
+        let open = self.on_main(move |d| d.open_window(options)).await;
+        let (w, main) = open.expect("a window");
+        self.loaded(main, "/blank").await;
+        let web = Web::start();
+        let near = |got: i64, want: f64| (got as f64 - want * WIDTH as f64).abs() <= 8.0;
+        let mut wrong = Vec::new();
+        let mut took: [Vec<(Duration, u64)>; 3] = Default::default();
+        let mut check = |what: &str, round: usize, got: i64, want: f64| {
+            if !near(got, want) {
+                wrong.push(format!("{what} {round}: {got}"));
+            }
+        };
+        for round in 0..ROUNDS {
+            let options = ViewOptions {
+                path: String::new(),
+                beside: main,
+                at: Placement {
+                    share: 0.3,
+                    ..Placement::default()
+                },
+                remote: web.policy(),
+            };
+            let begun = Instant::now();
+            let side = self.settled(w, move |d| d.add_view(w, options)).await;
+            took[0].push((begun.elapsed(), CALL.load(Ordering::Relaxed)));
+            let side = side.expect("a view");
+            check("open", round, self.measure(main, "innerWidth").await, 0.7);
+
+            let layout = Layout::split(
+                Axis::Horizontal,
+                0.4,
+                Layout::pane(main),
+                Layout::pane(side),
+            );
+            let begun = Instant::now();
+            let set = self.settled(w, move |d| d.set_layout(w, layout)).await;
+            took[1].push((begun.elapsed(), CALL.load(Ordering::Relaxed)));
+            set.expect("valid");
+            check("layout", round, self.measure(main, "innerWidth").await, 0.4);
+
+            let begun = Instant::now();
+            let closed = self.settled(w, move |d| d.remove_view(side)).await;
+            took[2].push((begun.elapsed(), CALL.load(Ordering::Relaxed)));
+            closed.expect("alive");
+            check("close", round, self.measure(main, "innerWidth").await, 1.0);
+        }
+        for (what, took) in ["open", "layout", "close"].iter().zip(&mut took) {
+            took.sort_unstable();
+            println!(
+                "  {what}: median {:?}, of that {} us on the main thread, slowest {:?}",
+                took[ROUNDS / 2].0,
+                took[ROUNDS / 2].1,
+                took[ROUNDS - 1].0
+            );
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {}: {wrong:?}",
+            wrong.len(),
+            3 * ROUNDS
+        );
+        self.close(w).await;
+    }
+
+    /// Does something and waits until the pages have their size, as the shell
+    /// does before it answers.
+    async fn settled<T: Send + 'static>(
+        &self,
+        w: WindowRef,
+        f: impl FnOnce(&dyn Desktop) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let done = self.on_main(move |d| {
+            let begun = Instant::now();
+            let done = f(d)?;
+            CALL.store(begun.elapsed().as_micros() as u64, Ordering::Relaxed);
+            d.when_settled(w, Box::new(move |()| tx.send(()).unwrap_or_default()));
+            Ok(done)
+        });
+        let done = done.await?;
+        rx.await.expect("running");
+        Ok(done)
+    }
+
+    /// What a page measures now.
+    async fn measure(&mut self, view: ViewRef, what: &str) -> i64 {
+        let js = format!("fetch('/report', {{method: 'POST', body: {what}}})");
+        self.eval(view, &js).await;
+        self.report(view).await.as_i64().expect("a number")
     }
 
     /// Waits until a page measures itself as `want` pixels.

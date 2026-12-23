@@ -85,7 +85,7 @@ unsafe extern "C" fn on_key(_: Ptr, event: Ptr, view: Ptr) -> c_int {
 }
 
 impl View {
-    fn zoom(&self) -> f64 {
+    pub fn zoom(&self) -> f64 {
         // SAFETY: the webview is alive.
         unsafe { (api().webkit.webkit_web_view_get_zoom_level)(self.widget()) }
     }

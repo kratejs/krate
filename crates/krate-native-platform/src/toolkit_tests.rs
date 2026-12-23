@@ -411,6 +411,12 @@ impl App {
         self.queue.run(|job| job(&*self.core));
     }
 
+    /// Every page that was asked tells this size.
+    fn measures(&self, size: &str) {
+        let asked = self.core.native.asked.take();
+        asked.into_iter().for_each(|answer| answer(size.into()));
+    }
+
     #[track_caller]
     fn did(&self, want: &[&str]) {
         assert_eq!(self.core.native.log.take(), want);
@@ -509,6 +515,8 @@ fn a_webview_may_come_late() {
     let side = app.core.add_view(w, on_the_right(view)).expect("a view");
     app.core.remove_view(side).expect("a view");
     app.core.webview_ready(side, Ok(9));
+    app.told(&[]);
+    app.measures("900 600 1");
     app.did(&[
         "free 8",
         "place 7 0 0 665 600",
@@ -519,11 +527,97 @@ fn a_webview_may_come_late() {
     // One that cannot be made takes its view, or its window, with it.
     let side = app.core.add_view(w, on_the_right(view)).expect("a view");
     app.core.webview_ready(side, Err(Error::failed("no")));
+    app.told(&[]);
+    app.measures("900 600 1");
     app.told(&["Closed v3 "]);
     app.core.native.log.take();
     app.core.webview_ready(view, Err(Error::failed("no")));
     app.told(&["Closed v1 ", "Closed 1"]);
     app.did(&["free 7", "quit"]);
+}
+
+#[test]
+fn a_change_is_done_when_the_pages_have_their_size() {
+    let app = app(true);
+    let (w, first) = app.open();
+    app.core.page_loaded(first);
+    let wait = |name: &'static str| {
+        let answer = Box::new(move |()| EVENTS.with(|all| all.borrow_mut().push(name.into())));
+        app.core.when_settled(w, answer);
+    };
+    wait("opened");
+    app.told(&["Navigated v1 /start"]);
+    // The fake knows no scale: a page has the units of the toolkit.
+    app.measures("900 600 1");
+    app.told(&["opened"]);
+    wait("nothing changed");
+    app.told(&["nothing changed"]);
+
+    let side = app.core.add_view(w, on_the_right(first)).expect("a view");
+    wait("added");
+    // The new page is in the line too, once it is there.
+    app.core.page_loaded(side);
+    app.measures("900 600 1");
+    app.told(&[]);
+    app.measures("665 600 1");
+    app.told(&[]);
+    // Its own question.
+    app.measures("220 600 1");
+    app.told(&["added", "Navigated v2 /side"]);
+
+    // What was asked before the next change does not count.
+    app.core
+        .set_layout(
+            w,
+            Layout::split(
+                Axis::Horizontal,
+                0.5,
+                Layout::pane(first),
+                Layout::pane(side),
+            ),
+        )
+        .expect("valid");
+    wait("moved");
+    app.core.remove_view(side).expect("a view");
+    app.measures("443 600 1");
+    app.told(&[]);
+    app.measures("900 600 1");
+    app.told(&["moved", "Removed v2 "]);
+
+    // There and back again: the page may still be on its way there.
+    let side = app.core.add_view(w, on_the_right(first)).expect("a view");
+    wait("there");
+    app.core.remove_view(side).expect("a view");
+    wait("back");
+    app.measures("900 600 1");
+    app.told(&[]);
+    app.measures("900 600 1");
+    app.told(&["there", "Removed v3 ", "back"]);
+
+    // An odd page is believed in the end, and one that hangs is left behind.
+    app.core.set_zoom(first, 2.0).expect("a page");
+    app.core.add_view(w, on_the_right(first)).expect("a view");
+    wait("odd");
+    for _ in 0..<Core<Fake> as Pages>::ANSWERS {
+        app.told(&[]);
+        app.measures("1 1 1");
+    }
+    app.told(&["odd"]);
+    let layout = app.core.layout(w).expect("a layout");
+    let moved = match layout {
+        Layout::Split(s) => Layout::split(s.axis, 0.5, s.first, s.second),
+        pane => pane,
+    };
+    app.core.set_layout(w, moved).expect("valid");
+    wait("hangs");
+    std::thread::sleep(Duration::from_millis(1300));
+    app.pump();
+    app.told(&["hangs"]);
+    app.core
+        .control(w, WindowCommand::Release)
+        .expect("a window");
+    wait("released");
+    app.told(&["released"]);
 }
 
 #[test]

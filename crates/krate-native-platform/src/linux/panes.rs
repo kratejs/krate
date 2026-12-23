@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::ffi::{NULL, Ptr};
 use super::window::{Webviews, Window};
 use super::{Gtk, Owned, api, callback, connect, next};
-use crate::layout::{Axis, Fixed, Layout, Pane, Split, divide};
+use crate::layout::{Axis, Fixed, Layout, Pane, Rect, Split, divide};
 use crate::{Error, Result, ViewRef};
 
 const POLICY_NEVER: c_int = 2;
@@ -29,6 +29,8 @@ pub struct Paned {
     pending: Cell<u8>,
     skipped: Cell<u8>,
     divider: Cell<i32>,
+    /// Where the divider was put last.
+    position: Cell<Option<i32>>,
 }
 
 /// `GdkRectangle`.
@@ -40,17 +42,43 @@ struct Allocation {
     height: c_int,
 }
 
+/// The size a widget has, one pixel each way before it gets any.
+pub fn allocated(widget: Ptr) -> (i32, i32) {
+    let gtk = &api().gtk;
+    // SAFETY: the caller passes a live widget.
+    unsafe {
+        (
+            (gtk.gtk_widget_get_allocated_width)(widget),
+            (gtk.gtk_widget_get_allocated_height)(widget),
+        )
+    }
+}
+
 impl Paned {
+    /// The width of the divider: what the split needs more than its halves.
+    fn measure(&self) -> i32 {
+        let gtk = &api().gtk;
+        let measure = match self.split.axis {
+            Axis::Horizontal => gtk.gtk_widget_get_preferred_width,
+            Axis::Vertical => gtk.gtk_widget_get_preferred_height,
+        };
+        let least = |widget| {
+            let (mut least, mut natural) = (0, 0);
+            // SAFETY: the widgets live as long as the paned.
+            unsafe { measure(widget, &raw mut least, &raw mut natural) };
+            least
+        };
+        (least(self.widget) - least(self.first) - least(self.second)).max(0)
+    }
+
     /// The sizes of the halves along the split, once GTK gave them any. A
     /// widget that was never allocated reports one pixel.
     fn halves(&self) -> Option<(i32, i32)> {
-        let gtk = &api().gtk;
-        let size = match self.split.axis {
-            Axis::Horizontal => gtk.gtk_widget_get_allocated_width,
-            Axis::Vertical => gtk.gtk_widget_get_allocated_height,
+        let size: fn(Ptr) -> i32 = match self.split.axis {
+            Axis::Horizontal => |widget| allocated(widget).0,
+            Axis::Vertical => |widget| allocated(widget).1,
         };
-        // SAFETY: the halves live as long as the paned that holds them.
-        let (first, second) = unsafe { (size(self.first), size(self.second)) };
+        let (first, second) = (size(self.first), size(self.second));
         (first > 1 && second > 1).then_some((first, second))
     }
 
@@ -86,8 +114,16 @@ impl Paned {
             Axis::Vertical => (a.1, b.1),
         };
         let (first, _) = divide(total, divider, self.split.effective_ratio(), a, b);
-        // SAFETY: the paned is being allocated, so it is alive.
-        unsafe { (api().gtk.gtk_paned_set_position)(self.widget, first) };
+        self.put(first);
+    }
+
+    /// Moves the divider. This makes GTK lay the panes out again, so not when
+    /// it is there already.
+    fn put(&self, position: i32) {
+        if self.position.replace(Some(position)) != Some(position) {
+            // SAFETY: the paned is in the window, so it is alive.
+            unsafe { (api().gtk.gtk_paned_set_position)(self.widget, position) };
+        }
     }
 }
 
@@ -133,6 +169,29 @@ impl Window {
         }
     }
 
+    /// Puts every divider where it belongs before GTK lays the panes out for
+    /// the first time. Otherwise that would give the halves some other size,
+    /// and a page would be told that one first.
+    fn place_dividers(&self, (width, height): (i32, i32)) {
+        let panes = self.panes.borrow().clone();
+        let Some(divider) = panes.first().map(|p| p.measure()) else {
+            return;
+        };
+        if width <= 1 || height <= 1 {
+            return;
+        }
+        let bounds = Rect::new(0, 0, width, height);
+        let layout = self.layout.borrow().arrange(bounds, divider);
+        for d in layout.dividers {
+            let Some(p) = panes.iter().find(|p| p.path == d.path) else {
+                continue;
+            };
+            p.divider.set(divider);
+            p.pending.set(1);
+            p.put(d.first);
+        }
+    }
+
     /// Runs the resize passes now. On Wayland GTK waits for the compositor
     /// before it runs them, and until then the panes have no size to read.
     fn settle(&self) {
@@ -163,6 +222,13 @@ impl Gtk {
         // Keeps them alive while no container has them.
         // SAFETY: these are widgets of an open window.
         let held: Vec<Owned> = live.iter().map(|p| unsafe { Owned::share(*p) }).collect();
+        // The new tree gets the space of the old one.
+        let root = w.root.get();
+        let space = if root.is_null() {
+            (0, 0)
+        } else {
+            allocated(root)
+        };
         for view in &live {
             // SAFETY: as above.
             unsafe {
@@ -189,6 +255,7 @@ impl Gtk {
             (gtk.gtk_widget_show_all)(root);
         }
         drop(held);
+        w.place_dividers(space);
         w.settle();
     }
 
@@ -243,6 +310,7 @@ impl Gtk {
             pending: Cell::new(ROUNDS),
             skipped: Cell::new(0),
             divider: Cell::new(0),
+            position: Cell::new(None),
         }));
         connect(widget, "size-allocate", on_allocate as *const c_void, id);
         widget
@@ -252,6 +320,7 @@ impl Gtk {
         let views: Vec<ViewRef> = w.views.borrow().iter().map(|v| v.id).collect();
         layout.validate(&views).map_err(Error::Failed)?;
         w.layout.replace(layout);
+        w.views.borrow().iter().for_each(|v| v.told.changed());
         self.apply_layout(w);
         Ok(())
     }

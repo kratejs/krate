@@ -347,6 +347,15 @@ impl Native for Win {
         window.client()
     }
 
+    /// The size goes through the process of the browser, so an answer of the
+    /// page says nothing about what is still on its way.
+    const ANSWERS: u32 = u32::MAX;
+
+    /// That has the zoom and the text size of the system in it.
+    fn ratio(&self, _: &Rc<Webview>) -> Option<f64> {
+        None
+    }
+
     fn place(&self, webview: &Rc<Webview>, rect: Rect) {
         webview.place(rect);
     }

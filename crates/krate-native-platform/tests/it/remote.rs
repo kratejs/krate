@@ -110,7 +110,7 @@ struct Hit {
 }
 
 /// A small web server, one thread for each request.
-struct Web {
+pub struct Web {
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
 }
@@ -180,7 +180,12 @@ fn serve(stream: &mut (impl Read + Write), hits: &Mutex<Vec<Hit>>) -> std::io::R
 }
 
 impl Web {
-    fn start() -> Self {
+    /// What a view needs to show the page of this server.
+    pub fn policy(&self) -> Option<Policy> {
+        policy(&options(&format!("http://127.0.0.1:{}/", self.port), ""))
+    }
+
+    pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("an address").port();
         let hits: Arc<Mutex<Vec<Hit>>> = Arc::default();

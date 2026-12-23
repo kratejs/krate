@@ -375,7 +375,19 @@ fn disk_image(making: &mut Making<'_>, app: &Path) -> Result<()> {
     tool.arg(work.path())
         .args(["-ov", "-format", "UDZO"])
         .arg(&out);
-    making.run(&mut tool).map_err(|said| {
+    // Another program of the system (Spotlight, a virus scanner) may look at the
+    // volume while hdiutil makes it.
+    let mut tries = 1;
+    let done = loop {
+        match making.run(&mut tool) {
+            Err(said) if said.contains("Resource busy") && tries < 6 => {
+                std::thread::sleep(std::time::Duration::from_secs(tries));
+                tries += 1;
+            }
+            done => break done,
+        }
+    };
+    done.map_err(|said| {
         let message = format!("hdiutil failed: {}", said.trim());
         let hint = "run the command by hand to see the error";
         problem("KR7225", &out.to_string_lossy(), message, hint)

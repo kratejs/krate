@@ -39,6 +39,7 @@ use crate::remote::{
 };
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE, clean_route};
 use crate::screen::Display;
+use crate::settle::{self, Line, Pages, Shown, Told};
 use crate::shortcut::Shortcut;
 use crate::site::{Cookie, SiteData};
 use crate::theme::{Appearance, Source};
@@ -154,6 +155,13 @@ pub trait Native: Sized + 'static {
 
     fn page_command(&self, webview: &Self::Webview, command: &PageCommand) -> Result<()>;
     fn zoom(&self, webview: &Self::Webview) -> Result<f64>;
+    /// See [`Pages::ANSWERS`].
+    const ANSWERS: u32 = 3;
+    /// The units of the toolkit for each pixel of a page; `None` when the page
+    /// knows them as its `devicePixelRatio`.
+    fn ratio(&self, webview: &Self::Webview) -> Option<f64> {
+        Some(self.zoom(webview).unwrap_or(1.0))
+    }
     fn set_zoom(&self, webview: &Self::Webview, zoom: f64) -> Result<()>;
     /// Highlights a match, the first one of a `fresh` search.
     fn find(
@@ -334,6 +342,7 @@ pub struct View<N: Native> {
     waiting: RefCell<Vec<Waiting<N>>>,
     loaded: Cell<bool>,
     placed: Cell<Option<Rect>>,
+    told: Rc<Told>,
     context: RefCell<Option<ContextPolicy>>,
     /// Set again when the webview comes back.
     zoom: Cell<Option<f64>>,
@@ -359,6 +368,7 @@ pub struct Window<N: Native> {
     views: RefCell<Vec<Rc<View<N>>>>,
     layout: RefCell<Layout<ViewRef>>,
     webviews: Cell<Webviews>,
+    line: Rc<Line>,
     /// The pages that have not told where they are, with the route the
     /// webview reports.
     leaving: RefCell<HashMap<ViewRef, String>>,
@@ -424,6 +434,7 @@ impl<N: Native> View<N> {
             waiting: RefCell::default(),
             loaded: Cell::new(false),
             placed: Cell::new(None),
+            told: Rc::default(),
             context: RefCell::default(),
             zoom: Cell::new(None),
             search: RefCell::default(),
@@ -563,6 +574,7 @@ impl<N: Native> Core<N> {
     fn adopt(&self, w: &Window<N>, v: &View<N>, webview: N::Webview) {
         v.webview.replace(Some(webview));
         v.placed.set(None);
+        v.told.forget();
         v.loaded.set(false);
         if let Some(webview) = v.webview() {
             let clear = w.chrome.look.borrow().glass();
@@ -649,7 +661,7 @@ impl<N: Native> Core<N> {
 
     /// A page finished loading.
     pub fn page_loaded(&self, view: ViewRef) {
-        let Ok((_, v)) = self.view(view) else { return };
+        let Ok((w, v)) = self.view(view) else { return };
         let Some(webview) = v.webview() else { return };
         v.loaded.set(true);
         let mut scripts: Vec<String> = v.scroll.take().into_iter().collect();
@@ -665,7 +677,9 @@ impl<N: Native> Core<N> {
             let url = route.clone();
             self.tell(view, RemoteEvent::Loaded { url });
         }
-        self.view_event(view, ViewEventKind::Navigated, route);
+        let kind = ViewEventKind::Navigated;
+        let then = move |_: &dyn Desktop| N::current().view_event(view, kind, route);
+        settle::in_turn(self, w.id, Box::new(then));
     }
 
     /// `window.close()` in a page: a side view goes away, the primary one
@@ -797,6 +811,7 @@ impl<N: Native> Core<N> {
         let views: Vec<ViewRef> = w.views().iter().map(|v| v.id).collect();
         layout.validate(&views).map_err(Error::Failed)?;
         w.layout.replace(layout);
+        w.views().iter().for_each(|v| v.told.changed());
         self.arrange(w);
         Ok(())
     }
@@ -816,7 +831,12 @@ impl<N: Native> Core<N> {
             self.native.destroy_webview(webview);
         }
         self.change_layout(&w, layout)?;
-        self.view_event(view, kind, String::new());
+        let gone = Event::View {
+            view,
+            kind,
+            path: String::new(),
+        };
+        settle::when_settled(self, w.id, Box::new(move |_| N::current().emit(gone)));
         Ok(())
     }
 
@@ -856,6 +876,7 @@ impl<N: Native> Core<N> {
         let Some(w) = self.windows.borrow_mut().remove(&id) else {
             return;
         };
+        settle::flush(self, &w.line);
         let views = w.views();
         for webview in views.iter().filter_map(|v| v.webview.take()) {
             self.native.destroy_webview(webview);
@@ -906,6 +927,7 @@ impl<N: Native> Core<N> {
         }
         let round = next(&self.next_round);
         w.webviews.set(Webviews::Leaving(round));
+        settle::flush(self, &w.line);
         self.native.command(&w.handle, &WindowCommand::Hide);
         let views = w.views();
         let live: Vec<_> = views
@@ -1047,7 +1069,54 @@ impl<N: Native> Core<N> {
     }
 }
 
+impl<N: Native> Pages for Core<N> {
+    const ANSWERS: u32 = N::ANSWERS;
+
+    fn current() -> Rc<Self> {
+        N::current()
+    }
+
+    fn app(&self) -> (&AppHandle, &Options) {
+        (&self.handle, &self.options)
+    }
+
+    fn line(&self, window: WindowRef) -> Option<Rc<Line>> {
+        Some(self.window(window).ok()?.line.clone())
+    }
+
+    fn shown(&self, window: WindowRef) -> Vec<Shown> {
+        let Ok(w) = self.with_webviews(window) else {
+            return Vec::new();
+        };
+        if w.hidden.get() {
+            return Vec::new();
+        }
+        let pages = w.views().into_iter();
+        let pages = pages.filter(|v| v.remote.is_none() && v.loaded.get());
+        let shown = pages.filter_map(|v| {
+            let (webview, placed) = (v.webview()?, v.placed.get()?);
+            Some(Shown {
+                view: v.id,
+                told: v.told.clone(),
+                size: (placed.width, placed.height),
+                ratio: self.native.ratio(&webview),
+            })
+        });
+        shown.collect()
+    }
+
+    fn measure(&self, view: ViewRef, js: &str, answer: Evaluated) {
+        if let Some(webview) = self.view(view).ok().and_then(|(_, v)| v.webview()) {
+            self.native.ask(&webview, js, answer);
+        }
+    }
+}
+
 impl<N: Native> Desktop for Core<N> {
+    fn when_settled(&self, window: WindowRef, answer: Answer<()>) {
+        settle::when_settled(self, window, Box::new(move |_| answer(())));
+    }
+
     fn open_window(&self, options: WindowOptions) -> Result<(WindowRef, ViewRef)> {
         options.chrome.validate().map_err(Error::Failed)?;
         let remote = self.new_page(options.remote.clone())?;
@@ -1062,6 +1131,7 @@ impl<N: Native> Desktop for Core<N> {
             layout: RefCell::new(Layout::pane(view.id)),
             views: RefCell::new(vec![view.clone()]),
             webviews: Cell::new(Webviews::Live),
+            line: Rc::default(),
             leaving: RefCell::default(),
             dividers: RefCell::default(),
             held: RefCell::default(),

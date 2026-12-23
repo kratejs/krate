@@ -5,6 +5,52 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## 0.7.0-alpha.4 (2026-12-23)
+
+The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
+`npm install @krate/core@alpha`. Upgrade from alpha.3: `krate dev` and builds fail on Windows, and some values
+on a page stay at their first value.
+
+### Changed
+
+- A dynamic page that looks up or transforms its param is rendered per request for URLs the build did not list,
+  so it needs Node or a platform function. On static targets the page stays a file, with a warning.
+- A page rendered per request that reaches server code and has no state, effects or handlers is a server
+  component, `async` or not.
+- Browser code that uses a Node built-in stops the build (`KR8009`). Server modules no longer end up in browser
+  code because a barrel file names them.
+- `krate build` prints the size table with `--table` only.
+- Native plugins of Krate Native are gone, as Go components and Go plugins are. Go host code runs as a program of
+  its own; apps with only Go host code are about 12 MB.
+
+### Added
+
+- Krate Native in Rust: `krate native init`, `dev`, `build`, `test`, `build --release`, `package`, `sign`,
+  `notarize`, `keygen`, `rollout`, `patch`, `doctor` and `profile`, on Linux, macOS and Windows.
+- API routes in Rust, `src/api/*.rs`, next to TypeScript and Go.
+- Components: sidebar, command dialog, file upload, multi-select, number field, virtual list, `confirm()`, theme
+  toggle, form error summary; toasts with actions and `toast.promise()`.
+- `create-krate-app` has `--template dashboard`, `--tailwind`, `--with auth,drizzle,vitest` and `add`.
+- `createResource` has shared keys, retries, refetching and optimistic updates. Server components call server
+  functions directly.
+- `krate types`, `typecheck`, `upgrade`, `plugin add` and `go:init`; `devServer.proxy`; `?raw` and `?url` imports.
+- Builds show a progress tree, and errors a code frame, a hint and a link. `--simple`, pipes and CI get plain lines.
+- Guides: moving a Vite React app to Krate, and recipes.
+
+### Fixed
+
+- An expression on a page is live unless the compiler can show that it never changes. Signals from helpers,
+  objects, pairs and other modules used to stay at their first value.
+- When state changes, what contains an effect updates before it: rows and conditions that are about to go do not
+  run again.
+- `error.tsx` catches errors thrown in the browser, and always has its `error` and a working `reset`.
+- Icons, client components and installed packages in async pages; links under a base path; state that a new prop
+  reset; form actions in `<Form>`.
+- `krate dev` on Windows, also for URLs with characters that Windows has no file names for.
+- `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
+- The node server listens on localhost in a container. A request right after a crash of an API host waits for the
+  next one.
+
 ## 0.6.0 (2026-12-15)
 
 ### Deprecated

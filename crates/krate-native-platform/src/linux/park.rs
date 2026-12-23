@@ -11,6 +11,7 @@ use super::ffi::NULL;
 use super::window::{View, Webviews, Window};
 use super::{Gtk, after, api, current, memory, next};
 use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE};
+use crate::settle;
 use crate::{Error, Event, Result, ViewRef, WindowEventKind};
 
 /// How long the pages have to tell their state.
@@ -41,6 +42,7 @@ impl Gtk {
         }
         let round = next(&self.next_round);
         w.webviews.set(Webviews::Leaving(round));
+        settle::flush(self, &w.line);
         // SAFETY: the window is alive.
         unsafe { (api().gtk.gtk_widget_hide)(w.widget) };
         let views = w.live_views();

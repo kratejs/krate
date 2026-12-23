@@ -62,6 +62,7 @@ use crate::page::{FindOptions, PdfOptions};
 use crate::queue::Queue;
 use crate::remote::{Remote, no_scripts};
 use crate::screen::Display;
+use crate::settle;
 use crate::site::{Cookie, SiteData};
 use crate::theme::Source;
 use crate::tray::TrayIcon;
@@ -422,6 +423,10 @@ impl Desktop for Gtk {
 
     fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()> {
         self.new_layout(window, layout)
+    }
+
+    fn when_settled(&self, window: WindowRef, answer: Answer<()>) {
+        settle::when_settled(self, window, Box::new(move |_| answer(())));
     }
 
     fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>> {

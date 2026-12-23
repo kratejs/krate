@@ -50,6 +50,7 @@ mod request;
 mod restore;
 pub mod screen;
 pub mod secrets;
+mod settle;
 pub mod shortcut;
 pub mod site;
 #[cfg(any(windows, test))]

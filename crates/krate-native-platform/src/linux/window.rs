@@ -6,7 +6,7 @@ use super::chrome::{self, Press};
 use super::drops::{self, Drag};
 use super::ffi::{NULL, Ptr, cstr, text};
 use super::page::{self, PageControls};
-use super::panes::Paned;
+use super::panes::{Paned, allocated};
 use super::{Gtk, Owned, api, ask, callback, connect, context, media, memory, next};
 use crate::chrome::{Feature, Look, TitleBar};
 use crate::layout::Layout;
@@ -14,9 +14,10 @@ use crate::menu::ContextPolicy;
 use crate::origin;
 use crate::remote::{Page, Policy};
 use crate::restore::{PageState, clean_route};
+use crate::settle::{self, Line, Pages, Shown, Told};
 use crate::{
-    Error, Event, ORIGIN, Result, ViewEventKind, ViewOptions, ViewRef, WindowCommand,
-    WindowEventKind, WindowOptions, WindowRef, WindowState,
+    AppHandle, Error, Event, ORIGIN, Options, Result, ViewEventKind, ViewOptions, ViewRef,
+    WindowCommand, WindowEventKind, WindowOptions, WindowRef, WindowState,
 };
 
 const LOAD_FINISHED: c_int = 3;
@@ -44,6 +45,9 @@ pub struct View {
     /// What a right click does, when it differs from the window.
     pub context: RefCell<Option<ContextPolicy>>,
     pub page: PageControls,
+    /// Its first page has loaded.
+    pub loaded: Cell<bool>,
+    pub told: Rc<Told>,
     /// Set for a page of the web.
     pub remote: Option<Rc<Page>>,
 }
@@ -71,6 +75,8 @@ pub struct Window {
     pub layout: RefCell<Layout<ViewRef>>,
     pub panes: RefCell<Vec<Rc<Paned>>>,
     pub webviews: Cell<Webviews>,
+    /// Who waits until its pages have their size.
+    pub line: Rc<Line>,
     /// The menu bar, null without one, and the keys of its items.
     pub bar: Cell<Ptr>,
     pub(super) accelerators: RefCell<Option<Owned>>,
@@ -95,6 +101,8 @@ impl View {
             drag: RefCell::default(),
             context: RefCell::default(),
             page: PageControls::default(),
+            loaded: Cell::new(false),
+            told: Rc::default(),
             remote,
         }
     }
@@ -104,6 +112,8 @@ impl View {
     }
 
     pub fn set_widget(&self, widget: Ptr) {
+        self.loaded.set(false);
+        self.told.forget();
         self.widget.set(widget);
     }
 
@@ -245,6 +255,48 @@ impl Window {
     }
 }
 
+impl Pages for Gtk {
+    const ANSWERS: u32 = 3;
+
+    fn current() -> Rc<Self> {
+        super::current()
+    }
+
+    fn app(&self) -> (&AppHandle, &Options) {
+        (&self.handle, &self.options)
+    }
+
+    fn line(&self, window: WindowRef) -> Option<Rc<Line>> {
+        Some(self.window(window).ok()?.line.clone())
+    }
+
+    fn shown(&self, window: WindowRef) -> Vec<Shown> {
+        let gtk = &api().gtk;
+        let Ok(w) = self.with_webviews(window) else {
+            return Vec::new();
+        };
+        // SAFETY: the window is alive.
+        if unsafe { (gtk.gtk_widget_get_visible)(w.widget) } == 0 {
+            return Vec::new();
+        }
+        let pages = w.live_views().into_iter();
+        let pages = pages.filter(|v| v.remote.is_none() && v.loaded.get());
+        let shown = pages.map(|v| Shown {
+            view: v.id,
+            told: v.told.clone(),
+            size: allocated(v.widget()),
+            ratio: Some(v.zoom()),
+        });
+        shown.collect()
+    }
+
+    fn measure(&self, view: ViewRef, js: &str, answer: Box<dyn FnOnce(String)>) {
+        if let Ok(view) = self.live_view(view) {
+            view.ask(js, answer);
+        }
+    }
+}
+
 impl Gtk {
     /// Creates a webview. All of the app share one web process, so each is
     /// related to one that already runs. A page of the web has nothing to do
@@ -347,6 +399,7 @@ impl Gtk {
             views: RefCell::new(vec![view.clone()]),
             panes: RefCell::default(),
             webviews: Cell::new(Webviews::Live),
+            line: Rc::default(),
             bar: Cell::new(NULL),
             accelerators: RefCell::default(),
             context: RefCell::default(),
@@ -409,11 +462,12 @@ impl Gtk {
         // The webview goes with the old panes.
         v.set_widget(NULL);
         self.change_layout(&w, layout)?;
-        self.emit(Event::View {
+        let gone = Event::View {
             view,
             kind,
             path: String::new(),
-        });
+        };
+        settle::when_settled(self, w.id, Box::new(move |_| super::current().emit(gone)));
         Ok(())
     }
 
@@ -479,6 +533,17 @@ impl Gtk {
         Ok(())
     }
 
+    /// Tells that a view shows its page, behind what is still to be told of
+    /// the window.
+    pub fn navigated(&self, w: &Window, view: &View) {
+        let event = Event::View {
+            view: view.id,
+            kind: ViewEventKind::Navigated,
+            path: view.route(),
+        };
+        settle::in_turn(self, w.id, Box::new(move |_| super::current().emit(event)));
+    }
+
     fn window_event(&self, window: WindowRef, kind: WindowEventKind) {
         self.emit(Event::Window { window, kind });
     }
@@ -498,6 +563,7 @@ unsafe extern "C" fn on_destroy(_: Ptr, id: Ptr) {
         for v in window.views.borrow().iter() {
             v.set_widget(NULL);
         }
+        settle::flush(&**gtk, &window.line);
         // The views first: with the window, their ids are free again.
         for v in window.views.borrow().iter() {
             gtk.emit(Event::View {
@@ -605,15 +671,12 @@ unsafe extern "C" fn on_load(_: Ptr, event: c_int, id: Ptr) {
         return;
     }
     callback((), |gtk| {
-        if let Ok((_, view)) = gtk.view(ViewRef(id as usize as u64)) {
+        if let Ok((w, view)) = gtk.view(ViewRef(id as usize as u64)) {
+            view.loaded.set(true);
             if let Some(js) = view.scroll.take() {
                 view.run(&js);
             }
-            gtk.emit(Event::View {
-                view: view.id,
-                kind: ViewEventKind::Navigated,
-                path: view.route(),
-            });
+            gtk.navigated(&w, &view);
         }
     });
 }

@@ -144,7 +144,7 @@ impl Control {
                 self.shell.queries.run(&js, true, eval).await
             }
             "views" => {
-                serde_json::to_string(&self.shell.windows.views()).map_err(|e| e.to_string())
+                serde_json::to_string(&self.shell.windows.listed()).map_err(|e| e.to_string())
             }
             "hmr" => {
                 let dev = self.shell.dev.as_ref().ok_or("hmr needs dev mode")?;

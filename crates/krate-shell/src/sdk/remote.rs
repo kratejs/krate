@@ -16,9 +16,7 @@ use krate_native_platform::remote::{
     Remote, RemoteEvent, RemoteOptions, Rule, Rules, Verdict,
 };
 use krate_native_platform::site::SiteData;
-use krate_native_platform::{
-    Desktop, Error, Event, ViewEventKind, ViewOptions, ViewRef, WindowOptions,
-};
+use krate_native_platform::{Desktop, Error, ViewOptions, ViewRef, WindowOptions};
 use krate_native_proto::HostError;
 use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
@@ -27,7 +25,7 @@ use tokio::sync::oneshot;
 
 use super::desk::Desk;
 use super::topic::Topic;
-use super::window::{Place, own_id};
+use super::window::{Place, own_id, show_view};
 use super::{Args, encode, func};
 use crate::registry::{Ctx, Registration};
 
@@ -380,19 +378,8 @@ async fn add_view(area: Arc<RemoteArea>, ctx: Ctx, mut args: Args) -> HostResult
         at,
         remote: Some(policy),
     };
-    let added = desk.clone();
-    desk.on_main(move |desktop| {
-        web(desktop)?;
-        let view = desktop.add_view(window.on, options)?;
-        claim.open_view(window.window, window.on, view);
-        added.event(&Event::View {
-            view,
-            kind: ViewEventKind::Added,
-            path: desktop.view_path(view)?,
-        });
-        Ok(())
-    })
-    .await?;
+    desk.on_main(|desktop| web(desktop).map(drop)).await?;
+    show_view(desk, claim, window, options).await?;
     encode(&*id)
 }
 
