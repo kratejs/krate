@@ -160,7 +160,7 @@ The backend named `native` is in these crates. The webview shell links none of t
 | `krate-doc` | a document: styles, layout, input, find, drawing into tiles (Stylo and Blitz) |
 | `krate-script` | QuickJS with a DOM over it, for the scripts of pages |
 | `krate-native-renderer` | the `Backend`: `Native` over pages, input, menus, dialogs, pictures |
-| `krate-soft` | the window named `cpu`: `winit`, `softbuffer`, and what X11 adds |
+| `krate-soft` | the window named `cpu`. X11: `winit`, `softbuffer`, and what X11 adds. macOS: AppKit |
 | `krate-native-shell` | the program `krate-shell-native`: the shell with the backend linked in |
 | `vendor` | forks of four crates of the engine, see `crates/vendor/PATCHES.md` |
 
@@ -181,10 +181,69 @@ The backend named `native` is in these crates. The webview shell links none of t
   with an empty string already.
 - **Two connections to X11.** `winit` has the windows. The other one, with a thread, has
   what `winit` cannot do and the surfaces, which have to work while its loop is held up.
-- **Type checks.** All of it but `krate-soft`'s X11 module checks for macOS and Windows.
+- **Type checks.** All of it but the modules of the other systems in `krate-soft` checks for macOS and Windows.
   With the script engine that needs a C compiler for the target.
 
-Open: the checks KR7320 to KR7264, the dependencies of packages, a release of the shell in
+#### The windows on macOS
+
+Written and type-checked for both processors, and never run so far: no Mac is at hand, and
+CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
+
+- **AppKit directly, without `winit`.** The platform crate has the hard parts for the
+  webview already: frames with their looks and traffic lights, full screen, sheets, tabs,
+  menus, dialogs, the clipboard, the dock, the tray, shortcuts, sleep and the theme. They
+  are `krate_native_platform::backend::mac` now, a `Desk` that tells a `Host` what happens,
+  and the webview layer is one of two hosts. With `winit` there would be a second
+  application delegate and a second set of windows beside them. It also keeps to itself
+  what this renderer needs: phases of a scroll, momentum, the commands of the key bindings,
+  key equivalents before the menus, and a picture during a resize. The view with all of
+  its input is one file.
+- **Surfaces of the window server, without `softbuffer`.** On a Mac `softbuffer` has no
+  buffer that stays. Each frame is a new one of the size of the window, zeroed, drawn
+  whole and wrapped in a `CGImage`, whatever changed. Here a window has up to three
+  `IOSurface`s (one while nobody sees it) as the contents of a `CALayer` in turn. The window server reads them where
+  they are, only the damage is drawn, and what a surface missed since it was the newest is
+  copied from that one (`apple/ring.rs`, tested against drawing all of it).
+- **No Metal.** The pixels come from the processor. A texture would add a copy, a device
+  that takes time and memory to start, and a queue, for a picture the window server
+  composes either way. When a renderer draws on the GPU, a `CAMetalLayer` takes the place
+  of `mac/picture.rs`.
+- **Colors.** The surfaces are tagged as sRGB, which is what pages mean, and the window
+  server converts them for the display.
+- **In step with the display.** `CADisplayLink` of the view since macOS 14, which follows
+  the window from display to display, and `CVDisplayLink` before. It rests while nothing has
+  to be drawn. A window nobody sees is drawn four times a second at most,
+  because its page may wait for a frame.
+- **Resizing does not flicker** because `setFrameSize:` lays the page out and shows the new
+  picture before it returns, in the transaction in which AppKit changes the frame. The price
+  is that a page that takes long to lay out makes the edge lag behind the pointer. A
+  picture of another size would stay at the corner and not be stretched.
+- **Turns.** `App::turn` runs in a block of the main run loop, in the common modes, so that
+  the app goes on while a menu, a dialog or a resize runs a loop of its own. A timer comes
+  at the time a turn gives.
+- **Menus, lists of selects and messages are those of the system**: `SystemMenus` and
+  `SystemDialogs` of the seam. The renderer draws none, and `surface` gives none.
+- **Keys.** A key with Command goes to the page before the menus, as in WebKit, which may
+  keep it. When no menu wants it either, it comes again for its default. In a text field
+  `NSTextInputContext` has every key first: it composes, or names the commands of the key
+  bindings of the user (`moveWordLeft:`), which the document runs in place of what the key
+  does elsewhere. A field for a password is not told to it. There the bindings every Mac
+  has are in `apple/keys.rs`.
+- **Held keys repeat.** The list of accents that AppKit shows instead asks for the text
+  around the caret, which the view is not told.
+- **Accessibility.** The view answers AppKit through the adapter of AccessKit. The first
+  question makes the renderer send its tree.
+- **Fonts** are looked up by `fontique` through CoreText, with a fallback for each script
+  and Apple Color Emoji. It finds the hidden font of the system, which `system-ui`,
+  `-apple-system` and `BlinkMacSystemFont` name. `ui-serif`, `ui-monospace` and `ui-rounded`
+  are set in `krate-doc/src/fonts.rs`.
+- **Closing.** A window that is dropped is closed when the loop runs next: AppKit tells other
+  windows of the focus at once, and the renderer still has its tables open.
+- **A shell for Macs** is in the platform packages for macOS (`krate-shell-native`). The
+  bundle, the universal program, the signature and the hardened runtime are those of the
+  webview shell. It needs no entitlement for compiled code: QuickJS interprets.
+
+Open: the checks KR7320 to KR7264, the dependencies of packages, a release of the shell for Linux in
 the npm packages, and what `native/renderer.md` lists as not built.
 
 ## 4. Values on the wire

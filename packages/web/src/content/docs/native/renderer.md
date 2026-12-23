@@ -1,15 +1,15 @@
 ---
 title: Native renderer
 order: 16
-description: An experimental renderer that draws pages without a webview, on Linux. How to turn it on, what works, what does not, known defects.
+description: An experimental renderer that draws pages without a webview, on Linux and macOS. How to turn it on, what works, what does not, known defects.
 ---
 
 # Native renderer
 
-> **Experimental.** Part of [Krate Native](/docs/native/). Linux (X11) only so
-> far, in no release yet, and off unless you turn it on. Pages that work in the
-> webview can look or behave differently here; the list of known defects below is
-> not complete.
+> **Experimental.** Part of [Krate Native](/docs/native/). Linux (X11), and
+> macOS 12 and later as a preview that has seen little use; in no release yet, and
+> off unless you turn it on. Pages that work in the webview can look or behave
+> differently here; the list of known defects below is not complete.
 
 By default a Krate Native window is the system webview: WebKitGTK, WKWebView or
 WebView2. The native renderer is a second way to show the same app without any
@@ -74,7 +74,9 @@ The same shell also runs apps in the webview.
   [window chrome](/docs/native/window-chrome/) of a window without a title bar:
   drag regions and edges that resize.
 - Page zoom, find in page, and capture of a view or of the whole page to a PNG.
-- [Menus](/docs/native/sdk-ui/): the app menu as a menu bar inside the window,
+- On macOS the menu bar, menus, context menus, the lists of selects, messages and
+  file dialogs are those of the system, with its key bindings and input methods.
+- On Linux, [menus](/docs/native/sdk-ui/): the app menu as a menu bar inside the window,
   menus at a point, the context menu with its policies and commands. The renderer
   draws them itself, so they follow the desktop only in light and dark.
 - Message dialogs, also behind `alert`, `confirm` and `prompt`. File dialogs are
@@ -99,12 +101,14 @@ web inspector, camera, microphone, screen capture and location.
 
 **Not built yet:**
 
-- Undo and redo in text fields, and the spelling items of the context menu.
+- Undo and redo in text fields, and the spelling items of the context menu. On
+  macOS also vibrancy, the list of accents of a held key, and the bounce at the
+  end of a page.
 - Transparent windows, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay,
   which need a shadow DOM.
-- Input methods, and Wayland: windows go through XWayland.
-- macOS and Windows.
+- Input methods on Linux, and Wayland: windows go through XWayland.
+- Windows.
 - The packages of `krate native package` name the libraries of the webview as
   what they depend on.
 - Checks of the build: an app that uses an unsupported area learns it when the call

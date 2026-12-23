@@ -10,11 +10,12 @@ import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { platforms, programs } from './platform-package.mjs';
+import { nativeShell, platforms, programs as common } from './platform-package.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const mib = (n) => (n / (1024 * 1024)).toFixed(1);
 
+const programs = [...common, nativeShell.name];
 const lines = [
   '### Platform packages (MiB)',
   '',

@@ -32,8 +32,17 @@ export const shells = [
   { name: 'krate-shell-lean', features: [] },
 ];
 
-/** Every program of a platform package, without its ending. */
+/**
+ * The shell with the native renderer, for the systems whose packages have it.
+ * Its name is that of `NATIVE` in crates/krate-native/src/app/shell.rs.
+ */
+export const nativeShell = { name: 'krate-shell-native', crate: 'krate-native-shell', systems: ['darwin'] };
+
+/** The programs that every platform package has, without their ending. */
 export const programs = ['krate', ...shells.map((s) => s.name)];
+
+/** Every program of one platform package. */
+export const programsOf = (target) => (nativeShell.systems.includes(target.os) ? [...programs, nativeShell.name] : programs);
 
 /**
  * The package.json of one platform package.
@@ -66,7 +75,7 @@ export function platformManifest(target, version) {
     bugs: { url: repo.bugs },
     keywords: ['krate', 'ssg', 'compiler', target.os, target.cpu],
     files: ['bin', 'NOTICE'],
-    publishConfig: { executableFiles: programs.map((name) => `./bin/${name}${target.ext}`) },
+    publishConfig: { executableFiles: programsOf(target).map((name) => `./bin/${name}${target.ext}`) },
   };
 }
 
