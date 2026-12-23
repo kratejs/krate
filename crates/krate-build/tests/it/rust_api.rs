@@ -48,9 +48,9 @@ fn the_handler_crate_passes_its_tests() {
     if !cargo_ready() {
         return;
     }
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rustapi/krate");
     let t = tempfile::tempdir().unwrap();
-    let manifest = std::fs::read_to_string(from.join("Cargo.toml.in")).unwrap();
+    krate_build::cargo::write_crate(t.path()).unwrap();
+    let manifest = std::fs::read_to_string(t.path().join("Cargo.toml")).unwrap();
     write(
         t.path(),
         "Cargo.toml",
@@ -58,14 +58,8 @@ fn the_handler_crate_passes_its_tests() {
             "{manifest}\n[dev-dependencies]\ntokio = {{ version = \"1\", features = [\"macros\"] }}\n[workspace]\n"
         ),
     );
-    for e in std::fs::read_dir(from.join("src")).unwrap().flatten() {
-        let name = e.file_name().into_string().unwrap();
-        write(
-            t.path(),
-            &format!("src/{name}"),
-            &std::fs::read_to_string(e.path()).unwrap(),
-        );
-    }
+    cargo(t.path(), &["test", "--quiet", "--features", "native"]);
+    // Each use alone.
     cargo(t.path(), &["test", "--quiet"]);
 }
 

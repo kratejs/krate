@@ -154,7 +154,7 @@ pub fn clean(cli: &Cli) -> ExitCode {
     }
     // Cargo's output of a project whose path the linker cannot take.
     if (cache || all)
-        && let Some(d) = krate_build::rustapi::outside_cache(&root).filter(|d| d.is_dir())
+        && let Some(d) = krate_build::cargo::outside_cache(&root).filter(|d| d.is_dir())
     {
         let size = dir_size(&d);
         if let Err(e) = std::fs::remove_dir_all(&d) {

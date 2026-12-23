@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-/// The crates routes can always use.
+/// The crates the sources can always use.
 const BASE: &str = r#"
-krate = { path = "../krate" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
@@ -21,6 +20,23 @@ debug = "line-tables-only"
 [dev.package."*"]
 debug = false
 "#;
+
+/// What a host package has of its own.
+pub struct Host<'h> {
+    pub name: &'h str,
+    /// The name of its library, which has the user's modules.
+    pub lib: &'h str,
+    /// The roots of its library and its program below `src`, when they are not
+    /// `lib.rs` and `main.rs`.
+    pub roots: Option<[&'h str; 2]>,
+    /// The way to the crate `krate`, and the features of it that are used.
+    pub krate: &'h str,
+    pub features: &'h [&'h str],
+    /// The user's files, for the first line.
+    pub sources: &'h str,
+    /// The release profile before the user's own settings.
+    pub release: &'h str,
+}
 
 /// The project's Cargo.toml, and the workspace it belongs to.
 #[derive(Debug, Default)]
@@ -81,15 +97,20 @@ impl Project {
 
     /// The host's manifest. Relative paths in it are made absolute: they are
     /// written from another directory.
-    pub fn host_manifest(&self, name: &str) -> Result<String, String> {
+    pub fn host_manifest(&self, host: &Host<'_>) -> Result<String, String> {
         let base: Table = BASE.parse().expect("the base dependencies");
         let mut deps = self.dependencies(self.package.get("dependencies"))?;
         for (k, v) in base {
             // A project's own choice of version and features stands.
-            if k == "krate" || !deps.contains_key(&k) {
-                deps.insert(k, v);
-            }
+            deps.entry(k).or_insert(v);
         }
+        let features = host.features.iter().map(|f| Value::from(*f)).collect();
+        let krate = Table::from_iter([
+            ("path".to_owned(), Value::from(host.krate)),
+            ("default-features".to_owned(), false.into()),
+            ("features".to_owned(), Value::Array(features)),
+        ]);
+        deps.insert("krate".into(), krate.into());
         let inherited = |key: &str| {
             let own = self.package.get("package")?.get(key)?;
             match own.get("workspace") {
@@ -106,16 +127,24 @@ impl Project {
         };
         let edition = inherited("edition").unwrap_or_else(|| "2024".into());
         let mut package = Table::new();
-        package.insert("name".into(), name.into());
+        package.insert("name".into(), host.name.into());
         package.insert("version".into(), "0.0.0".into());
         package.insert("edition".into(), edition);
         package.insert("publish".into(), false.into());
-        let lib = Table::from_iter([
-            ("name".to_owned(), Value::from("krate_api")),
+        let mut lib = Table::from_iter([
+            ("name".to_owned(), Value::from(host.lib)),
             ("doctest".to_owned(), false.into()),
         ]);
 
         let mut out = Table::new();
+        if let Some([root, main]) = host.roots {
+            lib.insert("path".into(), format!("src/{root}").into());
+            let bin = Table::from_iter([
+                ("name".to_owned(), Value::from(host.name)),
+                ("path".to_owned(), format!("src/{main}").into()),
+            ]);
+            out.insert("bin".into(), Value::Array(vec![bin.into()]));
+        }
         out.insert("package".into(), package.into());
         out.insert("lib".into(), lib.into());
         out.insert("workspace".into(), Table::new().into());
@@ -140,8 +169,18 @@ impl Project {
             None => (&self.dir, &self.package),
         };
         let mut profile: Table = PROFILE.parse().expect("the profiles");
+        if !host.release.is_empty() {
+            let release: Table = host.release.parse().expect("the release profile");
+            profile.insert("release".into(), release.into());
+        }
         if let Some(Value::Table(own)) = top.get("profile") {
             merge(&mut profile, own);
+        }
+        if host.features.contains(&"native") {
+            // A panic is an error of its call, which needs unwinding.
+            for (_, p) in profile.iter_mut() {
+                p.as_table_mut().map(|p| p.remove("panic"));
+            }
         }
         out.insert("profile".into(), profile.into());
         if let Some(Value::Table(patch)) = top.get("patch") {
@@ -155,7 +194,8 @@ impl Project {
         }
         let text = toml::to_string(&out).map_err(|e| e.to_string())?;
         Ok(format!(
-            "# Written by krate for src/api/*.rs. Do not edit.\n{text}"
+            "# Written by krate for {}. Do not edit.\n{text}",
+            host.sources
         ))
     }
 
@@ -248,14 +288,60 @@ serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
 "#;
 
+/// The same for the uses of Rust that a project has. Cargo knows one library in
+/// a package, so with both the API routes are an example.
+pub fn starter(api: bool, native: bool) -> String {
+    if !native {
+        return STARTER.to_owned();
+    }
+    let (uses, features, routes) = if api {
+        (
+            "API routes (src/api/*.rs) and the host code of the app",
+            "features = [\"native\"]",
+            "\n[[example]]\nname = \"api-routes\"\npath = \".krate/rust-api/host/src/lib.rs\"\ncrate-type = [\"lib\"]\n",
+        )
+    } else {
+        (
+            "the host code of the app",
+            "default-features = false, features = [\"native\"]",
+            "",
+        )
+    };
+    let head = format!(
+        "# The crates that {uses} use: `cargo add <crate>`.\n# rust-analyzer and cargo find the sources through [lib]; Krate writes that\n# file when it builds, so run `krate native build` or `krate native dev` first.\n"
+    );
+    let (_, rest) = STARTER.split_once("[package]").unwrap_or_default();
+    let rest = rest
+        .replace("\"api-routes\"", "\"host-code\"")
+        .replace(
+            ".krate/rust-api/host/src/lib.rs\"\n",
+            &format!(".krate/native/rusthost/src/krate-host.rs\"\n{routes}"),
+        )
+        .replace(
+            "{ path = \".krate/rust-api/krate\" }",
+            &format!("{{ path = \".krate/rust-api/krate\", {features} }}"),
+        );
+    format!("{head}[package]{rest}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const HOST: Host<'_> = Host {
+        name: "host",
+        lib: "krate_api",
+        roots: None,
+        krate: "../krate",
+        features: &["api"],
+        sources: "src/api/*.rs",
+        release: "",
+    };
+
     #[test]
     fn a_project_without_a_manifest_gets_the_base() {
         let m: Table = Project::default()
-            .host_manifest("host")
+            .host_manifest(&HOST)
             .unwrap()
             .parse()
             .unwrap();
@@ -278,6 +364,23 @@ mod tests {
     }
 
     #[test]
+    fn a_starter_for_each_use_of_rust() {
+        assert_eq!(starter(true, false), STARTER);
+        let read = |api| -> Table { starter(api, true).parse().unwrap() };
+        for m in [read(false), read(true)] {
+            let lib = m["lib"]["path"].as_str();
+            assert_eq!(lib, Some(".krate/native/rusthost/src/krate-host.rs"));
+            assert_eq!(m["package"]["name"].as_str(), Some("host-code"));
+            let features = &m["dependencies"]["krate"]["features"];
+            assert_eq!(features[0].as_str(), Some("native"));
+        }
+        assert!(!read(false).contains_key("example"));
+        let both = read(true);
+        let routes = &both["example"][0]["path"];
+        assert_eq!(routes.as_str(), Some(".krate/rust-api/host/src/lib.rs"));
+    }
+
+    #[test]
     fn a_workspace_member_is_merged() {
         let t = tempfile::tempdir().unwrap();
         let top = krate_diag::paths::canonicalize(t.path()).unwrap();
@@ -296,7 +399,7 @@ mod tests {
         .unwrap();
         let p = Project::find(&root, &root.join("src/api")).unwrap();
         assert_eq!(p.lock(), Some(top.join("Cargo.lock")));
-        let m: Table = p.host_manifest("host").unwrap().parse().unwrap();
+        let m: Table = p.host_manifest(&HOST).unwrap().parse().unwrap();
         let slash = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
         let deps = &m["dependencies"];
         assert_eq!(m["package"]["edition"].as_str(), Some("2021"));
@@ -328,6 +431,6 @@ mod tests {
         )
         .unwrap();
         let p = Project::find(&root, &root.join("src/api")).unwrap();
-        assert!(p.host_manifest("host").unwrap_err().contains("nope"));
+        assert!(p.host_manifest(&HOST).unwrap_err().contains("nope"));
     }
 }

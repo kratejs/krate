@@ -4,6 +4,7 @@ use serde::de::value::{MapDeserializer, SeqDeserializer};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 use serde::forward_to_deserialize_any;
 
+use super::ser::TIME;
 use super::{Value, WireError};
 
 impl de::Error for WireError {
@@ -72,6 +73,46 @@ impl<'de> de::Deserializer<'de> for Value {
         visitor.visit_newtype_struct(self)
     }
 
+    /// A list of bytes is one binary value on the wire.
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, WireError> {
+        match self {
+            Value::Bytes(b) => {
+                let mut seq = SeqDeserializer::new(b.iter().copied());
+                let out = visitor.visit_seq(&mut seq)?;
+                seq.end()?;
+                Ok(out)
+            }
+            other => other.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        _: usize,
+        visitor: V,
+    ) -> Result<V::Value, WireError> {
+        self.deserialize_seq(visitor)
+    }
+
+    /// A date is what serde has for a `SystemTime`.
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, WireError> {
+        match self {
+            Value::Date(d) if name == TIME.0 && fields == TIME.1 => {
+                let Ok(millis) = u64::try_from(d.millis()) else {
+                    return Err(WireError::new("a SystemTime cannot be before 1970 here"));
+                };
+                let parts = [millis / 1000, millis % 1000 * 1_000_000];
+                visitor.visit_map(MapDeserializer::new(TIME.1.into_iter().zip(parts)))
+            }
+            other => other.deserialize_any(visitor),
+        }
+    }
+
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         name: &'static str,
@@ -96,7 +137,7 @@ impl<'de> de::Deserializer<'de> for Value {
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
+        bytes byte_buf unit unit_struct tuple_struct map
         identifier ignored_any
     }
 }

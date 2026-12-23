@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use bytes::Bytes;
 use serde::ser::{self, Serialize};
 
-use super::date::DATE_TOKEN;
+use super::date::{DATE_TOKEN, Date};
 use super::{MAX_BLOBS, Value, WireError};
 
 impl ser::Error for WireError {
@@ -68,6 +68,12 @@ fn wrap_key(key: &str) -> Option<&'static str> {
         "$s" | "$s$" => "$s$",
         _ => return None,
     })
+}
+
+/// Whether a sequence is a list of bytes, which is one binary value. The
+/// element alone does not tell it for an empty list.
+fn is_bytes<I>() -> bool {
+    ["&alloc::vec::Vec<u8>", "&[u8]"].contains(&std::any::type_name::<I>())
 }
 
 #[derive(Default)]
@@ -196,7 +202,16 @@ struct Compound<'a> {
     variant: bool,
     /// It was a number, which has no end.
     number: bool,
+    /// The seconds and nanoseconds of a time of the standard library, which
+    /// is a date and not an object.
+    time: Option<[u64; 2]>,
+    is_time: bool,
 }
+
+/// How serde hands over a `SystemTime`: as a struct with this name and these
+/// fields.
+pub(super) const TIME: (&str, [&str; 2]) =
+    ("SystemTime", ["secs_since_epoch", "nanos_since_epoch"]);
 
 /// How `serde_json` hands over a number of its own when a crate of the program
 /// turns on `arbitrary_precision`: as a struct with this field and its text.
@@ -218,6 +233,8 @@ impl<'a> Compound<'a> {
             first: None,
             variant: variant.is_some(),
             number: false,
+            time: None,
+            is_time: false,
         }
     }
 
@@ -249,6 +266,14 @@ impl<'a> Compound<'a> {
         Ok(())
     }
 
+    /// Takes a field of a time.
+    fn time<T: Serialize + ?Sized>(&mut self, at: usize, value: &T) -> Result<(), WireError> {
+        let (text, _) = to_parts(value)?;
+        let number = text.parse().map_err(ser::Error::custom)?;
+        self.time.get_or_insert_default()[at] = number;
+        Ok(())
+    }
+
     fn end_list(self) {
         self.out.json.push(']');
         if self.variant {
@@ -256,14 +281,23 @@ impl<'a> Compound<'a> {
         }
     }
 
-    fn end_object(self) {
+    fn end_object(self) -> Result<(), WireError> {
         if self.number {
-            return;
+            return Ok(());
+        }
+        if let Some([seconds, nanos]) = self.time {
+            self.out.json.truncate(self.start);
+            let millis = seconds
+                .saturating_mul(1000)
+                .saturating_add(nanos / 1_000_000);
+            let date = Date(i64::try_from(millis).unwrap_or(i64::MAX));
+            return self.out.value(&Value::Date(date));
         }
         self.out.close_object(self.start, self.len, self.first);
         if self.variant {
             self.out.json.push('}');
         }
+        Ok(())
     }
 }
 
@@ -288,7 +322,27 @@ impl<'a> ser::Serializer for &'a mut Writer {
     type SerializeStructVariant = Compound<'a>;
 
     ints!(serialize_i8: i8, serialize_i16: i16, serialize_i32: i32, serialize_i64: i64,
-          serialize_u8: u8, serialize_u16: u16, serialize_u32: u32, serialize_u64: u64);
+          serialize_u8: u8, serialize_u16: u16, serialize_u32: u32, serialize_u64: u64,
+          serialize_i128: i128, serialize_u128: u128);
+
+    fn collect_seq<I>(self, items: I) -> Result<(), WireError>
+    where
+        I: IntoIterator,
+        I::Item: Serialize,
+    {
+        let bytes = is_bytes::<I>();
+        let items = items.into_iter();
+        if bytes {
+            let all: Result<Vec<u8>, WireError> = items.map(|b| b.serialize(Byte)).collect();
+            return self.blob(all?.into());
+        }
+        let mut out = Compound::open(self, '[', None);
+        for item in items {
+            out.element(&item)?;
+        }
+        out.end_list();
+        Ok(())
+    }
 
     fn serialize_bool(self, v: bool) -> Result<(), WireError> {
         self.json.push_str(if v { "true" } else { "false" });
@@ -397,8 +451,14 @@ impl<'a> ser::Serializer for &'a mut Writer {
         Ok(Compound::open(self, '{', None))
     }
 
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Compound<'a>, WireError> {
-        self.serialize_map(None)
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        fields: usize,
+    ) -> Result<Compound<'a>, WireError> {
+        let mut out = Compound::open(self, '{', None);
+        out.is_time = name == TIME.0 && fields == TIME.1.len();
+        Ok(out)
     }
 
     fn serialize_struct_variant(
@@ -409,6 +469,84 @@ impl<'a> ser::Serializer for &'a mut Writer {
         _: usize,
     ) -> Result<Compound<'a>, WireError> {
         Ok(Compound::open(self, '{', Some(variant)))
+    }
+}
+
+/// Reads one byte back out of a serializer that only knows it as a value.
+struct Byte;
+
+macro_rules! no_bytes {
+    ($($method:ident($($arg:ty),*) -> $out:ty;)*) => {$(
+        fn $method(self $(, _: $arg)*) -> Result<$out, WireError> {
+            Err(WireError::new("wire: encode: not a byte"))
+        }
+    )*};
+}
+
+type Never = ser::Impossible<u8, WireError>;
+
+impl ser::Serializer for Byte {
+    type Ok = u8;
+    type Error = WireError;
+    type SerializeSeq = Never;
+    type SerializeTuple = Never;
+    type SerializeTupleStruct = Never;
+    type SerializeTupleVariant = Never;
+    type SerializeMap = Never;
+    type SerializeStruct = Never;
+    type SerializeStructVariant = Never;
+
+    fn serialize_u8(self, v: u8) -> Result<u8, WireError> {
+        Ok(v)
+    }
+
+    no_bytes! {
+        serialize_bool(bool) -> u8;
+        serialize_i8(i8) -> u8;
+        serialize_i16(i16) -> u8;
+        serialize_i32(i32) -> u8;
+        serialize_i64(i64) -> u8;
+        serialize_u16(u16) -> u8;
+        serialize_u32(u32) -> u8;
+        serialize_u64(u64) -> u8;
+        serialize_f32(f32) -> u8;
+        serialize_f64(f64) -> u8;
+        serialize_char(char) -> u8;
+        serialize_str(&str) -> u8;
+        serialize_bytes(&[u8]) -> u8;
+        serialize_none() -> u8;
+        serialize_unit() -> u8;
+        serialize_unit_struct(&'static str) -> u8;
+        serialize_unit_variant(&'static str, u32, &'static str) -> u8;
+        serialize_seq(Option<usize>) -> Never;
+        serialize_tuple(usize) -> Never;
+        serialize_tuple_struct(&'static str, usize) -> Never;
+        serialize_tuple_variant(&'static str, u32, &'static str, usize) -> Never;
+        serialize_map(Option<usize>) -> Never;
+        serialize_struct(&'static str, usize) -> Never;
+        serialize_struct_variant(&'static str, u32, &'static str, usize) -> Never;
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<u8, WireError> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<u8, WireError> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<u8, WireError> {
+        self.serialize_unit()
     }
 }
 
@@ -448,12 +586,14 @@ macro_rules! structs {
                 if key == NUMBER {
                     return self.number(value);
                 }
+                if let Some(at) = TIME.1.iter().position(|f| self.is_time && *f == key) {
+                    return self.time(at, value);
+                }
                 self.key(key);
                 value.serialize(&mut *self.out)
             }
             fn end(self) -> Result<(), WireError> {
-                self.end_object();
-                Ok(())
+                self.end_object()
             }
         }
     )*};
@@ -485,7 +625,6 @@ impl ser::SerializeMap for Compound<'_> {
     }
 
     fn end(self) -> Result<(), WireError> {
-        self.end_object();
-        Ok(())
+        self.end_object()
     }
 }
