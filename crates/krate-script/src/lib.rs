@@ -502,6 +502,11 @@ fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
 /// layer takes 1.3 MB of it. Later collections come at 1.5 times what is left.
 const FIRST_COLLECTION: usize = 3 << 20;
 
+/// The same while a page loads: what it makes then it mostly keeps, so that a
+/// collection looks at all of it and frees little. `collect_garbage`, which comes
+/// a while after, goes back to the smaller one.
+const LOADING_COLLECTION: usize = 24 << 20;
+
 impl Script {
     /// Who the page asks for what it cannot do itself.
     pub fn host(&self) -> Rc<dyn Host> {
@@ -687,7 +692,7 @@ impl Script {
             None => return Err("no script context".to_string()),
         }
         if let Some(runtime) = &script.runtime {
-            runtime.set_gc_threshold(FIRST_COLLECTION);
+            runtime.set_gc_threshold(LOADING_COLLECTION);
         }
         if let Some((x, y)) = restore {
             if !script.sh.scroll_manual.get() {
@@ -1049,6 +1054,10 @@ impl Script {
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         for _ in 0..3 {
             self.collect_once(doc);
+        }
+        if let Some(rt) = &self.runtime {
+            let left = usize::try_from(rt.memory_usage().malloc_size).unwrap_or(0);
+            rt.set_gc_threshold(FIRST_COLLECTION.max(left + left / 2));
         }
     }
 
