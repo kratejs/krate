@@ -68,6 +68,43 @@ fn tops(program: &Program<'_>) -> Vec<(String, u32, Span)> {
     out
 }
 
+/// A hash for what each name at the top of a module declares. It is that of
+/// the code as one printer writes it, so comments and layout do not count.
+pub fn hashes(code: &str) -> BTreeMap<String, String> {
+    use sha2::Digest as _;
+    let allocator = oxc_allocator::Allocator::default();
+    let print = |text: &str| {
+        let options = oxc_parser::ParseOptions {
+            preserve_parens: false,
+            ..Default::default()
+        };
+        let text = allocator.alloc_str(text);
+        let program = oxc_parser::Parser::new(&allocator, text, SourceType::mjs())
+            .with_options(options)
+            .parse()
+            .program;
+        let comments = oxc_codegen::CommentOptions::disabled();
+        let options = oxc_codegen::CodegenOptions {
+            comments,
+            ..Default::default()
+        };
+        let printed = oxc_codegen::Codegen::new().with_options(options);
+        printed.build(&program).code
+    };
+    let text = allocator.alloc_str(&print(code));
+    let program = oxc_parser::Parser::new(&allocator, text, SourceType::mjs())
+        .parse()
+        .program;
+    tops(&program)
+        .into_iter()
+        .map(|(name, _, span)| {
+            let hash = sha2::Sha256::digest(span.source_text(text));
+            let hash = hash.iter().take(6).map(|b| format!("{b:02x}")).collect();
+            (name, hash)
+        })
+        .collect()
+}
+
 /// Positions of a source map as offsets.
 struct Lines<'t> {
     text: &'t str,
@@ -100,7 +137,8 @@ impl<'t> Lines<'t> {
 
 /// `is <name in the chunk> <module>#<name>` for each top-level name, and
 /// `has <name in the chunk> <module>#<name>` for code of another function
-/// that is in it. `-` is the code of the module itself.
+/// that is in it. `-` is the code of the module itself. `src` has the hash
+/// of the source of each function that is in the chunk.
 pub(crate) fn names(code: &str, map: &rolldown_sourcemap::SourceMap) -> String {
     let allocator = oxc_allocator::Allocator::default();
     let parse = |text: &str| {
@@ -109,10 +147,12 @@ pub(crate) fn names(code: &str, map: &rolldown_sourcemap::SourceMap) -> String {
         tops(&p.program)
     };
     let mut sources = BTreeMap::new();
+    let mut texts = BTreeMap::new();
     let contents: Vec<_> = map.get_sources().zip(map.get_source_contents()).collect();
     for (id, (source, content)) in contents.iter().enumerate() {
         if let (Some(module), Some(text)) = (source.and_then(module_of), content) {
             sources.insert(id as u32, (module, Lines::new(text), parse(text)));
+            texts.insert(module, *text);
         }
     }
     let mut out = String::new();
@@ -150,6 +190,15 @@ pub(crate) fn names(code: &str, map: &rolldown_sourcemap::SourceMap) -> String {
     }
     for (name, what) in &is {
         let _ = writeln!(out, "is {name} {what}");
+    }
+    let used: BTreeSet<String> = has.iter().map(|h| h.1.clone()).collect();
+    for (module, text) in texts {
+        for (name, hash) in hashes(text) {
+            let what = format!("{module}#{name}");
+            if used.contains(&what) {
+                let _ = writeln!(out, "src {what} {hash}");
+            }
+        }
     }
     for (name, what) in has {
         if is.get(&name) != Some(&what) {

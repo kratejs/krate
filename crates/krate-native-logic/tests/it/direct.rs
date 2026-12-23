@@ -69,3 +69,28 @@ fn a_replaced_function_is_not_compiled() {
     assert!(direct.contains("(\"signal#pending\", 0)"));
     assert!(!direct.contains("unsafe"));
 }
+
+#[test]
+fn another_runtime_keeps_its_own_functions() {
+    let of = |src: &str| choose(&Names::parse(&format!("{SIGNALS}is t dom#retrack\n{src}")));
+    let hash = |what: &str| {
+        let l = krate_native_logic::direct::SOURCES
+            .lines()
+            .find(|l| l.contains(&format!(" {what} ")));
+        l.and_then(|l| l.split(' ').nth(2)).expect("a hash").to_string()
+    };
+    let ours = format!(
+        "src signal#createEffect {}\nsrc dom#retrack {}\n",
+        hash("signal#createEffect"),
+        hash("dom#retrack")
+    );
+    assert_eq!(of(&ours).ports.len(), 3);
+    // What is tied to nodes stays compiled, the signals do not depend on it.
+    let nodes = of("src dom#disposeNode 000000000000\n");
+    assert!(nodes.ports.contains_key("a") && !nodes.ports.contains_key("t"));
+    // Everything needs the signals.
+    for src in ["src signal#untrack 000000000000\n", "src signal#brandNew 1\n"] {
+        let c = of(src);
+        assert!(c.ports.is_empty() && c.without.len() == 1, "{:?}", c.without);
+    }
+}

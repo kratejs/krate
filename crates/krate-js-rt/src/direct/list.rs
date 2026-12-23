@@ -4,7 +4,7 @@
 //! the server; what a row remembers as `setItem` is the signal itself.
 
 use super::signals::{Body, Cleanup, getter, new_effect, new_signal, write};
-use super::{Core, Fun, Var, effect_of, nodes, own_slot};
+use super::{Core, Fun, Var, effect_of, elements, nodes, own_slot};
 use crate::dom::direct::{host_of, node_id, put_in, take_out};
 use crate::dom::node;
 use crate::object::{Kind, Obj};
@@ -261,7 +261,7 @@ fn create<'g>(
     put_in(cx, fragment, start, None)?;
     let depth = c.swap(Var::VnodeDepth, V::Num(0.0));
     let r = in_root(l, row, item, i, |v| {
-        nodes::add(c, into, v)
+        elements::add(c, into, v)
     });
     c.s(Var::VnodeDepth, depth);
     r?;

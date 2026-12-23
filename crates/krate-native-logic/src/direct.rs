@@ -14,6 +14,8 @@ pub struct Names {
     pub is: BTreeMap<String, String>,
     /// Code of other functions that the minifier put into a function.
     pub has: Vec<(String, String)>,
+    /// Hashes of the sources of the functions, by module and name.
+    pub src: BTreeMap<String, String>,
 }
 
 impl Names {
@@ -25,11 +27,73 @@ impl Names {
                     out.is.insert(name.to_string(), what.to_string());
                 }
                 ["has", name, what] => out.has.push((name.to_string(), what.to_string())),
+                ["src", what, hash] => {
+                    out.src.insert(what.to_string(), hash.to_string());
+                }
                 _ => {}
             }
         }
         out
     }
+}
+
+/// The sources the ports were written against: the part of the direct code
+/// that follows it, the function, its hash. The names are kept by hand, the
+/// hashes by the test `the_ports_follow_their_sources` of `krate-bundler`.
+pub const SOURCES: &str = include_str!("direct_sources.txt");
+
+/// The parts of the direct code. Each needs the ones before the colon.
+const PARTS: &[(&str, &[&str])] = &[
+    ("signals", &[]),
+    ("events", &["signals"]),
+    ("nodes", &["signals"]),
+    ("region", &["signals", "nodes"]),
+    ("elements", &["signals", "nodes", "region"]),
+    ("list", &["signals", "nodes", "region", "elements"]),
+];
+
+/// Parts whose sources are not those of this build, with the reason.
+fn stale(names: &Names, callers: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<&'static str, String> {
+    let mut out: BTreeMap<&'static str, String> = BTreeMap::new();
+    let mut known = BTreeSet::new();
+    for l in SOURCES.lines() {
+        let [part, what, hash] = l.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        known.insert(what);
+        let Some(part) = PARTS.iter().map(|p| p.0).find(|p| *p == part) else {
+            continue;
+        };
+        if names.src.get(what).is_some_and(|h| h != hash) {
+            let why = format!("{what} is not the source its Rust version follows");
+            out.entry(part).or_insert(why);
+        }
+    }
+    // Everything in the module of the signals may touch what they share.
+    for what in names.src.keys().filter(|w| w.starts_with("signal#")) {
+        if !known.contains(what.as_str()) {
+            out.entry("signals").or_insert(format!("{what} is not known"));
+        }
+    }
+    // What is tied to nodes is not in the table of the runtime any more.
+    for (name, what) in &names.is {
+        if what != "dom#effectsByNode" {
+            continue;
+        }
+        for by in callers.get(name).into_iter().flatten() {
+            let of = names.is.get(by).map_or("the module", String::as_str);
+            if !PORTS.iter().any(|p| p.0 == of) {
+                out.entry("nodes").or_insert(format!("{of} uses {what}"));
+            }
+        }
+    }
+    for (part, needs) in PARTS {
+        let missing = needs.iter().find_map(|n| out.get(n)).cloned();
+        if let Some(why) = missing {
+            out.entry(part).or_insert(why);
+        }
+    }
+    out
 }
 
 /// Functions a port replaces, and the port.
@@ -77,7 +141,7 @@ const PORTS: &[(&str, &str)] = &[
 /// Ports of the usual case, which leave the others to the function.
 const FIRST: &[(&str, &str)] = &[
     ("signal#createSignal", "signals::create_signal"),
-    ("dom#appendChild", "nodes::append"),
+    ("dom#appendChild", "elements::append"),
     ("dom#setAttr", "elements::set_attribute"),
     ("dom#applyProps", "elements::apply"),
     ("dom#buildElement", "elements::build"),
@@ -164,7 +228,17 @@ pub fn choose<'t>(
     if !all.contains("signal#createSignal") {
         return out;
     }
+    let stale = stale(names, callers);
+    out.without.extend(stale.values().cloned());
+    if stale.contains_key("signals") {
+        return out;
+    }
+    let left = |port: &str| {
+        let part = port.split("::").next().unwrap_or("");
+        stale.contains_key(part)
+    };
     let whole = |what: &str| PORTS.iter().find(|p| p.0 == what).map(|p| p.1);
+    let mut fatal = false;
     for (name, what) in &names.has {
         let inside = what
             .strip_prefix("signal#")
@@ -175,12 +249,14 @@ pub fn choose<'t>(
             .is_some_and(|f| HELPERS.contains(&f));
         if inside && whole(of).is_none() && !helper {
             out.without.insert(format!("{what} is in {of}"));
+            fatal = true;
         }
     }
     for what in &all {
         let f = what.strip_prefix("signal#").unwrap_or("");
         if INSIDE.contains(&f) && whole(what).is_none() {
             out.without.insert(format!("{what} has no port"));
+            fatal = true;
         }
     }
     for (name, what) in &names.is {
@@ -192,10 +268,11 @@ pub fn choose<'t>(
             let by = names.is.get(by).map_or("the module", String::as_str);
             if whole(by).is_none() && !helper(by) {
                 out.without.insert(format!("{by} calls {what}"));
+                fatal = true;
             }
         }
     }
-    if !out.without.is_empty() {
+    if fatal {
         return out;
     }
     let missing: Vec<&(&str, &str)> = FUNS
@@ -204,12 +281,15 @@ pub fn choose<'t>(
         .collect();
     for (name, what) in &names.is {
         if let Some(port) = whole(what) {
+            if left(port) {
+                continue;
+            }
             if let Some(m) = missing.iter().find(|m| port.starts_with(m.1)) {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }
             out.ports.insert(name.clone(), Port::Whole(port));
-        } else if let Some(p) = FIRST.iter().find(|p| p.0 == what) {
+        } else if let Some(p) = FIRST.iter().find(|p| p.0 == what && !left(p.1)) {
             if let Some(m) = missing.iter().find(|m| p.1.starts_with(m.1)) {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;

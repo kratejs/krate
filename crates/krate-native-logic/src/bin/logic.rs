@@ -11,7 +11,12 @@ fn main() {
         eprintln!("usage: logic <dist> <out dir> <krate-js-rt dir>");
         std::process::exit(2);
     };
-    let plan = plan::plan(Path::new(dist), &plan::platform()).expect("a built site");
+    let mut plan = plan::plan(Path::new(dist), &plan::platform()).expect("a built site");
+    // Names from the bundler make functions of the runtime direct.
+    let names = std::env::var_os("KRATE_CHUNK_NAMES");
+    if let Some(dir) = names.filter(|_| std::env::var("KRATE_LOGIC").as_deref() != Ok("plain")) {
+        plan.read_names(Path::new(&dir));
+    }
     let (mut compiled, mut beside, mut engine) = (0, 0, 0);
     for (page, p) in &plan.pages {
         match &p.runs {
@@ -31,6 +36,10 @@ fn main() {
     for u in &w.unsupported {
         println!("throws when it runs: {u}");
     }
+    for why in &w.without {
+        println!("not direct: {why}");
+    }
+    println!("{} functions of the runtime are direct code", w.direct);
     println!(
         "{compiled} pages compiled, {beside} beside an engine, {engine} on the engine; {} crates, {} functions from {} bytes of JavaScript",
         w.crates.len(),

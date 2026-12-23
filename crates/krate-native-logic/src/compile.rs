@@ -17,6 +17,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 impl<'a> Compiler<'_, 'a> {
+    /// The functions at the top that name `sym` anywhere in them. An empty
+    /// name is the module itself, or an export.
+    fn named_in(&self, sym: SymbolId, tops: &[(&str, SymbolId, Span)]) -> BTreeSet<String> {
+        let used = self.a.syms.get(&sym).map(|s| &s.used_in);
+        let up = |mut f: usize| {
+            while f < self.a.fns.len() && self.a.fns[f].parent != 0 {
+                f = self.a.fns[f].parent;
+            }
+            let by = tops.iter().find(|t| self.a.at.get(&t.2) == Some(&f));
+            by.map_or("", |t| t.0).to_string()
+        };
+        used.into_iter().flatten().map(|f| up(*f)).collect()
+    }
+
     /// Chooses the ports of the module, and gives what they need to know of
     /// it as Rust: `None` when it has none.
     fn choose_ports(&mut self, program: &Program<'a>, names: &Names) -> String {
@@ -34,15 +48,20 @@ impl<'a> Compiler<'_, 'a> {
             .collect();
         let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (name, sym, _) in &tops {
-            let of = callers.entry(name.to_string()).or_default();
-            let used = self.a.syms.get(sym).map(|s| &s.used_in);
-            for f in used.into_iter().flatten() {
-                let mut f = *f;
-                while f < self.a.fns.len() && self.a.fns[f].parent != 0 {
-                    f = self.a.fns[f].parent;
+            callers.insert(name.to_string(), self.named_in(*sym, &tops));
+        }
+        for s in &program.body {
+            let Statement::VariableDeclaration(v) = s else {
+                continue;
+            };
+            for d in &v.declarations {
+                let BindingPattern::BindingIdentifier(id) = &d.id else {
+                    continue;
+                };
+                if names.is.contains_key(id.name.as_str()) {
+                    let by = self.named_in(id.symbol_id(), &tops);
+                    callers.insert(id.name.to_string(), by);
                 }
-                let by = tops.iter().find(|t| self.a.at.get(&t.2) == Some(&f));
-                of.insert(by.map_or("", |t| t.0).to_string());
             }
         }
         let text = |name: &str| {

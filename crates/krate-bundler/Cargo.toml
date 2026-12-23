@@ -47,6 +47,7 @@ tokio = { version = "1", default-features = false, features = ["rt"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
+oxc_transformer.workspace = true
 flate2 = "1"
 oxc_allocator.workspace = true
 scraper = "0.29"

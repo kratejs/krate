@@ -4,7 +4,7 @@
 
 use super::signals::{Body, Cleanup, start_effect};
 use super::{Core, Direct, Fun, Var, nodes};
-use crate::dom::direct::{create_html, host_of, node_id, write_attribute};
+use crate::dom::direct::{create_html, host_of, node_id, put_in, write_attribute};
 use crate::dom::node;
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj};
@@ -243,7 +243,7 @@ fn element<'g>(
         }
         let raw = late && cx.get_named(props, "dangerouslySetInnerHTML")?.truthy();
         for child in children.iter().filter(|_| !raw) {
-            nodes::add(c, el, *child)?;
+            add(c, el, *child)?;
         }
         if late {
             c.call(Fun::ApplyProps, &[el, props, V::Bool(true)])?;
@@ -263,4 +263,33 @@ pub fn h<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
         return None;
     }
     element(c, tag.ascii()?, arg(args, 1), args.get(2..).unwrap_or(&[]))
+}
+
+/// The usual cases of `appendChild`; the others are left to it.
+pub fn append<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
+    let to = node_id(arg(args, 0))?;
+    let v = arg(args, 1);
+    let r = match v {
+        V::Str(_) | V::Num(_) => cx.to_js(v).and_then(|s| {
+            let text = host_of(cx).create_text(&s.utf8());
+            put_in(cx, to, text, None)
+        }),
+        V::Undef | V::Null | V::Bool(_) => Ok(()),
+        V::Obj(o) => match node_id(v) {
+            // An element of SVG may have to be made again.
+            Some(_) if host_of(cx).namespace(to) == "http://www.w3.org/2000/svg" => return None,
+            Some(id) => put_in(cx, to, id, None),
+            None => super::region::mount(Core::new(cx, m), super::region::plain(o)?, to),
+        },
+        _ => return None,
+    };
+    Some(r.map(|()| V::Undef))
+}
+
+/// `appendChild`.
+pub fn add<'g>(c: Core<'g>, to: V<'g>, v: V<'g>) -> R<'g, ()> {
+    match append(c.cx, c.m, &[to, v]) {
+        Some(r) => r.map(drop),
+        None => c.call(Fun::AppendChild, &[to, v]).map(drop),
+    }
 }

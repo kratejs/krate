@@ -1,6 +1,6 @@
 //! `packages/runtime/src/dom.ts`: what is tied to a node, and ends with it.
 
-use super::{Core, Fun};
+use super::Core;
 use super::signals::{Cleanup, run_cleanup};
 use crate::dom::direct::{host_of, marks, node_id, put_in, take_out, ties};
 use crate::dom::node;
@@ -112,33 +112,4 @@ pub fn stale<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'
 /// The object of a node, for compiled code.
 pub fn object(cx: Cx<'_>, id: Option<Node>) -> V<'_> {
     id.map_or(V::Null, |id| node(cx, id))
-}
-
-/// The usual cases of `appendChild`; the others are left to it.
-pub fn append<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
-    let to = node_id(arg(args, 0))?;
-    let v = arg(args, 1);
-    let r = match v {
-        V::Str(_) | V::Num(_) => cx.to_js(v).and_then(|s| {
-            let text = host_of(cx).create_text(&s.utf8());
-            put_in(cx, to, text, None)
-        }),
-        V::Undef | V::Null | V::Bool(_) => Ok(()),
-        V::Obj(o) => match node_id(v) {
-            // An element of SVG may have to be made again.
-            Some(_) if host_of(cx).namespace(to) == "http://www.w3.org/2000/svg" => return None,
-            Some(id) => put_in(cx, to, id, None),
-            None => super::region::mount(Core::new(cx, m), super::region::plain(o)?, to),
-        },
-        _ => return None,
-    };
-    Some(r.map(|()| V::Undef))
-}
-
-/// `appendChild`.
-pub fn add<'g>(c: Core<'g>, to: V<'g>, v: V<'g>) -> R<'g, ()> {
-    match append(c.cx, c.m, &[to, v]) {
-        Some(r) => r.map(drop),
-        None => c.call(Fun::AppendChild, &[to, v]).map(drop),
-    }
 }
