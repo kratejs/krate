@@ -345,6 +345,8 @@ pub struct BaseDocument {
     /// When each scroll container's overlay scrollbars were last shown
     /// (scrolled, or the pointer left the thumb); drives their fade-out
     pub(crate) scrollbar_activity: HashMap<NodeId, Instant>,
+    /// Krate patch: whether the steps of a wheel are animated.
+    pub(crate) smooth_wheel: bool,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
     /// Events which have been generated but not yet dispatched. Drained by the
@@ -609,6 +611,7 @@ impl BaseDocument {
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
+            smooth_wheel: false,
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
@@ -2532,6 +2535,12 @@ impl BaseDocument {
             | self.scrollbars_animating()
     }
 
+    /// Krate patch: whether a turn of a wheel moves the page over a few frames, as
+    /// browsers do, or at once.
+    pub fn set_smooth_wheel(&mut self, on: bool) {
+        self.smooth_wheel = on;
+    }
+
     /// Record pending [`DeviceChanges`] and request a redraw so that they are
     /// flushed (via [`Self::flush_pending_device_changes`]) on the next resolve.
     pub(crate) fn queue_device_changes(&mut self, changes: DeviceChanges) {
@@ -2762,15 +2771,6 @@ impl BaseDocument {
         (pos, *self.nodes[node_id].unrounded_layout())
     }
 
-    /// Computes the size and position of the `Node` relative to the viewport
-    pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
-        // Non-atomic inline elements have no layout box of their own: return
-        // the union of their per-line-box fragment rects.
-        if let Some(rects) = self.inline_fragment_rects(node_id) {
-            return rects.reduce(BoundingRect::union);
-        }
-
-        self.get_node(node_id)?;
     /// Krate patch: `physical_unrounded_geometry` of the box itself. That is where
     /// what is in it starts: its scroll offset moves its content and not its border.
     fn border_box_geometry(&self, node_id: NodeId) -> (crate::util::Point<f32>, taffy::Layout) {
@@ -2781,6 +2781,15 @@ impl BaseDocument {
         (pos, layout)
     }
 
+    /// Computes the size and position of the `Node` relative to the viewport
+    pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
+        // Non-atomic inline elements have no layout box of their own: return
+        // the union of their per-line-box fragment rects.
+        if let Some(rects) = self.inline_fragment_rects(node_id) {
+            return rects.reduce(BoundingRect::union);
+        }
+
+        self.get_node(node_id)?;
         let (pos, layout) = self.border_box_geometry(node_id);
         let size = layout.size;
 

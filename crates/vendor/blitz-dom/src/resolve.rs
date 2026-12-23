@@ -95,6 +95,8 @@ impl BaseDocument {
             return;
         }
 
+        self.resolve_wheel_scroll(current_time_for_animations);
+
         // Krate patch: a resolve with nothing to restyle or lay out (a
         // script's second layout read in a row, a frame after a scroll)
         // only moves what follows the scroll offsets. Walking the whole
@@ -294,6 +296,7 @@ impl BaseDocument {
             || !matches!(
                 self.scroll_animation,
                 crate::scrolling::ScrollAnimationState::None
+                    | crate::scrolling::ScrollAnimationState::Wheel(_)
             )
         {
             return true;

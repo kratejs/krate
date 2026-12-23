@@ -37,6 +37,20 @@ fn a_page_hears_the_pointer_and_the_keys() {
             },
         );
         assert_eq!(s.query(v, "scrollY").as_deref(), Ok("120"));
+        // Two steps in a view 300 pixels high, as far as GTK scrolls.
+        let steps = WindowEvent::Wheel {
+            dx: 0.0,
+            dy: 2.0,
+            lines: true,
+            mods: 0,
+        };
+        s.send(w, steps);
+        let moved = || {
+            let moved = s.query(v, "scrollY - 120").expect("a number");
+            moved.parse::<f64>().expect("a number")
+        };
+        s.until("the end of the scroll", || moved() >= 89.0);
+        assert!(moved() <= 90.0);
         s.key(w, "+", MOD_CTRL);
         s.turn();
         assert_eq!(s.desktop(move |d| d.zoom(v)), Ok(1.1));

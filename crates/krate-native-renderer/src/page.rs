@@ -24,19 +24,25 @@ const LINE: f64 = 40.0;
 /// A page key leaves this much of the last screen.
 const OVERLAP: f64 = 40.0;
 
+/// How far one step of a wheel scrolls a view of this length. It is what GTK and
+/// WebKitGTK do: 86 pixels in a view 800 high, more in a larger one.
+fn wheel_step(length: u32) -> f64 {
+    f64::from(length).powf(2.0 / 3.0)
+}
+
 /// What a page asks of its window. The view acts on it once the page is free.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     Redraw,
     Cursor(CursorIcon),
+    /// A text field has the focus.
+    TextInput,
     /// A document took the place of the one before.
     Loaded,
     /// Loads an address of the app, under this number.
     Load(u64, String),
     /// An address outside of the app was asked for.
     Leave(String),
-    /// A text field has the focus.
-    TextInput,
     Close,
     /// The list of a select.
     Select(NodeId),
@@ -225,6 +231,7 @@ impl Page {
         // An error of the app is a page like any other.
         let mut doc = Doc::load(&String::from_utf8_lossy(&loaded.body), &options);
         doc.inner_mut().set_base_url(&loaded.url);
+        doc.inner_mut().set_smooth_wheel(true);
         self.adopt(doc, coming.navigation.as_ref());
         match coming.to {
             Some(at) => self.at = at,
@@ -491,6 +498,9 @@ impl Page {
         if let Some(icon) = effects.cursor {
             self.ask(Ask::Cursor(icon));
         }
+        if effects.ime_enabled == Some(true) {
+            self.ask(Ask::TextInput);
+        }
         for select in effects.select_changed {
             self.select_changed(select);
         }
@@ -498,9 +508,6 @@ impl Page {
             self.ask(Ask::Select(select));
         }
         if let Some((target, x, y)) = effects.context_menu {
-        if effects.ime_enabled == Some(true) {
-            self.ask(Ask::TextInput);
-        }
             self.ask(Ask::Context(target, x, y));
         }
         if let Some(url) = effects.navigate.into_iter().next() {
@@ -556,9 +563,17 @@ impl Page {
 
     pub fn wheel(&mut self, at: (f32, f32), by: (f64, f64), lines: bool, mods: u32) {
         let (x, y) = (self.css(at.0), self.css(at.1));
-        let k = if lines { 1.0 } else { f64::from(self.zoom) };
+        let (width, height) = self.css_viewport();
+        let by = if lines {
+            (by.0 * wheel_step(width), by.1 * wheel_step(height))
+        } else {
+            (
+                by.0 / f64::from(self.zoom),
+                by.1 / f64::from(self.zoom),
+            )
+        };
         if let Some(doc) = &mut self.doc {
-            doc.wheel(x, y, by.0 / k, by.1 / k, lines, !lines, mods);
+            doc.wheel(x, y, by.0, by.1, false, !lines, mods);
         }
         self.after_input();
     }

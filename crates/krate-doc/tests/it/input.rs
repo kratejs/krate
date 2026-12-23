@@ -291,6 +291,58 @@ fn mouse_selects_text_in_content() {
     assert_eq!(d.take_effects().clipboard_write, None);
 }
 
+/// Steps of a wheel move the page over a few frames, and one that comes
+/// meanwhile adds to them.
+#[test]
+fn steps_of_a_wheel_are_animated() {
+    let mut d = doc();
+    d.inner_mut().set_smooth_wheel(true);
+    let mut now = 1.0;
+    let mut frame = |d: &mut Doc| {
+        now += 1.0 / 60.0;
+        d.set_time(now);
+        d.resolve();
+        // It rounds the offset to pixels.
+        d.record();
+        d.viewport_scroll().1
+    };
+    d.wheel(700.0, 300.0, 0.0, 90.0, false, false, 0);
+    let first = frame(&mut d);
+    assert!(first > 5.0 && first < 60.0, "{first}");
+    assert!(d.animating() && frame(&mut d) > first);
+    d.wheel(700.0, 300.0, 0.0, 90.0, false, false, 0);
+    let mut last = 0.0;
+    let mut frames = 0;
+    while d.animating() {
+        let y = frame(&mut d);
+        assert!(y >= last, "{y} after {last}");
+        last = y;
+        frames += 1;
+        assert!(frames < 40, "it does not end");
+    }
+    assert_eq!(last, 180.0);
+
+    // At its end the container leaves the wheel to the page.
+    let scroller = d.select("#scroller").unwrap();
+    d.scroll_viewport_to(0.0, 0.0);
+    d.resolve();
+    d.scroll_to(scroller, 0.0, 390.0);
+    let (x, y) = centre(&d, "#scroller");
+    for (inner, outer) in [(400.0, 0.0), (400.0, 60.0)] {
+        d.wheel(x, y, 0.0, 60.0, false, false, 0);
+        while d.animating() {
+            frame(&mut d);
+        }
+        assert_eq!((d.scroll_offset(scroller).1, d.viewport_scroll().1), (inner, outer));
+    }
+
+    // A script that scrolls ends it.
+    d.wheel(700.0, 300.0, 0.0, 90.0, false, false, 0);
+    frame(&mut d);
+    d.scroll_viewport_to(0.0, 10.0);
+    assert_eq!((frame(&mut d), d.animating()), (10.0, false));
+}
+
 #[test]
 fn wheel_scrolls_nested_container_then_chains() {
     let mut d = doc();
@@ -312,8 +364,14 @@ fn wheel_scrolls_nested_container_then_chains() {
     );
 
     // Outside the container only the viewport moves.
+    let place = rect(&d, "#scroller");
     d.wheel(700.0, 300.0, 0.0, 100.0, false, false, 0);
     assert_eq!(d.scroll_offset(scroller).1, 400.0);
+    // The box of a container is not where its content is scrolled to.
+    d.scroll_to(scroller, 0.0, 0.0);
+    d.resolve();
+    assert_eq!(rect(&d, "#scroller"), place);
+    d.scroll_to(scroller, 0.0, 400.0);
     assert_eq!(d.viewport_scroll().1, 150.0);
 
     // A listener can keep the page from scrolling.
@@ -364,14 +422,8 @@ fn control_protocol() {
     let mut d = doc();
     let mut run = |line: &str| exec(&mut d, line).line();
     assert_eq!(run("rect #btn"), "ok 0 0 100 30");
-    let place = rect(&d, "#scroller");
     assert_eq!(run("move #btn"), "ok");
     assert_eq!(run("rect #btn"), "ok 0 0 200 30");
-    // The box of a container is not where its content is scrolled to.
-    d.scroll_to(scroller, 0.0, 0.0);
-    d.resolve();
-    assert_eq!(rect(&d, "#scroller"), place);
-    d.scroll_to(scroller, 0.0, 400.0);
     assert_eq!(run("hovered"), "ok button#btn");
     assert_eq!(run("click #field"), "ok");
     assert_eq!(run("key End"), "ok");

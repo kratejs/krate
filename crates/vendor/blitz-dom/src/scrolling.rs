@@ -151,7 +151,28 @@ pub(crate) enum ScrollAnimationState {
     Fling(FlingState),
     /// A smooth scroll of the viewport towards a target offset.
     ScrollTo(ScrollToState),
+    /// Krate patch: steps of a wheel.
+    Wheel(WheelState),
 }
+
+/// Krate patch: a scroll by the steps of a wheel. It covers the same part of what
+/// is left in the same time, so that a step that comes meanwhile only moves the
+/// end. The time is that of the frames.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WheelState {
+    pub(crate) target: ScrollTarget,
+    pub(crate) end: Point<f64>,
+    /// Where it is. The offset itself is rounded to pixels of the device.
+    pub(crate) position: Point<f64>,
+    /// The time of the last frame, in seconds.
+    pub(crate) at: Option<f64>,
+}
+
+/// Seconds in which a scroll by a wheel does all but a third of what is left:
+/// after 0.13 seconds one of 100 pixels is 5 from its end.
+const WHEEL_TIME: f64 = 0.045;
+/// What the first frame of it counts as.
+const FIRST_FRAME: f64 = 1.0 / 60.0;
 
 /// Cubic ease-in-out easing function, mapping a normalised time `t` in `[0, 1]`
 /// to an eased progress value in `[0, 1]`. Used to give smooth scrolls a natural
@@ -245,7 +266,10 @@ impl BaseDocument {
     /// ([`BaseDocument::scroll_to`]) differ only in the [`ScrollRequest`] they build.
     pub(crate) fn scroll(&mut self, request: ScrollRequest) -> bool {
         if request.interrupt_animation
-            && matches!(self.scroll_animation, ScrollAnimationState::ScrollTo(_))
+            && matches!(
+                self.scroll_animation,
+                ScrollAnimationState::ScrollTo(_) | ScrollAnimationState::Wheel(_)
+            )
         {
             self.scroll_animation = ScrollAnimationState::None;
         }
@@ -303,6 +327,86 @@ impl BaseDocument {
         }
 
         has_changed
+    }
+
+    /// Krate patch: scrolls by steps of a wheel, a part with every frame. The first
+    /// scroller from `anchor` up that can go there takes all of it.
+    pub(crate) fn scroll_by_wheel(&mut self, anchor: Option<NodeId>, by: Point<f64>) -> bool {
+        let mut next = Some(anchor.map_or(ScrollTarget::Viewport, ScrollTarget::Node));
+        while let Some(target) = next {
+            let target = self.canonical_scroll_target(target);
+            let scrolls_inside = match target {
+                ScrollTarget::Viewport => false,
+                ScrollTarget::Node(id) => self.nodes.get(id).is_some_and(|node| {
+                    node.subdoc().is_some()
+                        || node.element_data().is_some_and(|e| e.text_input_data().is_some())
+                }),
+            };
+            if scrolls_inside {
+                return self.scroll_chain_by(anchor, -by.x, -by.y);
+            }
+            let (current, min, max) = self.scroll_state(target, false);
+            let from = match &self.scroll_animation {
+                ScrollAnimationState::Wheel(wheel) if wheel.target == target => wheel.end,
+                _ => current,
+            };
+            let end = Point {
+                x: (from.x + by.x).clamp(min.x, max.x),
+                y: (from.y + by.y).clamp(min.y, max.y),
+            };
+            if end != from {
+                match &mut self.scroll_animation {
+                    ScrollAnimationState::Wheel(wheel) if wheel.target == target => wheel.end = end,
+                    other => {
+                        *other = ScrollAnimationState::Wheel(WheelState {
+                            target,
+                            end,
+                            position: current,
+                            at: None,
+                        });
+                    }
+                }
+                self.shell_provider.request_redraw();
+                return true;
+            }
+            let contains = self.contains_scroll(target);
+            if (contains.x || by.x == 0.0) && (contains.y || by.y == 0.0) {
+                return false;
+            }
+            next = self.next_scroller_in_chain(target);
+        }
+        false
+    }
+
+    /// Krate patch: the part of a scroll by a wheel that is due at `now`.
+    pub(crate) fn resolve_wheel_scroll(&mut self, now: f64) {
+        let ScrollAnimationState::Wheel(wheel) = &mut self.scroll_animation else {
+            return;
+        };
+        let passed = wheel.at.map_or(FIRST_FRAME, |at| (now - at).clamp(0.0, 0.1));
+        wheel.at = Some(now);
+        if passed <= 0.0 {
+            return;
+        }
+        let (target, end, current) = (wheel.target, wheel.end, wheel.position);
+        // What there is to scroll may have changed since.
+        let (_, min, max) = self.scroll_state(target, false);
+        let end = Point {
+            x: end.x.clamp(min.x, max.x),
+            y: end.y.clamp(min.y, max.y),
+        };
+        let left = (-passed / WHEEL_TIME).exp();
+        let mut to = Point {
+            x: end.x + (current.x - end.x) * left,
+            y: end.y + (current.y - end.y) * left,
+        };
+        if (to.x - end.x).abs() < 0.5 && (to.y - end.y).abs() < 0.5 {
+            to = end;
+            self.scroll_animation = ScrollAnimationState::None;
+        } else if let ScrollAnimationState::Wheel(wheel) = &mut self.scroll_animation {
+            wheel.position = to;
+        }
+        self.write_scroll_offset(target, to);
     }
 
     /// Scroll a node which scrolls content of its own rather than an overflow scrollport
@@ -838,7 +942,7 @@ impl BaseDocument {
                     self.scroll_animation = ScrollAnimationState::None;
                 }
             }
-            ScrollAnimationState::None => {
+            ScrollAnimationState::Wheel(_) | ScrollAnimationState::None => {
                 // Do nothing
             }
         }

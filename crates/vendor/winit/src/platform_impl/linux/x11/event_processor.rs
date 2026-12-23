@@ -1044,6 +1044,16 @@ impl EventProcessor {
         callback(&self.target, event);
     }
 
+    /// Krate patch: whether a device tells how far its wheel for this button turned.
+    fn has_scroll_axis(&self, device: xinput::DeviceId, button: i32) -> bool {
+        let devices = self.devices.borrow();
+        let axes = devices.get(&DeviceId(device)).map(|device| &device.scroll_axes);
+        axes.into_iter().flatten().any(|(_, info)| match info.orientation {
+            ScrollOrientation::Vertical => button <= 5,
+            ScrollOrientation::Horizontal => button >= 6,
+        })
+    }
+
     fn xinput2_button_input<T: 'static, F>(
         &self,
         event: &XIDeviceEvent,
@@ -1080,6 +1090,12 @@ impl EventProcessor {
             // those. In practice, even clicky scroll wheels appear to be reported by
             // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
             // special-case these button presses.
+            //
+            // Krate patch: a program that acts as the user (XTest: remote desktops, test tools)
+            // sends the press itself, and the server adds the motion of the axis.
+            4..=7 if self.has_scroll_axis(event.sourceid as xinput::DeviceId, event.detail) => {
+                return;
+            },
             4..=7 => WindowEvent::MouseWheel {
                 device_id,
                 delta: match event.detail {

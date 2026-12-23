@@ -97,6 +97,16 @@ pub(crate) fn handle_wheel(doc: &mut BaseDocument, _: NodeId, event: BlitzWheelE
         WheelAxes::Vertical => (0.0, scroll_y),
     };
 
+    // Krate patch
+    if doc.smooth_wheel && event.source == BlitzWheelSource::Wheel {
+        let by = crate::Point {
+            x: -scroll_x,
+            y: -scroll_y,
+        };
+        doc.scroll_by_wheel(doc.get_hover_node_id(), by);
+        return;
+    }
+
     let has_changed = doc.scroll_chain_by(doc.get_hover_node_id(), scroll_x, scroll_y);
     if has_changed {
         doc.shell_provider.request_redraw();
