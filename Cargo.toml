@@ -189,3 +189,4 @@ blitz-paint = { path = "crates/vendor/blitz-paint" }
 stylo_taffy = { path = "crates/vendor/stylo_taffy" }
 stylo = { path = "crates/vendor/stylo" }
 winit = { path = "crates/vendor/winit" }
+accesskit_atspi_common = { path = "crates/vendor/accesskit_atspi_common" }
