@@ -114,9 +114,15 @@ impl View {
                     w.show_cursor();
                 }
             }
-            Ask::TextInput => {
+            Ask::TextInput(caret) => {
                 if let Some(w) = window {
-                    w.os.text_input();
+                    let (area, scale) = (self.area.get(), w.os.scale());
+                    let place = |[x, y, width, height]: [f32; 4]| {
+                        let on = |v: f32| f64::from(v) * scale;
+                        let (left, top) = (f64::from(area.x), f64::from(area.y + w.top()));
+                        [left + on(x), top + on(y), on(width), on(height)]
+                    };
+                    w.os.text_input(caret.map(place));
                 }
             }
             Ask::Loaded => core.page_loaded(self.id),

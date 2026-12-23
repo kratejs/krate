@@ -71,7 +71,7 @@ pub struct ListEntry {
 
 impl ListEntry {
     /// The same as an item of a menu. The one with the mark is the choice.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn item(&self) -> MenuItem {
         MenuItem {
             kind: ItemKind::Radio,

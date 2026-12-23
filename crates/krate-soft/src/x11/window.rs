@@ -324,10 +324,10 @@ impl OsWindow for SoftWindow {
         self.window.set_cursor(icon);
     }
 
-    fn text_input(&self) {
+    fn text_input(&self, caret: Option<[f64; 4]>) {
         // The first call opens the input method. What it composes is not shown
         // yet, so that it is not allowed to: keys come as they are.
-        if !self.takes_text.replace(true) {
+        if caret.is_some() && !self.takes_text.replace(true) {
             self.window.set_ime_allowed(false);
         }
     }

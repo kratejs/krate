@@ -14,15 +14,27 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use accesskit::{ActionRequest, TreeUpdate};
 use bytes::Bytes;
 use krate_doc::tiles::Frame;
-use krate_doc::{Button, CursorIcon, Image};
-use krate_native_platform::chrome::{Edge, Feature};
+use krate_doc::{Button, CursorIcon, Image, KeyPress, Swipe};
+use krate_native_platform::badge::BadgeChange;
+use krate_native_platform::chrome::{
+    ActivationPolicy, ChromeChange, ChromeState, Edge, Feature, Look, ShareItems,
+};
 use krate_native_platform::clipboard::Entry;
-use krate_native_platform::dialog::{Answer, Chosen, FileDialog};
+use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use krate_native_platform::layout::Rect;
+use krate_native_platform::menu::{ListEntry, MenuItem, PageCommand};
+use krate_native_platform::page::ZoomKey;
+use krate_native_platform::power::{Awake, Sample};
 use krate_native_platform::screen::Display;
-use krate_native_platform::{Options, Result, WindowCommand, WindowRef, WindowState, probe};
+use krate_native_platform::shortcut::Shortcut;
+use krate_native_platform::theme::{Appearance, Source};
+use krate_native_platform::tray::TrayIcon;
+use krate_native_platform::{
+    Error, Event, Options, Result, WindowCommand, WindowRef, WindowState, probe,
+};
 
 /// Makes [`Toolkit::wait`] return and the loop call [`App::turn`]. Any thread
 /// may call it.
@@ -59,6 +71,13 @@ pub trait App {
     /// Input for a surface, by its number.
     fn surface(&self, surface: u64, event: SurfaceEvent);
     fn displays_changed(&self);
+    /// What the system tells of the machine or the app, and not of a window.
+    fn system(&self, _: Event) {}
+    /// Shows a key to the page with the keyboard before the menus of the system
+    /// get it. True when a listener of the page took it.
+    fn key_first(&self, _: WindowRef, _: &KeyPress) -> bool {
+        false
+    }
 }
 
 /// Modifier keys, as the `MOD_` bits of `krate_doc`.
@@ -100,6 +119,10 @@ pub enum WindowEvent {
         lines: bool,
         mods: Mods,
     },
+    /// Scrolling by a system that knows of fingers, in pixels of the device.
+    Swipe(Swipe, Mods),
+    /// Two fingers on a trackpad moved apart by this part of their distance.
+    Pinch(f64, Mods),
     /// The name of the key is that of the DOM.
     KeyDown {
         key: String,
@@ -110,11 +133,44 @@ pub enum WindowEvent {
         key: String,
         mods: Mods,
     },
+    /// A key went down, from a system that tells more of it than its name.
+    Press(KeyPress),
+    Release(KeyPress),
+    /// What the system does for a key that a page has seen already: commands of
+    /// its key bindings, such as `moveWordLeft:`.
+    Commands(Vec<String>),
+    /// An item of a menu of the system, for what has the keyboard.
+    Edit(PageCommand),
+    Zoom(ZoomKey),
+    /// The sheet of the window has gone.
+    SheetEnded,
+    /// The button for a new tab.
+    NewTab,
     /// Files of another program. The place is not always known.
     Drop {
         paths: Vec<PathBuf>,
         at: Option<(f64, f64)>,
     },
+    /// What an input method does to the text field that has the focus. The window
+    /// tells nothing of the kind while [`OsWindow::text_input`] said there is none.
+    Ime(Ime),
+    /// An assistive technology began to listen to the window, or none does any
+    /// more. After `true` the renderer calls [`OsWindow::access`], first with all
+    /// of the tree and then with what changed.
+    Access(bool),
+    /// What an assistive technology asks for.
+    AccessAction(ActionRequest),
+}
+
+/// An input method at work.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ime {
+    /// The text that is composed now, and what of it the input method marks or
+    /// where its caret is, in bytes. An empty text ends the composition without
+    /// a result.
+    Preedit(String, Option<(usize, usize)>),
+    /// The result, which takes the place of what was composed.
+    Commit(String),
 }
 
 /// Input for a surface. Positions are those on the screen, because the pointer
@@ -131,6 +187,17 @@ pub enum SurfaceEvent {
     Key(String, Mods),
     /// The close button of a dialog.
     Close,
+}
+
+/// For the adapter of AccessKit that the window has.
+#[derive(Debug, Clone)]
+pub struct Access {
+    /// The positions are pixels of the device from the corner of the content.
+    pub update: TreeUpdate,
+    /// Whether the keyboard is in the window or in a menu or dialog of it, whose
+    /// parts are in the tree of the window. The adapter is told this instead of
+    /// the focus the system reports.
+    pub focused: bool,
 }
 
 /// How a new window is.
@@ -211,8 +278,78 @@ pub trait Toolkit {
         answer: Answer<Chosen>,
     );
 
+    // What only some systems have, or do through their windows. The methods are
+    // those of `Native`.
+
+    /// Menus of the system. Without them the renderer draws its own.
+    fn menus(&self) -> Option<&dyn SystemMenus> {
+        None
+    }
+    /// Messages of the system. Without them the renderer draws its own.
+    fn dialogs(&self) -> Option<&dyn SystemDialogs> {
+        None
+    }
+    fn app_features(&self) -> &'static [Feature] {
+        &[]
+    }
+    fn appearance(&self) -> Result<Appearance> {
+        Err(Error::Unsupported("the theme of the system".into()))
+    }
+    /// Dresses every window, also those that come later.
+    fn set_theme(&self, _: Source) {}
+    fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
+        Err(Error::Unsupported("a tray icon".into()))
+    }
+    fn change_badge(&self, _: &BadgeChange) -> Result<()> {
+        Err(Error::Unsupported("a badge on the app icon".into()))
+    }
+    fn set_activation_policy(&self, _: ActivationPolicy) -> Result<()> {
+        Err(Feature::Dock.missing())
+    }
+    fn take_shortcut(&self, _name: &str, _: &Shortcut) -> Result<()> {
+        Err(Error::Unsupported("a global shortcut".into()))
+    }
+    fn give_shortcut(&self, _name: &str) {}
+    fn power(&self) -> Result<Sample> {
+        Err(Error::Unsupported("power information".into()))
+    }
+    fn stay_awake(&self, _reason: &str, _display: bool) -> Result<Awake> {
+        Err(Error::Unsupported("keeping the machine awake".into()))
+    }
+
     /// Ends the loop soon.
     fn quit(&self);
+}
+
+/// Hears which item of a menu was chosen, by its number in the order of the tree
+/// without separators and items that open a menu, and the mark it has now. It
+/// may hear it after the call that shows the menu has returned.
+pub type Picked = Box<dyn Fn(usize, bool)>;
+
+/// Menus the system shows. The keys of the bar come as [`App::system`] with
+/// `Event::Menu`, like its clicks.
+pub trait SystemMenus {
+    /// Shows the menus of the app, in the one bar there is.
+    fn set_bar(&self, items: &[MenuItem]) -> Result<()>;
+    /// Pops a menu up at a place in a window, in pixels of a page from the corner
+    /// of the content, or at the pointer. It may run an event loop meanwhile.
+    fn popup(
+        &self,
+        window: &dyn OsWindow,
+        items: &[MenuItem],
+        at: Option<(i32, i32)>,
+        picked: Picked,
+    );
+    /// The list of a select, over that. The number is that of the entry.
+    fn list(&self, window: &dyn OsWindow, entries: &[ListEntry], over: Rect, picked: Picked);
+}
+
+/// Messages the system shows.
+pub trait SystemDialogs {
+    fn message(&self, over: Option<&dyn OsWindow>, _: &MessageDialog, _: Answer<Pressed>);
+    /// The same for a page that waits: this runs an event loop until the user is
+    /// done. With a text it has a field for one, and gives what is in that.
+    fn ask(&self, _: &MessageDialog, text: Option<&str>) -> (Pressed, String);
 }
 
 /// A window. Dropping the last reference destroys it.
@@ -232,15 +369,45 @@ pub trait OsWindow {
     /// Where the content is on the screen.
     fn origin(&self) -> Option<(i32, i32)>;
     fn set_cursor(&self, icon: CursorIcon);
-    /// A text field of the window got the focus. What only text needs, such as an
-    /// input method, may be made ready now.
-    fn text_input(&self);
+    /// Whether keys go to a text field now, and where its caret is: x, y, width
+    /// and height from the corner of the content. Input methods work only
+    /// meanwhile and put their candidates there. Called when it changed.
+    fn text_input(&self, _caret: Option<[f64; 4]>) {}
+    /// The accessibility tree of the window, or changes of it. Only called after
+    /// [`WindowEvent::Access`] said that somebody listens.
+    fn access(&self, _access: Access) {}
     /// Asks for [`WindowEvent::Paint`]. Many of them come to one.
     fn redraw(&self);
     fn present(&self, scene: &Scene);
     /// Hands the pointer, whose button is down, to the system to move the window,
     /// or to resize it at an edge.
     fn drag(&self, edge: Option<Edge>) -> Result<()>;
+
+    // Chrome of the system. The methods are those of `Native`.
+
+    /// Makes a window that looks like `old` look like `new`.
+    fn set_look(&self, old: &Look, new: &Look) -> Result<()> {
+        if old.title_bar.is_custom() != new.title_bar.is_custom() {
+            self.set_decorated(!new.title_bar.is_custom());
+        }
+        Ok(())
+    }
+    /// Adds what only the system knows.
+    fn read_chrome(&self, _: &mut ChromeState) {}
+    /// Any change that has no method here.
+    fn change_chrome(&self, change: &ChromeChange) -> Result<()> {
+        Err(Error::Unsupported(format!("{change:?}")))
+    }
+    fn title_bar_double_click(&self) -> bool {
+        false
+    }
+    fn set_tabbing(&self, _id: &str, _mode: &str) {}
+    fn tabs(&self) -> Vec<WindowRef> {
+        Vec::new()
+    }
+    fn begin_sheet(&self, _child: WindowRef) {}
+    fn end_sheet(&self, _child: WindowRef) {}
+    fn share(&self, _: &ShareItems) {}
 }
 
 /// A menu, a list or a dialog. Dropping it takes it away.

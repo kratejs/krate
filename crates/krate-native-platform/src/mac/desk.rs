@@ -22,8 +22,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{
-    NSArray, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSProcessInfo, NSString, NSURL,
+    NSArray, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo,
+    NSString, NSURL,
 };
 
 pub use super::chrome::FEATURES;
@@ -32,8 +32,8 @@ pub use super::drops::{dropped, take_files};
 pub use super::menus::{Chosen, Menus};
 pub use super::system::{appearance, displays, power, set_theme, stay_awake};
 pub use super::window::{Frame, MacWindow, id_of, main_height, native_rect};
-pub use super::{clipboard, press::Press};
 use super::{badge, shortcut, system, tray};
+pub use super::{clipboard, press::Press};
 use crate::macmenu::{Top, of_webview, standard};
 use crate::page::ZoomKey;
 use crate::power::PowerEvent;

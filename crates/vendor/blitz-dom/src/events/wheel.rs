@@ -97,6 +97,11 @@ pub(crate) fn handle_wheel(doc: &mut BaseDocument, _: NodeId, event: BlitzWheelE
         WheelAxes::Vertical => (0.0, scroll_y),
     };
 
+    // Krate patch: a pinch is told as a wheel, and scrolls nothing.
+    if doc.wheel_rests {
+        return;
+    }
+
     // Krate patch
     if doc.smooth_wheel && event.source == BlitzWheelSource::Wheel {
         let by = crate::Point {

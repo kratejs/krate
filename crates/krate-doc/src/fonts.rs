@@ -110,6 +110,36 @@ pub struct Resolver {
     aliases: HashMap<String, String>,
 }
 
+/// The fonts of macOS for the families `ui-*`, which CoreText does not tell by
+/// these names, the best first. Those with a dot are hidden from lists of fonts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAC_UI: [(GenericFamily, &[&str]); 4] = [
+    (
+        GenericFamily::UiSansSerif,
+        &["System Font", ".SF NS", "Helvetica Neue"],
+    ),
+    (GenericFamily::UiSerif, &[".New York", "New York", "Times"]),
+    (
+        GenericFamily::UiMonospace,
+        &[".SF NS Mono", "SF Mono", "Menlo"],
+    ),
+    (
+        GenericFamily::UiRounded,
+        &[".SF NS Rounded", "System Font", ".SF NS"],
+    ),
+];
+
+/// Sets generic families to the first font of each list that is there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn name_generics(c: &mut Collection, all: &[(GenericFamily, &[&str])]) {
+    for (generic, names) in all {
+        let found = names.iter().find_map(|name| c.family_id(name));
+        if let Some(id) = found {
+            c.set_generic_families(*generic, std::iter::once(id));
+        }
+    }
+}
+
 pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
     let mut ctx = FontContext {
         source_cache: SourceCache::new_shared(),
@@ -121,6 +151,10 @@ pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
     let c = &mut ctx.collection;
     // List markers are drawn with this font.
     c.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
+    #[cfg(target_os = "macos")]
+    if config.system {
+        name_generics(c, &MAC_UI);
+    }
     if !config.paths.is_empty() {
         c.load_fonts_from_paths(&config.paths);
     }
@@ -212,5 +246,27 @@ fn fontique_generic(generic: GenericFontFamily) -> GenericFamily {
         GenericFontFamily::Fantasy => GenericFamily::Fantasy,
         GenericFontFamily::SystemUi => GenericFamily::SystemUi,
         GenericFontFamily::None | GenericFontFamily::SansSerif => GenericFamily::SansSerif,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generic_family_is_the_first_font_there_is() {
+        let config = FontConfig {
+            system: false,
+            ..FontConfig::default()
+        };
+        let (mut ctx, _) = build(&config);
+        let c = &mut ctx.collection;
+        let own = c.family_names().next().expect("the font of bullets").to_owned();
+        let ui = GenericFamily::UiMonospace;
+        name_generics(c, &[(ui, &["Nowhere", &own])]);
+        assert_eq!(generic_name(c, ui).as_deref(), Some(&*own));
+        name_generics(c, &[(ui, &["Nowhere"])]);
+        assert_eq!(generic_name(c, ui).as_deref(), Some(&*own), "it stays");
+        assert_eq!(generic_name(c, GenericFamily::UiSerif), None);
     }
 }

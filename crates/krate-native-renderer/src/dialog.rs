@@ -187,6 +187,13 @@ fn open(window: Option<&Rc<Win>>, spec: &Spec<'_>, waiting: Waiting) -> Result<u
 
 /// Shows a dialog of the app.
 pub fn show(parent: Option<Rc<Win>>, dialog: &MessageDialog, answer: Answer<Pressed>) {
+    if let Some(core) = core()
+        && let Some(system) = core.native.toolkit.dialogs()
+    {
+        let over = parent.as_ref().filter(|w| !w.offscreen).map(|w| &*w.os);
+        system.message(over, dialog, answer);
+        return;
+    }
     // One without a parent still belongs to the app.
     let parent = parent.or_else(|| core()?.native.any_window());
     let spec = Spec {
@@ -222,6 +229,20 @@ pub fn of_page(view: ViewRef, kind: u8, message: &str, text: &str) -> Option<(bo
         return None;
     }
     let button = |b: &str| b.to_owned();
+    if let Some(system) = app.native.toolkit.dialogs() {
+        let mut buttons = vec![button("OK")];
+        if kind != 0 {
+            buttons.push(button("Cancel"));
+        }
+        let dialog = MessageDialog {
+            kind: MessageKind::Info,
+            message: message.to_owned(),
+            buttons,
+            ..MessageDialog::default()
+        };
+        let (pressed, text) = system.ask(&dialog, (kind == 2).then_some(text));
+        return Some((kind == 0 || pressed == Some(0), text));
+    }
     let spec = Spec {
         kind: if kind == 0 {
             MessageKind::Info

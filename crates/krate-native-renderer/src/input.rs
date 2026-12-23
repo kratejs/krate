@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use krate_doc::{Button, CursorIcon};
+use krate_doc::{Button, CursorIcon, KeyPress};
 use krate_native_platform::backend::Client;
 use krate_native_platform::layout::{Axis, Rect};
 use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
@@ -270,6 +270,20 @@ impl Win {
         }
     }
 
+    /// Shows a key to the page with the keyboard. True when that took it. A page
+    /// that is busy hears it later, and has not taken it.
+    pub fn key_first(&self, press: &KeyPress) -> bool {
+        if dialog::blocks(self.id) {
+            return false;
+        }
+        let taken = Rc::new(Cell::new(false));
+        if let Some(view) = self.focused() {
+            let (press, taken) = (press.clone(), taken.clone());
+            view.with(move |p| taken.set(p.key_heard(&press)));
+        }
+        taken.get()
+    }
+
     pub fn event(self: &Rc<Self>, event: WindowEvent) {
         let Some(core) = core() else { return };
         // A dialog of the window has all of the input.
@@ -308,6 +322,14 @@ impl Win {
                     view.with(move |p| p.key_up(&key, mods));
                 }
             }
+            WindowEvent::Release(press) => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.key_release(&press));
+                }
+            }
+            WindowEvent::Access(_) | WindowEvent::AccessAction(_) => {}
+            WindowEvent::SheetEnded => core.sheet_ended(self.id),
+            WindowEvent::NewTab => core.new_tab(self.id),
             _ if blocked => {}
             WindowEvent::Down { button, mods } => self.down(button, mods),
             WindowEvent::History(by) => {
@@ -328,6 +350,21 @@ impl Win {
                     view.with(move |p| p.wheel((x, y), (dx / k, dy / k), lines, mods));
                 }
             }
+            WindowEvent::Swipe(mut swipe, mods) => {
+                let (x, y) = self.pointer.get();
+                if let Target::View(view, x, y) = self.target(x, y) {
+                    let scale = self.os.scale();
+                    swipe.dx /= scale;
+                    swipe.dy /= scale;
+                    view.with(move |p| p.swipe((x, y), swipe, mods));
+                }
+            }
+            WindowEvent::Pinch(by, mods) => {
+                let (x, y) = self.pointer.get();
+                if let Target::View(view, x, y) = self.target(x, y) {
+                    view.with(move |p| p.pinch((x, y), by, mods));
+                }
+            }
             WindowEvent::KeyDown { key, mods, repeat } => {
                 // The keys of the menu bar come before the page.
                 if !repeat && popup::bar_key(self, &key, mods) {
@@ -337,7 +374,31 @@ impl Win {
                     view.with(move |p| p.key_down(&key, mods, repeat));
                 }
             }
+            WindowEvent::Press(press) => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.key_press(&press));
+                }
+            }
+            WindowEvent::Commands(commands) => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.key_commands(&commands));
+                }
+            }
+            WindowEvent::Edit(command) => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.command(&command));
+                }
+            }
+            WindowEvent::Zoom(key) => {
+                let focus = self.focused().map(|v| v.id);
+                core.zoom_key(self.id, key, |_, v| Some(v.id) == focus);
+            }
             WindowEvent::Drop { paths, at } => self.dropped(paths, at),
+            WindowEvent::Ime(ime) => {
+                if let Some(view) = self.focused() {
+                    view.with(move |p| p.ime(&ime));
+                }
+            }
         }
     }
 

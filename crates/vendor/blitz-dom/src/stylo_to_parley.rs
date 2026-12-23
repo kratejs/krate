@@ -75,6 +75,20 @@ pub(crate) fn fallback_font_family(
     (!names_generic).then_some(parley::GenericFamily::Serif)
 }
 
+/// Krate patch: the generic families of css-fonts-4 that Stylo takes for names of
+/// families. Which fonts they are is up to the font context. One without any is
+/// passed over, like the name of a font that is not there.
+fn ui_font_family(name: &str) -> Option<parley::GenericFamily> {
+    const NAMES: [(&str, parley::GenericFamily); 4] = [
+        ("ui-serif", parley::GenericFamily::UiSerif),
+        ("ui-sans-serif", parley::GenericFamily::UiSansSerif),
+        ("ui-monospace", parley::GenericFamily::UiMonospace),
+        ("ui-rounded", parley::GenericFamily::UiRounded),
+    ];
+    let known = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+    known.map(|(_, generic)| *generic)
+}
+
 pub(crate) fn query_font_family(input: &stylo::SingleFontFamily) -> parley::QueryFamily<'_> {
     match input {
         stylo::SingleFontFamily::FamilyName(name) => {
@@ -89,6 +103,10 @@ pub(crate) fn query_font_family(input: &stylo::SingleFontFamily) -> parley::Quer
                 #[cfg(target_os = "macos")]
                 if name == "BlinkMacSystemFont" {
                     break 'ret parley::QueryFamily::Generic(parley::GenericFamily::SystemUi);
+                }
+
+                if let Some(generic) = ui_font_family(name) {
+                    break 'ret parley::QueryFamily::Generic(generic);
                 }
 
                 break 'ret parley::QueryFamily::Named(name);
@@ -505,6 +523,10 @@ pub(crate) fn style(
                         break 'ret parley::FontFamilyName::Generic(
                             parley::GenericFamily::SystemUi,
                         );
+                    }
+
+                    if let Some(generic) = ui_font_family(name) {
+                        break 'ret parley::FontFamilyName::Generic(generic);
                     }
 
                     break 'ret parley::FontFamilyName::Named(Cow::Owned(name.to_string()));

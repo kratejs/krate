@@ -72,6 +72,64 @@ fn code_for(key: &str) -> Code {
     Code::from_str(&guess).unwrap_or(Code::Unidentified)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipePhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeSource {
+    Wheel,
+    Fingers,
+    /// The system goes on after the fingers have lifted.
+    Momentum,
+}
+
+/// Scrolling as a system tells it that knows of fingers: by pixels, positive to
+/// the right and down the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swipe {
+    pub dx: f64,
+    pub dy: f64,
+    pub source: SwipeSource,
+    pub phase: SwipePhase,
+}
+
+/// A key as a system tells it that knows more than its name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyPress {
+    /// The DOM `key` value.
+    pub key: String,
+    /// The DOM `code` value. Empty when it is not known.
+    pub code: &'static str,
+    /// The DOM `location` value.
+    pub location: u32,
+    pub mods: u32,
+    pub repeat: bool,
+    /// What the key does in a text field, as commands of the key bindings of
+    /// macOS such as `moveWordLeft:`. `None` leaves it to the document.
+    pub commands: Option<Vec<String>>,
+}
+
+impl KeyPress {
+    fn event(&self, state: KeyState) -> BlitzKeyEvent {
+        let mut event = key_event(&self.key, self.mods, state, self.repeat);
+        if let Ok(code) = Code::from_str(self.code) {
+            event.code = code;
+        }
+        event.location = match self.location {
+            1 => Location::Left,
+            2 => Location::Right,
+            3 => Location::Numpad,
+            _ => Location::Standard,
+        };
+        event
+    }
+}
+
 fn key_event(key: &str, mods: u32, state: KeyState, repeat: bool) -> BlitzKeyEvent {
     let parsed = match NamedKey::from_str(key) {
         Ok(named) => Key::Named(named),
@@ -387,24 +445,65 @@ impl Doc {
         precise: bool,
         mods: u32,
     ) {
-        if self.pointer != Some((x, y)) {
-            self.pointer_move(x, y, mods);
-        }
-        let pointer = self.pointer(x, y, Button::Main, mods);
         // The engine's delta says how the content moves.
         let delta = if lines {
             BlitzWheelDelta::Lines(-dx, -dy)
         } else {
             BlitzWheelDelta::Pixels(-dx, -dy)
         };
+        let source = if precise {
+            BlitzWheelSource::Unknown
+        } else {
+            BlitzWheelSource::Wheel
+        };
+        self.roll((x, y), delta, (source, BlitzWheelPhase::Moved), mods);
+    }
+
+    /// Scrolling by a system that tells of fingers and of the momentum they
+    /// leave. A gesture that is mostly along an axis scrolls along that alone.
+    pub fn swipe(&mut self, x: f32, y: f32, swipe: &Swipe, mods: u32) {
+        let source = match swipe.source {
+            SwipeSource::Wheel => BlitzWheelSource::Wheel,
+            SwipeSource::Fingers => BlitzWheelSource::Finger,
+            SwipeSource::Momentum => BlitzWheelSource::Momentum,
+        };
+        let phase = match swipe.phase {
+            SwipePhase::Began => BlitzWheelPhase::Started,
+            SwipePhase::Moved => BlitzWheelPhase::Moved,
+            SwipePhase::Ended => BlitzWheelPhase::Ended,
+            SwipePhase::Cancelled => BlitzWheelPhase::Cancelled,
+        };
+        let delta = BlitzWheelDelta::Pixels(-swipe.dx, -swipe.dy);
+        self.roll((x, y), delta, (source, phase), mods);
+    }
+
+    /// Two fingers moved apart by a part of their distance, or together when it is
+    /// negative. The page hears what Chromium tells of it: a wheel with Control
+    /// held. Nothing scrolls.
+    pub fn pinch(&mut self, x: f32, y: f32, by: f64, mods: u32) {
+        let up = 100.0 * by.max(-0.99).ln_1p();
+        self.doc.set_wheel_scrolls(false);
+        let delta = BlitzWheelDelta::Pixels(0.0, up);
+        let kind = (BlitzWheelSource::Wheel, BlitzWheelPhase::Moved);
+        self.roll((x, y), delta, kind, mods | MOD_CTRL);
+        self.doc.set_wheel_scrolls(true);
+    }
+
+    fn roll(
+        &mut self,
+        (x, y): (f32, f32),
+        delta: BlitzWheelDelta,
+        (source, phase): (BlitzWheelSource, BlitzWheelPhase),
+        mods: u32,
+    ) {
+        if self.pointer != Some((x, y)) {
+            self.pointer_move(x, y, mods);
+        }
+        let pointer = self.pointer(x, y, Button::Main, mods);
         let event = BlitzWheelEvent {
             delta,
-            phase: BlitzWheelPhase::Moved,
-            source: if precise {
-                BlitzWheelSource::Unknown
-            } else {
-                BlitzWheelSource::Wheel
-            },
+            phase,
+            source,
             coords: pointer.coords,
             buttons: pointer.buttons,
             mods: pointer.mods,
@@ -421,8 +520,44 @@ impl Doc {
     /// `ArrowLeft`, `a`, ... Returns whether a listener prevented the
     /// default action.
     pub fn key_down(&mut self, key: &str, mods: u32, repeat: bool) -> bool {
+        self.key_press(&KeyPress {
+            key: key.to_owned(),
+            mods,
+            repeat,
+            ..KeyPress::default()
+        })
+    }
+
+    /// The same with all a system knows of the key.
+    pub fn key_press(&mut self, press: &KeyPress) -> bool {
+        let (key, mods) = (&*press.key, press.mods);
+        let event = press.event(KeyState::Pressed);
+        let commands = press.commands.as_ref();
+        let commands = commands.map(|c| c.iter().map(|c| c.as_str().into()).collect());
+        self.doc.set_key_commands(commands);
+        let prevented = self.press(event, key, mods);
+        self.doc.set_key_commands(None);
+        prevented
+    }
+
+    /// Shows a key to the listeners alone. True when one of them prevented what it
+    /// does; that is not done here in any case.
+    pub fn key_heard(&mut self, press: &KeyPress) -> bool {
         self.outcome.keydown_prevented.set(false);
-        let event = key_event(key, mods, KeyState::Pressed, repeat);
+        self.doc.set_key_commands(Some(Vec::new()));
+        self.ui_event(UiEvent::KeyDown(press.event(KeyState::Pressed)));
+        self.doc.set_key_commands(None);
+        self.outcome.keydown_prevented.get()
+    }
+
+    /// Does what a command of the key bindings of macOS says in the text field
+    /// with the focus.
+    pub fn key_command(&mut self, command: &str) {
+        self.ui_event(UiEvent::AppleStandardKeybinding(command.into()));
+    }
+
+    fn press(&mut self, event: BlitzKeyEvent, key: &str, mods: u32) -> bool {
+        self.outcome.keydown_prevented.set(false);
         let named = match &event.key {
             Key::Named(named) => Some(*named),
             Key::Character(_) => None,
@@ -471,6 +606,10 @@ impl Doc {
     pub fn key_up(&mut self, key: &str, mods: u32) {
         let event = key_event(key, mods, KeyState::Released, false);
         self.ui_event(UiEvent::KeyUp(event));
+    }
+
+    pub fn key_release(&mut self, press: &KeyPress) {
+        self.ui_event(UiEvent::KeyUp(press.event(KeyState::Released)));
     }
 
     /// Text from the keyboard or an input method, inserted into the

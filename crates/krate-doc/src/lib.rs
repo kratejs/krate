@@ -38,7 +38,7 @@ pub use events::{
 };
 pub use find::{occurrences, FindOptions, Found};
 pub use fonts::{FontConfig, Generic};
-pub use input::{dom_click_event, focusable, Button};
+pub use input::{dom_click_event, focusable, Button, KeyPress, Swipe, SwipePhase, SwipeSource};
 pub use markers::{Marker, MarkerKind, Markers};
 pub use net::{DirProvider, NetLog, Source, ORIGIN};
 pub use ops::{ClassMode, RangeMode};

@@ -71,6 +71,44 @@ pub fn items(of: &[MenuItem]) -> Vec<Item> {
         .collect()
 }
 
+/// The same for a menu of the system, which tells a choice by its number: see
+/// [`nth`].
+pub fn for_system(items: &[Item]) -> Vec<MenuItem> {
+    items
+        .iter()
+        .map(|i| MenuItem {
+            id: String::new(),
+            label: i.label.clone(),
+            kind: i.kind,
+            accelerator: i.accelerator.clone(),
+            disabled: i.disabled,
+            checked: i.checked,
+            submenu: for_system(&i.children),
+        })
+        .collect()
+}
+
+/// The item with a number, which counts what can be chosen in the order of the
+/// tree.
+pub fn nth(items: &[Item], number: usize) -> Option<&Item> {
+    fn find<'a>(items: &'a [Item], left: &mut usize) -> Option<&'a Item> {
+        for item in items {
+            match item.kind {
+                ItemKind::Separator => {}
+                ItemKind::Submenu => {
+                    if let Some(found) = find(&item.children, left) {
+                        return Some(found);
+                    }
+                }
+                _ if *left == 0 => return Some(item),
+                _ => *left -= 1,
+            }
+        }
+        None
+    }
+    find(items, &mut { number })
+}
+
 /// Changes the marks after the item at a path was chosen. The radio items next to
 /// each other are one group.
 pub fn mark(items: &mut [Item], path: &[usize], checked: bool) {
@@ -262,6 +300,20 @@ mod tests {
         ] {
             assert_eq!(accelerator_label(text), want);
         }
+    }
+
+    #[test]
+    fn a_number_finds_its_item_as_the_system_counts() {
+        let menu = read(
+            r#"[{"id":"a"},{"kind":3},{"submenu":[{"id":"b","disabled":true},{"submenu":[{"id":"c"}]}]},{"id":"d","kind":1}]"#,
+        );
+        let id = |n| nth(&menu, n).map(|i| i.action.clone());
+        let ids: Vec<_> = (0..5).map(id).collect();
+        let want = ["a", "b", "c", "d"].map(|i| Some(Action::App(i.into())));
+        assert_eq!((&ids[..4], &ids[4]), (&want[..], &None));
+        let system = for_system(&menu);
+        assert_eq!(system[2].submenu[1].submenu.len(), 1);
+        assert!(system[2].is_submenu() && system[2].submenu[0].disabled);
     }
 
     #[test]

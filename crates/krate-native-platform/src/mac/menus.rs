@@ -319,7 +319,13 @@ impl Menus {
         items: &[MenuItem],
         at: Option<(i32, i32)>,
     ) {
-        self.show(mtm, Target::new(mtm, items, Some(id)), &window.content, items, at);
+        self.show(
+            mtm,
+            Target::new(mtm, items, Some(id)),
+            &window.content,
+            items,
+            at,
+        );
     }
 
     /// The same with somebody who hears the choice. It may come after this has

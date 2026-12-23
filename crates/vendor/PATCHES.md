@@ -704,6 +704,37 @@ cover it.
   looked for it, also those that a layout read of a script asks for, so that a
   script that scrolls and reads in turns restyled the hover each time. The next
   resolve of a frame does it now, as in browsers.
+### 37. Key bindings of macOS
+
+- What: `blitz-dom` `events/keyboard.rs` (`set_key_commands`,
+  `apply_key_command`), `node/text.rs` (`apply_apple_standard_keybinding`),
+  `document.rs` (one field).
+- A window can say what the next key does in a text field, as the commands
+  AppKit gives for it. They take the place of the usual action of the key and
+  only run when no listener of the page prevents it. Without them nothing
+  changes.
+- Fixed in the commands: `moveToLeftEndOfLine:` went to the start of the text,
+  `moveToEndOfDocumentAndModifySelection:` did not select, `yank:` cut the
+  selection where it has to put back what Control and K deleted, and a line
+  break got into a field of one line.
+- Test: `system.rs` of `../krate-native-renderer/tests/it`.
+- Upstreamable: the fixes yes, the hook as a field of the key event.
+
+### 38. Wheel events that do not scroll
+
+- What: `blitz-dom` `events/wheel.rs`, `events/keyboard.rs`
+  (`set_wheel_scrolls`), `document.rs` (one field).
+- Why: a pinch on a trackpad is told to the page as a wheel with Control held,
+  as Chromium does, and must not scroll.
+- Test: `a_swipe_keeps_its_axis_and_a_pinch_scrolls_nothing`.
+- Upstreamable: no; upstream would add an event for the pinch.
+
+### 39. `ui-serif`, `ui-sans-serif`, `ui-monospace` and `ui-rounded`
+
+- What: `blitz-dom` `stylo_to_parley.rs` (`ui_font_family`).
+- Stylo knows none of these generic families and takes them for names. They are
+  those of Parley now, whose fonts `../krate-doc/src/fonts.rs` sets on macOS.
+  Elsewhere they have none and are passed over, as before.
 - Upstreamable: yes.
 
 ## winit

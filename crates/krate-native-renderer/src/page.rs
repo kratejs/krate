@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
-    Button, CursorIcon, Doc, EditCommand, FontConfig, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
-    NodeId, Scheme,
+    Button, CursorIcon, Doc, EditCommand, FontConfig, KeyPress, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
+    NodeId, Scheme, Swipe,
 };
 use krate_native_platform::dialog::Answer;
 use krate_native_platform::menu::PageCommand;
@@ -17,6 +17,7 @@ use krate_native_platform::page::{MAX_ZOOM, MIN_ZOOM, ZoomKey};
 use krate_native_platform::{Error, Queried, Result};
 
 use crate::net::{Loaded, PageNet, Wish, inside};
+use crate::window::Ime;
 use crate::script::{Embed, Evaluation, LocalStore, Navigation, Session};
 
 /// How far an arrow key scrolls.
@@ -35,8 +36,9 @@ fn wheel_step(length: u32) -> f64 {
 pub enum Ask {
     Redraw,
     Cursor(CursorIcon),
-    /// A text field has the focus.
-    TextInput,
+    /// Where the caret of the text field with the focus is in the view, if there is
+    /// such a one.
+    TextInput(Option<[f32; 4]>),
     /// A document took the place of the one before.
     Loaded,
     /// Loads an address of the app, under this number.
@@ -94,6 +96,8 @@ pub struct Page {
     /// What the last frame shows, when skipped ones are verified.
     shown: u64,
     asks: Vec<Ask>,
+    /// That of the text field with the focus, in the viewport.
+    caret: Option<[f32; 4]>,
     queries: Vec<(Evaluation, Asked)>,
 }
 
@@ -138,6 +142,7 @@ impl Page {
             dirty: true,
             shown: 0,
             asks: Vec::new(),
+            caret: None,
             queries: Vec::new(),
         }
     }
@@ -498,8 +503,17 @@ impl Page {
         if let Some(icon) = effects.cursor {
             self.ask(Ask::Cursor(icon));
         }
-        if effects.ime_enabled == Some(true) {
-            self.ask(Ask::TextInput);
+        if effects.ime_enabled.is_some() || effects.ime_area.is_some() {
+            if let Some(on) = effects.ime_enabled {
+                self.caret = on.then(|| self.caret.unwrap_or_default());
+            }
+            if let Some(caret) = &mut self.caret {
+                *caret = effects.ime_area.unwrap_or(*caret);
+            }
+            let k = self.zoom;
+            let caret = self.caret.map(|c| c.map(|v| v * k));
+            self.asks.retain(|a| !matches!(a, Ask::TextInput(_)));
+            self.ask(Ask::TextInput(caret));
         }
         for select in effects.select_changed {
             self.select_changed(select);
@@ -578,17 +592,105 @@ impl Page {
         self.after_input();
     }
 
+    pub fn swipe(&mut self, at: (f32, f32), mut swipe: Swipe, mods: u32) {
+        let (x, y) = (self.css(at.0), self.css(at.1));
+        swipe.dx /= f64::from(self.zoom);
+        swipe.dy /= f64::from(self.zoom);
+        if let Some(doc) = &mut self.doc {
+            doc.swipe(x, y, &swipe, mods);
+        }
+        self.after_input();
+    }
+
+    pub fn pinch(&mut self, at: (f32, f32), by: f64, mods: u32) {
+        let (x, y) = (self.css(at.0), self.css(at.1));
+        if let Some(doc) = &mut self.doc {
+            doc.pinch(x, y, by, mods);
+        }
+        self.after_input();
+    }
+
     pub fn key_down(&mut self, key: &str, mods: u32, repeat: bool) {
         if mods == MOD_ALT && matches!(key, "ArrowLeft" | "ArrowRight") {
             self.go(if key == "ArrowLeft" { -1 } else { 1 });
             return;
         }
+        self.key_press(&KeyPress {
+            key: key.to_owned(),
+            mods,
+            repeat,
+            ..KeyPress::default()
+        });
+    }
+
+    /// A key of a system whose key bindings come with it.
+    pub fn key_press(&mut self, press: &KeyPress) {
         let Some(doc) = &mut self.doc else { return };
-        let prevented = doc.key_down(key, mods, repeat);
-        if !prevented {
-            self.default_key(key, mods);
+        if !doc.key_press(press) {
+            if !doc.focus_takes_text() {
+                for command in press.commands.iter().flatten() {
+                    self.scroll_command(command);
+                }
+            }
+            self.default_key(&press.key, press.mods);
         }
         self.after_input();
+    }
+
+    /// An input method composes in the text field with the focus.
+    pub fn ime(&mut self, ime: &Ime) {
+        if let Some(doc) = self.doc.as_mut().filter(|d| d.focus_takes_text()) {
+            match ime {
+                Ime::Preedit(text, marked) => doc.compose(text, *marked),
+                Ime::Commit(text) => doc.insert_text(text),
+            }
+        }
+        self.after_input();
+    }
+
+    /// Shows a key to the page alone. True when that took it.
+    pub fn key_heard(&mut self, press: &KeyPress) -> bool {
+        let taken = self.doc.as_mut().is_some_and(|doc| doc.key_heard(press));
+        self.after_input();
+        taken
+    }
+
+    pub fn key_release(&mut self, press: &KeyPress) {
+        if let Some(doc) = &mut self.doc {
+            doc.key_release(press);
+        }
+        self.after_input();
+    }
+
+    /// Does what the system says a key is for: in the text field with the
+    /// keyboard, or else with the page.
+    pub fn key_commands(&mut self, commands: &[String]) {
+        for command in commands {
+            let Some(doc) = &mut self.doc else { return };
+            if doc.focus_takes_text() {
+                doc.key_command(command);
+            } else {
+                self.scroll_command(command);
+            }
+        }
+        self.after_input();
+    }
+
+    fn scroll_command(&mut self, command: &str) {
+        let Some(doc) = &mut self.doc else { return };
+        let (x, y) = doc.viewport_scroll();
+        let screen = (f64::from(doc.viewport().1) - OVERLAP).max(OVERLAP);
+        let to = match command {
+            "moveToBeginningOfDocument:" => 0.0,
+            "moveToEndOfDocument:" => f64::from(doc.page_size().1),
+            // What Option and an arrow do.
+            "moveToBeginningOfParagraph:" => y - screen,
+            "moveToEndOfParagraph:" => y + screen,
+            // The key itself does the rest.
+            _ => return,
+        };
+        doc.scroll_viewport_to(x, to);
+        doc.request_redraw();
     }
 
     fn default_key(&mut self, key: &str, mods: u32) {

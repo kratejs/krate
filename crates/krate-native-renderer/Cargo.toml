@@ -17,6 +17,8 @@ default = ["script"]
 script = ["dep:krate-script"]
 
 [dependencies]
+# The accessibility tree as data. The adapters to a system are with its windows.
+accesskit = "0.25"
 bytes = "1"
 http = "1"
 krate-doc.workspace = true

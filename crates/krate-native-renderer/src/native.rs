@@ -9,17 +9,23 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use krate_doc::Scheme;
+use krate_doc::{KeyPress, Scheme};
 use krate_native_platform::backend::{Client, Core, Evaluated, Found, Native, Queue};
-use krate_native_platform::chrome::{ChromeChange, ChromeState, Feature, Look};
+use krate_native_platform::badge::BadgeChange;
+use krate_native_platform::chrome::{
+    ActivationPolicy, ChromeChange, ChromeState, Feature, Look, ShareItems,
+};
 use krate_native_platform::clipboard::{Entry, TEXT, decode_text};
 use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use krate_native_platform::layout::Rect;
 use krate_native_platform::menu::{MenuItem, PageCommand};
 use krate_native_platform::page::FindOptions;
+use krate_native_platform::power::{Awake, Sample};
 use krate_native_platform::remote::Page as RemotePage;
 use krate_native_platform::screen::Display;
-use krate_native_platform::theme::Source;
+use krate_native_platform::shortcut::Shortcut;
+use krate_native_platform::theme::{Appearance, Source};
+use krate_native_platform::tray::TrayIcon;
 use krate_native_platform::{
     AppHandle, Error, Event, Handler, Options, Queried, Result, ViewRef, WindowCommand,
     WindowOptions, WindowRef, WindowState,
@@ -257,6 +263,18 @@ impl Native for Renderer {
             icon: self.icon.as_deref(),
         };
         let os = self.toolkit.open(id, &spec)?;
+        // It is not shown yet.
+        let plain = Look {
+            title_bar: look.title_bar,
+            ..Look::default()
+        };
+        if *look != plain {
+            os.set_look(&plain, look)?;
+        }
+        let tabbing = (&o.chrome.tabbing_identifier, &o.chrome.tabbing_mode);
+        if !tabbing.0.is_empty() || !tabbing.1.is_empty() {
+            os.set_tabbing(tabbing.0, tabbing.1);
+        }
         let window = Win::new(id, os, o.offscreen, o.resizable);
         self.windows.borrow_mut().insert(id, window.clone());
         Ok(window)
@@ -434,7 +452,18 @@ impl Native for Renderer {
         Ok(())
     }
 
+    fn one_bar(&self) -> bool {
+        self.toolkit.menus().is_some()
+    }
+
+    fn app_features(&self) -> &'static [Feature] {
+        self.toolkit.app_features()
+    }
+
     fn set_bar(&self, window: Option<&Rc<Win>>, items: &[MenuItem]) -> Result<()> {
+        if let Some(menus) = self.toolkit.menus() {
+            return menus.set_bar(items);
+        }
         if let Some(window) = window.filter(|w| !w.offscreen) {
             popup::set_bar(window, crate::menu::items(items));
         }
@@ -483,22 +512,20 @@ impl Native for Renderer {
     }
 
     fn set_look(&self, window: &Rc<Win>, old: &Look, new: &Look) -> Result<()> {
-        if old.title_bar.is_custom() != new.title_bar.is_custom() {
-            window.os.set_decorated(!new.title_bar.is_custom());
-        }
-        Ok(())
+        window.os.set_look(old, new)
     }
 
     fn read_chrome(&self, window: &Rc<Win>, state: &mut ChromeState) {
         state.resizable = window.resizable;
-        state.page_edges = true;
+        state.page_edges = self.toolkit.features().contains(&Feature::Resize);
+        window.os.read_chrome(state);
     }
 
     fn change_chrome(&self, window: &Rc<Win>, change: &ChromeChange) -> Result<()> {
         let edge = match change {
             ChromeChange::StartDrag => None,
             ChromeChange::StartResize(edge) => Some(*edge),
-            other => return Err(Error::Unsupported(format!("{other:?}"))),
+            other => return window.os.change_chrome(other),
         };
         match window.take_press()? {
             Some(()) => window.os.drag(edge),
@@ -506,7 +533,64 @@ impl Native for Renderer {
         }
     }
 
-    fn set_scheme(&self, _: Source, dark: bool) {
+    fn title_bar_double_click(&self, window: &Rc<Win>) -> bool {
+        window.os.title_bar_double_click()
+    }
+
+    fn set_tabbing(&self, window: &Rc<Win>, id: &str, mode: &str) {
+        window.os.set_tabbing(id, mode);
+    }
+
+    fn tabs(&self, window: &Rc<Win>) -> Vec<WindowRef> {
+        window.os.tabs()
+    }
+
+    fn begin_sheet(&self, parent: &Rc<Win>, child: &Rc<Win>) {
+        parent.os.begin_sheet(child.id);
+    }
+
+    fn end_sheet(&self, parent: &Rc<Win>, child: &Rc<Win>) {
+        parent.os.end_sheet(child.id);
+    }
+
+    fn share(&self, window: &Rc<Win>, items: &ShareItems) {
+        window.os.share(items);
+    }
+
+    fn take_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
+        self.toolkit.take_shortcut(name, keys)
+    }
+
+    fn give_shortcut(&self, name: &str) {
+        self.toolkit.give_shortcut(name);
+    }
+
+    fn power(&self) -> Result<Sample> {
+        self.toolkit.power()
+    }
+
+    fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
+        self.toolkit.stay_awake(reason, display)
+    }
+
+    fn appearance(&self) -> Result<Appearance> {
+        self.toolkit.appearance()
+    }
+
+    fn set_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
+        self.toolkit.set_tray(icon)
+    }
+
+    fn change_badge(&self, change: &BadgeChange) -> Result<()> {
+        self.toolkit.change_badge(change)
+    }
+
+    fn set_activation_policy(&self, policy: ActivationPolicy) -> Result<()> {
+        self.toolkit.set_activation_policy(policy)
+    }
+
+    fn set_scheme(&self, source: Source, dark: bool) {
+        self.toolkit.set_theme(source);
         if self.dark.replace(dark) == dark {
             return;
         }
@@ -559,8 +643,17 @@ impl App for Events {
     }
 
     fn displays_changed(&self) {
+        self.system(Event::DisplaysChanged);
+    }
+
+    fn system(&self, event: Event) {
         if let Some(core) = core() {
-            core.emit(Event::DisplaysChanged);
+            core.emit(event);
         }
+    }
+
+    fn key_first(&self, window: WindowRef, key: &KeyPress) -> bool {
+        let window = core().and_then(|c| c.native.window(window));
+        window.is_some_and(|w| w.key_first(key))
     }
 }

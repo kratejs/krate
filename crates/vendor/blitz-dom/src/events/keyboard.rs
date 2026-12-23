@@ -64,6 +64,17 @@ pub(crate) fn handle_key_or_input_event(
         };
 
         if let Some(input_data) = element_data.text_input_data_mut() {
+            // Krate patch: the system has told what the key does.
+            if let KeyboardOrTextInputEvent::KeyPress(key) = &event
+                && key.state.is_pressed()
+                && let Some(commands) = doc.key_commands.take()
+            {
+                for command in commands {
+                    doc.apply_key_command(node_id, &command);
+                }
+                return;
+            }
+
             let generated_event = match event {
                 KeyboardOrTextInputEvent::KeyPress(blitz_key_event) => input_data
                     .apply_keypress_event(
@@ -89,6 +100,37 @@ pub(crate) fn handle_key_or_input_event(
 }
 
 impl BaseDocument {
+    /// Krate patch: what the next key does in a text field in place of its usual action, as
+    /// the names of commands of macOS. It is forgotten with `None`.
+    pub fn set_key_commands(&mut self, commands: Option<Vec<SmolStr>>) {
+        self.key_commands = commands;
+    }
+
+    /// Krate patch: whether the wheel events that come scroll, as they do at first.
+    pub fn set_wheel_scrolls(&mut self, scrolls: bool) {
+        self.wheel_rests = !scrolls;
+    }
+
+    fn apply_key_command(&mut self, node_id: NodeId, command: &str) {
+        let input_data = self
+            .nodes
+            .get_mut(node_id)
+            .and_then(|n| n.element_data_mut())
+            .and_then(|e| e.text_input_data_mut());
+        let Some(input_data) = input_data else {
+            return;
+        };
+        let event = input_data.apply_apple_standard_keybinding(
+            &mut self.font_ctx.lock().unwrap(),
+            &mut self.layout_ctx,
+            &*self.shell_provider,
+            command,
+        );
+        if let Some(event) = event {
+            self.apply_generated_text_input_event(node_id, event);
+        }
+    }
+
     pub(crate) fn apply_generated_text_input_event(
         &mut self,
         node_id: NodeId,

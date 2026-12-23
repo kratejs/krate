@@ -116,6 +116,17 @@ impl Clone for TextInputData {
     }
 }
 
+// Krate patch: the kill buffer of the key bindings of macOS, one for the app.
+thread_local! {
+    static KILLED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn kill(text: Option<&str>) {
+    if let Some(text) = text.filter(|t| !t.is_empty()) {
+        KILLED.with(|killed| killed.replace(text.to_owned()));
+    }
+}
+
 impl TextInputData {
     pub fn new(is_multiline: bool) -> Self {
         let editor = Box::new(parley::PlainEditor::new(16.0));
@@ -411,12 +422,21 @@ impl TextInputData {
         &mut self,
         font_ctx: &mut FontContext,
         layout_ctx: &mut LayoutContext<TextBrush>,
-        shell_provider: &dyn ShellProvider,
+        _: &dyn ShellProvider,
         command: &str,
     ) -> Option<GeneratedTextInputEvent> {
         let editor = &mut self.editor;
         let mut driver = editor.driver(font_ctx, layout_ctx);
         let is_multiline = self.is_multiline;
+
+        // Krate patch: a field of one line takes no line breaks.
+        let breaks = matches!(
+            command,
+            "insertLineBreak:" | "insertNewlineIgnoringFieldEditor:" | "insertParagraphSeparator:"
+        );
+        if breaks && !is_multiline {
+            return None;
+        }
 
         match command {
             // Inserting Content
@@ -482,6 +502,7 @@ impl TextInputData {
                 if driver.editor.raw_selection().is_collapsed() {
                     driver.select_to_line_start();
                 }
+                kill(driver.editor.selected_text());
                 driver.delete_selection();
                 return Some(GeneratedTextInputEvent::Input);
             }
@@ -490,6 +511,7 @@ impl TextInputData {
                 if driver.editor.raw_selection().is_collapsed() {
                     driver.select_to_line_end();
                 }
+                kill(driver.editor.selected_text());
                 driver.delete_selection();
                 return Some(GeneratedTextInputEvent::Input);
             }
@@ -497,6 +519,7 @@ impl TextInputData {
                 if driver.editor.raw_selection().is_collapsed() {
                     driver.select_to_hard_line_start();
                 }
+                kill(driver.editor.selected_text());
                 driver.delete_selection();
                 return Some(GeneratedTextInputEvent::Input);
             }
@@ -506,6 +529,7 @@ impl TextInputData {
                 if driver.editor.raw_selection().is_collapsed() {
                     driver.select_to_hard_line_end();
                 }
+                kill(driver.editor.selected_text());
                 driver.delete_selection();
                 return Some(GeneratedTextInputEvent::Input);
             }
@@ -519,11 +543,12 @@ impl TextInputData {
                 driver.delete_word();
                 return Some(GeneratedTextInputEvent::Input);
             }
-            // Deletes the current selection, placing it in a temporary buffer, such as the Clipboard.
+            // Krate patch: inserts what was deleted last to an end of a line or
+            // paragraph. It cut the selection.
             "yank:" => {
-                if let Some(text) = driver.editor.selected_text() {
-                    let _ = shell_provider.set_clipboard_text(text.to_owned());
-                    driver.delete_selection();
+                let text = KILLED.with(|killed| killed.borrow().clone());
+                if !text.is_empty() {
+                    driver.insert_or_replace_selection(&text);
                     return Some(GeneratedTextInputEvent::Input);
                 }
             }
@@ -628,8 +653,9 @@ impl TextInputData {
                 driver.move_to_text_end();
                 return Some(GeneratedTextInputEvent::Select);
             }
+            // Krate patch: it moved without selecting.
             "moveToEndOfDocumentAndModifySelection:" => {
-                driver.move_to_text_end();
+                driver.select_to_text_end();
                 return Some(GeneratedTextInputEvent::Select);
             }
 
@@ -670,8 +696,9 @@ impl TextInputData {
                 driver.select_to_line_end();
                 return Some(GeneratedTextInputEvent::Select);
             }
+            // Krate patch: it went to the start of the text.
             "moveToLeftEndOfLine:" => {
-                driver.move_to_text_start();
+                driver.move_to_line_start();
                 return Some(GeneratedTextInputEvent::Select);
             }
             "moveToLeftEndOfLineAndModifySelection:" => {

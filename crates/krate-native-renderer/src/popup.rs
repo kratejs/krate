@@ -18,14 +18,17 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use krate_doc::tiles::Frame;
-use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, NodeId, Scheme};
+use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, NodeId, Scheme, SelectModel};
 use krate_native_platform::layout::Rect;
-use krate_native_platform::menu::{ContextClick, ContextMode, ItemKind, PageCommand};
+use krate_native_platform::menu::{
+    ContextClick, ContextMode, ItemKind, ListEntry, PageCommand,
+};
 use krate_native_platform::{Event, ViewRef, WindowRef};
 
 use crate::input::Win;
 use crate::menu::{
-    Action, Item, accelerator_label, at_path, items as own_items, label, mark, with_keys,
+    Action, Item, accelerator_label, at_path, for_system, items as own_items, label, mark, nth,
+    with_keys,
 };
 use crate::native::core;
 use crate::net::outside;
@@ -1220,6 +1223,21 @@ pub fn open_select(view: &Rc<View>, select: NodeId) {
             indent: false,
             current: false,
         };
+        if core().is_some_and(|c| c.native.toolkit.menus().is_some()) {
+            let k = window.os.scale();
+            let on = |v: i32| (f64::from(v) / k).round() as i32;
+            let Some((ox, oy)) = window.os.origin() else {
+                return;
+            };
+            let over = Rect::new(
+                on(anchor[0] - ox),
+                on(anchor[1] - oy),
+                on(anchor[2]),
+                on(anchor[3]),
+            );
+            system_list(id, select, &model, over);
+            return;
+        }
         let mut list = Vec::new();
         let (mut group, mut current) = (None, None);
         for (index, option) in model.options.iter().enumerate() {
@@ -1259,6 +1277,89 @@ pub fn open_select(view: &Rc<View>, select: NodeId) {
             with_state(|state| start(state, owner, &window, scale, level));
         }
     });
+}
+
+/// The lines of the list of a select, and the option each one is.
+fn list_entries(model: &SelectModel) -> (Vec<ListEntry>, Vec<Option<usize>>) {
+    let (mut entries, mut options) = (Vec::new(), Vec::new());
+    let mut group = None;
+    for (index, option) in model.options.iter().enumerate() {
+        if option.group != group {
+            group = option.group;
+            if let Some(g) = group.map(|g| &model.groups[g]) {
+                entries.push(ListEntry {
+                    label: g.label.clone(),
+                    disabled: true,
+                    ..ListEntry::default()
+                });
+                options.push(None);
+            }
+        }
+        entries.push(ListEntry {
+            label: option.label.clone(),
+            disabled: option.disabled,
+            selected: option.selected,
+            indent: option.group.is_some(),
+        });
+        options.push(Some(index));
+    }
+    (entries, options)
+}
+
+/// Lets the system show the list of a select. The page is free again then, and
+/// can be drawn while the list is open.
+fn system_list(id: ViewRef, node: NodeId, model: &SelectModel, over: Rect) {
+    let Some(core) = core() else { return };
+    let (entries, options) = list_entries(model);
+    core.handle.post(move |_| {
+        let Some(core) = crate::native::core() else {
+            return;
+        };
+        let view = core.view(id).ok().and_then(|(_, v)| v.webview());
+        let window = view.and_then(|v| core.native.window(v.window));
+        let (Some(window), Some(menus)) = (window, core.native.toolkit.menus()) else {
+            return;
+        };
+        let picked = move |number: usize, _| {
+            if let Some(index) = options.get(number).copied().flatten() {
+                finish(Outcome::Select {
+                    view: id,
+                    node,
+                    index,
+                });
+            }
+        };
+        menus.list(&*window.os, &entries, over, Box::new(picked));
+    });
+}
+
+/// Lets the system show a menu at a place in the window, in pixels of a page, or
+/// at the pointer. False when it has no menus.
+fn system_menu(
+    window: &Rc<Win>,
+    source: Source,
+    items: Vec<Item>,
+    at: Option<(i32, i32)>,
+) -> bool {
+    let Some(core) = core() else { return false };
+    let Some(menus) = core.native.toolkit.menus() else {
+        return false;
+    };
+    let shown = for_system(&items);
+    let on = window.clone();
+    let picked = move |number: usize, checked| {
+        if let Some(item) = nth(&items, number) {
+            finish(Outcome::Item {
+                window: on.clone(),
+                source,
+                path: Vec::new(),
+                action: item.action.clone(),
+                checked,
+            });
+        }
+    };
+    menus.popup(&*window.os, &shown, at, Box::new(picked));
+    true
 }
 
 /// What is under the pointer of a context menu.
@@ -1311,12 +1412,19 @@ fn context_menu(view: &View, clicked: &Clicked, x: f32, y: f32) {
     };
     let policy = core.right_clicked(view.id);
     let mut items = default_items(clicked);
+    let in_window = || {
+        let zoom = view.zoom.get() as f32;
+        let from = |v: i32| f64::from(v) / window.os.scale();
+        let area = view.area.get();
+        (
+            (from(area.x) + f64::from(x * zoom)).round() as i32,
+            (from(area.y) + f64::from(y * zoom)).round() as i32,
+        )
+    };
     match policy.mode {
         ContextMode::None => return,
         ContextMode::Custom => {
-            let zoom = view.zoom.get() as f32;
-            let from = |v: i32| f64::from(v) / window.os.scale();
-            let area = view.area.get();
+            let (window_x, window_y) = in_window();
             let state = &clicked.state;
             let kinds = [
                 ("page", true),
@@ -1328,8 +1436,8 @@ fn context_menu(view: &View, clicked: &Clicked, x: f32, y: f32) {
             let click = ContextClick {
                 x: x.round() as i32,
                 y: y.round() as i32,
-                window_x: (from(area.x) + f64::from(x * zoom)).round() as i32,
-                window_y: (from(area.y) + f64::from(y * zoom)).round() as i32,
+                window_x,
+                window_y,
                 kinds: kinds.into_iter().filter(|k| k.1).map(|k| k.0).collect(),
                 link_url: outside(&clicked.link),
                 image_url: outside(&clicked.image),
@@ -1353,6 +1461,17 @@ fn context_menu(view: &View, clicked: &Clicked, x: f32, y: f32) {
         }
         ContextMode::Extend | ContextMode::Default => {}
     }
+    if core.native.toolkit.menus().is_some() {
+        let (id, view, at) = (window.id, view.id, in_window());
+        // The page is free again then.
+        core.handle.post(move |_| {
+            let window = crate::native::core().and_then(|c| c.native.window(id));
+            if let Some(window) = window.filter(|_| !items.is_empty()) {
+                system_menu(&window, Source::Context(view), items, Some(at));
+            }
+        });
+        return;
+    }
     let on_screen = |from: i32, v: f32| from + (v * scale).round() as i32;
     let anchor = [on_screen(at.0, x), on_screen(at.1, y), 0, 0];
     let source = Source::Context(view.id);
@@ -1362,8 +1481,13 @@ fn context_menu(view: &View, clicked: &Clicked, x: f32, y: f32) {
 /// Pops up a menu of the app at a place below the menu bar, in pixels of a page,
 /// or at the pointer.
 pub fn open_menu(window: &Rc<Win>, items: Vec<Item>, at: Option<(i32, i32)>) {
+    let at = at.filter(|(x, y)| *x >= 0 && *y >= 0);
+    if core().is_some_and(|c| c.native.toolkit.menus().is_some()) {
+        system_menu(window, Source::Popup, items, at);
+        return;
+    }
     let scale = window.os.scale();
-    let at = match at.filter(|(x, y)| *x >= 0 && *y >= 0) {
+    let at = match at {
         Some((x, y)) => window.os.origin().map(|(ox, oy)| {
             let on = |v: i32| (f64::from(v) * scale).round() as i32;
             (ox + on(x), oy + window.top() + on(y))

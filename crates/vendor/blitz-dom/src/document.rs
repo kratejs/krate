@@ -358,6 +358,10 @@ pub struct BaseDocument {
     pub(crate) resize_observers: HashMap<NodeId, ResizeObserverEntry>,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
+    /// Krate patch: wheel events are only told.
+    pub(crate) wheel_rests: bool,
+    /// Krate patch: see `set_key_commands`.
+    pub(crate) key_commands: Option<Vec<blitz_traits::SmolStr>>,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -618,6 +622,8 @@ impl BaseDocument {
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
+            wheel_rests: false,
+            key_commands: None,
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
         };

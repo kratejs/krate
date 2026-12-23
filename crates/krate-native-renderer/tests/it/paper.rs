@@ -14,8 +14,9 @@ use krate_doc::{Button, CursorIcon, Image};
 use krate_native_platform::backend::Backend;
 use krate_native_platform::chrome::{Edge, Feature};
 use krate_native_platform::clipboard::Entry;
-use krate_native_platform::dialog::{Answer, Chosen, FileDialog};
+use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use krate_native_platform::layout::Rect;
+use krate_native_platform::menu::{ListEntry, MenuItem};
 use krate_native_platform::screen::Display;
 use krate_native_platform::{
     AppHandle, Desktop, Event, Handler, Options, Queried, Request, Response, ResponseFuture,
@@ -86,6 +87,7 @@ pub struct PaperWindow {
     pub pictures: Cell<usize>,
     last: RefCell<Vec<Rc<krate_doc::tiles::Frame>>>,
     pub log: RefCell<Vec<String>>,
+    pub caret: Cell<Option<[f64; 4]>>,
 }
 
 impl OsWindow for PaperWindow {
@@ -120,8 +122,11 @@ impl OsWindow for PaperWindow {
     fn set_cursor(&self, icon: CursorIcon) {
         self.cursor.set(icon);
     }
-    fn text_input(&self) {
-        self.log.borrow_mut().push("text input".into());
+    fn text_input(&self, caret: Option<[f64; 4]>) {
+        if caret.is_some() {
+            self.log.borrow_mut().push("text input".into());
+        }
+        self.caret.set(caret);
     }
     fn redraw(&self) {
         self.redraw.set(true);
@@ -188,6 +193,14 @@ pub struct Kit {
     clipboard: RefCell<Vec<Entry>>,
     /// What the user does once a dialog holds the page up.
     pub replies: RefCell<VecDeque<SurfaceEvent>>,
+    /// Shows menus and messages itself, as macOS does.
+    pub system: Cell<bool>,
+    /// What it showed.
+    pub said: RefCell<Vec<String>>,
+    /// Waits for the choice in the menu that is open.
+    pub picked: RefCell<Option<Picked>>,
+    /// What the user answers to a message.
+    pub presses: RefCell<VecDeque<(Pressed, String)>>,
     ended: Cell<bool>,
 }
 
@@ -206,6 +219,7 @@ impl Toolkit for Kit {
             pictures: Cell::default(),
             last: RefCell::default(),
             log: RefCell::default(),
+            caret: Cell::default(),
         });
         self.windows.borrow_mut().push(Rc::downgrade(&window));
         Ok(window)
@@ -265,8 +279,73 @@ impl Toolkit for Kit {
     fn choose_files(&self, _: Option<&dyn OsWindow>, d: &FileDialog, answer: Answer<Chosen>) {
         answer(vec![d.dir.clone().into()]);
     }
+    fn menus(&self) -> Option<&dyn SystemMenus> {
+        self.system.get().then_some(self as _)
+    }
+    fn dialogs(&self) -> Option<&dyn SystemDialogs> {
+        self.system.get().then_some(self as _)
+    }
     fn quit(&self) {
         self.ended.set(true);
+    }
+}
+
+fn labels(items: &[MenuItem]) -> String {
+    let all: Vec<String> = items
+        .iter()
+        .map(|i| match i.is_submenu() {
+            true => format!("{}({})", i.label, labels(&i.submenu)),
+            false => i.label.clone(),
+        })
+        .collect();
+    all.join(",")
+}
+
+impl Kit {
+    fn say(&self, what: String) {
+        self.said.borrow_mut().push(what);
+    }
+
+    /// The user chooses in the menu that is open.
+    pub fn pick(&self, number: usize) {
+        let picked = self.picked.take().expect("a menu");
+        picked(number, false);
+    }
+
+    fn press(&self) -> (Pressed, String) {
+        self.presses.borrow_mut().pop_front().expect("an answer")
+    }
+}
+
+impl SystemMenus for Kit {
+    fn set_bar(&self, items: &[MenuItem]) -> Result<()> {
+        self.say(format!("bar {}", labels(items)));
+        Ok(())
+    }
+    fn popup(&self, _: &dyn OsWindow, items: &[MenuItem], at: Option<(i32, i32)>, picked: Picked) {
+        self.say(format!("menu {} at {at:?}", labels(items)));
+        self.picked.replace(Some(picked));
+    }
+    fn list(&self, _: &dyn OsWindow, entries: &[ListEntry], over: Rect, picked: Picked) {
+        let mark = |e: &ListEntry| match (e.disabled, e.selected) {
+            (true, _) => format!("-{}", e.label),
+            (_, true) => format!("*{}", e.label),
+            _ => e.label.clone(),
+        };
+        let all: Vec<String> = entries.iter().map(mark).collect();
+        self.say(format!("list {} at {},{}", all.join(","), over.x, over.y));
+        self.picked.replace(Some(picked));
+    }
+}
+
+impl SystemDialogs for Kit {
+    fn message(&self, over: Option<&dyn OsWindow>, d: &MessageDialog, answer: Answer<Pressed>) {
+        self.say(format!("message {} {}", d.message, over.is_some()));
+        answer(self.press().0);
+    }
+    fn ask(&self, d: &MessageDialog, text: Option<&str>) -> (Pressed, String) {
+        self.say(format!("ask {} {} {text:?}", d.message, d.buttons.join("|")));
+        self.press()
     }
 }
 
