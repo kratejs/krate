@@ -119,6 +119,8 @@ opt-level = 3
 opt-level = 3
 [profile.shell.package.vello_common]
 opt-level = 3
+
+# Image codecs run in tests and debug builds: unoptimized, an AVIF encode
 # takes minutes.
 [profile.dev.package.rav1e]
 opt-level = 3
