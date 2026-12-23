@@ -10,7 +10,7 @@ use blitz_traits::events::{BlitzDragOperation, DomEvent, DomEventData, PointerCo
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 pub(crate) use ime::handle_ime_event;
 use keyboard::{KeyboardOrTextInputEvent, handle_key_or_input_event};
-pub(crate) use pointer::DragMode;
+pub(crate) use pointer::{DragMode, ScrollbarDragState};
 use pointer::{
     handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };

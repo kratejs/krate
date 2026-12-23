@@ -398,12 +398,41 @@ fn room(
     let gutter = *style.get_box().get_scrollbar_gutter();
     let stable = vertical > 0.0 && gutter.intersects(ScrollbarGutter::STABLE);
     let bar_y = bar_y || stable;
-    // Taffy has one thickness for both; the vertical bar's goes first.
-    let width = if bar_y { vertical } else { horizontal };
+    if !bar_x && !bar_y {
+        return Some(ScrollbarRoom::default());
+    }
+    // Taffy has one width for both bars: the thinner, and the rest is extra.
+    let width = match (bar_x, bar_y) {
+        (true, true) => vertical.min(horizontal),
+        (_, true) => vertical,
+        _ => horizontal,
+    };
+    let mut extra = ScrollbarRoom::default().extra;
+    let padding = style.get_padding();
+    let rtl = style.clone_direction() == style::computed_values::direction::T::Rtl;
+    // A percentage cannot take more: such a side gets no extra room.
+    let takes = |side: &style::values::computed::NonNegativeLengthPercentage, more: f32| {
+        if side.0.to_length().is_some() { more } else { 0.0 }
+    };
+    let both_edges = stable && gutter.intersects(ScrollbarGutter::BOTH_EDGES);
+    if bar_y {
+        let second = if both_edges { vertical } else { 0.0 };
+        let (left, right) = if rtl {
+            (vertical - width, second)
+        } else {
+            (second, vertical - width)
+        };
+        extra.left = takes(&padding.padding_left, left);
+        extra.right = takes(&padding.padding_right, right);
+    }
+    if bar_x {
+        extra.bottom = takes(&padding.padding_bottom, horizontal - width);
+    }
     Some(ScrollbarRoom {
-        width: if bar_x || bar_y { width } else { 0.0 },
+        width,
         horizontal: bar_x,
         vertical: bar_y,
+        extra,
     })
 }
 
@@ -455,6 +484,20 @@ impl Node {
             width: if room.vertical { room.width } else { 0.0 },
             height: if room.horizontal { room.width } else { 0.0 },
         }
+    }
+
+    /// The room of the bars that `Layout::scrollbar_size` does not have:
+    /// across and down.
+    pub fn extra_scrollbar_room(&self) -> (f32, f32) {
+        let room = self
+            .primary_styles()
+            .and_then(|style| self.scrollbar_room(&style));
+        room.map_or((0.0, 0.0), |room| {
+            (
+                room.extra.left + room.extra.right,
+                room.extra.top + room.extra.bottom,
+            )
+        })
     }
 
     /// A text area is `overflow: auto`, without computing to it: a computed
@@ -865,10 +908,12 @@ impl BaseDocument {
                 let layout = node.final_layout();
                 let overflow = node.scroll_overflow(&style);
                 let used = room(&style, overflow, old, platform);
-                let cross = (
-                    used.filter(|r| r.vertical).map_or(0.0, |r| r.width),
-                    used.filter(|r| r.horizontal).map_or(0.0, |r| r.width),
-                );
+                let cross = used.map_or((0.0, 0.0), |r| {
+                    (
+                        if r.vertical { r.width + r.extra.left + r.extra.right } else { 0.0 },
+                        if r.horizontal { r.width + r.extra.bottom } else { 0.0 },
+                    )
+                });
                 (new.auto_x, new.auto_y) = self.wanted_bars(
                     old,
                     overflow,
@@ -1011,6 +1056,56 @@ impl BaseDocument {
             AbsoluteAxis::Vertical => (frame.y.1, geometry.track.height() - thumb.height()),
         };
         if play <= 0.0 { 0.0 } else { range / play }
+    }
+
+    /// How far the bar's box is scrolled from its start.
+    pub(crate) fn scrollbar_offset(&self, scrollbar: ScrollbarRef) -> f64 {
+        self.frame_of(scrollbar.node_id)
+            .map_or(0.0, |frame| match scrollbar.axis {
+                AbsoluteAxis::Horizontal => frame.x.2,
+                AbsoluteAxis::Vertical => frame.y.2,
+            })
+    }
+
+    /// Whether dragging a thumb far off its bar puts it back where the drag
+    /// began, as on Windows.
+    pub fn set_scrollbar_snap_back(&mut self, snap: bool) {
+        self.snap_back = snap;
+    }
+
+    /// Follows the pointer while a thumb is dragged.
+    pub(crate) fn drag_scrollbar(
+        &mut self,
+        drag: &crate::events::ScrollbarDragState,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        let scrollbar = drag.scrollbar;
+        let Some(geometry) = self.scrollbar_geometry(scrollbar) else {
+            return false;
+        };
+        let horizontal = scrollbar.axis == AbsoluteAxis::Horizontal;
+        let at = self.bar_local(scrollbar.node_id, x, y);
+        // Chromium's: three thicknesses off the ends, eight off the sides.
+        let off = self.snap_back && geometry.classic && {
+            let bar = geometry.bar;
+            let thickness = if horizontal { bar.height() } else { bar.width() };
+            let (along, across) = (3.0 * thickness, 8.0 * thickness);
+            let (dx, dy) = if horizontal {
+                (along, across)
+            } else {
+                (across, along)
+            };
+            !geometry.track.inflate(dx, dy).contains(kurbo::Point::new(at.0, at.1))
+        };
+        let moved = (if horizontal { x } else { y } - drag.start_pos) as f64;
+        let target = if off {
+            drag.start_offset
+        } else {
+            drag.start_offset + moved * self.scrollbar_drag_ratio(scrollbar)
+        };
+        let delta = target - self.scrollbar_offset(scrollbar);
+        self.scroll_bar_by(scrollbar.node_id, scrollbar.axis, delta)
     }
 
     /// The pointer relative to the border box of a bar's box (or the

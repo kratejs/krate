@@ -47,8 +47,10 @@ pub(crate) struct PanSample {
 pub(crate) struct ScrollbarDragState {
     /// The thumb being dragged
     pub(crate) scrollbar: ScrollbarRef,
-    /// Last pointer position along the drag axis, in page coordinates
-    pub(crate) last_pos: f32,
+    /// Where the drag began along the axis, in page coordinates
+    pub(crate) start_pos: f32,
+    /// And how far the box was scrolled from its start then
+    pub(crate) start_offset: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -282,20 +284,8 @@ pub(crate) fn handle_pointermove(
         return has_changed;
     }
 
-    if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode {
-        let state_bar = state.scrollbar;
-        let ScrollbarRef { node_id, axis } = state_bar;
-        let pos = match axis {
-            AbsoluteAxis::Horizontal => x,
-            AbsoluteAxis::Vertical => y,
-        };
-        let delta_px = (pos - state.last_pos) as f64;
-        state.last_pos = pos;
-
-        // Thumb px -> content px.
-        let ratio = doc.scrollbar_drag_ratio(state_bar);
-        let has_changed = doc.scroll_bar_by(node_id, axis, delta_px * ratio);
-        return has_changed;
+    if let DragMode::ScrollbarDrag(state) = doc.drag_mode {
+        return doc.drag_scrollbar(&state, x, y);
     }
 
     // Krate patch: see `crate::scrollbars`.
@@ -424,10 +414,11 @@ pub(crate) fn handle_pointerdown(
                 doc.drag_mode = if press.part == ScrollbarPart::Thumb {
                     DragMode::ScrollbarDrag(ScrollbarDragState {
                         scrollbar: press.scrollbar,
-                        last_pos: match press.scrollbar.axis {
+                        start_pos: match press.scrollbar.axis {
                             AbsoluteAxis::Horizontal => x,
                             AbsoluteAxis::Vertical => y,
                         },
+                        start_offset: doc.scrollbar_offset(press.scrollbar),
                     })
                 } else {
                     DragMode::ScrollbarPress(press)

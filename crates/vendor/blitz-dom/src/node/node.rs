@@ -2429,13 +2429,18 @@ impl Node {
             - layout.border.left
             - layout.border.right
             - layout.scrollbar_size.width
+            - self.extra_scrollbar_room().0
     }
 
     /// CSSOM View's `clientHeight`: the height of the padding box (border box minus
     /// borders and scrollbar)
     pub fn client_height(&self) -> f32 {
         let layout = self.final_layout();
-        layout.size.height - layout.border.top - layout.border.bottom - layout.scrollbar_size.height
+        layout.size.height
+            - layout.border.top
+            - layout.border.bottom
+            - layout.scrollbar_size.height
+            - self.extra_scrollbar_room().1
     }
 
     /// CSSOM View's `scrollWidth`: the width of the node's content, including

@@ -344,6 +344,8 @@ pub struct BaseDocument {
     pub(crate) hovered_scrollbar: Option<crate::node::ScrollbarRef>,
     /// Krate patch: its part under the pointer.
     pub(crate) hovered_scrollbar_part: Option<crate::ScrollbarPart>,
+    /// Krate patch: see `BaseDocument::set_scrollbar_snap_back`.
+    pub(crate) snap_back: bool,
     /// Krate patch: see `crate::scrollbars`.
     pub(crate) viewport_bars: crate::scrollbars::ViewportBars,
     /// When each scroll container's overlay scrollbars were last shown
@@ -630,6 +632,7 @@ impl BaseDocument {
             pointer_captures: SmallVec::new(),
             hovered_scrollbar: None,
             hovered_scrollbar_part: None,
+            snap_back: cfg!(windows),
             viewport_bars: Default::default(),
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,

@@ -332,3 +332,60 @@ fn scrolling_does_not_draw_the_page_bar_again() {
     let (none, shown) = (rasterized("html{scrollbar-width:none}"), rasterized(""));
     assert!(shown <= none + 8, "{shown} tiles with a bar, {none} without");
 }
+
+/// `scrollbar-gutter: stable both-edges` keeps the room on both sides without
+/// changing the size of the box.
+#[test]
+fn a_gutter_on_both_edges() {
+    let doc = classic(
+        "<style>.b{overflow:auto;scrollbar-gutter:stable both-edges}#c{box-sizing:border-box;width:214px;height:114px}\
+         </style><div id=a class=b><div id=i>x</div></div><div id=c class=b><div id=j>x</div></div>\
+         <div id=r class=b style='direction:rtl'><div id=k>x</div></div>",
+    );
+    for (outer, inner) in [("#a", "#i"), ("#c", "#j"), ("#r", "#k")] {
+        assert_eq!(rect(&doc, outer)[2], 214.0, "{outer}");
+        assert_eq!(client(&doc, outer), (180.0, 110.0), "{outer}");
+        assert_eq!(rect(&doc, inner)[0], 22.0, "{inner}");
+        assert_eq!(rect(&doc, inner)[2], 170.0, "{inner}");
+    }
+}
+
+/// Each `::-webkit-scrollbar` bar takes its own thickness.
+#[test]
+fn webkit_bars_of_two_thicknesses() {
+    for platform in [ScrollbarPlatform::Classic, ScrollbarPlatform::Overlay] {
+        let doc = load(
+            "<style>#a{overflow:auto}#a::-webkit-scrollbar{width:8px;height:12px}\
+             #a::-webkit-scrollbar-thumb{background:#f00}#b{overflow:auto}\
+             #b::-webkit-scrollbar{width:14px;height:6px}#b::-webkit-scrollbar-thumb{background:#f00}\
+             .b>div{width:600px;height:500px}</style><div id=a class=b><div></div></div><div id=b class=b><div></div></div>",
+            platform,
+        );
+        assert_eq!(client(&doc, "#a"), (202.0, 98.0));
+        assert_eq!(client(&doc, "#b"), (196.0, 104.0));
+        for id in ["#a", "#b"] {
+            assert_eq!(rect(&doc, id)[2..], [214.0, 114.0]);
+            assert_eq!(doc.scroll_size(doc.select(id).unwrap()), (610.0, 510.0), "{id}");
+        }
+    }
+}
+
+/// As on Windows: far off the bar the thumb is where the drag began.
+#[test]
+fn a_thumb_dragged_far_off_snaps_back() {
+    let mut doc = classic(SCROLLER);
+    doc.inner_mut().set_scrollbar_snap_back(true);
+    doc.pointer_move(92.0, 25.0, 0);
+    doc.pointer_down(92.0, 25.0, Button::Main, 0);
+    doc.pointer_move(92.0, 48.5, 0);
+    assert_eq!(offset(&doc, "#a").1, 200.0);
+    doc.pointer_move(300.0, 48.5, 0);
+    assert_eq!(offset(&doc, "#a").1, 0.0);
+    doc.pointer_move(100.0, 48.5, 0);
+    assert_eq!(offset(&doc, "#a").1, 200.0);
+    // Past the end and back: the thumb waits for the pointer.
+    doc.pointer_move(92.0, 110.0, 0);
+    doc.pointer_move(92.0, 48.5, 0);
+    assert_eq!(offset(&doc, "#a").1, 200.0);
+    doc.pointer_up(92.0, 48.5, Button::Main, 0);
+}

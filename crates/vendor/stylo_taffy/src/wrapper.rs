@@ -52,7 +52,7 @@ pub struct UsedBoxOverride {
 /// Krate patch: the room classic scrollbars take in a box. Taffy reserves it
 /// for an axis whose `overflow` is `scroll`, so an axis with a bar is reported
 /// as that and one without as `hidden`, whatever the style says.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollbarRoom {
     /// The thickness of a bar in CSS px.
     pub width: f32,
@@ -60,7 +60,57 @@ pub struct ScrollbarRoom {
     pub horizontal: bool,
     /// A bar (or its gutter) beside the box.
     pub vertical: bool,
+    /// What the bars take that Taffy's one width does not: the second gutter
+    /// of `both-edges` and the thicker of two different bars. It is added to
+    /// the padding, and taken from a size that is of the content box.
+    pub extra: taffy::Rect<f32>,
 }
+
+impl Default for ScrollbarRoom {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            horizontal: false,
+            vertical: false,
+            extra: taffy::Rect {
+                left: 0.0,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            },
+        }
+    }
+}
+
+/// A length with `by` taken from it; other sizes stay as they are.
+fn less<T: Copy + SizeLength>(value: &mut T, by: f32) {
+    if by != 0.0 {
+        if let Some(length) = value.length_px() {
+            *value = T::from_px((length - by).max(0.0));
+        }
+    }
+}
+
+trait SizeLength {
+    fn length_px(self) -> Option<f32>;
+    fn from_px(px: f32) -> Self;
+}
+
+macro_rules! size_length {
+    ($of:ty) => {
+        impl SizeLength for $of {
+            fn length_px(self) -> Option<f32> {
+                let raw = self.into_raw();
+                (raw.tag() == taffy::CompactLength::LENGTH_TAG).then(|| raw.value())
+            }
+            fn from_px(px: f32) -> Self {
+                <$of>::length(px)
+            }
+        }
+    };
+}
+size_length!(taffy::Dimension);
+size_length!(taffy::LengthPercentageAuto);
 
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
 /// [`Ref`](std::cell::Ref), etc). It implements [`taffy`]'s [layout traits](taffy::traits) and can used with Taffy's [layout algorithms](taffy::compute).
@@ -177,6 +227,16 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         self.layout_wm().logical_rect(physical)
     }
 
+    /// What the extra room of scrollbars takes from the width and height of
+    /// a `content-box` size.
+    #[inline]
+    fn extra_in_size(&self) -> Option<(f32, f32)> {
+        let extra = self.used_box.scrollbars?.extra;
+        let sizing = convert::box_sizing(self.style.get_position().box_sizing);
+        (sizing == taffy::BoxSizing::ContentBox)
+            .then_some((extra.left + extra.right, extra.top + extra.bottom))
+    }
+
     /// Map a physical size into the layout writing mode's axes
     #[inline(always)]
     fn size<U>(&self, physical: taffy::Size<U>) -> taffy::Size<U> {
@@ -291,28 +351,43 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn size(&self) -> taffy::Size<taffy::Dimension> {
         let position_styles = self.style.get_position();
-        self.size(taffy::Size {
+        let mut size = taffy::Size {
             width: convert::dimension(&position_styles.width),
             height: convert::dimension(&position_styles.height),
-        })
+        };
+        if let Some((width, height)) = self.extra_in_size() {
+            less(&mut size.width, width);
+            less(&mut size.height, height);
+        }
+        self.size(size)
     }
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        self.size(taffy::Size {
+        let mut size = taffy::Size {
             width: convert::min_size(&position_styles.min_width),
             height: convert::min_size(&position_styles.min_height),
-        })
+        };
+        if let Some((width, height)) = self.extra_in_size() {
+            less(&mut size.width, width);
+            less(&mut size.height, height);
+        }
+        self.size(size)
     }
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        self.size(taffy::Size {
+        let mut size = taffy::Size {
             width: convert::max_size(&position_styles.max_width),
             height: convert::max_size(&position_styles.max_height),
-        })
+        };
+        if let Some((width, height)) = self.extra_in_size() {
+            less(&mut size.width, width);
+            less(&mut size.height, height);
+        }
+        self.size(size)
     }
 
     #[inline]
@@ -337,7 +412,20 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
         if let Some(padding) = self.used_box.padding {
             return self.rect(padding.map(taffy::LengthPercentage::length));
         }
-        let padding_styles = self.style.get_padding();
+        let mut padding_styles = self.style.get_padding().clone();
+        if let Some(room) = self.used_box.scrollbars {
+            let add = |value: &mut stylo::LengthPercentage, extra: f32| {
+                if let Some(length) = value.to_length().filter(|_| extra != 0.0) {
+                    *value = stylo::LengthPercentage::new_length(
+                        style::values::computed::Length::new(length.px() + extra),
+                    );
+                }
+            };
+            add(&mut padding_styles.padding_left.0, room.extra.left);
+            add(&mut padding_styles.padding_right.0, room.extra.right);
+            add(&mut padding_styles.padding_top.0, room.extra.top);
+            add(&mut padding_styles.padding_bottom.0, room.extra.bottom);
+        }
         if let Some(basis) = self.percent_basis() {
             let resolve = |value: &stylo::LengthPercentage| {
                 taffy::LengthPercentage::length(

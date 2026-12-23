@@ -677,9 +677,10 @@ fn scroll_into_view(s: &Shared, id: NodeId, block: &str, inline: &str) {
 /// The padding box before pixel snapping: what `clientWidth` rounds.
 fn client_size(n: &blitz_dom::Node) -> (f32, f32) {
     let u = n.unrounded_layout();
+    let (across, down) = n.extra_scrollbar_room();
     (
-        u.size.width - u.border.left - u.border.right - u.scrollbar_size.width,
-        u.size.height - u.border.top - u.border.bottom - u.scrollbar_size.height,
+        u.size.width - u.border.left - u.border.right - u.scrollbar_size.width - across,
+        u.size.height - u.border.top - u.border.bottom - u.scrollbar_size.height - down,
     )
 }
 

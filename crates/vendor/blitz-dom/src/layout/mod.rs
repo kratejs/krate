@@ -401,7 +401,10 @@ impl LayoutPassState<'_> {
                         .layout_style()
                         .used_box
                         .scrollbars
-                        .map_or(0.0, |room| if room.vertical { room.width } else { 0.0 });
+                        .map_or(0.0, |room| {
+                            let width = if room.vertical { room.width } else { 0.0 };
+                            width + room.extra.left + room.extra.right
+                        });
                     let output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
