@@ -187,9 +187,9 @@ impl<'g> Table<'g> {
         self.index.contains_key(&HashKey(k))
     }
     pub fn set(&mut self, k: V<'g>, v: V<'g>) {
-        // -0 is kept as 0.
+        // -0 is kept as 0, which the sum makes of it.
         let k = match k {
-            V::Num(n) if n == 0.0 => V::Num(0.0),
+            V::Num(n) => V::Num(n + 0.0),
             k => k,
         };
         match self.index.entry(HashKey(k)) {
