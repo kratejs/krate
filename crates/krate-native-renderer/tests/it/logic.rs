@@ -113,6 +113,8 @@ unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {
     }
     // SAFETY: the renderer made the table and keeps it.
     let host = unsafe { RemoteHost::new(host) };
+    // The runtime asks for the document while it is made.
+    let _ = host.document();
     serve_logic(Box::new(Scripted {
         host,
         clicks: RefCell::new(0),

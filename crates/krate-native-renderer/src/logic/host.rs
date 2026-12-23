@@ -189,12 +189,16 @@ impl State {
         }
     }
 
-    pub fn begin(&self, doc: &Doc, url: &str, number: u64) {
+    /// A new document at `url`.
+    pub fn begin(&self, url: &str) {
         self.end();
-        self.number.set(number);
         *self.url.borrow_mut() = url.to_owned();
         self.started.set(Instant::now());
-        self.sync(doc);
+    }
+
+    /// Its number in the session history.
+    pub fn number(&self, number: u64) {
+        self.number.set(number);
     }
 
     /// Nothing of the document is left.

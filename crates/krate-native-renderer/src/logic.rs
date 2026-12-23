@@ -289,9 +289,17 @@ impl Scripts {
             (state.clone(), serve_host(Box::new(host::Bridge(state))))
         });
         let state = state.clone();
+        if let Some(navigation) = navigation {
+            doc.inner_mut().set_base_url(&navigation.url);
+        }
+        let url = doc.inner().base_url().to_string();
+        let replace = navigation.is_some_and(|n| n.replace);
+        let traverse = navigation.and_then(|n| n.history_index);
+        state.begin(&url);
+        // The logic reads the document as it is made.
         // SAFETY: the table is never freed, and both sides have this version or
         // the answer is null.
-        let logic = unsafe { entry(VERSION, *table) };
+        let logic = state.enter(doc, || unsafe { entry(VERSION, *table) });
         if logic.is_null() {
             eprintln!(
                 "krate: the compiled pages were built for another version of the renderer; they run on the engine"
@@ -300,14 +308,8 @@ impl Scripts {
         }
         // SAFETY: the library made it for this version.
         let logic = Rc::new(unsafe { RemoteLogic::new(logic) });
-        if let Some(navigation) = navigation {
-            doc.inner_mut().set_base_url(&navigation.url);
-        }
-        let url = doc.inner().base_url().to_string();
-        let replace = navigation.is_some_and(|n| n.replace);
-        let traverse = navigation.and_then(|n| n.history_index);
         let (number, restore) = self.session.enter(&url, replace, traverse);
-        state.begin(doc, &url, number);
+        state.number(number);
         if let Some((x, y)) = restore {
             doc.resolve();
             doc.scroll_viewport_to(x, y);
