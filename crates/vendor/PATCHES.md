@@ -697,6 +697,15 @@ cover it.
 - Repro: `svg-styled.html`, test `svg_painted_by_style_sheets`.
 - Upstreamable: yes.
 
+### 40. A script that reads the layout does not look for the hovered element
+
+- What: `BaseDocument::resolve_for_script`.
+- After a scroll the element under the pointer is another one. Every resolve
+  looked for it, also those that a layout read of a script asks for, so that a
+  script that scrolls and reads in turns restyled the hover each time. The next
+  resolve of a frame does it now, as in browsers.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

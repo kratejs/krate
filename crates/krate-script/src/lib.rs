@@ -196,7 +196,7 @@ impl Shared {
             c.flushes += 1;
             c.resolves += work as u64;
         });
-        doc.resolve(self.doc_time.get());
+        doc.resolve_for_script(self.doc_time.get());
     }
 
     pub(crate) fn now(&self) -> f64 {

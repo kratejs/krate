@@ -71,8 +71,22 @@ pub fn verifying() -> bool {
 }
 
 impl BaseDocument {
+    /// Krate patch: `resolve` for a script that reads the layout. The element under
+    /// the pointer is looked for by the next `resolve`: browsers do that once for a
+    /// frame, and a script that scrolls and reads in turns would do it every time.
+    pub fn resolve_for_script(&mut self, now: f64) {
+        self.resolve_and(now, false);
+    }
+
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
+        self.resolve_and(current_time_for_animations, true);
+        if self.hover_later {
+            self.refresh_hover();
+        }
+    }
+
+    fn resolve_and(&mut self, current_time_for_animations: f64, hover: bool) {
         if self.root_node().first_element_child().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving");
@@ -114,7 +128,11 @@ impl BaseDocument {
                 self.clamp_scroll_animation();
                 self.nodes.bump_geometry_generation();
                 self.update_sticky_positions();
-                self.refresh_hover();
+                if hover {
+                    self.refresh_hover();
+                } else {
+                    self.hover_later = true;
+                }
                 self.resolved_geometry = Some(self.nodes.geometry_generation());
             }
             // A change of the hovered element is restyled by the next
@@ -223,7 +241,11 @@ impl BaseDocument {
         // pass (the clearing loop would otherwise wipe them). Any resulting
         // restyle is picked up on the next resolve pass; a redraw is requested
         // if the hovered node actually changes.
-        self.refresh_hover();
+        if hover {
+            self.refresh_hover();
+        } else {
+            self.hover_later = true;
+        }
 
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {

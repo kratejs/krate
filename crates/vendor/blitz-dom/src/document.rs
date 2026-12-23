@@ -345,6 +345,8 @@ pub struct BaseDocument {
     /// When each scroll container's overlay scrollbars were last shown
     /// (scrolled, or the pointer left the thumb); drives their fade-out
     pub(crate) scrollbar_activity: HashMap<NodeId, Instant>,
+    /// Krate patch: see `BaseDocument::resolve_for_script`.
+    pub(crate) hover_later: bool,
     /// Krate patch: whether the steps of a wheel are animated.
     pub(crate) smooth_wheel: bool,
     /// Whether and what kind of scroll animation is currently in progress
@@ -612,6 +614,7 @@ impl BaseDocument {
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
             smooth_wheel: false,
+            hover_later: false,
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
@@ -2308,6 +2311,8 @@ impl BaseDocument {
     /// TODO: synthesizing pointerenter/pointerleave DOM events for
     /// hover changes caused by layout shifts.
     pub fn refresh_hover(&mut self) -> bool {
+        // Krate patch
+        self.hover_later = false;
         let Some(pos) = self.last_client_pointer_position else {
             return false;
         };
