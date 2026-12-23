@@ -635,3 +635,23 @@ async fn plain_values_and_others_are_written_alike() {
     let tags = r#"[{"a":{"$s":[1]},"b":{"$s$":{"$s":2}}}]"#;
     assert_eq!(r.ok("p.echo", tags).await, tags[1..tags.len() - 1]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_host_drops_its_cycles() {
+    let rig = Rig::new(
+        "let seen;
+         __krateHost.register('m.make', () => { const a = {}; a.self = a; seen = new WeakRef(a); return 1; });
+         __krateHost.register('m.gone', () => seen.deref() === undefined);",
+    )
+    .await;
+    rig.call("m.make", "[]").await.expect("a value");
+    assert_eq!(
+        rig.call("m.gone", "[]").await.expect("a value").json(),
+        "false"
+    );
+    sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        rig.call("m.gone", "[]").await.expect("a value").json(),
+        "true"
+    );
+}

@@ -59,6 +59,28 @@ pub fn sample(pid: u32) -> io::Result<(String, Usage)> {
     os::sample(pid)
 }
 
+/// Gives freed memory of this process back to the system. The C heap keeps it
+/// for itself otherwise, for as long as the process lives. Takes a few
+/// milliseconds, so it is for a process that is idle.
+#[allow(unsafe_code)]
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it only touches free memory, under the locks of the heap.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: no zone means all of them, and no goal as much as there is.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(windows)]
+    os::trim();
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 mod os {
     use super::*;
@@ -212,7 +234,13 @@ mod os {
     use std::path::Path;
 
     use windows::Win32::Foundation::{CloseHandle, E_INVALIDARG, HANDLE};
+    use windows::Win32::System::Memory::{
+        GetProcessHeap, HEAP_FLAGS, HeapCompact, HeapOptimizeResources, HeapSetInformation,
+    };
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::SystemServices::{
+        HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+    };
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -220,6 +248,28 @@ mod os {
     use windows::core::{PWSTR, Result};
 
     use super::*;
+
+    #[allow(unsafe_code)]
+    pub fn trim() {
+        let all = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            Flags: 0,
+        };
+        // SAFETY: the structure has the size given, and the heap is that of
+        // the process, which lives as long as it.
+        unsafe {
+            // Without a heap it is about the caches of all of them.
+            let _ = HeapSetInformation(
+                None,
+                HeapOptimizeResources,
+                Some((&raw const all).cast()),
+                size_of_val(&all),
+            );
+            if let Ok(heap) = GetProcessHeap() {
+                HeapCompact(heap, HEAP_FLAGS(0));
+            }
+        }
+    }
 
     fn read(process: HANDLE) -> Result<(String, Usage)> {
         let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
@@ -287,6 +337,29 @@ mod tests {
         ] {
             assert_eq!(webkit_kind(program), kind, "{program}");
         }
+    }
+
+    #[test]
+    fn the_heap_gives_back_what_is_free() {
+        // Small blocks, and one at the end that keeps the heap from shrinking.
+        let mut blocks: Vec<Vec<u8>> = (0..64 << 10).map(|_| vec![1; 1000]).collect();
+        let last = blocks.pop();
+        drop(blocks);
+        let used = || {
+            sample(std::process::id())
+                .expect("a sample")
+                .1
+                .private_dirty
+        };
+        let before = used();
+        trim();
+        let after = used();
+        // Other tests run too, so only the system whose heap keeps the most
+        // has a number here.
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert!(after + (30 << 20) < before, "{before} to {after}");
+        }
+        drop(last);
     }
 
     #[test]

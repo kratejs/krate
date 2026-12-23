@@ -640,11 +640,15 @@ one. A call is one HTTP request, whose cost is in the numbers.
 | Sort of 100,000 objects | 708 ms | 302 ms | 2.3x |
 | 1 million characters built and split | 1558 ms | 352 ms | 4.4x |
 | Private memory, VM loaded | 4.9 MB | 1.7 MB | |
-| Private memory after all of it | 7.5 MB | 22.9 MB | worse |
+| Private memory right after a sort and the text | 5.4 MB | 21.3 MB | |
+| Private memory once idle, 12 s later | 5.4 MB | 1.9 MB | 2.8x |
 
-The last row is open: what the C heap frees after a burst stays with the process,
-also 12 s later, where Go gives it back. Nothing calls `JsHost::collect_garbage`
-yet; a VM that has been idle should collect and then trim the heap.
+The C heap keeps what is freed after a burst. A VM that has had no call for a
+second therefore collects its cycles and gives the free heap back to the system
+(`vm::Idle`, `memstat::trim`): `malloc_trim` with glibc, the pressure relief of the
+zones on macOS, `HeapSetInformation` and `HeapCompact` on Windows. Under calls that
+never stop only the heap is trimmed, every 30 s. Timers alone do not keep it from
+cleaning up. An idle VM without timers has nothing due and sleeps.
 
 ## 12. The commands: what is left
 

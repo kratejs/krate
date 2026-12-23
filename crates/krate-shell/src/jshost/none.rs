@@ -36,10 +36,6 @@ impl JsHost {
         match self.0 {}
     }
 
-    pub fn collect_garbage(&self) {
-        match self.0 {}
-    }
-
     pub fn close(&self) {
         match self.0 {}
     }
