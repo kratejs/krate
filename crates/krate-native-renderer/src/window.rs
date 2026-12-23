@@ -296,7 +296,7 @@ pub trait Toolkit {
         Err(Error::Unsupported("the theme of the system".into()))
     }
     /// Dresses every window, also those that come later.
-    fn set_theme(&self, _: Source) {}
+    fn set_theme(&self, _source: Source, _dark: bool) {}
     fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
         Err(Error::Unsupported("a tray icon".into()))
     }
@@ -363,6 +363,17 @@ pub trait OsWindow {
     /// Any command but `Close`, `SetDecorated`, `SetPreventClose` and `Release`.
     fn command(&self, command: &WindowCommand);
     fn set_decorated(&self, on: bool);
+    /// Makes a window that looks like `old` look like `new`.
+    fn set_look(&self, old: &Look, new: &Look) -> Result<()> {
+        if old.title_bar.is_custom() != new.title_bar.is_custom() {
+            self.set_decorated(!new.title_bar.is_custom());
+        }
+        Ok(())
+    }
+    /// Changes what this system does in another way.
+    fn read_chrome(&self, _state: &mut ChromeState) {}
+    /// The smallest content, in the pixels of a page. Called when it changed.
+    fn set_min_size(&self, _width: i32, _height: i32) {}
     fn state(&self) -> WindowState;
     /// The outer edges, in the units of the position in [`Self::state`].
     fn outer(&self) -> Rect;
@@ -385,15 +396,6 @@ pub trait OsWindow {
 
     // Chrome of the system. The methods are those of `Native`.
 
-    /// Makes a window that looks like `old` look like `new`.
-    fn set_look(&self, old: &Look, new: &Look) -> Result<()> {
-        if old.title_bar.is_custom() != new.title_bar.is_custom() {
-            self.set_decorated(!new.title_bar.is_custom());
-        }
-        Ok(())
-    }
-    /// Adds what only the system knows.
-    fn read_chrome(&self, _: &mut ChromeState) {}
     /// Any change that has no method here.
     fn change_chrome(&self, change: &ChromeChange) -> Result<()> {
         Err(Error::Unsupported(format!("{change:?}")))

@@ -789,6 +789,12 @@ impl<N: Native> Core<N> {
             .collect()
     }
 
+    /// The smallest space the views of a window need, in the pixels of a page.
+    pub fn min_size(&self, id: WindowRef) -> (i32, i32) {
+        let w = self.window(id);
+        w.map_or((0, 0), |w| w.layout.borrow().min_size(N::DIVIDER))
+    }
+
     /// The divider under the pointer, which is at a position in the toolkit's
     /// units.
     pub fn divider_at(&self, id: WindowRef, x: i32, y: i32) -> Option<Divider> {

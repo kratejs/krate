@@ -2,9 +2,8 @@
 /**
  * Builds the per-platform binary packages (@krate/core-<platform>) that
  * @krate/core depends on. Each holds the compiler (bin/krate) and the four
- * shells of Krate Native (bin/krate-shell and its smaller variants) side by
- * side, and on macOS the one with the native renderer; the compiler looks for
- * the shells next to itself.
+ * shells of Krate Native (bin/krate-shell and its variants) side by
+ * side; the compiler looks for the shells next to itself.
  *
  * These packages are intentionally NOT committed to git and live OUTSIDE the
  * pnpm workspace (in dist-platform/) so they don't affect the lockfile. They
@@ -27,7 +26,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativeShell, packageNotice, platformManifest, platforms, programsOf, shells } from './platform-package.mjs';
+import { packageNotice, nativeShell, platformManifest, platforms, programsOf, shells } from './platform-package.mjs';
 import { linkProblems } from './platform-links.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,11 +82,14 @@ function cargoEnv(target, shell) {
   return env;
 }
 
+/** The names of programs that differ from those of their crates. */
+const bins = { 'krate-cli': 'krate-rs', 'krate-native-shell': nativeShell };
+
 function build(target, name, crate, profile, more, env) {
   const args = ['build', '--target', target.rust, '-p', crate, ...more];
   if (!dev) args.push('--profile', profile);
   run('cargo', args, env);
-  const built = join(targetDir, target.rust, dev ? 'debug' : profile, (crate === 'krate-cli' ? 'krate-rs' : crate === nativeShell.crate ? nativeShell.name : crate) + target.ext);
+  const built = join(targetDir, target.rust, dev ? 'debug' : profile, (bins[crate] ?? crate) + target.ext);
   const file = join(outBase, target.pkg, 'bin', name + target.ext);
   copyFileSync(built, file);
   if (process.platform !== 'win32') chmodSync(file, 0o755);
@@ -126,7 +128,7 @@ for (const target of chosen) {
   for (const { name, features } of shells) {
     build(target, name, 'krate-shell', 'shell', ['--no-default-features', '--features', features.join(',')], cargoEnv(target, true));
   }
-  if (programsOf(target).includes(nativeShell.name)) build(target, nativeShell.name, nativeShell.crate, 'shell', [], cargoEnv(target, true));
+  if (target.native) build(target, nativeShell, 'krate-native-shell', 'shell', [], cargoEnv(target, true));
   writePackage(target);
   console.log(`    -> ${dir}`);
 }

@@ -358,6 +358,7 @@ impl Native for Renderer {
     }
 
     fn dividers_moved(&self, window: &Rc<Win>) {
+        window.tell_min_size();
         window.os.redraw();
     }
 
@@ -590,7 +591,7 @@ impl Native for Renderer {
     }
 
     fn set_scheme(&self, source: Source, dark: bool) {
-        self.toolkit.set_theme(source);
+        self.toolkit.set_theme(source, dark);
         if self.dark.replace(dark) == dark {
             return;
         }

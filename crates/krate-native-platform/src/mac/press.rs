@@ -19,7 +19,7 @@ pub struct Press {
 }
 
 impl Press {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let last = Rc::new(RefCell::new(None));
         let seen = Rc::clone(&last);
         let watch = RcBlock::new(move |event: NonNull<NSEvent>| {

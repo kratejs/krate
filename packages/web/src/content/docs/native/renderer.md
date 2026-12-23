@@ -128,4 +128,4 @@ web inspector, camera, microphone, screen capture and location.
 - Pages see `https://app.localhost` as their origin, as they do on Windows, and
   not `krate://app`.
 - Style sheets, scripts, fonts and images are loaded while the page waits for them.
-- A window can be made smaller than its split views allow.
+- On Linux a window can be made smaller than its split views allow.

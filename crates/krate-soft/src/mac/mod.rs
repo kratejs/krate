@@ -391,7 +391,7 @@ impl Toolkit for Kit {
         Ok(mac::appearance())
     }
 
-    fn set_theme(&self, source: Source) {
+    fn set_theme(&self, source: Source, _: bool) {
         mac::set_theme(&self.desk.app, source);
     }
 

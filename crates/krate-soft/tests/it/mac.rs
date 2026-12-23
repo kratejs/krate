@@ -449,6 +449,12 @@ impl User {
         assert_eq!(size, ((420.0 * s) as u32, (260.0 * s) as u32));
         assert_eq!(shown, (size.0 as usize, size.1 as usize));
         self.tells("the size", |e| *e == WindowEvent::Resized);
+        let least = self.on_app(|app| {
+            app.window().set_min_size(210, 110);
+            let size = content("Soft").window().expect("a window").contentMinSize();
+            (size.width, size.height)
+        });
+        assert_eq!(least, (210.0, 110.0));
     }
 
     fn points(&self) {

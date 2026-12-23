@@ -13,9 +13,9 @@ import { gzipSync } from 'node:zlib';
 import { nativeShell, platforms, programs as common } from './platform-package.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const programs = [...common, nativeShell];
 const mib = (n) => (n / (1024 * 1024)).toFixed(1);
 
-const programs = [...common, nativeShell.name];
 const lines = [
   '### Platform packages (MiB)',
   '',

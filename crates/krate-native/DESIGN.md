@@ -187,7 +187,7 @@ The backend named `native` is in these crates. The webview shell links none of t
 #### The windows on macOS
 
 Written and type-checked for both processors, and never run so far: no Mac is at hand, and
-CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
+CI (`rust-native-renderer-macos` in `rust-ci.yml`) has to run it first.
 
 - **AppKit directly, without `winit`.** The platform crate has the hard parts for the
   webview already: frames with their looks and traffic lights, full screen, sheets, tabs,

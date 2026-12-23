@@ -412,7 +412,7 @@ jobs:
   # The windows of the native renderer, which draws pages without a webview. A job
   # of its own because it builds Stylo. The test plays the user with events of the
   # system, and the shell then runs a small app.
-  rust-native-renderer:
+  rust-native-renderer-macos:
     name: Rust native renderer (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -432,6 +432,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Set up Python for the styles of Stylo
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Build the tests and the shell
         run: |

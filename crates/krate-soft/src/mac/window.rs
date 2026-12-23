@@ -15,7 +15,7 @@ use krate_native_renderer::window::{Access, OsWindow, Scene, WindowEvent, Window
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindowOcclusionState};
-use objc2_foundation::{NSNumber, ns_string};
+use objc2_foundation::{NSNumber, NSSize, ns_string};
 
 use super::link::Link;
 use super::picture::Picture;
@@ -283,6 +283,13 @@ impl OsWindow for SoftWindow {
 
     fn set_look(&self, _: &Look, look: &Look) -> Result<()> {
         self.frame.dress(look)
+    }
+
+    fn set_min_size(&self, width: i32, height: i32) {
+        let size = NSSize::new(width.max(1).into(), height.max(1).into());
+        if self.frame.frame.contentMinSize() != size {
+            self.frame.frame.setContentMinSize(size);
+        }
     }
 
     fn read_chrome(&self, state: &mut ChromeState) {

@@ -75,6 +75,14 @@ impl Win {
         bar.as_ref().map_or(0, Bar::height)
     }
 
+    /// Tells the system how small the window may be: its views and its menu bar.
+    pub fn tell_min_size(&self) {
+        let Some(core) = core() else { return };
+        let (width, height) = core.min_size(self.id);
+        let bar = f64::from(self.top()) / self.os.scale();
+        self.os.set_min_size(width, height + bar.ceil() as i32);
+    }
+
     /// The space of the views.
     pub fn client(&self) -> Client {
         let (width, height) = self.os.size();
@@ -294,6 +302,7 @@ impl Win {
                 popup::dismiss_in(self.id);
                 popup::lay_bar_out(self);
                 core.resized(self.id);
+                self.tell_min_size();
                 self.os.redraw();
             }
             WindowEvent::CloseRequested => core.close_requested(self.id),

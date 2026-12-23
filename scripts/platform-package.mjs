@@ -16,8 +16,8 @@ export const platforms = [
   { pkg: 'core-linux-x64', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-gnu', ext: '' },
   { pkg: 'core-linux-x64-musl', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-musl', ext: '', musl: true },
   { pkg: 'core-linux-arm64', os: 'linux', cpu: 'arm64', rust: 'aarch64-unknown-linux-gnu', ext: '' },
-  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', rust: 'x86_64-apple-darwin', ext: '' },
-  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', rust: 'aarch64-apple-darwin', ext: '' },
+  { pkg: 'core-darwin-x64', os: 'darwin', cpu: 'x64', rust: 'x86_64-apple-darwin', ext: '', native: true },
+  { pkg: 'core-darwin-arm64', os: 'darwin', cpu: 'arm64', rust: 'aarch64-apple-darwin', ext: '', native: true },
 ];
 
 /**
@@ -32,17 +32,14 @@ export const shells = [
   { name: 'krate-shell-lean', features: [] },
 ];
 
-/**
- * The shell with the native renderer, for the systems whose packages have it.
- * Its name is that of `NATIVE` in crates/krate-native/src/app/shell.rs.
- */
-export const nativeShell = { name: 'krate-shell-native', crate: 'krate-native-shell', systems: ['darwin'] };
+/** The shell with the native renderer, for the platforms with `native`. */
+export const nativeShell = 'krate-shell-native';
 
 /** The programs that every platform package has, without their ending. */
 export const programs = ['krate', ...shells.map((s) => s.name)];
 
-/** Every program of one platform package. */
-export const programsOf = (target) => (nativeShell.systems.includes(target.os) ? [...programs, nativeShell.name] : programs);
+/** All programs of one platform package. */
+export const programsOf = (target) => (target.native ? [...programs, nativeShell] : programs);
 
 /**
  * The package.json of one platform package.
@@ -59,7 +56,7 @@ export const programsOf = (target) => (nativeShell.systems.includes(target.os) ?
  * other file as 0644 whatever its mode on disk, and a binary with no exec bit
  * fails with EACCES on every install outside Windows.
  *
- * The package holds the compiler and the four shells side by side. The compiler
+ * The package holds the compiler and its shells side by side. The compiler
  * finds a shell by looking next to its own executable, so all stay in bin/.
  */
 export function platformManifest(target, version) {
