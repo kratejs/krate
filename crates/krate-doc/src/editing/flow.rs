@@ -311,6 +311,7 @@ impl Builder<'_> {
     fn visit(&mut self, id: NodeId, parent: Option<NodeId>, quiet: bool) {
         let doc = self.doc;
         let Some(node) = doc.get_node(id) else { return };
+        doc.tree().work.count_read();
         let element = node.is_element();
         let start = self.next();
         if !element {

@@ -440,3 +440,48 @@ fn appended_children_know_their_place() {
     assert_eq!(doc.style(all[0], "color"), "rgb(0, 0, 255)");
     assert_eq!(krate_doc::dom::children(doc.inner(), main), [all[0]]);
 }
+
+/// A click leaves a place for the caret, and a page keeps its selection while other
+/// parts of it change. Neither makes a change cost the text of the page.
+#[test]
+fn a_change_after_a_click_reads_no_other_text() {
+    let rows = "<p>one <b>two</b> three</p>".repeat(1500);
+    let mut doc = load(&format!(
+        "<!doctype html><style>body {{ margin: 0; font: 16px/20px sans-serif }}</style>
+         <h1 id=t>0</h1><h2 id=h>Some <i>words</i> to select</h2>{rows}"
+    ));
+    let [x, y, _, height] = doc.rect(at(&doc, "#h")).unwrap();
+    let (x, y) = (x as f32, (y + height / 2.0) as f32);
+    let title = at(&doc, "#t");
+    let text = doc.inner().get_node(title).unwrap().children[0];
+    doc.click_at(x + 20.0, y);
+    doc.resolve();
+    let mut n = 0;
+    let mut change = |doc: &mut Doc| {
+        n += 1;
+        doc.set_text(text, &n.to_string());
+    };
+    if !krate_doc::verifying() {
+        assert_eq!(costs(&mut doc, "read", &mut change), 0, "a click");
+    }
+    // From the start of the heading over two of its words.
+    doc.pointer_down(x + 1.0, y, krate_doc::Button::Main, 0);
+    doc.pointer_move(x + 120.0, y, 0);
+    doc.pointer_up(x + 120.0, y, krate_doc::Button::Main, 0);
+    doc.resolve();
+    let read = costs(&mut doc, "read", &mut change);
+    let painted = |doc: &Doc| {
+        let living = doc.inner().living().expect("a selection");
+        living.painted.clone().expect("it is painted").ranges
+    };
+    let ranges = painted(&doc);
+    assert!(!ranges.is_empty());
+    if !krate_doc::verifying() {
+        assert!((1..20).contains(&read), "{read} nodes read for a selection");
+    }
+    // As a page that is laid out after it was made.
+    change(&mut doc);
+    doc.restyle_all();
+    doc.resolve();
+    assert_eq!(painted(&doc), ranges);
+}

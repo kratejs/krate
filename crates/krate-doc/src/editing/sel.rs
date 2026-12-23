@@ -191,6 +191,24 @@ pub fn flow(doc: &mut BaseDocument, scope: NodeId) -> Rc<Flow> {
     flow
 }
 
+/// The smallest block that holds both ends of the selection, when it shows. What is
+/// painted of the selection is in it, and it is laid out again with every change of
+/// the page, however long that is.
+fn block_of(doc: &BaseDocument, a: Place, f: Place) -> Option<NodeId> {
+    let mut found = None;
+    let mut at = Some(a.node);
+    while let Some(id) = at {
+        if flow::hidden(doc, id) && doc.get_node(id)?.is_element() {
+            return None;
+        }
+        if found.is_none() && flow::is_block(doc, id) && !flow::is_object(doc, id) && doc.is_inside(f.node, id) {
+            found = Some(id);
+        }
+        at = doc.get_node(id)?.parent;
+    }
+    found
+}
+
 /// The selection as positions of the flow it is in.
 pub fn positions(doc: &mut BaseDocument) -> Option<(Rc<Flow>, usize, usize)> {
     let (a, f) = selection(doc)?;
@@ -253,7 +271,23 @@ pub(super) fn paint(doc: &mut BaseDocument) {
         return;
     }
     let mut painted = PaintedSelection::default();
-    if now.is_some()
+    // Without an editor a click leaves both ends at one place, which shows nothing.
+    let shows = now.filter(|(a, f)| a != f || host.is_some());
+    let block = shows.filter(|_| host.is_none()).and_then(|(a, f)| block_of(doc, a, f));
+    if let (Some((a, f)), Some(block)) = (shows, block) {
+        let flow = flow(doc, block);
+        if let (Some(a), Some(f)) = (flow.position(doc, a), flow.position(doc, f)) {
+            painted.ranges = flow.painted(a.min(f), a.max(f));
+        }
+        if blitz_dom::verifying() {
+            let whole = positions(doc).map(|(flow, a, f)| flow.painted(a.min(f), a.max(f)));
+            assert_eq!(
+                painted.ranges,
+                whole.unwrap_or_default(),
+                "KRATE_DOC_VERIFY_RESOLVE: a selection is painted otherwise in the whole page"
+            );
+        }
+    } else if shows.is_some()
         && let Some((flow, a, f)) = positions(doc)
     {
         if a == f {

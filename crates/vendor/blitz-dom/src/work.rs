@@ -47,11 +47,13 @@ pub struct Work {
     pub sticky: Count,
     /// Nodes looked at to find the place of one among its siblings.
     pub siblings: Count,
+    /// Nodes whose text was read for the caret or a selection.
+    pub read: Count,
 }
 
 impl Work {
     /// Every count with its name.
-    pub fn all(&self) -> [(&'static str, u64); 9] {
+    pub fn all(&self) -> [(&'static str, u64); 10] {
         [
             ("styled", self.styled.get()),
             ("laid_out", self.laid_out.get()),
@@ -62,11 +64,17 @@ impl Work {
             ("indexed", self.indexed.get()),
             ("sticky", self.sticky.get()),
             ("siblings", self.siblings.get()),
+            ("read", self.read.get()),
         ]
     }
 
     /// The painter is a crate of its own.
     pub fn count_painted(&self) {
         self.painted.add(1);
+    }
+
+    /// So is the editor.
+    pub fn count_read(&self) {
+        self.read.add(1);
     }
 }

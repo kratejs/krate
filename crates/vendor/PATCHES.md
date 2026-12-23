@@ -1004,6 +1004,15 @@ cover it.
   `../krate-doc/tests/it`.
 - Upstreamable: yes.
 
+### 63. Text read for a selection is counted
+
+- What: `blitz-dom` `work.rs` (`read`, `count_read`).
+- `krate-doc` counts the nodes it reads for the caret and the selection, as the
+  engine counts its own work.
+- Test: `a_change_after_a_click_reads_no_other_text` in `incremental.rs` of
+  `../krate-doc/tests/it`.
+- Upstreamable: no.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit
