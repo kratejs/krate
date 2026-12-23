@@ -1201,14 +1201,56 @@ const navigator = {
   },
 };
 
+// The faces the sheets declare. Their fonts are loaded with the page.
+class FontFace {
+  constructor(family, source, descriptors = {}) {
+    this.family = String(family);
+    this.style = descriptors.style || 'normal';
+    this.weight = descriptors.weight || 'normal';
+    this.stretch = descriptors.stretch || 'normal';
+    this.unicodeRange = descriptors.unicodeRange || 'U+0-10FFFF';
+    this.display = descriptors.display || 'auto';
+    this.status = 'loaded';
+    this.loaded = Promise.resolve(this);
+  }
+  load() {
+    return this.loaded;
+  }
+}
+const declaredFaces = () =>
+  n.fontFaces().map((css) => {
+    const d = {};
+    for (const m of css.matchAll(/([a-z-]+)\s*:\s*((?:"(?:\\.|[^"])*"|[^;"])*)/g)) d[m[1]] = m[2].trim();
+    const family = (d['font-family'] || '').replace(/^"(.*)"$/, '$1');
+    return new FontFace(family, d.src, {
+      style: d['font-style'],
+      weight: d['font-weight'],
+      stretch: d['font-stretch'],
+      unicodeRange: d['unicode-range'],
+      display: d['font-display'],
+    });
+  });
 const fontFaceSet = Object.assign(Object.create(EventTarget.prototype), {
   status: 'loaded',
-  ready: Promise.resolve(),
   check: () => true,
   load: () => Promise.resolve([]),
-  forEach() {},
-  size: 0,
+  forEach(callback, self) {
+    for (const face of declaredFaces()) callback.call(self, face, face, this);
+  },
+  values() {
+    return declaredFaces()[Symbol.iterator]();
+  },
+  keys() {
+    return this.values();
+  },
+  entries() {
+    return declaredFaces().map((face) => [face, face])[Symbol.iterator]();
+  },
+  [Symbol.iterator]() {
+    return this.values();
+  },
 });
+Object.defineProperty(fontFaceSet, 'size', { get: () => declaredFaces().length });
 fontFaceSet.ready = Promise.resolve(fontFaceSet);
 
 const screen = {

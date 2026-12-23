@@ -1926,6 +1926,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         }
         v.to_vec()
     });
+    def!("fontFaces", |s| -> Vec<String> { s.doc().font_face_css() });
     def!("exists", |s, url: String| s.net.read_url(&url).is_some()
         as i32);
     def!("vp", |s| -> Vec<f64> {

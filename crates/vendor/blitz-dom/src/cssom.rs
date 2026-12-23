@@ -394,6 +394,40 @@ impl BaseDocument {
         Some((ancestors, list))
     }
 
+    /// Krate patch: the descriptors of every `@font-face` of the document's
+    /// sheets as CSS text, for `document.fonts`.
+    pub fn font_face_css(&self) -> Vec<String> {
+        fn walk(rules: &[CssRule], guard: &SharedRwLockReadGuard, out: &mut Vec<String>) {
+            use style::stylesheets::StylesheetInDocument as _;
+            for rule in rules {
+                if let CssRule::FontFace(rule) = rule {
+                    let mut css = CssStringWriter::new();
+                    let _ = rule
+                        .read_with(guard)
+                        .descriptors
+                        .to_css(&mut style_traits::CssWriter::new(&mut css));
+                    out.push(css.to_string());
+                } else if let CssRule::Import(import) = rule {
+                    if let Some(sheet) = import.read_with(guard).stylesheet.as_sheet() {
+                        walk(&sheet.contents(guard).rules(guard), guard, out);
+                    }
+                } else if let Some(RuleList::Css(rules)) = child_rule_list(rule, guard) {
+                    walk(&rules.read_with(guard).0, guard, out);
+                }
+            }
+        }
+        let guard = self.guard.read();
+        let mut owners: Vec<NodeId> = self.nodes_to_stylesheet.keys().copied().collect();
+        owners.sort_unstable();
+        let mut out = Vec::new();
+        for owner in owners {
+            use style::stylesheets::StylesheetInDocument as _;
+            let sheet = &self.nodes_to_stylesheet[&owner];
+            walk(&sheet.contents(&guard).rules(&guard), &guard, &mut out);
+        }
+        out
+    }
+
     /// The number of rules in the rule list at `path` (`CSSRuleList.length`)
     pub fn stylesheet_rule_count(&self, node_id: NodeId, path: &[usize]) -> Option<usize> {
         let sheet = self.nodes_to_stylesheet.get(&node_id)?;

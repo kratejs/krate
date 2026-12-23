@@ -994,3 +994,31 @@ fn what_an_attribute_hides_from_above_has_no_box() {
     eval(&mut page, "bar.dataset.fit = '0', 0");
     assert_eq!(eval(&mut page, seen), "[false,true,true,1]");
 }
+
+/// `document.fonts` lists the faces the sheets declare.
+#[test]
+fn font_faces_can_be_iterated() {
+    let root = site(
+        "fontfaces",
+        &[(
+            "index.html",
+            "<!doctype html><style>@font-face{font-family:\"A B\";src:url(a.woff2);font-weight:700}\
+             @media screen{@font-face{font-family:C;src:url(c.woff2);font-style:italic}}</style><body></body>",
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(
+        eval(
+            &mut page,
+            "[...document.fonts].map((f) => [f.family, f.weight, f.style, f.status].join(',')).join(';')"
+        ),
+        "\"A B,700,normal,loaded;C,normal,italic,loaded\""
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            "(() => { let n = 0; document.fonts.forEach(() => n++); return n + document.fonts.size })()"
+        ),
+        "4"
+    );
+}
