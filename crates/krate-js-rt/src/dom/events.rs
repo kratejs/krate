@@ -345,6 +345,11 @@ impl<'g> Ctx<'g> {
     /// What a click does when nothing prevented it: a submit or reset button
     /// acts on its form. Whether that was done here.
     pub fn activate(&'g self, target: NodeId) -> bool {
+        // Without the part that has forms nothing listens for them, and every
+        // click would pay for the look around.
+        if !dom(self).hooks.tags.borrow().contains_key("form") {
+            return false;
+        }
         let h = host(self);
         let found = h.closest(target, "button, input").unwrap_or_default();
         let Some(button) = found.first().copied() else {
@@ -368,7 +373,6 @@ impl<'g> Ctx<'g> {
         let Ok(form @ V::Obj(_)) = self.get_named(this, "form") else {
             return false;
         };
-        // Without the part that has forms, nothing listens for them.
         if self.get_named(form, method).map_or(true, |f| f.nullish()) {
             return false;
         }
@@ -403,7 +407,7 @@ impl<'g> Ctx<'g> {
 
     /// Enter in a field of a form: the click of its default button, or, with
     /// one text field and no button, the form is submitted.
-    fn submit_implicitly(&'g self, target: NodeId) {
+    pub(super) fn submit_implicitly(&'g self, target: NodeId) {
         let h = host(self);
         let this = node(self, target);
         let Ok(form @ V::Obj(_)) = self.get_named(this, "form") else {
