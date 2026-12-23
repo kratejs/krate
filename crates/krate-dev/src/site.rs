@@ -141,6 +141,10 @@ pub struct Inner {
     edited: Mutex<HashMap<String, Edited>>,
     /// Keys of the pages whose last build failed, with the errors printed.
     broken: Mutex<HashMap<String, String>>,
+    /// The page record each page rendered per request had when it was last
+    /// built. An edit may drop its entry between a request's build and its
+    /// render: the file in the output is only the page's shell.
+    built_pages: Mutex<HashMap<String, Arc<Page>>>,
     pub session: Arc<DevSession>,
     pub hub: Arc<Hub>,
     sched: Scheduler,
@@ -223,6 +227,7 @@ impl DevSite {
             pagefind: Mutex::new(false),
             edited: Mutex::default(),
             broken: Mutex::default(),
+            built_pages: Mutex::default(),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
             started_at: crate::hub::now_ms(),
@@ -393,6 +398,17 @@ impl Inner {
         }
     }
 
+    /// The page record of a build, kept in [`Inner::built_pages`].
+    fn page_record(&self, key: &str, built: &Built) -> Option<Arc<Page>> {
+        let page = request_time_page(&self.out, built);
+        let mut all = self.built_pages.lock().expect("built pages");
+        match &page {
+            Some(p) => all.insert(key.to_owned(), p.clone()),
+            None => all.remove(key),
+        };
+        page
+    }
+
     /// Runs on a build slot.
     fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
         let t0 = Instant::now();
@@ -407,7 +423,7 @@ impl Inner {
                     .iter()
                     .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
                     .collect();
-                let page = request_time_page(&self.out, &built);
+                let page = self.page_record(&target.key, &built);
                 Ok(Arc::new(Ready {
                     built,
                     source_before,
@@ -1855,7 +1871,7 @@ impl Inner {
                             .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                             .collect();
                         self.watch_outside(&built.inputs);
-                        let page = request_time_page(&self.out, &built);
+                        let page = self.page_record(&t.key, &built);
                         State::Ready(Arc::new(Ready {
                             built,
                             source_before: None,
@@ -1936,7 +1952,7 @@ impl Inner {
                         .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                         .collect();
                     self.watch_outside(&built.inputs);
-                    let page = request_time_page(&self.out, &built);
+                    let page = self.page_record(&t.key, &built);
                     State::Ready(Arc::new(Ready {
                         built,
                         source_before: None,
@@ -2204,12 +2220,19 @@ impl Site for DevSite {
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        if let Some(key) = self.0.key_for(path)
-            && let Some(r) = self.0.ready(&key)
-            && let Some(page) = r.page.clone()
-            && let Some(params) = page.pattern.matches(path)
-        {
-            return Some((page, params));
+        if let Some(key) = self.0.key_for(path) {
+            let page = match self.0.ready(&key) {
+                Some(r) => r.page.clone(),
+                None => {
+                    let all = self.0.built_pages.lock().expect("built pages");
+                    all.get(&key).cloned()
+                }
+            };
+            if let Some(page) = page
+                && let Some(params) = page.pattern.matches(path)
+            {
+                return Some((page, params));
+            }
         }
         // Fallback: match any ready request-time template page by pattern
         // (e.g. dynamic routes built by `--eager` before a concrete path was
