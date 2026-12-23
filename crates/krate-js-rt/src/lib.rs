@@ -15,6 +15,7 @@ mod newer;
 mod array_api;
 mod proxy;
 mod object_api;
+pub mod direct;
 #[cfg(feature = "doc")]
 pub mod doc_host;
 #[cfg(feature = "dom")]

@@ -33,6 +33,7 @@ rayon = "1"
 rolldown = "=1.5.1"
 rolldown_common = "=1.5.1"
 rolldown_error = "=1.5.1"
+rolldown_sourcemap = "=1.5.1"
 rolldown_utils = "=1.5.1"
 rustc-hash = "2"
 serde.workspace = true

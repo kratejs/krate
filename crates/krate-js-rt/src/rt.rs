@@ -39,6 +39,8 @@ pub struct FnInfo {
     pub code: Code,
     pub len: u8,
     pub kind: FnKind,
+    /// Does not look at its arguments.
+    pub quiet: bool,
 }
 
 impl FnInfo {
@@ -48,6 +50,13 @@ impl FnInfo {
             code,
             len,
             kind,
+            quiet: false,
+        }
+    }
+    pub const fn quiet(self) -> Self {
+        FnInfo {
+            quiet: true,
+            ..self
         }
     }
 }
@@ -243,6 +252,8 @@ pub struct ModInfo {
     /// Hoisted functions of the module.
     pub hoist: for<'g> fn(Cx<'g>) -> R<'g, ()>,
     pub run: Code,
+    /// What direct code needs to know, when the runtime is in the module.
+    pub direct: Option<&'static crate::direct::DirectInfo>,
 }
 
 pub struct Module<'g> {
@@ -252,6 +263,7 @@ pub struct Module<'g> {
     /// 0 is new, 1 runs, 2 ran.
     pub state: Cell<u8>,
     pub namespace: Cell<Option<&'g Obj<'g>>>,
+    pub direct: Option<crate::direct::Tables>,
 }
 
 impl<'g> Module<'g> {
@@ -1284,10 +1296,17 @@ impl<'g> Ctx<'g> {
         }
         let m = Module {
             info,
-            vars: vec![Cell::new(V::Undef); info.vars].into(),
+            vars: vec![
+                Cell::new(V::Undef);
+                info.vars + info.direct.map_or(0, |_| crate::direct::Var::ALL.len())
+            ]
+            .into(),
             shapes: vec![Cell::new(None); info.shapes].into(),
             state: Cell::new(0),
             namespace: Cell::new(None),
+            direct: info
+                .direct
+                .map(|d| crate::direct::Tables::new(d, info.vars)),
         };
         // Modules live as long as the realm.
         let m = self.pools.modules.alloc(m);
@@ -1308,6 +1327,9 @@ impl<'g> Ctx<'g> {
         );
         self.by_id[id as usize].set(Some(m));
         self.modules.borrow_mut().push(m);
+        if let Some(t) = &m.direct {
+            t.fill(self, m);
+        }
         for d in info.deps {
             self.register(d);
         }

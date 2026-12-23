@@ -34,6 +34,7 @@ macro_rules! props {
     };
 }
 
+pub(crate) mod direct;
 mod document;
 mod editing;
 mod element;
@@ -48,6 +49,7 @@ mod window;
 use document::*;
 use element::*;
 use events::*;
+pub(crate) use direct::current_event;
 pub use events::{dispatch, fire, new_event};
 use nodes::*;
 pub(crate) use errors::{uncaught, unhandled};

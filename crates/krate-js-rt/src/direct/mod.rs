@@ -1,0 +1,329 @@
+//! Functions of `@krate/runtime` written in Rust, which take the place of
+//! their compiled JavaScript.
+//!
+//! The bundler says which function of a chunk is which function of the
+//! runtime (`krate-native-logic/src/direct.rs`). What the functions share
+//! stays in the variables of their module, so a function that is not ported
+//! works on the same queue, the same stack and the same owners. Only signals
+//! and effects are Rust values of their own (`Kind::Direct`).
+
+#[cfg(feature = "dom")]
+pub mod events;
+#[cfg(feature = "dom")]
+pub mod nodes;
+#[cfg(feature = "dom")]
+pub mod region;
+pub mod signals;
+
+use crate::heap::Tracer;
+use crate::object::{Kind, Obj, Prop, Table};
+use crate::rt::{Code, Cx, Module, P};
+use crate::value::{Atom, R, V};
+use std::cell::{Cell, RefCell};
+
+pub use signals::{Effect, Signal};
+
+/// What the build step knows about a chunk with the runtime in it.
+pub struct DirectInfo {
+    /// Variables of the runtime and their slots in the module.
+    pub vars: &'static [(&'static str, usize)],
+    /// Compiled functions of the runtime that direct code may call.
+    pub fns: &'static [(&'static str, Code)],
+}
+
+macro_rules! names {
+    ($name:ident { $($v:ident $s:literal $($d:ident)?),* $(,)? }) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(usize)]
+        pub enum $name { $($v),* }
+        impl $name {
+            pub const ALL: &'static [(&'static str, &'static str)] =
+                &[$(($s, concat!($(stringify!($d))?))),*];
+        }
+    };
+}
+
+// The variables, and what they start as when the bundle left them out.
+names!(Var {
+    Context "signal#context" array,
+    MountQueue "signal#mountQueue" array,
+    MountScheduled "signal#mountScheduled" no,
+    MountGate "signal#mountGate" null,
+    OwnerHooks "signal#ownerHooks" null,
+    AfterQueue "signal#afterQueue" array,
+    AllEffects "signal#allEffects" set,
+    RootCleanups "signal#rootCleanups" array,
+    RouteScope "signal#routeScope" null,
+    OwnerScopes "signal#ownerScopes" map,
+    Pending "signal#pending" array,
+    Clock "signal#clock" zero,
+    Host "signal#host" null,
+    OwnerEffects "signal#ownerEffects" map,
+    OwnerCleanups "signal#ownerCleanups" map,
+    RenderDepth "signal#renderDepth" zero,
+    SnapshotEpoch "signal#snapshotEpoch" null,
+    ChangedCells "signal#changedCells" set,
+    HistoryCells "signal#historyCells" set,
+    Committing "signal#committing" zero,
+    SyncLane "signal#syncLane" no,
+    DiscreteDispatch "signal#discreteDispatch" zero,
+    TransitionWrites "signal#transitionWrites" zero,
+    CurrentOwner "signal#currentOwner" null,
+    BeforeFlushHooks "signal#beforeFlushHooks" array,
+    AfterFlushHooks "signal#afterFlushHooks" array,
+    SignalGetters "signal#signalGetters",
+    DerivedGetters "signal#derivedGetters",
+    FlushMode "signal#flushMode" zero,
+    FlushToken "signal#flushToken" zero,
+    FlushDepth "signal#flushDepth" zero,
+    LastPassEffects "signal#lastPassEffects" array,
+    SettleHooks "signal#settleHooks" array,
+    SettleDepth "signal#settleDepth" zero,
+    Muted "events#muted" zero,
+    Captured "events#captured",
+    HasCaught "events#hasCaught" no,
+    Caught "events#caught",
+    EventProto "events#proto",
+    EventTraps "events#traps",
+    VnodeDepth "dom#vnodeDepth" zero,
+    Suspense "client#SUSPENSE",
+    RouteError "client#routeError" null,
+    Disposers "dom#effectsByNode",
+});
+
+// Compiled functions direct code calls for the rare cases.
+names!(Fun {
+    CommitSnapshot "signal#krateCommitSnapshot",
+    RunAfterFlush "signal#runAfterFlush",
+    ChangePlugin "events#changePlugin",
+    BeforeInputPlugin "events#beforeInputPlugin",
+    Ranged "client#ranged",
+    InScene "client#inScene",
+    MountFields "client#mountFields",
+    IsSuspend "client#isSuspend",
+    RefsBatch "refs#krateRefsBatch",
+    AdoptValue "dom#adoptValue",
+    AdoptRange "dom#adoptRange",
+    Lookup "effects#krateLookup",
+});
+
+/// The tables of a chunk, made once when its module is registered.
+pub struct Tables {
+    vars: Vec<usize>,
+    fns: Vec<Option<Code>>,
+    /// Variables the bundle has.
+    has: Vec<bool>,
+}
+
+impl Tables {
+    pub fn new(info: &DirectInfo, first: usize) -> Self {
+        let slot = |n: &str| info.vars.iter().find(|v| v.0 == n).map(|v| v.1);
+        let named = Var::ALL.iter().enumerate();
+        Tables {
+            vars: named
+                .map(|(i, v)| slot(v.0).unwrap_or(first + i))
+                .collect(),
+            has: Var::ALL.iter().map(|v| slot(v.0).is_some()).collect(),
+            fns: Fun::ALL
+                .iter()
+                .map(|f| info.fns.iter().find(|x| x.0 == f.0).map(|x| x.1))
+                .collect(),
+        }
+    }
+
+    /// Gives the variables the bundle left out their first value.
+    pub(crate) fn fill<'g>(&self, cx: Cx<'g>, m: &'g Module<'g>) {
+        for (i, (_, first)) in Var::ALL.iter().enumerate() {
+            if self.has[i] {
+                continue;
+            }
+            let v = match *first {
+                "array" => cx.array(Vec::new()),
+                "set" => V::Obj(cx.alloc(P::Set, Kind::Set(RefCell::default()))),
+                "map" => V::Obj(cx.alloc(P::Map, Kind::Map(RefCell::default()))),
+                "zero" => V::Num(0.0),
+                "null" => V::Null,
+                "no" => V::Bool(false),
+                _ => V::Undef,
+            };
+            m.s(self.vars[i], v);
+        }
+    }
+}
+
+/// One copy of the runtime in a page: its realm and its module.
+#[derive(Clone, Copy)]
+pub struct Core<'g> {
+    pub cx: Cx<'g>,
+    pub m: &'g Module<'g>,
+}
+
+impl<'g> Core<'g> {
+    pub fn new(cx: Cx<'g>, m: &'g Module<'g>) -> Self {
+        Core { cx, m }
+    }
+
+    #[inline]
+    fn cell(self, x: Var) -> &'g Cell<V<'g>> {
+        match &self.m.direct {
+            Some(t) => &self.m.vars[t.vars[x as usize]],
+            None => unreachable!("only a module with the runtime has direct code"),
+        }
+    }
+    #[inline]
+    pub fn v(self, x: Var) -> V<'g> {
+        self.cell(x).get()
+    }
+    #[inline]
+    pub fn s(self, x: Var, v: V<'g>) {
+        self.cell(x).set(v);
+    }
+    #[inline]
+    pub fn swap(self, x: Var, v: V<'g>) -> V<'g> {
+        self.cell(x).replace(v)
+    }
+    pub fn num(self, x: Var) -> f64 {
+        match self.v(x) {
+            V::Num(n) => n,
+            _ => 0.0,
+        }
+    }
+    pub fn add(self, x: Var, by: f64) -> f64 {
+        let n = self.num(x) + by;
+        self.s(x, V::Num(n));
+        n
+    }
+    pub fn on(self, x: Var) -> bool {
+        self.v(x).truthy()
+    }
+    pub fn has(self, x: Var) -> bool {
+        self.m.direct.as_ref().is_some_and(|t| t.has[x as usize])
+    }
+
+    /// An array of the runtime.
+    pub fn arr(self, x: Var) -> &'g RefCell<Vec<V<'g>>> {
+        if let V::Obj(o) = self.v(x)
+            && let Kind::Array(a) = &o.kind
+        {
+            return a;
+        }
+        unreachable!("{x:?} is an array")
+    }
+
+    /// A `Map` or a `Set` of the runtime.
+    pub fn table(self, x: Var) -> &'g RefCell<Table<'g>> {
+        if let V::Obj(o) = self.v(x)
+            && let Kind::Map(t) | Kind::Set(t) = &o.kind
+        {
+            return t;
+        }
+        unreachable!("{x:?} is a table")
+    }
+
+    pub fn fun(self, f: Fun) -> Option<Code> {
+        self.m.direct.as_ref()?.fns[f as usize]
+    }
+
+    /// Calls a compiled function of the runtime, which the build step made
+    /// sure is there.
+    pub fn call(self, f: Fun, args: &[V<'g>]) -> R<'g> {
+        match self.fun(f) {
+            Some(code) => code(self.cx, &[], V::Undef, args),
+            None => self.cx.type_error(&format!("{f:?} is not in this build")),
+        }
+    }
+
+    /// `console.error`.
+    pub fn complain(self, e: V<'g>) {
+        let cx = self.cx;
+        let to = cx.get_named(V::Obj(cx.global()), "console");
+        if to.and_then(|c| cx.call_named(c, "error", &[e])).is_err() {
+            cx.caught();
+        }
+    }
+}
+
+/// Values of direct code in the heap.
+pub enum Direct<'g> {
+    Signal(Signal<'g>),
+    Effect(Effect<'g>),
+    Memo(signals::Memo<'g>),
+    #[cfg(feature = "dom")]
+    Region(region::Region<'g>),
+}
+
+impl<'g> Direct<'g> {
+    pub fn trace(&self, t: &mut Tracer<'g>) {
+        match self {
+            Direct::Signal(s) => s.trace(t),
+            Direct::Effect(e) => e.trace(t),
+            Direct::Memo(m) => m.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Region(r) => r.trace(t),
+        }
+    }
+}
+
+pub fn effect<'g>(v: V<'g>) -> Option<&'g Effect<'g>> {
+    match v {
+        V::Obj(o) => effect_of(o),
+        _ => None,
+    }
+}
+
+pub fn effect_of<'g>(o: &'g Obj<'g>) -> Option<&'g Effect<'g>> {
+    match &o.kind {
+        Kind::Direct(d) => match &**d {
+            Direct::Effect(e) => Some(e),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn signal_of<'g>(v: V<'g>) -> Option<&'g Signal<'g>> {
+    match v {
+        V::Obj(Obj {
+            kind: Kind::Direct(d),
+            ..
+        }) => match &**d {
+            Direct::Signal(s) => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What compiled code of the runtime reads of an effect.
+pub(crate) fn own<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> Option<Prop<'g>> {
+    let e = effect_of(o)?;
+    let v = match cx.atom_name(a).as_str() {
+        n @ ("sources" | "mark") => signals::member(cx, o, e, n),
+        "rerun" => V::Bool(e.rerun.get()),
+        "disposed" => V::Bool(e.disposed.get()),
+        "queued" => V::Bool(e.queued.get()),
+        "running" => V::Bool(e.running.get()),
+        "root" => V::Bool(e.root.get()),
+        "dead" => V::Bool(e.dead.get()),
+        "scope" => e.scope,
+        "owner" => e.owner,
+        "boundaryOwner" => e.boundary,
+        "host" => e.host.map_or(V::Null, V::Obj),
+        _ => return None,
+    };
+    Some(Prop::Data(v, crate::object::DEFAULT))
+}
+
+/// What compiled code of the runtime writes of an effect.
+pub(crate) fn put<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
+    let Some(e) = effect_of(o) else { return false };
+    let of = match cx.atom_name(a).as_str() {
+        "disposed" => &e.disposed,
+        "queued" => &e.queued,
+        "running" => &e.running,
+        "rerun" => &e.rerun,
+        _ => return false,
+    };
+    of.set(x.truthy());
+    true
+}

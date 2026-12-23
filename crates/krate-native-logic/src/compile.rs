@@ -7,6 +7,7 @@
 //! called directly, over module borders too.
 
 use crate::analyze::{Analysis, Cap, Store, analyze, fields_span, runtime_key, uses_super};
+use crate::direct::{FUNS, Names, Port, choose};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
@@ -14,6 +15,48 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+
+impl<'a> Compiler<'_, 'a> {
+    /// Chooses the ports of the module, and gives what they need to know of
+    /// it as Rust: `None` when it has none.
+    fn choose_ports(&mut self, program: &Program<'a>, names: &Names) -> String {
+        let chosen = choose(names);
+        if chosen.ports.is_empty() {
+            return "None".into();
+        }
+        let (mut vars, mut fns) = (String::new(), String::new());
+        for s in &program.body {
+            let f = match s {
+                Statement::FunctionDeclaration(f) => f,
+                Statement::VariableDeclaration(v) => {
+                    for d in &v.declarations {
+                        let BindingPattern::BindingIdentifier(id) = &d.id else {
+                            continue;
+                        };
+                        if let Some(what) = names.is.get(id.name.as_str())
+                            && let Some(Store::Module(i)) = self.a.stores.get(&id.symbol_id())
+                        {
+                            let _ = write!(vars, "({what:?}, {i}), ");
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(id) = &f.id else { continue };
+            let fid = self.a.at[&f.span];
+            if let Some(p) = chosen.ports.get(id.name.as_str()) {
+                self.ports.insert(fid, *p);
+            }
+            if let Some(what) = names.is.get(id.name.as_str())
+                && FUNS.iter().any(|f| f.0 == what)
+            {
+                let _ = write!(fns, "({what:?}, f{fid}), ");
+            }
+        }
+        format!("Some(&krate_js_rt::direct::DirectInfo {{ vars: &[{vars}], fns: &[{fns}] }})")
+    }
+}
 
 /// What importing modules need to know.
 #[derive(Clone, Debug)]
@@ -178,6 +221,8 @@ pub struct Compiler<'c, 'a> {
     /// Functions that are static parts of classes, where `super` is the
     /// parent class and not its prototype.
     statics: std::collections::HashSet<usize>,
+    /// Functions that have a port in Rust, by number.
+    ports: HashMap<usize, Port>,
 }
 
 /// Whether running `it` can pause the function around it.
@@ -450,6 +495,14 @@ impl<'c, 'a> Compiler<'c, 'a> {
         kind: &str,
         body: impl FnOnce(&mut Self) -> String,
     ) -> String {
+        if let Some(Port::Whole(port)) = self.ports.get(&fid) {
+            let _ = writeln!(
+                self.out,
+                "fn f{fid}<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{\nkrate_js_rt::direct::{port}(cx, cx.module(&MOD), this, args)\n}}\nstatic F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind});",
+                rust_str(name)
+            );
+            return format!("F{fid}");
+        }
         let d = &self.a.fns[fid];
         let (co, generator, is_async, derived) = (
             d.is_async || d.generator,
@@ -500,6 +553,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
             pre.push_str("let this = cx.var(V::Empty);\n");
         }
         let body = body(self);
+        let quiet = if co || body.contains("args") || pre.contains("args") {
+            ""
+        } else {
+            ".quiet()"
+        };
+        if let Some(Port::First(port)) = self.ports.get(&fid) {
+            let _ = writeln!(
+                pre,
+                "if let Some(r) = krate_js_rt::direct::{port}(cx, cx.module(&MOD), args) {{ return r; }}"
+            );
+        }
         let end = if derived {
             "cx.ready(cell(this).v.get())"
         } else {
@@ -570,7 +634,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         let _ = writeln!(
             w,
-            "static F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind});",
+            "static F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind}){quiet};",
             rust_str(name)
         );
         self.out.push_str(&w);
@@ -3259,6 +3323,18 @@ pub fn compile<'a>(
     url: &str,
     links: &HashMap<String, Exports>,
 ) -> Output {
+    compile_with(program, s, source, url, links, None)
+}
+
+/// The same, with direct code for the functions of the runtime in `names`.
+pub fn compile_with<'a>(
+    program: &Program<'a>,
+    s: &Scoping,
+    source: &'a str,
+    url: &str,
+    links: &HashMap<String, Exports>,
+    names: Option<&Names>,
+) -> Output {
     let mut a = analyze(program, s);
     if a.default_expr {
         a.vars += 1;
@@ -3289,7 +3365,9 @@ pub fn compile<'a>(
         unsupported: Vec::new(),
         class: Vec::new(),
         statics: Default::default(),
+        ports: HashMap::new(),
     };
+    let direct = names.map(|n| c.choose_ports(program, n));
     let slots: BTreeMap<String, usize> = links
         .get(url)
         .map(|e| e.names.iter().map(|(n, e)| (n.clone(), e.slot)).collect())
@@ -3356,13 +3434,14 @@ pub fn compile<'a>(
     );
     let _ = writeln!(
         code,
-        "pub static MOD: ModInfo = ModInfo {{ url: {}, id: std::sync::atomic::AtomicU32::new(0), vars: {}, shapes: {}, names: &{:?}, lits: &A, exports: &{:?}, deps: &[{}], hoist, run }};",
+        "pub static MOD: ModInfo = ModInfo {{ url: {}, id: std::sync::atomic::AtomicU32::new(0), vars: {}, shapes: {}, names: &{:?}, lits: &A, exports: &{:?}, deps: &[{}], hoist, run, direct: {} }};",
         rust_str(&format!("/{url}")),
         c.a.vars,
         c.shapes,
         c.names,
         slots.iter().collect::<Vec<_>>(),
-        deps.join(", ")
+        deps.join(", "),
+        direct.as_deref().unwrap_or("None")
     );
     let _ = writeln!(
         code,

@@ -449,6 +449,8 @@ pub enum Kind<'g> {
     DataView(crate::buffer::View<'g>),
     /// The namespace of a module: names and where they are.
     Module(&'g crate::rt::Module<'g>, &'static [(&'static str, usize)]),
+    /// A signal, an effect or a region of direct code.
+    Direct(Box<crate::direct::Direct<'g>>),
     #[cfg(feature = "dom")]
     Host(crate::dom::HostKind<'g>),
 }
@@ -476,6 +478,7 @@ impl<'g> Trace<'g> for Obj<'g> {
         match &self.kind {
             Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
             Kind::Typed(v) | Kind::DataView(v) => t.obj(v.buffer),
+            Kind::Direct(d) => d.trace(t),
             // The module itself is a root.
             Kind::Module(..) => {}
             Kind::Array(a) => a.borrow().iter().for_each(|v| t.value(*v)),
@@ -1224,6 +1227,7 @@ impl<'g> Obj<'g> {
             Kind::Array(_)
             | Kind::Func(_)
             | Kind::Proxy(..)
+            | Kind::Direct(_)
             | Kind::Typed(..)
             | Kind::Module(..) => true,
             #[cfg(feature = "dom")]
@@ -1235,7 +1239,7 @@ impl<'g> Obj<'g> {
     /// Any name may be one of those properties, so lookups are not cached.
     fn is_open(&self) -> bool {
         match &self.kind {
-            Kind::Proxy(..) | Kind::Module(..) => true,
+            Kind::Proxy(..) | Kind::Module(..) | Kind::Direct(_) => true,
             #[cfg(feature = "dom")]
             Kind::Host(h) => h.exotic(),
             _ => false,
@@ -1255,6 +1259,7 @@ impl<'g> crate::rt::Ctx<'g> {
 
     fn exotic_own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
         Ok(match &o.kind {
+            Kind::Direct(_) => crate::direct::own(self, o, a),
             Kind::Array(items) => {
                 if a == self.names.length {
                     return Ok(Some(Prop::Data(V::Num(items.borrow().len() as f64), W)));
@@ -1323,6 +1328,7 @@ impl<'g> crate::rt::Ctx<'g> {
     /// Whether the write was to one of the own properties outside the shape.
     fn exotic_set(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> R<'g, bool> {
         match &o.kind {
+            Kind::Direct(_) => Ok(crate::direct::put(self, o, a, x)),
             Kind::Array(items) => {
                 if a == self.names.length {
                     let n = self.to_num(x)?;

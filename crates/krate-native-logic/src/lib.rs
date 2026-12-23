@@ -4,6 +4,7 @@
 pub mod analyze;
 pub mod compile;
 mod data;
+pub mod direct;
 pub mod plan;
 pub mod project;
 pub mod site;

@@ -321,7 +321,8 @@ async fn generate_once(
             Some(ScriptForm::CommonJs) => OutputFormat::Cjs,
             _ => OutputFormat::Esm,
         }),
-        sourcemap: req.script.as_ref().map(|_| rolldown::SourceMapType::Hidden),
+        sourcemap: (req.script.is_some() || crate::names::dir().is_some())
+            .then_some(rolldown::SourceMapType::Hidden),
         banner: req
             .script
             .as_ref()
@@ -446,6 +447,9 @@ async fn generate_once(
                     }
                 };
                 let path = c.filename.to_string();
+                if req.script.is_none() {
+                    crate::names::save(&path, &c.code, c.map.as_ref());
+                }
                 let imports: Vec<String> = c.imports.iter().map(ToString::to_string).collect();
                 let dynamic_imports: Vec<String> =
                     c.dynamic_imports.iter().map(ToString::to_string).collect();
@@ -462,6 +466,8 @@ async fn generate_once(
                     modules,
                 });
             }
+            // The source map was only for the names of the chunk.
+            Output::Asset(a) if req.script.is_none() && a.filename.ends_with(".js.map") => {}
             Output::Asset(a) => files.push(OutputFile {
                 path: a.filename.to_string(),
                 contents: a.source.as_bytes().to_vec(),
