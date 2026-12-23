@@ -1090,7 +1090,7 @@ pub(crate) fn client_entry(
     } else {
         // The server's markup stays in the host until the code is there.
         out.push_str(&format!(
-            "import {{ krateGetOwner, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n  {hydrate}\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }});\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
+            "import {{ krateGetOwner, krateHosted, krateSetOwner }} from \"krate:runtime\";\nconst krate = {{ {} }};\nconst later = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  let gone = false;\n  const start = (C) => {{\n    const K = scope ? inScope(C, scope) : C;\n  {hydrate}\n  }};\n  if (krate[id]) start(krate[id]);\n  else {{\n    const owner = krateGetOwner();\n    later[id]().then(krateHosted((m) => {{\n      if (gone) return;\n      const prev = krateSetOwner(owner);\n      try {{ start(m.default); }} finally {{ krateSetOwner(prev); }}\n    }}));\n  }}\n  return {{ update: live.update, unmount() {{ gone = true; }} }};\n}} }};\n",
             table.join(", "),
             later.join(", ")
         ));

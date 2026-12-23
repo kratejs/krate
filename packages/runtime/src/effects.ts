@@ -22,6 +22,7 @@
 import {
   createEffect,
   krateGetOwner,
+  krateHost,
   krateSetOwner,
   krateOnAfterFlush,
   krateOnBeforeFlush,
@@ -50,6 +51,8 @@ type Cleanup = (() => void) | null;
 interface Owner {
   id: string | null;
   parent: Owner | null;
+  /** The effect whose code placed the component (see EffectState.host). */
+  host: unknown;
   children: Owner[];
   hooks: HookEffect[];
   disposed: boolean;
@@ -124,7 +127,7 @@ function newOwner(id: string | null, parent: Owner | null): Owner {
   // Components inherit the route scope of their parent component; top-level
   // hydrated components take the scope their hydration code runs in.
   const scope = parent && parent.parent !== null ? parent.scope : parent ? krateCurrentScope() : null;
-  const owner: Owner = { id, parent, children: [], hooks: [], disposed: false, shown: true, conds: [], slot: null, record: null, scope };
+  const owner: Owner = { id, parent, host: krateHost(), children: [], hooks: [], disposed: false, shown: true, conds: [], slot: null, record: null, scope };
   if (parent) krateTagOwner(owner, scope);
   return owner;
 }

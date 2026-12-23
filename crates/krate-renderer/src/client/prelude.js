@@ -30,6 +30,7 @@ import {
   krateDerived,
   krateEventRoot,
   krateGetOwner,
+  krateHosted,
   krateList,
   krateLookup,
   krateMountFields,
@@ -269,8 +270,6 @@ function region(read, build) {
     let prev;
     // A read that suspends re-runs once its promise settles.
     const [retry, setRetry] = createSignal(0);
-    // A dynamic helper can guard nested JSX just like a conditional.
-    // Both must dispose their descendants before those read cleared props.
     const dispose = krateBranchEffect(() => {
       retry();
       let v;
@@ -322,9 +321,7 @@ export function dyn(fn) {
 
 // A region that re-renders only when the branch `pick` selects changes.
 function select(pick, build) {
-  // The region already skips equal selections. Subscribe it directly so
-  // the outer guard disposes its children before they read cleared data.
-  // A separate memo queues that disposal a flush pass too late.
+  // The region already skips equal selections, so this needs no memo.
   const r = region(pick, build);
   r.__read = () => build(pick());
   return r;
@@ -507,6 +504,7 @@ function isSuspend(err) {
 }
 
 function placeholder(thenable, retry, owner) {
+  retry = krateHosted(retry);
   const marker = document.createComment('');
   const boundary = krateLookup(SUSPENSE, owner);
   let disposed = false;
@@ -1196,7 +1194,7 @@ function suspenseBoundary(fallback, content) {
     let loads = false;
     krateProvide(SUSPENSE, { suspend: (t) => early.push(t), load: (t) => (loads = !!early.push(t)) }, inner);
     let fallbackOwner;
-    const showFallback = (adopt) => {
+    const showFallback = krateHosted((adopt) => {
       fallbackOwner = withOwner(owner, () => krateWithOwner(() => {})).owner;
       const before = adopt ? s : e.previousSibling;
       withOwner(fallbackOwner, () => {
@@ -1210,7 +1208,7 @@ function suspenseBoundary(fallback, content) {
       const nodes = [];
       for (let n = before.nextSibling; n && n !== e; n = n.nextSibling) nodes.push(n);
       return nodes;
-    };
+    });
     krateTrackNode(s, () => { if (fallbackOwner) krateUnmount(fallbackOwner); });
     const body = document.createDocumentFragment();
     // A copy of the server content, shown if the client's render of it

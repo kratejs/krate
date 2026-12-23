@@ -20,7 +20,7 @@
  * document, in creation order (children before parents), as React attaches
  * refs in the commit.
  */
-import { createRoot, currentBoundaryOwner, krateGetOwner, krateSetOwner, routeOwnerError, untrack } from './signal.js';
+import { createRoot, currentBoundaryOwner, krateGetOwner, krateHosted, krateSetOwner, routeOwnerError, untrack } from './signal.js';
 
 export type KrateRef = ((value: unknown) => unknown) | { current: unknown } | null | undefined;
 
@@ -33,7 +33,11 @@ interface RefEntry {
   /** Component owner current when the ref was registered. */
   owner: unknown;
   boundaryOwner: unknown;
+  /** Runs the attach as code of the effect that rendered the element. */
+  hosted: (fn: () => void) => void;
 }
+
+const run = (fn: () => void): void => fn();
 
 const live = new Set<RefEntry>();
 
@@ -45,7 +49,7 @@ function attach(e: RefEntry): void {
   const r = e.ref;
   const prev = krateSetOwner(null);
   try {
-    createRoot((dispose) => {
+    e.hosted(() => createRoot((dispose) => {
       krateSetOwner(e.owner);
       let undo: (() => void) | null = null;
       try {
@@ -73,7 +77,7 @@ function attach(e: RefEntry): void {
           dispose();
         }
       };
-    });
+    }));
   } finally {
     krateSetOwner(prev);
   }
@@ -92,7 +96,7 @@ function detach(e: RefEntry): void {
  * the detach function. Used by useImperativeHandle.
  */
 export function krateSetRef(ref: KrateRef, value: unknown): () => void {
-  const e: RefEntry = { el: value, ref, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner() };
+  const e: RefEntry = { el: value, ref, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner(), hosted: krateHosted(run) };
   attach(e);
   return () => detach(e);
 }
@@ -199,7 +203,7 @@ export function krateRefsFlush(): void {
  * unregister), safe to call more than once.
  */
 export function krateAttachRef(el: Element, ref: KrateRef, assign?: (v: unknown) => void, mode?: 'now' | 'defer'): () => void {
-  const e: RefEntry = { el, ref, assign, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner() };
+  const e: RefEntry = { el, ref, assign, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner(), hosted: krateHosted(run) };
   live.add(e);
   if (mode === 'defer' && deferred) {
     deferred.push(e);

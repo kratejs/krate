@@ -183,6 +183,24 @@ export const greeting = () => `Hello ${session.user()}`;
 A plain variable that is written without a signal (`let count = 0; count += 1`)
 does not update the page.
 
+## The order of an update
+
+Changes are collected and applied together. What contains other parts of the
+page updates before them: a list before its rows, a condition before what it
+shows, a component before its children. So a row that leaves the list, or a
+branch that is no longer shown, does not run again with the new state:
+
+```tsx
+{rows().map((row, i) => (
+  <li key={row.id}>{row.name}{i > 0 ? `, after ${rows()[i - 1].name}` : null}</li>
+))}
+{user() ? <Profile name={user().name} /> : null}
+```
+
+Rows that stay run once, with their new item and index. Effects and memos made
+inside an effect follow the same rule. Effects that do not contain each other
+run in the order in which their signals changed.
+
 ## Passing signals as props
 
 A prop whose value reads a signal stays live in the child. The compiler passes

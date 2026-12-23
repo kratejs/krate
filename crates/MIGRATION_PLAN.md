@@ -2757,6 +2757,23 @@ hydrates. The evaluator has a `globalThis` object, on which `||=` and `??=` make
 a missing property; other missing properties are unknown. Go leaves out such
 values.
 
+### Owners before what they own
+
+`flushEffects` (packages/runtime/src/signal.ts) runs what an effect lives in
+before the effect (`settleHosts`): outermost first, the hosts that are queued,
+or that become queued once the memos they read are brought up to date
+(`settleSources`). The host is the effect or memo whose code was running
+when the effect was made, also through `untrack`; `krateHosted` carries it into a
+later task (a lazy component, a Suspense fallback, an island, the error page, a
+ref). Otherwise the queue order is kept. Until then all conditions went
+first (`krateBranchEffect`, now `createEffect`), also ahead of the list that
+held them. Go's output had no conditions apart from the list's own effects, so
+its rows were behind the list unless it had run for another signal.
+
+Memos are pulled: reading one first settles the memos it read, in order, up to
+the first that changed. A memo of a memo is right immediately after a write, and
+an effect that reads several of them runs once.
+
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 
 **Status (2026-12-22):** in progress; the Go shell still ships. The inventory,

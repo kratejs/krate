@@ -114,6 +114,7 @@ pub const ISLANDS_RUNTIME: &[&str] = &[
     "disposeNode",
     "insertAt",
     "krateGetOwner",
+    "krateHosted",
     "krateSetOwner",
     "krateTrackNode",
     "untrack",
