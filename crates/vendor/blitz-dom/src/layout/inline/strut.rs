@@ -78,8 +78,10 @@ pub(crate) fn min_content_in_boxes<B: parley::Brush>(
     layout.break_all_lines(Some(0.0));
     let mut open: Vec<(NodeId, f32)> = Vec::new();
     let mut widest = min;
+    // `overflow-wrap: break-word` splits a word here, and not in a
+    // min-content width: the pieces are one word.
+    let (mut word, mut has_edge) = (0.0, false);
     for line in layout.lines() {
-        let mut has_edge = false;
         for item in line.items() {
             let parley::PositionedLayoutItem::InlineBox(ibox) = item else {
                 continue;
@@ -98,12 +100,20 @@ pub(crate) fn min_content_in_boxes<B: parley::Brush>(
                 _ => {}
             }
         }
+        let metrics = line.metrics();
+        word += metrics.advance - metrics.hanging_advance;
+        if line.break_reason() == parley::BreakReason::Emergency {
+            continue;
+        }
+        // Where `anywhere` breaks count for the width, a whole word is wider
+        // than it and stays out.
         if let Some(&(_, end)) = open.last()
             && !has_edge
+            && word <= min + 0.01
         {
-            let metrics = line.metrics();
-            widest = widest.max(metrics.advance - metrics.hanging_advance + end);
+            widest = widest.max(word + end);
         }
+        (word, has_edge) = (0.0, false);
     }
     widest
 }

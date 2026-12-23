@@ -94,11 +94,13 @@ fn min_content_of_a_padded_inline_is_chromiums() {
     let doc = load(
         "<style>body{font:16px monospace}div{width:min-content}span{padding:0 4px}</style>\
          <div id=plain>bbbbbbbbb</div><div id=a><span>a bbbbbbbbb c</span></div>\
+         <div id=w style='overflow-wrap:break-word'><span>a bbbbbbbbb c</span></div>\
          <div id=c><span>bbbbbbbbb c</span></div><div id=f><span style='padding:0 0 0 4px'>a bbbbbbbbb c</span></div>",
     );
     let width = |s: &str| doc.rect(doc.select(s).unwrap()).unwrap()[2];
     let word = width("#plain");
     assert!((width("#a") - word - 4.0).abs() < 0.1, "{}", width("#a") - word);
+    assert!((width("#w") - word - 4.0).abs() < 0.1, "{}", width("#w") - word);
     assert!((width("#c") - word - 4.0).abs() < 0.1);
     assert!((width("#f") - word).abs() < 0.1);
 }
