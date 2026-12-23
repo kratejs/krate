@@ -213,10 +213,16 @@ impl<'g> Entries<'g> {
     fn find(&self, k: V<'g>) -> Option<usize> {
         match &self.index {
             Some(index) => index.get(&HashKey(k)).copied(),
-            None => self
-                .list
-                .iter()
-                .position(|e| e.1.is_some_and(|e| e.0.same_value_zero(k))),
+            // Keys are mostly objects, which compare by address.
+            None => match k {
+                V::Obj(o) => self.list.iter().position(
+                    |e| matches!(e.1, Some((V::Obj(x), _)) if std::ptr::eq(x, o)),
+                ),
+                k => self
+                    .list
+                    .iter()
+                    .position(|e| e.1.is_some_and(|e| e.0.same_value_zero(k))),
+            },
         }
     }
 
@@ -291,7 +297,8 @@ impl<'g> Table<'g> {
     pub fn clear(&mut self) {
         // The numbers go on, for iterators that stand in the table.
         if let Some(t) = &mut self.0 {
-            t.list = Vec::new();
+            // The room stays: sets are often filled again.
+            t.list.clear();
             t.index = None;
             t.live = 0;
         }
@@ -357,6 +364,7 @@ impl<'g> Func<'g> {
             env: match env {
                 [] => Env::Many(Box::default()),
                 [one] => Env::One(*one),
+                [a, b] => Env::Two([*a, *b]),
                 many => Env::Many(many.into()),
             },
             extra: OnceCell::new(),
@@ -384,9 +392,10 @@ impl<'g> Func<'g> {
     }
 }
 
-/// The variables a closure captured. Most have none or one.
+/// The variables a closure captured. Up to two need no room of their own.
 pub enum Env<'g> {
     One(V<'g>),
+    Two([V<'g>; 2]),
     Many(Box<[V<'g>]>),
 }
 
@@ -396,6 +405,7 @@ impl<'g> std::ops::Deref for Env<'g> {
     fn deref(&self) -> &[V<'g>] {
         match self {
             Env::One(v) => std::slice::from_ref(v),
+            Env::Two(v) => v,
             Env::Many(v) => v,
         }
     }
@@ -1516,6 +1526,6 @@ mod tests {
             size_of::<crate::co::Co<'_>>(),
             size_of::<crate::promise::Promise<'_>>()
         );
-        assert!(size_of::<Obj<'_>>() <= 128, "{}", size_of::<Obj<'_>>());
+        assert!(size_of::<Obj<'_>>() <= 136, "{}", size_of::<Obj<'_>>());
     }
 }
