@@ -22,7 +22,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { platforms, shells } from './platform-package.mjs';
 import { releasePackages } from './release-packages.mjs';
 import { platformFor, spawnPlan } from './smoke-helpers.mjs';
+import { removeDir } from './smoke-cleanup.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
@@ -358,7 +359,7 @@ async function main() {
     // Windows can hold a just-run executable for a moment; a leftover temp
     // folder must not turn a passing run into a failure.
     try {
-      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await removeDir(work);
     } catch (err) {
       console.warn(`smoke-install: could not remove ${work}: ${err.message}`);
     }

@@ -21,6 +21,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gpgKey, macIdentity, signtool, windowsCertificate } from './rust-native-sign.mjs';
+import { removeDir } from './smoke-cleanup.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const krate = resolve(process.argv[2] || '');
@@ -543,7 +544,7 @@ try {
   }
 } finally {
   if (process.env.KRATE_SMOKE_KEEP === '1') console.log(`kept ${app}`);
-  else rmSync(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  else await removeDir(top);
 }
 if (failures.length) {
   console.error(`\n${failures.length} failed:\n${failures.join('\n\n')}`);

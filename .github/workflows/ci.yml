@@ -163,7 +163,7 @@ jobs:
           KRATE_BUILD_PROFILE: dev
 
       - name: Test the release scripts
-        run: node --test scripts/smoke-helpers.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
+        run: node --test scripts/smoke-helpers.test.mjs scripts/smoke-cleanup.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
 
       - name: Install and run the packages
         run: node scripts/smoke-install.mjs

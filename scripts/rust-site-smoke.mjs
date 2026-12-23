@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { arrived, live, patient, routed } from '../crates/krate-bundler/scripts/live.mjs';
+import { removeDir } from './smoke-cleanup.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const krate = resolve(process.argv[2] || '');
@@ -792,7 +793,7 @@ await section('krate clean', async () => {
 await browser?.close();
 if (process.env.KRATE_SMOKE_KEEP !== '1') {
   try {
-    rmSync(top, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    await removeDir(top);
   } catch (e) {
     check(false, `nothing keeps the project's files open: ${e.message}`);
   }
