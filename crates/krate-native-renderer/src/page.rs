@@ -588,6 +588,7 @@ impl Page {
         if let Some(doc) = &mut self.doc {
             doc.pointer_cancel();
         }
+        self.after_input();
     }
 
     pub fn wheel(&mut self, at: (f32, f32), by: (f64, f64), lines: bool, mods: u32) {

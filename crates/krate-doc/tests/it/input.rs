@@ -440,3 +440,45 @@ fn control_protocol() {
     assert!(run("nonsense").starts_with("err"));
     assert!(run("rect #missing").starts_with("err"));
 }
+
+#[test]
+fn keys_without_a_focus_go_to_the_body() {
+    let mut d = doc();
+    let heard: Rc<RefCell<Vec<String>>> = Rc::default();
+    let root = d.inner().root_element().id;
+    for name in ["keydown", "keyup"] {
+        let heard = heard.clone();
+        d.add_listener(root, name, false, move |e, doc| {
+            let tag = krate_doc::dom::tag(doc, e.target);
+            heard.borrow_mut().push(format!("{} {tag}", e.name));
+        });
+    }
+    d.key_down("x", 0, false);
+    d.key_up("x", 0);
+    let link = d.select("#link").unwrap();
+    d.focus(link);
+    d.key_down("x", 0, false);
+    assert_eq!(*heard.borrow(), ["keydown body", "keyup body", "keydown a"]);
+}
+
+#[test]
+fn a_pointer_that_is_taken_away_is_cancelled() {
+    let mut d = doc();
+    let heard: Rc<RefCell<Vec<(&str, u32)>>> = Rc::default();
+    let button = d.select("#btn").unwrap();
+    for name in ["pointerdown", "pointerup", "pointercancel", "click"] {
+        let heard = heard.clone();
+        d.add_listener(button, name, false, move |e, _| {
+            heard.borrow_mut().push((e.name, e.payload().buttons));
+        });
+    }
+    let (x, y) = centre(&d, "#btn");
+    d.pointer_cancel();
+    d.pointer_move(x, y, 0);
+    d.pointer_down(x, y, Button::Main, 0);
+    d.pointer_cancel();
+    d.pointer_cancel();
+    assert_eq!(*heard.borrow(), [("pointerdown", 1), ("pointercancel", 0)]);
+    d.resolve();
+    assert_eq!(rect(&d, "#btn")[3], 30.0, "it is not pressed any more");
+}

@@ -395,9 +395,13 @@ impl Doc {
 
     /// Whoever had the pointer lost it without a release (the window
     /// manager took it to move the window): no button is down any more,
-    /// and no event says so.
+    /// which `pointercancel` tells.
     pub fn pointer_cancel(&mut self) {
-        self.buttons = 0;
+        let held = std::mem::take(&mut self.buttons) != 0;
+        if let Some((x, y)) = self.pointer.filter(|_| held) {
+            let event = self.pointer(x, y, Button::Main, 0);
+            self.ui_event(UiEvent::PointerCancel(event));
+        }
     }
 
     /// The page changed under a pointer that did not move: when another

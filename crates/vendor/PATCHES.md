@@ -788,6 +788,15 @@ cover it.
 - Repro: test `the_tree_keeps_up`.
 - Upstreamable: yes.
 
+### 46. Keys without a focus
+
+- What: `blitz-dom` `events/driver.rs`.
+- The target of a key press is the `body` when nothing has the focus. It was the
+  `html` element, so that a page that looks whether `event.target` is the body, as
+  keyboard shortcuts do, took it for something else.
+- Repro: test `keys_without_a_focus_go_to_the_body` (`../krate-doc/tests/it/input.rs`).
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

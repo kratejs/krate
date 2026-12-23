@@ -234,7 +234,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         // Lifting or cancelling a pointer ends its capture
         let mut capture_end_event = None;
         let mut hover_node_id = doc.hover_node_id;
-        let focussed_node_id = doc.focus_node_id;
+        // Krate patch: without a focus the keys go to the body, as in browsers.
+        let root = doc.try_root_element().map(|root| root.id);
+        let focussed_node_id = doc
+            .focus_node_id
+            .filter(|id| Some(*id) != root)
+            .or_else(|| doc.find_body_node().map(|body| body.id));
         let mut drag_target = None;
         let prev_hover = doc.hover_state();
         drop(doc);
