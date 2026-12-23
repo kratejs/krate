@@ -967,6 +967,16 @@ cover it.
 - Repro: `../krate-doc/tests/it/box_lists.rs`.
 - Upstreamable: the `display: none` table.
 
+### 63. Selectors of scripts are parsed once
+
+- What: `blitz-dom` `query_selector.rs` (`selector_list`, about 20 lines).
+- `closest`, `matches_selector` and the queries keep the parsed selectors by their
+  text, 128 at most.
+- Why: a page asks for the same few with every event; parsing was two thirds of a
+  `closest`.
+- Repro: test `selectors_are_kept_by_their_text` (`../krate-doc/tests/it/dom.rs`).
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

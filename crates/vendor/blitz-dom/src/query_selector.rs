@@ -2,6 +2,9 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use selectors::SelectorList;
 use smallvec::SmallVec;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use style::dom::TDocument;
 use style::dom_apis::{
     MayUseInvalidation, QueryAll, QueryFirst, element_closest, element_matches, query_selector,
@@ -11,6 +14,12 @@ use style_traits::ParseError;
 
 use crate::stylo::BlitzNode;
 use crate::{BaseDocument, Node};
+
+/// Krate patch: selectors of scripts that were parsed, by their text. Pages ask
+/// for the same few with every event.
+const KEPT_SELECTORS: usize = 128;
+type Parsed = HashMap<Box<str>, Rc<SelectorList<SelectorImpl>>>;
+thread_local!(static PARSED: RefCell<Parsed> = RefCell::default());
 
 impl BaseDocument {
     /// Find the node with the specified id attribute (if one exists).
@@ -97,7 +106,7 @@ impl BaseDocument {
         scope: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, ParseError> {
-        let selector_list = self.try_parse_selector_list(selector)?;
+        let selector_list = self.selector_list(selector)?;
         Ok(self.query_selector_in_raw(scope, &selector_list))
     }
 
@@ -155,7 +164,7 @@ impl BaseDocument {
         scope: NodeId,
         selector: &str,
     ) -> Result<SmallVec<[NodeId; 32]>, ParseError> {
-        let selector_list = self.try_parse_selector_list(selector)?;
+        let selector_list = self.selector_list(selector)?;
         Ok(self.query_selector_all_in_raw(scope, &selector_list))
     }
 
@@ -207,7 +216,7 @@ impl BaseDocument {
     ///
     /// Non-element nodes never match.
     pub fn matches_selector(&self, node_id: NodeId, selector: &str) -> Result<bool, ParseError> {
-        let selector_list = self.try_parse_selector_list(selector)?;
+        let selector_list = self.selector_list(selector)?;
         Ok(self.nodes[node_id].matches_selector_raw(&selector_list))
     }
 
@@ -216,8 +225,29 @@ impl BaseDocument {
     ///
     /// Non-element nodes never match and return `None`.
     pub fn closest(&self, node_id: NodeId, selector: &str) -> Result<Option<NodeId>, ParseError> {
-        let selector_list = self.try_parse_selector_list(selector)?;
+        let selector_list = self.selector_list(selector)?;
         Ok(self.nodes[node_id].closest_raw(&selector_list))
+    }
+
+    /// Krate patch: the parsed form of `selector`, kept for the next time.
+    fn selector_list(&self, selector: &str) -> Result<Rc<SelectorList<SelectorImpl>>, ParseError> {
+        if let Some(known) = PARSED.with_borrow(|p| p.get(selector).cloned()) {
+            return Ok(known);
+        }
+        let list = Rc::new(self.try_parse_selector_list(selector)?);
+        PARSED.with_borrow_mut(|p| {
+            // Selectors made while running, as with an id in them, end here.
+            if p.len() >= KEPT_SELECTORS {
+                p.clear();
+            }
+            p.insert(selector.into(), list.clone());
+        });
+        Ok(list)
+    }
+
+    /// Krate patch: how many parsed selectors this thread keeps.
+    pub fn kept_selectors() -> usize {
+        PARSED.with_borrow(HashMap::len)
     }
 
     pub fn try_parse_selector_list(

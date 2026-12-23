@@ -145,3 +145,18 @@ fn snapshot_sorts_attributes() {
     assert!(text.contains(r#"<li class="x" data-k="k:9">"#), "{text}");
     assert!(text.contains(r#"<template data-kb="a" data-kc="c"><u id="no">no</u></template>"#));
 }
+
+#[test]
+fn selectors_are_kept_by_their_text() {
+    let doc = doc();
+    let first = doc.inner().query_selector("li").unwrap();
+    assert!(first.is_some());
+    // More than are kept, and the wrong ones among them stay wrong.
+    for i in 0..300 {
+        let made = format!("#none-{i}");
+        assert_eq!(doc.inner().query_selector(&made).unwrap(), None);
+        assert!(doc.inner().query_selector("li:nope(").is_err());
+        assert_eq!(doc.inner().query_selector("li").unwrap(), first);
+    }
+    assert!(blitz_dom::BaseDocument::kept_selectors() <= 128);
+}
