@@ -122,6 +122,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.zlib-rs]
 opt-level = 3
+# Patches between programs sort all their bytes.
+[profile.dev.package.krate-native-update]
+opt-level = 3
 # Highlighting compiles hundreds of patterns.
 [profile.dev.package.regex-automata]
 opt-level = 3

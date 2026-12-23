@@ -103,7 +103,9 @@ in every shell; a page can use only those the
 | neither | 9.1 MB | 4.2 MB |
 
 The UI adds its compressed size, and Go host code a program of its own: that of
-`examples/native-tasks` is 6.5 MB, and 2.7 MB in the archive.
+`examples/native-tasks` is 6.5 MB, and 2.7 MB in the archive. An app whose only host
+code is Go is therefore about 11.9 MB: the shell without QuickJS and SQLite, and its
+host with the runtime of Go beside it.
 
 ## Derived permissions
 

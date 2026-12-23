@@ -7,7 +7,7 @@
 //! patch works on exactly the version it was made for. The signature of the
 //! whole file is checked before anything of it is read.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use flate2::read::DeflateDecoder;
 use serde::{Deserialize, Serialize};
 
-use crate::archive::{MAX_SIZE, Tree, set_mode};
-use crate::install::Place;
+use crate::archive::{MAX_SIZE, Tree, extract, set_mode};
+use crate::diff::{deflate, diff};
+use crate::install::{Place, find_bundle, unwrap_tree};
 use crate::sign::digest;
 use crate::{Error, Result};
 
@@ -225,7 +226,7 @@ fn cut<'a>(from: &mut &'a [u8], size: u64) -> Option<&'a [u8]> {
 
 /// The difference of bsdiff: three streams, of which the first says how much
 /// to take of the others and where to go on in the old file.
-fn apply_diff(old: &[u8], blob: &[u8], size: u64) -> Result<Vec<u8>> {
+pub(crate) fn apply_diff(old: &[u8], blob: &[u8], size: u64) -> Result<Vec<u8>> {
     let raw = inflate(blob, size.saturating_mul(4) + (1 << 20))?;
     let patched = || -> Option<Vec<u8>> {
         let mut raw = &*raw;
@@ -327,6 +328,205 @@ pub fn build(patch: &Path, place: &Place, stage: &Path, from: &str, to: &str) ->
         }
     }
     Ok(())
+}
+
+/// What a patch replaces, in the files that people download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind<'a> {
+    /// The directory of a program with this name.
+    Tree(&'a str),
+    Bundle,
+    /// One file, such as an AppImage.
+    File,
+}
+
+impl Kind<'_> {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tree(_) => "tree",
+            Self::Bundle => "bundle",
+            Self::File => "file",
+        }
+    }
+
+    /// The files of a version, unpacked into `work`.
+    fn root(self, file: &Path, work: &Path) -> Result<PathBuf> {
+        if self != Self::File {
+            extract(file, work)?;
+        }
+        Ok(match self {
+            Self::Tree(program) => {
+                let root = unwrap_tree(work, program)?.0;
+                if !root.join(program).is_file() {
+                    let name = file.display();
+                    return Err(Error::failed(format!("{name} does not have {program}")));
+                }
+                root
+            }
+            Self::Bundle => find_bundle(work, None)?,
+            Self::File => file.to_owned(),
+        })
+    }
+}
+
+/// A file, a directory or a link of a version.
+struct Found {
+    entry: Entry,
+    at: PathBuf,
+}
+
+#[cfg(not(unix))]
+fn is_program(at: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::new();
+    File::open(at)?.take(4).read_to_end(&mut head)?;
+    let begins: [&[u8]; 4] = [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"#!"];
+    Ok(begins.iter().any(|b| head.starts_with(b)))
+}
+
+/// Lists what is in a directory, or the one file that `root` is.
+fn list(root: &Path) -> Result<Vec<Found>> {
+    fn walk(at: &Path, path: &str, out: &mut Vec<Found>) -> Result<()> {
+        let bad = |e| Error::at(at.display())(e);
+        let meta = fs::symlink_metadata(at).map_err(bad)?;
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
+        // Windows has no modes, and an app for another system needs them.
+        #[cfg(not(unix))]
+        let mode = if meta.is_dir() || is_program(at).map_err(bad)? {
+            0o755
+        } else {
+            0o644
+        };
+        let mut entry = Entry {
+            path: path.into(),
+            mode,
+            ..Entry::default()
+        };
+        if meta.is_dir() {
+            let mut names = Vec::new();
+            for e in fs::read_dir(at).map_err(bad)? {
+                names.push(e.map_err(bad)?.file_name());
+            }
+            names.sort_unstable();
+            if !path.is_empty() {
+                entry.kind = "d".into();
+                let at = at.to_owned();
+                out.push(Found { entry, at });
+            }
+            for name in names {
+                let name = name.to_str().ok_or_else(|| {
+                    Error::failed(format!("{} has a name that is not UTF-8", at.display()))
+                })?;
+                let below = match path {
+                    "" => name.to_owned(),
+                    path => format!("{path}/{name}"),
+                };
+                walk(&at.join(name), &below, out)?;
+            }
+            return Ok(());
+        }
+        if meta.is_symlink() {
+            entry.kind = "l".into();
+            let to = fs::read_link(at).map_err(bad)?;
+            entry.link = to.to_string_lossy().replace('\\', "/");
+        } else {
+            entry.kind = "f".into();
+            let file = File::open(at).map_err(bad)?;
+            (entry.hash, entry.size) = digest(file).map_err(bad)?;
+        }
+        let at = at.to_owned();
+        out.push(Found { entry, at });
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, "", &mut out)?;
+    Ok(out)
+}
+
+/// Makes the patch between the files of two versions. Files with the same
+/// content are only named, also when their names have changed; of the others the
+/// smaller one of the difference and the file is stored.
+pub fn make(old: &Path, new: &Path, kind: Kind<'_>, from: &str, to: &str) -> Result<Vec<u8>> {
+    let work = TempDir::new()?;
+    let old = list(&kind.root(old, &work.0.join("old"))?)?;
+    let new = list(&kind.root(new, &work.0.join("new"))?)?;
+    let files = || old.iter().filter(|f| f.entry.kind == "f");
+    let named: HashMap<&str, &Found> = files().map(|f| (&*f.entry.path, f)).collect();
+    let mut same: HashMap<&str, &Found> = HashMap::new();
+    for f in files().filter(|f| f.entry.size > 0) {
+        same.entry(&f.entry.hash).or_insert(f);
+    }
+    let mut data = Vec::new();
+    let mut entries = Vec::new();
+    for Found { mut entry, at } in new {
+        if entry.kind != "f" {
+            entries.push(entry);
+            continue;
+        }
+        let before = named.get(&*entry.path).copied();
+        let equal = before.filter(|b| b.entry.hash == entry.hash);
+        if let Some(found) = equal.or_else(|| same.get(&*entry.hash).copied()) {
+            entry.op = "same".into();
+            entry.base.clone_from(&entry.hash);
+            if found.entry.path != entry.path {
+                entry.from.clone_from(&found.entry.path);
+            }
+            entries.push(entry);
+            continue;
+        }
+        if entry.size > MAX_FILE {
+            let why = format!("{} is too large for a patch", entry.path);
+            return Err(Error::Failed(why));
+        }
+        let bytes = fs::read(&at).map_err(Error::at(at.display()))?;
+        let mut blob = deflate(&bytes).map_err(Error::at("compressing"))?;
+        entry.op = "add".into();
+        if let Some(b) = before.filter(|b| b.entry.size <= MAX_BASE && entry.size > 0) {
+            let base = fs::read(&b.at).map_err(Error::at(b.at.display()))?;
+            let smaller = diff(&base, &bytes).map_err(Error::at("compressing"))?;
+            if smaller.len() < blob.len() {
+                blob = smaller;
+                entry.op = "diff".into();
+                entry.base.clone_from(&b.entry.hash);
+            }
+        }
+        entry.offset = data.len() as u64;
+        entry.length = blob.len() as u64;
+        data.extend(blob);
+        entries.push(entry);
+    }
+    let manifest = Manifest {
+        v: 1,
+        kind: kind.name().into(),
+        from: from.into(),
+        to: to.into(),
+        entries,
+    };
+    let json = serde_json::to_vec(&manifest).map_err(Error::failed)?;
+    let size = u32::try_from(json.len())
+        .ok()
+        .filter(|n| *n <= MAX_MANIFEST);
+    let size = size.ok_or_else(|| Error::failed("the app has too many files for a patch"))?;
+    Ok([MAGIC, &size.to_be_bytes()[..], &json, &data].concat())
+}
+
+/// A directory of its own for unpacked files, which goes away with this.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<Self> {
+        let mut name = [0; 8];
+        getrandom::fill(&mut name).map_err(Error::failed)?;
+        let path = std::env::temp_dir().join(format!("krate-patch-{}", crate::sign::hex(&name)));
+        fs::create_dir(&path).map_err(Error::at(path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(test)]

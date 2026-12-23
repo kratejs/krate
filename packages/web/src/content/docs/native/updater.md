@@ -145,8 +145,8 @@ file is left out. Upload the patch files next to the full file.
 
 **What a patch is.** One file with a JSON manifest of the new tree (directories,
 symlinks, files with their sha512 and mode) and the data for each changed file: a
-`bsdiff` of the installed file (Colin Percival's algorithm, implemented in pure
-Go, deflated), the deflated new bytes for a file that is new, or nothing for a
+`bsdiff` of the installed file (Colin Percival's algorithm, part of the compiler,
+deflated), the deflated new bytes for a file that is new, or nothing for a
 file that is unchanged or only renamed (hashed asset names). The same code
 handles every kind of update file: the Linux and Windows install tree, the macOS
 `.app` bundle (symlinks and modes included) and a single AppImage file.
@@ -159,7 +159,7 @@ exactly the hash recorded when the patch was made, and the sha512 and mode of ev
 file it writes. Everything is built in a staging directory next to the install and
 swapped in by `apply` like a full update. On any failure (a modified or missing
 installed file, a bad signature, a damaged download, no space) the staging directory is
-removed and the client downloads the full file instead; `DeltaError()` says why.
+removed and the client downloads the full file instead; the log of the app says why.
 A patch is never applied without verifying its result.
 
 Patch generation reads each file into memory (bsdiff needs about 8 bytes per
@@ -272,8 +272,7 @@ if (s.rollback) {
 The rolled back version is also remembered, and `check()` does not offer it again
 on that install: ship a new version number to try again.
 
-Limits. A crash before the shell's start-up check runs (a loader error, a panic in a
-package `init`) is not seen, so that start does not count; and a user who kills the
+Limits. A crash before the shell's start-up check runs (a loader error) is not seen, so that start does not count; and a user who kills the
 app within the grace period counts as an unconfirmed start (a normal quit does
 not). The previous version is the one this update replaced, so rolling back
 needs the files in `.krate-prev` to still be there. The check only exists in

@@ -19,7 +19,10 @@ mod msix;
 mod payload;
 mod rpm;
 mod sandbox;
+pub mod sign;
+mod store;
 pub mod tree;
+pub mod update;
 mod windows;
 
 use std::collections::BTreeSet;
@@ -29,10 +32,13 @@ use std::process::Command;
 
 use krate_config::native::NativeConfig;
 use krate_diag::Diagnostic;
+use krate_native_proto::manifest::Manifest;
 
 use self::icons::Icon;
 use self::meta::{Meta, icon_error};
 pub use self::payload::Payload;
+use self::sign::Keys;
+use self::update::Release;
 use crate::app::Target;
 use crate::step;
 
@@ -106,19 +112,35 @@ pub struct Package {
     pub base_url: String,
     /// Where tools are looked for, or `PATH`.
     pub tools: Option<OsString>,
+    /// Signs what is made.
+    pub sign: bool,
+    /// Has Apple look at the app before it goes into an archive.
+    pub notarize: bool,
+    pub keys: Keys,
+    pub release: Release,
 }
 
+#[derive(Debug, Default)]
 pub struct Packaged {
     pub artifacts: Vec<Artifact>,
     pub notes: Vec<String>,
+}
+
+impl Packaged {
+    fn add(&mut self, other: Self) {
+        self.artifacts.extend(other.artifacts);
+        let new = other.notes.into_iter();
+        let new: Vec<_> = new.filter(|n| !self.notes.contains(n)).collect();
+        self.notes.extend(new);
+    }
 }
 
 /// The formats of each system. The first is always made, as what the updater
 /// downloads; `app` is what the others for macOS are made of.
 fn formats_of(os: &str) -> &'static [&'static str] {
     match os {
-        "darwin" => &["zip", "app", "dmg", "pkg"],
-        "windows" => &["zip", "nsis", "msix"],
+        "darwin" => &["zip", "app", "dmg", "pkg", "mas"],
+        "windows" => &["zip", "nsis", "msix", "msix-store"],
         _ => &["tar.gz", "deb", "rpm", "appimage", "flatpak", "snap"],
     }
 }
@@ -126,6 +148,15 @@ fn formats_of(os: &str) -> &'static [&'static str] {
 impl Package {
     /// The formats besides the first.
     fn wanted(&self, native: &NativeConfig) -> Result<BTreeSet<String>> {
+        if self.os == "windows" && self.arch == UNIVERSAL {
+            let store = "msix-store";
+            if self.formats.iter().any(|f| f != store) {
+                let message = "windows/universal is the bundle for the Microsoft Store";
+                let hint = "use --format msix-store, or name one processor";
+                return Err(problem(FORMAT, "--format", message, hint));
+            }
+            return Ok([store.to_owned()].into());
+        }
         let valid = formats_of(&self.os);
         let mut wanted = BTreeSet::new();
         for f in &self.formats {
@@ -160,10 +191,137 @@ impl Package {
         Ok(wanted)
     }
 
+    /// Packages what a build made.
     pub fn run(&self, root: &Path, native: &NativeConfig) -> Result<Packaged> {
+        if self.notarize && !(self.sign && self.os == "darwin") {
+            let message = "--notarize is for macOS and needs --sign with a Developer ID identity";
+            return Err(problem(FORMAT, "--notarize", message, "add --sign"));
+        }
         let wanted = self.wanted(native)?;
-        let payload = Payload::find(&self.out, &self.os, &self.arch)?;
-        let meta = Meta::read(root, native, payload.app.clone())?;
+        let stores = ["mas", "msix-store"];
+        let (store, wanted): (BTreeSet<_>, BTreeSet<_>) =
+            wanted.into_iter().partition(|w| stores.contains(&&**w));
+        if self.notarize && !store.is_empty() {
+            let message = "--notarize does not apply to the Mac App Store";
+            let hint = "leave it out: Apple reviews the app after the upload";
+            return Err(problem(FORMAT, "--notarize", message, hint));
+        }
+        let mut done = Packaged::default();
+        if !wanted.is_empty() || store.is_empty() {
+            let payload = Payload::find(&self.out, &self.os, &self.arch, false)?;
+            let app = payload.app.clone();
+            done.add(
+                self.make(root, native, app, wanted, |making| match &*self.os {
+                    "darwin" => macos::package(making, &payload),
+                    "windows" => windows::package(making, &payload),
+                    _ => linux::package(making, &payload),
+                })?,
+            );
+        }
+        if !store.is_empty() {
+            done.add(self.store(root, native)?);
+        }
+        Ok(done)
+    }
+
+    /// The variant for the store of the system.
+    fn store(&self, root: &Path, native: &NativeConfig) -> Result<Packaged> {
+        if self.os == "darwin" {
+            let payload = Payload::find(&self.out, &self.os, &self.arch, true)?;
+            let app = payload.app.clone();
+            return self.make(root, native, app, BTreeSet::new(), |making| {
+                store::mac(making, &payload)
+            });
+        }
+        let one = |arch: &str| Payload::find(&self.out, &self.os, arch, true);
+        if self.arch != UNIVERSAL {
+            let payload = one(&self.arch)?;
+            let app = payload.app.clone();
+            return self.make(root, native, app, BTreeSet::new(), |making| {
+                let files = windows::files(making, &payload)?;
+                let package = store::windows(making, &files)?;
+                store::windows_upload(making, &package)
+            });
+        }
+        let both = [
+            ("x64", "amd64", one("amd64")?),
+            ("arm64", "arm64", one("arm64")?),
+        ];
+        let app = both[0].2.app.clone();
+        self.make(root, native, app, BTreeSet::new(), |making| {
+            let mut packages = Vec::new();
+            for (name, arch, payload) in &both {
+                let files = windows::files(making, payload)?;
+                making.arch = (*arch).into();
+                packages.push((*name, store::windows(making, &files)?));
+            }
+            making.arch = UNIVERSAL.into();
+            store::windows_bundle(making, &packages)
+        })
+    }
+
+    /// The directory for the files of the app as they are installed.
+    fn staged(&self) -> PathBuf {
+        let name = format!("{}-{}", self.os, self.arch);
+        self.out.join("packages").join(name)
+    }
+
+    /// Signs what an earlier run packaged, and makes its archives and installers
+    /// again.
+    pub fn sign(&self, root: &Path, native: &NativeConfig) -> Result<Packaged> {
+        if self.os == "linux" {
+            let dir = self.out.join("app");
+            let app = Payload::manifest(&self.out, &self.os, &self.arch, &dir)?;
+            return self.make(root, native, app, BTreeSet::new(), |making| {
+                making.sign_packages()
+            });
+        }
+        let wanted = self.wanted(native)?;
+        if let Some(store) = wanted.iter().find(|w| *w == "mas" || *w == "msix-store") {
+            let message = format!("{store} is signed while it is packaged, or by the store");
+            let hint = "run krate native package for it, on a Mac with --identity and --installer-identity";
+            return Err(problem(FORMAT, "--format", message, hint));
+        }
+        let staged = Payload::staged(&self.staged(), &self.os, "sign")?;
+        self.make(root, native, staged.app.clone(), wanted, |making| {
+            making.sign = true;
+            if self.os == "darwin" {
+                making.sign_app(&staged.dir)?;
+                macos::archives(making, &staged.dir, None)
+            } else {
+                windows::packages(making, &staged.dir)
+            }
+        })
+    }
+
+    /// Has Apple look at the signed app of an earlier run, and makes its
+    /// archives again with the answer in it.
+    pub fn notarize(&self, root: &Path, native: &NativeConfig) -> Result<Packaged> {
+        if self.os != "darwin" {
+            let message = format!("notarization is for macOS apps, and not for {}", self.os);
+            let hint = "use --target darwin/arm64, darwin/amd64 or darwin/universal";
+            return Err(problem(FORMAT, "--target", message, hint));
+        }
+        let mut wanted = self.wanted(native)?;
+        wanted.remove("mas");
+        let staged = Payload::staged(&self.staged(), &self.os, "notarize")?;
+        self.make(root, native, staged.app.clone(), wanted, |making| {
+            making.notarize(&staged.dir)?;
+            // A new image needs its signature again.
+            making.sign = making.has_identity();
+            macos::archives(making, &staged.dir, None)
+        })
+    }
+
+    fn make(
+        &self,
+        root: &Path,
+        native: &NativeConfig,
+        app: Manifest,
+        wanted: BTreeSet<String>,
+        with: impl FnOnce(&mut Making<'_>) -> Result<()>,
+    ) -> Result<Packaged> {
+        let meta = Meta::read(root, native, app)?;
         let icon = Icon::read(meta.icon.as_deref(), &meta.app_id).map_err(|why| {
             icon_error(
                 meta.icon.as_deref().unwrap_or(Path::new("native.icons")),
@@ -182,32 +340,40 @@ impl Package {
             base_url: self.base_url.clone(),
             wanted,
             tools: self.tools.clone(),
-            done: Packaged {
-                artifacts: Vec::new(),
-                notes: Vec::new(),
-            },
+            sign: self.sign,
+            notarize: self.notarize,
+            keys: &self.keys,
+            release: &self.release,
+            done: Packaged::default(),
         };
         if icon.generated {
             making.note("native.icons is not set; using a generated placeholder icon");
         } else if icon.small {
             making.note("the icon is smaller than 512 pixels; large icon sizes will look soft (use 1024x1024)");
         }
-        match &*self.os {
-            "darwin" => macos::package(&mut making, &payload)?,
-            "windows" => windows::package(&mut making, &payload)?,
-            _ => linux::package(&mut making, &payload)?,
-        }
+        with(&mut making)?;
+        making.updates()?;
         making.done.artifacts.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(making.done)
     }
 }
 
-/// A target of `--target`, with the one for both processors of Macs.
-pub fn target(text: &str) -> Option<(String, String)> {
-    if matches!(text, "darwin/universal" | "macos/universal") {
-        return Some(("darwin".into(), UNIVERSAL.into()));
+/// A target of `--target` with those for both processors, and whether it is the
+/// Mac App Store.
+pub fn target(text: &str) -> Option<(String, String, bool)> {
+    let (os, arch) = text.split_once('/').unwrap_or((text, ""));
+    let store = os == "mas";
+    let os = match os {
+        "mas" | "macos" => "darwin",
+        os => os,
+    };
+    if arch == UNIVERSAL && (os == "darwin" || os == "windows") {
+        return Some((os.into(), UNIVERSAL.into(), store));
     }
-    Target::parse(text).map(|t| (t.os, t.arch))
+    if text == "mas" {
+        return Some((os.into(), Target::default().arch, true));
+    }
+    Target::parse(&format!("{os}/{arch}")).map(|t| (t.os, t.arch, store))
 }
 
 /// The packages while they are made.
@@ -221,6 +387,10 @@ struct Making<'m> {
     base_url: String,
     wanted: BTreeSet<String>,
     tools: Option<OsString>,
+    sign: bool,
+    notarize: bool,
+    keys: &'m Keys,
+    release: &'m Release,
     done: Packaged,
 }
 
@@ -245,8 +415,8 @@ impl Making<'_> {
     }
 
     /// The empty directory for the files of the app as they are installed.
-    fn stage(&self) -> Result<PathBuf> {
-        let dir = self.out.join(format!("{}-{}", self.os, self.arch));
+    fn stage(&self, variant: &str) -> Result<PathBuf> {
+        let dir = self.out.join(format!("{variant}-{}", self.arch));
         let empty = || {
             match std::fs::remove_dir_all(&dir) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -275,21 +445,19 @@ impl Making<'_> {
         })
     }
 
-    /// Runs a tool. The error is what it wrote.
-    fn run(&self, command: &mut Command) -> Result<(), String> {
-        krate_diag::outln!("  $ {}", step::line_of(command));
+    /// Runs a tool and returns what it wrote, which is also the error.
+    fn run(&self, command: &mut Command) -> Result<String, String> {
+        krate_diag::outln!("  $ {}", sign::shown(command));
         let done = command
             .stdin(std::process::Stdio::null())
             .output()
             .map_err(|e| e.to_string())?;
-        if done.status.success() {
-            return Ok(());
-        }
         let said = [&*done.stdout, &*done.stderr].concat();
-        Err(format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&said).trim(),
-            done.status
-        ))
+        let said = String::from_utf8_lossy(&said).trim().to_owned();
+        if done.status.success() {
+            Ok(said)
+        } else {
+            Err(format!("{said}\n{}", done.status))
+        }
     }
 }

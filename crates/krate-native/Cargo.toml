@@ -20,6 +20,7 @@ krate-frontend.workspace = true
 krate-jseval.workspace = true
 krate-native-embed.workspace = true
 krate-native-proto.workspace = true
+krate-native-update.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
@@ -36,3 +37,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+ureq = { version = "3", default-features = false }

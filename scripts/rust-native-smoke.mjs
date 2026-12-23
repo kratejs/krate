@@ -9,15 +9,18 @@
  * has a space, a non-ASCII letter, "#" and "%". With the go command the app has
  * Go host code too. KRATE_NATIVE_GUI=1 also runs the app's own test, which
  * opens a window. Needs built packages/runtime and packages/app. Every check
- * runs, and all failures are listed at the end. KRATE_SMOKE_KEEP=1 keeps the
+ * runs, and all failures are listed at the end. KRATE_SMOKE_ONLY=update,dev
+ * leaves out the others of build, release, install, sign, update, dev and test. KRATE_SMOKE_KEEP=1 keeps the
  * app.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { gpgKey, macIdentity, signtool, windowsCertificate } from './rust-native-sign.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const krate = resolve(process.argv[2] || '');
@@ -34,8 +37,8 @@ const check = (ok, what, detail = '') => {
   if (!ok) failures.push(`${what}${detail ? `\n${String(detail).slice(-3000)}` : ''}`);
   return ok;
 };
-const run = (program, args, cwd) => {
-  const r = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 300_000 });
+const run = (program, args, cwd, more = {}) => {
+  const r = spawnSync(program, args, { cwd, env: { ...env, ...more }, encoding: 'utf8', timeout: 300_000 });
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ?? ''}` };
 };
 
@@ -203,7 +206,9 @@ async function release() {
   if (!check(report.layout === 'executable' && target?.size > 1e6 && !target.host, 'report.json', JSON.stringify(report))) return;
   const program = join(top, `release é${windows ? '.exe' : ''}`);
   copyFileSync(file(`dist-native/${target.binary}`), program);
-  if (process.platform === 'darwin') {
+  // Macs with Intel run programs without a signature, and those have none.
+  const linkerSigns = process.platform === 'darwin' && process.arch === 'arm64';
+  if (linkerSigns) {
     const signed = run('codesign', ['--verify', '--strict', program], top);
     check(signed.ok, 'the signature of the linker', signed.out);
   }
@@ -212,9 +217,9 @@ async function release() {
   await starts(program, 'one file');
 }
 
-/** Starts an app in browser mode, reads a page and calls its Go host. */
-async function starts(program, what) {
-  const started = spawn(program, ['--browser'], { cwd: top, env });
+/** Starts an app in browser mode, gives it to `use` and ends it, at once. */
+async function running(program, what, more, use, args = ['--browser']) {
+  const started = spawn(program, args, { cwd: top, env: { ...env, ...more } });
   let out = '';
   started.on('error', (e) => (out += e));
   for (const s of [started.stdout, started.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
@@ -224,18 +229,206 @@ async function starts(program, what) {
     if (!check(url(), `${what}: it starts`, out)) return;
     const first = await fetch(url(), { redirect: 'manual' });
     const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
-    const { origin } = new URL(url());
+    await use(new URL(url()).origin, cookie, () => out);
+  } finally {
+    const ended = started.exitCode !== null || new Promise((done) => started.on('exit', done));
+    started.kill('SIGKILL');
+    await Promise.race([ended, sleep(5000)]);
+  }
+}
+
+/** Starts an app, reads a page and calls its Go host. */
+async function starts(program, what) {
+  await running(program, what, {}, async (origin, cookie, out) => {
     const html = await (await fetch(`${origin}/`, { headers: { cookie, accept: 'text/html' } })).text();
     check(html.includes('<h1>My App</h1>'), `${what}: a page`, html);
     const { gohost } = JSON.parse(read('.krate/native/release/stage/app/app.json'));
     if (go) {
       const fn = gohost.funcs.find((f) => f.endsWith('.Add'));
       const answer = await call(origin, cookie, fn, ['from a release']);
-      check(answer.includes('from a release'), `${what}: a call of the Go host`, `${fn}: ${answer}\n${out}`);
+      check(answer.includes('from a release'), `${what}: a call of the Go host`, `${fn}: ${answer}\n${out()}`);
     }
+  });
+}
+
+/** Signs the packages with a certificate of this job, and has the system look. */
+async function sign() {
+  const packages = file('dist-native/packages');
+  const find = (ending) => readdirSync(packages).filter((n) => n.endsWith(ending)).map((n) => join(packages, n));
+  const krateNative = (what, args, more) => {
+    const done = run(krate, ['native', ...args], top, more);
+    return check(done.ok, what, done.out);
+  };
+  const dir = join(top, 'keys');
+  mkdirSync(dir);
+  // One byte in the middle of a copy is another one.
+  const spoiled = (path) => {
+    const copy = join(dir, `spoiled-${path.split(/[\\/]/).pop()}`);
+    const data = readFileSync(path);
+    data[data.length >> 1] ^= 0xff;
+    writeFileSync(copy, data);
+    return copy;
+  };
+  if (process.platform === 'linux') {
+    const key = gpgKey(run, dir);
+    if (!krateNative('sign --gpg-key', ['sign', app, '--gpg-key', key.id], key.env)) return;
+    const signed = find('.asc');
+    check(signed.length >= 3, 'a signature beside each package', signed.join(', '));
+    const right = (signature, path) => run('gpg', ['--batch', '--verify', signature, path], top, key.env);
+    for (const s of signed) {
+      const seen = right(s, s.slice(0, -4));
+      check(seen.ok, `gpg --verify ${s.split('/').pop()}`, seen.out);
+    }
+    check(!right(signed[0], spoiled(signed[0].slice(0, -4))).ok, 'gpg refuses a package that was changed');
+  } else if (process.platform === 'darwin') {
+    const identity = macIdentity(run, dir);
+    try {
+      const bundle = join(packages, `darwin-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`, 'My App.app');
+      const right = () => run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', bundle], top);
+      if (!krateNative('sign --identity', ['sign', app, '--identity', identity.id, '--timestamp-url', 'none', '--format', 'dmg'])) return;
+      check(right().ok, 'codesign --verify', right().out);
+      const info = run('codesign', ['-dvv', bundle], top).out;
+      check(/runtime/.test(info) && info.includes('Krate CI Signing'), 'the identity and the hardened runtime', info);
+      const image = run('codesign', ['--verify', '--strict', find('.dmg')[0]], top);
+      check(image.ok, 'the signature of the .dmg', image.out);
+      await starts(join(bundle, 'Contents/MacOS/My App'), 'the signed app');
+      const page = join(bundle, 'Contents/Resources/icon.icns');
+      copyFileSync(spoiled(page), page);
+      check(!right().ok, 'codesign refuses a bundle that was changed');
+    } finally {
+      identity.end();
+    }
+    await store();
+  } else {
+    const more = windowsCertificate(run, dir, 'CN=Krate CI');
+    const tool = signtool();
+    if (!check(tool, 'signtool of the SDK')) return;
+    const config = read('krate.config.ts');
+    edit('krate.config.ts', 'native: {', "native: { bundle: { windows: { publisher: 'CN=Krate CI' } },");
+    const made = krateNative('package --sign', ['package', app, '--sign', '--format', 'nsis,msix'], more);
+    writeFileSync(file('krate.config.ts'), config);
+    if (!made) return;
+    const right = (path) => run(tool, ['verify', '/pa', path], top);
+    const program = join(packages, `windows-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`, 'My App', 'My App.exe');
+    const [msix] = find('.msix');
+    for (const path of [program, ...find('-setup.exe'), msix]) {
+      const seen = right(path);
+      check(seen.ok, `signtool verify ${path.split('\\').pop()}`, seen.out);
+    }
+    check(!right(spoiled(program)).ok, 'signtool refuses a program that was changed');
+    await starts(program, 'the signed app');
+    const shell = (script) => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], top);
+    const put = shell(`$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path '${msix.replaceAll("'", "''")}'; (Get-AppxPackage | Where-Object Publisher -eq 'CN=Krate CI').PackageFullName`);
+    if (check(put.ok && /_\d+\.\d+\.\d+\.0_/.test(put.out), 'Windows installs the .msix', put.out)) {
+      const gone = shell("Get-AppxPackage | Where-Object Publisher -eq 'CN=Krate CI' | Remove-AppxPackage");
+      check(gone.ok, 'and removes it', gone.out);
+    }
+  }
+}
+
+/** The app for the Mac App Store, signed for this machine only. */
+async function store() {
+  const made = run(krate, ['native', 'package', app, '--target', 'mas'], top);
+  if (!check(made.ok, 'package --target mas', made.out)) return;
+  const packages = file('dist-native/packages');
+  const stage = readdirSync(packages).find((n) => n.startsWith('mas-'));
+  const bundle = join(packages, stage, 'My App.app');
+  const rights = run('codesign', ['-d', '--entitlements', '-', bundle], top).out;
+  check(rights.includes('com.apple.security.app-sandbox') && readdirSync(packages).some((n) => n.endsWith('-mas.pkg')), 'an app with a sandbox and its .pkg', rights);
+  // The sandbox does not let it listen, so it shows its window.
+  const shown = spawn(join(bundle, 'Contents/MacOS/My App'), [], { cwd: top, env });
+  let out = '';
+  for (const s of [shown.stdout, shown.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+  await sleep(8000);
+  check(shown.exitCode === null && shown.signalCode === null, 'the app runs in the sandbox', out);
+  shown.kill('SIGKILL');
+}
+
+/**
+ * An installed app updates itself with a patch, over a server here. The new
+ * version ends before it has shown that it runs, and the old one comes back.
+ */
+async function update() {
+  const hosted = join(top, 'hosted');
+  const old = join(top, 'old');
+  for (const dir of [hosted, old]) mkdirSync(dir);
+  const asked = [];
+  const server = createServer((q, r) => {
+    const name = decodeURIComponent(q.url.slice(1));
+    asked.push(name);
+    const there = existsSync(join(hosted, name));
+    r.writeHead(there ? 200 : 404).end(there ? readFileSync(join(hosted, name)) : '');
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const config = read('krate.config.ts');
+  const about = read('src/pages/about.tsx');
+  try {
+    const key = join(top, 'updater.key');
+    const made = run(krate, ['native', 'keygen', '--key-out', key], top);
+    const publicKey = /publicKey: "([^"]+)"/.exec(made.out)?.[1];
+    if (!check(made.ok && publicKey, 'keygen', made.out)) return;
+    const keys = { KRATE_UPDATER_PRIVATE_KEY_FILE: key };
+    const updater = `debug: true, updater: { url: 'https://acme.example/latest-{target}.json', publicKey: '${publicKey}' },`;
+    edit('krate.config.ts', 'native: {', `native: { ${updater}`);
+    writeFileSync(file('src/pages/about.tsx'), "import { check } from '@krate/app/updater';\nexport default function About() {\n  return <main><button onClick={() => check()}>Update</button></main>;\n}\n");
+    const packages = file('dist-native/packages');
+    const format = process.platform === 'linux' ? 'tar.gz' : 'zip';
+    const release = (what, ...more) => {
+      rmSync(packages, { recursive: true, force: true });
+      const built = run(krate, ['native', 'build', app, '--release', '--package', '--format', format, ...more], top, keys);
+      if (!check(built.ok, what, built.out)) return;
+      return readdirSync(packages).find((n) => n.endsWith(format));
+    };
+    const first = release('a release with a feed');
+    if (!first) return;
+    copyFileSync(join(packages, first), join(old, first));
+    const to = join(top, 'installed');
+    mkdirSync(to);
+    const [tool, args] = {
+      linux: ['tar', ['-xzf', join(old, first), '-C', to]],
+      darwin: ['ditto', ['-x', '-k', join(old, first), to]],
+      win32: [join(process.env.SystemRoot ?? '', 'System32', 'tar.exe'), ['-xf', join(old, first), '-C', to]],
+    }[process.platform];
+    const unpacked = run(tool, args, top);
+    if (!check(unpacked.ok, 'it unpacks', unpacked.out)) return;
+    const program = join(to, { linux: 'my-app', darwin: 'My App.app/Contents/MacOS/My App', win32: 'My App/My App.exe' }[process.platform]);
+
+    edit('krate.config.ts', "version: '0.1.0'", "version: '0.2.0'");
+    if (!release('the next release, with a patch', '--delta-from', old, '--update-base-url', url)) return;
+    for (const name of readdirSync(packages).filter((n) => /\.(json|krpatch|zip|gz)$/.test(n))) copyFileSync(join(packages, name), join(hosted, name));
+    const feed = readdirSync(hosted).find((n) => n.startsWith('latest-'));
+    check(readdirSync(hosted).some((n) => n.endsWith('.krpatch')) && feed, 'a feed and a patch', readdirSync(hosted).join(', '));
+
+    // Files and settings of the user stay out of it.
+    const home = join(top, 'home');
+    mkdirSync(home);
+    const user = { KRATE_UPDATER_ALLOW_HTTP: '1', KRATE_UPDATER_FEED: `${url}/latest-{target}.json`, KRATE_UPDATER_HEALTH_GRACE_MS: '600000', KRATE_UPDATER_ROLLBACK_NO_RELAUNCH: '1', HOME: home, APPDATA: home, LOCALAPPDATA: home, XDG_DATA_HOME: home, XDG_CACHE_HOME: join(home, 'cache'), XDG_STATE_HOME: home, XDG_CONFIG_HOME: home };
+    const version = () => run(program, ['--version'], top, user).out.trim();
+    asked.length = 0;
+    await running(program, 'the first release', user, async (origin, cookie, out) => {
+      const offer = await call(origin, cookie, 'krate/updater.check', []);
+      if (!check(offer.includes('"0.2.0"') && offer.includes('"delta":true'), 'it finds the update', `${offer}\n${out()}`)) return;
+      const opened = await call(origin, cookie, 'krate/updater.download', []);
+      const id = /"stream":"([^"]+)"/.exec(opened)?.[1];
+      const told = await (await fetch(`${origin}/__krate/stream/${id}`, { headers: { cookie, origin } })).text();
+      check(told.includes('"end":true') && asked.some((n) => n.endsWith('.krpatch')) && !asked.some((n) => n.endsWith(format)), 'it downloads the patch and nothing else', `${asked.join(', ')}\n${told}\n${out()}`);
+      const applied = await call(origin, cookie, 'krate/updater.apply', []);
+      check(!/"err(or)?"/.test(applied), 'it installs the update', `${applied}\n${out()}`);
+      // Another feed is only for an app with `debug`, and only with this flag.
+    }, ['--browser', '--dev']);
+    if (!check(version() === 'My App 0.2.0', 'the app is the new one', version())) return;
+    if (process.platform === 'darwin' && process.arch === 'arm64') {
+      const signed = run('codesign', ['--verify', '--strict', program], top);
+      check(signed.ok, 'its signature is right after the patch', signed.out);
+    }
+    await running(program, 'the new release', user, async () => {});
+    const back = run(program, ['--browser'], top, user);
+    check(version() === 'My App 0.1.0', 'the version before is back', `${version()}\n${back.out}`);
   } finally {
-    started.kill();
-    await Promise.race([new Promise((done) => started.on('exit', done)), sleep(5000)]);
+    server.close();
+    writeFileSync(file('krate.config.ts'), config);
+    writeFileSync(file('src/pages/about.tsx'), about);
   }
 }
 
@@ -279,11 +472,15 @@ function test() {
 
 try {
   if (create()) {
-    build();
-    await release();
-    if (process.env.KRATE_NATIVE_INSTALL === '1') await install();
-    await develop();
-    if (process.env.KRATE_NATIVE_GUI === '1') test();
+    const only = process.env.KRATE_SMOKE_ONLY?.split(',');
+    const wants = (part) => !only || only.includes(part);
+    if (wants('build')) build();
+    if (wants('release')) await release();
+    if (wants('install') && process.env.KRATE_NATIVE_INSTALL === '1') await install();
+    if (wants('sign') && process.env.KRATE_NATIVE_INSTALL === '1') await sign();
+    if (wants('update')) await update();
+    if (wants('dev')) await develop();
+    if (wants('test') && process.env.KRATE_NATIVE_GUI === '1') test();
   }
 } finally {
   if (process.env.KRATE_SMOKE_KEEP === '1') console.log(`kept ${app}`);

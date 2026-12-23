@@ -52,9 +52,13 @@ fn other_commands() {
     for (args, says) in [
         (&["native"][..], "Usage: krate native"),
         (&["native", "nonsense"], "Unknown native command: nonsense"),
+        (&["native", "package"], "nothing to package for"),
+        (&["native", "sign"], "KR7220"),
+        (&["native", "rollout"], "needs --feed"),
+        (&["native", "patch", "--patch-kind", "tree"], "--patch-exe"),
         (
-            &["native", "package"],
-            "krate native package is not part of this version yet",
+            &["native", "package", "--rollout", "101"],
+            "a percentage from 0 to 100",
         ),
         (&["native", "check", "--nonsense"], "nonsense"),
     ] {

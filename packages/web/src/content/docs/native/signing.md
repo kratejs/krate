@@ -19,7 +19,7 @@ then rebuilds the zip, dmg and installers from the signed files and refreshes
 the update signature, so every archive carries signed code. The signing tools
 are platform tools; each is found in `PATH` and a missing one is `KR7224` with a
 hint. Secrets come from environment variables or files. They are never printed:
-a password argument shows as `****` in the command echo.
+a password argument shows as `***` in the command echo.
 
 ## macOS
 
@@ -65,26 +65,30 @@ first match wins:
 | Apple ID | `KRATE_NOTARY_APPLE_ID`, `KRATE_NOTARY_TEAM_ID`, `KRATE_NOTARY_PASSWORD` (app-specific password) |
 
 Missing credentials are `KR7226`. A password given to `notarytool` is a process
-argument that other users on the machine can see; prefer a profile or key. A
+argument that other users on the machine can see, while Apple's tool runs;
+prefer a profile or key. `notarize` signs the new `.dmg` again when
+`KRATE_MACOS_IDENTITY` or `--identity` names an identity. A
 rejected submission prints Apple's status and the id for `xcrun notarytool log`
 (`KR7225`).
 
 ## Windows
 
-Authenticode with `signtool` on Windows, or `osslsigncode` anywhere. Without
-either, `KR7224`. A pure Go signer is out of scope.
+Authenticode with `signtool` on Windows (from `PATH` or the newest Windows SDK),
+or `osslsigncode` anywhere. Without either, `KR7224`. `osslsigncode` reads the
+password from a file that only you can read, so it is in no process list.
 
 | Variable or flag | Meaning |
 |------------------|---------|
 | `KRATE_WINDOWS_PFX` or `--pfx` | certificate file |
 | `KRATE_WINDOWS_PFX_PASSWORD` | its password (environment only) |
 | `KRATE_WINDOWS_CERT_SHA1` or `--thumbprint` | certificate in the Windows store (signtool only) |
-| `KRATE_WINDOWS_TIMESTAMP_URL` or `--timestamp-url` | RFC 3161 server, default `http://timestamp.digicert.com` |
+| `KRATE_WINDOWS_TIMESTAMP_URL` or `--timestamp-url` | RFC 3161 server, default `http://timestamp.digicert.com`; `none` leaves the timestamp out, and the signature ends with the certificate |
 
 It runs `signtool sign /fd SHA256 /tr <ts> /td SHA256 /f <pfx> /p <password>`
 (or `/sha1 <thumbprint>`) on the `.exe` and `.dll` files of the install tree
 before the zip, the NSIS installer and the MSIX are built, then on the NSIS
-installer and the MSIX. An MSIX installs only if its signature's subject
+installer and the MSIX. The files of a fixed WebView2 runtime keep Microsoft's
+signature. The uninstaller that the NSIS installer writes is not signed. An MSIX installs only if its signature's subject
 equals `bundle.windows.publisher`.
 
 ## Linux
@@ -95,18 +99,20 @@ passphrase is handled by gpg-agent.
 
 ## What CI checks
 
-The CI `native` job signs with throwaway keys made inside the job, so the code
-paths run against the real tools, not stand-ins:
+`scripts/rust-native-smoke.mjs` signs in CI with throwaway keys made inside the
+job, so the code paths run against the real tools, not stand-ins:
 
 | OS | Signing | Verified with |
 |----|---------|---------------|
-| Linux | `krate native sign --gpg-key` with a key from `gpg --gen-key` | `gpg --verify` on every `.deb`, `.rpm`, `.tar.gz` and AppImage, and a tampered copy must fail |
-| macOS | ad hoc (`--sign`), and `--identity <hash>` of a self-signed code-signing certificate in a temporary keychain | `codesign --verify --deep --strict`, `codesign -dvv` (the identity is named, or `Signature=adhoc`), and a tampered bundle must fail |
-| Windows | `signtool` with a certificate from `New-SelfSignedCertificate`, trusted in the job | `signtool verify /pa`, `Get-AuthenticodeSignature`, and the signed MSIX installs |
+| Linux | `krate native sign --gpg-key` with a key from `gpg --gen-key` | `gpg --verify` on every `.deb`, `.rpm` and `.tar.gz`, and a tampered copy must fail |
+| macOS | `--identity <hash>` of a self-signed code-signing certificate in a temporary keychain, and the App Store variant ad hoc | `codesign --verify --deep --strict`, `codesign -dvv` names the identity, the signed app starts, a tampered bundle must fail, and the sandboxed app stays up |
+| Windows | `signtool` with a certificate from `New-SelfSignedCertificate`, trusted in the job | `signtool verify /pa` on the app, the installer and the MSIX, a tampered program must fail, the signed app starts, and the signed MSIX installs |
 
 A self-signed signature is real but trusted by nobody else: Gatekeeper and
 SmartScreen still warn, and the MSIX installs only because the job trusts its
-certificate. **Notarization stays manual.** It needs an Apple Developer account
+certificate. **Notarization stays manual**: tests run its steps against stand-ins
+for Apple's tools, with a submission that is accepted and one that is not. The
+real service needs an Apple Developer account
 and credentials that CI does not have, and so do Developer ID signing and an
 Authenticode certificate from a public authority; run `krate native notarize`
 yourself for a release and check it with `spctl -a -vv` and `xcrun stapler

@@ -672,8 +672,30 @@ needed so far, about six lines for ten.
 | 12 | `keygen`, `rollout`, `patch`, feeds | `pkg/update.go`, `native_update.go`, the generating half of `updater` (1,100) | 700 | `krate-native-update`, which has the formats, the signatures and the reading half |
 | 13 | `doctor`, `profile --memory` | `doctor`, `nativedoctor.go`, `nativememory.go`, `nativeprofile.go` (1,500) | 900 | step 4 |
 
-Steps 1 to 10 are done, but for what the feature table says of `dev` and the store
-variants of steps 9 and 10, which come with signing (step 11).
+Steps 1 to 12 are done, but for what the feature table says of `dev`.
+
+How signing works (`src/package/{sign,store,update}.rs`): `package` writes the app as it is
+installed into `packages/<os>-<arch>` and makes everything else of that directory. `--sign`
+signs there first, and `sign` and `notarize` go on from there without the build. A store
+variant starts from the build again: the updater and its permission leave the manifest inside
+the program, before the two processors are joined, and it has a directory of its own
+(`mas-<arch>`). What differs from Go on purpose:
+
+- The archives are made once, after signing and notarizing, and not twice.
+- `osslsigncode` gets the password in a file, and signtool is found in the SDK of Windows.
+- `notarize` signs the new disk image again. Go left it without a signature.
+- A package for the Microsoft Store is not read back and checked: it has the names of the
+  config, which are checked before. The tests read it back.
+- No update file and no feed comes with a store variant alone.
+
+Patches: `krate_native_update::patch::make`, with bsdiff and a suffix array by induced
+sorting in `diff.rs` (Go sorted by doubling). Files that Go's updater reads and the other way
+round: the format did not change. `KRATE_UPDATER_FEED` names another feed, for tests, and only
+where `KRATE_UPDATER_ALLOW_HTTP` counts too: an app with `native.debug`, started with `--dev`.
+
+What only real accounts can show: that Apple notarizes an app and Gatekeeper opens it without
+a word; that App Store Connect takes the `.pkg` with a real profile; that SmartScreen knows a
+certificate; that Partner Center takes the `.msixupload`.
 
 How a build works: `Code::read` takes the host code out of the UI, `krate-build` builds the UI
 with `Builder::overlays` in the place of the files that had any (its cache knows them by their

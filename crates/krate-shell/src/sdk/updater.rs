@@ -35,6 +35,8 @@ const GRACE: &str = "KRATE_UPDATER_HEALTH_GRACE_MS";
 const NO_RELAUNCH: &str = "KRATE_UPDATER_ROLLBACK_NO_RELAUNCH";
 /// Lets the feed be on this machine without TLS, for tests. Dev runs only.
 const INSECURE: &str = "KRATE_UPDATER_ALLOW_HTTP";
+/// Another feed, also for tests and dev runs only. The key stays that of the app.
+const FEED: &str = "KRATE_UPDATER_FEED";
 
 const TELL_EVERY: Duration = Duration::from_millis(100);
 
@@ -117,8 +119,9 @@ impl UpdaterArea {
         }
         let place = Place::of(program, app_image().as_deref(), std::env::consts::OS);
         let target = distribution.target;
+        let feed = std::env::var(FEED).ok().filter(|_| dev);
         Ok(Config {
-            url: spec.url.clone(),
+            url: feed.unwrap_or_else(|| spec.url.clone()),
             public_key: spec.public_key.clone(),
             app_id: info.id.clone(),
             version: info.version.clone(),

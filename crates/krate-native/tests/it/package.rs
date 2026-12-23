@@ -13,16 +13,30 @@ use krate_config::native::{NativeConfig, NativeFileAssociation};
 use krate_native::package::{Package, Packaged};
 use krate_native_embed::{Archive, Packer, exe, samples, sha256};
 
-const GO: &[u8] = b"\x7fELF the program of the Go host";
+const GO: &[u8] = b"the program of the Go host";
 
-struct App {
+/// The program of the Go host, which begins as those of the system do.
+fn go(os: &str) -> Vec<u8> {
+    let begin: &[u8] = match os {
+        "darwin" => b"\xcf\xfa\xed\xfe",
+        "windows" => b"MZ",
+        _ => b"\x7fELF",
+    };
+    [begin, GO].concat()
+}
+
+pub struct App {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    native: NativeConfig,
+    pub root: PathBuf,
+    pub native: NativeConfig,
+    /// The app may update itself.
+    pub updater: bool,
+    /// A file of the app.
+    pub data: Vec<u8>,
 }
 
 /// What a release for a target leaves in `out`.
-fn app() -> App {
+pub fn app() -> App {
     let dir = tempfile::Builder::new().prefix("p\u{e4}ck #1 ").tempdir();
     let dir = dir.expect("a directory");
     let root = dir.path().to_owned();
@@ -45,23 +59,37 @@ fn app() -> App {
         _dir: dir,
         root,
         native,
+        updater: false,
+        data: Vec::new(),
     }
 }
 
 impl App {
     /// Writes a release for a target.
-    fn built(&self, os: &str, arch: &str) {
+    pub fn version(&mut self, version: &str) {
+        self.native.version = version.into();
+    }
+
+    pub fn built(&self, os: &str, arch: &str) {
         let ending = if os == "windows" { ".exe" } else { "" };
         let mut pack = Packer::default();
         let manifest = format!(
-            r#"{{"appId":"com.acme.notes","productName":"Acme & Notes","version":"1.2.0-beta.1",
+            r#"{{"appId":"com.acme.notes","productName":"Acme & Notes","version":"{}",
             "gohost":{{"binary":"gohost/krate-gohost{ending}","sha256":"{}"}},
-            "permissions":["notify","net"],"strictPermissions":true,"media":{{"uses":["camera"]}}}}"#,
-            sha256(GO)
+            "permissions":["notify","net"{}],{}"strictPermissions":true,"media":{{"uses":["camera"]}}}}"#,
+            self.native.version,
+            sha256(&go(os)),
+            if self.updater { ",\"updater\"" } else { "" },
+            if self.updater {
+                r#""updater":{"url":"https://a.example","publicKey":"k"},"#
+            } else {
+                ""
+            },
         );
         pack.add("app.json", manifest.as_bytes()).expect("packed");
-        pack.add(&format!("gohost/krate-gohost{ending}"), GO)
+        pack.add(&format!("gohost/krate-gohost{ending}"), &go(os))
             .expect("packed");
+        pack.add("dist/data.bin", &self.data).expect("packed");
         pack.add("dist/index.html", b"<h1>hi</h1>").expect("packed");
         let mut program = samples::program(os, arch);
         let archive = pack.finish().expect("an archive");
@@ -76,12 +104,12 @@ impl App {
         std::fs::write(self.root.join("out/report.json"), report).expect("written");
     }
 
-    fn package(&self, os: &str, arch: &str, formats: &[&str]) -> Packaged {
+    pub fn package(&self, os: &str, arch: &str, formats: &[&str]) -> Packaged {
         self.package_with(os, arch, formats, None)
             .unwrap_or_else(|e| panic!("{e:#?}"))
     }
 
-    fn package_with(
+    pub fn package_with(
         &self,
         os: &str,
         arch: &str,
@@ -95,18 +123,19 @@ impl App {
             formats: formats.iter().map(|f| (*f).to_owned()).collect(),
             base_url: String::new(),
             tools: Some(tools.map(Into::into).unwrap_or_default()),
+            ..Package::default()
         };
         package.run(&self.root, &self.native)
     }
 }
 
-fn made(done: &Packaged, format: &str) -> PathBuf {
+pub fn made(done: &Packaged, format: &str) -> PathBuf {
     let found = done.artifacts.iter().find(|a| a.format == format);
     found.unwrap_or_else(|| panic!("no {format}")).path.clone()
 }
 
 /// What this machine's programs are for.
-fn here() -> (String, String) {
+pub fn here() -> (String, String) {
     let t = krate_native::app::Target::default();
     (t.os, t.arch)
 }
@@ -149,7 +178,7 @@ fn check_program(program: &[u8], beside: &[u8]) {
     let binary = json["gohost"]["binary"].as_str().expect("a path");
     assert!(binary.starts_with("host/krate-gohost"));
     assert!(json["gohost"]["sha256"].is_null());
-    assert_eq!(beside, GO);
+    assert!(beside.ends_with(GO));
 }
 
 mod linux {
@@ -231,7 +260,7 @@ mod linux {
                 .output();
             assert!(out.expect("runs").status.success());
             let program = std::fs::read(to.join("usr/bin/acme-notes")).expect("the link works");
-            check_program(&program, GO);
+            check_program(&program, &go(os));
         }
         for (tool, file) in [
             (

@@ -226,7 +226,7 @@ pub fn arch(arch: &str) -> &'static str {
 pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> {
     let m = making.meta;
     let app = flat(m, payload);
-    let stage = making.stage()?;
+    let stage = making.stage("linux")?;
     app.write(&stage).map_err(|e| wrote(&stage, &e))?;
     let to = making.named(".tar.gz");
     let mut packed = Vec::new();
@@ -260,6 +260,13 @@ pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> 
     }
     if making.wants("appimage") {
         app_image(making, payload, &stage)?;
+    }
+    if making.sign {
+        let signed = ["tar.gz", "deb", "rpm", "appimage"];
+        let files = making.done.artifacts.iter();
+        let files = files.filter(|a| signed.contains(&a.format));
+        let files: Vec<_> = files.map(|a| a.path.clone()).collect();
+        files.iter().try_for_each(|f| making.sign_detached(f))?;
     }
     Ok(())
 }

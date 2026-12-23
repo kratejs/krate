@@ -221,7 +221,7 @@ fn encoded(name: &str) -> String {
 const LOCAL: usize = 30;
 
 /// The hashes of all blocks of the files.
-fn block_map(files: &BTreeMap<String, Vec<u8>>) -> String {
+fn block_map<'f>(files: impl Iterator<Item = (&'f str, &'f [u8])>) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">\n",
     );
@@ -283,6 +283,47 @@ pub fn stored(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// Puts packages of one app for several processors into a bundle, which says
+/// where in it each package begins.
+pub fn bundle(m: &Meta, who: &Identity, packages: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let version = m.version.windows().map(|n| n.to_string()).join(".");
+    let types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="msix" ContentType="application/vnd.ms-appx"/>
+  <Override PartName="/AppxMetaData/AppxBundleManifest.xml" ContentType="application/vnd.ms-appx.bundlemanifest+xml"/>
+  <Override PartName="/AppxBlockMap.xml" ContentType="application/vnd.ms-appx.blockmap+xml"/>
+</Types>
+"#;
+    let named = packages.iter().map(|(arch, data)| {
+        let name = format!("{}_{version}_{arch}.msix", who.name);
+        (*arch, name, data)
+    });
+    let named: Vec<_> = named.collect();
+    let mut manifest = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Bundle xmlns=\"http://schemas.microsoft.com/appx/2013/bundle\" SchemaVersion=\"6.0.0.0\">\n  <Identity Name=\"{}\" Publisher=\"{}\" Version=\"{version}\"/>\n  <Packages>\n",
+        xml(&who.name),
+        xml(&who.publisher)
+    );
+    let mut at = LOCAL + TYPES.len() + types.len();
+    for (arch, name, data) in &named {
+        at += LOCAL + encoded(name).len();
+        let _ = write!(
+            manifest,
+            "    <Package Type=\"application\" Version=\"{version}\" Architecture=\"{arch}\" FileName=\"{}\" Offset=\"{at}\" Size=\"{}\">\n      <Resources>\n        <Resource Language=\"en-us\"/>\n      </Resources>\n    </Package>\n",
+            xml(name),
+            data.len()
+        );
+        at += data.len();
+    }
+    manifest.push_str("  </Packages>\n</Bundle>\n");
+    let blocks = block_map(named.iter().map(|(_, n, d)| (&**n, &***d)));
+    let mut all: Vec<(&str, &[u8])> = vec![(TYPES, types.as_bytes())];
+    all.extend(named.iter().map(|(_, n, d)| (&**n, &***d)));
+    all.push(("AppxMetaData/AppxBundleManifest.xml", manifest.as_bytes()));
+    all.push((BLOCKS, blocks.as_bytes()));
+    stored(&all)
+}
+
 /// Makes a package of the files of an installed app. It has no signature.
 pub fn write(m: &Meta, who: &Identity, arch: &str, icon: &Icon, app: &Tree) -> Result<Vec<u8>> {
     let mut files = BTreeMap::new();
@@ -306,7 +347,7 @@ pub fn write(m: &Meta, who: &Identity, arch: &str, icon: &Icon, app: &Tree) -> R
     }
     files.insert(MANIFEST.into(), manifest(m, who, arch).into_bytes());
     let types = content_types(files.keys().map(String::as_str)).into_bytes();
-    let blocks = block_map(&files).into_bytes();
+    let blocks = block_map(files.iter().map(|(n, d)| (&**n, &**d))).into_bytes();
     let mut all: Vec<(&str, &[u8])> = vec![(TYPES, &types)];
     all.extend(files.iter().map(|(n, d)| (&**n, &**d)));
     all.push((BLOCKS, &blocks));

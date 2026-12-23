@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use krate_native::app::{self, App, Build, Lookup, Target, shell};
+use krate_native::package;
 use krate_native::release::Made;
 use krate_native::release::report::Report;
 
@@ -23,7 +24,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         Err(code) => return code,
     };
     if flags.release && is_universal(cli, &project) {
-        both_processors(&mut targets);
+        both_processors(cli, &mut targets);
     }
     let _log = project.log("native build");
     if project.env_mode.is_empty() {
@@ -116,12 +117,32 @@ pub fn is_universal(cli: &Cli, project: &Project) -> bool {
     cli.flags.native.universal || native.bundle.macos.universal
 }
 
-/// Builds for macOS need both processors for one app.
-fn both_processors(targets: &mut Vec<Target>) {
-    if targets.iter().any(|t| t.os == "darwin") {
-        for text in ["darwin/arm64", "darwin/amd64"] {
-            targets.extend(Target::parse(text).filter(|t| !targets.contains(t)));
+/// An app for both processors is made of the builds for each.
+fn both_processors(cli: &Cli, targets: &mut Vec<Target>) {
+    for os in ["darwin", "windows"] {
+        let asked = os == "darwin" || cli.flags.native.universal;
+        if asked && targets.iter().any(|t| t.os == os) {
+            for arch in ["arm64", "amd64"] {
+                let target = Target::parse(&format!("{os}/{arch}"));
+                targets.extend(target.filter(|t| !targets.contains(t)));
+            }
         }
+    }
+}
+
+/// What to build for a target of a package.
+fn parts(text: &str) -> Vec<Target> {
+    if let Some(target) = Target::parse(text) {
+        return vec![target];
+    }
+    let Some((os, arch, _)) = package::target(text) else {
+        return Vec::new();
+    };
+    let one = |arch: &str| Target::parse(&format!("{os}/{arch}"));
+    if arch == package::UNIVERSAL {
+        [one("arm64"), one("amd64")].into_iter().flatten().collect()
+    } else {
+        one(&arch).into_iter().collect()
     }
 }
 
@@ -129,12 +150,15 @@ fn both_processors(targets: &mut Vec<Target>) {
 pub fn targets(asked: &[String]) -> Result<Vec<Target>, ExitCode> {
     let mut targets = Vec::new();
     for text in asked {
-        let Some(target) = Target::parse(text) else {
+        let parts = parts(text);
+        if parts.is_empty() {
             report(Path::new("."), &[app::unknown_target(text)]);
             return Err(ExitCode::FAILURE);
-        };
-        if !targets.contains(&target) {
-            targets.push(target);
+        }
+        for target in parts {
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
         }
     }
     if targets.is_empty() {

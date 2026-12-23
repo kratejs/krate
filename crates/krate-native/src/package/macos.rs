@@ -10,9 +10,10 @@ use super::meta::{FileType, Meta};
 use super::tree::Tree;
 use super::{Artifact, Making, Payload, Result, UNIVERSAL, problem, wrote};
 
+const INSTALLER: &str = "KRATE_MACOS_INSTALLER_IDENTITY";
 const OLDEST: &str = "12.0";
 /// Tells the running app which updates are for it.
-const MARKER: &str = "krate-dist.json";
+pub(super) const MARKER: &str = "krate-dist.json";
 
 /// A value of a property list.
 enum Value {
@@ -20,6 +21,8 @@ enum Value {
     Text(String),
     List(Vec<Value>),
     Dict(Vec<(&'static str, Value)>),
+    /// With keys that come from a file.
+    Free(Vec<(String, Value)>),
 }
 
 fn text(s: impl Into<String>) -> Value {
@@ -41,14 +44,8 @@ impl Value {
                 all.iter().for_each(|v| v.write(depth + 1, out));
                 *out += &format!("{tabs}</array>\n");
             }
-            Self::Dict(all) => {
-                *out += &format!("{tabs}<dict>\n");
-                for (key, value) in all {
-                    *out += &format!("{tabs}\t<key>{key}</key>\n");
-                    value.write(depth + 1, out);
-                }
-                *out += &format!("{tabs}</dict>\n");
-            }
+            Self::Dict(all) => dict(all.iter().map(|(k, v)| (*k, v)), depth, out),
+            Self::Free(all) => dict(all.iter().map(|(k, v)| (&**k, v)), depth, out),
         }
     }
 
@@ -59,6 +56,25 @@ impl Value {
         self.write(0, &mut out);
         out + "</plist>\n"
     }
+}
+
+fn dict<'v>(all: impl Iterator<Item = (&'v str, &'v Value)>, depth: usize, out: &mut String) {
+    let tabs = "\t".repeat(depth);
+    *out += &format!("{tabs}<dict>\n");
+    for (key, value) in all {
+        *out += &format!("{tabs}\t<key>{}</key>\n", xml(key));
+        value.write(depth + 1, out);
+    }
+    *out += &format!("{tabs}</dict>\n");
+}
+
+/// Entitlements, each of which is true or has a text.
+pub(super) fn entitlements(all: &[(String, Option<String>)]) -> String {
+    let all = all.iter().map(|(key, value)| {
+        let value = value.as_ref().map_or(Value::Yes, text);
+        (key.clone(), value)
+    });
+    Value::Free(all.collect()).plist()
 }
 
 /// The kinds of files that macOS knows by itself.
@@ -235,7 +251,7 @@ pub fn info(m: &Meta) -> String {
 }
 
 /// The bundle, with its own name first in every path.
-fn bundle(making: &Making<'_>, payload: &Payload) -> Result<Tree> {
+pub(super) fn bundle(making: &Making<'_>, payload: &Payload) -> Result<Tree> {
     let m = making.meta;
     let bad = |e: String| problem("KR7223", "native.icons", e, "");
     let mut tree = Tree::default();
@@ -269,12 +285,33 @@ fn bundle(making: &Making<'_>, payload: &Payload) -> Result<Tree> {
 pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> {
     let m = making.meta;
     let tree = bundle(making, payload)?;
-    let stage = making.stage()?;
+    let stage = making.stage("darwin")?;
     tree.write(&stage).map_err(|e| wrote(&stage, &e))?;
     let app = stage.join(format!("{}.app", m.file_name()));
-    making.made(Artifact::new(&app, "app"));
-    making.note("the .app has an ad hoc signature on its programs only; sign the bundle on a Mac (codesign) for Gatekeeper");
+    if !making.sign {
+        making.note("the .app has an ad hoc signature on its programs only; sign it on a Mac (krate native sign) for Gatekeeper");
+        return archives(making, &app, Some(tree));
+    }
+    making.sign_app(&app)?;
+    if making.notarize {
+        making.notarize(&app)?;
+    }
+    archives(making, &app, None)
+}
 
+/// Makes the archives and installers of a bundle. A signature is only on the
+/// disk, and in no `tree`.
+pub(super) fn archives(making: &mut Making<'_>, app: &Path, tree: Option<Tree>) -> Result<()> {
+    let tree = match tree {
+        Some(tree) => tree,
+        None => {
+            let mut tree = Tree::default();
+            let name = app.file_name().unwrap_or_default().to_string_lossy();
+            tree.disk(&name, app).map_err(|e| wrote(app, &e))?;
+            tree
+        }
+    };
+    making.made(Artifact::new(app, "app"));
     let zip = making.named(".zip");
     let mut packed = std::io::Cursor::new(Vec::new());
     tree.zip(&mut packed)
@@ -282,10 +319,10 @@ pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> 
         .map_err(|e| wrote(&zip, &e))?;
     making.made(Artifact::new(&zip, "zip").update());
     if making.wants("dmg") {
-        disk_image(making, &app)?;
+        disk_image(making, app)?;
     }
     if making.wants("pkg") {
-        installer(making, &app)?;
+        installer(making, app)?;
     }
     Ok(())
 }
@@ -293,7 +330,7 @@ pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> 
 /// What needs a Mac is left out elsewhere, with a note: the archive has the
 /// same app.
 fn on_a_mac(making: &mut Making<'_>, format: &str, tool: &str) -> bool {
-    let here = cfg!(target_os = "macos");
+    let here = making.on_mac();
     if !here {
         making.note(format!("no .{format}: it can only be made on macOS ({tool}); package on a Mac, or distribute the .zip"));
     }
@@ -324,6 +361,9 @@ fn disk_image(making: &mut Making<'_>, app: &Path) -> Result<()> {
         let hint = "run the command by hand to see the error";
         problem("KR7225", &out.to_string_lossy(), message, hint)
     })?;
+    if making.sign {
+        making.sign_image(&out)?;
+    }
     making.made(Artifact::new(&out, "dmg"));
     Ok(())
 }
@@ -339,6 +379,14 @@ fn installer(making: &mut Making<'_>, app: &Path) -> Result<()> {
     tool.arg("--component").arg(app);
     tool.args(["--install-location", "/Applications"]);
     tool.args(["--identifier", &m.app_id, "--version", &m.version.core()]);
+    if making.sign {
+        match making.keys.or(&making.keys.installer_identity, INSTALLER) {
+            Some(id) => {
+                tool.args(["--sign", &id]);
+            }
+            None => making.note(format!("the .pkg has no signature: pass --installer-identity \"Developer ID Installer: Name (TEAMID)\" or set {INSTALLER}")),
+        }
+    }
     tool.arg(&out);
     making.run(&mut tool).map_err(|said| {
         let message = format!("pkgbuild failed: {}", said.trim());

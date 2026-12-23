@@ -71,7 +71,8 @@ fn runtime(making: &Making<'_>, tree: &mut Tree) -> Result<()> {
     }
 }
 
-pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> {
+/// The files of the installed app.
+pub(super) fn files(making: &Making<'_>, payload: &Payload) -> Result<Tree> {
     let m = making.meta;
     let mut app = payload.beside.clone();
     app.program(&format!("{}.exe", m.file_name()), payload.program.clone());
@@ -84,10 +85,41 @@ pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> 
         }
     }
     runtime(making, &mut app)?;
+    Ok(app)
+}
 
-    let stage = making.stage()?;
-    let dir = stage.join(m.file_name());
+pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> {
+    let app = files(making, payload)?;
+    let dir = making.stage("windows")?.join(making.meta.file_name());
     app.write(&dir).map_err(|e| wrote(&dir, &e))?;
+    packages(making, &dir)
+}
+
+/// Signs the programs of the app, but not those of a runtime, which have the
+/// signature of who made them.
+fn sign(making: &Making<'_>, app: &Tree, dir: &Path) -> Result<()> {
+    for name in app.all().into_keys() {
+        let ending = name.rsplit('.').next().unwrap_or_default();
+        let ours = !name.starts_with(&format!("{RUNTIME}/"));
+        if ours
+            && ["exe", "dll"]
+                .iter()
+                .any(|e| ending.eq_ignore_ascii_case(e))
+        {
+            making.authenticode(&dir.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes the archive and the installers of the files in a directory.
+pub(super) fn packages(making: &mut Making<'_>, dir: &Path) -> Result<()> {
+    let m = making.meta;
+    let mut app = Tree::default();
+    app.disk("", dir).map_err(|e| wrote(dir, &e))?;
+    if making.sign {
+        sign(making, &app, dir)?;
+    }
     let mut portable = Tree::default();
     portable.graft(&m.file_name(), &app);
     let zip = making.named(".zip");
@@ -99,15 +131,21 @@ pub(super) fn package(making: &mut Making<'_>, payload: &Payload) -> Result<()> 
     making.made(Artifact::new(&zip, "zip").update());
 
     if making.wants("nsis") {
-        nsis(making, &stage, &dir)?;
+        nsis(making, dir.parent().unwrap_or(dir), dir)?;
     }
     if making.wants("msix") {
         let who = Identity::of(m)?;
         let to = making.named(".msix");
         let package = msix::write(m, &who, &making.arch, making.icon, &app)?;
         std::fs::write(&to, package).map_err(|e| wrote(&to, &e))?;
+        if making.sign {
+            making.authenticode(&to)?;
+        }
         making.made(Artifact::new(&to, "msix"));
-        making.note(format!("the .msix is unsigned; Windows installs only signed packages: sign it with signtool using a certificate whose subject is exactly {:?}", who.publisher));
+        let unsigned = !making.sign;
+        if unsigned {
+            making.note(format!("the .msix is unsigned; Windows installs only signed packages: sign it (krate native sign) with a certificate whose subject is exactly {:?}", who.publisher));
+        }
     }
     Ok(())
 }
@@ -127,6 +165,9 @@ fn nsis(making: &mut Making<'_>, stage: &Path, dir: &Path) -> Result<()> {
         let message = format!("makensis failed:\n{}", said.trim());
         problem("KR7225", &file.to_string_lossy(), message, hint)
     })?;
+    if making.sign {
+        making.authenticode(&out)?;
+    }
     making.made(Artifact::new(&out, "nsis"));
     Ok(())
 }

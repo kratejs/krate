@@ -22,14 +22,50 @@ pub struct Payload {
     pub app: Manifest,
 }
 
+/// The files of an app as they are installed.
+pub struct Staged {
+    /// The bundle, or the directory with the program.
+    pub dir: PathBuf,
+    pub app: Manifest,
+}
+
+/// Takes the updater out of an app, and says whether it had one.
+fn for_store(app: &mut Manifest) -> bool {
+    let before = app.permissions.len();
+    app.permissions.retain(|p| p != "updater");
+    app.updater.take().is_some() || app.permissions.len() != before
+}
+
+/// The manifest of the app that a program carries or has beside it.
+fn manifest_of(program: &Path) -> Result<Manifest> {
+    let bad = |e: String| input(program, e, "run krate native build first");
+    let archive = Archive::of_program(program).map_err(|e| bad(e.to_string()))?;
+    let json = match archive {
+        Some(archive) => archive.read(MANIFEST_FILE),
+        None => {
+            let dir = program.parent().unwrap_or(program);
+            let mac = dir
+                .with_file_name("Resources")
+                .join("app")
+                .join(MANIFEST_FILE);
+            std::fs::read(dir.join("app").join(MANIFEST_FILE)).or_else(|_| std::fs::read(mac))
+        }
+    };
+    let json = json.map_err(|e| bad(e.to_string()))?;
+    serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))
+}
+
 fn input(at: &Path, message: String, hint: &str) -> Vec<krate_diag::Diagnostic> {
     problem(INPUT, &at.to_string_lossy(), message, hint)
 }
 
 impl Payload {
-    pub fn find(out: &Path, os: &str, arch: &str) -> Result<Self> {
+    /// The app of a build. `store` leaves out what a store does not allow: an
+    /// updater.
+    pub fn find(out: &Path, os: &str, arch: &str, store: bool) -> Result<Self> {
         if arch == UNIVERSAL {
-            let (arm, intel) = (Self::find(out, os, "arm64")?, Self::find(out, os, "amd64")?);
+            let one = |arch| Self::find(out, os, arch, store);
+            let (arm, intel) = (one("arm64")?, one("amd64")?);
             return arm.merge(&intel);
         }
         let program = program(out, os, arch)?;
@@ -54,16 +90,22 @@ impl Payload {
         }
         let data = std::fs::read(&program).map_err(bad)?;
         if let Some(archive) = Archive::of_program(&program).map_err(bad)? {
-            return Self::of_release(data, &archive, beside).map_err(|e| input(&program, e, ""));
+            return Self::of_release(data, &archive, beside, store)
+                .map_err(|e| input(&program, e, ""));
         }
-        let json = beside.get(&format!("app/{MANIFEST_FILE}"));
+        let name = format!("app/{MANIFEST_FILE}");
+        let json = beside.get(&name);
         let app = json
             .and_then(|e| e.read().ok())
             .and_then(|json| serde_json::from_slice(&json).ok());
-        let app = app.ok_or_else(|| {
+        let mut app: Manifest = app.ok_or_else(|| {
             let message = "the executable has no app in it, and there is no app/app.json beside it";
             input(&program, message.into(), "run krate native build first")
         })?;
+        if store && for_store(&mut app) {
+            let json = serde_json::to_string_pretty(&app).unwrap_or_default() + "\n";
+            beside.data(&name, json);
+        }
         Ok(Self {
             program: data,
             beside,
@@ -76,21 +118,27 @@ impl Payload {
         mut program: Vec<u8>,
         archive: &Archive,
         mut beside: Tree,
+        store: bool,
     ) -> Result<Self, String> {
         let shown = |e: std::io::Error| e.to_string();
         let json = archive.read(MANIFEST_FILE).map_err(shown)?;
         let mut app: Manifest = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+        let mut changed = store && for_store(&mut app);
+        let mut out = String::new();
         if let Some(go) = app.go_host.as_mut().filter(|go| archive.has(&go.binary)) {
-            let inside = std::mem::take(&mut go.binary);
-            let name = inside.rsplit('/').next().unwrap_or(&inside);
+            out = std::mem::take(&mut go.binary);
+            let name = out.rsplit('/').next().unwrap_or(&out);
             go.binary = format!("{HOST}/{name}");
             go.sha256.clear();
-            beside.program(&go.binary, archive.read(&inside).map_err(shown)?);
+            beside.program(&go.binary, archive.read(&out).map_err(shown)?);
+            changed = true;
+        }
+        if changed {
             let mut pack = Packer::default();
             let json = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())? + "\n";
             pack.add(MANIFEST_FILE, json.as_bytes()).map_err(shown)?;
             for name in archive.names() {
-                if name != inside && name != MANIFEST_FILE {
+                if name != out && name != MANIFEST_FILE {
                     let data = archive.read(name).map_err(shown)?;
                     pack.add(name, &data).map_err(shown)?;
                 }
@@ -104,6 +152,51 @@ impl Payload {
             beside,
             app,
         })
+    }
+
+    /// The manifest of an app that was built, or else the one in `dir`.
+    pub fn manifest(out: &Path, os: &str, arch: &str, dir: &Path) -> Result<Manifest> {
+        let built = program(out, os, arch).and_then(|p| manifest_of(&p));
+        built.or_else(|e| {
+            let json = std::fs::read(dir.join(MANIFEST_FILE)).ok();
+            json.and_then(|j| serde_json::from_slice(&j).ok()).ok_or(e)
+        })
+    }
+
+    /// The app that an earlier run packaged.
+    pub fn staged(stage: &Path, os: &str, to: &str) -> Result<Staged> {
+        let nothing = || {
+            let message = format!("nothing to {to}: there is no app in {}", stage.display());
+            input(stage, message, "run krate native package first")
+        };
+        let inside = |dir: &Path| {
+            let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            all.map(|e| e.path())
+                .filter(|p| {
+                    !p.file_name()
+                        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mac = os == "darwin";
+        let mut dirs = inside(stage).into_iter().filter(|p| p.is_dir());
+        let dir = dirs.find(|p| !mac || p.extension().is_some_and(|e| e == "app"));
+        let dir = dir.ok_or_else(nothing)?;
+        let programs = if mac {
+            dir.join("Contents/MacOS")
+        } else {
+            dir.clone()
+        };
+        let ending = if mac { "" } else { "exe" };
+        let found = inside(&programs).into_iter().filter(|p| {
+            p.is_file()
+                && (mac
+                    || p.extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(ending)))
+        });
+        let app = found.into_iter().find_map(|p| manifest_of(&p).ok());
+        let app = app.ok_or_else(nothing)?;
+        Ok(Staged { dir, app })
     }
 
     /// Makes one app of those for the two processors of Macs: every program gets

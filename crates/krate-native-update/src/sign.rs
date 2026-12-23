@@ -50,7 +50,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-512 of what is read, in hex, and its size.
-pub(crate) fn digest(mut from: impl Read) -> std::io::Result<(String, u64)> {
+pub fn digest(mut from: impl Read) -> std::io::Result<(String, u64)> {
     let mut hash = Context::new(&SHA512);
     let mut buffer = vec![0; 128 << 10];
     let mut size = 0;

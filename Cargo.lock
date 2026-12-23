@@ -2461,6 +2461,7 @@ dependencies = [
  "krate-jseval",
  "krate-native-embed",
  "krate-native-proto",
+ "krate-native-update",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -2475,6 +2476,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "ureq",
  "zip",
 ]
 

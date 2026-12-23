@@ -29,6 +29,7 @@
 
 pub mod archive;
 pub mod boot;
+mod diff;
 mod download;
 mod feed;
 pub mod install;
@@ -43,7 +44,7 @@ use std::fmt;
 pub use download::{Config, Update, check};
 pub use feed::{Feed, FeedPatch, expand_url};
 pub use rollout::{DEFAULT_CHANNEL, Rollout, bucket, is_channel};
-pub use sign::{Artifact, Key, PatchOf, PublicKey, Signed};
+pub use sign::{Artifact, Key, PatchOf, PublicKey, Signed, digest};
 pub use state::{Phase, RollbackEvent, State, StateDir};
 pub use version::Version;
 

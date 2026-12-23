@@ -309,7 +309,7 @@ fn names(dir: &Path) -> Result<Vec<String>> {
 
 /// The directory with the entries to install, and their names. An archive may
 /// have them in one directory that has the name of the version.
-fn unwrap_tree(stage: &Path, program: &str) -> Result<(PathBuf, Vec<String>)> {
+pub(crate) fn unwrap_tree(stage: &Path, program: &str) -> Result<(PathBuf, Vec<String>)> {
     let top = names(stage)?;
     if let [only] = &*top {
         let inner = stage.join(only);

@@ -10,3 +10,5 @@ mod host;
 mod lean;
 mod package;
 mod release;
+mod sign;
+mod updates;
