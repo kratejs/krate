@@ -282,7 +282,6 @@ fn generate(plan: &Plan, project: &Project, package: &Package) -> Result<Lines, 
     let toml = project.host_manifest(&Host {
         name: &package.name,
         lib: "krate_api",
-        roots: None,
         krate: "../krate",
         features: &["api"],
         sources: "src/api/*.rs",

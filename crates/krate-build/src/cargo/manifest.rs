@@ -26,9 +26,6 @@ pub struct Host<'h> {
     pub name: &'h str,
     /// The name of its library, which has the user's modules.
     pub lib: &'h str,
-    /// The roots of its library and its program below `src`, when they are not
-    /// `lib.rs` and `main.rs`.
-    pub roots: Option<[&'h str; 2]>,
     /// The way to the crate `krate`, and the features of it that are used.
     pub krate: &'h str,
     pub features: &'h [&'h str],
@@ -131,20 +128,12 @@ impl Project {
         package.insert("version".into(), "0.0.0".into());
         package.insert("edition".into(), edition);
         package.insert("publish".into(), false.into());
-        let mut lib = Table::from_iter([
+        let lib = Table::from_iter([
             ("name".to_owned(), Value::from(host.lib)),
             ("doctest".to_owned(), false.into()),
         ]);
 
         let mut out = Table::new();
-        if let Some([root, main]) = host.roots {
-            lib.insert("path".into(), format!("src/{root}").into());
-            let bin = Table::from_iter([
-                ("name".to_owned(), Value::from(host.name)),
-                ("path".to_owned(), format!("src/{main}").into()),
-            ]);
-            out.insert("bin".into(), Value::Array(vec![bin.into()]));
-        }
         out.insert("package".into(), package.into());
         out.insert("lib".into(), lib.into());
         out.insert("workspace".into(), Table::new().into());
@@ -315,7 +304,7 @@ pub fn starter(api: bool, native: bool) -> String {
         .replace("\"api-routes\"", "\"host-code\"")
         .replace(
             ".krate/rust-api/host/src/lib.rs\"\n",
-            &format!(".krate/native/rusthost/src/krate-host.rs\"\n{routes}"),
+            &format!(".krate/native/rusthost/src/lib.rs\"\n{routes}"),
         )
         .replace(
             "{ path = \".krate/rust-api/krate\" }",
@@ -331,7 +320,6 @@ mod tests {
     const HOST: Host<'_> = Host {
         name: "host",
         lib: "krate_api",
-        roots: None,
         krate: "../krate",
         features: &["api"],
         sources: "src/api/*.rs",
@@ -369,7 +357,7 @@ mod tests {
         let read = |api| -> Table { starter(api, true).parse().unwrap() };
         for m in [read(false), read(true)] {
             let lib = m["lib"]["path"].as_str();
-            assert_eq!(lib, Some(".krate/native/rusthost/src/krate-host.rs"));
+            assert_eq!(lib, Some(".krate/native/rusthost/src/lib.rs"));
             assert_eq!(m["package"]["name"].as_str(), Some("host-code"));
             let features = &m["dependencies"]["krate"]["features"];
             assert_eq!(features[0].as_str(), Some("native"));

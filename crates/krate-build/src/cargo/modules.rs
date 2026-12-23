@@ -83,10 +83,21 @@ pub fn write_modules(
                 .insert(own.clone(), format!("{module}::{}", raw(&id)));
             continue;
         }
-        let sub_dir = dir.join(&id);
+        // Cargo's `lib.rs` and `main.rs` are beside the folders at the top, and
+        // `lib/mod.rs` would be the same module as the first.
+        let root = module == "crate" && ["lib", "main"].contains(&&*id);
+        let place = if root {
+            format!("{id}-folder")
+        } else {
+            id.clone()
+        };
+        let sub_dir = dir.join(&place);
         let sub_module = format!("{module}::{}", raw(&id));
         let body = write_modules(sub, &sub_dir, &sub_module, helper, out)?;
         out.files.insert(sub_dir.join("mod.rs"), body);
+        if root {
+            let _ = writeln!(text, "#[path = \"{place}/mod.rs\"]");
+        }
         let _ = writeln!(text, "pub mod {};", raw(&id));
     }
     for (stem, file) in &tree.files {

@@ -199,7 +199,7 @@ mod tests {
         assert!(files.contains(&"Cargo.toml") && files.contains(&"src/lib/tasks.rs"));
         let read = |file: &str| std::fs::read_to_string(top.path().join(file)).expect(file);
         assert!(read("src/pages/index.tsx").contains("tasks.rs"));
-        assert!(read("Cargo.toml").contains(".krate/native/rusthost/src/krate-host.rs"));
+        assert!(read("Cargo.toml").contains(".krate/native/rusthost/src/lib.rs"));
         let both = Options {
             go: true,
             ..options

@@ -136,3 +136,64 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
     assert_eq!(d[0].line, 1);
     assert!(d[0].message.contains("a handler cannot return"), "{d:?}");
 }
+
+/// The generated package has a `lib.rs` and a `main.rs`, and folders of routes
+/// may have these names too.
+#[test]
+fn folders_and_files_named_like_the_roots_of_the_package() {
+    if !cargo_ready() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = krate_diag::paths::canonicalize(t.path()).unwrap();
+    let get = "pub async fn GET() -> &'static str { crate::lib::_shared::name() }\n";
+    for route in ["lib/index", "lib/deep/[id]", "main/a", "lib", "main"] {
+        if !route.contains('/') {
+            // `lib.rs` beside `lib/index.rs` would serve the same route.
+            write(&root, &format!("src/api/v1/{route}.rs"), get);
+            continue;
+        }
+        write(&root, &format!("src/api/{route}.rs"), get);
+    }
+    write(
+        &root,
+        "src/api/lib/_shared.rs",
+        "pub fn name() -> &'static str { \"shared\" }\n",
+    );
+    write(&root, "src/api/other.rs", get);
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    match rustapi::compile(&plan, Profile::Dev, None) {
+        Ok(b) => assert_eq!(b.routes, 6),
+        Err(CompileError::Failed(d)) => panic!("{}", krate_diag::format_diagnostics(&d)),
+        Err(CompileError::Cancelled) => panic!("cancelled"),
+    }
+    // One file alone, at the top.
+    std::fs::remove_dir_all(root.join("src/api")).unwrap();
+    write(&root, "src/api/lib.rs", "pub fn GET() {}\n");
+    write(&root, "src/api/main.rs", "pub fn GET() {}\n");
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    assert!(rustapi::compile(&plan, Profile::Dev, None).is_ok());
+}
+
+/// The forms that the page on Rust API routes shows, as somebody has them in a
+/// project: a change of the crate must not break them.
+#[test]
+fn what_the_docs_show_compiles() {
+    if !cargo_ready() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = krate_diag::paths::canonicalize(t.path()).unwrap();
+    write(&root, "src/api/docs.rs", include_str!("data/docs_route.rs"));
+    write(
+        &root,
+        "src/api/_state.rs",
+        "pub struct State { pub db: u64 }\npub async fn init() -> krate::Result<State> {\n    let db = std::env::var(\"NOPE\").map_or(1, |v| v.len() as u64);\n    Ok(State { db })\n}\n",
+    );
+    let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
+    match rustapi::compile(&plan, Profile::Dev, None) {
+        Ok(b) => assert!(b.warnings.is_empty(), "{:?}", b.warnings),
+        Err(CompileError::Failed(d)) => panic!("{}", krate_diag::format_diagnostics(&d)),
+        Err(CompileError::Cancelled) => panic!("cancelled"),
+    }
+}
