@@ -52,7 +52,7 @@ fn value(d: &Doc, selector: &str) -> String {
 fn html(d: &Doc, selector: &str) -> String {
     let mut out = String::new();
     krate_doc::dom::inner_html(d.inner(), d.select(selector).unwrap(), &mut out);
-    out.replace('\u{a0}', "~")
+    out.replace("&nbsp;", "~")
 }
 
 fn caret(d: &Doc, selector: &str) -> (usize, usize) {
