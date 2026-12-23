@@ -327,22 +327,29 @@ fn draw_decoration_line(
     let size = size as f64;
     let butt_stroke = Stroke::new(size).with_caps(Cap::Butt);
 
+    // A solid line is whole pixels, its edges too, as Blink snaps it: the top
+    // is rounded, the thickness already is. Without this a line between two
+    // rows of pixels comes out two rows high and pale.
+    if deco_style == TextDecorationStyle::Solid {
+        let top = (f64::from(baseline - offset) + 0.5).floor();
+        let rect = kurbo::Rect::new((x + 0.5).floor(), top, (x + w + 0.5).floor(), top + size);
+        scene.fill(
+            Fill::NonZero,
+            transform,
+            brush,
+            None,
+            &rect,
+            AntiAliasing::Enabled,
+        );
+        return;
+    }
+
     match deco_style {
         TextDecorationStyle::None => {
             // no line. Equivalent to `text-decoration-line: none`
         }
-        // `solid`
-        TextDecorationStyle::Solid => {
-            let line = kurbo::Line::new((x, y), (x + w, y));
-            scene.stroke(
-                &butt_stroke,
-                transform,
-                brush,
-                None,
-                &line,
-                AntiAliasing::Enabled,
-            );
-        }
+        // Drawn above.
+        TextDecorationStyle::Solid => {}
         // Two lines, each `size` thick, separated by a 1px (CSS) gap. This
         // matches Chrome, where the second line is offset by `thickness + 1px`
         // and sits further from the text (below for underline, above for
@@ -544,13 +551,18 @@ pub(crate) fn flush_line_decorations(
             // alphabetic baseline. We anchor the top of the line at the descent so it clears
             // descending glyphs like "gqy".
             // An explicit offset under `auto` is taken from the alphabetic
-            // baseline, as CSS and Chrome have it, not from the auto gap.
+            // baseline, as CSS and Chrome have it, not from the auto gap. Without
+            // one Chrome leaves a gap of half the thickness, at least a pixel.
+            let mut extra_underline_offset = extra_underline_offset;
             let base_offset = if deco.underline_under {
                 -geom.descent
-            } else if deco.underline_offset.is_some() && !deco.underline_from_font {
+            } else if deco.underline_from_font {
+                geom.underline_offset
+            } else if deco.underline_offset.is_some() {
+                extra_underline_offset = extra_underline_offset.round();
                 0.0
             } else {
-                geom.underline_offset
+                -(size / 2.0).ceil().max(1.0)
             };
             let offset = base_offset - extra_underline_offset as f32;
 
