@@ -182,8 +182,26 @@ pub(super) static ELEMENT_PROPS: Props = props! {
     "selectionStart" |cx, this| selection(cx, this, 0);
     "selectionEnd" |cx, this| selection(cx, this, 1);
     "selectionDirection" |cx, _this| Ok(cx.str("none"));
-    "offsetHeight" |cx, this| rect(cx, this).map(|r| V::Num(r[3].round()));
-    "offsetWidth" |cx, this| rect(cx, this).map(|r| V::Num(r[2].round()));
+    "offsetLeft" |cx, this| measure(cx, this, |h, id| h.offsets(id), 0);
+    "offsetTop" |cx, this| measure(cx, this, |h, id| h.offsets(id), 1);
+    "offsetWidth" |cx, this| measure(cx, this, |h, id| h.offsets(id), 2);
+    "offsetHeight" |cx, this| measure(cx, this, |h, id| h.offsets(id), 3);
+    "offsetParent" |cx, this| {
+        let id = id_of(cx, this)?;
+        // A fifth number is the offset parent.
+        let parent = host(cx).offsets(id).get(4).map(|n| NodeId(*n as u64));
+        Ok(maybe(cx, parent))
+    };
+    "clientLeft" |cx, this| measure(cx, this, |h, id| h.client(id), 0);
+    "clientTop" |cx, this| measure(cx, this, |h, id| h.client(id), 1);
+    "clientWidth" |cx, this| measure(cx, this, |h, id| h.client(id), 2).map(round);
+    "clientHeight" |cx, this| measure(cx, this, |h, id| h.client(id), 3).map(round);
+    "scrollLeft" |cx, this| measure(cx, this, |h, id| h.scroll(id), 0),
+        set |cx, this, v| scroll_one(cx, this, v, 0);
+    "scrollTop" |cx, this| measure(cx, this, |h, id| h.scroll(id), 1),
+        set |cx, this, v| scroll_one(cx, this, v, 1);
+    "scrollWidth" |cx, this| measure(cx, this, |h, id| h.scroll(id), 2);
+    "scrollHeight" |cx, this| measure(cx, this, |h, id| h.scroll(id), 3);
 };
 
 pub(super) fn selection<'g>(cx: Cx<'g>, this: V<'g>, end: usize) -> R<'g> {
@@ -194,7 +212,33 @@ pub(super) fn selection<'g>(cx: Cx<'g>, this: V<'g>, end: usize) -> R<'g> {
         .map_or(V::Null, |n| V::Num(*n)))
 }
 
-pub(super) fn rect<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, [f64; 4]> {
+pub(super) fn measure<'g>(
+    cx: Cx<'g>,
+    this: V<'g>,
+    of: fn(&dyn Host, NodeId) -> Vec<f64>,
+    at: usize,
+) -> R<'g> {
+    let id = id_of(cx, this)?;
+    Ok(V::Num(of(host(cx), id).get(at).copied().unwrap_or(0.0)))
+}
+fn round(v: V<'_>) -> V<'_> {
+    match v {
+        V::Num(n) => V::Num(n.round()),
+        v => v,
+    }
+}
+fn scroll_one<'g>(cx: Cx<'g>, this: V<'g>, v: V<'g>, axis: usize) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let to = cx.to_num(v)?;
+    let to = if to.is_nan() { 0.0 } else { to };
+    let at = host(cx).scroll(id);
+    let at = |i: usize| at.get(i).copied().unwrap_or(0.0);
+    let (x, y) = if axis == 0 { (to, at(1)) } else { (at(0), to) };
+    host(cx).set_scroll(id, x, y);
+    Ok(V::Undef)
+}
+
+fn rect<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, [f64; 4]> {
     let id = id_of(cx, this)?;
     let r = host(cx).rect(id);
     Ok(<[f64; 4]>::try_from(r).unwrap_or_default())

@@ -118,6 +118,24 @@ pub fn remove_attribute(doc: &mut BaseDocument, id: NodeId, name: &str) {
 /// it) and writes the declaration block back into the `style` attribute in
 /// the engine's serialization, as a browser's `style.setProperty` leaves
 /// it.
+/// Writes a `style` attribute as its declaration block serializes.
+pub fn normalize_style(doc: &mut BaseDocument, id: NodeId) {
+    let text = (|| {
+        let block = doc.get_node(id)?.element_data()?.style_attribute.as_ref()?;
+        let guard = doc.guard().read();
+        let mut text = String::new();
+        let _ = block.read_with(&guard).to_css(&mut text);
+        Some(text)
+    })();
+    if let (Some(text), Some(el)) = (
+        text,
+        doc.get_node_mut(id).and_then(|n| n.element_data_mut()),
+    ) {
+        el.attrs
+            .set(QualName::new(None, ns!(), local_name!("style")), &text);
+    }
+}
+
 pub fn set_style(doc: &mut BaseDocument, id: NodeId, name: &str, value: &str) {
     if !is_element(doc, id) {
         return;
@@ -1213,8 +1231,9 @@ fn esc(s: &str, attr: bool, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
-            '<' if !attr => out.push_str("&lt;"),
-            '>' if !attr => out.push_str("&gt;"),
+            // In attributes too, as Chromium writes them.
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             '"' if attr => out.push_str("&quot;"),
             _ => out.push(c),
         }

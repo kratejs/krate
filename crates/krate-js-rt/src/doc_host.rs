@@ -691,9 +691,96 @@ impl Host for DocHost {
     fn history_length(&self) -> u32 {
         1
     }
-    fn client(&self, n: Node) -> Vec<f64> {
+    fn normalize_style(&self, n: Node) {
+        self.with(|doc| d::normalize_style(doc, id(n)));
+    }
+    fn offsets(&self, n: Node) -> Vec<f64> {
         self.flush();
         self.with(|doc| {
+            let node = id(n);
+            if doc.resolved_style_value(node, "display") == "none" || !d::connected(doc, node) {
+                return vec![0.0; 4];
+            }
+            // The offset parent: the nearest positioned ancestor, else the body.
+            let body = doc.find_body_node().map(|n| n.id);
+            let root = doc.try_root_element().map(|n| n.id);
+            let mut offset_parent = None;
+            if Some(node) != body
+                && Some(node) != root
+                && doc.resolved_style_value(node, "position") != "fixed"
+            {
+                let mut parent = d::parent(doc, node);
+                while let Some(p) = parent.filter(|p| d::is_element(doc, *p)) {
+                    if Some(p) == body || doc.resolved_style_value(p, "position") != "static" {
+                        offset_parent = Some(p);
+                        break;
+                    }
+                    parent = d::parent(doc, p);
+                }
+            }
+            let r = doc.get_client_bounding_rect(node);
+            let (mut x, mut y, w, h) = r
+                .map(|r| (r.x, r.y, r.width, r.height))
+                .unwrap_or_default();
+            if let Some(op) = offset_parent {
+                if let Some(p) = doc.get_client_bounding_rect(op) {
+                    let border = doc.get_node(op).map(|n| n.final_layout().border);
+                    x -= p.x + border.map_or(0.0, |b| b.left as f64);
+                    y -= p.y + border.map_or(0.0, |b| b.top as f64);
+                }
+            } else {
+                let scroll = doc.viewport_scroll();
+                x += scroll.x;
+                y += scroll.y;
+            }
+            let mut all = vec![x.round(), y.round(), w.round(), h.round()];
+            all.extend(offset_parent.map(|p| p.as_u64() as f64));
+            all
+        })
+    }
+    fn scroll(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        let (w, h) = self.doc.borrow().viewport();
+        self.with(|doc| {
+            let node = id(n);
+            let Some(found) = doc.get_node(node) else {
+                return Vec::new();
+            };
+            let (sw, sh) = (found.scroll_width(), found.scroll_height());
+            if doc.try_root_element().is_some_and(|r| r.id == node) {
+                let at = doc.viewport_scroll();
+                return vec![
+                    at.x,
+                    at.y,
+                    (sw.round() as f64).max(w as f64),
+                    (sh.round() as f64).max(h as f64),
+                ];
+            }
+            let at = *found.scroll_offset();
+            let l = found.final_layout();
+            let cw = l.size.width - l.border.left - l.border.right;
+            let ch = l.size.height - l.border.top - l.border.bottom;
+            vec![
+                at.x,
+                at.y,
+                sw.max(cw).round() as f64,
+                sh.max(ch).round() as f64,
+            ]
+        })
+    }
+    fn set_scroll(&self, n: Node, x: f64, y: f64) {
+        self.flush();
+        self.with(|doc| {
+            doc.scroll_to(id(n), x, y, blitz_dom::ScrollBehavior::Instant)
+        });
+    }
+    fn client(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        let (vw, vh) = self.doc.borrow().viewport();
+        self.with(|doc| {
+            if doc.try_root_element().is_some_and(|r| r.id == id(n)) {
+                return vec![0.0, 0.0, vw as f64, vh as f64];
+            }
             let Some(node) = doc.get_node(id(n)) else {
                 return Vec::new();
             };

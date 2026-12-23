@@ -238,6 +238,9 @@ interface! {
         /// 1 when the node has a box, 2 when it is rendered without one
         /// (`display: contents`), 0 when it or an ancestor is `display: none`.
         fn rendered(node: Node) -> u32;
+        /// Writes a `style` attribute as the engine serializes its block, after
+        /// a write of `cssText`.
+        fn normalize_style(node: Node) -> ();
     }
 }
 

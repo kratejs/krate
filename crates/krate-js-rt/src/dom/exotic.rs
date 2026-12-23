@@ -86,6 +86,7 @@ impl<'g> Ctx<'g> {
                 );
                 if n == "cssText" {
                     put_attribute(self, *id, "style", Some(&v));
+                    host(self).normalize_style(*id);
                 } else {
                     host(self).set_style(*id, &css_name(&n), &v);
                 }

@@ -321,5 +321,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     ] {
         cx.define(navigator, cx.atom(n), cx.str(v), 7);
     }
+    cx.define(navigator, cx.atom("onLine"), V::Bool(true), 7);
     cx.set_global("navigator", V::Obj(navigator));
 }
