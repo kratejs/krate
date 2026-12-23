@@ -85,3 +85,4 @@ fn tables_of_constants_are_parsed() {
 }
 
 mod plan;
+mod web;

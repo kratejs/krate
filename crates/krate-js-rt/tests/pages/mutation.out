@@ -1,0 +1,8 @@
+sync
+childList UL +1 -0 null null
+childList LI +1 -0 null null
+attributes LI +0 -0 class null
+attributes LI +0 -0 class x
+characterData #text +0 -0 null three
+childList UL +0 -1 null null
+childList UL +1 -2 null null

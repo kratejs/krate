@@ -6,7 +6,7 @@
 
 use crate::compile::{Exports, compile, exports};
 use crate::plan::{Plan, Runs};
-use crate::{site, survey};
+use crate::{site, survey, web};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
@@ -102,10 +102,32 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         );
         deps.insert(k, now);
     }
-    let parsed: Vec<_> = wanted
+    // The parts of the platform each page needs, before its own scripts.
+    let mut parts: BTreeMap<&str, Vec<&web::Part>> = BTreeMap::new();
+    let mut used: BTreeMap<String, String> = BTreeMap::new();
+    for (name, p) in &plan.pages {
+        let mut queue: Vec<&String> = p.order.iter().chain(&p.loads).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(k) = queue.pop() {
+            if seen.insert(k) {
+                queue.extend(deps.get(k.as_str()).into_iter().flatten());
+            }
+        }
+        let sources = seen.iter().filter_map(|k| plan.scripts.get(*k));
+        let needed = web::needed(sources.map(String::as_str));
+        if !matches!(p.runs, Runs::Engine(_)) {
+            used.extend(needed.iter().map(|p| (p.url(), p.source())));
+            parts.insert(name, needed);
+        }
+    }
+    let sources: Vec<(&String, &String)> = used
         .iter()
-        .map(|k| {
-            let program = Parser::new(&allocator, &plan.scripts[*k], SourceType::mjs())
+        .chain(wanted.iter().map(|k| (*k, &plan.scripts[*k])))
+        .collect();
+    let parsed: Vec<_> = sources
+        .iter()
+        .map(|(k, source)| {
+            let program = Parser::new(&allocator, source, SourceType::mjs())
                 .parse()
                 .program;
             (*k, program)
@@ -135,8 +157,7 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         )
     };
     let mut written = Written::default();
-    for ((k, program), s) in parsed.iter().zip(&scoping) {
-        let source = &plan.scripts[*k];
+    for (((k, program), s), (_, source)) in parsed.iter().zip(&scoping).zip(&sources) {
         let o = compile(program, s, source, k, &links);
         let name = crate_name(k);
         let mut toml = format!("{}\n[dependencies]\n{rt}", head(&name));
@@ -177,9 +198,11 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         if matches!(p.runs, Runs::Engine(_)) {
             continue;
         }
-        let list: Vec<String> = p
-            .order
+        let first = parts.get(page.as_str()).into_iter().flatten().map(|p| p.url());
+        let list: Vec<String> = first
+            .collect::<Vec<_>>()
             .iter()
+            .chain(&p.order)
             .map(|k| format!("&{}::MOD", crate_name(k)))
             .collect();
         let _ = writeln!(code, "        ({page:?}, &[{}]),", list.join(", "));

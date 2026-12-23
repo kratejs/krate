@@ -362,10 +362,13 @@ pub(super) static CLASS_LIST: &[FnInfo] = methods! {
     "toggle" 1 |cx, this, args| {
         let s = cx.to_string(arg(args, 0))?;
         let (id, mut names) = class_names(cx, this)?;
-        let on = args.get(1).map_or(!names.contains(&s), |v| v.truthy());
-        names.retain(|n| *n != s);
-        if on { names.push(s); }
-        put_class(cx, id, &names)?;
+        let has = names.contains(&s);
+        let on = args.get(1).map_or(!has, |v| v.truthy());
+        // A token that stays keeps its place, and nothing is written.
+        if on != has {
+            if on { names.push(s); } else { names.retain(|n| *n != s); }
+            put_class(cx, id, &names)?;
+        }
         Ok(V::Bool(on))
     };
 };

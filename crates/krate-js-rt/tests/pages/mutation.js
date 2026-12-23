@@ -1,0 +1,13 @@
+const list = document.getElementById('list');
+const seen = (r) => `${r.type} ${r.target.nodeName} +${r.addedNodes.length} -${r.removedNodes.length} ${r.attributeName} ${r.oldValue}`;
+const m = new MutationObserver((records) => records.forEach((r) => console.log(seen(r))));
+m.observe(list, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true });
+const li = document.createElement('li');
+list.appendChild(li);
+li.textContent = 'three';
+li.setAttribute('class', 'x');
+li.classList.add('y');
+li.firstChild.data = 'drei';
+li.remove();
+list.innerHTML = '<li>new</li>';
+console.log('sync');

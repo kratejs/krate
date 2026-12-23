@@ -13,6 +13,9 @@ workspace = true
 [features]
 # The DOM objects, over the `Host` interface.
 dom = ["dep:krate-logic-abi"]
+# The parts of the platform that are written in JavaScript, compiled into this
+# crate: tests and tools. An app has them as crates of its own.
+web-parts = ["dom", "dep:krate-native-logic"]
 # A `Host` for a `krate_doc` document in the same program: tests and tools.
 doc = ["dom", "dep:krate-doc", "dep:blitz-dom", "dep:url"]
 
@@ -25,6 +28,9 @@ krate-logic-abi = { workspace = true, optional = true }
 krate-doc = { workspace = true, optional = true }
 blitz-dom = { version = "=0.3.0-beta.6", default-features = false, optional = true }
 url = { version = "2", optional = true }
+
+[build-dependencies]
+krate-native-logic = { path = "../krate-native-logic", optional = true }
 
 [dev-dependencies]
 krate-doc.workspace = true

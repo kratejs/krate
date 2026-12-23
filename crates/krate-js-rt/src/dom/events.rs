@@ -338,10 +338,6 @@ impl<'g> Ctx<'g> {
         self.call_named(of, method, &list)?;
         Ok(true)
     }
-
-    pub fn wants_frame(&'g self) -> bool {
-        !dom(self).frames.borrow().is_empty()
-    }
 }
 
 pub(super) static TARGET: &[FnInfo] = methods! {

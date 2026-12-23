@@ -7,9 +7,41 @@
 use blitz_dom::{BaseDocument, NodeData, NodeId, QualName};
 use krate_doc::{Doc, dom as d, parse, toplayer};
 use krate_logic_abi::{Host, Node, inserted};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// The wall clock at which a virtual clock starts, for runs that repeat.
+pub const VIRTUAL_EPOCH: f64 = 1_700_000_000_000.0;
+
+/// A part of the answer to a request, to be given to `Logic::answer`.
+pub struct Answer {
+    pub id: u32,
+    pub part: u32,
+    pub status: u32,
+    pub text: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What a test or a tool sees of the host after the page has it.
+#[derive(Default)]
+pub struct Shared {
+    /// The virtual clock in milliseconds; the real clock when unset.
+    pub clock: Cell<Option<f64>>,
+    /// Answers to requests, in order.
+    pub answers: RefCell<VecDeque<Answer>>,
+    /// The page asked for a frame.
+    pub frame: Cell<bool>,
+}
 
 pub struct DocHost {
+    shared: Rc<Shared>,
+    /// The directory requests are answered from.
+    files: Option<PathBuf>,
+    stores: [RefCell<Vec<(String, String)>>; 2],
+    cookies: RefCell<HashMap<String, String>>,
+    clipboard: RefCell<Option<String>>,
     doc: RefCell<Doc>,
     url: RefCell<url::Url>,
     state: RefCell<Option<String>>,
@@ -119,7 +151,75 @@ impl DocHost {
             url: RefCell::new(url::Url::parse(url).ok()?),
             state: RefCell::default(),
             started: std::time::Instant::now(),
+            shared: Rc::default(),
+            files: None,
+            stores: Default::default(),
+            cookies: RefCell::default(),
+            clipboard: RefCell::default(),
         })
+    }
+
+    /// Answers requests for the page's own origin from the files of a site.
+    pub fn files(mut self, root: impl Into<PathBuf>) -> Self {
+        self.files = Some(root.into());
+        self
+    }
+
+    /// Makes the clock one that moves only when `Shared::clock` is set.
+    pub fn virtual_clock(self) -> Self {
+        self.shared.clock.set(Some(0.0));
+        self
+    }
+
+    pub fn shared(&self) -> Rc<Shared> {
+        self.shared.clone()
+    }
+
+    fn answer(&self, id: u32, url: &str) {
+        let page = self.url.borrow();
+        let found = url::Url::parse(url)
+            .ok()
+            .filter(|u| u.origin() == page.origin())
+            .and_then(|u| {
+                let mut path = u.path().trim_start_matches('/').to_string();
+                if path.is_empty() || path.ends_with('/') {
+                    path.push_str("index.html");
+                }
+                let root = self.files.as_ref()?;
+                let ok = !path.split('/').any(|p| p == "..");
+                ok.then(|| std::fs::read(root.join(&path)).ok()).flatten()
+                    .map(|b| (b, path))
+            });
+        let mut answers = self.shared.answers.borrow_mut();
+        let mut push = |part, status, text: String, bytes| {
+            answers.push_back(Answer {
+                id,
+                part,
+                status,
+                text,
+                bytes,
+            })
+        };
+        let Some((bytes, path)) = found else {
+            push(0, 404, "content-type: text/plain".into(), Vec::new());
+            push(2, 0, String::new(), Vec::new());
+            return;
+        };
+        let kind = match path.rsplit('.').next() {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("json") => "application/json",
+            Some("txt") => "text/plain; charset=utf-8",
+            Some("xml") => "application/xml",
+            Some("svg") => "image/svg+xml",
+            _ => "application/octet-stream",
+        };
+        push(0, 200, format!("content-type: {kind}"), Vec::new());
+        if !bytes.is_empty() {
+            push(1, 0, String::new(), bytes);
+        }
+        push(2, 0, String::new(), Vec::new());
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut BaseDocument) -> R) -> R {
@@ -502,7 +602,187 @@ impl Host for DocHost {
     }
 
     fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.shared
+            .clock
+            .get()
+            .unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0)
+    }
+    fn epoch(&self) -> f64 {
+        if self.shared.clock.get().is_some() {
+            return VIRTUAL_EPOCH;
+        }
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.map_or(0.0, |d| d.as_secs_f64() * 1000.0) - self.now()
+    }
+    fn wake(&self, _: f64) {}
+    fn request_frame(&self) {
+        self.shared.frame.set(true);
+    }
+    fn user_agent(&self) -> String {
+        "KrateNative".into()
+    }
+    fn log(&self, _: u32, message: &str) {
+        eprintln!("{message}");
+    }
+    fn storage(&self, kind: u32) -> Vec<String> {
+        let area = self.stores[(kind & 1) as usize].borrow();
+        area.iter()
+            .flat_map(|(k, v)| [k.clone(), v.clone()])
+            .collect()
+    }
+    fn store(&self, kind: u32, key: Option<&str>, value: Option<&str>) {
+        let mut area = self.stores[(kind & 1) as usize].borrow_mut();
+        match (key, value) {
+            (Some(key), Some(value)) => match area.iter_mut().find(|p| p.0 == key) {
+                Some(pair) => pair.1 = value.to_string(),
+                None => area.push((key.to_string(), value.to_string())),
+            },
+            (Some(key), None) => area.retain(|p| p.0 != key),
+            (None, _) => area.clear(),
+        }
+    }
+    fn cookies(&self) -> String {
+        let jar = self.cookies.borrow();
+        let mut all: Vec<String> = jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        all.sort();
+        all.join("; ")
+    }
+    fn set_cookie(&self, text: &str) {
+        let pair = text.split(';').next().unwrap_or_default();
+        let (name, value) = pair.split_once('=').unwrap_or(("", pair));
+        let gone = text.to_ascii_lowercase().contains("max-age=0");
+        let mut jar = self.cookies.borrow_mut();
+        if gone {
+            jar.remove(name.trim());
+        } else {
+            jar.insert(name.trim().to_string(), value.trim().to_string());
+        }
+    }
+    fn fetch(&self, id: u32, _: &str, url: &str, _: &str, _: Option<&[u8]>) {
+        self.answer(id, url);
+    }
+    fn fetch_abort(&self, id: u32) {
+        self.shared.answers.borrow_mut().retain(|a| a.id != id);
+    }
+    fn clipboard(&self) -> Option<String> {
+        self.clipboard.borrow().clone()
+    }
+    fn set_clipboard(&self, text: &str) {
+        *self.clipboard.borrow_mut() = Some(text.to_string());
+    }
+    fn set_url_part(&self, url: &str, part: u32, value: &str) -> Vec<String> {
+        use url::quirks as q;
+        let Ok(mut u) = url::Url::parse(url) else {
+            return Vec::new();
+        };
+        match part {
+            0 => return self.parse_url(value, None),
+            1 => drop(q::set_protocol(&mut u, value)),
+            2 => drop(q::set_host(&mut u, value)),
+            3 => drop(q::set_hostname(&mut u, value)),
+            4 => drop(q::set_port(&mut u, value)),
+            5 => q::set_pathname(&mut u, value),
+            6 => q::set_search(&mut u, value),
+            7 => q::set_hash(&mut u, value),
+            _ => {}
+        }
+        parts(&u)
+    }
+    fn history_length(&self) -> u32 {
+        1
+    }
+    fn client(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        self.with(|doc| {
+            let Some(node) = doc.get_node(id(n)) else {
+                return Vec::new();
+            };
+            let l = node.final_layout();
+            let w = l.size.width - l.border.left - l.border.right - l.scrollbar_size.width;
+            let h = l.size.height - l.border.top - l.border.bottom - l.scrollbar_size.height;
+            vec![
+                l.border.left as f64,
+                l.border.top as f64,
+                w.max(0.0) as f64,
+                h.max(0.0) as f64,
+            ]
+        })
+    }
+    fn content_box(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        self.with(|doc| {
+            let Some(node) = doc.get_node(id(n)) else {
+                return Vec::new();
+            };
+            let l = node.final_layout();
+            let w = l.size.width - l.border.left - l.border.right - l.padding.left - l.padding.right;
+            let h =
+                l.size.height - l.border.top - l.border.bottom - l.padding.top - l.padding.bottom;
+            [
+                w.max(0.0),
+                h.max(0.0),
+                l.size.width,
+                l.size.height,
+                l.padding.left,
+                l.padding.top,
+            ]
+            .map(f64::from)
+            .to_vec()
+        })
+    }
+    fn visible_rect(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        self.with(|doc| {
+            let id = id(n);
+            let Some(r) = doc.get_transformed_bounding_rect(id) else {
+                return Vec::new();
+            };
+            let mut v = [r.x, r.y, r.x + r.width, r.y + r.height];
+            let root = doc.try_root_element().map(|n| n.id);
+            let mut at = d::parent(doc, id);
+            while let Some(a) = at.filter(|a| Some(*a) != root && d::is_element(doc, *a)) {
+                let clips = |axis: &str| doc.resolved_style_value(a, axis) != "visible";
+                let (cx, cy) = (clips("overflow-x"), clips("overflow-y"));
+                if (cx || cy)
+                    && let (Some(node), Some(b)) =
+                        (doc.get_node(a), doc.get_client_bounding_rect(a))
+                {
+                    let border = node.final_layout().border;
+                    if cx {
+                        v[0] = v[0].max(b.x + border.left as f64);
+                        v[2] = v[2].min(b.x + b.width - border.right as f64);
+                    }
+                    if cy {
+                        v[1] = v[1].max(b.y + border.top as f64);
+                        v[3] = v[3].min(b.y + b.height - border.bottom as f64);
+                    }
+                }
+                at = d::parent(doc, a);
+            }
+            v.to_vec()
+        })
+    }
+    fn rendered(&self, n: Node) -> u32 {
+        self.flush();
+        self.with(|doc| {
+            let id = id(n);
+            if !d::connected(doc, id) {
+                return 0;
+            }
+            let own = doc.resolved_style_value(id, "display");
+            let mut at = d::parent(doc, id);
+            while let Some(a) = at.filter(|a| d::is_element(doc, *a)) {
+                if doc.resolved_style_value(a, "display") == "none" {
+                    return 0;
+                }
+                at = d::parent(doc, a);
+            }
+            match own.as_str() {
+                "none" => 0,
+                "contents" => 2,
+                _ => 1,
+            }
+        })
     }
     fn url(&self) -> String {
         self.url.borrow().to_string()
@@ -525,4 +805,48 @@ impl Host for DocHost {
     }
     /// One page is one entry here.
     fn history_go(&self, _: i32) {}
+}
+
+/// Lets `ms` milliseconds pass on the virtual clock of a `DocHost`, as
+/// `krate-headless` does for a page on the script engine: tasks and timers in
+/// order, answers to requests, frames on a 16 ms grid.
+pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
+    const FRAME: f64 = 16.0;
+    let start = host.clock.get().unwrap_or(0.0);
+    let end = start + ms;
+    let mut frame_at = 0.0_f64;
+    // A page that reschedules itself forever must not hang the caller.
+    for _ in 0..200_000 {
+        let answer = host.answers.borrow_mut().pop_front();
+        if let Some(a) = answer {
+            vm.enter(|cx| cx.answer(a.id, a.part, a.status, &a.text, &a.bytes));
+            continue;
+        }
+        let wait = vm.enter(|cx| cx.turn(false));
+        if vm.enter(|cx| cx.wants_collection()) {
+            vm.collect();
+        }
+        if wait == Some(0.0) || !host.answers.borrow().is_empty() {
+            continue;
+        }
+        let now = host.clock.get().unwrap_or(0.0);
+        let frame = vm
+            .enter(|cx| cx.wants_frame())
+            .then(|| (((now / FRAME).floor() + 1.0) * FRAME).max(frame_at));
+        let timer = wait.map(|w| now + w);
+        let next = match (frame, timer) {
+            (Some(f), Some(t)) => Some(f.min(t)),
+            (a, b) => a.or(b),
+        };
+        let Some(next) = next.filter(|n| *n <= end) else {
+            break;
+        };
+        host.clock.set(Some(next.max(now)));
+        if frame == Some(next) {
+            frame_at = next + FRAME;
+            vm.enter(|cx| cx.run_frame());
+        }
+    }
+    host.clock.set(Some(end));
+    vm.enter(|cx| cx.turn(false));
 }

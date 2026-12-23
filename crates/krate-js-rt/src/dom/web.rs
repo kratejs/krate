@@ -1,0 +1,349 @@
+//! What the parts of the platform that are written in JavaScript stand on.
+//!
+//! Those parts (`krate_native_logic::web`) are the same source as the platform
+//! layer of the script engine, compiled with the app when its scripts name
+//! them. They find these functions at `Symbol.for('krate.native')`; a node is
+//! its own object here, not a number.
+
+use super::*;
+use crate::object::Elem;
+
+/// Functions of the parts that the runtime calls.
+#[derive(Default)]
+pub(super) struct Hooks<'g> {
+    /// After the animation callbacks of a frame; true when one of them ran a
+    /// callback of the page.
+    pub frame: RefCell<Vec<V<'g>>>,
+    pub environment: RefCell<Vec<V<'g>>>,
+    pub scrolled: RefCell<Vec<V<'g>>>,
+    pub answer: Cell<V<'g>>,
+    /// Told of each change of the tree while an observer listens.
+    pub mutation: Cell<V<'g>>,
+    /// A part asked for a frame.
+    pub wanted: Cell<bool>,
+    /// Observers are connected: each rendered frame is one for them.
+    pub observing: Cell<bool>,
+    /// Prototypes of elements by name, for the parts that have classes.
+    pub tags: RefCell<FastMap<String, &'g Obj<'g>>>,
+}
+
+impl<'g> Hooks<'g> {
+    pub fn trace(&self, t: &mut Tracer<'g>) {
+        for list in [&self.frame, &self.environment, &self.scrolled] {
+            list.borrow().iter().for_each(|v| t.value(*v));
+        }
+        self.tags.borrow().values().for_each(|o| t.obj(o));
+        t.value(self.answer.get());
+        t.value(self.mutation.get());
+    }
+}
+
+fn strings<'g>(cx: Cx<'g>, all: Vec<String>) -> V<'g> {
+    cx.array(all.iter().map(|s| cx.str(s)).collect())
+}
+
+fn numbers<'g>(cx: Cx<'g>, all: &[f64]) -> V<'g> {
+    cx.array(all.iter().map(|n| V::Num(*n)).collect())
+}
+
+/// The numbers of an operation of the host, zeros where it has none.
+fn some<'g>(cx: Cx<'g>, all: Vec<f64>, count: usize) -> V<'g> {
+    let mut all = all;
+    all.resize(count, 0.0);
+    numbers(cx, &all)
+}
+
+fn bytes<'g>(cx: Cx<'g>, all: &[u8]) -> V<'g> {
+    let all = all.iter().map(|b| f64::from(*b)).collect();
+    V::Obj(cx.alloc(P::Bytes, Kind::Typed(Elem::U8, RefCell::new(all))))
+}
+
+fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
+    Ok(match v {
+        V::Obj(Obj {
+            kind: Kind::Typed(_, all),
+            ..
+        }) => all.borrow().iter().map(|n| *n as u8).collect(),
+        v => cx.to_string(v)?.into_bytes(),
+    })
+}
+
+/// `urlParse` of the engine's natives: href, protocol, username, password,
+/// host, hostname, port, pathname, search, hash, origin.
+fn url_parts<'g>(cx: Cx<'g>, parts: Vec<String>) -> V<'g> {
+    let Ok([href, protocol, host, hostname, port, path, search, hash, origin]) =
+        <[String; 9]>::try_from(parts)
+    else {
+        return V::Undef;
+    };
+    let authority = href
+        .split_once("//")
+        .map_or("", |a| a.1.split(['/', '?', '#']).next().unwrap_or(""));
+    let (user, password) = authority.rsplit_once('@').map_or(("", ""), |(u, _)| {
+        u.split_once(':').unwrap_or((u, ""))
+    });
+    let (user, password) = (user.to_string(), password.to_string());
+    let all = [
+        href, protocol, user, password, host, hostname, port, path, search, hash, origin,
+    ];
+    strings(cx, all.to_vec())
+}
+
+fn push_hook<'g>(list: &RefCell<Vec<V<'g>>>, f: V<'g>) -> R<'g> {
+    list.borrow_mut().push(f);
+    Ok(V::Undef)
+}
+
+static NATIVE: &[FnInfo] = methods! {
+    "report" 1 |cx, _, args| {
+        cx.exc.set(arg(args, 0));
+        cx.report();
+        Ok(V::Undef)
+    };
+    "onFrame" 1 |cx, _, args| push_hook(&dom(cx).hooks.frame, arg(args, 0));
+    "onEnvironment" 1 |cx, _, args| push_hook(&dom(cx).hooks.environment, arg(args, 0));
+    "onScrolled" 1 |cx, _, args| push_hook(&dom(cx).hooks.scrolled, arg(args, 0));
+    "onAnswer" 1 |cx, _, args| {
+        dom(cx).hooks.answer.set(arg(args, 0));
+        Ok(V::Undef)
+    };
+    "onMutation" 1 |cx, _, args| {
+        dom(cx).hooks.mutation.set(arg(args, 0));
+        Ok(V::Undef)
+    };
+    "queueTask" 1 |cx, _, args| {
+        dom(cx).tasks.borrow_mut().push_back((arg(args, 0), V::Undef, Vec::new()));
+        host(cx).wake(0.0);
+        Ok(V::Undef)
+    };
+    "requestFrame" 0 |cx, _, _| {
+        dom(cx).hooks.wanted.set(true);
+        host(cx).request_frame();
+        Ok(V::Undef)
+    };
+    "rendered" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(V::Num(host(cx).rendered(id).into()))
+    };
+    "observing" 1 |cx, _, args| {
+        dom(cx).hooks.observing.set(arg(args, 0).truthy());
+        Ok(V::Undef)
+    };
+    "define" 2 |cx, _, args| {
+        let name = cx.to_string(arg(args, 0))?;
+        if let V::Obj(proto) = cx.get_atom(arg(args, 1), cx.names.prototype)? {
+            dom(cx).hooks.tags.borrow_mut().insert(name, proto);
+        }
+        Ok(V::Undef)
+    };
+    "drain" 0 |cx, _, _| { cx.run_jobs(); Ok(V::Undef) };
+    "now" 0 |cx, _, _| Ok(V::Num(dom(cx).time()));
+    "vp" 0 |cx, _, _| Ok(some(cx, host(cx).viewport(), 6));
+    "scheme" 0 |cx, _, _| {
+        let dark = host(cx).viewport().get(5).is_some_and(|d| *d != 0.0);
+        Ok(cx.str(if dark { "dark" } else { "light" }))
+    };
+    "boxes" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(some(cx, host(cx).content_box(id), 6))
+    };
+    "rect" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(some(cx, host(cx).rect(id), 4))
+    };
+    "visibleRect" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(numbers(cx, &host(cx).visible_rect(id)))
+    };
+    "parse" 2 |cx, _, args| {
+        let context = id_of(cx, arg(args, 0)).ok();
+        cx.caught();
+        let html = cx.to_string(arg(args, 1))?;
+        let id = host(cx).parse_fragment(context, &html);
+        Ok(new_node(cx, id))
+    };
+    "storeAll" 1 |cx, _, args| {
+        let kind = cx.to_num(arg(args, 0))? as u32;
+        Ok(strings(cx, host(cx).storage(kind)))
+    };
+    "storeSet" 3 |cx, _, args| {
+        let kind = cx.to_num(arg(args, 0))? as u32;
+        let key = cx.to_string(arg(args, 1))?;
+        let value = match arg(args, 2) {
+            V::Undef => None,
+            v => Some(cx.to_string(v)?),
+        };
+        host(cx).store(kind, Some(&key), value.as_deref());
+        Ok(V::Undef)
+    };
+    "urlParse" 2 |cx, _, args| {
+        let input = cx.to_string(arg(args, 0))?;
+        let base = match arg(args, 1) {
+            V::Undef => None,
+            v => Some(cx.to_string(v)?),
+        };
+        Ok(url_parts(cx, host(cx).parse_url(&input, base.as_deref())))
+    };
+    "urlSet" 3 |cx, _, args| {
+        let href = cx.to_string(arg(args, 0))?;
+        let part = cx.to_num(arg(args, 1))? as u32;
+        let value = cx.to_string(arg(args, 2))?;
+        // The host has no user name and password among its parts.
+        let part = match part {
+            1 => 1,
+            4..=9 => part - 2,
+            _ => return Ok(V::Undef),
+        };
+        Ok(url_parts(cx, host(cx).set_url_part(&href, part, &value)))
+    };
+    "utf8Encode" 1 |cx, _, args| Ok(bytes(cx, cx.to_string(arg(args, 0))?.as_bytes()));
+    "utf8Decode" 2 |cx, _, args| {
+        let all = bytes_of(cx, arg(args, 0))?;
+        let stream = arg(args, 1).truthy();
+        let (mut text, mut used, mut valid) = (String::new(), all.len(), true);
+        for chunk in all.utf8_chunks() {
+            text.push_str(chunk.valid());
+            let broken = chunk.invalid();
+            let cut = std::str::from_utf8(broken)
+                .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none());
+            if stream && cut {
+                used -= broken.len();
+            } else if !broken.is_empty() {
+                text.push(char::REPLACEMENT_CHARACTER);
+                valid = false;
+            }
+        }
+        Ok(cx.array(vec![cx.str(&text), V::Num(used as f64), V::Bool(valid)]))
+    };
+    "fetch" 5 |cx, _, args| {
+        let id = cx.to_num(arg(args, 0))? as u32;
+        let (method, url) = (cx.to_string(arg(args, 1))?, cx.to_string(arg(args, 2))?);
+        let mut headers = String::new();
+        for (i, v) in cx.array_like(arg(args, 3))?.into_iter().enumerate() {
+            headers.push_str(&cx.to_string(v)?);
+            headers.push(if i % 2 == 0 { '\n' } else { '\n' });
+        }
+        let body = match arg(args, 4) {
+            V::Undef | V::Null => None,
+            v => Some(bytes_of(cx, v)?),
+        };
+        host(cx).fetch(id, &method, &url, &headers, body.as_deref());
+        Ok(V::Undef)
+    };
+    "fetchAbort" 1 |cx, _, args| {
+        host(cx).fetch_abort(cx.to_num(arg(args, 0))? as u32);
+        Ok(V::Undef)
+    };
+    "log" 2 |cx, _, args| {
+        cx.log(cx.to_string(arg(args, 1))?);
+        Ok(V::Undef)
+    };
+};
+
+pub(super) fn install<'g>(cx: Cx<'g>) {
+    let native = cx.object();
+    cx.add_methods(native, NATIVE);
+    let key = cx.symbol_for("krate.native".to_string());
+    cx.define(cx.global(), key, V::Obj(native), 0);
+}
+
+fn reason(status: u32) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        _ => "",
+    }
+}
+
+impl<'g> Ctx<'g> {
+    /// Calls the functions of a list; whether one of them answered true.
+    fn call_hooks(&'g self, list: &RefCell<Vec<V<'g>>>, args: &[V<'g>]) -> bool {
+        let all = list.borrow().clone();
+        let mut any = false;
+        for f in all {
+            match self.call(f, V::Undef, args) {
+                Ok(v) => any |= v.truthy(),
+                Err(_) => self.report(),
+            }
+            self.run_jobs();
+        }
+        any
+    }
+
+    /// Animation callbacks, then observers. Whether a callback ran.
+    pub fn run_frame(&'g self) -> bool {
+        let dm = dom(self);
+        dm.hooks.wanted.set(false);
+        let now = dm.time();
+        let mut ran = false;
+        for (_, f) in dm.frames.take() {
+            ran = true;
+            if self.call(f, V::Undef, &[V::Num(now)]).is_err() {
+                self.report();
+            }
+            self.run_jobs();
+        }
+        flush(self);
+        self.call_hooks(&dm.hooks.frame, &[]) || ran
+    }
+
+    pub fn wants_frame(&'g self) -> bool {
+        let dm = dom(self);
+        !dm.frames.borrow().is_empty() || dm.hooks.wanted.get() || dm.hooks.observing.get()
+    }
+
+    /// The size or the colour scheme of the viewport changed.
+    pub fn environment_changed(&'g self, resized: bool) {
+        if resized {
+            let window = V::Obj(self.global());
+            let _ = fire(self, window, H::UiEvent, "resize", false);
+            self.run_jobs();
+        }
+        self.call_hooks(&dom(self).hooks.environment, &[]);
+    }
+
+    pub fn scrolled(&'g self) {
+        let document = node(self, host(self).document());
+        let _ = fire(self, document, H::Event, "scroll", true);
+        self.run_jobs();
+        self.call_hooks(&dom(self).hooks.scrolled, &[]);
+    }
+
+    /// A part of the answer to a request, as `Logic::answer` gets it.
+    pub fn answer(&'g self, id: u32, part: u32, status: u32, text: &str, data: &[u8]) {
+        let to = dom(self).hooks.answer.get();
+        if to.nullish() {
+            return;
+        }
+        let (a, b, c) = match part {
+            0 => {
+                let headers = text
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .flat_map(|(k, v)| [self.str(k.trim()), self.str(v.trim())])
+                    .collect();
+                (
+                    V::Num(status.into()),
+                    self.str(reason(status)),
+                    self.array(headers),
+                )
+            }
+            1 => (bytes(self, data), V::Undef, V::Undef),
+            _ => (self.str(text), V::Undef, V::Undef),
+        };
+        let args = [V::Num(id.into()), V::Num(part.into()), a, b, c];
+        if self.call(to, V::Undef, &args).is_err() {
+            self.report();
+        }
+        self.run_jobs();
+    }
+}

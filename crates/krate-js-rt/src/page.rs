@@ -83,7 +83,19 @@ impl Logic for Page {
     }
 
     fn frame(&self) -> bool {
-        self.with(|cx| cx.wants_frame() && cx.turn(true).is_some())
+        self.with(|cx| cx.wants_frame() && cx.run_frame())
+    }
+
+    fn environment_changed(&self, resized: bool) {
+        self.with(|cx| cx.environment_changed(resized));
+    }
+
+    fn scrolled(&self) {
+        self.with(|cx| cx.scrolled());
+    }
+
+    fn answer(&self, id: u32, part: u32, status: u32, text: &str, bytes: &[u8]) {
+        self.with(|cx| cx.answer(id, part, status, text, bytes));
     }
 
     fn tell(&self, object: &str, method: &str, arguments: &str) -> bool {

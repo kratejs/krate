@@ -131,19 +131,6 @@ pub(super) static WINDOW: &[FnInfo] = methods! {
         host(cx).scroll_to(x, y);
         Ok(V::Undef)
     };
-    "matchMedia" 1 |cx, _, args| {
-        // Only the media a page asks about at its start.
-        let o = cx.object();
-        cx.add_methods(o, TARGET);
-        cx.define(o, cx.atom("matches"), V::Bool(false), 7);
-        cx.define(o, cx.atom("media"), arg(args, 0), 7);
-        Ok(V::Obj(o))
-    };
-    "fetch" 1 |cx, _, _| {
-        let p = cx.promise();
-        cx.settle(p, crate::promise::State::Failed(cx.error(P::TypeError, "Failed to fetch")));
-        Ok(V::Obj(p))
-    };
 };
 pub(super) static WINDOW_PROPS: Props = props! {
     "event" |cx, _this| Ok(dom(cx).event.get());
@@ -151,32 +138,6 @@ pub(super) static WINDOW_PROPS: Props = props! {
     "innerHeight" |cx, _this| Ok(V::Num(host(cx).viewport().get(1).copied().unwrap_or(0.0)));
     "scrollX" |cx, _this| Ok(V::Num(host(cx).viewport().get(2).copied().unwrap_or(0.0)));
     "scrollY" |cx, _this| Ok(V::Num(host(cx).viewport().get(3).copied().unwrap_or(0.0)));
-};
-/// Observers that never have anything to say in this trial.
-pub(super) static OBSERVER: &[FnInfo] = methods! {
-    "observe" 1 |_cx, _, _| Ok(V::Undef);
-    "unobserve" 1 |_cx, _, _| Ok(V::Undef);
-    "disconnect" 0 |_cx, _, _| Ok(V::Undef);
-    "takeRecords" 0 |cx, _, _| Ok(cx.array(Vec::new()));
-};
-
-/// A store of this page alone.
-pub(super) static STORAGE: &[FnInfo] = methods! {
-    "getItem" 1 |cx, this, args| {
-        let k = V::Str(cx.to_js(arg(args, 0))?);
-        let v = cx.call_named(cx.get_named(this, "krateItems")?, "get", &[k])?;
-        Ok(if v.nullish() { V::Null } else { v })
-    };
-    "setItem" 2 |cx, this, args| {
-        let (k, v) = (V::Str(cx.to_js(arg(args, 0))?), V::Str(cx.to_js(arg(args, 1))?));
-        cx.call_named(cx.get_named(this, "krateItems")?, "set", &[k, v])?;
-        Ok(V::Undef)
-    };
-    "removeItem" 1 |cx, this, args| {
-        let k = V::Str(cx.to_js(arg(args, 0))?);
-        cx.call_named(cx.get_named(this, "krateItems")?, "delete", &[k])?;
-        Ok(V::Undef)
-    };
 };
 pub(super) static CSS: &[FnInfo] = methods! {
     "escape" 1 |cx, _, args| {
@@ -337,26 +298,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     add_props(cx, history, HISTORY_PROPS);
     cx.define(history, cx.atom("scrollRestoration"), cx.str("auto"), 7);
     cx.set_global("history", V::Obj(history));
-    for name in ["MutationObserver", "ResizeObserver", "IntersectionObserver"] {
-        static F: FnInfo = FnInfo::new(
-            "Observer",
-            |cx, _, _, _| {
-                let o = cx.object();
-                cx.add_methods(o, OBSERVER);
-                Ok(V::Obj(o))
-            },
-            1,
-            FnKind::Ctor,
-        );
-        cx.set_global(name, cx.func(&F, &[]));
-    }
-    for name in ["localStorage", "sessionStorage"] {
-        let o = cx.object();
-        cx.add_methods(o, STORAGE);
-        let items = cx.alloc(P::Map, Kind::Map(RefCell::default()));
-        cx.define(o, cx.atom("krateItems"), V::Obj(items), 0);
-        cx.set_global(name, V::Obj(o));
-    }
     let css = cx.object();
     cx.add_methods(css, CSS);
     cx.set_global("CSS", V::Obj(css));

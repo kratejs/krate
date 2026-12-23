@@ -40,6 +40,7 @@ mod events;
 mod exotic;
 mod nodes;
 mod page;
+mod web;
 mod window;
 
 use document::*;
@@ -175,6 +176,7 @@ pub struct Dom<'g> {
     ready: Cell<&'static str>,
     /// The names of the handler properties of events.
     on: RefCell<FastMap<Atom, Atom>>,
+    hooks: web::Hooks<'g>,
 }
 
 impl<'g> Dom<'g> {
@@ -200,6 +202,7 @@ impl<'g> Dom<'g> {
             t.value(*this);
             args.iter().for_each(|v| t.value(*v));
         }
+        self.hooks.trace(t);
         t.value(self.event.get());
         t.value(self.state.get());
     }
@@ -306,7 +309,16 @@ pub fn node<'g>(cx: Cx<'g>, id: NodeId) -> V<'g> {
         11 => H::Fragment,
         _ => H::Node,
     };
-    let o = cx.alloc(P::Host(h), Kind::Host(HostKind::Node(id)));
+    let tags = dm.hooks.tags.borrow();
+    let proto = (!tags.is_empty() && h == H::HtmlElement)
+        .then(|| tags.get(&host(cx).local_name(id)).copied())
+        .flatten();
+    let kind = Kind::Host(HostKind::Node(id));
+    let o = match proto {
+        Some(proto) => cx.alloc_with(proto, kind),
+        None => cx.alloc(P::Host(h), kind),
+    };
+    drop(tags);
     dm.wrappers.borrow_mut().insert(id, o);
     V::Obj(o)
 }

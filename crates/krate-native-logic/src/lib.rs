@@ -8,3 +8,4 @@ pub mod plan;
 pub mod project;
 pub mod site;
 pub mod survey;
+pub mod web;

@@ -19,7 +19,9 @@ impl<'g> Ctx<'g> {
             state: Cell::default(),
             ready: Cell::new("loading"),
             on: RefCell::default(),
+            hooks: Default::default(),
         }));
+        web::install(self);
         self.set_global("document", node(self, host(self).document()));
     }
 
@@ -127,14 +129,8 @@ impl<'g> Ctx<'g> {
             self.run_jobs();
             return Some(0.0);
         }
-        if frame && !dm.frames.borrow().is_empty() {
-            for (_, f) in dm.frames.take() {
-                if self.call(f, V::Undef, &[V::Num(now)]).is_err() {
-                    self.report();
-                }
-                self.run_jobs();
-            }
-            flush(self);
+        if frame && self.wants_frame() {
+            self.run_frame();
             return Some(0.0);
         }
         next.map(|(_, at)| at - now)

@@ -20,6 +20,12 @@ pub mod promise;
 pub mod rt;
 pub mod text;
 pub mod value;
+#[cfg(feature = "web-parts")]
+pub mod web_parts;
+
+// Generated code names the crate it is built against.
+#[cfg(feature = "web-parts")]
+extern crate self as krate_js_rt;
 
 /// The border to the renderer.
 #[cfg(feature = "dom")]

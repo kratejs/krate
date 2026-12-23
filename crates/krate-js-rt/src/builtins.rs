@@ -1618,6 +1618,17 @@ fn iso_date(t: f64) -> String {
         s % 1000
     )
 }
+impl Ctx<'_> {
+    /// The time of day in milliseconds, by the clock of the document's host
+    /// when there is one, so that a test can hold it.
+    pub fn wall(&self) -> f64 {
+        #[cfg(feature = "dom")]
+        if let Some(d) = self.dom.get() {
+            return (d.host.epoch() + d.host.now()).floor();
+        }
+        now()
+    }
+}
 pub fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2320,7 +2331,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_class(
         ctor!("Date" 7 |cx, args| {
             let t = match arg(args, 0) {
-                V::Undef => now(),
+                V::Undef => cx.wall(),
                 V::Obj(Obj { kind: Kind::Date(t), .. }) => t.get(),
                 // Text and local times are not in this trial.
                 v => cx.to_num(v)?,
@@ -2328,7 +2339,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             Ok(V::Obj(cx.alloc_new(P::Date, Kind::Date(Cell::new(t)))?))
         }),
         P::Date,
-        statics! { "now" 0 |_cx, _, _| num(now()); },
+        statics! { "now" 0 |cx, _, _| num(cx.wall()); },
     );
     static PROXY: FnInfo = FnInfo::new(
         "Proxy",

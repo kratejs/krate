@@ -280,3 +280,6 @@ mod page {
         });
     }
 }
+
+#[cfg(feature = "web-parts")]
+mod web;

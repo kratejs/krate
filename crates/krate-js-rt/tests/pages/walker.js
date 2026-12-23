@@ -1,0 +1,16 @@
+const w = document.createTreeWalker(document.getElementById('box'), NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+let n;
+while ((n = w.nextNode())) console.log(`${n.nodeType} ${n.data}`);
+const r = document.createRange();
+const list = document.getElementById('list');
+r.selectNodeContents(list);
+console.log(r.toString(), r.collapsed);
+const got = r.extractContents();
+console.log(got.childNodes.length, list.childNodes.length);
+const e = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, { acceptNode: (x) => (x.id === 'box' || x.localName === 'script' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+const names = [];
+while ((n = e.nextNode())) names.push(n.localName);
+console.log(names.join(' '));
+const li = document.querySelector('#list') && document.createElement('li');
+li.className = 'a b';
+console.log(li.classList.toggle('a', true), li.className, li.classList.toggle('c', false), li.classList.toggle('a'), li.className);

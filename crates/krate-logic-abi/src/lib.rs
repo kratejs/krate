@@ -227,6 +227,17 @@ interface! {
         // Scripts that were not compiled, see `krate_native_logic::plan`.
         /// Runs a script in an engine beside the logic, on the same document.
         fn run_beside(url: &str) -> ();
+
+        // Added after the first ones; new operations go here.
+        /// Content width and height, border box width and height, and the left
+        /// and top padding.
+        fn content_box(node: Node) -> Vec<f64>;
+        /// Left, top, right and bottom of what the scroll containers around an
+        /// element leave of its box; empty when it has none.
+        fn visible_rect(node: Node) -> Vec<f64>;
+        /// 1 when the node has a box, 2 when it is rendered without one
+        /// (`display: contents`), 0 when it or an ancestor is `display: none`.
+        fn rendered(node: Node) -> u32;
     }
 }
 
