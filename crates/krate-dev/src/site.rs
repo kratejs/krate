@@ -151,6 +151,9 @@ pub struct Inner {
     entries: Mutex<Entries>,
     /// URL path to the entry key that answers it.
     resolved: Mutex<HashMap<String, Option<String>>>,
+    /// What `resolved` said before a change cleared it, for the requests
+    /// whose page is built and not yet rendered.
+    resolved_before: Mutex<HashMap<String, Option<String>>>,
     server: ServerParts,
     proxy: Option<crate::proxy::Proxy>,
     pub server_inputs: Mutex<BTreeSet<PathBuf>>,
@@ -210,6 +213,7 @@ impl DevSite {
             sched: Scheduler::new(opts.slots),
             entries: Mutex::default(),
             resolved: Mutex::default(),
+            resolved_before: Mutex::default(),
             server: opts.server,
             proxy: opts.proxy,
             server_inputs: Mutex::new(opts.server_inputs),
@@ -311,6 +315,27 @@ impl Inner {
             return k.clone();
         }
         None
+    }
+
+    /// The entry key of a page to render: also one that an edit made
+    /// [`Inner::key_for`] forget since the request built it.
+    fn key_to_render(&self, path: &str) -> Option<String> {
+        let norm = krate_build::dev::normalize(path);
+        if let Some(k) = self.resolved.lock().expect("resolved").get(&norm) {
+            return k.clone();
+        }
+        let before = self.resolved_before.lock().expect("resolved before");
+        before.get(&norm).cloned().flatten()
+    }
+
+    /// The routes may have changed: URLs are resolved again.
+    fn forget_resolved(&self) {
+        let mut r = self.resolved.lock().expect("resolved");
+        let mut before = self.resolved_before.lock().expect("resolved before");
+        if before.len() > 65_536 {
+            before.clear();
+        }
+        before.extend(r.drain());
     }
 
     fn remember(&self, path: &str, key: Option<String>) {
@@ -845,7 +870,7 @@ impl Inner {
                 self.session.reload_shared();
             }
             self.session.rescan();
-            self.resolved.lock().expect("resolved").clear();
+            self.forget_resolved();
             // A client may fetch a new page as soon as its action answers.
             // Install the route table before exposing the new action bundle.
             if actions_changed {
@@ -926,7 +951,7 @@ impl Inner {
             }
         }
         self.session.reload_shared();
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         let session = self.session.clone();
         let content = tokio::task::spawn_blocking(move || session.content())
             .await
@@ -991,7 +1016,7 @@ impl Inner {
         if before != after {
             return false;
         }
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         self.site_files_stale();
         *self.pagefind.lock().expect("pagefind") = false;
         let ready: Vec<(String, Arc<Ready>)> = self
@@ -1349,7 +1374,7 @@ impl Inner {
     /// Drops every entry (a lockfile or the runtime changed).
     pub async fn drop_all(self: &Arc<Self>) {
         self.session.forget_all();
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         let keys: Vec<String> = self
             .entries
             .lock()
@@ -2220,7 +2245,7 @@ impl Site for DevSite {
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        if let Some(key) = self.0.key_for(path) {
+        if let Some(key) = self.0.key_to_render(path) {
             let page = match self.0.ready(&key) {
                 Some(r) => Some(r.page.clone()?),
                 None => {
