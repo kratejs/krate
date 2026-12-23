@@ -94,7 +94,7 @@ submission are listed as limits in the details.
 | Native: streaming responses | Supported | Supported | Supported | Krate Native v1 |
 | Native: host calls, streams and signals | Supported | Supported | Supported | Krate Native v1 |
 | Native: Go host code | Supported | Supported | Supported | Krate Native v1 |
-| Native: Rust host code | Supported | Untested | Untested | Krate Native v1 |
+| Native: Rust host code | Supported | Supported | Supported | Krate Native v1 |
 | Native: TypeScript host code on QuickJS | Supported | Supported | Supported | Krate Native v1 |
 | Native: Node, Bun and Deno host children | Supported | Partial | Partial | Krate Native v1 |
 | Native: SDK data areas (kv, db, fs, net, os) | Supported | Partial | Partial | Krate Native v1 |
@@ -718,14 +718,13 @@ Evidence: `TestChildLifecycle`, `fixture:examples/native-tasks`
 
 ### Native: Rust host code
 
-**Linux:** Supported - **macOS:** Untested - **Windows:** Untested
+**Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
 Rust host code (functions, streams and signals in .rs files that the UI imports) runs in a child process of the shell, in development and in a release, whose one executable carries the program of the host. Crates come from the project's Cargo.toml, and the native API is krate::sdk.
 
 Known limits:
 
 - Needs cargo 1.88 or newer on the build machine (krate native doctor reports it). Another target needs its rustup target and a linker.
-- The CI job runs the fixture on macOS and Windows too, but it has not passed there yet.
 - The type of a value whose Serialize is not derived, or that is of an unknown crate, is unknown in the editor (KR7262).
 
 Evidence: `fixture:scripts/rust-native-host.mjs`

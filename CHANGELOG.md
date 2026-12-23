@@ -5,7 +5,12 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## 0.7.0-alpha.5 (unreleased)
+## 0.7.0-alpha.5 (2026-12-23)
+
+Host code of native apps in Rust, helpers for tests and new projects, and fixes for slow machines. This is a
+prerelease: install it with `npm install @krate/core@alpha`. Native apps made with an earlier version add
+`"rootDirs": [".", ".krate/native/types"]` to `compilerOptions` of their `tsconfig.json`, so that the editor finds the
+types of Go and Rust host code.
 
 ### Added
 
