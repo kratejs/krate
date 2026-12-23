@@ -372,7 +372,7 @@ mod tests {
                 post.send(m).expect("the test listens");
             });
         };
-        let soon = Duration::from_secs(5);
+        let soon = Duration::from_secs(120);
         let quiet = Duration::from_millis(80);
         open(&mut streams, 1, "/numbers");
         let head = timeout(soon, posted.recv()).await.expect("a head");

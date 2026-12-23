@@ -12,6 +12,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { LIMIT, arrived, live, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -39,27 +40,29 @@ const read = (page) => page.evaluate(() => Object.fromEntries([...document.query
 const out = {};
 for (const [route, steps] of pages) {
   const plain = await browser.newContext({ javaScriptEnabled: false });
-  const still = await plain.newPage();
+  const still = patient(await plain.newPage());
   await still.goto(base + route);
   const reads = [await read(still)];
   await plain.close();
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
   await page.goto(base + route);
   await page.waitForLoadState('networkidle');
+  await live(page);
   for (const [step, selector, value] of steps) {
-    if (step === 'click') await page.click(selector, { timeout: 20000 });
+    if (step === 'click') await page.click(selector, { timeout: LIMIT });
     // As a script or an assistive tool does: also what takes no pointer.
     else if (step === 'click-force') await page.evaluate((q) => document.querySelector(q).click(), selector);
-    else if (step === 'fill') await page.fill(selector, value, { timeout: 20000 });
-    else if (step === 'hover') await page.hover(selector, { timeout: 20000 });
-    else if (step === 'until') await page.waitForFunction(selector, null, { timeout: 20000 }).catch(() => errors.push(`never: ${selector}`));
+    else if (step === 'fill') await page.fill(selector, value, { timeout: LIMIT });
+    else if (step === 'hover') await page.hover(selector, { timeout: LIMIT });
+    else if (step === 'until') await page.waitForFunction(selector, null, { timeout: LIMIT }).catch(() => errors.push(`never: ${selector}`));
     else if (step === 'size') await page.setViewportSize({ width: selector, height: value });
     else if (step === 'eval') reads.push(await page.evaluate(selector));
     else if (step === 'mark') await page.evaluate((s) => { document.querySelector(s).marked = true; }, selector);
     else { await page.waitForTimeout(50); reads.push(await read(page)); }
+    await arrived(page);
   }
   out[route] = { reads, errors };
   await page.close();

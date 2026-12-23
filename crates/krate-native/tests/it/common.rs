@@ -53,6 +53,20 @@ impl Files {
     }
 }
 
+/// Writes a script that can be started at once. Another process does it: a test
+/// that starts a program at this moment would hold a file of this one open, and
+/// the system runs no file that somebody may still write.
+#[cfg(unix)]
+pub fn script(path: &Path, text: &str) {
+    let mut command = std::process::Command::new("sh");
+    let done = command
+        .args(["-c", "printf %s \"$1\" >\"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .arg(text)
+        .status();
+    assert!(done.expect("sh runs").success(), "{}", path.display());
+}
+
 /// Each as `code file:line`, and every one tells what to do.
 pub fn places(all: &[Diagnostic]) -> Vec<String> {
     assert!(all.iter().all(|d| !d.hint.is_empty()), "{all:#?}");

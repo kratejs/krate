@@ -117,7 +117,7 @@ async function start(): Promise<void> {
   });
   child.stdout!.on("data", (d) => (logs += d));
   child.stderr!.on("data", (d) => (logs += d));
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 60_000;
   for (;;) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/__krate/ssr/health`);
@@ -125,6 +125,8 @@ async function start(): Promise<void> {
     } catch {
       // not listening yet
     }
+    // Another process took the port in between.
+    if (child.exitCode !== null && logs.includes("EADDRINUSE")) return start();
     if (child.exitCode !== null) throw new Error("renderer exited early:\n" + logs);
     if (Date.now() > deadline) throw new Error("renderer did not start:\n" + logs);
     await new Promise((ok) => setTimeout(ok, 50));

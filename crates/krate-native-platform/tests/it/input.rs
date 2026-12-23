@@ -33,6 +33,11 @@ impl Entered {
     }
 }
 
+/// Waits until the submenu of an open menu is there too. Only macOS opens it
+/// while the next keys are taken.
+#[cfg(not(target_os = "macos"))]
+pub async fn submenu_opens(_: &AppHandle) {}
+
 /// Prints when the system says that full screen begins and ends.
 #[cfg(not(target_os = "macos"))]
 pub async fn tell_full_screen(_: &AppHandle) -> Entered {
@@ -49,6 +54,12 @@ pub async fn has_panels(_: &AppHandle) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub async fn first_icon() {}
 
+/// Asks the system for an icon, which takes long the first time.
+#[cfg(not(target_os = "macos"))]
+pub fn ask_for_icon() -> f64 {
+    0.0
+}
+
 /// The keys of the scenarios are named as in X11. A chord such as
 /// `ctrl+shift+k` has its modifiers first.
 #[cfg(not(target_os = "linux"))]
@@ -59,7 +70,7 @@ fn chord(name: &str) -> (Vec<&str>, &str) {
 }
 
 #[cfg(not(target_os = "linux"))]
-const APPEAR: std::time::Duration = std::time::Duration::from_secs(10);
+const APPEAR: std::time::Duration = crate::PATIENCE;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -76,7 +87,7 @@ mod linux {
             .args(args)
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), run).await {
+        match tokio::time::timeout(crate::PATIENCE, run).await {
             Ok(Ok(out)) => out.status.success(),
             _ => false,
         }
@@ -142,6 +153,22 @@ mod linux {
 
     pub async fn release(_: &AppHandle) {
         assert!(xdotool(&["mouseup", "1"]).await);
+    }
+
+    /// Waits until a menu is open and takes the keys.
+    pub async fn menu_opens(_: &AppHandle) {
+        let end = std::time::Instant::now() + crate::PATIENCE;
+        while !menu_is_open().await {
+            assert!(std::time::Instant::now() < end, "no menu opens");
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+
+    /// A menu is a window with a class right on the screen. The window manager
+    /// has put the others into frames of its own.
+    async fn menu_is_open() -> bool {
+        let args = ["search", "--maxdepth", "1", "--onlyvisible", "--class", "."];
+        xdotool(&args).await
     }
 
     pub async fn describe(_: &AppHandle) -> String {
@@ -238,7 +265,7 @@ mod windows_input {
     }
 
     async fn to_front(w: isize) -> bool {
-        for _ in 0..20 {
+        for _ in 0..100 {
             if step_forward(w) {
                 return true;
             }
@@ -397,6 +424,26 @@ mod windows_input {
         send(&[mouse(MOUSEEVENTF_LEFTUP, 0, 0)]);
     }
 
+    fn state() -> GUITHREADINFO {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..GUITHREADINFO::default()
+        };
+        // SAFETY: the structure has its size.
+        let _ = unsafe { GetGUIThreadInfo(MAIN.load(Ordering::SeqCst), &raw mut info) };
+        info
+    }
+
+    /// Waits until a menu is open and takes the keys. The menu of WebView2 is
+    /// in another process, so nobody insists on it.
+    pub async fn menu_opens(_: &AppHandle) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !state().flags.contains(GUI_INMENUMODE) && Instant::now() < end {
+            sleep(Duration::from_millis(30)).await;
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+
     pub async fn describe(_: &AppHandle) -> String {
         let mut out = String::new();
         // SAFETY: the questions take any handle, and the structures have
@@ -418,11 +465,7 @@ mod windows_input {
                     r.bottom
                 ));
             }
-            let mut info = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..GUITHREADINFO::default()
-            };
-            let _ = GetGUIThreadInfo(MAIN.load(Ordering::SeqCst), &raw mut info);
+            let info = state();
             let front = GetForegroundWindow();
             out.push_str(&format!(
                 "in front: {:?} class {}; keyboard: class {}; menu open: {}",
@@ -442,6 +485,7 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWorkspace};
     use objc2_core_foundation::CGPoint;
@@ -449,7 +493,9 @@ mod mac {
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
         CGPreflightPostEventAccess,
     };
-    use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, ns_string};
+    use objc2_foundation::{
+        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSString, ns_string,
+    };
     use tokio::time::sleep;
 
     use super::{APPEAR, AppHandle, chord};
@@ -622,6 +668,59 @@ mod mac {
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
     }
 
+    /// Waits until a menu is open and takes the keys.
+    pub async fn menu_opens(_: &AppHandle) {
+        menus_open(1).await;
+    }
+
+    /// Waits until the submenu of an open menu is there too.
+    pub async fn submenu_opens(_: &AppHandle) {
+        menus_open(2).await;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> *mut NSArray<AnyObject>;
+    }
+
+    /// How many menus of this program are on the screen. Each is a window of
+    /// its own, in the layer of the menus.
+    fn open_menus() -> usize {
+        const ON_SCREEN: u32 = 1;
+        const MENU_LAYER: i64 = 101;
+        // SAFETY: gives a new array of dictionaries, or nothing.
+        let rows = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(ON_SCREEN, 0)) };
+        let number = |row: &AnyObject, key: &NSString| -> Option<i64> {
+            // SAFETY: a dictionary whose keys are strings.
+            let value: Option<Retained<AnyObject>> = unsafe { msg_send![row, objectForKey: key] };
+            Some(value?.downcast_ref::<NSNumber>()?.as_i64())
+        };
+        let own = i64::from(std::process::id());
+        let menu = |row: &Retained<AnyObject>| {
+            number(row, ns_string!("kCGWindowOwnerPID")) == Some(own)
+                && number(row, ns_string!("kCGWindowLayer")) == Some(MENU_LAYER)
+        };
+        rows.iter()
+            .flat_map(|rows| rows.iter())
+            .filter(menu)
+            .count()
+    }
+
+    /// Nothing tells when a menu has opened, so its window is looked for. The
+    /// limit is no error: the keys that come next find out.
+    async fn menus_open(wanted: usize) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while open_menus() < wanted {
+            if Instant::now() > end {
+                println!("  {} menus are open, not {wanted}", open_menus());
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        // It is on the screen a moment before it takes keys.
+        sleep(Duration::from_millis(500)).await;
+    }
+
     /// How many constraints hold the views of all windows.
     pub async fn constraints(handle: &AppHandle) -> usize {
         fn below(view: &NSView) -> usize {
@@ -683,12 +782,14 @@ mod mac {
         asked.await.expect("running")
     }
 
+    pub fn ask_for_icon() -> f64 {
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
+        icon.size().width
+    }
+
     pub async fn first_icon() {
         let begun = Instant::now();
-        let asked = tokio::task::spawn_blocking(|| {
-            let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
-            icon.size().width
-        });
+        let asked = tokio::task::spawn_blocking(ask_for_icon);
         let width = asked.await.expect("an icon");
         println!(
             "  an icon of {width} after {} ms",

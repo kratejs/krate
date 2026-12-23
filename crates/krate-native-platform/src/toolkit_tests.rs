@@ -411,6 +411,16 @@ impl App {
         self.queue.run(|job| job(&*self.core));
     }
 
+    /// Runs what a timer brings, as soon as it is there.
+    fn pump_until_told(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while EVENTS.with_borrow(Vec::is_empty) {
+            assert!(std::time::Instant::now() < end, "nothing was told");
+            std::thread::sleep(Duration::from_millis(5));
+            self.pump();
+        }
+    }
+
     /// Every page that was asked tells this size.
     fn measures(&self, size: &str) {
         let asked = self.core.native.asked.take();
@@ -624,8 +634,8 @@ fn a_change_is_done_when_the_pages_have_their_size() {
     };
     app.core.set_layout(w, moved).expect("valid");
     wait("hangs");
-    std::thread::sleep(Duration::from_millis(1300));
-    app.pump();
+    app.told(&[]);
+    app.pump_until_told();
     app.told(&["hangs"]);
     app.core
         .control(w, WindowCommand::Release)
@@ -700,8 +710,8 @@ fn the_last_window_of_an_app_that_stays_is_released() {
     app.core
         .control(w, WindowCommand::Release)
         .expect("a window");
-    std::thread::sleep(WAIT + Duration::from_millis(300));
-    app.pump();
+    app.told(&[]);
+    app.pump_until_told();
     app.told(&["Released 1"]);
     // A released window is closed for good.
     app.core.close_requested(w);

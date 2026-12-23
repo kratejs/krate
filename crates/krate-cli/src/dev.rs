@@ -66,6 +66,8 @@ pub fn run(cli: &Cli) -> ExitCode {
     let mut first = true;
     let mut logs = None;
     let mut restarted = None;
+    // `--port 0`: the port the system gave, which a restart keeps.
+    let given = Arc::new(std::sync::atomic::AtomicU16::new(0));
     loop {
         let snapshot = ConfigSnapshot::capture(Path::new(cli.dir()));
         let project = match cli.load() {
@@ -96,6 +98,10 @@ pub fn run(cli: &Cli) -> ExitCode {
         let port = flags
             .port
             .unwrap_or_else(|| u16::try_from(project.config.dev_port()).unwrap_or(3000));
+        let port = match port {
+            0 => given.load(Ordering::SeqCst),
+            p => p,
+        };
         // Go's devBindHost: devServer.host, then server.host, then loopback.
         let config = &project.config;
         let host = [&flags.host, &config.dev_server.host, &config.server.host]
@@ -131,8 +137,10 @@ pub fn run(cli: &Cli) -> ExitCode {
         let show_qr = flags.qr || project.config.dev_server.qr;
         let env = env_files(&project, &flags.mode);
         let on_ready = pressed.clone();
+        let given = given.clone();
         opts.on_ready = Some(Box::new(move |s, _site| {
             let port = s.addr.port();
+            given.store(port, Ordering::SeqCst);
             let u = format!("http://localhost:{port}{}/", s.base);
             *on_ready.url.lock().expect("url") = u.clone();
             if first_ready {
@@ -167,11 +175,11 @@ pub fn run(cli: &Cli) -> ExitCode {
         let stopping2 = stopping.clone();
         let shutdown = async move {
             tokio::select! {
-                _ = krate_serve::shutdown_signal() => {
+                _ = crate::display::asked_to_end() => {
                     stopping2.store(true, Ordering::SeqCst);
                     krate_diag::outln!("\n  Shutting down (press Ctrl+C again to force)...");
                     tokio::spawn(async {
-                        krate_serve::shutdown_signal().await;
+                        crate::display::asked_to_end().await;
                         krate_diag::errln!("  Forced exit.");
                         crate::display::exit(130);
                     });
@@ -204,10 +212,15 @@ pub(crate) struct Pressed {
 impl Pressed {
     /// Reads keys from now on; false where the terminal has none.
     pub fn listen(this: &Arc<Self>) -> bool {
+        if !term::caps().keys {
+            return false;
+        }
+        // First: Ctrl+Z before it would leave the shell a terminal that does
+        // not show what is typed.
+        crate::display::guard_terminal();
         let Some(mut keys) = term::keys() else {
             return false;
         };
-        crate::display::guard_terminal();
         let this = this.clone();
         std::thread::Builder::new()
             .name("krate-keys".into())
@@ -245,7 +258,7 @@ pub(crate) async fn changed(before: &ConfigSnapshot, root: &Path) -> bool {
     };
     tokio::select! {
         () = differs => true,
-        _ = krate_serve::shutdown_signal() => false,
+        _ = crate::display::asked_to_end() => false,
     }
 }
 

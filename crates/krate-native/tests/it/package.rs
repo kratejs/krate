@@ -449,12 +449,10 @@ mod linux {
         let tools = app.root.join("tools");
         std::fs::create_dir(&tools).expect("a directory");
         let tool = tools.join("appimagetool");
-        std::fs::write(
+        crate::common::script(
             &tool,
             "#!/bin/sh\n[ -x \"$1/AppRun\" ] || exit 3\necho \"$ARCH\" > \"$2\"\n",
-        )
-        .expect("written");
-        krate_native::app::shell::executable(&tool).expect("a program");
+        );
         let done = app
             .package_with(os, &arch, &["appimage"], Some(&tools))
             .expect("made");

@@ -8,6 +8,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::Method;
@@ -27,7 +28,7 @@ use krate_native_platform::{
     WindowRef, WindowState, probe,
 };
 
-use crate::binary::{Shell, app};
+use crate::binary::{Shell, WAIT, app};
 
 /// The program of the test runs the shell itself when this names an app.
 const APP: &str = "KRATE_TEST_BACKEND_APP";
@@ -303,12 +304,16 @@ fn a_backend_shows_the_app() {
     shell.logs(r#"name: "native", window: "gpui", logic: Some(LogicSpec { library: "liblogic.so""#);
     // The test runner talks first.
     while !shell.line().starts_with("ready") {}
-    let title = (0..100).find_map(|_| {
+    let end = Instant::now() + WAIT;
+    let title = loop {
         let answer = shell.send("query document.title");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        answer.starts_with("ok").then_some(answer)
-    });
-    assert_eq!(title.as_deref(), Some("ok \"bin ok\""));
+        if answer.starts_with("ok") {
+            break answer;
+        }
+        assert!(Instant::now() < end, "{answer}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(title, "ok \"bin ok\"");
     assert_eq!(
         shell.send("query 1 + 1"),
         "error this page cannot evaluate \"1 + 1\""

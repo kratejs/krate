@@ -12,6 +12,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 - Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
   the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
   ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
+- Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
 
 ### Changed
 
@@ -21,6 +22,13 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Fixed
 
+- `krate dev`: Ctrl+C or SIGTERM right after the start or during a restart was lost, and Ctrl+Z right after the
+  start left the shell a terminal that does not show what is typed. A config that broke while the server started
+  ended it instead of being reported.
+- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds, and
+  that wait is no longer part of an API route's `maxDuration`.
+- Native apps on Windows keep a cookie that a remote page set right before its window was released and shown again.
+- Native apps on Linux run a script that is sent to a window while its page is still coming back.
 - Native apps on Windows: the zoom of a window, and a search in it, right after it was opened were refused.
 
 ## 0.7.0-alpha.4 (2026-12-23)

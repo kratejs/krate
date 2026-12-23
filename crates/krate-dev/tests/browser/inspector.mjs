@@ -4,6 +4,7 @@
 // The page must carry the component table and data-kd markers, hydrate
 // with them in place, and Alt+I must draw an outline for the instances.
 import { createRequire } from 'node:module';
+import { live, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -11,7 +12,7 @@ const [base, engine] = process.argv.slice(2);
 const browser = await playwright[engine].launch();
 const out = { errors: [] };
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   // Resources outside the dev server (none of the inspector's) are left
   // out: the test may run without a network.
   out.external = [];
@@ -24,11 +25,9 @@ try {
   });
   await page.goto(base + '/');
   await page.waitForFunction(() => document.querySelector('krate-dev') && document.querySelector('#n'));
-  // The HTML is there before the page is live: a click counts from then on.
-  await page.waitForFunction(() => {
-    if (document.querySelector('#n').textContent === '0') document.querySelector('#inc').click();
-    return document.querySelector('#n').textContent !== '0';
-  }, null, { polling: 100 });
+  await live(page);
+  await page.click('#inc');
+  await page.waitForFunction(() => document.querySelector('#n').textContent !== '0');
   Object.assign(
     out,
     await page.evaluate(() => {
@@ -38,7 +37,7 @@ try {
     }),
   );
   await page.keyboard.press('Alt+KeyI');
-  await page.waitForFunction(() => document.querySelector('krate-dev')?.shadowRoot?.querySelectorAll('.ins .ob').length > 0, null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector('krate-dev')?.shadowRoot?.querySelectorAll('.ins .ob').length > 0);
   out.outlines = await page.evaluate(() =>
     [...document.querySelector('krate-dev').shadowRoot.querySelectorAll('.ins .ob')].map((o) => o.textContent.trim()),
   );

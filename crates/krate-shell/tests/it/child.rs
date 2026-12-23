@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use krate_native_platform::Handler;
 use krate_native_proto::permission::PermissionTable;
@@ -16,7 +16,8 @@ use krate_shell::scheme::{self, Server};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-const SOON: Duration = Duration::from_secs(20);
+/// Far more than anything here takes, also on a busy machine.
+const SOON: Duration = Duration::from_secs(120);
 
 fn json(text: &str) -> Payload {
     Payload::from_json(text.to_owned())
@@ -209,10 +210,9 @@ async fn lives_and_is_replaced(program: &str) {
             .expect("no panic")
             .is_err()
     );
-    let mut tries = 0;
+    let end = Instant::now() + SOON;
     while r.ok("n.stopped", "[]").await != "1" {
-        tries += 1;
-        assert!(tries < 500, "the generator still runs");
+        assert!(Instant::now() < end, "the generator still runs");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 

@@ -50,7 +50,8 @@ use crate::{
 };
 
 /// How long the pages of a window that is released have to tell their state.
-const WAIT: Duration = Duration::from_millis(1500);
+/// Nobody waits for it: the window is hidden already.
+const WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 10_000 });
 
 pub type Evaluated = Box<dyn FnOnce(String)>;
 /// Gets the number of matches of a search.

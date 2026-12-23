@@ -55,7 +55,7 @@ fn run(program: &Path, asked: &str) {
     let mut command = Command::new(program);
     command.args(["--exact", "one_file::a_copy_reads_its_app"]);
     // Another test that starts a program may hold the new file for a moment.
-    let out = (0..50).find_map(|_| match command.env(ASKED, asked).output() {
+    let out = (0..2400).find_map(|_| match command.env(ASKED, asked).output() {
         Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
             std::thread::sleep(std::time::Duration::from_millis(50));
             None

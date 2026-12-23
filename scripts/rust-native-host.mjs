@@ -14,10 +14,11 @@
  * keeps the app, and KRATE_HOST_APP=<path> uses one that was kept.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { removeDir } from './smoke-cleanup.mjs';
 import { fileURLToPath } from 'node:url';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -547,7 +548,7 @@ try {
   }
 } finally {
   if (given || process.env.KRATE_SMOKE_KEEP === '1') console.log(`kept ${app}`);
-  else rmSync(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  else await removeDir(top);
 }
 if (failures.length) {
   console.error(`\n${failures.length} failed:\n${failures.join('\n\n')}`);

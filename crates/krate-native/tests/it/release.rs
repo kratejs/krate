@@ -118,13 +118,21 @@ fn compiled(runtime: &str) {
     std::fs::copy(&program, &alone).expect("copied");
     let mut command = Command::new(&alone);
     let socket = if cfg!(windows) {
-        format!(r"\\.\pipe\krate-test-{}", std::process::id()).into()
+        format!(r"\\.\pipe\krate-test-{runtime}-{}", std::process::id()).into()
     } else {
         dir.path().join("s")
     };
     command.env("PATH", "").env("KRATE_GOHOST_SOCKET", socket);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = command.spawn().expect("it starts");
+    let mut child = (0..2400).find_map(|_| match command.spawn() {
+        // Another test that starts a program at this moment may hold the copy.
+        Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            None
+        }
+        started => Some(started.expect("it starts")),
+    });
+    let child = child.as_mut().expect("not busy");
     let mut line = String::new();
     let out = child.stdout.take().expect("piped");
     std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).expect("a line");

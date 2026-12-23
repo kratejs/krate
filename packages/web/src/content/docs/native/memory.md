@@ -150,7 +150,7 @@ When every window is released the web process is gone; what is left is the
 shell, the Go host if there is one, and, on Linux, the WebKit network process. Before the
 webview is destroyed the shell asks the page for `location.pathname +
 location.search + location.hash` and the scroll position (a page that does
-not answer within 1.5 seconds is released with the route WebKit reports).
+not answer within 10 seconds is released with the route WebKit reports).
 `Show` (or `Focus`) creates a new webview on that route and scrolls back to
 the saved position once the page has loaded. The page is loaded again, so it
 starts with fresh JavaScript state and subscribes to the host signals again;

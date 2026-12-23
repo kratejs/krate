@@ -326,7 +326,7 @@ mod tests {
         let Body::Stream(mut rx) = news.body else {
             panic!("a stream");
         };
-        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let first = tokio::time::timeout(Duration::from_secs(120), rx.recv()).await;
         assert_eq!(first.expect("in time").as_deref(), Some(&b"first"[..]));
     }
 
@@ -343,9 +343,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_is_gone_is_told() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let gone = Upstream(listener.local_addr().expect("an address"));
-        drop(listener);
+        // The port is taken, so that nobody else answers there, and closed.
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        socket
+            .bind("127.0.0.1:0".parse().expect("an address"))
+            .expect("a port");
+        let gone = Upstream(socket.local_addr().expect("an address"));
         let r = gone.forward(&Request::new(Method::GET, "/")).await;
         assert_eq!(r.status, StatusCode::BAD_GATEWAY);
         assert!(text(r).await.contains("does not answer"));

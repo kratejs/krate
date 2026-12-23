@@ -277,6 +277,13 @@ async fn host_changed(native: &Native, inner: &Arc<site::Inner>, batch: &mut wat
     }
 }
 
+/// Why the settings do not load now, if they do not.
+async fn settings_error(check: &Option<CheckConfig>) -> Option<String> {
+    let check = check.clone()?;
+    let checked = tokio::task::spawn_blocking(move || check()).await;
+    checked.ok()?.err()
+}
+
 /// Runs the dev server until `shutdown` resolves or a restart is needed.
 pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
     let t0 = Instant::now();
@@ -525,8 +532,18 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     // An edit to the config between the snapshot and the watch.
     let missed = opts.snapshot.changes(&ConfigSnapshot::capture(&root));
     let (restart_tx, mut restart_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let check_config = opts.check_config.take();
+    let mut broken_settings: Option<String> = None;
     if let Some(f) = missed.first() {
-        let _ = restart_tx.send(f.clone());
+        match settings_error(&check_config).await {
+            Some(text) => {
+                site.inner().settings_failed(f, &text);
+                broken_settings = Some(f.clone());
+            }
+            None => {
+                let _ = restart_tx.send(f.clone());
+            }
+        }
     }
     let mut need = site.inner().restart.subscribe();
     {
@@ -541,17 +558,16 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         });
     }
     let inner = site.inner().clone();
-    let check_config = opts.check_config.take();
     let pages_dir = session.pages_dir();
     let api_dir = krate_diag::paths::native(root.join("src/api"));
     let config = opts.config.clone();
     let started_with = opts.snapshot.clone();
     let native = opts.native.clone();
     let changes = tokio::spawn(async move {
-        let mut broken_settings: Option<String> = None;
         // The edits that wait for host code to be repaired.
         let mut held = BTreeSet::new();
         while let Some(mut batch) = rx.recv().await {
+            let _handled = inner.handling(&batch.paths);
             if inner.verbose {
                 krate_diag::outln!("  changed: {:?}", batch.paths);
             }
@@ -577,9 +593,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             {
                 let changed = started_with.changes(&ConfigSnapshot::capture(&root));
                 if let Some(name) = changed.into_iter().next() {
-                    if let Some(check) = check_config.clone()
-                        && let Ok(Err(text)) = tokio::task::spawn_blocking(move || check()).await
-                    {
+                    if let Some(text) = settings_error(&check_config).await {
                         inner.settings_failed(&name, &text);
                         broken_settings = Some(name);
                         continue;

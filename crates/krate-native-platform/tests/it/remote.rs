@@ -5,8 +5,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use krate_native_platform::layout::Placement;
 use krate_native_platform::remote::{
@@ -21,7 +21,7 @@ use krate_native_platform::{
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
-use crate::{Test, soon};
+use crate::{PATIENCE, Test, soon};
 
 /// A page that does what the app asks it to, through messages.
 const PAGE: &str = r#"<!doctype html><title>web</title><body><script>
@@ -112,7 +112,17 @@ struct Hit {
 /// A small web server, one thread for each request.
 pub struct Web {
     port: u16,
-    hits: Arc<Mutex<Vec<Hit>>>,
+    hits: Hits,
+}
+
+type Hits = Arc<Mutex<Vec<Hit>>>;
+
+/// Closed while `/slow` has no answer.
+static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn answer_slow() {
+    *lock(&GATE.0) = true;
+    GATE.1.notify_all();
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -123,7 +133,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn serve(stream: &mut (impl Read + Write), hits: &Mutex<Vec<Hit>>) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut *stream);
     let mut first = String::new();
-    reader.read_line(&mut first)?;
+    if reader.read_line(&mut first)? == 0 {
+        // A browser opens connections that it may never use.
+        return Ok(());
+    }
     let mut headers = String::new();
     while reader.read_line(&mut headers)? > 2 {}
     let headers = headers.to_ascii_lowercase();
@@ -144,7 +157,8 @@ fn serve(stream: &mut (impl Read + Write), hits: &Mutex<Vec<Hit>>) -> std::io::R
     let html = "Content-Type: text/html; charset=utf-8";
     let (status, extra, body) = match &*target {
         "/slow" => {
-            std::thread::sleep(Duration::from_millis(1500));
+            let shut = lock(&GATE.0);
+            let _ = GATE.1.wait_timeout_while(shut, PATIENCE, |open| !*open);
             ("200 OK", html, PAGE.to_owned())
         }
         "/frame" => ("200 OK", html, FRAME.into()),
@@ -214,6 +228,16 @@ impl Web {
 
     fn count(&self, path: &str) -> usize {
         lock(&self.hits).iter().filter(|h| h.path == path).count()
+    }
+
+    async fn asked_for(&self, path: &str) {
+        let asked = async {
+            while self.count(path) == 0 {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Some(())
+        };
+        soon(path, asked).await;
     }
 
     fn last(&self, path: &str) -> Hit {
@@ -437,10 +461,12 @@ impl Test {
              setTimeout(() => krateRemote.postMessage('late'), 400); 0"
         );
         assert_eq!(self.run(view, &leave).await, 0);
+        web.asked_for("/slow").await;
         assert_eq!(self.says(view).await, (web.origin(), json!("late")));
         let early = other.clone();
         let early = self.of_web(move |w| w.post(view, &early, "1")).await;
         assert!(matches!(early, Err(Error::Denied(_))), "{early:?}");
+        answer_slow();
         self.shows(view, &format!("{other}/slow")).await;
         self.tell_page(view, "1").await;
         assert_eq!(self.says(view).await.0, other);
@@ -491,6 +517,7 @@ impl Test {
             self.blocked(view, url, verdict).await;
         }
         self.tell_page(view, "location.href = '/file'; 0").await;
+        web.asked_for("/file").await;
         sleep(Duration::from_millis(700)).await;
         assert_eq!(self.run(view, "location.pathname").await, "/", "it stayed");
         let asks = "Notification.requestPermission().then(r => r === 'granted', () => false)";
@@ -562,25 +589,30 @@ impl Test {
         let added = self.app.call(move |d| d.add_view(app_window, beside));
         let side = added.await.expect("running").expect("a view");
         self.shows(side, &home).await;
-        let kept = "document.cookie = 'kept=1; path=/; max-age=3600'; location.href = '/page'; 0";
-        self.tell_page(side, kept).await;
-        self.shows(side, &format!("{home}page")).await;
-        for (command, kind) in [
-            (WindowCommand::Release, WindowEventKind::Released),
-            (WindowCommand::Show, WindowEventKind::Restored),
-        ] {
-            let done = self.app.call(move |d| d.control(app_window, command));
-            done.await.expect("running").expect("a window");
-            self.window_event(app_window, kind).await;
-            // WebView2 writes the cookies of a partition while its last page
-            // closes, and says nothing when it is done. One opened again at
-            // once can miss a cookie of the last moment.
-            if cfg!(windows) && kind == WindowEventKind::Released {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // A cookie of the last moment is there when the window is shown again
+        // at once. The engine writes it while its last page closes, so this is
+        // a race that it may win: more than one try.
+        for n in 0..8 {
+            let page = format!("{home}page{n}");
+            let kept = format!(
+                "document.cookie = 'kept={n}; path=/; max-age=3600'; location.href = '/page{n}'; 0"
+            );
+            self.tell_page(side, &kept).await;
+            self.shows(side, &page).await;
+            let begun = Instant::now();
+            for (command, kind) in [
+                (WindowCommand::Release, WindowEventKind::Released),
+                (WindowCommand::Show, WindowEventKind::Restored),
+            ] {
+                let done = self.app.call(move |d| d.control(app_window, command));
+                done.await.expect("running").expect("a window");
+                self.window_event(app_window, kind).await;
             }
+            self.shows(side, &page).await;
+            println!("  back after {} ms", begun.elapsed().as_millis());
+            let cookie = self.run(side, "document.cookie").await;
+            assert_eq!(cookie, format!("kept={n}"));
         }
-        self.shows(side, &format!("{home}page")).await;
-        assert_eq!(self.run(side, "document.cookie").await, "kept=1");
         let clear = self.asked("no data", |d, answer| {
             let web = d.remote().expect("remote views");
             web.clear_partition(

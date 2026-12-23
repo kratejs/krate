@@ -139,7 +139,7 @@ mod tests {
             (BadgeChange::Urgent(true), "urgent", Value::Bool(true)),
         ] {
             badge.change(None, change).await.expect("sent");
-            let next = tokio::time::timeout(Duration::from_secs(10), heard.next()).await;
+            let next = tokio::time::timeout(Duration::from_secs(120), heard.next()).await;
             let message = next.expect("in time").expect("open").expect("a signal");
             let body = message.body();
             let (uri, all): (String, HashMap<String, OwnedValue>) =

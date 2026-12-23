@@ -25,10 +25,11 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { arrived, live, patient, routed } from '../crates/krate-bundler/scripts/live.mjs';
+import { removeDir } from './smoke-cleanup.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 const krate = resolve(process.argv[2] || '');
@@ -225,6 +226,10 @@ function copy(from, to) {
 for (const f of ['dist', 'package.json']) copy(join(repo, 'packages/runtime', f), join(modules, '@krate/runtime', f));
 symlinkSync(join(top, 'packages/ui'), join(modules, '@smoke/ui'), 'junction');
 
+// The longest wait for what has to happen, and for a compiler: a slow machine is
+// no failure.
+const LIMIT = 180_000;
+const COMPILE = 900_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 function check(ok, what, detail = '') {
@@ -240,16 +245,6 @@ async function section(name, run) {
     check(false, `${name}: ${e.message.split('\n')[0]}`, e.message.split('\n').slice(1).join('\n') || e.stack);
   }
 }
-
-const freePort = () =>
-  new Promise((done, fail) => {
-    const s = createServer();
-    s.once('error', fail);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => done(port));
-    });
-  });
 
 function run(command, args, env) {
   // Nothing here turns colours off: krate has to see that this is a pipe.
@@ -270,7 +265,7 @@ function run(command, args, env) {
 
 async function cli(args, ok = 0, env = {}) {
   const p = run(krate, args, env);
-  const late = setTimeout(() => p.child.kill(), 480_000);
+  const late = setTimeout(() => p.child.kill(), COMPILE);
   await p.done;
   clearTimeout(late);
   check(p.code === ok, `krate ${args.join(' ')} exits with ${ok} (${p.code})`, p.log);
@@ -279,28 +274,30 @@ async function cli(args, ok = 0, env = {}) {
 }
 
 async function get(url, init) {
-  const r = await fetch(url, { redirect: 'manual', ...init, signal: AbortSignal.timeout(init?.wait ?? 60_000) });
+  const r = await fetch(url, { redirect: 'manual', ...init, signal: AbortSignal.timeout(init?.wait ?? LIMIT) });
   return { status: r.status, text: await r.text(), headers: r.headers };
 }
 
 // What a path that lost its form on the way to a tool looks like.
 const PATH_ERRORS = /\\\\\?\\|sidecar exited|[Cc]ould not resolve|Cannot resolve|Cannot find (?:module|package)|ERR_[A-Z_]+|ENOENT|EPERM|EBUSY|EISDIR|panicked/;
 
+// The server takes any free port and prints which.
+const ADDRESS = /(?:Local: | at |listening on )http:\/\/[\w.[\]:]*:(\d+)[/\s]/;
+
 async function serve(name, command, args, env, visit) {
-  const port = await freePort();
-  const p = run(command, args(port), env(port));
-  const base = `http://localhost:${port}`;
+  const p = run(command, args, env);
   try {
-    const end = Date.now() + 90_000;
+    const end = Date.now() + COMPILE;
+    let base;
     for (;;) {
       if (p.code !== undefined) throw new Error(`${name} exited with ${p.code}\n${p.log}`);
       if (Date.now() > end) throw new Error(`${name} did not answer\n${p.log}`);
-      try {
-        await get(`${base}/hello.txt`);
+      const port = ADDRESS.exec(p.log)?.[1];
+      if (port) {
+        base = `http://localhost:${port}`;
         break;
-      } catch {
-        await sleep(200);
       }
+      await sleep(50);
     }
     await visit(base, p);
     const bad = p.log.split('\n').filter((l) => PATH_ERRORS.test(l) && !p.expected?.test(l));
@@ -309,11 +306,11 @@ async function serve(name, command, args, env, visit) {
     check(!p.log.includes('\x1B'), `${name} writes no control sequences to a pipe`, JSON.stringify(p.log));
   } finally {
     p.child.kill();
-    await Promise.race([p.done, sleep(8000)]);
+    await Promise.race([p.done, sleep(LIMIT)]);
   }
 }
 
-const krateServe = (command, visit) => serve(`krate ${command}`, krate, (port) => [command, '--port', String(port)], () => ({}), visit);
+const krateServe = (command, visit) => serve(`krate ${command}`, krate, [command, '--port', '0'], {}, visit);
 
 async function has(base, path, texts, p, status = 200, init) {
   const r = await get(base + path, init);
@@ -341,11 +338,12 @@ const digestIn = (html) => /id="digest"[^>]*>(?:<!--[^>]*-->)?([0-9a-f]{10})</.e
 /** error.tsx in place of a page that throws in the browser, until its reset. */
 async function caughtInBrowser(name, base, path) {
   const what = `${name}: the error page in ${path}`;
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   try {
     await page.goto(base + path);
+    await live(page);
     const fail = () => page.waitForFunction(() => {
       document.querySelector('#late')?.click();
       return document.querySelector('#again');
@@ -373,7 +371,7 @@ async function errorPagesInBrowser(name, base) {
   await Promise.all([['/area/broken/', false], ['/area/broken/', true], ['/plain/broken/', false]].map(async ([path, nolayout]) => {
     const what = `${name}: the error page of ${path}${nolayout ? ' without its layout' : ''}`;
     const context = await browser.newContext();
-    const page = await context.newPage();
+    const page = patient(await context.newPage());
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     try {
@@ -442,7 +440,7 @@ async function pages(base, p, dev = false) {
   const posted = await get(`${base}/api/items/1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":[1]}' });
   check(posted.status === 201 && posted.text === '{"a":[1]}', `an API route reads a body (${posted.status})`, posted.text);
   // In krate dev the first request waits while cargo compiles the crates.
-  const rust = await get(`${base}/api/rust/%C3%A9%20%25`, { wait: 480_000 });
+  const rust = await get(`${base}/api/rust/%C3%A9%20%25`, { wait: COMPILE });
   check(rust.status === 200 && rust.text === '{"dir":true,"id":"é %","state":"server only"}', `a Rust API route answers (${rust.status})`, `${rust.text}\n${p.log}`);
   const sent = await get(`${base}/api/rust/1`, { method: 'POST', body: '{"a":[1]}' });
   check(sent.status === 201 && sent.text === '{"a":[1]}', `a Rust API route reads a body (${sent.status})`, sent.text);
@@ -470,7 +468,7 @@ async function inBrowser(base, live) {
   const name = (process.env.KRATE_BROWSER || '').split(',')[0].trim();
   if (!name) return;
   browser ||= await createRequire(join(repo, 'package.json'))('playwright')[name].launch();
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   const errors = [];
   // WebKit reports the imports and fetches a navigation or reload cancels, also
   // when their failure is handled. A script that really fails shows as a bad
@@ -491,8 +489,10 @@ async function inBrowser(base, live) {
       check(true, `${name}: the counter on ${path} works`);
     }
     await page.goto(`${base}/`);
+    await routed(page);
     await page.click('nav a');
     await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'about page');
+    await arrived(page);
     check(true, `${name}: a link navigates`);
     if (live) {
       put('src/pages/about.tsx', files['src/pages/about.tsx'].replace('about page', 'about edited'));
@@ -509,7 +509,7 @@ async function inBrowser(base, live) {
   await errorPagesInBrowser(name, base);
 }
 
-async function until(base, path, test, what, p, wait = 30_000) {
+async function until(base, path, test, what, p, wait = LIMIT) {
   const end = Date.now() + wait;
   let r;
   do {
@@ -568,15 +568,15 @@ await section('krate dev, edits', () =>
     const route = files['src/api/rust/[id].rs'];
     const quick = (state) => `pub fn GET() -> &'static str { "${state}" }\n`;
     put('src/api/rust/quick.rs', quick('first'));
-    await until(base, '/api/rust/quick', (r) => r.text === 'first', 'a new Rust API route is served', p, 240_000);
+    await until(base, '/api/rust/quick', (r) => r.text === 'first', 'a new Rust API route is served', p, COMPILE);
     put('src/api/rust/quick.rs', quick('second'));
-    await until(base, '/api/rust/quick', (r) => r.text === 'second', 'a Rust API route follows an edit', p, 240_000);
+    await until(base, '/api/rust/quick', (r) => r.text === 'second', 'a Rust API route follows an edit', p, COMPILE);
     put('src/api/rust/quick.rs', 'pub fn GET() -> u32 { "wrong" }\n');
-    await until(base, '/__krate/state', (r) => /quick\.rs:1:\d+: mismatched types/.test(r.text), 'a Rust error is reported with its file and line', p, 240_000);
+    await until(base, '/__krate/state', (r) => /quick\.rs:1:\d+: mismatched types/.test(r.text), 'a Rust error is reported with its file and line', p, COMPILE);
     await has(base, '/api/rust/quick', 'second', p);
     rmSync(join(dir, 'src/api/rust/quick.rs'));
     put('src/api/rust/[id].rs', route);
-    await until(base, '/api/rust/quick', (r) => r.text.includes('"id":"quick"'), 'a removed Rust API route is gone', p, 240_000);
+    await until(base, '/api/rust/quick', (r) => r.text.includes('"id":"quick"'), 'a removed Rust API route is gone', p, COMPILE);
     put('src/pages/guide/intro.md', files['src/pages/guide/intro.md'].replaceAll('Intro guide', 'Edited guide'));
     await until(base, '/guide/intro/', (r) => r.text.includes('Edited guide'), 'a Markdown page follows an edit', p);
     put('src/pages/guide/intro.md', files['src/pages/guide/intro.md']);
@@ -640,7 +640,7 @@ await section('krate build --watch', async () => {
   const p = run(krate, ['build', '--watch']);
   const page = (rel) => (existsSync(join(dist, rel)) ? readFileSync(join(dist, rel), 'utf8') : '');
   const waitFor = async (test, what) => {
-    const end = Date.now() + 60_000;
+    const end = Date.now() + LIMIT;
     while (!test() && p.code === undefined && Date.now() < end) await sleep(100);
     check(test(), what, p.log);
   };
@@ -768,7 +768,7 @@ await section('krate deploy --target node', async () => {
   await cli(['deploy', '--target', 'node']);
   const server = Object.keys(tree(dir)).find((f) => !f.startsWith('node_modules') && f.endsWith('server/server.mjs'));
   if (!check(server, 'deploy writes server.mjs', Object.keys(tree(dir)).filter((f) => f.endsWith('.mjs')).join('\n'))) return;
-  await serve('server.mjs', process.execPath, () => [join(dir, server)], (port) => ({ PORT: String(port), HOST: '127.0.0.1', KRATE_ACTION_SECRET: 'smoke-secret-0123456789' }), async (base, p) => {
+  await serve('server.mjs', process.execPath, [join(dir, server)], { PORT: '0', HOST: '127.0.0.1', KRATE_ACTION_SECRET: 'smoke-secret-0123456789' }, async (base, p) => {
     await has(base, '/', ['static page', 'hello'], p);
     await has(base, '/posts/second/', 'second text', p);
     await has(base, '/now/', ['request page', 'note-7 stamped'], p);
@@ -793,7 +793,7 @@ await section('krate clean', async () => {
 await browser?.close();
 if (process.env.KRATE_SMOKE_KEEP !== '1') {
   try {
-    rmSync(top, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    await removeDir(top);
   } catch (e) {
     check(false, `nothing keeps the project's files open: ${e.message}`);
   }

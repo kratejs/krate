@@ -4,6 +4,7 @@
 // (action_server_direct, action_server_form), a native form post with
 // JavaScript off, and prints what it saw as JSON.
 import { createRequire } from 'node:module';
+import { live, patient, text } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -17,34 +18,38 @@ const watch = (page) => {
     if (m.type() === 'error') out.errors.push(m.text());
   });
 };
-const hydrated = (page) => page.waitForFunction(() => document.documentElement.hasAttribute('data-krate-hydrated') || (window.__log !== undefined), null, { timeout: 5000 }).catch(() => {});
+// Keeps every text an element shows: a pending state may be over before a
+// script outside the page asks for it.
+const noteTexts = (page, selector) => page.evaluate((s) => {
+  window.__texts = [];
+  const note = () => window.__texts.push(document.querySelector(s)?.textContent);
+  new MutationObserver(note).observe(document.body, { childList: true, subtree: true, characterData: true });
+}, selector);
+const seen = (page, want) => page.evaluate((t) => (window.__texts.includes(t) ? t : window.__texts), want);
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   watch(page);
 
   // action_server_direct: a "use server" function called from a handler.
   await page.goto(`${base}/r19-direct/`);
-  await hydrated(page);
-  await page.waitForTimeout(200);
+  await live(page);
+  await noteTexts(page, '#user');
   await page.click('#load');
-  await page.waitForFunction(() => document.querySelector('#user')?.textContent === 'loading', null, { timeout: 1000 }).catch(() => {});
-  out.directPending = await page.textContent('#user');
-  await page.waitForFunction(() => document.querySelector('#user')?.textContent === 'grace', null, { timeout: 8000 });
-  out.direct = await page.textContent('#user');
+  out.direct = await text(page, '#user', 'grace');
+  out.directPending = await seen(page, 'loading');
   out.directLog = await page.evaluate(() => (window.__log || []).filter((l) => String(l).includes('looked up')));
 
   // action_server_form: useActionState around a server action.
   await page.goto(`${base}/r19-form/`);
-  await hydrated(page);
-  await page.waitForTimeout(200);
+  await live(page);
+  await noteTexts(page, '#sign');
   await page.click('#sign');
-  await page.waitForFunction(() => document.querySelector('#sign')?.textContent === 'signing', null, { timeout: 1000 }).catch(() => {});
-  out.formPending = await page.textContent('#sign');
-  await page.waitForSelector('#error', { timeout: 8000 });
+  await page.waitForSelector('#error');
+  out.formPending = await seen(page, 'signing');
   out.formError = await page.textContent('#error');
   await page.fill('#name', 'Ada');
   await page.click('#sign');
-  await page.waitForSelector('#entries li', { timeout: 8000 });
+  await page.waitForSelector('#entries li');
   out.formEntries = await page.$$eval('#entries li', (els) => els.map((e) => e.textContent));
   out.formErrorAfter = await page.$('#error').then((e) => !!e);
   out.formURL = new URL(page.url()).pathname;
@@ -53,7 +58,7 @@ try {
   // Without JavaScript the form posts natively; the server redirects back
   // and the page shows the action's returned state.
   const ctx = await browser.newContext({ javaScriptEnabled: false });
-  const nojs = await ctx.newPage();
+  const nojs = patient(await ctx.newPage());
   watch(nojs);
   await nojs.goto(`${base}/`);
   await nojs.click('[data-testid="validate"] button');

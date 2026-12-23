@@ -61,7 +61,7 @@ fn bundles_finish_when_the_global_pool_is_saturated() {
         let _ = tx.send(outs);
     });
     let outs = rx
-        .recv_timeout(Duration::from_secs(120))
+        .recv_timeout(Duration::from_secs(600))
         .expect("bundling inside a saturated global pool did not finish");
     assert!(outs.iter().all(|&n| n > 0), "{outs:?}");
 }

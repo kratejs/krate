@@ -22,7 +22,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, accessSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { platforms, shells } from './platform-package.mjs';
 import { releasePackages } from './release-packages.mjs';
 import { platformFor, spawnPlan } from './smoke-helpers.mjs';
+import { removeDir } from './smoke-cleanup.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
@@ -180,12 +181,14 @@ async function checkDashboard(app, command) {
     return get(action, { method: 'POST', body: new URLSearchParams({ email: env.ADMIN_EMAIL, password, callbackUrl: '/dashboard' }) });
   };
   try {
-    for (let i = 0; i < 100; i++) {
+    for (const end = Date.now() + 180_000; ; ) {
+      if (server.exitCode !== null) fail(`the server ended with ${server.exitCode}`);
       try {
         await fetch(base);
         break;
-      } catch {
-        await new Promise((done) => setTimeout(done, 200));
+      } catch (err) {
+        if (Date.now() > end) fail(`the server did not answer: ${err.message}`);
+        await new Promise((done) => setTimeout(done, 100));
       }
     }
     const out = await get('/dashboard/');
@@ -214,15 +217,19 @@ function dotenv(app) {
   return Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 }
 
-function freePort() {
-  return new Promise((done, failed) => {
-    const probe = createServer();
-    probe.once('error', failed);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => done(port));
+// AUTH_URL names the port before the server starts, so the system cannot pick
+// it. A port it has just handed out may go to the next program that asks; these
+// are below the ones it hands out.
+async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 10000);
+    const free = await new Promise((done) => {
+      const probe = createServer();
+      probe.once('error', () => done(false));
+      probe.listen(port, '127.0.0.1', () => probe.close(() => done(true)));
     });
-  });
+    if (free) return port;
+  }
 }
 
 // `add` in an existing project, run as a user does. It changes package.json and
@@ -352,7 +359,7 @@ async function main() {
     // Windows can hold a just-run executable for a moment; a leftover temp
     // folder must not turn a passing run into a failure.
     try {
-      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await removeDir(work);
     } catch (err) {
       console.warn(`smoke-install: could not remove ${work}: ${err.message}`);
     }

@@ -205,27 +205,8 @@ async fn status_pages_of_a_node_deploy_render_for_the_request() {
     let root = dynamic_site("krate-serve-status-deploy");
     let out = root.join("dist");
     krate_build::deploy::emit("node", &config(&root), &root, &out, false).unwrap();
-    let port = crate::deploy::free_port();
-    let _child = crate::deploy::Child(
-        std::process::Command::new("node")
-            .arg(out.join(".krate/server/server.mjs"))
-            .env("PORT", port.to_string())
-            .env("HOST", "127.0.0.1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("node"),
-    );
-    for _ in 0..100 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-    }
-    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let server = node_server(&out.join(".krate/server/server.mjs"), &[]).await;
+    let url = |path: &str| format!("{}{path}", server.base);
     let ann = ("cookie", "user=ann");
     for path in ["/nope/", "/gone/"] {
         let r = get(&url(path), &[ann]).await;

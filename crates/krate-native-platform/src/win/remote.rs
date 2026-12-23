@@ -5,7 +5,12 @@
 //! their scripts is here. That address is `https://app.localhost`, which is
 //! this machine to the browser, so requests for it are refused as well.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -16,16 +21,17 @@ use webview2_com::{
     ServerCertificateErrorDetectedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler,
 };
+use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, HWND};
 use windows::core::{Interface, h};
 
-use super::webview::{ComResult, text};
+use super::webview::{ComResult, Webview, text};
 use super::window::Hwnd;
 use super::{Win, com, wide};
 use crate::dialog::Answer;
 use crate::main_only::MainOnly;
 use crate::remote::{
-    BadCertificate, Capabilities, Credentials, Level, LoginRequest, Page, RemoteEvent, Store,
-    is_app_address, judged, origin_of, profile_name,
+    BadCertificate, Capabilities, Credentials, Level, LoginRequest, Page, Partition, RemoteEvent,
+    Store, is_app_address, judged, origin_of, profile_name,
 };
 use crate::site::SiteData;
 use crate::toolkit::{Core, Native};
@@ -48,6 +54,88 @@ pub fn capabilities() -> Capabilities {
         auth: true,
         in_memory: true,
     }
+}
+
+/// How long after its last webview a profile may still be written.
+const END_WITHIN: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+
+/// The kept partitions whose last webview was closed: when, and the file with
+/// their cookies. WebView2 ends the profile then. It writes the cookies of the
+/// last moment while a new webview of the same partition may read the file
+/// already, and tells nobody when it is done.
+#[derive(Default)]
+pub struct Ending(RefCell<BTreeMap<Partition, (Instant, PathBuf)>>);
+
+/// A webview is about to be closed.
+pub fn closing(core: &Core<Win>, webview: &Webview) {
+    let Some(store) = webview.store.as_ref().filter(|s| s.partition.persistent) else {
+        return;
+    };
+    if !core.webviews_in(store).is_empty() {
+        return;
+    }
+    // SAFETY: called on the main thread, with a webview that is still open.
+    let dir = text(|p| unsafe {
+        let page = webview.page.cast::<ICoreWebView2_13>()?;
+        page.Profile()?.ProfilePath(p)
+    });
+    if !dir.is_empty() {
+        let cookies = Path::new(&dir).join("Network").join("Cookies");
+        let mut ending = core.native.ending.0.borrow_mut();
+        ending.insert(store.partition.clone(), (Instant::now(), cookies));
+    }
+}
+
+/// Whether the profile of a partition is still being written. The webview is
+/// asked for again when it is not.
+pub fn wait_for_profile(core: &Core<Win>, window: Hwnd, view: ViewRef, store: &Rc<Store>) -> bool {
+    let live = !core.webviews_in(store).is_empty();
+    {
+        let mut ending = core.native.ending.0.borrow_mut();
+        let Some((since, cookies)) = ending.get(&store.partition) else {
+            return false;
+        };
+        let busy = !live && is_open(cookies);
+        let late = since.elapsed() > END_WITHIN;
+        if !busy || late {
+            if busy {
+                let name = &store.partition.name;
+                eprintln!("krate: the profile of the partition {name:?} does not end");
+            }
+            ending.remove(&store.partition);
+            return false;
+        }
+    }
+    let handle = core.handle.clone();
+    let window = window.key();
+    core.options.runtime.spawn(async move {
+        tokio::time::sleep(LOOK_EVERY).await;
+        handle.post(move |_| {
+            let core = Win::current();
+            // The view may be gone, or have been shown again twice.
+            let Ok((_, v)) = core.view(view) else { return };
+            if v.webview().is_some() {
+                return;
+            }
+            let window = Hwnd(HWND(window as *mut _));
+            if let Err(e) = core.native.request_webview(window, view) {
+                core.webview_ready(view, Err(e));
+            }
+        });
+    });
+    true
+}
+
+/// Whether anybody has a file open. The browser keeps the one with the cookies
+/// open until the last of them is written.
+fn is_open(file: &Path) -> bool {
+    let alone = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(file);
+    let busy = ERROR_SHARING_VIOLATION.0 as i32;
+    alone.is_err_and(|e| e.raw_os_error() == Some(busy))
 }
 
 /// Asks for a webview in the profile of a partition.
@@ -403,4 +491,24 @@ pub fn clear(store: &Rc<Store>, what: SiteData, answer: Answer<Result<()>>) -> R
     // SAFETY: as above.
     unsafe { profile.ClearBrowsingData(kinds, &done)? };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_open_until_its_last_user_closes_it() {
+        let file = std::env::temp_dir().join(format!("krate-open-{}", std::process::id()));
+        assert!(!is_open(&file), "there is none");
+        let mut all = std::fs::OpenOptions::new();
+        let writer = all.write(true).create(true).truncate(false).open(&file);
+        let reader = std::fs::File::open(&file).expect("a second user");
+        assert!(is_open(&file));
+        drop(writer.expect("a file"));
+        assert!(is_open(&file));
+        drop(reader);
+        assert!(!is_open(&file));
+        std::fs::remove_file(&file).expect("removed");
+    }
 }

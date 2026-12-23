@@ -450,7 +450,7 @@ impl Desktop for Gtk {
         if view.remote.is_some() {
             return Err(no_scripts());
         }
-        view.run(js);
+        view.run_in_page(js);
         Ok(())
     }
 

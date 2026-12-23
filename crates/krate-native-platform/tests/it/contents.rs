@@ -2,13 +2,15 @@
 
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use krate_native_platform::page::{FindOptions, PdfOptions};
 use krate_native_platform::{
     Event, ViewRef, WindowCommand as C, WindowEventKind, WindowOptions, WindowRef,
 };
+use tokio::time::sleep;
 
-use crate::{Test, input, soon};
+use crate::{PATIENCE, Test, input, soon};
 
 /// The page is a red box of the whole window with some words to find.
 const PAGE: &str = "document.title = 'Words'; document.body.style.cssText = \
@@ -41,11 +43,9 @@ impl Test {
             ..WindowOptions::default()
         };
         let (window, view) = self.open_with("/blank", options).await;
-        let js = "document.body.style = 'margin: 0; background: #00c800; height: 1500px'; \
-                  requestAnimationFrame(() => requestAnimationFrame(() => \
-                  fetch('/report', {method: 'POST', body: '1'})))";
+        let js = "document.body.style = 'margin: 0; background: #00c800; height: 1500px'";
         self.eval(view, js).await;
-        assert_eq!(self.report(view).await, 1);
+        self.painted(view).await;
         let picture = self.asked("a picture", move |d, a| d.capture(view, true, a));
         let picture = picture.await.expect("a picture");
         assert!(picture.width >= 640, "{}", picture.width);
@@ -72,6 +72,7 @@ impl Test {
         self.zoom(w, view).await;
         self.eval(view, PAGE).await;
         self.words(view).await;
+        self.painted(view).await;
 
         let picture = self.asked("a picture", move |d, a| d.capture(view, false, a));
         let png = picture.await.expect("a picture").png().expect("a PNG");
@@ -91,6 +92,14 @@ impl Test {
         self.close(w).await;
     }
 
+    /// The page has drawn what it has now.
+    async fn painted(&mut self, view: ViewRef) {
+        let js = "requestAnimationFrame(() => requestAnimationFrame(() => \
+                  fetch('/report', {method: 'POST', body: '1'})))";
+        self.eval(view, js).await;
+        assert_eq!(self.report(view).await, 1);
+    }
+
     async fn zoom(&mut self, w: WindowRef, view: ViewRef) {
         assert_eq!(self.zoom_of(view).await, 1.0);
         self.eval(view, WIDTH).await;
@@ -98,15 +107,8 @@ impl Test {
         let zoomed = self.on_main(move |d| d.set_zoom(view, 2.0)).await;
         zoomed.expect("zoomed");
         assert_eq!(self.zoom_of(view).await, 2.0);
-        let mut narrow = wide;
-        for _ in 0..50 {
-            self.eval(view, WIDTH).await;
-            narrow = self.report(view).await.as_f64().expect("a width");
-            if narrow < wide {
-                break;
-            }
-        }
-        assert!((narrow - wide / 2.0).abs() < 2.0, "{wide} became {narrow}");
+        let half = format!("Math.abs(innerWidth - {wide} / 2) < 2");
+        self.until_page(view, &half, true).await;
 
         self.control(w, C::Release).await;
         self.window_event(w, WindowEventKind::Released).await;
@@ -137,7 +139,13 @@ impl Test {
             (reset, 1.0),
         ] {
             input::keys(&self.app, &[key]).await;
-            assert_eq!(self.zoom_of(view).await, zoom, "{key}");
+            // The key takes its way through the system and the page.
+            let end = Instant::now() + PATIENCE;
+            while self.zoom_of(view).await != zoom {
+                let is = self.zoom_of(view).await;
+                assert!(Instant::now() < end, "{key} gave {is}, not {zoom}");
+                sleep(Duration::from_millis(30)).await;
+            }
         }
     }
 

@@ -2060,7 +2060,9 @@ Method:
     sidecar output is logged too). `/__krate/state` carries Go's
     DevSnapshot fields (pid, buildOk, built, a flat diagnostics list,
     clientErrors with their time, rebuilds, lastEventAt); every finished
-    page build counts as a rebuild.
+    page build counts as a rebuild. `changed` has the files of the last batch
+    of changes that was handled, and `busy` counts the pages that build or
+    will because of an edit: the tests wait for these instead of a time.
   - MCP: `dev_server_status`, `get_errors`, `get_logs` and `dev_server`
     (krate-tools `mcp/devtools.rs`), as Go's `mcp/devserver.go`.
   - `/__krate/dev/fix` runs `krate fix`'s engine (krate-tools) with Go's

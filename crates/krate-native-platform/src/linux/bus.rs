@@ -74,6 +74,17 @@ pub fn sandboxed() -> bool {
     set("FLATPAK_ID") || Path::new("/.flatpak-info").exists() || (set("SNAP") && set("SNAP_NAME"))
 }
 
-/// Two tests that play the same service take turns.
+/// Two tests that play the same service take turns. The connection of the one
+/// before may still be on its way out, so this waits until nobody has the names.
 #[cfg(test)]
-pub static PORTAL_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub async fn portal_turn() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let turn = TURN.lock().await;
+    let bus = Connection::session().await.expect("a bus");
+    for name in [super::portal::NAME, "org.freedesktop.Notifications"] {
+        while has_owner(&bus, name).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    turn
+}

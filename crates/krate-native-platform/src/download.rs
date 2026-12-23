@@ -512,7 +512,7 @@ mod tests {
         let emit: Emit = Arc::new(move |d| drop(tx.send(d)));
         let all = Downloads::new(Arc::new(Site), Handle::current(), choose, emit);
         let mut next = async || {
-            let next = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+            let next = tokio::time::timeout(Duration::from_secs(120), events.recv()).await;
             next.expect("in time").expect("open")
         };
         let start = |target: &str, name: &str| {

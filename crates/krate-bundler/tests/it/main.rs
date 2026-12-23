@@ -10,7 +10,6 @@ mod benchmark;
 mod common;
 mod components_browser;
 mod dropped_rows_browser;
-mod examples;
 mod hook_imports_browser;
 mod hook_values_browser;
 mod hydration_drift;

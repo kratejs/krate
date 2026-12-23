@@ -167,9 +167,9 @@ mod tests {
         if std::env::var_os("KRATE_TEST_BUS").is_none() {
             return;
         }
-        let _turn = bus::PORTAL_TURN.lock().await;
+        let _turn = bus::portal_turn().await;
         let service = bus::session("a test").await.expect("a bus");
-        let ask = || ask_portal(Duration::from_millis(500));
+        let ask = || ask_portal(Duration::from_secs(120));
         let missing = ask().await;
         assert!(matches!(missing, Err(Error::Unsupported(_))), "{missing:?}");
         let fake = Fake(AtomicU32::new(0));
@@ -178,6 +178,7 @@ mod tests {
         service.request_name(portal::NAME).await.expect("the name");
         assert_eq!(ask().await, Ok(Consent::Granted));
         assert_eq!(ask().await, Ok(Consent::Denied));
-        assert_eq!(ask().await, Ok(Consent::NotDetermined), "nobody answers");
+        let nobody = ask_portal(Duration::from_millis(500)).await;
+        assert_eq!(nobody, Ok(Consent::NotDetermined), "nobody answers");
     }
 }

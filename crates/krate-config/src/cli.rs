@@ -44,7 +44,7 @@ pub struct Flags {
     pub force: bool,
     pub no_update_package: bool,
     pub report: String,
-    /// `--port`, checked to be 1 to 65535.
+    /// `--port`, checked to be 0 (any free one) to 65535.
     pub port: Option<u16>,
     pub host: String,
     pub token: String,
@@ -190,9 +190,9 @@ const OTHER_FLAGS: &[&str] = &["--no-summary", "--update-package"];
 /// A `--port` or `PORT` value (Go's parsePortValue).
 pub fn parse_port(source: &str, v: &str) -> Result<u16, String> {
     match v.trim().parse::<u32>() {
-        Ok(n) if (1..=65535).contains(&n) => Ok(n as u16),
+        Ok(n) if n <= 65535 => Ok(n as u16),
         _ => Err(format!(
-            "invalid {source} {v:?}: expected an integer between 1 and 65535"
+            "invalid {source} {v:?}: expected an integer between 0 and 65535"
         )),
     }
 }
