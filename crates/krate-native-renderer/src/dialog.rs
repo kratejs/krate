@@ -96,15 +96,15 @@ body{{font:13px/18px system-ui,sans-serif;color:{fg}}}\
         border = p.border,
         hover = p.hover,
     );
-    esc(&spec.title, &mut out);
+    esc(spec.title, &mut out);
     out.push_str("\"><div class=\"row\"><div class=\"icon\" aria-hidden=\"true\">");
     out.push_str(glyph);
     out.push_str("</div><div class=\"txt\"><div class=\"msg\">");
-    esc(&spec.message, &mut out);
+    esc(spec.message, &mut out);
     out.push_str("</div>");
     if !spec.detail.is_empty() {
         out.push_str("<div class=\"det\">");
-        esc(&spec.detail, &mut out);
+        esc(spec.detail, &mut out);
         out.push_str("</div>");
     }
     if let Some(text) = &spec.prompt {

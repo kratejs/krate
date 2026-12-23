@@ -223,6 +223,13 @@ impl SoftWindow {
                     mods,
                 }
             }
+            // The keys that are down when the window gets the focus were pressed
+            // elsewhere, such as the one that closed a dialog.
+            Raw::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } if event.state == ElementState::Pressed => return None,
             Raw::KeyboardInput { event, .. } => {
                 let key = key_name(&event.logical_key)?;
                 match event.state {
