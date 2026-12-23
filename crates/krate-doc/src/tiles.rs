@@ -13,6 +13,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::mem::discriminant;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -471,7 +472,7 @@ fn describe(scene: &Scene, region: (u32, u32), scale: f64) -> Vec<Item> {
             }
             RenderCommand::PushClipLayer(c) => {
                 1u8.hash(&mut h);
-                format!("{:?}", c.fill).hash(&mut h);
+                discriminant(&c.fill).hash(&mut h);
                 anchor = hash_path(&mut h, c.transform, &c.clip, true);
                 let b = c
                     .transform
@@ -501,7 +502,7 @@ fn describe(scene: &Scene, region: (u32, u32), scale: f64) -> Vec<Item> {
             }
             RenderCommand::Fill(c) => {
                 4u8.hash(&mut h);
-                format!("{:?}{:?}", c.fill, c.anti_aliasing).hash(&mut h);
+                (discriminant(&c.fill), discriminant(&c.anti_aliasing)).hash(&mut h);
                 let relative = hash_paint(&mut h, &c.brush) && c.brush_transform.is_none();
                 hash_affine_opt(&mut h, c.brush_transform);
                 anchor = hash_path(&mut h, c.transform, &c.shape, relative);
@@ -540,7 +541,11 @@ fn describe(scene: &Scene, region: (u32, u32), scale: f64) -> Vec<Item> {
                 c.normalized_coords.hash(&mut h);
                 hash_f64(&mut h, c.embolden.x);
                 hash_f64(&mut h, c.embolden.y);
-                format!("{:?}{:?}", c.style, c.anti_aliasing).hash(&mut h);
+                discriminant(&c.anti_aliasing).hash(&mut h);
+                match &c.style {
+                    peniko::Style::Fill(fill) => discriminant(fill).hash(&mut h),
+                    peniko::Style::Stroke(stroke) => format!("{stroke:?}").hash(&mut h),
+                }
                 hash_paint(&mut h, &c.brush);
                 c.brush_alpha.to_bits().hash(&mut h);
                 hash_affine_opt(&mut h, c.glyph_transform);
@@ -898,6 +903,16 @@ fn runs(pixels: &[u32], width: usize) -> Vec<Run> {
     };
     let mut runs = Vec::new();
     for (row, line) in pixels.chunks_exact(width.max(1)).enumerate() {
+        // Most rows of a layer are clear, which is quickly seen.
+        if line.iter().fold(0, |all, px| all | px) >> 24 == 0 {
+            runs.push(Run {
+                row: row as u16,
+                start: 0,
+                end: width as u16,
+                coverage: Coverage::Clear,
+            });
+            continue;
+        }
         let mut start = 0;
         for part in line.chunk_by(|a, b| kind(*a) == kind(*b)) {
             let end = start + part.len();

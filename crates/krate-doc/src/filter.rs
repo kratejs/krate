@@ -95,7 +95,11 @@ pub(crate) fn apply_within(
     }
     for (i, step) in steps.iter().enumerate() {
         match step {
-            Step::Blur(x, y) => blur(rgba, width, height, *x, *y),
+            Step::Blur(x, y) => {
+                let r = reach(&steps[i + 1..]) as usize;
+                let rows = shown.1.saturating_sub(r)..(shown.3 + r).min(height);
+                blur(rgba, width, height, *x, *y, rows);
+            }
             Step::Matrix(matrix) => {
                 // What the steps after this one read around what is shown.
                 let r = reach(&steps[i + 1..]) as usize;
@@ -254,7 +258,16 @@ fn transpose(src: &[u8], dst: &mut [u8], width: usize, height: usize) {
     }
 }
 
-fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
+/// Blurs a picture, of which only `rows` are used afterwards: columns first, so
+/// that only those rows are blurred along the other axis.
+fn blur(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    sx: f32,
+    sy: f32,
+    rows: std::ops::Range<usize>,
+) {
     let passes = |deviation: f32| -> Vec<usize> {
         let wanted = |size: &usize| deviation > 0.05 && *size > 1;
         boxes(deviation).into_iter().filter(wanted).collect()
@@ -266,17 +279,19 @@ fn blur(rgba: &mut [u8], width: usize, height: usize, sx: f32, sy: f32) {
     // Kept, because a bar over a page that scrolls is blurred with every frame.
     let mut other = OTHER.take();
     other.resize(rgba.len(), 0);
-    if !across.is_empty() {
-        // The rows are blurred as columns, which goes many pixels at a time.
-        transpose(rgba, &mut other, width, height);
-        let turned = box_passes(&mut other, rgba, height, width, &across);
-        if turned {
-            other.copy_from_slice(rgba);
-        }
-        transpose(&other, rgba, height, width);
-    }
     if box_passes(rgba, &mut other, width, height, &down) {
         rgba.copy_from_slice(&other);
+    }
+    if !across.is_empty() && !rows.is_empty() {
+        // The rows are blurred as columns, which goes many pixels at a time.
+        let height = rows.len();
+        let rgba = &mut rgba[rows.start * width * 4..rows.end * width * 4];
+        let other = &mut other[..rgba.len()];
+        transpose(rgba, other, width, height);
+        if box_passes(other, rgba, height, width, &across) {
+            other.copy_from_slice(rgba);
+        }
+        transpose(other, rgba, height, width);
     }
     if other.len() <= KEPT {
         OTHER.set(other);
@@ -384,7 +399,7 @@ fn shadow(
         .iter()
         .flat_map(|px| [px[3]; 4])
         .collect();
-    blur(&mut mask, width, height, deviation, deviation);
+    blur(&mut mask, width, height, deviation, deviation, 0..height);
     let (ox, oy) = (dx.round() as isize, dy.round() as isize);
     let tint = [
         color[0] * color[3],
@@ -488,18 +503,18 @@ mod tests {
             }
         }
         let mut other = rgba.to_vec();
-        for size in boxes(sx).into_iter().filter(|_| sx > 0.05) {
-            if size > 1 {
-                for row in 0..height {
-                    line(rgba, &mut other, row * width * 4, 4, width, size);
-                }
-                rgba.copy_from_slice(&other);
-            }
-        }
         for size in boxes(sy).into_iter().filter(|_| sy > 0.05) {
             if size > 1 {
                 for column in 0..width {
                     line(rgba, &mut other, column * 4, width * 4, height, size);
+                }
+                rgba.copy_from_slice(&other);
+            }
+        }
+        for size in boxes(sx).into_iter().filter(|_| sx > 0.05) {
+            if size > 1 {
+                for row in 0..height {
+                    line(rgba, &mut other, row * width * 4, 4, width, size);
                 }
                 rgba.copy_from_slice(&other);
             }
@@ -529,8 +544,13 @@ mod tests {
             let mut want = pixels.clone();
             reference_blur(&mut want, w, h, sx, sy);
             let mut got = pixels;
-            blur(&mut got, w, h, sx, sy);
+            let part = h / 4..h - h / 3;
+            let bytes = part.start * w * 4..part.end * w * 4;
+            let mut some = got.clone();
+            blur(&mut got, w, h, sx, sy, 0..h);
             assert!(got == want, "{w}x{h} blur({sx}, {sy})");
+            blur(&mut some, w, h, sx, sy, part);
+            assert!(some[bytes.clone()] == want[bytes], "{w}x{h} part");
         }
     }
 
