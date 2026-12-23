@@ -67,7 +67,7 @@ krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
 krate-native-embed = { path = "crates/krate-native-embed" }
 krate-native-proto = { path = "crates/krate-native-proto" }
-krate-native-platform = { path = "crates/krate-native-platform" }
+krate-native-platform = { path = "crates/krate-native-platform", default-features = false }
 krate-native-update = { path = "crates/krate-native-update" }
 krate-shell = { path = "crates/krate-shell", default-features = false }
 krate-soft = { path = "crates/krate-soft" }
@@ -116,6 +116,7 @@ opt-level = 3
 # pixels are not vectorized in any of them. The others keep their own level.
 [profile.shell.package.krate-native-shell]
 opt-level = 3
+
 # Drawing on the CPU: every pixel of a frame goes through these.
 [profile.shell.package.krate-doc]
 opt-level = 3

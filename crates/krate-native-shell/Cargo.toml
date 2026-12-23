@@ -15,12 +15,15 @@ name = "krate-shell-native"
 path = "src/main.rs"
 
 [features]
-default = ["script", "sqlite", "typescript"]
+default = ["script", "sqlite", "typescript", "webview"]
 # The script engine for pages, which an app of compiled pages does without.
 script = ["krate-native-renderer/script"]
 # Those of krate-shell.
 sqlite = ["krate-shell/sqlite"]
 typescript = ["krate-shell/typescript"]
+# Apps that ask for the webview run too. An app that always has the native
+# renderer is smaller without it.
+webview = ["krate-shell/webview"]
 
 [dependencies]
 krate-native-platform.workspace = true

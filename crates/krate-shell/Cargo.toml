@@ -10,7 +10,9 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["sqlite", "typescript"]
+default = ["sqlite", "typescript", "webview"]
+# The webview of the system, which a shell with another renderer can do without.
+webview = ["krate-native-platform/webview"]
 # The areas db and kv.
 sqlite = ["dep:rusqlite"]
 # QuickJS, for TypeScript host code in the process of the shell.
