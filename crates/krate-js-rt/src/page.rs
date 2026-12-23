@@ -169,6 +169,9 @@ impl Logic for Page {
 #[macro_export]
 macro_rules! logic_library {
     ($site:expr) => {
+        #[global_allocator]
+        static MEMORY: $crate::alloc::Small = $crate::alloc::Small;
+
         /// # Safety
         /// `host` is a table of the renderer, which lives as long as the page.
         #[unsafe(no_mangle)]
