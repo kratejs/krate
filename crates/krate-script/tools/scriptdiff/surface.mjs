@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { launch, parseArgs, serve } from '../boxdiff/capture.mjs';
+import { launch, parseArgs, serve } from '../../../krate-doc/tools/boxdiff/capture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));

@@ -23,9 +23,9 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { collect, launch, pagePath, parseArgs, serve } from '../boxdiff/capture.mjs';
-import { comparePage } from '../boxdiff/compare.mjs';
-import { PROPS } from '../boxdiff/props.mjs';
+import { collect, launch, pagePath, parseArgs, serve } from '../../../krate-doc/tools/boxdiff/capture.mjs';
+import { comparePage } from '../../../krate-doc/tools/boxdiff/compare.mjs';
+import { PROPS } from '../../../krate-doc/tools/boxdiff/props.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = parseArgs(process.argv.slice(2));
