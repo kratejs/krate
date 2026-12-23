@@ -84,6 +84,7 @@ jobs:
           KRATE_CI_WORKFLOW: rust-ci.yml
 
   # One x64 runner builds both Windows packages (it cross-compiles arm64).
+  # Linux builds on Ubuntu 22.04: a program needs the glibc it was linked with.
   platforms:
     name: Platform packages (${{ matrix.name }})
     strategy:
@@ -91,7 +92,7 @@ jobs:
       matrix:
         include:
           - name: linux-x64
-            runner: ubuntu-latest
+            runner: ubuntu-22.04
             rust_targets: x86_64-unknown-linux-gnu
             packages: core-linux-x64
           - name: linux-x64-musl
@@ -99,7 +100,7 @@ jobs:
             rust_targets: x86_64-unknown-linux-musl
             packages: core-linux-x64-musl
           - name: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
             rust_targets: aarch64-unknown-linux-gnu
             packages: core-linux-arm64
           - name: windows
