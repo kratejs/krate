@@ -780,7 +780,8 @@ describe('back/forward cache', () => {
     await krateRouter.push('/docs');
     fetchMock.mockClear();
     await back();
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The idle copy of the first entry may still come.
+    expect(docFetches()).not.toContain('/about');
     expect(document.querySelector('#root h1')!.textContent).toBe('About v2');
   });
 });
