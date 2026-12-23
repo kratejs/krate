@@ -28,6 +28,7 @@ impl<'g> Ctx<'g> {
             V::Bool(b) => b as u8 as f64,
             V::Str(s) => crate::text::parse_number(&s.utf8()),
             V::Sym(_) => return self.type_error("Cannot convert a Symbol value to a number"),
+            V::Big(_) => return self.type_error("Cannot convert a BigInt value to a number"),
             V::Obj(_) => {
                 let p = self.to_prim(v, "number")?;
                 return self.to_num(p);
@@ -50,6 +51,11 @@ impl<'g> Ctx<'g> {
         } else {
             ["valueOf", "toString"]
         };
+        self.ordinary_to_primitive(v, order)
+    }
+
+    /// The first of the two methods that gives a primitive.
+    pub fn ordinary_to_primitive(&'g self, v: V<'g>, order: [&str; 2]) -> R<'g> {
         for name in order {
             let f = self.get_named(v, name)?;
             if f.obj().is_some_and(|f| f.func().is_some()) {
@@ -78,6 +84,7 @@ impl<'g> Ctx<'g> {
             V::Bool(true) => self.str("true"),
             V::Bool(false) => self.str("false"),
             V::Sym(_) => return self.type_error("Cannot convert a Symbol value to a string"),
+            V::Big(b) => self.str(&b.n.to_string()),
             V::Obj(_) => {
                 let p = self.to_prim(v, "string")?;
                 return self.to_js(p);
@@ -104,6 +111,18 @@ impl<'g> Ctx<'g> {
         })
     }
 
+    /// `ToPropertyKey` for a property that is read or written right away.
+    pub fn property_key(&'g self, v: V<'g>) -> R<'g, Atom> {
+        Ok(match v {
+            V::Sym(a) => a,
+            V::Str(s) => self.key_atom(s),
+            v => {
+                let s = self.to_js(v)?;
+                self.key_atom(s)
+            }
+        })
+    }
+
     pub fn add_values(&'g self, a: V<'g>, b: V<'g>) -> R<'g> {
         if let (V::Num(a), V::Num(b)) = (a, b) {
             return Ok(V::Num(a + b));
@@ -111,6 +130,9 @@ impl<'g> Ctx<'g> {
         let (a, b) = (self.to_prim(a, "default")?, self.to_prim(b, "default")?);
         if matches!(a, V::Str(_)) || matches!(b, V::Str(_)) {
             return self.concat(&[a, b]);
+        }
+        if matches!(a, V::Big(_)) || matches!(b, V::Big(_)) {
+            return self.arith(a, b, crate::bigint::ADD);
         }
         Ok(V::Num(self.to_num(a)? + self.to_num(b)?))
     }
@@ -142,7 +164,19 @@ impl<'g> Ctx<'g> {
     pub fn loose_eq(&'g self, a: V<'g>, b: V<'g>) -> R<'g, bool> {
         Ok(match (a, b) {
             _ if a.nullish() || b.nullish() => a.nullish() && b.nullish(),
-            (V::Num(_), V::Num(_)) | (V::Str(_), V::Str(_)) | (V::Bool(_), V::Bool(_)) => {
+            (V::Big(x), V::Str(s)) | (V::Str(s), V::Big(x)) => {
+                crate::bigint::parse(&s.utf8()).is_some_and(|s| s == x.n)
+            }
+            (V::Big(x), V::Num(n)) | (V::Num(n), V::Big(x)) => {
+                crate::bigint::order(&x.n, n).is_some_and(|o| o.is_eq())
+            }
+            (V::Big(x), V::Bool(t)) | (V::Bool(t), V::Big(x)) => {
+                x.n == num_bigint::BigInt::from(u8::from(t))
+            }
+            (V::Num(_), V::Num(_))
+            | (V::Str(_), V::Str(_))
+            | (V::Bool(_), V::Bool(_))
+            | (V::Big(_), V::Big(_)) => {
                 a.strict_eq(b)
             }
             (V::Obj(_), V::Obj(_)) | (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
@@ -179,7 +213,22 @@ impl<'g> Ctx<'g> {
                 _ => o.is_ge(),
             });
         }
-        Ok(num(self.to_num(a)?, self.to_num(b)?))
+        let test = |o: std::cmp::Ordering| match op {
+            0 => o.is_lt(),
+            1 => o.is_le(),
+            2 => o.is_gt(),
+            _ => o.is_ge(),
+        };
+        let big = |s: &JsStr| crate::bigint::parse(&s.utf8());
+        let order = match (a, b) {
+            (V::Big(a), V::Big(b)) => Some(a.n.cmp(&b.n)),
+            (V::Big(a), V::Str(b)) => big(b).map(|b| a.n.cmp(&b)),
+            (V::Str(a), V::Big(b)) => big(a).map(|a| a.cmp(&b.n)),
+            (V::Big(a), b) => crate::bigint::order(&a.n, self.to_num(b)?),
+            (a, V::Big(b)) => crate::bigint::order(&b.n, self.to_num(a)?).map(|o| o.reverse()),
+            (a, b) => return Ok(num(self.to_num(a)?, self.to_num(b)?)),
+        };
+        Ok(order.is_some_and(test))
     }
 
     pub fn type_of(&'g self, v: V<'g>) -> &'static str {
@@ -190,6 +239,7 @@ impl<'g> Ctx<'g> {
             V::Num(_) => "number",
             V::Str(_) => "string",
             V::Sym(_) => "symbol",
+            V::Big(_) => "bigint",
             V::Obj(o) => match &o.kind {
                 Kind::Func(_) => "function",
                 Kind::Proxy(t, _) => self.type_of(V::Obj(t)),
@@ -227,14 +277,14 @@ impl<'g> Ctx<'g> {
         let V::Obj(o) = v else {
             return self.type_error("Cannot use 'in' operator to search for a name in a primitive");
         };
-        let a = self.to_key(k)?;
+        let a = self.property_key(k)?;
         self.has(o, a)
     }
 
     pub fn delete_key(&'g self, v: V<'g>, k: V<'g>) -> R<'g, bool> {
         match v {
             V::Obj(o) => {
-                let a = self.to_key(k)?;
+                let a = self.property_key(k)?;
                 self.delete(o, a)
             }
             _ => Ok(true),
@@ -298,6 +348,7 @@ impl<'g> Ctx<'g> {
             IterState::Array(o, i, what) => {
                 let x = match &o.kind {
                     Kind::Array(a) => a.borrow().get(*i).copied(),
+                    Kind::Typed(v) => v.get(self, *i),
                     #[cfg(feature = "dom")]
                     Kind::Host(h) => self.host_index(h, *i as f64),
                     _ => None,
@@ -340,6 +391,8 @@ impl<'g> Ctx<'g> {
                     return self.type_error("Iterator result is not an object");
                 }
                 if self.get_atom(r, self.names.done)?.truthy() {
+                    // Nothing is left to close.
+                    *it = IterState::List(Vec::new(), 0);
                     return Ok(None);
                 }
                 Some(self.get_atom(r, self.names.value)?)
@@ -373,8 +426,34 @@ impl<'g> Ctx<'g> {
         Ok(())
     }
 
+    /// Closes after an exception, which stays the one on its way.
+    pub fn close_thrown(&'g self, it: &IterState<'g>) {
+        let e = self.caught();
+        if self.close(it).is_err() {
+            self.caught();
+        }
+        self.exc.set(e);
+    }
+
+    pub fn close_thrown_object(&'g self, v: V<'g>) {
+        let e = self.caught();
+        if self.close_object(v).is_err() {
+            self.caught();
+        }
+        self.exc.set(e);
+    }
+
+    /// Calls `return` of an async iterator; what to wait for.
+    pub fn iter_return(&'g self, it: V<'g>) -> R<'g, Option<V<'g>>> {
+        let f = self.get_named(it, "return")?;
+        if f.nullish() {
+            return Ok(None);
+        }
+        self.call(f, it, &[]).map(Some)
+    }
+
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::Iterator, Kind::Iter(RefCell::new(s))))
+        V::Obj(self.alloc(P::Iterator, Kind::Iter(Box::new(RefCell::new(s)))))
     }
 
     /// Steps an iteration that an async function keeps in the heap.
@@ -489,6 +568,10 @@ impl<'g> Ctx<'g> {
 
     /// A short text of a value for messages.
     pub fn show(&'g self, v: V<'g>) -> String {
+        self.show_in(v, 0)
+    }
+
+    fn show_in(&'g self, v: V<'g>, depth: u8) -> String {
         match v {
             V::Undef | V::Empty | V::Cell(_) => "undefined".into(),
             V::Null => "null".into(),
@@ -496,13 +579,15 @@ impl<'g> Ctx<'g> {
             V::Num(n) => crate::text::number(n),
             V::Str(s) => s.utf8().into_owned(),
             V::Sym(a) => self.atom_name(a),
+            V::Big(b) => b.n.to_string(),
             V::Obj(o) => match &o.kind {
                 Kind::Func(Func { info, .. }) => format!("function {}", info.name),
+                Kind::Array(_) if depth > 2 => "...".into(),
                 Kind::Array(a) => {
                     let items: Vec<V<'g>> = a.borrow().iter().take(20).copied().collect();
                     items
                         .into_iter()
-                        .map(|v| self.show(v))
+                        .map(|v| self.show_in(v, depth + 1))
                         .collect::<Vec<_>>()
                         .join(",")
                 }

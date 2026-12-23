@@ -3,6 +3,7 @@
 use crate::heap::{Pools, Tracer};
 use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots};
 use crate::value::*;
+use std::collections::HashSet;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -78,12 +79,17 @@ pub enum P {
     Generator,
     AsyncGenerator,
     Bytes,
+    BigInt,
+    ArrayBuffer,
+    DataView,
+    WeakRef,
+    FinalizationRegistry,
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 23;
+const BUILTINS: usize = 28;
 /// Powers of two, so that a masked number needs no check.
-const PROTOS: usize = 64;
+const PROTOS: usize = 128;
 const MODULES: usize = 1024;
 
 impl P {
@@ -114,6 +120,11 @@ impl P {
             P::Generator => 20,
             P::AsyncGenerator => 21,
             P::Bytes => 22,
+            P::BigInt => 23,
+            P::ArrayBuffer => 24,
+            P::DataView => 25,
+            P::WeakRef => 26,
+            P::FinalizationRegistry => 27,
         }
     }
 }
@@ -140,6 +151,16 @@ struct Interner {
     names: Vec<(&'static str, u32)>,
     map: FastMap<&'static str, u32>,
 }
+/// A name of a realm.
+struct Made<'g> {
+    text: Box<str>,
+    /// The string, while something holds it.
+    string: Option<&'g JsStr>,
+    index: u32,
+    /// Was asked for by something that may keep the number.
+    pinned: bool,
+}
+
 /// Names of properties, the same in every realm and never freed: generated
 /// code keeps their numbers in statics.
 static INTERNER: Mutex<Option<Interner>> = Mutex::new(None);
@@ -175,6 +196,12 @@ fn intern_name(name: &str) -> (u32, &'static str) {
     i.names.push((name, index_of(name)));
     i.map.insert(name, a);
     (a, name)
+}
+
+/// The number of a name that every realm has, if it is one.
+fn interned(name: &str) -> Option<u32> {
+    let guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|i| i.map.get(name).copied())
 }
 
 /// A name in generated code.
@@ -249,11 +276,16 @@ pub struct Ctx<'g> {
     pub(crate) shared: Box<[Cell<Seen>]>,
     /// By `P::at`, which is below `PROTOS`.
     protos: Box<[Cell<Option<&'g Obj<'g>>>; PROTOS]>,
+    /// The prototype of each type of typed array.
+    pub(crate) typed_protos: [Cell<Option<&'g Obj<'g>>>; crate::buffer::KINDS],
     roots: Box<[Cell<Option<&'g Shape<'g>>>; PROTOS]>,
     by_proto: RefCell<FastMap<usize, &'g Shape<'g>>>,
     none: OnceCell<&'g Shape<'g>>,
     atoms: RefCell<Vec<(Option<&'g JsStr>, u32)>>,
-    dynamic: RefCell<FastMap<HashKey<'g>, u32>>,
+    /// Names made while running, by number and by text.
+    made: RefCell<FastMap<u32, Made<'g>>>,
+    dynamic: RefCell<FastMap<Box<str>, u32>>,
+    next_made: Cell<u32>,
     symbols: RefCell<Vec<String>>,
     registry: RefCell<FastMap<String, Atom>>,
     units: RefCell<Vec<Option<&'g JsStr>>>,
@@ -263,6 +295,8 @@ pub struct Ctx<'g> {
     /// an object each time it runs.
     pub(crate) patterns: RefCell<FastMap<String, std::rc::Rc<regress::Regex>>>,
     pub exc: Cell<V<'g>>,
+    /// Arrays that are being joined.
+    pub(crate) joining: RefCell<Vec<&'g Obj<'g>>>,
     global: Cell<Option<&'g Obj<'g>>>,
     pub modules: RefCell<Vec<&'g Module<'g>>>,
     /// The same by number, for compiled functions.
@@ -271,8 +305,7 @@ pub struct Ctx<'g> {
     pub rejected: RefCell<Vec<&'g Obj<'g>>>,
     pub console: RefCell<Vec<String>>,
     pub new_target: Cell<V<'g>>,
-    depth: Cell<u32>,
-    /// The address the stack of a task must stay above.
+    /// The address the stack of a task must stay above; set by `Vm::enter`.
     floor: Cell<usize>,
     /// Live objects after the last collection.
     pub live: Cell<usize>,
@@ -280,11 +313,8 @@ pub struct Ctx<'g> {
     pub dom: OnceCell<Box<crate::dom::Dom<'g>>>,
 }
 
-/// Compiled functions call each other on the stack of the thread.
-const MAX_DEPTH: u32 = 2500;
-/// What a task may use of the stack of its thread, which is 1 MiB for the main
-/// thread on Windows and 2 MiB or more elsewhere. A function called directly is
-/// not counted by `MAX_DEPTH`, and running off the stack ends the program.
+/// What a task may use of the stack of its thread at most, which is 1 MiB for
+/// the main thread on Windows and 2 MiB or more elsewhere.
 const STACK: usize = if cfg!(windows) { 600 } else { 1536 } * 1024;
 
 impl<'g> Ctx<'g> {
@@ -311,11 +341,14 @@ impl<'g> Ctx<'g> {
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
             protos: Box::new([const { Cell::new(None) }; PROTOS]),
+            typed_protos: Default::default(),
             roots: Box::new([const { Cell::new(None) }; PROTOS]),
             by_proto: RefCell::default(),
             none: OnceCell::new(),
             atoms: RefCell::default(),
+            made: RefCell::default(),
             dynamic: RefCell::default(),
+            next_made: Cell::new(0),
             symbols: RefCell::new(
                 [
                     "iterator",
@@ -332,6 +365,7 @@ impl<'g> Ctx<'g> {
             known: RefCell::default(),
             patterns: RefCell::default(),
             exc: Cell::default(),
+            joining: RefCell::default(),
             global: Cell::new(None),
             modules: RefCell::default(),
             by_id: Box::new([const { Cell::new(None) }; MODULES]),
@@ -339,7 +373,6 @@ impl<'g> Ctx<'g> {
             rejected: RefCell::default(),
             console: RefCell::default(),
             new_target: Cell::default(),
-            depth: Cell::new(0),
             floor: Cell::new(0),
             live: Cell::new(0),
             #[cfg(feature = "dom")]
@@ -379,6 +412,10 @@ impl<'g> Ctx<'g> {
 
     pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
         self.protos
+            .iter()
+            .filter_map(Cell::get)
+            .for_each(|o| t.obj(o));
+        self.typed_protos
             .iter()
             .filter_map(Cell::get)
             .for_each(|o| t.obj(o));
@@ -457,11 +494,42 @@ impl<'g> Ctx<'g> {
 
     pub(crate) fn sweep_shapes(&self) {
         self.by_proto.borrow_mut().retain(|_, s| s.mark.get());
-        // Strings that got an atom while running are weak here.
-        self.dynamic
-            .borrow_mut()
-            .retain(|k, _| matches!(k.0, V::Str(s) if s.mark.get()));
         self.pools.shapes.each(|s| s.sweep_next());
+        self.sweep_names();
+    }
+
+    /// Forgets the names no object has any more.
+    fn sweep_names(&self) {
+        let mut made = self.made.borrow_mut();
+        if made.is_empty() {
+            return;
+        }
+        let mut used = HashSet::<u32, FastBuild>::default();
+        self.pools.shapes.each(|s| {
+            if s.mark.get() {
+                s.each_name(|a| {
+                    if a.0 & Atom::DYNAMIC != 0 {
+                        used.insert(a.0);
+                    }
+                });
+            }
+        });
+        let mut dynamic = self.dynamic.borrow_mut();
+        made.retain(|id, m| {
+            if m.string.is_some_and(|s| !s.mark.get()) {
+                m.string = None;
+            }
+            let keep = m.pinned || used.contains(id);
+            if !keep {
+                dynamic.remove(&m.text);
+            }
+            keep
+        });
+    }
+
+    /// How many names made while running the realm has.
+    pub fn made_names(&self) -> usize {
+        self.made.borrow().len()
     }
 
     pub(crate) fn collected(&self) {
@@ -479,12 +547,59 @@ impl<'g> Ctx<'g> {
         if let Some(a) = self.known.borrow().get(name) {
             return Atom(*a);
         }
+        if let Some(a) = self.dynamic.borrow().get(name) {
+            if let Some(m) = self.made.borrow_mut().get_mut(a) {
+                m.pinned = true;
+            }
+            return Atom(*a);
+        }
         let (a, name) = intern_name(name);
         self.known.borrow_mut().insert(name, a);
         Atom(a)
     }
 
+    /// The name of a property that may be gone again, so a new one is not kept
+    /// for ever.
+    fn made_atom(&'g self, name: &str) -> Atom {
+        if let Some(a) = self.known.borrow().get(name) {
+            return Atom(*a);
+        }
+        if let Some(a) = self.dynamic.borrow().get(name) {
+            return Atom(*a);
+        }
+        if interned(name).is_some() {
+            return self.atom(name);
+        }
+        let n = self.next_made.get();
+        assert!(n < Atom::DYNAMIC, "names of one realm");
+        self.next_made.set(n + 1);
+        let id = Atom::DYNAMIC | n;
+        self.dynamic.borrow_mut().insert(name.into(), id);
+        self.made.borrow_mut().insert(
+            id,
+            Made {
+                text: name.into(),
+                string: None,
+                index: index_of(name),
+                pinned: false,
+            },
+        );
+        Atom(id)
+    }
+
     fn atom_entry(&'g self, a: Atom) -> (Option<&'g JsStr>, u32) {
+        if a.0 & Atom::DYNAMIC != 0 {
+            let mut made = self.made.borrow_mut();
+            let Some(m) = made.get_mut(&a.0) else {
+                return (None, NO_INDEX);
+            };
+            let s = *m.string.get_or_insert_with(|| {
+                let s = self.pools.strs.alloc(JsStr::new(crate::text::text(&m.text)));
+                s.atom.set(a.0);
+                s
+            });
+            return (Some(s), m.index);
+        }
         let i = a.0 as usize;
         if let Some(e) = self.atoms.borrow().get(i)
             && e.0.is_some()
@@ -539,27 +654,41 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn index_atom(&'g self, i: usize) -> Atom {
-        self.atom(&i.to_string())
+        self.made_atom(&i.to_string())
     }
 
+    /// The name a string has. The caller may keep it.
     pub fn str_atom(&'g self, s: &'g JsStr) -> Atom {
-        if s.atom.get() != 0 {
-            return Atom(s.atom.get());
+        let a = s.atom.get();
+        if a != 0 && a & Atom::DYNAMIC == 0 {
+            return Atom(a);
         }
-        let known = self.dynamic.borrow().get(&HashKey(V::Str(s))).copied();
-        let a = known.unwrap_or_else(|| {
-            let a = intern(&s.utf8());
-            self.dynamic.borrow_mut().insert(HashKey(V::Str(s)), a);
-            a
-        });
-        s.atom.set(a);
-        Atom(a)
+        let a = self.atom(&s.utf8());
+        s.atom.set(a.0);
+        a
+    }
+
+    /// The name for reading or writing a property: kept as long as an object
+    /// has it.
+    pub fn key_atom(&'g self, s: &'g JsStr) -> Atom {
+        let a = s.atom.get();
+        if a != 0 && (a & Atom::DYNAMIC == 0 || self.made.borrow().contains_key(&a)) {
+            return Atom(a);
+        }
+        let a = self.made_atom(&s.utf8());
+        s.atom.set(a.0);
+        a
     }
 
     pub fn symbol(&'g self, name: String, private: bool) -> Atom {
         let mut all = self.symbols.borrow_mut();
         all.push(name);
         Atom(Atom::SYMBOL | if private { Atom::PRIVATE } else { 0 } | (all.len() as u32 - 1))
+    }
+
+    /// Whether the symbol came from `Symbol.for`.
+    pub(crate) fn is_registered(&self, a: Atom) -> bool {
+        self.registry.borrow().values().any(|r| *r == a)
     }
 
     pub fn symbol_for(&'g self, name: String) -> Atom {
@@ -722,13 +851,7 @@ impl<'g> Ctx<'g> {
         env: &[V<'g>],
         proto: &'g Obj<'g>,
     ) -> &'g Obj<'g> {
-        let kind = Kind::Func(Func {
-            info,
-            env: smallvec::SmallVec::from_slice(env),
-            home: Cell::new(None),
-            fields: Cell::new(None),
-            name: Cell::new(None),
-        });
+        let kind = Kind::Func(Func::new(info, env));
         if std::ptr::eq(proto, self.proto(P::Function)) {
             self.alloc(P::Function, kind)
         } else {
@@ -760,7 +883,7 @@ impl<'g> Ctx<'g> {
         self.add(f, self.names.prototype, V::Obj(proto), 0);
         self.define(proto, self.names.constructor, V::Obj(f), HIDDEN);
         if let Some(func) = f.func() {
-            func.home.set(Some(proto));
+            func.extra().home.set(Some(proto));
         }
         Ok((V::Obj(f), V::Obj(proto)))
     }
@@ -771,11 +894,11 @@ impl<'g> Ctx<'g> {
             return;
         };
         if let Some(func) = o.func() {
-            func.home.set(Some(home));
+            func.extra().home.set(Some(home));
             if func.info.name.is_empty()
                 && let V::Str(s) = self.atom_value(a)
             {
-                func.name.set(Some(s));
+                func.extra().name.set(Some(s));
             }
         }
         match kind {
@@ -792,9 +915,9 @@ impl<'g> Ctx<'g> {
     pub fn set_fields(&'g self, class: V<'g>, f: V<'g>) {
         if let (Some(c), Some(f)) = (class.obj().and_then(|c| c.func()), f.obj()) {
             if let Some(func) = f.func() {
-                func.home.set(c.home.get());
+                func.extra().home.set(c.home());
             }
-            c.fields.set(Some(f));
+            c.extra().fields.set(Some(f));
         }
     }
 
@@ -809,14 +932,12 @@ impl<'g> Ctx<'g> {
                         func.info.name
                     ));
                 }
-                if func.info.kind == FnKind::Ctor {
-                    // Called, not constructed: a constructor that ran before
-                    // may have left its `new.target`.
-                    self.new_target.set(V::Undef);
-                }
+                // Not a `new`, whatever one before left behind.
+                self.new_target.set(V::Undef);
                 return self.run(func, this, args);
             }
             if let Kind::Proxy(target, handler) = &o.kind {
+                self.check_stack()?;
                 let trap = self.get_named(V::Obj(handler), "apply")?;
                 if trap.nullish() {
                     return self.call(V::Obj(target), this, args);
@@ -829,36 +950,37 @@ impl<'g> Ctx<'g> {
         self.type_error(&format!("{what} is not a function"))
     }
 
-    /// Counts the stack from here, at the start of a task.
+    /// Counts the stack from here, at the start of a task, and never past the
+    /// end of the stack the thread has.
     #[inline(never)]
     pub(crate) fn start_stack(&self) {
         let here = 0u8;
-        let at = std::hint::black_box(&here) as *const u8 as usize;
-        self.floor.set(at.saturating_sub(STACK));
+        let at = std::ptr::from_ref(std::hint::black_box(&here)).addr();
+        let end = crate::heap::stack_floor();
+        self.floor.set(at.saturating_sub(STACK).max(end));
     }
 
-    /// Throws what an engine throws for endless recursion. Compiled functions
-    /// that can be called directly start with it.
+    /// Throws what an engine throws for endless recursion. Everything that may
+    /// recurse without end calls it: calls through values, compiled functions
+    /// that can be called directly, and built-ins that walk values.
     #[inline]
     pub fn check_stack(&'g self) -> R<'g, ()> {
         let here = 0u8;
-        if (std::hint::black_box(&here) as *const u8 as usize) < self.floor.get() {
-            self.range_error("Maximum call stack size exceeded")?;
+        if std::ptr::from_ref(std::hint::black_box(&here)).addr() < self.floor.get() {
+            return self.overflow();
         }
         Ok(())
     }
 
+    #[cold]
+    fn overflow(&'g self) -> R<'g, ()> {
+        self.range_error("Maximum call stack size exceeded")
+    }
+
     #[inline]
     fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
-        let d = self.depth.get();
-        if d > MAX_DEPTH {
-            return self.range_error("Maximum call stack size exceeded");
-        }
         self.check_stack()?;
-        self.depth.set(d + 1);
-        let r = (func.info.code)(self, &func.env, this, args);
-        self.depth.set(d);
-        r
+        (func.info.code)(self, &func.env, this, args)
     }
 
     /// `v.name(args)`.
@@ -870,6 +992,12 @@ impl<'g> Ctx<'g> {
         args: &[V<'g>],
     ) -> R<'g> {
         let f = self.get(v, a, ic)?;
+        self.invoke(f, v, a, args)
+    }
+
+    /// Calls `f`, which was read as `v.name`.
+    #[inline]
+    pub fn invoke(&'g self, f: V<'g>, v: V<'g>, a: Atom, args: &[V<'g>]) -> R<'g> {
         if let V::Obj(Obj {
             kind: Kind::Func(func),
             ..
@@ -879,6 +1007,7 @@ impl<'g> Ctx<'g> {
                 FnKind::Class | FnKind::Derived | FnKind::Ctor
             )
         {
+            self.new_target.set(V::Undef);
             return self.run(func, v, args);
         }
         if f.obj().is_none() {
@@ -919,6 +1048,7 @@ impl<'g> Ctx<'g> {
             return self.type_error(&format!("{what} is not a constructor"));
         };
         if let Kind::Proxy(t, _) = &o.kind {
+            self.check_stack()?;
             return self.construct_as(V::Obj(t), args, target);
         }
         let Some(func) = o.func() else {
@@ -945,18 +1075,22 @@ impl<'g> Ctx<'g> {
                 };
                 self.init_fields(o, V::Obj(this))?;
                 self.new_target.set(target);
-                let r = self.run(func, V::Obj(this), args)?;
+                let r = self.run(func, V::Obj(this), args);
+                self.new_target.set(V::Undef);
+                let r = r?;
                 Ok(if r.obj().is_some() { r } else { V::Obj(this) })
             }
             FnKind::Derived => {
                 self.new_target.set(target);
-                self.run(func, V::Empty, args)
+                let r = self.run(func, V::Empty, args);
+                self.new_target.set(V::Undef);
+                r
             }
         }
     }
 
     fn init_fields(&'g self, class: &'g Obj<'g>, this: V<'g>) -> R<'g, ()> {
-        if let Some(f) = class.func().and_then(|c| c.fields.get()) {
+        if let Some(f) = class.func().and_then(|c| c.fields()) {
             self.call(V::Obj(f), this, &[])?;
         }
         Ok(())
@@ -1028,6 +1162,15 @@ impl<'g> Ctx<'g> {
         ))
     }
 
+    /// A variable that is read before its declaration may have run.
+    #[inline]
+    pub fn ready(&'g self, v: V<'g>) -> R<'g> {
+        match v {
+            V::Empty => self.unready(),
+            v => Ok(v),
+        }
+    }
+
     /// The exception on its way, which ends here.
     pub fn caught(&'g self) -> V<'g> {
         self.exc.replace(V::Undef)
@@ -1090,7 +1233,9 @@ impl<'g> Ctx<'g> {
             return;
         }
         for (n, l) in info.names.iter().zip(info.lits) {
-            l.0.store(intern(n), Relaxed);
+            let a = intern(n);
+            l.0.store(a, Relaxed);
+            self.settle_name(n, Atom(a));
         }
         let m = Module {
             info,
@@ -1121,6 +1266,17 @@ impl<'g> Ctx<'g> {
         for d in info.deps {
             self.register(d);
         }
+    }
+
+    /// A name of compiled code that the realm already made while running:
+    /// the objects that have it change to the number the code has.
+    fn settle_name(&'g self, name: &str, a: Atom) {
+        let Some(old) = self.dynamic.borrow_mut().remove(name) else {
+            return;
+        };
+        self.made.borrow_mut().remove(&old);
+        self.pools.shapes.each(|s| s.rename(Atom(old), a));
+        self.epoch.set(self.epoch.get().wrapping_add(1));
     }
 
     #[inline]

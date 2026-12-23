@@ -93,7 +93,7 @@ impl<T> Pool<T> {
         self.len() == 0
     }
 
-    pub(crate) fn each(&self, f: impl Fn(&T)) {
+    pub(crate) fn each(&self, mut f: impl FnMut(&T)) {
         for s in self
             .chunks
             .borrow()
@@ -174,6 +174,7 @@ impl<'g> Tracer<'g> {
         match v {
             V::Obj(o) => self.obj(o),
             V::Str(s) => s.mark.set(true),
+            V::Big(b) => b.mark.set(true),
             V::Cell(c) => self.cell(c),
             _ => {}
         }
@@ -211,7 +212,8 @@ impl<'g> Tracer<'g> {
 
     pub fn drain(&mut self) {
         while let Some(o) = self.gray.pop() {
-            if matches!(o.kind, crate::object::Kind::Weak(_)) {
+            use crate::object::Kind;
+            if matches!(o.kind, Kind::Weak(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
                 self.weak.push(o);
             }
             o.trace(self);
@@ -263,12 +265,13 @@ impl Vm {
             }
         }
         for m in &t.weak {
-            m.sweep_weak();
+            m.sweep_weak(cx);
         }
         cx.sweep_host();
         cx.sweep_shapes();
         cx.pools.objs.sweep();
         cx.pools.strs.sweep();
+        cx.pools.bigs.sweep();
         cx.pools.cells.sweep();
         cx.pools.shapes.sweep();
         cx.collected();
@@ -288,10 +291,130 @@ impl Drop for Vm {
     }
 }
 
+/// The lowest address calls may take the stack of this thread to, so that
+/// endless recursion throws instead of ending the process.
+pub(crate) fn stack_floor() -> usize {
+    thread_local!(static FLOOR: usize = {
+        match stack_bounds() {
+            // Kept for what runs below the last check: the error that is
+            // thrown, built-ins and the host.
+            Some((low, size)) => low + (size / 4).min(256 * 1024),
+            None => 0,
+        }
+    });
+    FLOOR.with(|f| *f)
+}
+
+/// The lowest address of the stack of this thread and its size.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn stack_bounds() -> Option<(usize, usize)> {
+    // SAFETY: the attributes are filled by the first call before they are
+    // read, the out parameters are live locals and they are destroyed once.
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+            return None;
+        }
+        let (mut low, mut size) = (std::ptr::null_mut(), 0);
+        let ok = libc::pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
+        libc::pthread_attr_destroy(&mut attr);
+        ok.then_some((low.addr(), size))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn stack_bounds() -> Option<(usize, usize)> {
+    // SAFETY: both only read what the running thread has.
+    let (top, size) = unsafe {
+        let me = libc::pthread_self();
+        (
+            libc::pthread_get_stackaddr_np(me),
+            libc::pthread_get_stacksize_np(me),
+        )
+    };
+    Some((top.addr().checked_sub(size)?, size))
+}
+
+#[cfg(windows)]
+fn stack_bounds() -> Option<(usize, usize)> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: two live locals to write to.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    Some((low, high.checked_sub(low)?))
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+fn stack_bounds() -> Option<(usize, usize)> {
+    None
+}
+
+/// Seconds the zone of the machine is ahead of UTC, `t` seconds after 1970.
+#[cfg(unix)]
+pub(crate) fn local_offset_seconds(t: i64) -> i32 {
+    // SAFETY: a time and a result of the types the function asks for.
+    unsafe {
+        let t = t as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i32
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn local_offset_seconds(t: i64) -> i32 {
+    /// `SYSTEMTIME`: year, month, day of week, day, hour, minute, second, ms.
+    type Time = [u16; 8];
+    /// Seconds from 1601, which a `FILETIME` counts from, to 1970.
+    const EPOCH: i64 = 11_644_473_600;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const u64, system: *mut Time) -> i32;
+        fn SystemTimeToFileTime(system: *const Time, file: *mut u64) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const u8,
+            utc: *const Time,
+            local: *mut Time,
+        ) -> i32;
+    }
+    // Times before 1601 get the zone as it was then.
+    let t = t.clamp(-EPOCH, 253_000_000_000);
+    let file = ((t + EPOCH) as u64) * 10_000_000;
+    let (mut utc, mut local, mut back) = (Time::default(), Time::default(), 0u64);
+    // SAFETY: live locals of the layouts the functions read and write; no
+    // zone means the one of the machine.
+    let ok = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut back) != 0
+    };
+    if !ok {
+        return 0;
+    }
+    (back as i64 / 10_000_000 - EPOCH - t) as i32
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn local_offset_seconds(_: i64) -> i32 {
+    0
+}
+
 #[derive(Default)]
 pub struct Pools<'g> {
     pub objs: Pool<Obj<'g>>,
     pub strs: Pool<JsStr>,
+    pub bigs: Pool<crate::bigint::JsBig>,
     pub cells: Pool<VarCell<'g>>,
     pub shapes: Pool<Shape<'g>>,
     /// Never swept.

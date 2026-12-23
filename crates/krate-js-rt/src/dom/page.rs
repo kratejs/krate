@@ -23,6 +23,8 @@ impl<'g> Ctx<'g> {
             exact: RefCell::default(),
         }));
         web::install(self);
+        // Their names are made before the scripts make any of their own.
+        modules.iter().for_each(|m| self.register(m));
         self.set_global("document", node(self, host(self).document()));
     }
 

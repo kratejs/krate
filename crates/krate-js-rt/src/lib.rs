@@ -5,8 +5,11 @@
 //! inline caches (`object`). Async functions and generators are Rust futures
 //! whose variables live in the heap (`co`).
 
+pub mod bigint;
+pub mod buffer;
 pub mod builtins;
 pub mod co;
+mod date;
 #[cfg(feature = "doc")]
 pub mod doc_host;
 #[cfg(feature = "dom")]
@@ -20,6 +23,7 @@ pub mod promise;
 pub mod rt;
 pub mod text;
 pub mod value;
+pub mod weak;
 #[cfg(feature = "web-parts")]
 pub mod web_parts;
 

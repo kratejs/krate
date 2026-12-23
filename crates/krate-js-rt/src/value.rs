@@ -13,6 +13,9 @@ impl Atom {
     pub const SYMBOL: u32 = 1 << 31;
     /// Names of private members, which no reflection shows.
     pub const PRIVATE: u32 = 1 << 30;
+    /// A name first seen as the key of a property while running: it belongs
+    /// to its realm and is freed when no object has it.
+    pub const DYNAMIC: u32 = 1 << 29;
     pub fn is_symbol(self) -> bool {
         self.0 & Self::SYMBOL != 0
     }
@@ -32,6 +35,7 @@ pub enum V<'g> {
     Num(f64),
     Str(&'g JsStr),
     Sym(Atom),
+    Big(&'g crate::bigint::JsBig),
     Obj(&'g Obj<'g>),
     /// A captured variable, only in the environment of a function.
     Cell(&'g VarCell<'g>),
@@ -205,6 +209,7 @@ impl<'g> V<'g> {
             V::Bool(b) => b,
             V::Num(n) => n != 0.0 && !n.is_nan(),
             V::Str(s) => !s.is_empty(),
+            V::Big(b) => b.n != num_bigint::BigInt::ZERO,
             V::Sym(_) | V::Obj(_) => true,
         }
     }
@@ -233,6 +238,7 @@ impl<'g> V<'g> {
         match (self, other) {
             (V::Num(a), V::Num(b)) => a == b,
             (V::Str(a), V::Str(b)) => a.same(b),
+            (V::Big(a), V::Big(b)) => a.n == b.n,
             (V::Obj(a), V::Obj(b)) => std::ptr::eq(a, b),
             (V::Bool(a), V::Bool(b)) => a == b,
             (V::Sym(a), V::Sym(b)) => a == b,
@@ -289,6 +295,7 @@ impl std::hash::Hash for HashKey<'_> {
                 Text::Wide(t) => t.iter().for_each(|u| h.write_u16(*u)),
             },
             V::Obj(o) => h.write_usize(std::ptr::from_ref(o) as usize),
+            V::Big(b) => std::hash::Hash::hash(&b.n, h),
             V::Sym(a) => h.write_u32(a.0),
             V::Bool(b) => h.write_u8(b as u8),
             V::Null => h.write_u8(2),

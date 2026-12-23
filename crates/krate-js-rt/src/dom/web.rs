@@ -6,7 +6,6 @@
 //! its own object here, not a number.
 
 use super::*;
-use crate::object::Elem;
 
 /// Functions of the parts that the runtime calls.
 #[derive(Default)]
@@ -54,17 +53,14 @@ fn some<'g>(cx: Cx<'g>, all: Vec<f64>, count: usize) -> V<'g> {
 }
 
 fn bytes<'g>(cx: Cx<'g>, all: &[u8]) -> V<'g> {
-    let all = all.iter().map(|b| f64::from(*b)).collect();
-    V::Obj(cx.alloc(P::Bytes, Kind::Typed(Elem::U8, RefCell::new(all))))
+    cx.bytes(all.to_vec())
 }
 
+/// The bytes of a buffer or a view, and of anything else its text.
 fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
-    Ok(match v {
-        V::Obj(Obj {
-            kind: Kind::Typed(_, all),
-            ..
-        }) => all.borrow().iter().map(|n| *n as u8).collect(),
-        v => cx.to_string(v)?.into_bytes(),
+    Ok(match cx.read_bytes(v) {
+        Some(all) => all,
+        None => cx.to_string(v)?.into_bytes(),
     })
 }
 

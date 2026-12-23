@@ -198,6 +198,7 @@ impl<'g> Ctx<'g> {
         args: &[V<'g>],
         body: Body,
     ) -> R<'g> {
+        self.check_stack()?;
         let o = self.co(Is::Async, P::Object, slots, env, this, args, body);
         let p = self.promise();
         if let Kind::Co(co) = &o.kind {

@@ -24,6 +24,10 @@ doc = ["dom", "dep:krate-doc", "dep:blitz-dom", "dep:url"]
 regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
 # Captured variables inside their function; the style engine has it.
 smallvec = "1"
+# `String.prototype.normalize`.
+unicode-normalization = "0.1"
+# `BigInt`.
+num-bigint = "0.4"
 krate-logic-abi = { workspace = true, optional = true }
 krate-doc = { workspace = true, optional = true }
 blitz-dom = { version = "=0.3.0-beta.6", default-features = false, optional = true }
@@ -31,6 +35,10 @@ url = { version = "2", optional = true }
 
 [build-dependencies]
 krate-native-logic = { path = "../krate-native-logic", optional = true }
+
+# The bounds of the stack, so that endless recursion throws.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 krate-doc.workspace = true

@@ -3,8 +3,7 @@
 use crate::heap::{Trace, Tracer};
 use crate::rt::{Cx, FnInfo};
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
-use smallvec::SmallVec;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const INLINE: usize = 3;
@@ -15,7 +14,9 @@ const INLINE: usize = 3;
 pub struct Slots<'g> {
     first: [Cell<V<'g>>; INLINE],
     len: Cell<u32>,
-    more: RefCell<Vec<V<'g>>>,
+    /// Made when an object gets more than the first.
+    #[allow(clippy::box_collection)]
+    more: OnceCell<Box<RefCell<Vec<V<'g>>>>>,
 }
 
 impl<'g> Slots<'g> {
@@ -30,9 +31,12 @@ impl<'g> Slots<'g> {
         if let Some(rest) = values.get(INLINE..)
             && !rest.is_empty()
         {
-            *s.more.borrow_mut() = rest.to_vec();
+            *s.more().borrow_mut() = rest.to_vec();
         }
         s
+    }
+    fn more(&self) -> &RefCell<Vec<V<'g>>> {
+        self.more.get_or_init(Box::default)
     }
     #[inline]
     pub fn get(&self, i: usize) -> V<'g> {
@@ -40,9 +44,8 @@ impl<'g> Slots<'g> {
             Some(c) => c.get(),
             None => self
                 .more
-                .borrow()
-                .get(i - INLINE)
-                .copied()
+                .get()
+                .and_then(|m| m.borrow().get(i - INLINE).copied())
                 .unwrap_or_default(),
         }
     }
@@ -51,7 +54,7 @@ impl<'g> Slots<'g> {
         match self.first.get(i) {
             Some(c) => c.set(v),
             None => {
-                if let Some(x) = self.more.borrow_mut().get_mut(i - INLINE) {
+                if let Some(x) = self.more().borrow_mut().get_mut(i - INLINE) {
                     *x = v;
                 }
             }
@@ -62,7 +65,7 @@ impl<'g> Slots<'g> {
         self.len.set(n as u32 + 1);
         match self.first.get(n) {
             Some(c) => c.set(v),
-            None => self.more.borrow_mut().push(v),
+            None => self.more().borrow_mut().push(v),
         }
     }
     fn remove(&self, i: usize) {
@@ -72,7 +75,7 @@ impl<'g> Slots<'g> {
         }
         self.set(n - 1, V::Undef);
         if n > INLINE {
-            self.more.borrow_mut().pop();
+            self.more().borrow_mut().pop();
         }
         self.len.set(n as u32 - 1);
     }
@@ -155,6 +158,32 @@ impl<'g> Shape<'g> {
         Some((i, props[i].1))
     }
 
+    pub(crate) fn each_name(&self, f: impl FnMut(Atom)) {
+        self.props.borrow().iter().map(|p| p.0).for_each(f);
+    }
+
+    /// Gives the properties named `old` the name `new`.
+    pub(crate) fn rename(&self, old: Atom, new: Atom) {
+        let mut changed = false;
+        for p in self.props.borrow_mut().iter_mut().filter(|p| p.0 == old) {
+            p.0 = new;
+            changed = true;
+        }
+        if let Some(d) = &self.dict {
+            let mut d = d.borrow_mut();
+            if let Some(i) = d.remove(&old) {
+                d.insert(new, i);
+            }
+        }
+        for n in self.next.borrow_mut().iter_mut().filter(|n| n.0 == old) {
+            n.0 = new;
+        }
+        if changed {
+            // The caches of places know shapes by number.
+            self.id.set(next_id());
+        }
+    }
+
     /// Forgets shapes nothing uses. Called while the marks are set.
     pub fn sweep_next(&self) {
         if self.mark.get() {
@@ -163,28 +192,58 @@ impl<'g> Shape<'g> {
     }
 }
 
+/// Up to this many entries a table is searched without an index.
+const SMALL: usize = 8;
+
+/// The entries of a `Map` or `Set`. An empty one takes no memory of its own.
 #[derive(Default)]
-pub struct Table<'g> {
-    index: FastMap<HashKey<'g>, usize>,
+pub struct Table<'g>(Option<Box<Entries<'g>>>);
+
+#[derive(Default)]
+struct Entries<'g> {
     /// Sequence number, key and value, in order of insertion; `None` marks
     /// a removed one.
-    entries: Vec<(u64, Option<(V<'g>, V<'g>)>)>,
+    list: Vec<(u64, Option<(V<'g>, V<'g>)>)>,
+    index: Option<FastMap<HashKey<'g>, usize>>,
+    live: usize,
     seq: u64,
+}
+
+impl<'g> Entries<'g> {
+    fn find(&self, k: V<'g>) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(&HashKey(k)).copied(),
+            None => self
+                .list
+                .iter()
+                .position(|e| e.1.is_some_and(|e| e.0.same_value_zero(k))),
+        }
+    }
+
+    fn reindex(&mut self) {
+        self.index = (self.list.len() > SMALL).then(|| {
+            self.list
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| Some((HashKey(e.1?.0), i)))
+                .collect()
+        });
+    }
 }
 
 impl<'g> Table<'g> {
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.0.as_ref().map_or(0, |t| t.live)
     }
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.len() == 0
     }
     pub fn get(&self, k: V<'g>) -> Option<V<'g>> {
-        let i = *self.index.get(&HashKey(k))?;
-        self.entries[i].1.map(|e| e.1)
+        let t = self.0.as_ref()?;
+        t.list[t.find(k)?].1.map(|e| e.1)
     }
     pub fn has(&self, k: V<'g>) -> bool {
-        self.index.contains_key(&HashKey(k))
+        self.0.as_ref().is_some_and(|t| t.find(k).is_some())
     }
     pub fn set(&mut self, k: V<'g>, v: V<'g>) {
         // -0 is kept as 0, which the sum makes of it.
@@ -192,45 +251,58 @@ impl<'g> Table<'g> {
             V::Num(n) => V::Num(n + 0.0),
             k => k,
         };
-        match self.index.entry(HashKey(k)) {
-            std::collections::hash_map::Entry::Occupied(e) => {
-                self.entries[*e.get()].1 = Some((k, v));
+        let t = self.0.get_or_insert_default();
+        if let Some(i) = t.find(k) {
+            t.list[i].1 = Some((k, v));
+            return;
+        }
+        t.seq += 1;
+        t.list.push((t.seq, Some((k, v))));
+        t.live += 1;
+        match &mut t.index {
+            Some(index) => {
+                index.insert(HashKey(k), t.list.len() - 1);
             }
-            std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(self.entries.len());
-                self.seq += 1;
-                self.entries.push((self.seq, Some((k, v))));
-            }
+            None if t.list.len() > SMALL => t.reindex(),
+            None => {}
         }
     }
     pub fn delete(&mut self, k: V<'g>) -> bool {
-        let Some(i) = self.index.remove(&HashKey(k)) else {
+        let Some(t) = &mut self.0 else {
             return false;
         };
-        self.entries[i].1 = None;
-        if i + 1 == self.entries.len() {
-            self.entries.pop();
-        } else if self.entries.len() > 16 && self.entries.len() > self.index.len() * 2 {
+        let Some(i) = t.find(k) else {
+            return false;
+        };
+        if let Some(index) = &mut t.index {
+            index.remove(&HashKey(k));
+        }
+        t.list[i].1 = None;
+        t.live -= 1;
+        if i + 1 == t.list.len() {
+            t.list.pop();
+        } else if t.list.len() > SMALL && t.list.len() > t.live * 2 {
             // Iterators find their place again by sequence number.
-            self.entries.retain(|e| e.1.is_some());
-            for (i, e) in self.entries.iter().enumerate() {
-                if let Some((k, _)) = e.1 {
-                    self.index.insert(HashKey(k), i);
-                }
-            }
+            t.list.retain(|e| e.1.is_some());
+            t.reindex();
         }
         true
     }
     pub fn clear(&mut self) {
-        self.index.clear();
-        self.entries.clear();
+        // The numbers go on, for iterators that stand in the table.
+        if let Some(t) = &mut self.0 {
+            t.list = Vec::new();
+            t.index = None;
+            t.live = 0;
+        }
     }
     /// The entry after the one with the number `last`, which was at `pos - 1`.
     pub fn after(&self, pos: &mut usize, last: &mut u64) -> Option<(V<'g>, V<'g>)> {
-        if *last != 0 && self.entries.get(pos.wrapping_sub(1)).map(|e| e.0) != Some(*last) {
-            *pos = self.entries.partition_point(|e| e.0 <= *last);
+        let list = &self.0.as_ref()?.list;
+        if *last != 0 && list.get(pos.wrapping_sub(1)).map(|e| e.0) != Some(*last) {
+            *pos = list.partition_point(|e| e.0 <= *last);
         }
-        while let Some(e) = self.entries.get(*pos) {
+        while let Some(e) = list.get(*pos) {
             *pos += 1;
             *last = e.0;
             if e.1.is_some() {
@@ -240,7 +312,7 @@ impl<'g> Table<'g> {
         None
     }
     pub fn entries(&self) -> impl Iterator<Item = (V<'g>, V<'g>)> + '_ {
-        self.entries.iter().filter_map(|e| e.1)
+        self.0.iter().flat_map(|t| t.list.iter()).filter_map(|e| e.1)
     }
 }
 
@@ -256,33 +328,71 @@ pub enum Elem {
     U32,
     F32,
     F64,
-}
-
-impl Elem {
-    pub fn keep(self, n: f64) -> f64 {
-        let i = crate::ops::to_int32(n);
-        match self {
-            Elem::I8 => i as i8 as f64,
-            Elem::U8 => i as u8 as f64,
-            Elem::Clamped => n.clamp(0.0, 255.0).round_ties_even().max(0.0),
-            Elem::I16 => i as i16 as f64,
-            Elem::U16 => i as u16 as f64,
-            Elem::I32 => i as f64,
-            Elem::U32 => i as u32 as f64,
-            Elem::F32 => n as f32 as f64,
-            Elem::F64 => n,
-        }
-    }
+    I64,
+    U64,
 }
 
 pub struct Func<'g> {
     pub info: &'static FnInfo,
-    pub env: SmallVec<[V<'g>; 2]>,
+    pub env: Env<'g>,
+    /// What only methods, classes and named closures have.
+    extra: OnceCell<Box<Extra<'g>>>,
+}
+
+#[derive(Default)]
+pub struct Extra<'g> {
     /// What `super` looks in.
     pub home: Cell<Option<&'g Obj<'g>>>,
     /// Sets the fields of an instance of a class.
     pub fields: Cell<Option<&'g Obj<'g>>>,
     pub name: Cell<Option<&'g JsStr>>,
+}
+
+impl<'g> Func<'g> {
+    pub fn new(info: &'static FnInfo, env: &[V<'g>]) -> Self {
+        Func {
+            info,
+            env: match env {
+                [] => Env::Many(Box::default()),
+                [one] => Env::One(*one),
+                many => Env::Many(many.into()),
+            },
+            extra: OnceCell::new(),
+        }
+    }
+
+    pub fn extra(&self) -> &Extra<'g> {
+        self.extra.get_or_init(Box::default)
+    }
+
+    pub fn home(&self) -> Option<&'g Obj<'g>> {
+        self.extra.get().and_then(|e| e.home.get())
+    }
+
+    pub fn fields(&self) -> Option<&'g Obj<'g>> {
+        self.extra.get().and_then(|e| e.fields.get())
+    }
+
+    pub fn name(&self) -> Option<&'g JsStr> {
+        self.extra.get().and_then(|e| e.name.get())
+    }
+}
+
+/// The variables a closure captured. Most have none or one.
+pub enum Env<'g> {
+    One(V<'g>),
+    Many(Box<[V<'g>]>),
+}
+
+impl<'g> std::ops::Deref for Env<'g> {
+    type Target = [V<'g>];
+    #[inline]
+    fn deref(&self) -> &[V<'g>] {
+        match self {
+            Env::One(v) => std::slice::from_ref(v),
+            Env::Many(v) => v,
+        }
+    }
 }
 
 pub struct Regex {
@@ -312,19 +422,22 @@ pub enum Kind<'g> {
     Map(RefCell<Table<'g>>),
     Set(RefCell<Table<'g>>),
     /// `WeakMap` and `WeakSet`.
-    Weak(RefCell<FastMap<HashKey<'g>, V<'g>>>),
-    Promise(crate::promise::Promise<'g>),
+    Weak(Box<RefCell<FastMap<HashKey<'g>, V<'g>>>>),
+    WeakRef(Cell<V<'g>>),
+    Registry(Box<crate::weak::Registry<'g>>),
+    Promise(Box<crate::promise::Promise<'g>>),
     Error,
     Regex(Box<Regex>),
     Date(Cell<f64>),
-    Iter(RefCell<IterState<'g>>),
+    Iter(Box<RefCell<IterState<'g>>>),
     Proxy(&'g Obj<'g>, &'g Obj<'g>),
     /// A primitive in an object.
     Boxed(V<'g>),
     Co(Box<crate::co::Co<'g>>),
-    /// A typed array. The numbers are kept as they read; there is no buffer
-    /// to share in this trial.
-    Typed(Elem, RefCell<Vec<f64>>),
+    /// The bytes of an `ArrayBuffer`.
+    Buffer(RefCell<Vec<u8>>),
+    Typed(crate::buffer::View<'g>),
+    DataView(crate::buffer::View<'g>),
     /// The namespace of a module: names and where they are.
     Module(&'g crate::rt::Module<'g>, &'static [(&'static str, usize)]),
     #[cfg(feature = "dom")]
@@ -352,17 +465,18 @@ impl<'g> Trace<'g> for Obj<'g> {
             t.value(self.slots.get(i));
         }
         match &self.kind {
-            Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Typed(..) => {}
+            Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
+            Kind::Typed(v) | Kind::DataView(v) => t.obj(v.buffer),
             // The module itself is a root.
             Kind::Module(..) => {}
             Kind::Array(a) => a.borrow().iter().for_each(|v| t.value(*v)),
             Kind::Func(f) => {
                 f.env.iter().for_each(|v| t.value(*v));
-                [f.home.get(), f.fields.get()]
+                [f.home(), f.fields()]
                     .into_iter()
                     .flatten()
                     .for_each(|o| t.obj(o));
-                if let Some(n) = f.name.get() {
+                if let Some(n) = f.name() {
                     t.str(n);
                 }
             }
@@ -377,7 +491,8 @@ impl<'g> Trace<'g> for Obj<'g> {
                 }
             }
             // The tracer visits these when it knows which keys live.
-            Kind::Weak(_) => {}
+            Kind::Weak(_) | Kind::WeakRef(_) => {}
+            Kind::Registry(r) => r.trace(t),
             Kind::Promise(p) => p.trace(t),
             Kind::Iter(i) => match &*i.borrow() {
                 IterState::Array(o, ..) | IterState::Table(o, ..) => t.obj(o),
@@ -442,17 +557,26 @@ impl<'g> Obj<'g> {
                     t.obj(v);
                     any = true;
                 }
-            } else if let V::Str(s) = v {
-                s.mark.set(true);
+            } else if v.obj().is_none() {
+                t.value(*v);
             }
         }
         any
     }
 
-    pub fn sweep_weak(&self) {
-        if let Kind::Weak(w) = &self.kind {
-            w.borrow_mut()
-                .retain(|k, _| k.0.obj().is_some_and(|k| k.mark.get()));
+    /// Forgets what the marking did not reach.
+    pub fn sweep_weak(&self, cx: &crate::rt::Ctx<'g>) {
+        match &self.kind {
+            Kind::Weak(w) => w
+                .borrow_mut()
+                .retain(|k, _| k.0.obj().is_some_and(|k| k.mark.get())),
+            Kind::WeakRef(target) => {
+                if !crate::weak::alive(target.get()) {
+                    target.set(V::Undef);
+                }
+            }
+            Kind::Registry(r) => r.sweep(cx),
+            _ => {}
         }
     }
 
@@ -508,6 +632,7 @@ impl<'g> crate::rt::Ctx<'g> {
             V::Num(_) => self.proto(P::Number),
             V::Bool(_) => self.proto(P::Boolean),
             V::Sym(_) => self.proto(P::Symbol),
+            V::Big(_) => self.proto(P::BigInt),
             V::Null => {
                 return self.type_error(&format!(
                     "Cannot read properties of null (reading '{}')",
@@ -626,6 +751,7 @@ impl<'g> crate::rt::Ctx<'g> {
         loop {
             if o.is_exotic() {
                 if let Kind::Proxy(target, handler) = &o.kind {
+                    self.check_stack()?;
                     let trap = self.get_named(V::Obj(handler), "get")?;
                     if trap.nullish() {
                         return self.get_atom(V::Obj(target), a);
@@ -745,6 +871,7 @@ impl<'g> crate::rt::Ctx<'g> {
         loop {
             if at.is_exotic() {
                 if let Kind::Proxy(target, handler) = &at.kind {
+                    self.check_stack()?;
                     let trap = self.get_named(V::Obj(handler), "set")?;
                     if trap.nullish() {
                         return self.set_atom(V::Obj(target), a, x);
@@ -1121,13 +1248,10 @@ impl<'g> crate::rt::Ctx<'g> {
                     Some(v) => Some(Prop::Data(*v, if o.fixed.get() { E } else { DEFAULT })),
                 })
             }
-            Kind::Typed(_, b) => {
-                if a == self.names.length {
-                    return Ok(Some(Prop::Data(V::Num(b.borrow().len() as f64), 0)));
-                }
-                self.place(a)
-                    .and_then(|i| b.borrow().get(i).map(|b| Prop::Data(V::Num(*b), W | E)))
-            }
+            Kind::Typed(v) => self
+                .place(a)
+                .and_then(|i| v.get(self, i))
+                .map(|x| Prop::Data(x, W | E)),
             Kind::Func(f) => {
                 if o.shape.get().find(a).is_some() {
                     return Ok(None);
@@ -1141,7 +1265,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     return Ok(None);
                 }
                 if a == self.names.name {
-                    let n = f.name.get().map_or_else(|| self.str(f.info.name), V::Str);
+                    let n = f.name().map_or_else(|| self.str(f.info.name), V::Str);
                     return Ok(Some(Prop::Data(n, C)));
                 }
                 if a == self.names.length {
@@ -1177,14 +1301,11 @@ impl<'g> crate::rt::Ctx<'g> {
                 self.put(o, i, x)?;
                 Ok(true)
             }
-            Kind::Typed(e, b) => {
+            Kind::Typed(v) => {
                 let Some(i) = self.place(a) else {
                     return Ok(false);
                 };
-                let n = self.to_num(x)?;
-                if let Some(b) = b.borrow_mut().get_mut(i) {
-                    *b = e.keep(n);
-                }
+                v.set(self, i, x)?;
                 Ok(true)
             }
             #[cfg(feature = "dom")]
@@ -1248,6 +1369,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     .collect()
             }
             Kind::Module(_, exports) => exports.iter().map(|e| self.atom(e.0)).collect(),
+            Kind::Typed(v) => (0..v.len as usize).map(|i| self.index_atom(i)).collect(),
             #[cfg(feature = "dom")]
             Kind::Host(h) => self.host_keys(o, h),
             _ => Vec::new(),
@@ -1268,13 +1390,13 @@ impl<'g> crate::rt::Ctx<'g> {
                     return Ok(*x);
                 }
             }
-            if let Kind::Typed(_, items) = &o.kind {
+            if let Kind::Typed(view) = &o.kind {
                 let x = if n >= 0.0 && n.fract() == 0.0 {
-                    items.borrow().get(n as usize).copied()
+                    view.get(self, n as usize)
                 } else {
                     None
                 };
-                return Ok(x.map_or(V::Undef, V::Num));
+                return Ok(x.unwrap_or_default());
             }
             #[cfg(feature = "dom")]
             if let Kind::Host(h) = &o.kind
@@ -1292,7 +1414,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if v.nullish() {
             return self.base(v, || self.show(k)).map(V::Obj);
         }
-        let a = self.to_key(k)?;
+        let a = self.property_key(k)?;
         self.get_atom(v, a)
     }
 
@@ -1304,18 +1426,16 @@ impl<'g> crate::rt::Ctx<'g> {
             {
                 return self.put(o, n as usize, x);
             }
-            if let Kind::Typed(e, items) = &o.kind {
-                let x = e.keep(self.to_num(x)?);
-                if let (true, Some(at)) = (
-                    n >= 0.0 && n.fract() == 0.0,
-                    items.borrow_mut().get_mut(n as usize),
-                ) {
-                    *at = x;
-                }
-                return Ok(());
+            if let Kind::Typed(view) = &o.kind {
+                let i = if n >= 0.0 && n.fract() == 0.0 {
+                    n as usize
+                } else {
+                    usize::MAX
+                };
+                return view.set(self, i, x);
             }
         }
-        let a = self.to_key(k)?;
+        let a = self.property_key(k)?;
         self.set_atom(v, a, x)
     }
 }
@@ -1346,6 +1466,6 @@ mod tests {
             size_of::<crate::co::Co<'_>>(),
             size_of::<crate::promise::Promise<'_>>()
         );
-        assert!(size_of::<Obj<'_>>() <= 184, "{}", size_of::<Obj<'_>>());
+        assert!(size_of::<Obj<'_>>() <= 128, "{}", size_of::<Obj<'_>>());
     }
 }
