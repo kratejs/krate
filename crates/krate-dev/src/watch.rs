@@ -129,6 +129,30 @@ fn changed_paths(ev: notify::Event) -> Option<(Vec<PathBuf>, bool)> {
     (!paths.is_empty()).then_some((paths, created_dir))
 }
 
+/// One batch: what comes until nothing did for the debounce window. None once
+/// the watcher has stopped.
+fn gather(
+    first: Raw,
+    rx: &mpsc::Receiver<Raw>,
+    debounce: Duration,
+    add: impl Fn(Raw, &mut Batch),
+) -> Option<Batch> {
+    let mut batch = Batch::default();
+    add(first, &mut batch);
+    let start = Instant::now();
+    loop {
+        let left = (debounce * MAX_WAIT_FACTOR).saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Some(batch);
+        }
+        match rx.recv_timeout(debounce.min(left)) {
+            Ok(raw) => add(raw, &mut batch),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Some(batch),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 /// Directories at the top of the project that are never watched.
 pub fn skipped_top(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "target" || name == "dist"
@@ -206,7 +230,6 @@ pub fn start(
             let mut recent = Recent::default();
             loop {
                 let Ok(first) = rx.recv() else { return };
-                let mut batch = Batch::default();
                 let add = |raw: Raw, batch: &mut Batch| match raw {
                     Raw::Rescan => batch.rescan = true,
                     Raw::Paths(paths, created_dir) => {
@@ -232,19 +255,11 @@ pub fn start(
                         }
                     }
                 };
-                add(first, &mut batch);
-                let start = Instant::now();
-                loop {
-                    let left = (debounce * MAX_WAIT_FACTOR).saturating_sub(start.elapsed());
-                    if left.is_zero() {
-                        break;
-                    }
-                    match rx.recv_timeout(debounce.min(left)) {
-                        Ok(raw) => add(raw, &mut batch),
-                        Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                }
+                let Some(batch) = gather(first, &rx, debounce, add) else {
+                    return;
+                };
+                #[cfg(target_os = "macos")]
+                let mut batch = batch;
                 #[cfg(target_os = "macos")]
                 recent.filter(&mut batch);
                 if (batch.paths.is_empty() && !batch.rescan) || send(batch) {
@@ -307,37 +322,61 @@ mod tests {
     }
 
     #[test]
-    fn edits_arrive_debounced_and_ignored_dirs_stay_quiet() {
+    fn a_burst_is_one_batch() {
+        let (tx, rx) = mpsc::channel();
+        for i in 0..5 {
+            let paths = vec![PathBuf::from(format!("{i}.ts"))];
+            tx.send(Raw::Paths(paths, false)).unwrap();
+        }
+        let add = |raw: Raw, batch: &mut Batch| match raw {
+            Raw::Paths(paths, _) => batch.paths.extend(paths),
+            Raw::Rescan => batch.rescan = true,
+        };
+        // They are all there: only the end of the burst takes its time.
+        let first = rx.recv().unwrap();
+        let batch = gather(first, &rx, Duration::from_secs(1), add).unwrap();
+        assert_eq!(batch.paths.len(), 5, "{batch:?}");
+        drop(tx);
+        assert!(gather(Raw::Rescan, &rx, Duration::from_secs(1), add).is_none());
+    }
+
+    #[test]
+    fn edits_arrive_and_ignored_dirs_stay_quiet() {
         let t = tempfile::tempdir().unwrap();
         let root = krate_diag::paths::canonicalize(t.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         let (tx, rx) = mpsc::channel();
-        let _w = start(&root, &[], vec![], Duration::from_millis(250), move |b| {
+        let _w = start(&root, &[], vec![], Duration::from_millis(50), move |b| {
             tx.send(b).is_ok()
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        // How many batches a write makes is up to the system and its load.
+        let until = |what: &str, came: &dyn Fn(&Batch) -> bool| {
+            let mut all = BTreeSet::new();
+            loop {
+                let b = rx
+                    .recv_timeout(Duration::from_secs(120))
+                    .unwrap_or_else(|e| panic!("{what}: {e}: {all:?}"));
+                all.extend(b.paths.iter().cloned());
+                if came(&b) {
+                    return all;
+                }
+            }
+        };
+        // Written first, so it would be told of first.
         std::fs::write(root.join("node_modules/x/a.js"), "1").unwrap();
-        for i in 0..5 {
-            std::fs::write(root.join("src/a.ts"), format!("{i}")).unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let b = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(b.paths.contains(&root.join("src/a.ts")), "{b:?}");
-        assert!(
-            !b.paths
-                .iter()
-                .any(|p| p.starts_with(root.join("node_modules")))
-        );
-        // One batch for the burst.
-        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-        // A directory created at the top is watched from then on.
+        std::fs::write(root.join("src/a.ts"), "1").unwrap();
+        let file = root.join("src/a.ts");
+        let seen = until("an edit", &|b| b.paths.contains(&file));
+        let modules = root.join("node_modules");
+        assert!(!seen.iter().any(|p| p.starts_with(&modules)), "{seen:?}");
+        // A directory created at the top is watched by the time its batch
+        // comes, which asks to look for what was written there before.
         std::fs::create_dir_all(root.join("lib")).unwrap();
-        let _ = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        until("a directory", &|b| b.rescan);
         std::fs::write(root.join("lib/b.ts"), "1").unwrap();
-        let b = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(b.paths.contains(&root.join("lib/b.ts")), "{b:?}");
+        let file = root.join("lib/b.ts");
+        until("an edit in it", &|b| b.paths.contains(&file));
     }
 }

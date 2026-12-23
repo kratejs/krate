@@ -3,7 +3,8 @@
 //! in the hydrated page (`KRATE_BROWSER=chromium`, `firefox`, `webkit`, or a
 //! comma-separated list).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
@@ -30,7 +31,7 @@ fn page(depth: usize, exports: &str) -> String {
         .replace("EXPORTS", exports)
 }
 
-fn project(name: &str, base: &str) -> PathBuf {
+fn sources(name: &str, base: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&root);
     let w = |rel: &str, text: &str| write(&root, rel, text);
@@ -137,12 +138,23 @@ fn project(name: &str, base: &str) -> PathBuf {
     let runtime = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
     krate_diag::paths::link_dir(repo().join("packages/runtime"), &runtime).unwrap();
+    root
+}
+
+fn built(name: &str, base: &str) -> PathBuf {
+    let root = sources(name, base);
     let mut cfg = config(&root);
     cfg.base_path = base.into();
     krate_build::Builder::for_project(&root, cfg)
         .build(&krate_build::BuildOptions::default())
         .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
     root
+}
+
+/// The site at the root of its host, which tests only read.
+fn site() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| built("krate-serve-params", ""))
 }
 
 /// The texts of a page of the test's PAGE.
@@ -257,7 +269,7 @@ fn cases() -> Value {
     ])
 }
 
-async fn in_browsers(name: &str, base: &str) {
+async fn in_browsers(base: &str) {
     let Ok(engines) = std::env::var("KRATE_BROWSER") else {
         eprintln!("skipped: set KRATE_BROWSER=chromium (or firefox, webkit, or a list)");
         return;
@@ -265,7 +277,10 @@ async fn in_browsers(name: &str, base: &str) {
     if !prerequisites() {
         return;
     }
-    let root = project(name, base);
+    let root = match base {
+        "" => site().to_path_buf(),
+        _ => built("krate-serve-params-base", base),
+    };
     let s = Running::start_with(&root, |c| c.base_path = base.into()).await;
     drive(s.addr, base, &engines, &cases()).await;
     s.stop().await;
@@ -280,7 +295,7 @@ async fn params_reach_the_live_page_in_dev() {
     if !prerequisites() {
         return;
     }
-    let root = krate_diag::paths::canonicalize(project("krate-serve-params-dev", "")).unwrap();
+    let root = krate_diag::paths::canonicalize(sources("krate-serve-params-dev", "")).unwrap();
     let mut cfg = config(&root);
     cfg.minify = false;
     let mut opts = krate_dev::DevOptions::new(root, cfg);
@@ -303,12 +318,12 @@ async fn params_reach_the_live_page_in_dev() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn params_reach_the_live_page() {
-    in_browsers("krate-serve-params", "").await;
+    in_browsers("").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn params_reach_the_live_page_under_a_base_path() {
-    in_browsers("krate-serve-params-base", "/shop").await;
+    in_browsers("/shop").await;
 }
 
 /// The HTML has the params before any script runs, and none can leave the
@@ -318,8 +333,7 @@ async fn params_are_in_the_html_and_escaped() {
     if !prerequisites() {
         return;
     }
-    let root = project("krate-serve-params-html", "");
-    let s = Running::start_with(&root, |_| {}).await;
+    let s = Running::start_with(site(), |_| {}).await;
     let html = |path: &'static str| {
         let s = &s;
         async move { get(&format!("http://{}{path}", s.addr), &[]).await.text() }
@@ -377,7 +391,7 @@ async fn params_are_in_the_html_and_escaped() {
         );
     }
     s.stop().await;
-    for f in std::fs::read_dir(root.join("dist/assets")).unwrap() {
+    for f in std::fs::read_dir(site().join("dist/assets")).unwrap() {
         let f = f.unwrap();
         if f.file_name().to_string_lossy().starts_with("index-")
             && f.path().extension().is_some_and(|e| e == "js")

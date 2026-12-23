@@ -234,10 +234,12 @@ pub fn guard_terminal() {
 static LEAVE: AtomicBool = AtomicBool::new(false);
 
 /// Removes the tree and shows the cursor before a signal ends the process
-/// and before a panic prints. Set up with the first tree.
+/// and before a panic prints. Set up with the first tree, and by the time this
+/// returns: a signal that comes before leaves the terminal as it is then.
 fn restore_on_exit() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        let (set_up, ready) = std::sync::mpsc::channel();
         let _ = std::thread::Builder::new()
             .name("krate-signals".into())
             .spawn(|| {
@@ -248,7 +250,19 @@ fn restore_on_exit() {
                     return;
                 };
                 rt.block_on(async {
-                    while let Some(signal) = next_signal().await {
+                    let mut set_up = Some(set_up);
+                    loop {
+                        let mut next = std::pin::pin!(next_signal());
+                        let signal = match set_up.take() {
+                            // The first look at it sets up the handlers.
+                            Some(set_up) => tokio::select! {
+                                biased;
+                                signal = &mut next => signal,
+                                _ = async { set_up.send(()) } => next.await,
+                            },
+                            None => next.await,
+                        };
+                        let Some(signal) = signal else { return };
                         match signal {
                             Signal::Stop => suspend().await,
                             Signal::End(code) if !LEAVE.load(Ordering::SeqCst) => exit(code),
@@ -258,6 +272,7 @@ fn restore_on_exit() {
                     }
                 });
             });
+        let _ = ready.recv();
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The panic may come from the thread that draws.
@@ -360,7 +375,7 @@ mod tests {
             krate_diag::errln!("an early line");
             let _ = done.send(());
         });
-        assert!(printed.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert!(printed.recv_timeout(Duration::from_secs(120)).is_ok());
     }
 
     #[test]

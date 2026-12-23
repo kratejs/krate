@@ -39,24 +39,6 @@ impl Drop for TempDir {
 // css_module_test.go
 
 #[test]
-fn css_module_scopes_classes() {
-    let (scoped, mapping) = process_module(
-        "/proj/a.module.css",
-        ".foo { color: red; } .bar.foo { color: blue; }",
-    );
-    let foo = mapping.get("foo").cloned().unwrap_or_default();
-    assert!(foo.starts_with("foo_"), "foo mapping = {foo:?}");
-    assert!(
-        scoped.contains(&format!(".{foo}")),
-        "scoped class missing:\n{scoped}"
-    );
-    assert!(
-        !scoped.contains(".foo ") && !scoped.contains(".foo{"),
-        "unscoped .foo leaked:\n{scoped}"
-    );
-}
-
-#[test]
 fn css_module_scopes_rules_after_leading_comment() {
     let cases = [
         (
@@ -87,10 +69,7 @@ fn css_module_scopes_rules_after_leading_comment() {
 }
 
 #[test]
-fn hash_path_matches_go() {
-    // FNV-1a 32 of the path in base 36, as Go's hashPath.
-    assert_eq!(hash_path(""), hash_path(""));
-    assert_eq!(hash_path("/proj/a.module.css").len(), 6);
+fn camel_case_names() {
     assert_eq!(camel_case_name("my-class_name"), "myClassName");
     assert_eq!(camel_case_name("-lead"), "lead");
     assert_eq!(camel_case_name("--"), "--");

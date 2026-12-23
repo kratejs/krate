@@ -143,13 +143,19 @@ pub fn DELETE() {
     (
         "src/api/stream.rs",
         r#"
-use std::time::Duration;
 use krate::prelude::*;
+
+static MORE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Sends the second part when it is asked to.
+pub fn PUT() {
+    MORE.notify_one();
+}
 
 pub async fn GET() -> Response {
     Response::stream("text/plain", |out| async move {
         out.send("first\n").await?;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        MORE.notified().await;
         out.send("second\n").await
     })
 }
@@ -228,7 +234,8 @@ impl Drop for Guard {
 
 pub async fn GET() -> &'static str {
     let _guard = Guard;
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    // Only the limit ends it.
+    std::future::pending::<()>().await;
     "late"
 }
 
@@ -527,12 +534,12 @@ async fn streams_budgets_and_restarts() {
         return;
     }
     let srv = Running::start(fixture()).await;
-    let (r, parts) = chunks(&srv.url("/api/stream")).await;
-    assert_eq!(r.text(), "first\nsecond\n");
-    assert!(
-        parts[0].0 + Duration::from_millis(200) < parts[parts.len() - 1].0,
-        "the first chunk waited for the last: {parts:?}"
-    );
+    let mut res = read(&srv.url("/api/stream")).await;
+    res.until("first\n").await;
+    assert_eq!(res.text, "first\n");
+    let r = request(Method::PUT, &srv.url("/api/stream"), &[], "").await;
+    assert!(r.status.is_success(), "{}", r.text());
+    assert_eq!(res.rest().await, "first\nsecond\n");
     let r = request(
         Method::POST,
         &srv.url("/api/stream"),
@@ -568,25 +575,19 @@ async fn streams_budgets_and_restarts() {
     }
     assert_eq!(open().await, 1);
     drop(c);
-    let end = Instant::now() + Duration::from_secs(10);
-    while open().await > 0 {
-        assert!(Instant::now() < end, "the writer still runs");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert!(
+        eventually(async || open().await == 0).await,
+        "the writer still runs"
+    );
 
     let start = Instant::now();
     let r = get(&srv.url("/api/slow"), &[]).await;
     assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
-    assert!(start.elapsed() < Duration::from_millis(2500));
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let r = request(Method::POST, &srv.url("/api/slow"), &[], "").await;
-        if r.text() == "1" {
-            break;
-        }
-        assert!(Instant::now() < end, "the handler was not dropped");
-    }
+    assert!(start.elapsed() >= Duration::from_millis(950));
+    let dropped = async || {
+        request(Method::POST, &srv.url("/api/slow"), &[], "").await.text() == "1"
+    };
+    assert!(eventually(dropped).await, "the handler was not dropped");
 
     // A host that exits is started again, with new state. The next request
     // waits for it, also when the server has not noticed the exit yet.

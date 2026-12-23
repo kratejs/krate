@@ -200,6 +200,33 @@ run passed, and syncs embedded docs before packaging binaries.
 - Do not commit `dist/`, `.krate/`, or the generated embedded docs
   (`packages/compiler/internal/kratedocs/docs`).
 
+## Tests must not depend on time
+
+A test fails only when Krate is broken, also on a machine that is five times
+slower, busy, or has another clock.
+
+- Wait for the event or the state itself, with a limit (60 s or more) that only a
+  broken build reaches. `eventually`, `Dev::settle`, `Dev::events` (krate-dev),
+  `gate()` and `read` (krate-serve) and `crates/krate-bundler/scripts/live.mjs`
+  (browser drivers) do that.
+- "Nothing happens" is shown by a later event that has to come after it, not by a
+  sleep. `Dev::settle` writes a file and waits until the watcher tells of it: every
+  earlier change has been handled by then.
+- "This comes before that" is shown by holding the second back (`gate().close`)
+  until the first is there, not by comparing times.
+- Count requests, builds or calls, not seconds. One save may arrive as two changes:
+  ask which pages were built again, not how many builds there were.
+- A limit of Krate that is under test is checked from below; from above only by what
+  ends the wait.
+- A page is live after its HTML is there: `live(page)` before the first click.
+- Servers take port 0 and say which one they got (`--port 0`, `PORT=0`). A port that
+  was free a moment ago may be another test's by now.
+- Two tests never share a directory, a port, an environment variable or the working
+  directory.
+- When a slow machine makes a test fail, ask first whether a visitor or developer
+  with such a machine sees the same. Then the fix belongs in Krate, with a test that
+  forces the timing.
+
 ## Conventions
 
 - **Errors:** use `internal/diag` (a `Diagnostic` carries `file:line:col` +

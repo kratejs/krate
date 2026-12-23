@@ -162,6 +162,8 @@ pub struct Inner {
     limits: Limits,
     /// Bumped for every batch of changes; builds compare against it.
     seq: AtomicU64,
+    /// The files of the last batch of changes that was handled.
+    handled: Mutex<Vec<String>>,
     /// Changed files by sequence, for builds that were running.
     changes: Mutex<Vec<(u64, BTreeSet<PathBuf>)>>,
     pub stats: Stats,
@@ -220,6 +222,7 @@ impl DevSite {
             sidecar: opts.sidecar,
             limits: opts.limits,
             seq: AtomicU64::new(0),
+            handled: Mutex::default(),
             changes: Mutex::default(),
             stats: Stats::default(),
             written: Mutex::default(),
@@ -726,6 +729,19 @@ impl Inner {
     /// The output directory of the dev build.
     pub(crate) fn out_dir(&self) -> &Path {
         &self.out
+    }
+
+    /// Says in the state that these changes were handled, once the returned
+    /// value is dropped.
+    pub(crate) fn handling(self: &Arc<Self>, paths: &BTreeSet<PathBuf>) -> impl Drop + Send + use<> {
+        struct Handling(Arc<Inner>, Vec<String>);
+        impl Drop for Handling {
+            fn drop(&mut self) {
+                *self.0.handled.lock().expect("handled") = std::mem::take(&mut self.1);
+            }
+        }
+        let files = paths.iter().take(100).map(|p| self.session.rel(p));
+        Handling(self.clone(), files.collect())
     }
 
     /// The keys of the entries the open tabs show.
@@ -2019,6 +2035,8 @@ impl Inner {
         }
         drop(e);
         let (rebuilds, last_event_at) = self.hub.build_events();
+        // Pages that build now, or will because of an edit.
+        let busy = self.edited.lock().expect("edited").len() + self.sched.busy();
         let mut v = serde_json::json!({
             "pid": std::process::id(),
             "revision": self.hub.revision(),
@@ -2031,6 +2049,8 @@ impl Inner {
             "failures": self.stats.failures.load(Ordering::Relaxed),
             "evictions": self.stats.evictions.load(Ordering::Relaxed),
             "reloads": self.hub.reloads.load(Ordering::Relaxed),
+            "busy": busy,
+            "changed": *self.handled.lock().expect("handled"),
             "subscribers": self.hub.subscribers(),
             "sidecar": self.sidecar
                 || self

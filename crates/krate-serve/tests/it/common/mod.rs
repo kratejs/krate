@@ -73,6 +73,153 @@ pub fn config(root: &Path) -> krate_config::Config {
 
 const SLOW_MS: u64 = 600;
 
+/// How long to wait for what has to happen. Only a broken server takes it.
+pub const WAIT: Duration = Duration::from_secs(120);
+
+/// Waits for `f` to hold; false after [`WAIT`].
+pub async fn eventually(mut f: impl AsyncFnMut() -> bool) -> bool {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if f().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
+}
+
+/// A server that code of a fixture asks before it goes on. What comes after
+/// is done when the test says so, not after a time that a slow machine may
+/// have spent already. A name answers at once unless it was closed. Scripts
+/// ask for `/open/<name>` and `/close/<name>`.
+pub struct Gate {
+    addr: SocketAddr,
+    state: Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>,
+}
+
+#[derive(Default)]
+struct GateState {
+    closed: std::collections::BTreeSet<String>,
+    asked: std::collections::BTreeMap<String, usize>,
+}
+
+/// The gate of this test binary.
+pub fn gate() -> &'static Gate {
+    static GATE: OnceLock<Gate> = OnceLock::new();
+    GATE.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gate = Gate {
+            addr: listener.local_addr().unwrap(),
+            state: Arc::default(),
+        };
+        let state = gate.state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let gate = Gate {
+                    addr: stream.local_addr().unwrap(),
+                    state: state.clone(),
+                };
+                std::thread::spawn(move || gate.answer(stream));
+            }
+        });
+        gate
+    })
+}
+
+impl Gate {
+    pub fn url(&self, name: &str) -> String {
+        format!("http://{}/{name}", self.addr)
+    }
+
+    pub fn close(&self, name: &str) {
+        self.state.0.lock().unwrap().closed.insert(name.to_owned());
+    }
+
+    pub fn open(&self, name: &str) {
+        self.state.0.lock().unwrap().closed.remove(name);
+        self.state.1.notify_all();
+    }
+
+    /// How often the fixtures came to this name.
+    pub fn asked(&self, name: &str) -> usize {
+        let state = self.state.0.lock().unwrap();
+        state.asked.get(name).copied().unwrap_or(0)
+    }
+
+    fn answer(&self, stream: std::net::TcpStream) {
+        use std::io::{BufRead as _, Write as _};
+        let mut lines = std::io::BufReader::new(&stream).lines();
+        let Some(Ok(first)) = lines.next() else {
+            return;
+        };
+        while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+        let path = first.split(' ').nth(1).unwrap_or("/").trim_matches('/');
+        if let Some(name) = path.strip_prefix("open/") {
+            self.open(name);
+        } else if let Some(name) = path.strip_prefix("close/") {
+            self.close(name);
+        } else {
+            let mut state = self.state.0.lock().unwrap();
+            *state.asked.entry(path.to_owned()).or_default() += 1;
+            while state.closed.contains(path) {
+                state = self.state.1.wait(state).unwrap();
+            }
+        }
+        let _ = (&stream).write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nopen",
+        );
+    }
+}
+
+/// A deployed `server.mjs`; it ends with this value.
+pub struct NodeServer {
+    pub base: String,
+    child: std::process::Child,
+}
+
+impl Drop for NodeServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts a deployed `server.mjs` on a port of its own choice.
+pub async fn node_server(server: &Path, env: &[(&str, &str)]) -> NodeServer {
+    let mut child = std::process::Command::new("node")
+        .arg(server)
+        .current_dir(server.parent().unwrap())
+        .env("PORT", "0")
+        .env("HOST", "127.0.0.1")
+        .envs(env.iter().copied())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    let out = child.stdout.take().unwrap();
+    let mut server = NodeServer {
+        base: String::new(),
+        child,
+    };
+    let (tx, rx) = oneshot::channel();
+    // Read to its end, so that the server can always write.
+    std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        let mut tx = Some(tx);
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some((_, url)) = line.split_once("listening on ")
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(url.trim().to_owned());
+            }
+        }
+    });
+    server.base = tokio::time::timeout(WAIT, rx)
+        .await
+        .expect("server.mjs did not listen")
+        .expect("server.mjs ended");
+    server
+}
+
 /// The fixture: static pages, SSR, ISR, a dynamic route, a streaming page
 /// with runtime components, API routes, middleware and a 404 page.
 fn write_project(root: &Path) {
@@ -121,6 +268,12 @@ export default async function Isr() {
 }
 "#,
     );
+    // Fresh for as long as any test runs.
+    write(
+        root,
+        "src/pages/kept.tsx",
+        "export const revalidate = 86400;\nlet renders = 0;\nexport default async function Kept() {\n  renders++;\n  return <main><p id=\"n\">{String(renders)}</p></main>;\n}\n",
+    );
     write(
         root,
         "src/pages/posts/[id].tsx",
@@ -164,6 +317,29 @@ export default function Stream() {
         root,
         "src/pages/holes.tsx",
         &stream
+            .replace("import Inc from '../components/Inc';", "")
+            .replace("<Inc />", ""),
+    );
+    // The same pages with a slow part that waits for the test.
+    let gated = |name: &str| {
+        write(
+            root,
+            &format!("src/components/{name}.runtime.tsx"),
+            &format!(
+                "export default async function Slow({{ label }}: {{ label: string }}) {{\n  await fetch('{}', {{ cache: 'no-store' }});\n  return <p id=\"slow\">{{label}} done</p>;\n}}\n",
+                gate().url(name)
+            ),
+        );
+        stream.replace("Slow.runtime", &format!("{name}.runtime"))
+    };
+    write(root, "src/pages/gated.tsx", &gated("Gated"));
+    write(root, "src/pages/shown.tsx", &gated("Shown"));
+    write(root, "src/pages/leaving.tsx", &gated("Leaving"));
+    let holes = gated("Cached");
+    write(
+        root,
+        "src/pages/cached.tsx",
+        &holes
             .replace("import Inc from '../components/Inc';", "")
             .replace("<Inc />", ""),
     );
@@ -219,7 +395,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         "src/api/revalidate.ts",
         r#"import { revalidatePath } from '@krate/runtime/cache';
 export function POST() {
-  revalidatePath('/isr');
+  revalidatePath('/kept');
   return Response.json({ ok: true });
 }
 "#,
@@ -227,19 +403,20 @@ export function POST() {
     write(
         root,
         "src/api/stream.ts",
-        r#"export function GET() {
+        &r#"export function GET() {
   const enc = new TextEncoder();
   const body = new ReadableStream({
     async start(c) {
       c.enqueue(enc.encode('first\n'));
-      await new Promise((r) => setTimeout(r, 300));
+      await fetch('GATE', { cache: 'no-store' });
       c.enqueue(enc.encode('second\n'));
       c.close();
     },
   });
   return new Response(body, { headers: { 'content-type': 'text/plain' } });
 }
-"#,
+"#
+        .replace("GATE", &gate().url("api-stream")),
     );
     write(
         root,
@@ -395,35 +572,47 @@ pub async fn get(url: &str, headers: &[(&str, &str)]) -> Res {
     request(Method::GET, url, headers, "").await
 }
 
-/// The body chunks of a response with the time each arrived.
-pub async fn chunks(url: &str) -> (Res, Vec<(Duration, Bytes)>) {
-    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
-    let start = Instant::now();
-    let res = client
-        .request(Request::get(url).body(Full::new(Bytes::new())).unwrap())
-        .await
-        .unwrap();
-    let (parts, mut body) = res.into_parts();
-    let mut out = Vec::new();
-    let mut all = Vec::new();
-    while let Some(f) = body.frame().await {
-        if let Ok(d) = f.unwrap().into_data() {
-            all.extend_from_slice(&d);
-            out.push((start.elapsed(), d));
-        }
-    }
-    (
-        Res {
-            status: parts.status,
-            headers: parts.headers,
-            body: Bytes::from(all),
-        },
-        out,
-    )
+/// A response that is read as it comes.
+pub struct Reading {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    /// What came so far.
+    pub text: String,
+    body: hyper::body::Incoming,
 }
 
-pub fn slow_ms() -> u64 {
-    SLOW_MS
+pub async fn read(url: &str) -> Reading {
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+    let req = Request::get(url).body(Full::new(Bytes::new())).unwrap();
+    let (parts, body) = client.request(req).await.unwrap().into_parts();
+    Reading {
+        status: parts.status,
+        headers: parts.headers,
+        text: String::new(),
+        body,
+    }
+}
+
+impl Reading {
+    /// Reads until this has come. (The parts tests look for are ASCII.)
+    pub async fn until(&mut self, want: &str) {
+        while !self.text.contains(want) {
+            let next = tokio::time::timeout(WAIT, self.body.frame()).await;
+            let Ok(Some(frame)) = next else {
+                panic!("no {want:?} in {}", self.text);
+            };
+            if let Ok(d) = frame.unwrap().into_data() {
+                self.text.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+    }
+
+    /// Reads to the end.
+    pub async fn rest(mut self) -> String {
+        let rest = self.body.collect().await.unwrap().to_bytes();
+        self.text.push_str(&String::from_utf8_lossy(&rest));
+        self.text
+    }
 }
 
 /// Runs the steps of each case in each engine (see browser/route_params.mjs).

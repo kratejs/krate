@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use hyper::header::{self, HeaderValue};
 use hyper::{Request, StatusCode};
@@ -154,7 +153,7 @@ impl GoHost {
                     env: listen,
                     vars: env.clone(),
                     ready: Ready::Accepts,
-                    timeout: Duration::from_secs(10),
+                    timeout: crate::sidecar::START_LIMIT,
                     routes,
                 })
             }),

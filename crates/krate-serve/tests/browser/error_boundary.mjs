@@ -4,6 +4,7 @@
 // also, and the clicks go to the elements under the dev overlay. Prints what
 // went wrong, one line each, and exits with 1 then.
 import { createRequire } from 'node:module';
+import { patient, routed } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -19,8 +20,7 @@ const scenario = (...args) => void running.push(open(...args));
 
 async function open(name, path, run) {
   const context = await browser.newContext({ extraHTTPHeaders: { 'x-user': 'ann' } });
-  const page = await context.newPage();
-  page.setDefaultTimeout(dev ? 20000 : 8000);
+  const page = patient(await context.newPage());
   if (dev) page.click = (selector) => page.dispatchEvent(selector, 'click');
   const uncaught = [];
   const logged = [];
@@ -32,9 +32,8 @@ async function open(name, path, run) {
   const text = (selector) => page.textContent(selector);
   const count = (selector) => page.locator(selector).count();
   try {
-    await page.goto(origin + path, { waitUntil: dev ? 'load' : 'networkidle' });
-    // A dev page keeps a connection open, so it is never idle.
-    if (dev) await page.waitForTimeout(3000);
+    await page.goto(origin + path);
+    await routed(page);
     await run({ page, is, text, count, uncaught, logged });
   } catch (e) {
     failures.push(`${name}: ${e.message.split('\n').slice(0, 3).join(' ')} | ${uncaught.join(' | ')} | ${(await page.innerHTML('#root').catch(() => '')).slice(0, 600)}`);
@@ -89,7 +88,9 @@ for (const [how, message] of [['update', 'update failed'], ['effect', 'effect fa
 }
 
 scenario('event handler', '/shop/', async ({ page, is, count, uncaught }) => {
+  const thrown = page.waitForEvent('pageerror');
   await page.click('#handler');
+  await thrown;
   is('uncaught', uncaught.map((e) => e.replace(/^Error: /, '')), ['handler failed']);
   is('error pages', await count('#error'), 0);
   await page.click('#update');

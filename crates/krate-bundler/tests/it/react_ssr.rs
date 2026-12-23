@@ -262,7 +262,7 @@ fn server_rendered_react_islands_hydrate_in_place() {
     let hydrated = r#"(async () => {
       const hosts = () => Array.from(document.querySelectorAll('krate-island[data-ssr]'));
       const owned = (e) => Object.keys(e).some((k) => k.startsWith('__reactFiber$'));
-      for (let i = 0; i < 100 && !hosts().every((h) => h.firstElementChild && owned(h.firstElementChild)); i++)
+      for (let i = 0; i < 4000 && !hosts().every((h) => h.firstElementChild && owned(h.firstElementChild)); i++)
         await new Promise((r) => setTimeout(r, 30));
       const nodes = hosts().flatMap((h) => Array.from(h.querySelectorAll('*')));
       return [hosts().length, nodes.length > 0 && nodes.every((e) => e.__kServer === 1 && owned(e))];

@@ -4,7 +4,6 @@
 //! props keep the island out of the server render.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use crate::common::*;
 
@@ -62,12 +61,10 @@ export default function Page() {
 }
 "#,
     );
-    let start = Instant::now();
     let out = build(&config(&root)).expect("build");
-    assert!(
-        start.elapsed() < Duration::from_secs(50),
-        "a timer left running held the build"
-    );
+    // A timer left running that held the build would end at the limit.
+    let late = |d: &krate_diag::Diagnostic| d.message.contains("did not finish");
+    assert!(!out.diagnostics.iter().any(late), "{:?}", out.diagnostics);
     let html = read(&root, "dist/index.html");
     // Package output on stdout does not corrupt the results.
     assert!(html.contains("<i>noisy</i>"), "{html}");

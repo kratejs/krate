@@ -55,7 +55,10 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
             serde_json::json!([
                 { "text": ".counter .count", "is": "0" },
                 { "click": ".counter button" },
-                { "text": ".counter .count", "is": "1" }
+                { "text": ".counter .count", "is": "1" },
+                { "count": ".counter button[hidden]", "is": 0 },
+                { "click": ".tab-buttons label:nth-child(2)" },
+                { "eval": "document.querySelector('.tab-content').innerText.trim()", "is": "Content for Tab 2" }
             ]),
         ),
         (
@@ -65,7 +68,57 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
                 // Server HTML redacts the exception. The browser's retry
                 // still reports the actual local exception to componentDidCatch.
                 { "contains": "[data-testid=fallback-build]", "has": "Server render failed" },
-                { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" }
+                { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" },
+                { "text": "[data-testid=count]", "is": "n=1 doubled=2" },
+                { "click": "[data-testid=inc]" },
+                { "text": "[data-testid=count]", "is": "n=2 doubled=4" }
+            ]),
+        ),
+        (
+            "/react-suspense/",
+            serde_json::json!([
+                {"text":"[data-testid=use-content]","is":"Hello from use()"},
+                {"text":"[data-testid=sibling-slow]","is":"slow"},
+                {"text":"[data-testid=inner-content]","is":"nested content"},
+                {"click":"[data-testid=lazy-panel]"},
+                {"text":"[data-testid=lazy-panel]","is":"Lazy panel: 1"}
+            ]),
+        ),
+        (
+            "/edge-cases/",
+            serde_json::json!([
+                {"text":".api-method","is":"GET"},
+                {"text":".api-message","is":"Hello from your custom krate API route!"}
+            ]),
+        ),
+        (
+            "/decorators/",
+            serde_json::json!([
+                {"text":"#dec-js","is":"FROM JS"},
+                {"text":"#dec-ts","is":"one-ts two-ts"},
+                {"text":"#dec-other","is":"three-other"},
+                {"click":"#dec-button"},{"text":"#dec-button","is":"1"}
+            ]),
+        ),
+        (
+            "/csssignals/",
+            serde_json::json!([
+                {"click":"label:has-text('Toggle panel')"},
+                {"eval":"document.querySelector('.sig-row').innerText.includes('Toggle is on')", "is":true},
+                {"click":"label:has-text('Open settings')"},
+                {"wait":"label:has-text('Notifications')"},
+                {"click":"label:has-text('Notifications')"},
+                {"wait":"label:has-text('Sound')"}
+            ]),
+        ),
+        (
+            "/shadcn-radix/",
+            serde_json::json!([
+                { "count": "krate-island[data-ssr]", "is": 5 },
+                { "click": "#sx-dialog" },
+                { "wait": "[role=dialog]" },
+                { "contains": "[role=dialog]", "has": "Dialog body" },
+                { "count": "[data-krate-island-error]", "is": 0 }
             ]),
         ),
         (
@@ -243,18 +296,33 @@ fn examples_build_and_hydrate_in_chromium() {
         .unwrap(),
     )
     .unwrap();
-    let mut routes: Vec<&str> = pages.iter().map(|p| p["path"].as_str().unwrap()).collect();
+    verify(&pages, &results, &listed);
+}
+
+fn verify(
+    pages: &[serde_json::Value],
+    results: &BTreeMap<String, serde_json::Value>,
+    listed: &BTreeMap<String, Expected>,
+) {
+    let mut routes: Vec<_> = pages.iter().map(|p| p["path"].as_str().unwrap()).collect();
     routes.sort();
     assert_eq!(
         routes,
         listed.keys().map(String::as_str).collect::<Vec<_>>(),
         "built routes"
     );
+    assert_eq!(
+        routes,
+        results.keys().map(String::as_str).collect::<Vec<_>>(),
+        "tested routes"
+    );
     let mut problems = Vec::new();
     let mut clean = 0;
-    for (path, r) in &results {
+    for (path, r) in results {
         let mut issues = Vec::new();
-        // Passive effects append these rows after hydration.
+        let mut random_ids = BTreeMap::new();
+        // Passive effects append these rows after hydration. Check the
+        // complete ordered log, including the ref observed by the effect.
         let expected_log = match path.as_str() {
             "/react-branches/" => Some(serde_json::json!(["log: mount new ref"])),
             "/react-keys/" => Some(serde_json::json!([
@@ -273,11 +341,34 @@ fn examples_build_and_hydrate_in_chromium() {
             }
             for v in r[key].as_array().into_iter().flatten() {
                 let s = v.as_str().unwrap_or_default();
-                let signature = if key == "errors" {
+                let mut signature = if key == "errors" {
                     s.lines().next().unwrap_or_default()
                 } else {
                     s
-                };
+                }
+                .to_owned();
+                if key == "attrs"
+                    && let Some((prefix, id)) = s.rsplit_once('-')
+                    && matches!(
+                        prefix,
+                        "<span> id: null -> krate-tooltip"
+                            | "<span> id: null -> krate-hover-card"
+                            | "<span> aria-describedby: null -> krate-tooltip"
+                            | "<span> aria-describedby: null -> krate-hover-card"
+                    )
+                    && id.len() == 6
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                {
+                    let kind = prefix.split_once("krate-").unwrap().1;
+                    assert_eq!(
+                        *random_ids.entry(kind).or_insert(id),
+                        id,
+                        "{path} {kind} reference"
+                    );
+                    signature = format!("{prefix}-<id>");
+                }
                 issues.push(format!("{key}: {signature}"));
             }
         }
@@ -311,4 +402,29 @@ struct Expected {
     /// are not compared; elements created or removed and errors still are.
     #[serde(default)]
     effects: bool,
+}
+
+#[test]
+#[should_panic(expected = "unexpected error")]
+fn listed_changes_cannot_hide_new_errors() {
+    let pages = [serde_json::json!({"path":"/demo/"})];
+    let results = BTreeMap::from([(
+        "/demo/".into(),
+        serde_json::json!({"created":["<p>"],"errors":["unexpected error"]}),
+    )]);
+    let listed = BTreeMap::from([(
+        "/demo/".into(),
+        Expected {
+            issues: vec!["created: <p>".into()],
+            effects: false,
+        },
+    )]);
+    verify(&pages, &results, &listed);
+}
+
+#[test]
+#[should_panic(expected = "built routes")]
+fn missing_clean_route_is_a_failure() {
+    let listed = BTreeMap::from([("/demo/".into(), Expected { issues: vec![], effects: false })]);
+    verify(&[], &BTreeMap::new(), &listed);
 }

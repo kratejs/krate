@@ -34,6 +34,7 @@ on a page stay at their first value.
 - `createResource` has shared keys, retries, refetching and optimistic updates. Server components call server
   functions directly.
 - `krate types`, `typecheck`, `upgrade`, `plugin add` and `go:init`; `devServer.proxy`; `?raw` and `?url` imports.
+- Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
 - Builds show a progress tree, and errors a code frame, a hint and a link. `--simple`, pipes and CI get plain lines.
 - Guides: moving a Vite React app to Krate, and recipes.
 
@@ -49,6 +50,10 @@ on a page stay at their first value.
 - `krate dev` on Windows, also for URLs with characters that Windows has no file names for.
 - `krate dev` could answer the first page that renders per request without its content when a file changed at that
   moment, most often on macOS right after the start.
+- `krate dev`: Ctrl+Z right after the start left the shell a terminal that does not show what is typed. A config
+  that broke while the server started ended it instead of being reported.
+- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds, and
+  that wait is no longer part of an API route's `maxDuration`.
 - `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
 - The node server listens on localhost in a container. A request right after a crash of an API host waits for the
   next one.

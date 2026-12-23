@@ -221,30 +221,27 @@ async fn isr_caches_refreshes_and_revalidates() {
         first.header("cache-control"),
         "public, s-maxage=1, stale-while-revalidate=2"
     );
-    let hit = get(&s.url("/isr/"), &[]).await;
-    assert_eq!(hit.header("x-krate-cache"), "HIT");
-    assert_eq!(n(&first), n(&hit));
     // Stale: the old page at once, one refresh in the background.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let stale = get(&s.url("/isr/"), &[]).await;
     assert_eq!(stale.header("x-krate-cache"), "STALE");
     assert_eq!(n(&stale), n(&first));
-    let mut fresh = get(&s.url("/isr/"), &[]).await;
-    for _ in 0..50 {
-        if n(&fresh) > n(&first) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        fresh = get(&s.url("/isr/"), &[]).await;
-    }
-    assert!(n(&fresh) > n(&first));
-    assert_eq!(fresh.header("x-krate-cache"), "HIT");
+    assert!(
+        eventually(async || n(&get(&s.url("/isr/"), &[]).await) > n(&first)).await,
+        "the page was not refreshed"
+    );
+    // Fresh: the cached page, also on a machine that takes long to ask.
+    let first = get(&s.url("/kept/"), &[]).await;
+    assert_eq!(first.header("x-krate-cache"), "MISS");
+    let hit = get(&s.url("/kept/"), &[]).await;
+    assert_eq!(hit.header("x-krate-cache"), "HIT");
+    assert_eq!(n(&first), n(&hit));
     // revalidatePath from an API route: the next request renders again.
     let r = request(Method::POST, &s.url("/api/revalidate"), &[], "").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let after = get(&s.url("/isr/"), &[]).await;
+    let after = get(&s.url("/kept/"), &[]).await;
     assert_eq!(after.header("x-krate-cache"), "MISS");
-    assert!(n(&after) > n(&fresh));
+    assert!(n(&after) > n(&hit));
 
     // The internal endpoint needs the secret and is not on the public port.
     let public = request(
@@ -294,30 +291,20 @@ async fn streaming_flushes_the_shell_before_slow_holes() {
     let manifest = std::fs::read_to_string(root.join("dist/.krate/manifest.json")).unwrap();
     assert!(manifest.contains("\"mode\": \"streaming\""), "{manifest}");
     let s = Running::start(root).await;
-    let (res, chunks) = chunks(&s.url("/stream/")).await;
+    // The slow part waits until what comes before it is here.
+    gate().close("Gated");
+    let mut res = read(&s.url("/gated/")).await;
     assert_eq!(res.status, StatusCode::OK);
-    assert_eq!(res.header("cache-control"), "no-store");
-    let slow = Duration::from_millis(slow_ms());
-    // The shell, the fast hole and the fallback arrive before the slow hole.
-    let early: Vec<u8> = chunks
-        .iter()
-        .filter(|(t, _)| *t < slow)
-        .flat_map(|(_, b)| b.to_vec())
-        .collect();
-    let early = String::from_utf8_lossy(&early);
+    assert_eq!(res.headers["cache-control"], "no-store");
+    res.until("<footer>end</footer>").await;
+    let early = &res.text;
     assert!(early.contains("<h1>Stream</h1>"), "{early}");
     assert!(early.contains("<p id=\"fast\">fast at"), "{early}");
     assert!(early.contains("<p id=\"fallback\">loading</p>"), "{early}");
-    assert!(early.contains("<footer>end</footer>"), "{early}");
     assert!(!early.contains("slow done"), "{early}");
-    let last = chunks.last().unwrap();
-    assert!(
-        last.0 >= slow,
-        "{:?}",
-        chunks.iter().map(|c| c.0).collect::<Vec<_>>()
-    );
+    gate().open("Gated");
     // Then the slow hole swaps in, and only then the page's scripts.
-    let body = res.text();
+    let body = res.rest().await;
     let tpl = body.find("<template data-krate-hole=").unwrap();
     assert!(body[tpl..].contains("<p id=\"slow\">slow done</p>"));
     if let Some(script) = body.find("<script type=\"module\"") {
@@ -371,14 +358,12 @@ async fn api_routes_and_middleware() {
     assert!(r.text().contains("API Route Not Found"));
 
     // A streamed API body arrives as it is produced.
-    let (res, parts) = chunks(&s.url("/api/stream")).await;
-    assert_eq!(res.text(), "first\nsecond\n");
-    let first_at = parts
-        .iter()
-        .find(|(_, b)| String::from_utf8_lossy(b).contains("first"))
-        .unwrap()
-        .0;
-    assert!(first_at < Duration::from_millis(250), "{first_at:?}");
+    gate().close("api-stream");
+    let mut res = read(&s.url("/api/stream")).await;
+    res.until("first\n").await;
+    assert_eq!(res.text, "first\n");
+    gate().open("api-stream");
+    assert_eq!(res.rest().await, "first\nsecond\n");
 
     // Middleware: matched paths only.
     let about = get(&s.url("/about/"), &[]).await;
@@ -417,13 +402,17 @@ async fn sidecar_requires_its_secret_and_stops_with_the_server() {
     assert_eq!(wrong.status, StatusCode::FORBIDDEN);
 
     // An in-flight streamed page finishes during shutdown.
-    let url = s.url("/stream/");
-    let inflight = tokio::spawn(async move { chunks(&url).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate().close("Leaving");
+    let mut inflight = read(&s.url("/leaving/")).await;
+    inflight.until("<footer>end</footer>").await;
     let addr = s.addr;
-    s.stop().await;
-    let (res, _) = inflight.await.unwrap();
-    assert!(res.text().contains("slow done"), "{}", res.text());
+    let stopping = tokio::spawn(s.stop());
+    let refused = async || tokio::net::TcpStream::connect(addr).await.is_err();
+    assert!(eventually(refused).await, "the server still listens");
+    gate().open("Leaving");
+    let text = inflight.rest().await;
+    assert!(text.contains("slow done"), "{text}");
+    stopping.await.unwrap();
     // Nothing listens any more: neither the server nor the sidecar.
     assert!(tokio::net::TcpStream::connect(addr).await.is_err());
     assert!(
@@ -447,17 +436,13 @@ async fn ppr_caches_runtime_holes() {
         let at = b.find("<p id=\"fast\">").unwrap();
         b[at..at + b[at..].find("</p>").unwrap()].to_owned()
     };
-    let first = get(&s.url("/holes/"), &[]).await.text();
+    let before = gate().asked("Cached");
+    let first = get(&s.url("/cached/"), &[]).await.text();
     assert!(first.contains("slow done"));
-    let t = std::time::Instant::now();
-    let second = get(&s.url("/holes/"), &[]).await.text();
+    let second = get(&s.url("/cached/"), &[]).await.text();
     // Both holes come from the cache: the same render, without the wait.
     assert_eq!(fast(&first), fast(&second));
-    assert!(
-        t.elapsed() < Duration::from_millis(slow_ms()),
-        "{:?}",
-        t.elapsed()
-    );
+    assert_eq!(gate().asked("Cached"), before + 1);
     assert!(second.contains("<p id=\"slow\">slow done</p>"));
     s.stop().await;
 }
@@ -511,7 +496,7 @@ async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
     let mut clients = Vec::new();
     for _ in 0..192 {
         let stream = tokio::time::timeout(
-            Duration::from_secs(5),
+            WAIT,
             tokio::net::TcpStream::connect(s.addr),
         )
         .await
@@ -541,7 +526,7 @@ async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
             assert!(String::from_utf8_lossy(&body).contains(&format!("<p id=\"hdr\">{id}</p>")));
         });
     }
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(WAIT, async {
         while let Some(result) = tasks.join_next().await {
             result.unwrap();
         }

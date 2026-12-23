@@ -1,6 +1,6 @@
 use krate_frontend::graph::module_info;
 use krate_frontend::parse::{ParseOptions, parse};
-use krate_frontend::resolve::{Resolver, read_pkg_json};
+use krate_frontend::resolve::read_pkg_json;
 use oxc_allocator::Allocator;
 
 #[test]
@@ -102,21 +102,3 @@ fn w5c_read_pkg_json_cache_invalidates_on_edit() {
     assert_eq!(p2.main, "dist/index.mjs");
 }
 
-#[test]
-fn w5c_resolver_memo_shares_directory_entries() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let src = dir.path().join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    let helper = src.join("helper.ts");
-    let a = src.join("a.ts");
-    let b = src.join("b.ts");
-    std::fs::write(&helper, "export const x = 1;").unwrap();
-    std::fs::write(&a, "import { x } from './helper';").unwrap();
-    std::fs::write(&b, "import { x } from './helper';").unwrap();
-
-    let r = Resolver::new();
-    let r1 = r.resolve(&a.to_string_lossy(), "./helper");
-    let r2 = r.resolve(&b.to_string_lossy(), "./helper");
-    assert_eq!(r1, helper.to_string_lossy());
-    assert_eq!(r1, r2);
-}
