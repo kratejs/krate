@@ -159,7 +159,8 @@ interface! {
         fn offsets(node: Node) -> Vec<f64>;
         /// Left, top, width, height of `client*`.
         fn client(node: Node) -> Vec<f64>;
-        /// Four numbers for each box.
+        /// Content width and height, border box width and height, and the left
+        /// and top padding.
         fn boxes(node: Node) -> Vec<f64>;
         /// Left, top, width, height of `scroll*`.
         fn scroll(node: Node) -> Vec<f64>;
@@ -229,9 +230,6 @@ interface! {
         fn run_beside(url: &str) -> ();
 
         // Added after the first ones; new operations go here.
-        /// Content width and height, border box width and height, and the left
-        /// and top padding.
-        fn content_box(node: Node) -> Vec<f64>;
         /// Left, top, right and bottom of what the scroll containers around an
         /// element leave of its box; empty when it has none.
         fn visible_rect(node: Node) -> Vec<f64>;

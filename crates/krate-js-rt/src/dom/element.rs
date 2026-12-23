@@ -42,7 +42,6 @@ pub(super) fn focus<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     Ok(V::Undef)
 }
 
-
 /// The name of an attribute as an element of HTML keeps it.
 pub(super) fn attr_name<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g, String> {
     let s = cx.to_js(v)?;
@@ -90,7 +89,6 @@ pub(super) static REFLECTED: Props = reflect! {
     "disabled" = "disabled" "hidden" = "hidden" "multiple" = "multiple" "open" = "open" "defaultChecked" = "checked"
     "defaultSelected" = "selected" "required" = "required" "readOnly" = "readonly"
 };
-
 
 pub(super) static ELEMENT_PROPS: Props = props! {
     "localName" |cx, this| { let id = id_of(cx, this)?; Ok(cx.atom_value(cx.atom(&host(cx).local_name(id)))) };
@@ -336,6 +334,16 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         host(cx).set_previous_focus(id, previous);
         let target = host(cx).dialog_focus(id);
         focus(cx, node(cx, target))
+    };
+    "requestClose" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        if host(cx).attribute(id, "open").is_some() {
+            let cancel = make_event(cx, H::Event, cx.atom("cancel"), false, true, V::Undef)?;
+            if dispatch(cx, this, cancel)? {
+                cx.call_named(this, "close", &[])?;
+            }
+        }
+        Ok(V::Undef)
     };
     "close" 0 |cx, this, _| {
         let id = id_of(cx, this)?;

@@ -87,11 +87,8 @@ fn rect() -> String {
 }
 
 fn observers() -> String {
-    passage(
-        WINDOW,
-        "// Observers that need layout",
-        "// Computed style",
-    ) + r#"
+    passage(WINDOW, "// Observers that need layout", "// Computed style")
+        + r#"
 n.onFrame(() => {
   let ran = false;
   if (resizeObservers.size > 0) ran = deliverResize() || ran;
@@ -107,7 +104,11 @@ expose({ ResizeObserver, IntersectionObserver });
 }
 
 fn mutation() -> String {
-    let body = passage(DOM, "// MutationObserver bookkeeping", "// A script element starts");
+    let body = passage(
+        DOM,
+        "// MutationObserver bookkeeping",
+        "// A script element starts",
+    );
     body + r#"
 n.onMutation((type, target, added, removed, previousSibling, nextSibling, attributeName, oldValue) => {
   if (moCount === 0) return;
@@ -157,17 +158,19 @@ expose({ MediaQueryList, MediaQueryListEvent, matchMedia: (q) => new MediaQueryL
 }
 
 fn storage() -> String {
-    passage(WINDOW, "// Storage.", "// Media queries") + "expose({ Storage, localStorage, sessionStorage });\n"
+    passage(WINDOW, "// Storage.", "// Media queries")
+        + "expose({ Storage, localStorage, sessionStorage });\n"
 }
 
 fn url() -> String {
-    passage(WINDOW, "// URL, parsed", "// Location and history") + "expose({ URL, URLSearchParams });\n"
+    passage(WINDOW, "// URL, parsed", "// Location and history")
+        + "expose({ URL, URLSearchParams });\n"
 }
 
 fn net() -> String {
     // Files of the user and what is dragged are not here yet.
-    let body = passage(NET, "// Text encoding", "class UserFile")
-        + &passage(NET, "class FormData", "");
+    let body =
+        passage(NET, "// Text encoding", "class UserFile") + &passage(NET, "class FormData", "");
     // Forms come with their own part; without it a `FormData` starts empty.
     "const defineHandlers = () => {};
 if (!String.prototype.toWellFormed) {
@@ -214,9 +217,7 @@ fn forms() -> String {
     let state = passage(DOM, "function stateOf", "class Element extends");
     let reflect = passage(HTML, "function reflect", "function focusableByDefault");
     let controls = passage(HTML, "// Form controls.", "// Activation behaviour");
-    format!(
-        "{FORMS_SHIM}\n{collections}\n{state}\n{reflect}\n{controls}\n{FORMS_TAIL}"
-    )
+    format!("{FORMS_SHIM}\n{collections}\n{state}\n{reflect}\n{controls}\n{FORMS_TAIL}")
 }
 
 /// The natives of form controls take the node itself.
@@ -270,14 +271,15 @@ expose({
 "#;
 
 fn clone() -> String {
-    passage(WINDOW, "// Structured clone", "// The navigation timing entry")
-        + "expose({ structuredClone });\n"
+    passage(
+        WINDOW,
+        "// Structured clone",
+        "// The navigation timing entry",
+    ) + "expose({ structuredClone });\n"
 }
 
 fn parser() -> String {
-    passage(DOM, "class DOMParser", "class XMLSerializer")
-        .replace("n.parseDocument(", "n.parseDocument(")
-        + "expose({ DOMParser });\n"
+    passage(DOM, "class DOMParser", "class XMLSerializer") + "expose({ DOMParser });\n"
 }
 
 fn svg() -> String {
@@ -432,12 +434,7 @@ pub static PARTS: &[Part] = &[
     },
     Part {
         name: "web_image",
-        triggers: &[
-            "Image",
-            "naturalWidth",
-            "naturalHeight",
-            "HTMLImageElement",
-        ],
+        triggers: &["Image", "naturalWidth", "naturalHeight", "HTMLImageElement"],
         needs: &["web_url"],
         body: image,
     },

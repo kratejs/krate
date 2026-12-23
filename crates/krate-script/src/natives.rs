@@ -2,14 +2,14 @@
 //! A node is its id, a number: no handle objects cross the boundary.
 
 use crate::host::{FetchRequest, FetchSink, Level};
-use crate::parse::{self, attr_name, kids, DOCUMENT, FRAGMENT};
-use crate::{hooked, Navigation, Shared, Traverse};
+use crate::parse::{self, DOCUMENT, FRAGMENT, attr_name, kids};
+use crate::{Navigation, Shared, Traverse, hooked};
 use atomic_refcell::AtomicRefCell;
+use blitz_dom::CopyStyleGetters as _;
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::node::TextInputData;
-use blitz_dom::CopyStyleGetters as _;
 use blitz_dom::{
-    local_name, ns, Attribute, BaseDocument, Namespace, NodeData, NodeId, QualName, ScrollBehavior,
+    Attribute, BaseDocument, Namespace, NodeData, NodeId, QualName, ScrollBehavior, local_name, ns,
 };
 use blitz_traits::events::{
     BlitzFocusEvent, BlitzInputEvent, BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, DomEvent,
@@ -17,8 +17,8 @@ use blitz_traits::events::{
     PointerCoords, PointerDetails,
 };
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
-use krate_doc::dom::image_size;
 use krate_doc::Hooked;
+use krate_doc::dom::image_size;
 use rquickjs::function::Opt;
 use rquickjs::{Array, Ctx, Function, IntoJs, Object, Value};
 use std::collections::HashSet;
@@ -568,11 +568,7 @@ fn scroll_into_view(s: &Shared, id: NodeId, block: &str, inline: &str) {
                 if lo >= 0.0 && hi <= 0.0 {
                     0.0
                 } else if (lo < 0.0 && hi < 0.0) || (lo > 0.0 && hi > 0.0) {
-                    if lo.abs() < hi.abs() {
-                        lo
-                    } else {
-                        hi
-                    }
+                    if lo.abs() < hi.abs() { lo } else { hi }
                 } else {
                     0.0
                 }
@@ -880,7 +876,7 @@ pub(crate) fn on_event(
         // Touch events mirror pointer events the page already saw, and the
         // input method's own events have no DOM counterpart here.
         D::TouchStart(_) | D::TouchMove(_) | D::TouchEnd(_) | D::TouchCancel(_) | D::Ime(_) => {
-            return Hooked::default()
+            return Hooked::default();
         }
         _ => {}
     }
@@ -1176,7 +1172,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let found = (i >= 0.0).then(|| kids(doc, nid(id)).get(i as usize).copied());
         found.flatten().map_or(-1.0, num)
     });
-    def!("kidCount", |s, id: f64| -> f64 { kids(s.doc(), nid(id)).len() as f64 });
+    def!("kidCount", |s, id: f64| -> f64 {
+        kids(s.doc(), nid(id)).len() as f64
+    });
     def!("elKid", |s, id: f64, i: f64| -> f64 {
         let doc = s.doc();
         let mut all = kids(doc, nid(id)).iter().filter(|c| is_element(doc, **c));
@@ -1223,11 +1221,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let siblings = &doc.get_node(ca[common - 1]).unwrap().children;
         let ia = siblings.iter().position(|c| *c == ca[common]);
         let ib = siblings.iter().position(|c| *c == cb[common]);
-        if ia < ib {
-            4
-        } else {
-            2
-        }
+        if ia < ib { 4 } else { 2 }
     });
 
     // Creation.
@@ -1630,9 +1624,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let mut parent = doc.get_node(id).and_then(|n| n.parent);
         let mut offset_parent: Option<NodeId> = None;
         let body = doc.find_body_node().map(|n| n.id);
-        if Some(id) != body
-            && !is_root_element(doc, id)
-            && !has_position(doc, id, Position::Fixed)
+        if Some(id) != body && !is_root_element(doc, id) && !has_position(doc, id, Position::Fixed)
         {
             while let Some(p) = parent {
                 if !is_element(doc, p) {

@@ -7,7 +7,7 @@
 //! its nodes.
 
 use blitz_dom::node::{SpecialElementData, TextInputData};
-use blitz_dom::{local_name, ns, BaseDocument, NodeData, NodeId, QualName};
+use blitz_dom::{BaseDocument, NodeData, NodeId, QualName, local_name, ns};
 use std::collections::HashMap;
 use stylo_dom::ElementState;
 

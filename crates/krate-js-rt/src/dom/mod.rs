@@ -45,8 +45,8 @@ mod window;
 
 use document::*;
 use element::*;
-pub use events::{dispatch, fire, new_event};
 use events::*;
+pub use events::{dispatch, fire, new_event};
 use nodes::*;
 pub(crate) use window::install;
 
@@ -117,7 +117,12 @@ impl<'g> HostKind<'g> {
     pub fn exotic(&self) -> bool {
         matches!(
             self,
-            HostKind::Children(..) | HostKind::List(_) | HostKind::Dataset(_) | HostKind::Style(_) | HostKind::Computed(_) | HostKind::ClassList(_)
+            HostKind::Children(..)
+                | HostKind::List(_)
+                | HostKind::Dataset(_)
+                | HostKind::Style(_)
+                | HostKind::Computed(_)
+                | HostKind::ClassList(_)
         )
     }
 
@@ -390,7 +395,13 @@ impl Neighbours {
 
 enum Change<'a> {
     /// Parent, added, removed, and the siblings around them.
-    Children(NodeId, &'a [NodeId], &'a [NodeId], Option<NodeId>, Option<NodeId>),
+    Children(
+        NodeId,
+        &'a [NodeId],
+        &'a [NodeId],
+        Option<NodeId>,
+        Option<NodeId>,
+    ),
     Attribute(NodeId, &'a str, Option<String>),
     Text(NodeId, Option<String>),
 }
@@ -660,13 +671,9 @@ fn flush(cx: Cx<'_>) {
     host(cx).flush();
 }
 
-
 fn add_props<'g>(cx: Cx<'g>, o: &'g Obj<'g>, list: Props) {
     for (name, get, set) in list {
         let set = set.as_ref().map(|s| cx.func(s, &[]));
         cx.define_acc(o, cx.atom(name), Some(cx.func(get, &[])), set, C | E);
     }
 }
-
-
-

@@ -62,7 +62,14 @@ struct Sink {
 }
 
 impl Sink {
-    fn push(&self, part: u32, status: u32, text: String, bytes: Vec<u8>, held: Option<Box<dyn Send>>) {
+    fn push(
+        &self,
+        part: u32,
+        status: u32,
+        text: String,
+        bytes: Vec<u8>,
+        held: Option<Box<dyn Send>>,
+    ) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         queue.push_back(Answer {
             id: self.id,
@@ -157,6 +164,8 @@ pub struct State {
     scroll: Cell<(f64, f64)>,
     navigation: RefCell<Option<Navigation>>,
     frame: Cell<bool>,
+    /// Reads the files of the site, as the document does.
+    files: RefCell<Option<Arc<krate_doc::DirProvider>>>,
     answers: RefCell<Answers>,
     /// Entries of this document that history moved to.
     traversals: RefCell<Vec<(String, String)>>,
@@ -182,6 +191,7 @@ impl State {
             scroll: Cell::default(),
             navigation: RefCell::default(),
             frame: Cell::new(false),
+            files: RefCell::default(),
             answers: RefCell::default(),
             traversals: RefCell::default(),
             moved: RefCell::default(),
@@ -221,6 +231,7 @@ impl State {
         self.scale.set(doc.scale());
         self.dark.set(doc.scheme() == Scheme::Dark);
         self.time.set(doc.time());
+        *self.files.borrow_mut() = Some(doc.net());
     }
 
     /// Calls the logic with `doc` as the document its requests are about.
@@ -266,7 +277,13 @@ impl State {
     }
 
     pub fn take_answers(&self) -> VecDeque<Answer> {
-        std::mem::take(&mut *self.answers.borrow().lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(
+            &mut *self
+                .answers
+                .borrow()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     pub fn take_traversals(&self) -> Vec<(String, String)> {
@@ -415,8 +432,7 @@ fn contains(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
 
 /// The nodes from the root down to `node`.
 fn path(doc: &BaseDocument, node: NodeId) -> Vec<NodeId> {
-    let mut list: Vec<NodeId> =
-        std::iter::successors(Some(node), |n| d::parent(doc, *n)).collect();
+    let mut list: Vec<NodeId> = std::iter::successors(Some(node), |n| d::parent(doc, *n)).collect();
     list.reverse();
     list
 }
@@ -876,7 +892,11 @@ impl Host for Bridge {
     }
     fn selection(&self, n: Node) -> Vec<f64> {
         let selection = || {
-            let e = self.doc().get_node(id(n))?.element_data()?.text_input_data()?;
+            let e = self
+                .doc()
+                .get_node(id(n))?
+                .element_data()?
+                .text_input_data()?;
             let (r, text) = (e.editor.raw_selection().text_range(), e.editor.raw_text());
             let at = |i: usize| text.get(..i).map(|t| t.encode_utf16().count() as f64);
             Some(vec![at(r.start)?, at(r.end)?])
@@ -933,7 +953,9 @@ impl Host for Bridge {
         let mut parent = doc.get_node(id).and_then(|n| n.parent);
         let mut offset_parent: Option<NodeId> = None;
         let body = doc.find_body_node().map(|n| n.id);
-        if Some(id) != body && !is_root(doc, id) && doc.resolved_style_value(id, "position") != "fixed"
+        if Some(id) != body
+            && !is_root(doc, id)
+            && doc.resolved_style_value(id, "position") != "fixed"
         {
             while let Some(p) = parent.filter(|p| d::is_element(doc, *p)) {
                 if Some(p) == body || doc.resolved_style_value(p, "position") != "static" {
@@ -1007,6 +1029,86 @@ impl Host for Bridge {
         .map(f64::from)
         .to_vec()
     }
+    fn visible_rect(&self, n: Node) -> Vec<f64> {
+        let doc = self.0.layout();
+        let id = id(n);
+        let Some(r) = doc.get_transformed_bounding_rect(id) else {
+            return Vec::new();
+        };
+        let mut v = [r.x, r.y, r.x + r.width, r.y + r.height];
+        let mut at = d::parent(doc, id);
+        while let Some(a) = at.filter(|a| !is_root(doc, *a) && d::is_element(doc, *a)) {
+            let clips = |axis: &str| doc.resolved_style_value(a, axis) != "visible";
+            let (cx, cy) = (clips("overflow-x"), clips("overflow-y"));
+            if (cx || cy)
+                && let (Some(node), Some(b)) = (doc.get_node(a), doc.get_client_bounding_rect(a))
+            {
+                let border = node.final_layout().border;
+                if cx {
+                    v[0] = v[0].max(b.x + f64::from(border.left));
+                    v[2] = v[2].min(b.x + b.width - f64::from(border.right));
+                }
+                if cy {
+                    v[1] = v[1].max(b.y + f64::from(border.top));
+                    v[3] = v[3].min(b.y + b.height - f64::from(border.bottom));
+                }
+            }
+            at = d::parent(doc, a);
+        }
+        v.to_vec()
+    }
+    fn rendered(&self, n: Node) -> u32 {
+        let doc = self.0.layout();
+        let id = id(n);
+        if !d::connected(doc, id) {
+            return 0;
+        }
+        let mut at = Some(id);
+        while let Some(a) = at.filter(|a| d::is_element(doc, *a)) {
+            if doc.resolved_style_value(a, "display") == "none" {
+                return 0;
+            }
+            at = d::parent(doc, a);
+        }
+        if doc.resolved_style_value(id, "display") == "contents" {
+            2
+        } else {
+            1
+        }
+    }
+    fn normalize_style(&self, n: Node) {
+        d::normalize_style(self.doc(), id(n));
+    }
+    fn set_indeterminate(&self, n: Node, on: bool) {
+        self.0.redraw();
+        d::set_indeterminate(self.doc(), id(n), on);
+    }
+    fn image_size(&self, url: &str) -> Vec<f64> {
+        let files = self.0.files.borrow().clone();
+        match files.and_then(|f| f.read_url(url)) {
+            Some(bytes) => {
+                let (w, h) = d::image_size(&bytes);
+                vec![w.into(), h.into()]
+            }
+            None => Vec::new(),
+        }
+    }
+    fn sanitize_value(&self, n: Node, kind: &str, text: &str) -> String {
+        krate_doc::editing::list::sanitized(self.doc(), id(n), kind, text)
+    }
+    fn stepped_value(&self, n: Node, text: &str, by: f64) -> Option<String> {
+        krate_doc::editing::list::stepped(self.doc(), id(n), text, by)
+    }
+    fn value_faults(&self, n: Node, kind: &str, text: &str) -> Vec<f64> {
+        let all = krate_doc::editing::list::faults(self.doc(), id(n), kind, text);
+        all.map(|f| f64::from(u8::from(f))).to_vec()
+    }
+    fn date_number(&self, kind: &str, text: &str) -> f64 {
+        krate_doc::editing::dates::number(kind, text).unwrap_or(f64::NAN)
+    }
+    fn date_text(&self, kind: &str, number: f64) -> String {
+        krate_doc::editing::dates::text(kind, number)
+    }
     fn scroll(&self, n: Node) -> Vec<f64> {
         let doc = self.0.layout();
         let id = id(n);
@@ -1027,7 +1129,14 @@ impl Host for Bridge {
         // from its unsnapped size.
         let (w, h) = client_size(n);
         let extent = |scroll: f32, snapped: f32, exact: f32| {
-            f64::from(if scroll <= snapped + 1.0 { exact } else { scroll }.round())
+            f64::from(
+                if scroll <= snapped + 1.0 {
+                    exact
+                } else {
+                    scroll
+                }
+                .round(),
+            )
         };
         vec![
             n.scroll_offset().x,
@@ -1271,7 +1380,14 @@ impl Host for Bridge {
     fn set_cookie(&self, text: &str) {
         self.0.session.set_cookie(text);
     }
-    fn fetch(&self, request: u32, method: &str, url: &str, header_lines: &str, body: Option<&[u8]>) {
+    fn fetch(
+        &self,
+        request: u32,
+        method: &str,
+        url: &str,
+        header_lines: &str,
+        body: Option<&[u8]>,
+    ) {
         let here = self.0.url.borrow().clone();
         let url = url::Url::parse(&here)
             .and_then(|b| b.join(url))

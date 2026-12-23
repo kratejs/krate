@@ -616,6 +616,14 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                     {
                         send(doc, "change", false, &data);
                     }
+                    if name == "keydown"
+                        && payload.text == "Enter"
+                        && !event.default_prevented()
+                        && matches!(control(doc, target), Some(Control::Text))
+                        && krate_doc::dom::tag(doc, target) == "input"
+                    {
+                        send(doc, "implicitsubmit", false, &data);
+                    }
                     if toggled && !event.default_prevented() {
                         send(doc, "input", false, &data);
                         send(doc, "change", false, &data);

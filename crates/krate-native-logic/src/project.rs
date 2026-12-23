@@ -201,7 +201,11 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         if matches!(p.runs, Runs::Engine(_)) {
             continue;
         }
-        let first = parts.get(page.as_str()).into_iter().flatten().map(|p| p.url());
+        let first = parts
+            .get(page.as_str())
+            .into_iter()
+            .flatten()
+            .map(|p| p.url());
         let list: Vec<String> = first
             .collect::<Vec<_>>()
             .iter()

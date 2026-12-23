@@ -119,11 +119,8 @@ impl Logic for Page {
         *self.vm.borrow_mut() = Vm::new();
     }
 
-    // Not written yet; without these the default would end the app.
-    fn environment_changed(&self, _resized: bool) {}
-    fn scrolled(&self) {}
+    // Not written yet; without this the default would end the app.
     fn traversed(&self, _url: &str, _state: &str) {}
-    fn answer(&self, _id: u32, _part: u32, _status: u32, _text: &str, _bytes: &[u8]) {}
 
     fn collect(&self) {
         self.vm.borrow_mut().collect();

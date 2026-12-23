@@ -276,9 +276,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let Some((path, slot)) = self.link(from, name) else {
             if name == "*"
                 && let Some(url) = crate::site::resolve(&self.url, from)
-                    && let Some(l) = self.links.get(&url) {
-                        return format!("cx.namespace(&{}::MOD)", l.path);
-                    }
+                && let Some(l) = self.links.get(&url)
+            {
+                return format!("cx.namespace(&{}::MOD)", l.path);
+            }
             return self
                 .todo(&format!("import {name} from {from}"), Span::default())
                 .s;
@@ -631,11 +632,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let mut out = String::new();
         for s in body {
             if let Statement::FunctionDeclaration(f) = s
-                && let Some(id) = &f.id {
-                    let e = self.func_expr(f, "", "Function");
-                    let w = self.write_sym(id.symbol_id(), &e);
-                    let _ = writeln!(out, "{w};");
-                }
+                && let Some(id) = &f.id
+            {
+                let e = self.func_expr(f, "", "Function");
+                let w = self.write_sym(id.symbol_id(), &e);
+                let _ = writeln!(out, "{w};");
+            }
         }
         out
     }
@@ -1253,11 +1255,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     fn pattern_get(&mut self, d: &str, key: &PropertyKey<'a>, keep: bool) -> (String, String) {
         if let Some(n) = key.static_name()
-            && let Some(n) = n.as_str() {
-                let a = self.atom(n);
-                let ic = self.ic();
-                return (self.q(&format!("cx.get({d}, {a}, {ic})")), a);
-            }
+            && let Some(n) = n.as_str()
+        {
+            let a = self.atom(n);
+            let ic = self.ic();
+            return (self.q(&format!("cx.get({d}, {a}, {ic})")), a);
+        }
         let Some(e) = key.as_expression() else {
             return (
                 self.todo("a private name in a pattern", key.span()).s,
@@ -1409,15 +1412,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 _ => continue,
             };
             if let PropertyKey::PrivateIdentifier(p) = key
-                && !names.iter().any(|n| n.0 == p.name.as_str()) {
-                    names.push((p.name.to_string(), p.span.start));
-                    let _ = writeln!(
-                        out,
-                        "let private{} = V::Sym(cx.symbol({}.into(), true));",
-                        p.span.start,
-                        rust_str(&format!("#{}", p.name))
-                    );
-                }
+                && !names.iter().any(|n| n.0 == p.name.as_str())
+            {
+                names.push((p.name.to_string(), p.span.start));
+                let _ = writeln!(
+                    out,
+                    "let private{} = V::Sym(cx.symbol({}.into(), true));",
+                    p.span.start,
+                    rust_str(&format!("#{}", p.name))
+                );
+            }
         }
         let parent = match &c.heritage {
             Some(h) => {
@@ -1505,10 +1509,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let mut out = String::new();
                 for e in &c.body.body {
                     if let ClassElement::PropertyDefinition(p) = e
-                        && !p.r#static {
-                            let s = cc.field(p);
-                            out.push_str(&s);
-                        }
+                        && !p.r#static
+                    {
+                        let s = cc.field(p);
+                        out.push_str(&s);
+                    }
                 }
                 out
             });
@@ -1562,9 +1567,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             return self.q(&format!("cx.to_key({p})"));
         }
         if let Some(n) = k.static_name()
-            && let Some(n) = n.as_str() {
-                return self.atom(n);
-            }
+            && let Some(n) = n.as_str()
+        {
+            return self.atom(n);
+        }
         let e = match k.as_expression() {
             Some(e) => self.expr(e).v(),
             None => self.todo("a property key", k.span()).s,
@@ -1831,7 +1837,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 return Self::with(pre, ex(q, Ty::Val));
             }
         }
-        
+
         match callee {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {
@@ -2130,10 +2136,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 _ => None,
             };
             if let (Expression::UnaryExpression(u), Some(l)) = (u, text)
-                && u.operator == UnaryOperator::Typeof {
-                    let t = self.type_of(&u.argument);
-                    return ex(format!("({not}({t} == {}))", rust_str(&l)), Ty::Bool);
-                }
+                && u.operator == UnaryOperator::Typeof
+            {
+                let t = self.type_of(&u.argument);
+                return ex(format!("({not}({t} == {}))", rust_str(&l)), Ty::Bool);
+            }
         }
         let special = |e: &Expression<'a>| match e {
             Expression::NullLiteral(_) => Some("V::Null"),
@@ -2178,12 +2185,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 .get_reference(id.reference_id())
                 .symbol_id()
                 .is_none()
-                && id.name != "arguments"
-            {
-                let (a, ic) = (self.atom(id.name.as_str()), self.ic());
-                let g = self.q(&format!("cx.get(V::Obj(cx.global()), {a}, {ic})"));
-                return format!("cx.type_of({g})");
-            }
+            && id.name != "arguments"
+        {
+            let (a, ic) = (self.atom(id.name.as_str()), self.ic());
+            let g = self.q(&format!("cx.get(V::Obj(cx.global()), {a}, {ic})"));
+            return format!("cx.type_of({g})");
+        }
         let e = self.expr(e).v();
         format!("cx.type_of({e})")
     }

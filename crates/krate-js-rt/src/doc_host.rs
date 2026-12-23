@@ -195,7 +195,8 @@ impl DocHost {
                 }
                 let root = self.files.as_ref()?;
                 let ok = !path.split('/').any(|p| p == "..");
-                ok.then(|| std::fs::read(root.join(&path)).ok()).flatten()
+                ok.then(|| std::fs::read(root.join(&path)).ok())
+                    .flatten()
                     .map(|b| (b, path))
             });
         let mut answers = self.shared.answers.borrow_mut();
@@ -774,9 +775,7 @@ impl Host for DocHost {
                 }
             }
             let r = doc.get_client_bounding_rect(node);
-            let (mut x, mut y, w, h) = r
-                .map(|r| (r.x, r.y, r.width, r.height))
-                .unwrap_or_default();
+            let (mut x, mut y, w, h) = r.map(|r| (r.x, r.y, r.width, r.height)).unwrap_or_default();
             if let Some(op) = offset_parent {
                 if let Some(p) = doc.get_client_bounding_rect(op) {
                     let border = doc.get_node(op).map(|n| n.final_layout().border);
@@ -832,9 +831,7 @@ impl Host for DocHost {
     }
     fn set_scroll(&self, n: Node, x: f64, y: f64) {
         self.flush();
-        self.with(|doc| {
-            doc.scroll_to(id(n), x, y, blitz_dom::ScrollBehavior::Instant)
-        });
+        self.with(|doc| doc.scroll_to(id(n), x, y, blitz_dom::ScrollBehavior::Instant));
     }
     fn client(&self, n: Node) -> Vec<f64> {
         self.flush();
@@ -853,14 +850,15 @@ impl Host for DocHost {
                 .to_vec()
         })
     }
-    fn content_box(&self, n: Node) -> Vec<f64> {
+    fn boxes(&self, n: Node) -> Vec<f64> {
         self.flush();
         self.with(|doc| {
             let Some(node) = doc.get_node(id(n)) else {
                 return Vec::new();
             };
             let l = node.final_layout();
-            let w = l.size.width - l.border.left - l.border.right - l.padding.left - l.padding.right;
+            let w =
+                l.size.width - l.border.left - l.border.right - l.padding.left - l.padding.right;
             let h =
                 l.size.height - l.border.top - l.border.bottom - l.padding.top - l.padding.bottom;
             [

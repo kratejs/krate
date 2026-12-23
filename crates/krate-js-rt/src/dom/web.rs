@@ -71,17 +71,28 @@ fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
 /// `urlParse` of the engine's natives: href, protocol, username, password,
 /// host, hostname, port, pathname, search, hash, origin.
 fn url_parts<'g>(cx: Cx<'g>, parts: Vec<String>) -> V<'g> {
-    let Ok([href, protocol, host, hostname, port, path, search, hash, origin]) =
-        <[String; 9]>::try_from(parts)
+    let Ok(
+        [
+            href,
+            protocol,
+            host,
+            hostname,
+            port,
+            path,
+            search,
+            hash,
+            origin,
+        ],
+    ) = <[String; 9]>::try_from(parts)
     else {
         return V::Undef;
     };
     let authority = href
         .split_once("//")
         .map_or("", |a| a.1.split(['/', '?', '#']).next().unwrap_or(""));
-    let (user, password) = authority.rsplit_once('@').map_or(("", ""), |(u, _)| {
-        u.split_once(':').unwrap_or((u, ""))
-    });
+    let (user, password) = authority
+        .rsplit_once('@')
+        .map_or(("", ""), |(u, _)| u.split_once(':').unwrap_or((u, "")));
     let (user, password) = (user.to_string(), password.to_string());
     let all = [
         href, protocol, user, password, host, hostname, port, path, search, hash, origin,
@@ -280,7 +291,7 @@ static NATIVE: &[FnInfo] = methods! {
     };
     "boxes" 1 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;
-        Ok(some(cx, host(cx).content_box(id), 6))
+        Ok(some(cx, host(cx).boxes(id), 6))
     };
     "rect" 1 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;

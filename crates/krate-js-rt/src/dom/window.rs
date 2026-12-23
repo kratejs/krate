@@ -77,7 +77,10 @@ fn signal<'g>(cx: Cx<'g>) -> V<'g> {
 
 /// Aborts a signal once, with a reason or the error of the given name.
 fn abort_signal<'g>(cx: Cx<'g>, s: V<'g>, reason: V<'g>, name: &str, message: &str) -> R<'g> {
-    if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s
+    if let V::Obj(Obj {
+        kind: Kind::Host(HostKind::Signal(a, r)),
+        ..
+    }) = s
         && !a.replace(true)
     {
         r.set(if matches!(reason, V::Undef) {

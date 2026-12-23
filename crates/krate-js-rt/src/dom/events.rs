@@ -262,6 +262,13 @@ impl<'g> Ctx<'g> {
         data: &[f64],
         text: &str,
     ) -> u32 {
+        // Not an event of the page: the renderer says it after `keydown` and
+        // `change` of an Enter in a field.
+        if kind == "implicitsubmit" {
+            self.submit_implicitly(target);
+            self.run_jobs();
+            return 0;
+        }
         let init = self.object();
         let set = |n: &str, v: V<'g>| self.define(init, self.atom(n), v, 7);
         for (n, v) in [
@@ -322,6 +329,10 @@ impl<'g> Ctx<'g> {
                 self.run_jobs();
                 krate_logic_abi::outcome::HANDLED
             }
+            Ok(true) if kind == "keydown" && text == "Escape" && self.close_dialog(target) => {
+                self.run_jobs();
+                krate_logic_abi::outcome::HANDLED
+            }
             Ok(true) => 0,
             Ok(false) => krate_logic_abi::outcome::PREVENTED,
             Err(_) => {
@@ -339,7 +350,10 @@ impl<'g> Ctx<'g> {
         let Some(button) = found.first().copied() else {
             return false;
         };
-        let kind = h.attribute(button, "type").unwrap_or_default().to_ascii_lowercase();
+        let kind = h
+            .attribute(button, "type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let input = h.local_name(button) == "input";
         let method = match kind.as_str() {
             "reset" => "reset",
@@ -363,6 +377,64 @@ impl<'g> Ctx<'g> {
             self.report();
         }
         true
+    }
+
+    /// Escape asks the modal dialog the key was in, or the last one, to
+    /// close. Whether there was one.
+    fn close_dialog(&'g self, target: NodeId) -> bool {
+        let h = host(self);
+        let around = h.closest(target, "dialog[open]").unwrap_or_default();
+        let open = h.query(h.document(), "dialog[open]", 0).unwrap_or_default();
+        let found = around
+            .into_iter()
+            .chain(open.into_iter().rev())
+            .find(|d| h.is_modal(*d));
+        let Some(dialog) = found else {
+            return false;
+        };
+        if self
+            .call_named(node(self, dialog), "requestClose", &[])
+            .is_err()
+        {
+            self.report();
+        }
+        true
+    }
+
+    /// Enter in a field of a form: the click of its default button, or, with
+    /// one text field and no button, the form is submitted.
+    fn submit_implicitly(&'g self, target: NodeId) {
+        let h = host(self);
+        let this = node(self, target);
+        let Ok(form @ V::Obj(_)) = self.get_named(this, "form") else {
+            return;
+        };
+        let Ok(form_id) = id_of(self, form) else {
+            self.caught();
+            return;
+        };
+        let text = "input:not([type]), input[type=text], input[type=search], input[type=url], \
+                    input[type=tel], input[type=email], input[type=password], input[type=number]";
+        let buttons = "button:not([type]), button[type=submit], input[type=submit], \
+                       input[type=image]";
+        let button = h.query(form_id, buttons, 1).unwrap_or_default();
+        if let Some(button) = button.first().copied() {
+            if h.attribute(button, "disabled").is_none()
+                && self.call_named(node(self, button), "click", &[]).is_err()
+            {
+                self.report();
+            }
+            return;
+        }
+        let fields = h.query(form_id, text, 0).unwrap_or_default();
+        if fields.len() == 1
+            && self
+                .get_named(form, "requestSubmit")
+                .is_ok_and(|f| !f.nullish())
+            && self.call_named(form, "requestSubmit", &[]).is_err()
+        {
+            self.report();
+        }
     }
 
     /// Calls a method of the object at `Symbol.for(object)`, if there is one.

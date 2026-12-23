@@ -1,9 +1,9 @@
 //! The scripts of `tests/pages`, compiled, on a document. What each prints is
 //! what `krate-headless` prints for it on the script engine.
 
-use krate_js_rt::Vm;
 use krate_js_rt::doc_host::{DocHost, advance};
-use krate_js_rt::rt::ModInfo;
+use krate_js_rt::rt::{FnInfo, FnKind, ModInfo};
+use krate_js_rt::{Cx, V, Vm};
 use std::path::Path;
 
 mod built {
@@ -132,3 +132,70 @@ fn labels_are_left_from_inside_a_try() {
 fn numbers_and_text_are_written_as_browsers_do() {
     check("numbers");
 }
+
+/// What the renderer sends for keys: Escape closes a modal dialog, and after
+/// an Enter in a field its form is submitted.
+#[test]
+fn escape_closes_a_dialog_and_enter_submits_a_form() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let mut options = krate_doc::Options::new(dir, "keys.html");
+    options.viewport = (800, 600);
+    let doc = krate_doc::Doc::open(&options).expect("a page");
+    let host = DocHost::new(doc, "http://localhost/").expect("an address");
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        cx.open(Box::new(host), &[]);
+        for (name, m) in krate_js_rt::web_parts::ALL {
+            if ["web_exception", "web_url", "web_forms"].contains(name) {
+                cx.run_module(m).ok().expect("a part");
+            }
+        }
+    });
+    vm.enter(|cx| {
+        let doc = cx.get_named(V::Obj(cx.global()), "document").ok().unwrap();
+        let by = |id: &str| {
+            cx.call_named(doc, "getElementById", &[cx.str(id)])
+                .ok()
+                .unwrap()
+        };
+        let dialog = by("d");
+        cx.call_named(dialog, "showModal", &[]).ok().unwrap();
+        listen(cx, "cancel", dialog);
+        listen(cx, "close", dialog);
+        listen(cx, "submit", by("f"));
+        listen(cx, "submit", by("g"));
+        let node = |id: &str| {
+            let dom = cx.dom.get().expect("a document");
+            dom.host.element_by_id(id).expect("a node")
+        };
+        let escaped = cx.user_event("keydown", node("in"), true, &[], "Escape");
+        assert_eq!(escaped, krate_js_rt::abi::outcome::HANDLED);
+        cx.user_event("implicitsubmit", node("q"), false, &[], "");
+        cx.user_event("implicitsubmit", node("only"), false, &[], "");
+        while cx.turn(false) == Some(0.0) {}
+        assert_eq!(cx.console.take().join(" "), "cancel submit submit close");
+    });
+}
+
+fn listen<'g>(cx: Cx<'g>, name: &str, on: V<'g>) {
+    let f = cx.func(&HEARD, &[cx.str(name)]);
+    cx.call_named(on, "addEventListener", &[cx.str(name), f])
+        .ok()
+        .expect("added");
+}
+
+static HEARD: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, args| {
+        cx.log(cx.show(env[0]));
+        // A form is not sent away in a test; a dialog closes.
+        if let Some(e) = args.first()
+            && cx.show(env[0]) == "submit"
+        {
+            cx.call_named(*e, "preventDefault", &[])?;
+        }
+        Ok(V::Undef)
+    },
+    1,
+    FnKind::Arrow,
+);
