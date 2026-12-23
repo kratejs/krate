@@ -3,7 +3,7 @@
 //! the output directory). The dev server (Stage 10) implements [`Site`]
 //! over pages it compiles on demand, and reuses everything else.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -322,6 +322,9 @@ struct Manifest {
 struct ManifestPage {
     path: String,
     file: String,
+    /// The dynamic route that listed the page.
+    #[serde(default)]
+    pattern: Option<String>,
     #[serde(default)]
     mode: String,
     #[serde(default)]
@@ -362,8 +365,9 @@ struct ManifestBundle {
 pub struct BuiltSite {
     out: PathBuf,
     pages: Vec<Arc<Page>>,
-    /// The paths of pages without a request-time render, slashes trimmed.
-    prerendered: HashSet<String>,
+    /// The route rank of each page without a request-time render, by its path
+    /// with the slashes trimmed.
+    prerendered: HashMap<String, Vec<u8>>,
     templates: Vec<(RoutePattern, PathBuf)>,
     closed: Vec<RoutePattern>,
     status: Vec<Status>,
@@ -399,7 +403,7 @@ impl BuiltSite {
             .map(|b| (b.route.as_str(), b.file.as_str()))
             .collect();
         let mut pages = Vec::new();
-        let mut prerendered = HashSet::new();
+        let mut prerendered = HashMap::new();
         let mut templates = Vec::new();
         for (p, template) in manifest
             .pages
@@ -422,7 +426,11 @@ impl BuiltSite {
                 })),
                 _ if template => templates.push((pattern, out.join(&p.file))),
                 _ => {
-                    prerendered.insert(p.path.trim_matches('/').to_owned());
+                    let route = p.pattern.as_deref().map(RoutePattern::parse);
+                    prerendered.insert(
+                        p.path.trim_matches('/').to_owned(),
+                        route.unwrap_or(pattern).rank(),
+                    );
                 }
             }
         }
@@ -504,7 +512,10 @@ impl Site for BuiltSite {
         // A prerendered page with a more specific route answers instead.
         if page.pattern.is_dynamic() {
             let rank = page.pattern.rank();
-            if self.prerendered.contains(path.trim_matches('/'))
+            if self
+                .prerendered
+                .get(path.trim_matches('/'))
+                .is_some_and(|r| *r <= rank)
                 || self
                     .templates
                     .iter()
@@ -725,7 +736,9 @@ mod tests {
         std::fs::write(
             dir.join(".krate/manifest.json"),
             r#"{"pages":[{"path":"/","file":"index.html","mode":"ssg"},
-                {"path":"/blog/a/","file":"blog/a/index.html","mode":"ssg"}],
+                {"path":"/blog/a/","file":"blog/a/index.html","mode":"ssg"},
+                {"path":"/docs/b/","file":"docs/b/index.html","mode":"ssg","pattern":"/docs/[...rest]"},
+                {"path":"/docs/c/","file":"docs/c/index.html","mode":"ssg","pattern":"/docs/[slug]"}],
               "templates":[{"path":"/[[...path]]/","file":"all.html","mode":"ssr"},
                 {"path":"/users/[id]/","file":"users.html","mode":"ssg"},
                 {"path":"/users/[id]/edit/","file":"edit.html","mode":"ssr"},
@@ -739,13 +752,14 @@ mod tests {
         let site = BuiltSite::open(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let page = |path: &str| site.page(path).map(|(p, _)| p.route.clone());
-        for path in ["/", "/blog/a/", "/blog/a", "/users/1/", "/docs/a/b/"] {
+        for path in ["/", "/blog/a/", "/blog/a", "/users/1/", "/docs/a/b/", "/docs/c/"] {
             assert_eq!(page(path), None, "{path}");
         }
         assert_eq!(page("/blog/b/").as_deref(), Some("/[[...path]]/"));
         assert_eq!(page("/users/").as_deref(), Some("/[[...path]]/"));
         assert_eq!(page("/users/1/edit/").as_deref(), Some("/users/[id]/edit/"));
         assert_eq!(page("/docs/a/").as_deref(), Some("/docs/[slug]/"));
+        assert_eq!(page("/docs/b/").as_deref(), Some("/docs/[slug]/"));
     }
 
     #[test]

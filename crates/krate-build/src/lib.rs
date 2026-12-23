@@ -117,6 +117,8 @@ pub struct BuiltRoute {
     pub kind: PageKind,
     /// The fallback template of a dynamic route.
     pub template: bool,
+    /// The pattern of the dynamic route that listed this page.
+    pub pattern: Option<String>,
 }
 
 impl BuiltRoute {
@@ -1055,6 +1057,7 @@ impl Builder {
                         html_file: p.page.html_file,
                         kind: p.kind,
                         template: p.rank == 2,
+                        pattern: p.page.pattern.filter(|_| p.rank == 1),
                     }),
             );
 
@@ -2791,6 +2794,8 @@ fn write_manifest(
         path: &'a str,
         file: &'a str,
         source: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pattern: Option<&'a str>,
         mode: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         revalidate: Option<i64>,
@@ -2811,6 +2816,7 @@ fn write_manifest(
             path: &r.path,
             file: &r.html_file,
             source: &r.source,
+            pattern: r.pattern.as_deref(),
             mode: &r.mode,
             revalidate: (r.mode == "isr")
                 .then(|| page_module_info(&root.join(&r.source)).revalidate),

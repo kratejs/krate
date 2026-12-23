@@ -1411,6 +1411,7 @@ impl DevSession {
                     mode: t.mode.clone(),
                     kind: t.route.kind,
                     template: t.template,
+                    pattern: None,
                 })
                 .collect();
             // robots.ts, sitemap.ts, manifest.ts and image files. Those of
