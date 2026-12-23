@@ -232,6 +232,8 @@ impl Tree {
         let options = |mode| {
             SimpleFileOptions::default()
                 .last_modified_time(time)
+                // The modes count, also when Windows writes them.
+                .system(zip::System::Unix)
                 .unix_permissions(mode)
                 .compression_method(CompressionMethod::Deflated)
                 .compression_level(Some(9))

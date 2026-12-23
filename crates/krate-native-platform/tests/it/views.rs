@@ -134,16 +134,24 @@ impl Test {
         };
         let third = self.add(w, side, below).await;
         for view in [first, side, third] {
-            self.eval(view, "fetch('/report', {method: 'POST', body: JSON.stringify([innerWidth, innerHeight])})")
-                .await;
-            let size = self.report(view).await;
-            let (width, height) = (size[0].as_i64().unwrap_or(0), size[1].as_i64().unwrap_or(0));
             let near = |got: i64, want: i64| (got - want).abs() <= 8;
             let want = if view == first {
                 (480, 480)
             } else {
                 (160, 240)
             };
+            let (mut size, mut width, mut height) = Default::default();
+            // The toolkit lays out in steps, and a page is told of each.
+            for _ in 0..50 {
+                self.eval(view, "fetch('/report', {method: 'POST', body: JSON.stringify([innerWidth, innerHeight])})")
+                    .await;
+                size = self.report(view).await;
+                (width, height) = (size[0].as_i64().unwrap_or(0), size[1].as_i64().unwrap_or(0));
+                if near(width, want.0) && near(height, want.1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             assert!(
                 near(width, want.0) && near(height, want.1),
                 "{view:?}: {size}, not {want:?}"

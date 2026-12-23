@@ -117,9 +117,12 @@ fn compiled(runtime: &str) {
     let alone = dir.path().join(program.file_name().expect("a name"));
     std::fs::copy(&program, &alone).expect("copied");
     let mut command = Command::new(&alone);
-    command
-        .env("PATH", "")
-        .env("KRATE_GOHOST_SOCKET", dir.path().join("s"));
+    let socket = if cfg!(windows) {
+        format!(r"\\.\pipe\krate-test-{}", std::process::id()).into()
+    } else {
+        dir.path().join("s")
+    };
+    command.env("PATH", "").env("KRATE_GOHOST_SOCKET", socket);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().expect("it starts");
     let mut line = String::new();
