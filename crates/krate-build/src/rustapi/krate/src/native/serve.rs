@@ -206,7 +206,9 @@ fn parse_calls(frame: &Frame) -> Result<Vec<Call>, WireError> {
                     "id" => id = Some(r.int()?),
                     "fn" => name = Some(r.string()?.into_owned()),
                     "args" => args = frame.part(r.skip()?),
-                    _ => drop(r.skip()?),
+                    _ => {
+                        r.skip()?;
+                    }
                 }
                 Ok(())
             })?;

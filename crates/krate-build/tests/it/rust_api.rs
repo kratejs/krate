@@ -190,6 +190,15 @@ fn what_the_docs_show_compiles() {
         "src/api/_state.rs",
         "pub struct State { pub db: u64 }\npub async fn init() -> krate::Result<State> {\n    let db = std::env::var(\"NOPE\").map_or(1, |v| v.len() as u64);\n    Ok(State { db })\n}\n",
     );
+    // A project's own choice of features: the crate has what it needs itself.
+    write(
+        &root,
+        "Cargo.toml",
+        &rustapi::STARTER.replace(
+            "features = [\"fs\", \"io-util\", \"macros\", \"sync\", \"time\"]",
+            "features = [\"time\"]",
+        ),
+    );
     let plan = rustapi::plan(&root, &[]).unwrap().unwrap();
     match rustapi::compile(&plan, Profile::Dev, None) {
         Ok(b) => assert!(b.warnings.is_empty(), "{:?}", b.warnings),
