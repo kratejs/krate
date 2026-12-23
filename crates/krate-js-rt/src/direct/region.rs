@@ -9,7 +9,7 @@ use crate::dom::direct::{host_of, marks, node_id, put_in, put_text};
 use crate::dom::node;
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj};
-use crate::rt::{Cx, FnInfo, FnKind, Module, P, arg};
+use crate::rt::{Cx, FnInfo, FnKind, Module, arg};
 use crate::value::{R, Thrown, V};
 use krate_logic_abi::Node;
 use std::cell::Cell;
@@ -107,9 +107,7 @@ fn fill<'g>(c: Core<'g>, of: &Ranged<'g>, start: Node, end: Node, cursor: V<'g>)
         prev: Cell::default(),
         retry: Cell::default(),
     };
-    let r = c
-        .cx
-        .alloc(P::Object, Kind::Direct(Box::new(Direct::Region(r))));
+    let r = c.cx.alloc_direct(Direct::Region(r));
     let e = start_effect(c, Body::Region(r))?;
     nodes::tie(c, start, Cleanup::Effect(e));
     Ok(())
@@ -221,8 +219,7 @@ fn make<'g>(c: Core<'g>, read: V<'g>, build: V<'g>) -> V<'g> {
         read,
         build,
     };
-    let kind = Kind::Direct(Box::new(Direct::Ranged(of)));
-    V::Obj(c.cx.alloc(P::Object, kind))
+    V::Obj(c.cx.alloc_direct(Direct::Ranged(of)))
 }
 
 /// `region(read, build)`.

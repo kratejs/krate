@@ -189,7 +189,7 @@ pub fn apply<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
                     is,
                     get: v,
                 });
-                let b = cx.alloc(P::Object, Kind::Direct(Box::new(b)));
+                let b = cx.alloc_direct(b);
                 let e = start_effect(c, Body::Binding(b))?;
                 nodes::tie(c, id, Cleanup::Effect(e));
             } else if let V::Str(k) = key {

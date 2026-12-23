@@ -232,7 +232,7 @@ fn core<'g>(cx: Cx<'g>, m: &'g Module<'g>) -> Core<'g> {
 }
 
 fn typed<'g>(cx: Cx<'g>, d: Direct<'g>) -> &'g Obj<'g> {
-    cx.alloc(P::Object, Kind::Direct(Box::new(d)))
+    cx.alloc_direct(d)
 }
 
 // Signals.

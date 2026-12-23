@@ -306,6 +306,9 @@ pub struct Ctx<'g> {
     roots: Box<[Cell<Option<&'g Shape<'g>>>; PROTOS]>,
     by_proto: RefCell<FastMap<usize, &'g Shape<'g>>>,
     none: OnceCell<&'g Shape<'g>>,
+    /// The empty shape of direct objects. Caches know an object by its shape
+    /// alone, and these have members that no shape knows.
+    direct: OnceCell<&'g Shape<'g>>,
     atoms: RefCell<Vec<(Option<&'g JsStr>, u32)>>,
     /// Names made while running, by number and by text.
     made: RefCell<FastMap<u32, Made<'g>>>,
@@ -380,6 +383,7 @@ impl<'g> Ctx<'g> {
             roots: Box::new([const { Cell::new(None) }; PROTOS]),
             by_proto: RefCell::default(),
             none: OnceCell::new(),
+            direct: OnceCell::new(),
             atoms: RefCell::default(),
             made: RefCell::default(),
             dynamic: RefCell::default(),
@@ -467,8 +471,10 @@ impl<'g> Ctx<'g> {
             .iter()
             .filter_map(Cell::get)
             .for_each(|s| t.shape(s));
-        if let Some(s) = self.none.get() {
-            t.shape(s);
+        for s in [&self.none, &self.direct] {
+            if let Some(s) = s.get() {
+                t.shape(s);
+            }
         }
         self.atoms
             .borrow()
@@ -823,6 +829,18 @@ impl<'g> Ctx<'g> {
             Some(o) => o,
             None => unreachable!("prototypes are made first"),
         }
+    }
+
+    /// The only way to make an object of direct code.
+    pub(crate) fn alloc_direct(&'g self, d: crate::direct::Direct<'g>) -> &'g Obj<'g> {
+        let shape = self.direct.get_or_init(|| {
+            let proto = self.proto(P::Object);
+            self.pools.shapes.alloc(Shape::root(Some(proto)))
+        });
+        let kind = Kind::Direct(Box::new(d));
+        self.pools
+            .objs
+            .alloc(Obj::new(shape, Slots::default(), kind))
     }
 
     pub fn alloc(&'g self, p: impl Into<Option<P>>, kind: Kind<'g>) -> &'g Obj<'g> {

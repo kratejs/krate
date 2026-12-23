@@ -392,3 +392,67 @@ pub(crate) fn put<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
     of.set(x.truthy());
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::signals::{Body, new_effect};
+    use super::{Core, DirectInfo};
+    use crate::object::Ic;
+    use crate::rt::ModInfo;
+    use crate::{V, Vm};
+
+    static MOD: ModInfo = ModInfo {
+        url: "/runtime.js",
+        id: std::sync::atomic::AtomicU32::new(0),
+        vars: 0,
+        shapes: 0,
+        names: &[],
+        lits: &[],
+        exports: &[],
+        deps: &[],
+        hoist: |_| Ok(()),
+        run: |_, _, _, _| Ok(V::Undef),
+        direct: Some(&DirectInfo {
+            vars: &[],
+            fns: &[],
+        }),
+    };
+
+    /// Caches know an object by its shape alone, so a name that `{}` does not
+    /// have says nothing of an effect.
+    #[test]
+    fn a_cache_does_not_take_an_effect_for_an_empty_object() {
+        Vm::new().enter(|cx| {
+            cx.register(&MOD);
+            let c = Core::new(cx, cx.module(&MOD));
+            let effect = new_effect(c, Body::Nothing).expect("an effect");
+            let (e, plain) = (V::Obj(effect), V::Obj(cx.object()));
+            let is = |v: V<'_>, want: bool| matches!(v, V::Bool(b) if b == want);
+
+            // The same place in the code, and another that asks the cache all
+            // places share.
+            let (here, there) = (Ic::new(), Ic::new());
+            let name = cx.atom("queued");
+            assert!(cx.get(plain, name, &here).expect("read").nullish());
+            assert!(is(cx.get(e, name, &here).expect("read"), false));
+            assert!(is(cx.get(e, name, &there).expect("read"), false));
+
+            // Written where `{}` got the name as a new one.
+            let (here, name) = (Ic::new(), cx.atom("rerun"));
+            assert!(cx.get(plain, name, &Ic::new()).expect("read").nullish());
+            cx.set(plain, name, V::Bool(true), &here).expect("written");
+            cx.set(e, name, V::Bool(true), &here).expect("written");
+            let state = super::effect_of(effect).expect("an effect");
+            assert!(state.rerun.get(), "the write went past the effect");
+
+            // Computed names, `in` and `hasOwnProperty`.
+            let empty = V::Obj(cx.object());
+            let key = cx.str("disposed");
+            assert!(cx.index(empty, key).expect("read").nullish());
+            assert!(is(cx.index(e, key).expect("read"), false));
+            let name = cx.atom("disposed");
+            assert!(cx.has(effect, name).expect("asked"));
+            assert!(cx.own(effect, name).expect("asked").is_some());
+        });
+    }
+}
