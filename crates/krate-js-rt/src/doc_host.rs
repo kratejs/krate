@@ -711,6 +711,22 @@ impl Host for DocHost {
     fn navigate(&self, url: &str, _: bool) {
         eprintln!("navigate {url}");
     }
+    fn sanitize_value(&self, n: Node, kind: &str, text: &str) -> String {
+        self.with(|doc| krate_doc::editing::list::sanitized(doc, id(n), kind, text))
+    }
+    fn stepped_value(&self, n: Node, text: &str, by: f64) -> Option<String> {
+        self.with(|doc| krate_doc::editing::list::stepped(doc, id(n), text, by))
+    }
+    fn value_faults(&self, n: Node, kind: &str, text: &str) -> Vec<f64> {
+        let all = self.with(|doc| krate_doc::editing::list::faults(doc, id(n), kind, text));
+        all.map(|f| f64::from(u8::from(f))).to_vec()
+    }
+    fn date_number(&self, kind: &str, text: &str) -> f64 {
+        krate_doc::editing::dates::number(kind, text).unwrap_or(f64::NAN)
+    }
+    fn date_text(&self, kind: &str, number: f64) -> String {
+        krate_doc::editing::dates::text(kind, number)
+    }
     fn image_size(&self, url: &str) -> Vec<f64> {
         let page = self.url.borrow();
         let bytes = url::Url::parse(url)

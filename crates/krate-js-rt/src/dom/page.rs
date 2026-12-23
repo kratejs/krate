@@ -20,6 +20,7 @@ impl<'g> Ctx<'g> {
             ready: Cell::new("loading"),
             on: RefCell::default(),
             hooks: Default::default(),
+            exact: RefCell::default(),
         }));
         web::install(self);
         self.set_global("document", node(self, host(self).document()));

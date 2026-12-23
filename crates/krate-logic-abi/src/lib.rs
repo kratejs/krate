@@ -245,6 +245,14 @@ interface! {
         /// Width and height of the picture at an address; empty when there is
         /// none.
         fn image_size(url: &str) -> Vec<f64>;
+        /// What a field of a kind keeps of a value.
+        fn sanitize_value(node: Node, kind: &str, text: &str) -> String;
+        /// The value of a number or date field some steps away.
+        fn stepped_value(node: Node, text: &str, by: f64) -> Option<String>;
+        /// 1 for each of range underflow, overflow, step mismatch and bad input.
+        fn value_faults(node: Node, kind: &str, text: &str) -> Vec<f64>;
+        fn date_number(kind: &str, text: &str) -> f64;
+        fn date_text(kind: &str, number: f64) -> String;
     }
 }
 

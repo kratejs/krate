@@ -180,6 +180,8 @@ pub struct Dom<'g> {
     /// The names of the handler properties of events.
     on: RefCell<FastMap<Atom, Atom>>,
     hooks: web::Hooks<'g>,
+    /// Declarations of SVG lengths that were given as numbers, and how they read.
+    exact: RefCell<FastMap<NodeId, Vec<(String, String)>>>,
 }
 
 impl<'g> Dom<'g> {
@@ -567,6 +569,69 @@ fn put_data(cx: Cx<'_>, id: NodeId, text: &str) {
     host(cx).set_data(id, text);
     if let Some(old) = old {
         record(cx, Change::Text(id, old));
+    }
+}
+
+const SVG_NUMBER_LENGTHS: [&str; 10] = [
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-width",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+];
+
+/// A number as Blink prints it: six significant digits of the value given.
+fn blink_number<'g>(cx: Cx<'g>, text: &str) -> Option<String> {
+    let n: f64 = text.parse().ok()?;
+    let short: f64 = format!("{n:.5e}").parse().ok()?;
+    cx.to_string(V::Num(short)).ok()
+}
+
+/// Every write of one declaration of a `style` attribute.
+fn put_style<'g>(cx: Cx<'g>, id: NodeId, name: &str, value: &str) {
+    host(cx).set_style(id, name, value);
+    let mut all = dom(cx).exact.borrow_mut();
+    if all.is_empty() && !SVG_NUMBER_LENGTHS.contains(&name) {
+        return;
+    }
+    let kept = all.entry(id).or_default();
+    kept.retain(|k| k.0 != name);
+    let numbers = !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"-+.eE, ".contains(&b));
+    if SVG_NUMBER_LENGTHS.contains(&name) && numbers {
+        // Blink keeps a unitless number of an SVG length as a number; the
+        // style engine here writes it as pixels.
+        let parts = value.split([' ', ',']).filter(|p| !p.is_empty());
+        let parts: Option<Vec<String>> = parts.map(|p| blink_number(cx, p)).collect();
+        if let Some(parts) = parts {
+            kept.push((name.to_string(), parts.join(", ")));
+        }
+    }
+    if kept.is_empty() {
+        return;
+    }
+    let Some(text) = host(cx).attribute(id, "style") else {
+        return;
+    };
+    let mut changed = false;
+    let written: Vec<String> = exotic::declarations(&text)
+        .into_iter()
+        .map(|(name, value, important)| {
+            let want = kept.iter().find(|k| k.0 == name).map(|k| k.1.as_str());
+            changed |= want.is_some_and(|w| w != value);
+            let mark = if important { " !important" } else { "" };
+            format!("{name}: {}{mark};", want.unwrap_or(value))
+        })
+        .collect();
+    if changed {
+        host(cx).set_attribute(id, "style", &written.join(" "));
     }
 }
 

@@ -500,13 +500,13 @@ pub(super) static STYLE: &[FnInfo] = methods! {
     "setProperty" 2 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
         let v = if arg(args, 1).nullish() { String::new() } else { cx.to_string(args[1])? };
-        host(cx).set_style(id, &n, &v);
+        put_style(cx, id, &n, &v);
         Ok(V::Undef)
     };
     "removeProperty" 1 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
         let old = value_of(&host(cx).attribute(id, "style").unwrap_or_default(), &n);
-        host(cx).set_style(id, &n, "");
+        put_style(cx, id, &n, "");
         Ok(cx.str(&old))
     };
     "getPropertyValue" 1 |cx, this, args| {

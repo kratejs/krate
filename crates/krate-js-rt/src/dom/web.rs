@@ -142,7 +142,46 @@ static NATIVE: &[FnInfo] = methods! {
         host(cx).set_option_selected(id, arg(args, 1).truthy());
         Ok(V::Undef)
     };
-    "setSel" 3 |_cx, _, _| Ok(V::Undef);
+    "setSel" 4 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let start = cx.to_num(arg(args, 1))? as u32;
+        let end = cx.to_num(arg(args, 2))? as u32;
+        let before = host(cx).selection(id);
+        host(cx).set_selection(id, start, end);
+        Ok(V::Bool(before != host(cx).selection(id)))
+    };
+    "fieldSel" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let mut at = host(cx).selection(id);
+        if !at.is_empty() {
+            at.push(0.0);
+        }
+        Ok(numbers(cx, &at))
+    };
+    "sanitize" 3 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let (kind, text) = (cx.to_string(arg(args, 1))?, cx.to_string(arg(args, 2))?);
+        Ok(cx.str(&host(cx).sanitize_value(id, &kind, &text)))
+    };
+    "stepped" 3 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let (text, by) = (cx.to_string(arg(args, 1))?, cx.to_num(arg(args, 2))?);
+        Ok(str_or_null(cx, host(cx).stepped_value(id, &text, by)))
+    };
+    "numberValidity" 3 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let (kind, text) = (cx.to_string(arg(args, 1))?, cx.to_string(arg(args, 2))?);
+        let all = host(cx).value_faults(id, &kind, &text);
+        Ok(cx.array(all.iter().map(|f| V::Bool(*f != 0.0)).collect()))
+    };
+    "dateNumber" 2 |cx, _, args| {
+        let (kind, text) = (cx.to_string(arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        Ok(V::Num(host(cx).date_number(&kind, &text)))
+    };
+    "dateText" 2 |cx, _, args| {
+        let (kind, number) = (cx.to_string(arg(args, 0))?, cx.to_num(arg(args, 1))?);
+        Ok(cx.str(&host(cx).date_text(&kind, number)))
+    };
     "selectAll" 1 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;
         let end = host(cx).value(id).map_or(0, |v| v.encode_utf16().count() as u32);
