@@ -151,6 +151,11 @@ fn popovers_open_and_close_by_script_and_by_their_buttons() {
 }
 
 #[test]
+fn what_is_hidden_from_above_has_no_box() {
+    check("hidden");
+}
+
+#[test]
 fn labels_are_left_from_inside_a_try() {
     check("jumps");
 }

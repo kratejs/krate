@@ -38,6 +38,19 @@ pub fn connected(doc: &BaseDocument, id: NodeId) -> bool {
         .is_some_and(|n| n.flags.is_in_document() || n.id == doc.root_node().id)
 }
 
+/// Whether neither the node nor an element above it is `display: none`. What
+/// is inside one keeps the style and layout it had before.
+pub fn displayed(doc: &BaseDocument, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at.filter(|n| is_element(doc, *n)) {
+        if doc.resolved_style_value(node, "display") == "none" {
+            return false;
+        }
+        at = parent(doc, node);
+    }
+    true
+}
+
 pub fn comment(doc: &BaseDocument, id: NodeId) -> Option<&str> {
     match &doc.get_node(id)?.data {
         NodeData::Comment { contents } => Some(contents),

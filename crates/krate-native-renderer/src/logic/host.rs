@@ -981,14 +981,16 @@ impl Host for Bridge {
         self.0.layout();
     }
     fn rect(&self, n: Node) -> Vec<f64> {
-        let found = self.0.layout().get_transformed_bounding_rect(id(n));
+        let doc = self.0.layout();
+        let found = doc.get_transformed_bounding_rect(id(n));
+        let found = found.filter(|_| d::displayed(doc, id(n)));
         found.map_or_else(|| vec![0.0; 4], |r| vec![r.x, r.y, r.width, r.height])
     }
     fn offsets(&self, n: Node) -> Vec<f64> {
         let doc = self.0.layout();
         let id = id(n);
         let none = vec![0.0, 0.0, 0.0, 0.0, -1.0];
-        if doc.resolved_style_value(id, "display") == "none" || !d::connected(doc, id) {
+        if !d::displayed(doc, id) || !d::connected(doc, id) {
             return none;
         }
         // The offset parent: the nearest positioned ancestor, else the body.
@@ -1044,7 +1046,8 @@ impl Host for Bridge {
         }
     }
     fn boxes(&self, n: Node) -> Vec<f64> {
-        let Some(n) = self.0.layout().get_node(id(n)) else {
+        let (doc, id) = (self.0.layout(), id(n));
+        let Some(n) = doc.get_node(id).filter(|_| d::displayed(doc, id)) else {
             return vec![0.0; 6];
         };
         let l = n.final_layout();
@@ -1074,7 +1077,8 @@ impl Host for Bridge {
     fn visible_rect(&self, n: Node) -> Vec<f64> {
         let doc = self.0.layout();
         let id = id(n);
-        let Some(r) = doc.get_transformed_bounding_rect(id) else {
+        let found = doc.get_transformed_bounding_rect(id);
+        let Some(r) = found.filter(|_| d::displayed(doc, id)) else {
             return Vec::new();
         };
         let mut v = [r.x, r.y, r.x + r.width, r.y + r.height];

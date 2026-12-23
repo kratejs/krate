@@ -590,10 +590,11 @@ impl Host for DocHost {
     }
     fn rect(&self, n: Node) -> Vec<f64> {
         self.flush();
-        self.doc
-            .borrow()
-            .rect(id(n))
-            .map_or(Vec::new(), |r| r.to_vec())
+        let doc = self.doc.borrow();
+        if !d::displayed(doc.inner(), id(n)) {
+            return vec![0.0; 4];
+        }
+        doc.rect(id(n)).map_or(Vec::new(), |r| r.to_vec())
     }
     fn scroll_into_view(&self, n: Node, _: &str, _: &str) {
         self.flush();
@@ -832,7 +833,7 @@ impl Host for DocHost {
         self.flush();
         self.with(|doc| {
             let node = id(n);
-            if doc.resolved_style_value(node, "display") == "none" || !d::connected(doc, node) {
+            if !d::displayed(doc, node) || !d::connected(doc, node) {
                 return vec![0.0; 4];
             }
             // The offset parent: the nearest positioned ancestor, else the body.
@@ -931,7 +932,7 @@ impl Host for DocHost {
     fn boxes(&self, n: Node) -> Vec<f64> {
         self.flush();
         self.with(|doc| {
-            let Some(node) = doc.get_node(id(n)) else {
+            let Some(node) = doc.get_node(id(n)).filter(|_| d::displayed(doc, id(n))) else {
                 return Vec::new();
             };
             let l = node.final_layout();

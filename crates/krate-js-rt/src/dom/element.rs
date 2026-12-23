@@ -320,6 +320,9 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         Ok(V::Obj(o))
     };
     "getClientRects" 0 |cx, this, _| {
+        if host(cx).rendered(id_of(cx, this)?) != 1 {
+            return Ok(cx.array(Vec::new()));
+        }
         let r = cx.call_named(this, "getBoundingClientRect", &[])?;
         Ok(cx.array(vec![r]))
     };
