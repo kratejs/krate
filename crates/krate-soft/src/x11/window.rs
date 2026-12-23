@@ -7,11 +7,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use krate_doc::editing::transfer::Effect;
 use krate_doc::{Button, CursorIcon, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, profile};
 use krate_native_platform::chrome::Edge;
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{Error, Result, WindowCommand, WindowRef, WindowState};
-use krate_native_renderer::window::{Access, Ime, Mods, OsWindow, Scene, WindowEvent, WindowSpec};
+use krate_native_renderer::window::{Access, DragSource, Ime, Mods, OsWindow, Scene, WindowEvent, WindowSpec};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
     ElementState, Ime as RawIme, MouseButton, MouseScrollDelta, WindowEvent as Raw,
@@ -23,6 +24,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, ResizeDirection, Window, WindowId};
 
 use super::access::Speech;
+use super::drag::Drags;
 use super::inbox::Inbox;
 use super::server::Server;
 use crate::blit::Painter;
@@ -65,6 +67,8 @@ pub struct SoftWindow {
     /// The server does not show what was drawn last any more.
     lost: Cell<bool>,
     painted: Cell<Option<Instant>>,
+    drags: Arc<Drags>,
+    /// Files of a program that knows no proxies, which `winit` hears of.
     dropped: RefCell<Vec<PathBuf>>,
     takes_text: Cell<bool>,
     /// The input method took back what it composed. Whether that is all or comes
@@ -136,7 +140,7 @@ fn damage(r: &Rect) -> Option<softbuffer::Rect> {
 impl SoftWindow {
     pub fn open(
         on: &ActiveEventLoop,
-        server: &Arc<Server>,
+        (server, drags): (&Arc<Server>, &Arc<Drags>),
         inbox: &Arc<Inbox>,
         app_id: &str,
         id: WindowRef,
@@ -166,6 +170,7 @@ impl SoftWindow {
         let size = window.inner_size();
         let fixed = (!spec.resizable).then_some((size.width, size.height));
         server.adopt(xid, id, window.scale_factor(), fixed);
+        drags.adopt(xid, id);
         Ok(Self {
             window,
             xid,
@@ -180,6 +185,7 @@ impl SoftWindow {
             redraw: Cell::new(true),
             lost: Cell::new(true),
             painted: Cell::default(),
+            drags: drags.clone(),
             dropped: RefCell::default(),
             takes_text: Cell::default(),
             ended: Cell::new(false),
@@ -313,11 +319,16 @@ impl SoftWindow {
                 self.mods.set(mods_of(state.state()));
                 return None;
             }
-            Raw::CursorMoved { position, .. } => WindowEvent::Move {
-                x: position.x,
-                y: position.y,
-                mods,
-            },
+            Raw::CursorMoved { position, .. } => {
+                let at = (position.x, position.y);
+                let (x, y) = if self.drags.over_another(self.xid, at, mods) {
+                    // Outside, whatever is under the other program there.
+                    (-1.0, -1.0)
+                } else {
+                    at
+                };
+                WindowEvent::Move { x, y, mods }
+            }
             Raw::CursorLeft { .. } => WindowEvent::Leave,
             // They come one by one.
             Raw::DroppedFile(path) => {
@@ -326,6 +337,10 @@ impl SoftWindow {
             }
             Raw::MouseInput { state, button, .. } => {
                 let down = state == ElementState::Pressed;
+                if !down && button == MouseButton::Left && self.drags.drop_outside(self.xid) {
+                    // The other program says what became of it.
+                    return None;
+                }
                 let button = match button {
                     MouseButton::Left => Button::Main,
                     MouseButton::Right => Button::Secondary,
@@ -402,6 +417,7 @@ impl SoftWindow {
 
 impl Drop for SoftWindow {
     fn drop(&mut self) {
+        self.drags.forget(self.xid);
         self.server.forget(self.xid);
     }
 }
@@ -472,6 +488,18 @@ impl OsWindow for SoftWindow {
             let size = PhysicalSize::new(width, height);
             self.window.set_ime_cursor_area(at, size);
         }
+    }
+
+    fn start_drag(&self, source: DragSource) -> bool {
+        self.drags.start(self.xid, source)
+    }
+
+    fn stop_drag(&self) {
+        self.drags.stop();
+    }
+
+    fn drag_answer(&self, effect: Effect) {
+        self.drags.answer(self.xid, effect);
     }
 
     fn access(&self, access: Access) {

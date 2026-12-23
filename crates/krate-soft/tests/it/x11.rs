@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::{Button, Doc, MOD_CTRL};
 use krate_native_platform::WindowCommand;
 use krate_native_platform::clipboard::{Entry, HTML, TEXT, uri_list};
@@ -111,6 +112,8 @@ impl User {
         self.uses_a_menu();
         self.shares_the_clipboard();
         self.drops_files(xid);
+        self.takes_a_drag(xid);
+        self.drags_out();
         self.controls_the_window();
     }
 
@@ -372,6 +375,156 @@ impl User {
             at: Some((120.0, 90.0)),
         };
         assert_eq!(heard, Heard::Window(want));
+    }
+
+    fn property(&self, window: Window, name: &str) -> Vec<u32> {
+        let asked = self
+            .conn
+            .get_property(false, window, self.atom(name), AtomEnum::ANY, 0, 64);
+        let reply = asked.expect("asked").reply().expect("a property");
+        reply.value32().map(Iterator::collect).unwrap_or_default()
+    }
+
+    fn xdnd(&self, what: &str, name: &str) -> [u32; 5] {
+        let atom = self.atom(name);
+        let is = |e: &Event| matches!(e, Event::ClientMessage(m) if m.type_ == atom);
+        let Event::ClientMessage(m) = self.waits(what, is) else {
+            unreachable!()
+        };
+        m.data.as_data32()
+    }
+
+    /// Sends a message about a window to its proxy, as programs do.
+    fn to_proxy(&self, xid: Window, name: &str, data: [u32; 5]) {
+        let proxy = self.property(xid, "XdndProxy")[0];
+        assert_eq!(self.property(proxy, "XdndProxy"), [proxy], "it is there");
+        let event = ClientMessageEvent::new(32, xid, self.atom(name), data);
+        let none = EventMask::NO_EVENT;
+        self.conn
+            .send_event(false, proxy, none, event)
+            .expect("told");
+        self.conn.flush().expect("sent");
+    }
+
+    /// The page hears where something is that another program drags, and the program what
+    /// a drop would do.
+    fn takes_a_drag(&self, xid: Window) {
+        let (ox, oy) = self.origin();
+        let (x, y) = (ox + 60, oy + 70);
+        let selection = self.atom("XdndSelection");
+        self.conn
+            .set_selection_owner(self.window, selection, 0u32)
+            .expect("taken");
+        let list = self.atom("text/uri-list");
+        let moves = self.atom("XdndActionMove");
+        let place = (x.cast_unsigned() << 16) | y.cast_unsigned();
+        self.to_proxy(xid, "XdndEnter", [self.window, 5 << 24, list, 0, 0]);
+        for effect in [Effect::None, Effect::Move] {
+            let position = [self.window, 0, place, 0, moves];
+            self.to_proxy(xid, "XdndPosition", position);
+            self.hears("the drag", |h| {
+                matches!(h, Heard::Window(WindowEvent::DragOver { x, y, types, allowed, .. })
+                    if (*x, *y) == (60.0, 70.0) && types == &["text/uri-list"] && allowed.moves && allowed.copy)
+            });
+            self.answers(effect);
+            let status = self.xdnd("a status", "XdndStatus");
+            assert_eq!(status[0], xid);
+            assert_eq!(status[1] & 1 == 1, effect != Effect::None);
+            assert_eq!(status[4] == moves, effect == Effect::Move);
+        }
+        self.to_proxy(xid, "XdndDrop", [self.window, 0, 0, 0, 0]);
+        // The files are read from this program, so it has to answer meanwhile.
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end {
+            if let Some(Event::SelectionRequest(e)) = self.conn.poll_for_event().expect("connected") {
+                self.gives(&e);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let heard = self.hears("the drop", |h| {
+            matches!(h, Heard::Window(WindowEvent::DragDrop { .. }))
+        });
+        let Heard::Window(WindowEvent::DragDrop { data, .. }) = heard else {
+            unreachable!()
+        };
+        assert_eq!(data, [Entry::new("text/uri-list", uri_list(&dragged()))]);
+        self.answers(Effect::Move);
+        let done = self.xdnd("the end", "XdndFinished");
+        assert_eq!((done[1] & 1, done[2]), (1, moves));
+    }
+
+    fn answers(&self, effect: Effect) {
+        self.on_app(move |app| {
+            let window = app.window.borrow().clone().expect("a window");
+            window.drag_answer(effect);
+        });
+    }
+
+    /// What a page drags goes to another program.
+    fn drags_out(&self) {
+        let (ox, oy) = self.origin();
+        // The window of the other program, beside ours.
+        let other = self.conn.generate_id().expect("an id");
+        let how = CreateWindowAux::new().override_redirect(1).background_pixel(0x00ff_ff00);
+        let (x, y) = (ox + 330, oy);
+        let both = WindowClass::INPUT_OUTPUT;
+        self.conn
+            .create_window(0, other, self.root, x as i16, y as i16, 100, 100, 0, both, 0, &how)
+            .expect("a window");
+        let aware = self.atom("XdndAware");
+        self.conn
+            .change_property32(PropMode::REPLACE, other, aware, AtomEnum::ATOM, &[5])
+            .expect("aware");
+        self.conn.map_window(other).expect("shown");
+        self.conn.sync().expect("done");
+        self.point(ox + 20, oy + 20);
+        self.fake(BUTTON_PRESS_EVENT, 1, 0, 0);
+        self.hears("the press", |h| {
+            matches!(h, Heard::Window(WindowEvent::Down { .. }))
+        });
+        self.on_app(|app| {
+            let window = app.window.borrow().clone().expect("a window");
+            let started = window.start_drag(DragSource {
+                entries: vec![Entry::new(TEXT, "gr\u{fc}n"), Entry::new(HTML, "<b>x</b>")],
+                allowed: Allowed::default(),
+                image: None,
+                hot: (0, 0),
+            });
+            assert!(started);
+        });
+        self.point(ox + 40, oy + 20);
+        let inside = WindowEvent::Move { x: 40.0, y: 20.0, mods: 0 };
+        self.hears("a move in the window", |h| *h == Heard::Window(inside.clone()));
+        self.point(x + 10, y + 20);
+        let source = self.xdnd("the drag", "XdndEnter")[0];
+        let outside = WindowEvent::Move { x: -1.0, y: -1.0, mods: 0 };
+        self.hears("that it is outside", |h| *h == Heard::Window(outside.clone()));
+        let types = self.property(source, "XdndTypeList");
+        assert!(types.contains(&self.atom("UTF8_STRING")) && types.contains(&self.atom(HTML)));
+        let position = self.xdnd("its place", "XdndPosition");
+        let copy = self.atom("XdndActionCopy");
+        assert_eq!(position[2] >> 16, (x + 10).cast_unsigned());
+        assert_eq!(position[4], copy);
+        self.message_about(source, "XdndStatus", [other, 1, 0, 0, copy]);
+        std::thread::sleep(Duration::from_millis(50));
+        self.fake(BUTTON_RELEASE_EVENT, 1, 0, 0);
+        // The release asks once more.
+        let position = self.xdnd("its place again", "XdndPosition");
+        assert_eq!(position[0], source);
+        self.message_about(source, "XdndStatus", [other, 1, 0, 0, copy]);
+        self.xdnd("the drop", "XdndDrop");
+        assert_eq!(self.reads("XdndSelection", "UTF8_STRING"), "gr\u{fc}n".as_bytes());
+        self.message_about(source, "XdndFinished", [other, 1, copy, 0, 0]);
+        self.hears("what became of it", |h| {
+            assert!(!matches!(h, Heard::Window(WindowEvent::Up { .. })), "the page has the release");
+            *h == Heard::Window(WindowEvent::DragDone(Effect::Copy))
+        });
+        self.conn.destroy_window(other).expect("closed");
+        self.conn.sync().expect("done");
+    }
+
+    fn message_about(&self, to: Window, name: &str, data: [u32; 5]) {
+        self.message(to, name, data);
     }
 
     fn controls_the_window(&self) {

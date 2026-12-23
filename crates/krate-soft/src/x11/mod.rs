@@ -7,6 +7,7 @@
 
 mod access;
 mod clipboard;
+mod drag;
 mod fallback;
 mod files;
 mod inbox;
@@ -35,6 +36,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use self::clipboard::Clipboard;
+use self::drag::Drags;
 use self::files::Files;
 use self::inbox::{Inbox, Told};
 use self::server::Server;
@@ -71,12 +73,14 @@ pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
     accesskit_atspi_common::set_app_name(options.app_id.clone());
     let inbox = Arc::new(Inbox::new(events.create_proxy()));
     let server = Server::connect(inbox.clone()).map_err(failed)?;
-    let clipboard = Clipboard::connect().map_err(failed)?;
+    let clipboard = Clipboard::connect("CLIPBOARD").map_err(failed)?;
+    let drags = Drags::connect(inbox.clone()).map_err(failed)?;
     let kit = Rc::new(Kit {
         app_id: options.app_id.clone(),
         inbox,
         server,
         clipboard,
+        drags,
         files: Files::new(options),
         windows: RefCell::default(),
         scale: Cell::new(1.0),
@@ -90,6 +94,7 @@ struct Kit {
     inbox: Arc<Inbox>,
     server: Arc<Server>,
     clipboard: Clipboard,
+    drags: Arc<Drags>,
     files: Files,
     /// Those that are open. The renderer owns them.
     windows: RefCell<HashMap<WindowId, (WindowRef, Weak<SoftWindow>)>>,
@@ -129,7 +134,7 @@ impl Toolkit for Kit {
             return Err(Error::failed("the event loop does not run yet"));
         }
         let window = LOOP
-            .with(|on| SoftWindow::open(on, &self.server, &self.inbox, &self.app_id, id, spec))?;
+            .with(|on| SoftWindow::open(on, (&self.server, &self.drags), &self.inbox, &self.app_id, id, spec))?;
         let window = Rc::new(window);
         self.scale.set(window.scale());
         let key = window.key();

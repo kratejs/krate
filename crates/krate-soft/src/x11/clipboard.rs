@@ -1,5 +1,5 @@
-//! The clipboard: the `CLIPBOARD` selection of X11, with every format an app
-//! offers. A thread with a connection of its own answers other programs.
+//! A selection of X11, with every format an app offers: `CLIPBOARD`, and the one of a
+//! drag. A thread with a connection of its own answers other programs.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -21,7 +21,6 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
-        CLIPBOARD,
         TARGETS,
         TIMESTAMP,
         INCR,
@@ -36,7 +35,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const PART: usize = 200 << 10;
 
 /// The names under which programs look for a format.
-fn targets(format: &str) -> Vec<&str> {
+pub(super) fn targets(format: &str) -> Vec<&str> {
     match format {
         TEXT => vec![
             "UTF8_STRING",
@@ -51,7 +50,7 @@ fn targets(format: &str) -> Vec<&str> {
 }
 
 /// The format a target stands for; `None` for what is not data.
-fn format_of(target: &str) -> Option<&str> {
+pub(super) fn format_of(target: &str) -> Option<&str> {
     Some(match target {
         "TARGETS" | "TIMESTAMP" | "MULTIPLE" | "SAVE_TARGETS" | "DELETE" => return None,
         "UTF8_STRING" | "STRING" | "TEXT" | "COMPOUND_TEXT" | "text/plain;charset=utf-8" => TEXT,
@@ -66,6 +65,8 @@ type Part = Option<(Atom, Vec<u8>)>;
 struct Shared {
     conn: RustConnection,
     window: Window,
+    /// The name of the selection.
+    selection: Atom,
     atoms: Atoms,
     /// What this app offers, while it has the clipboard.
     offered: Mutex<Option<Vec<Entry>>>,
@@ -83,11 +84,14 @@ fn failed(e: impl std::fmt::Display) -> Error {
 }
 
 impl Clipboard {
-    pub fn connect() -> std::result::Result<Self, String> {
+    pub fn connect(selection: &str) -> std::result::Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
         let atoms = Atoms::new(&conn).map_err(|e| e.to_string())?;
         let atoms = atoms.reply().map_err(|e| e.to_string())?;
+        let selection = conn.intern_atom(false, selection.as_bytes());
+        let selection = selection.map_err(|e| e.to_string())?.reply();
+        let selection = selection.map_err(|e| e.to_string())?.atom;
         let window = conn.generate_id().map_err(|e| e.to_string())?;
         let how = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         let kind = WindowClass::INPUT_ONLY;
@@ -97,6 +101,7 @@ impl Clipboard {
         let shared = Arc::new(Shared {
             conn,
             window,
+            selection,
             atoms,
             offered: Mutex::default(),
             parts: Mutex::default(),
@@ -114,7 +119,7 @@ impl Clipboard {
         let empty = entries.is_empty();
         *lock(&s.offered) = (!empty).then_some(entries);
         let owner = if empty { x11rb::NONE } else { s.window };
-        let clipboard = s.atoms.CLIPBOARD;
+        let clipboard = s.selection;
         s.conn
             .set_selection_owner(owner, clipboard, x11rb::CURRENT_TIME)
             .map_err(failed)?;
@@ -173,7 +178,7 @@ impl Shared {
 
     /// Asks the program that has the clipboard for one target.
     fn ask(&self, target: Atom) -> Result<Part> {
-        let owner = self.conn.get_selection_owner(self.atoms.CLIPBOARD);
+        let owner = self.conn.get_selection_owner(self.selection);
         if owner.map_err(failed)?.reply().map_err(failed)?.owner == x11rb::NONE {
             return Ok(None);
         }
@@ -184,7 +189,7 @@ impl Shared {
         self.conn
             .convert_selection(
                 self.window,
-                self.atoms.CLIPBOARD,
+                self.selection,
                 target,
                 property,
                 x11rb::CURRENT_TIME,
