@@ -4,7 +4,8 @@
 //! which no value can leave. Collection needs the `Vm` exclusively, so it runs
 //! when no Rust frame holds a value, and needs no list of the frames' values.
 //! That makes values `Copy` references without counts, barriers or handles.
-//! All `unsafe` of the crate is in this file.
+//! The `unsafe` of the crate is in this file and, for what travels in
+//! registers, in `regs`.
 //!
 //! So nothing is freed during one task, which is one call into the `Vm`: an
 //! event or a timer with all the microtasks it starts. A temporary object costs

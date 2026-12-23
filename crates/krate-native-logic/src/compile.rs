@@ -661,7 +661,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 w,
                 "fn f{fid}<'g>({sig}) -> R<'g> {{ {call} }}\n\
                  fn f{fid}_body<'g>(cx: Cx<'g>, co: &'g Co<'g>) -> Fut<'g> {{ fut(async move {{\n\
-                 let (env, args) = (&co.env, &co.args);\n{}{m}{pre}{body}{end}\n}}) }}\n",
+                 let (env, args) = (&co.env, &co.args);\n{}{m}{pre}{body}{end}\n}}) }}\n\
+                 fn c{fid}<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ \
+                 Out::of(f{fid}(cx, &me.env, this.v(), args)) }}\n",
                 if args && !arrow {
                     "co.set(0, krate_js_rt::ops::arguments(cx, args));\n"
                 } else {
@@ -675,9 +677,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             } else {
                 ""
             };
-            let _ = writeln!(
+            let _ = write!(
                 w,
-                "fn f{fid}<'g>({sig}) -> R<'g> {{\n{guard}{m}{pre}{body}{end}\n}}"
+                "{}",
+                forms(fid, &format!("{guard}{m}{pre}{body}{end}"))
             );
         }
         let kind = if generator {
@@ -689,7 +692,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         let _ = writeln!(
             w,
-            "static F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind}){quiet};",
+            "static F{fid}: FnInfo = FnInfo::fast({}, c{fid}, {params}, FnKind::{kind}){quiet};",
             rust_str(name)
         );
         self.out.push_str(&w);
@@ -2552,7 +2555,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 && u.operator == UnaryOperator::Typeof
             {
                 let t = self.type_of(&u.argument);
-                return ex(format!("({not}({t} == {}))", rust_str(&l)), Ty::Bool);
+                let v = t
+                    .strip_prefix("cx.type_of(")
+                    .and_then(|v| v.strip_suffix(')'))
+                    .unwrap_or("V::Undef");
+                return ex(format!("({not}is_type(cx, {v}, {}))", rust_str(&l)), Ty::Bool);
             }
         }
         let special = |e: &Expression<'a>| match e {
@@ -3321,6 +3328,72 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
         }
     }
+}
+
+/// The Rust of a function that does not pause. `d` has the code and takes what
+/// the code uses, each value in registers; `f` is `d` for a call by name, with
+/// the arguments as a list that the optimizer takes apart; `c` is `d` for a
+/// call through a value.
+fn forms(fid: usize, body: &str) -> String {
+    // The parameters in order; `args` alone is for the rest and `arguments`.
+    let mut code = String::with_capacity(body.len());
+    let mut count = 0;
+    let mut left = body;
+    while let Some(at) = left.find("arg(args, ") {
+        let (before, from) = left.split_at(at);
+        let number = &from["arg(args, ".len()..];
+        code.push_str(before);
+        match number.split_once(')') {
+            Some((n, rest)) if n.parse::<usize>().is_ok_and(|n| n < 8) => {
+                let n: usize = n.parse().unwrap_or(0);
+                count = count.max(n + 1);
+                let _ = write!(code, "p{n}.v()");
+                left = rest;
+            }
+            _ => {
+                code.push_str("arg(args, ");
+                left = number;
+            }
+        }
+    }
+    code.push_str(left);
+    let (list, env, this) = (
+        code.contains("args"),
+        code.contains("env"),
+        code.contains("this"),
+    );
+    if list {
+        code = body.to_string();
+        count = 0;
+    }
+    let mut params = String::from("cx: Cx<'g>");
+    let mut named = String::from("cx");
+    let mut called = String::from("cx");
+    let mut add = |p: &str, f: &str, c: &str| {
+        let _ = write!(params, ", {p}");
+        let _ = write!(named, ", {f}");
+        let _ = write!(called, ", {c}");
+    };
+    if env {
+        add("env: &[V<'g>]", "env", "&me.env");
+    }
+    if this {
+        add("this: In<'g>", "In::of(this)", "this");
+    }
+    if list {
+        add("args: &[V<'g>]", "args", "args");
+    }
+    for i in 0..count {
+        let a = format!("In::of(arg(args, {i}))");
+        add(&format!("p{i}: In<'g>"), &a, &a);
+    }
+    let own = if this { "let this = this.v();\n" } else { "" };
+    format!(
+        "fn d{fid}<'g>({params}) -> Out<'g> {{ out(move || {{\n{own}{code}\n}}) }}\n\
+         #[inline(always)]\n\
+         fn f{fid}<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{ d{fid}({named}).r() }}\n\
+         fn c{fid}<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ d{fid}({called}) }}\n"
+    )
 }
 
 fn pattern_name(p: &BindingPattern<'_>) -> String {

@@ -1,6 +1,7 @@
 //! Objects: shapes, slots and inline caches.
 
 use crate::heap::{Trace, Tracer};
+use crate::regs::{In, Out};
 use crate::rt::{Cx, FnInfo};
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -608,6 +609,8 @@ const DEPTH: u32 = 24;
 const IS_ACC: u32 = 1 << 27;
 const ABSENT: u32 = 1 << 28;
 const FAR: u32 = 7 << DEPTH | ABSENT;
+/// Below this it is the number of a slot of the object itself.
+const OWN: u32 = 1 << DEPTH;
 
 impl Ic {
     #[allow(clippy::new_without_default)]
@@ -662,80 +665,123 @@ impl<'g> crate::rt::Ctx<'g> {
     }
 
     /// `v.name`, from a place with a cache.
+    #[inline(always)]
     pub fn get(&'g self, v: V<'g>, a: Atom, ic: &Ic) -> R<'g> {
-        let o = match v {
-            V::Obj(o) => o,
-            v => self.base(v, || self.atom_name(a))?,
-        };
-        let key = ic.0.load(Relaxed);
-        if (key >> 32) as u32 == o.shape.get().id.get() {
-            let info = key as u32;
-            if info & FAR == 0 {
-                let x = o.slot((info & 0xff_ffff) as usize);
-                if info & IS_ACC == 0 {
-                    return Ok(x);
-                }
-                return self.call_getter(x, v);
-            }
-            if ic.1.load(Relaxed) == self.epoch.get() {
-                if info & ABSENT != 0 {
-                    return Ok(V::Undef);
-                }
-                let mut at = o;
-                for _ in 0..(info >> DEPTH & 7) {
-                    match at.proto() {
-                        Some(p) => at = p,
-                        None => return Ok(V::Undef),
-                    }
-                }
-                let x = at.slot((info & 0xff_ffff) as usize);
-                if info & IS_ACC == 0 {
-                    return Ok(x);
-                }
-                return self.call_getter(x, v);
-            }
-        }
-        self.get_far(v, o, a, ic)
+        self.get_in(In::of(v), a, ic).r()
     }
 
-    /// A place that sees more shapes than its cache holds asks the cache all
-    /// places share.
-    fn get_far(&'g self, v: V<'g>, o: &'g Obj<'g>, a: Atom, ic: &Ic) -> R<'g> {
+    /// An own property of the shape the place saw last, which most reads are.
+    /// What else there is ends in a call, so that this path needs no stack.
+    pub fn get_in(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
+        if let V::Obj(o) = v.v() {
+            let key = ic.0.load(Relaxed);
+            if (key >> 32) as u32 == o.shape.get().id.get() {
+                let info = key as u32;
+                if info < OWN {
+                    return Out::of(Ok(o.slot(info as usize)));
+                }
+                return self.get_hit(v, a, ic);
+            }
+        }
+        self.get_miss(v, a, ic)
+    }
+
+    /// Finds the object `depth` prototypes up, as a cache says.
+    #[inline(always)]
+    fn up(o: &'g Obj<'g>, info: u32) -> Option<&'g Obj<'g>> {
+        let mut at = o;
+        for _ in 0..(info >> DEPTH & 7) {
+            at = at.proto()?;
+        }
+        Some(at)
+    }
+
+    /// What a cache says about an object of its shape.
+    #[inline(always)]
+    fn follow(&'g self, v: V<'g>, o: &'g Obj<'g>, info: u32) -> R<'g> {
+        if info & ABSENT != 0 {
+            return Ok(V::Undef);
+        }
+        let Some(at) = Self::up(o, info) else {
+            return Ok(V::Undef);
+        };
+        let x = at.slot((info & (OWN - 1)) as usize);
+        if info & IS_ACC == 0 {
+            return Ok(x);
+        }
+        self.call_getter(x, v)
+    }
+
+    /// The place knows the shape: a prototype has it, or an accessor.
+    #[inline(never)]
+    fn get_hit(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
+        let info = ic.0.load(Relaxed) as u32;
+        // An own accessor does not depend on prototypes.
+        if info & FAR == 0 || ic.1.load(Relaxed) == self.epoch.get() {
+            if let V::Obj(o) = v.v() {
+                return Out::of(self.follow(v.v(), o, info));
+            }
+        }
+        self.get_miss(v, a, ic)
+    }
+
+    /// The place does not know the shape: one it saw before, or a primitive.
+    #[inline(never)]
+    fn get_miss(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
+        let v = v.v();
+        let o = match v {
+            V::Obj(o) => {
+                if let Kind::Array(items) = &o.kind
+                    && a == self.names.length
+                {
+                    return Out::of(Ok(V::Num(items.borrow().len() as f64)));
+                }
+                o
+            }
+            v => match self.base(v, || self.atom_name(a)) {
+                Ok(o) => {
+                    // A method of strings or numbers.
+                    let key = ic.0.load(Relaxed);
+                    let info = key as u32;
+                    if (key >> 32) as u32 == o.shape.get().id.get() && info < OWN {
+                        return Out::of(Ok(o.slot(info as usize)));
+                    }
+                    o
+                }
+                Err(e) => return Out::of(Err(e)),
+            },
+        };
+        if let Some(info) = self.seen(o, a) {
+            return Out::of(self.follow(v, o, info));
+        }
+        Out::of(self.get_slow(v, o, a, Some(ic)))
+    }
+
+    /// What the cache all places share knows about a name of this shape.
+    #[inline(always)]
+    fn seen(&self, o: &'g Obj<'g>, a: Atom) -> Option<u32> {
         let id = o.shape.get().id.get();
         let (shape, name, info, epoch) = self.shared[Self::shared_at(id, a)].get();
-        if shape == id && name == a.0 && epoch == self.epoch.get() {
-            if info & ABSENT != 0 {
-                return Ok(V::Undef);
-            }
-            let mut at = o;
-            for _ in 0..(info >> DEPTH & 7) {
-                match at.proto() {
-                    Some(p) => at = p,
-                    None => return Ok(V::Undef),
-                }
-            }
-            let x = at.slot((info & 0xff_ffff) as usize);
-            return if info & IS_ACC == 0 {
-                Ok(x)
-            } else {
-                self.call_getter(x, v)
-            };
-        }
-        self.get_slow(v, o, a, Some(ic))
+        (shape == id && name == a.0 && epoch == self.epoch.get()).then_some(info)
     }
 
     fn shared_at(shape: u32, a: Atom) -> usize {
         (shape.wrapping_mul(0x9e37_79b1) ^ a.0.wrapping_mul(0x85eb_ca6b)) as usize >> 7 & 1023
     }
 
-    fn remember(&self, ic: &Ic, shape: u32, a: Atom, info: u32) {
-        ic.put(shape, info, self.epoch.get());
+    fn remember(&self, ic: Option<&Ic>, shape: u32, a: Atom, info: u32) {
+        if let Some(ic) = ic {
+            ic.put(shape, info, self.epoch.get());
+        }
         self.shared[Self::shared_at(shape, a)].set((shape, a.0, info, self.epoch.get()));
     }
 
     /// `v.name` of a name that is only known now.
     pub fn get_atom(&'g self, v: V<'g>, a: Atom) -> R<'g> {
         let o = self.base(v, || self.atom_name(a))?;
+        if let Some(info) = self.seen(o, a) {
+            return self.follow(v, o, info);
+        }
         self.get_slow(v, o, a, None)
     }
 
@@ -749,6 +795,7 @@ impl<'g> crate::rt::Ctx<'g> {
         }
     }
 
+    #[inline(never)]
     fn get_slow(&'g self, v: V<'g>, base: &'g Obj<'g>, a: Atom, ic: Option<&Ic>) -> R<'g> {
         if let (V::Str(s), true) = (v, !a.is_symbol()) {
             if a == self.names.length {
@@ -761,6 +808,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let mut o = base;
         let mut depth = 0;
         let mut plain = true;
+        let mut everywhere = true;
         loop {
             if o.is_exotic() {
                 if let Kind::Proxy(target, handler) = &o.kind {
@@ -782,12 +830,14 @@ impl<'g> crate::rt::Ctx<'g> {
                 }
                 // Objects whose names are not in a shape have no cache.
                 plain &= !o.is_open() && self.place(a).is_none();
+                // Functions of one shape differ in whether they have one.
+                everywhere &= a != self.names.prototype || o.func().is_none();
             }
             let shape = o.shape.get();
             if let Some((slot, flags)) = shape.find(a) {
                 let x = o.slot(slot);
                 let acc = flags & ACC != 0;
-                if let (Some(ic), true) = (ic, plain && depth < 7 && slot < 1 << 24) {
+                if plain && depth < 7 && slot < 1 << 24 {
                     let info = slot as u32 | (depth as u32) << DEPTH | if acc { IS_ACC } else { 0 };
                     self.remember(ic, base.shape.get().id.get(), a, info);
                 }
@@ -799,7 +849,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     depth += 1;
                 }
                 None => {
-                    if let (Some(ic), true) = (ic, plain) {
+                    if plain && everywhere {
                         // A string has no shape of its own: its length is
                         // looked at before the cache only in the slow path.
                         if v.obj().is_some() {
@@ -813,30 +863,45 @@ impl<'g> crate::rt::Ctx<'g> {
     }
 
     /// `v.name = x`.
+    #[inline(always)]
     pub fn set(&'g self, v: V<'g>, a: Atom, x: V<'g>, ic: &Ic) -> R<'g, ()> {
-        if let V::Obj(o) = v {
+        self.set_in(In::of(v), In::of(x), a, ic)
+    }
+
+    pub fn set_in(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
+        if let V::Obj(o) = v.v() {
             let key = ic.0.load(Relaxed);
             if (key >> 32) as u32 == o.shape.get().id.get() {
                 let info = key as u32;
-                if info & (FAR | IS_ACC) == 0 {
-                    o.slots.set((info & 0xff_ffff) as usize, x);
+                if info < OWN {
+                    o.slots.set(info as usize, x.v());
                     return Ok(());
                 }
-                // A setter of the prototype, as every property of a node is.
-                if info & IS_ACC != 0 && ic.1.load(Relaxed) == self.epoch.get() {
-                    let mut at = o;
-                    for _ in 0..(info >> DEPTH & 7) {
-                        match at.proto() {
-                            Some(p) => at = p,
-                            None => break,
-                        }
-                    }
-                    let pair = at.slot((info & 0xff_ffff) as usize);
-                    return self.call_setter(pair, v, x, a);
-                }
+                return self.set_hit(v, x, a, ic);
             }
         }
-        self.set_slow(v, a, x, Some(ic))
+        self.set_miss(v, x, a, ic)
+    }
+
+    /// The place knows the shape: a setter, mostly of the prototype, as every
+    /// property of a node is.
+    #[inline(never)]
+    fn set_hit(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
+        let info = ic.0.load(Relaxed) as u32;
+        if let V::Obj(o) = v.v()
+            && info & IS_ACC != 0
+            && ic.1.load(Relaxed) == self.epoch.get()
+            && let Some(at) = Self::up(o, info)
+        {
+            let pair = at.slot((info & (OWN - 1)) as usize);
+            return self.call_setter(pair, v.v(), x.v(), a);
+        }
+        self.set_miss(v, x, a, ic)
+    }
+
+    #[inline(never)]
+    fn set_miss(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
+        self.set_slow(v.v(), a, x.v(), Some(ic))
     }
 
     pub fn set_atom(&'g self, v: V<'g>, a: Atom, x: V<'g>) -> R<'g, ()> {
@@ -882,6 +947,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let mut at = o;
         let mut depth = 0;
         let mut plain = true;
+        let mut everywhere = true;
         loop {
             if at.is_exotic() {
                 if let Kind::Proxy(target, handler) = &at.kind {
@@ -902,6 +968,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     return Ok(());
                 }
                 plain &= !at.is_open() && self.place(a).is_none();
+                everywhere &= a != self.names.prototype || at.func().is_none();
             }
             if let Some((slot, flags)) = at.shape.get().find(a) {
                 let cache = |info: u32| {
@@ -934,7 +1001,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 None => break,
             }
         }
-        if plain && at.proto().is_none() {
+        if plain && everywhere && at.proto().is_none() {
             self.shared[Self::shared_at(id, a)].set((id, a.0, ABSENT, self.epoch.get()));
         }
         if o.fixed.get() {
@@ -1443,17 +1510,33 @@ impl<'g> crate::rt::Ctx<'g> {
 
 /// `v[k]` and `v[k] = x`.
 impl<'g> crate::rt::Ctx<'g> {
+    #[inline(always)]
     pub fn index(&'g self, v: V<'g>, k: V<'g>) -> R<'g> {
-        if let (V::Obj(o), V::Num(n)) = (v, k) {
-            if let Kind::Array(items) = &o.kind {
-                let i = n as usize;
-                if i as f64 == n
-                    && let Some(x) = items.borrow().get(i)
-                    && !matches!(x, V::Empty)
-                {
-                    return Ok(*x);
-                }
+        self.index_in(In::of(v), In::of(k)).r()
+    }
+
+    pub fn index_in(&'g self, v: In<'g>, k: In<'g>) -> Out<'g> {
+        if let (V::Obj(o), V::Num(n)) = (v.v(), k.v())
+            && let Kind::Array(items) = &o.kind
+        {
+            let i = n as usize;
+            if i as f64 == n
+                && let Some(x) = items.borrow().get(i)
+                && !matches!(x, V::Empty)
+            {
+                return Out::of(Ok(*x));
             }
+        }
+        self.index_other(v, k)
+    }
+
+    #[inline(never)]
+    fn index_other(&'g self, v: In<'g>, k: In<'g>) -> Out<'g> {
+        Out::of(self.index_slow(v.v(), k.v()))
+    }
+
+    fn index_slow(&'g self, v: V<'g>, k: V<'g>) -> R<'g> {
+        if let (V::Obj(o), V::Num(n)) = (v, k) {
             if let Kind::Typed(view) = &o.kind {
                 let x = if n >= 0.0 && n.fract() == 0.0 {
                     view.get(self, n as usize)
@@ -1482,7 +1565,13 @@ impl<'g> crate::rt::Ctx<'g> {
         self.get_atom(v, a)
     }
 
+    #[inline(always)]
     pub fn set_index(&'g self, v: V<'g>, k: V<'g>, x: V<'g>) -> R<'g, ()> {
+        self.set_index_in(In::of(v), In::of(k), In::of(x))
+    }
+
+    fn set_index_in(&'g self, v: In<'g>, k: In<'g>, x: In<'g>) -> R<'g, ()> {
+        let (v, k, x) = (v.v(), k.v(), x.v());
         if let (V::Obj(o), V::Num(n)) = (v, k) {
             if let Kind::Array(_) = &o.kind
                 && n >= 0.0

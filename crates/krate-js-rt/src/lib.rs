@@ -28,6 +28,7 @@ pub mod page;
 pub mod promise;
 mod promise_api;
 mod regexp_api;
+pub mod regs;
 pub mod rt;
 pub mod text;
 pub mod value;
@@ -50,8 +51,10 @@ pub use value::{Atom, R, Thrown, V};
 /// What generated code imports.
 pub mod gen_prelude {
     pub use crate::builtins::json_parse;
+    pub use crate::ops::is_type;
     pub use crate::co::{Co, Fut, fut};
-    pub use crate::object::{Ic, IterState, Obj};
+    pub use crate::object::{Func, Ic, IterState, Obj};
+    pub use crate::regs::{In, Out, out};
     pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, arg, cell, rest};
     pub use crate::value::{R, Thrown, V};
 

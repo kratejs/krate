@@ -1,5 +1,6 @@
 //! `BigInt`: the primitive, its operators and its built-ins.
 
+use crate::regs::{In, Out};
 use crate::builtins::methods;
 use crate::heap::Trace;
 use crate::heap::Tracer;
@@ -145,7 +146,20 @@ impl<'g> Ctx<'g> {
     }
 
     /// `ToNumeric`: a number or a `BigInt`.
+    #[inline(always)]
     pub fn numeric(&'g self, v: V<'g>) -> R<'g> {
+        match v {
+            V::Num(_) => Ok(v),
+            v => self.numeric_in(In::of(v)).r(),
+        }
+    }
+
+    #[inline(never)]
+    fn numeric_in(&'g self, v: In<'g>) -> Out<'g> {
+        Out::of(self.numeric_slow(v.v()))
+    }
+
+    fn numeric_slow(&'g self, v: V<'g>) -> R<'g> {
         Ok(match v {
             V::Num(_) | V::Big(_) => v,
             V::Obj(_) => {
@@ -157,12 +171,17 @@ impl<'g> Ctx<'g> {
     }
 
     /// A binary operator whose operands may be `BigInt`s.
-    #[inline]
+    #[inline(always)]
     pub fn arith(&'g self, a: V<'g>, b: V<'g>, op: u8) -> R<'g> {
         if let (V::Num(a), V::Num(b)) = (a, b) {
             return Ok(V::Num(numbers(op, a, b)));
         }
-        self.arith_slow(a, b, op)
+        self.arith_in(In::of(a), In::of(b), op).r()
+    }
+
+    #[inline(never)]
+    fn arith_in(&'g self, a: In<'g>, b: In<'g>, op: u8) -> Out<'g> {
+        Out::of(self.arith_slow(a.v(), b.v(), op))
     }
 
     fn arith_slow(&'g self, a: V<'g>, b: V<'g>, op: u8) -> R<'g> {
@@ -237,7 +256,16 @@ impl<'g> Ctx<'g> {
 
     /// The value after `++` or `--` of a numeric value.
     #[inline]
+    #[inline(always)]
     pub fn bump(&'g self, v: V<'g>, by: i8) -> R<'g> {
+        match v {
+            V::Num(n) => Ok(V::Num(n + f64::from(by))),
+            v => self.bump_slow(v, by),
+        }
+    }
+
+    #[inline(never)]
+    fn bump_slow(&'g self, v: V<'g>, by: i8) -> R<'g> {
         Ok(match v {
             V::Num(n) => V::Num(n + f64::from(by)),
             V::Big(b) => self.big(&b.n + by),

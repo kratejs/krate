@@ -2,6 +2,7 @@
 
 use crate::heap::{Trace, Tracer};
 use crate::object::Obj;
+use crate::regs::In;
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -210,8 +211,18 @@ impl Builder {
 }
 
 impl<'g> V<'g> {
-    #[inline]
+    #[inline(always)]
     pub fn truthy(self) -> bool {
+        match self {
+            V::Bool(b) => b,
+            V::Obj(_) => true,
+            V::Undef => false,
+            v => v.truthy_other(),
+        }
+    }
+
+    #[inline(never)]
+    fn truthy_other(self) -> bool {
         match self {
             V::Undef | V::Null | V::Empty | V::Cell(_) => false,
             V::Bool(b) => b,
@@ -241,13 +252,18 @@ impl<'g> V<'g> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn strict_eq(self, other: V<'g>) -> bool {
+        same(In::of(self), In::of(other))
+    }
+
+    #[inline]
+    fn strict(self, other: V<'g>) -> bool {
         match (self, other) {
+            (V::Obj(a), V::Obj(b)) => std::ptr::eq(a, b),
             (V::Num(a), V::Num(b)) => a == b,
             (V::Str(a), V::Str(b)) => a.same(b),
             (V::Big(a), V::Big(b)) => a.n == b.n,
-            (V::Obj(a), V::Obj(b)) => std::ptr::eq(a, b),
             (V::Bool(a), V::Bool(b)) => a == b,
             (V::Sym(a), V::Sym(b)) => a == b,
             (V::Undef, V::Undef) | (V::Null, V::Null) => true,
@@ -276,6 +292,12 @@ impl<'g> V<'g> {
             (a, b) => a.strict_eq(b),
         }
     }
+}
+
+/// `===`.
+#[inline(never)]
+fn same<'g>(a: In<'g>, b: In<'g>) -> bool {
+    a.v().strict(b.v())
 }
 
 /// A value as the key of a hash table.

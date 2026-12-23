@@ -2,9 +2,11 @@
 
 use crate::object::{Func, IterState, Kind, Obj, Prop};
 use crate::rt::{Ctx, Cx, P};
+use crate::regs::{In, Out};
 use crate::value::*;
 use std::cell::RefCell;
 
+#[inline]
 pub fn to_int32(n: f64) -> i32 {
     if n.abs() < 2_147_483_648.0 {
         return n as i32;
@@ -15,12 +17,71 @@ pub fn to_int32(n: f64) -> i32 {
     (n.trunc() % 4_294_967_296.0) as i64 as i32
 }
 
+#[inline(always)]
+fn ordered(a: f64, b: f64, op: u8) -> bool {
+    match op {
+        0 => a < b,
+        1 => a <= b,
+        2 => a > b,
+        _ => a >= b,
+    }
+}
+
+/// `typeof v === name`, without the name when it is one of the simple ones.
+#[inline(always)]
+pub fn is_type(cx: Cx<'_>, v: V<'_>, name: &str) -> bool {
+    match name {
+        "undefined" => matches!(v, V::Undef | V::Empty | V::Cell(_)),
+        "boolean" => matches!(v, V::Bool(_)),
+        "number" => matches!(v, V::Num(_)),
+        "string" => matches!(v, V::Str(_)),
+        "symbol" => matches!(v, V::Sym(_)),
+        "bigint" => matches!(v, V::Big(_)),
+        "function" => match v {
+            V::Obj(o) => match &o.kind {
+                Kind::Func(_) => true,
+                Kind::Proxy(..) => is_type_slow(cx, v, name),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => is_type_slow(cx, v, name),
+    }
+}
+
+#[inline(never)]
+fn is_type_slow(_: Cx<'_>, v: V<'_>, name: &str) -> bool {
+    fn of(v: V<'_>) -> &'static str {
+        match v {
+            V::Obj(o) => match &o.kind {
+                Kind::Func(_) => "function",
+                Kind::Proxy(t, _) => of(V::Obj(t)),
+                _ => "object",
+            },
+            V::Null => "object",
+            // The caller looked at the others.
+            _ => "no type",
+        }
+    }
+    of(v) == name
+}
+
 pub fn to_u32(n: f64) -> u32 {
     to_int32(n) as u32
 }
 
 impl<'g> Ctx<'g> {
+    #[inline(always)]
     pub fn to_num(&'g self, v: V<'g>) -> R<'g, f64> {
+        match v {
+            V::Num(n) => Ok(n),
+            v => self.to_num_slow(In::of(v)),
+        }
+    }
+
+    #[inline(never)]
+    fn to_num_slow(&'g self, v: In<'g>) -> R<'g, f64> {
+        let v = v.v();
         Ok(match v {
             V::Num(n) => n,
             V::Undef | V::Empty | V::Cell(_) => f64::NAN,
@@ -123,10 +184,20 @@ impl<'g> Ctx<'g> {
         })
     }
 
+    #[inline(always)]
     pub fn add_values(&'g self, a: V<'g>, b: V<'g>) -> R<'g> {
         if let (V::Num(a), V::Num(b)) = (a, b) {
             return Ok(V::Num(a + b));
         }
+        self.add_in(In::of(a), In::of(b)).r()
+    }
+
+    #[inline(never)]
+    fn add_in(&'g self, a: In<'g>, b: In<'g>) -> Out<'g> {
+        Out::of(self.add_slow(a.v(), b.v()))
+    }
+
+    fn add_slow(&'g self, a: V<'g>, b: V<'g>) -> R<'g> {
         let (a, b) = (self.to_prim(a, "default")?, self.to_prim(b, "default")?);
         if matches!(a, V::Str(_)) || matches!(b, V::Str(_)) {
             return self.concat(&[a, b]);
@@ -138,7 +209,17 @@ impl<'g> Ctx<'g> {
     }
 
     /// Chains of `+` with a string.
+    #[inline(always)]
     pub fn plus(&'g self, parts: &[V<'g>]) -> R<'g> {
+        self.plus_in(parts).r()
+    }
+
+    #[inline(never)]
+    fn plus_in(&'g self, parts: &[V<'g>]) -> Out<'g> {
+        Out::of(self.plus_slow(parts))
+    }
+
+    fn plus_slow(&'g self, parts: &[V<'g>]) -> R<'g> {
         if parts.iter().all(|p| p.obj().is_none()) {
             return self.concat(parts);
         }
@@ -151,6 +232,17 @@ impl<'g> Ctx<'g> {
 
     /// Template literals.
     pub fn concat(&'g self, parts: &[V<'g>]) -> R<'g> {
+        // Mostly pieces of ASCII: the room is known before.
+        let ascii = |p: &V<'g>| match p {
+            V::Str(s) => s.ascii(),
+            _ => None,
+        };
+        let room = |n: Option<usize>, p| Some(n? + ascii(p)?.len());
+        if let Some(n) = parts.iter().fold(Some(0), room) {
+            let mut all = String::with_capacity(n);
+            parts.iter().filter_map(ascii).for_each(|s| all.push_str(s));
+            return Ok(self.text(Text::Ascii(all.into_boxed_str())));
+        }
         let mut out = Builder::default();
         for p in parts {
             match p {
@@ -193,16 +285,18 @@ impl<'g> Ctx<'g> {
     }
 
     /// `a < b` and its relatives: 0 is `<`, 1 `<=`, 2 `>`, 3 `>=`.
+    #[inline(always)]
     pub fn compare(&'g self, a: V<'g>, b: V<'g>, op: u8) -> R<'g, bool> {
-        let num = |a: f64, b: f64| match op {
-            0 => a < b,
-            1 => a <= b,
-            2 => a > b,
-            _ => a >= b,
-        };
         if let (V::Num(a), V::Num(b)) = (a, b) {
-            return Ok(num(a, b));
+            return Ok(ordered(a, b, op));
         }
+        self.compare_slow(In::of(a), In::of(b), op)
+    }
+
+    #[inline(never)]
+    fn compare_slow(&'g self, a: In<'g>, b: In<'g>, op: u8) -> R<'g, bool> {
+        let (a, b) = (a.v(), b.v());
+        let num = |a: f64, b: f64| ordered(a, b, op);
         let (a, b) = (self.to_prim(a, "number")?, self.to_prim(b, "number")?);
         if let (V::Str(a), V::Str(b)) = (a, b) {
             let o = a.order(b);
@@ -298,17 +392,20 @@ impl<'g> Ctx<'g> {
     }
 
     /// `v.length`, mostly of arrays and strings.
+    #[inline(always)]
     pub fn length(&'g self, v: V<'g>, ic: &crate::object::Ic) -> R<'g> {
-        match v {
-            V::Str(s) => return Ok(V::Num(s.len() as f64)),
-            V::Obj(o) => {
-                if let Kind::Array(a) = &o.kind {
-                    return Ok(V::Num(a.borrow().len() as f64));
-                }
-            }
-            _ => {}
+        self.length_in(In::of(v), ic).r()
+    }
+
+    pub fn length_in(&'g self, v: In<'g>, ic: &crate::object::Ic) -> Out<'g> {
+        match v.v() {
+            V::Str(s) => Out::of(Ok(V::Num(s.len() as f64))),
+            V::Obj(Obj {
+                kind: Kind::Array(a),
+                ..
+            }) => Out::of(Ok(V::Num(a.borrow().len() as f64))),
+            _ => self.get_in(v, self.names.length, ic),
         }
-        self.get(v, self.names.length, ic)
     }
 
     // Iteration.

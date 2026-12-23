@@ -16,7 +16,10 @@ pub(crate) type List = &'static [FnInfo];
 
 macro_rules! methods {
     ($($name:literal $len:literal |$cx:ident, $this:tt, $args:tt| $body:expr;)*) => {
-        &[$(FnInfo::new($name, |$cx, _env, $this, $args| $body, $len, FnKind::Arrow)),*]
+        &[$(FnInfo::fast($name, |$cx, _me, this, $args| {
+            let $this = this.v();
+            crate::regs::out(|| $body)
+        }, $len, FnKind::Arrow)),*]
     };
 }
 pub(crate) use methods;

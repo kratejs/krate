@@ -2,6 +2,7 @@
 
 use crate::heap::{Pools, Tracer};
 use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots};
+use crate::regs::{In, Out};
 use crate::value::*;
 use std::collections::HashSet;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -10,8 +11,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub type Cx<'g> = &'g Ctx<'g>;
-/// A compiled or built-in function: environment, `this`, arguments.
+/// A function: environment, `this`, arguments.
 pub type Code = for<'g> fn(Cx<'g>, &[V<'g>], V<'g>, &[V<'g>]) -> R<'g>;
+/// The same with everything in registers, as compiled functions and the lists
+/// of built-ins have it.
+pub type Fast = for<'g> fn(Cx<'g>, &Func<'g>, In<'g>, &[V<'g>]) -> Out<'g>;
+
+#[derive(Clone, Copy)]
+pub enum Entry {
+    Fast(Fast),
+    Code(Code),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FnKind {
@@ -29,6 +39,11 @@ impl FnKind {
     pub fn has_prototype(self) -> bool {
         !matches!(self, FnKind::Arrow)
     }
+    /// Only `new` may run it.
+    #[inline]
+    pub fn is_class(self) -> bool {
+        matches!(self, FnKind::Class | FnKind::Derived)
+    }
     pub fn is_generator(self) -> bool {
         self == FnKind::Generator
     }
@@ -36,7 +51,7 @@ impl FnKind {
 
 pub struct FnInfo {
     pub name: &'static str,
-    pub code: Code,
+    pub code: Entry,
     pub len: u8,
     pub kind: FnKind,
     /// Does not look at its arguments.
@@ -47,7 +62,16 @@ impl FnInfo {
     pub const fn new(name: &'static str, code: Code, len: u8, kind: FnKind) -> Self {
         FnInfo {
             name,
-            code,
+            code: Entry::Code(code),
+            len,
+            kind,
+        }
+    }
+
+    pub const fn fast(name: &'static str, code: Fast, len: u8, kind: FnKind) -> Self {
+        FnInfo {
+            name,
+            code: Entry::Fast(code),
             len,
             kind,
             quiet: false,
@@ -452,8 +476,12 @@ impl<'g> Ctx<'g> {
         crate::dom::install(self);
     }
 
+    #[inline(always)]
     pub fn global(&'g self) -> &'g Obj<'g> {
-        self.global.get().unwrap_or_else(|| self.proto(P::Object))
+        match self.global.get() {
+            Some(g) => g,
+            None => self.proto(P::Object),
+        }
     }
 
     // Roots and collection.
@@ -757,9 +785,24 @@ impl<'g> Ctx<'g> {
     }
 
     /// A string literal of generated code.
-    #[inline]
+    #[inline(always)]
     pub fn lit(&'g self, l: &Lit) -> V<'g> {
-        self.atom_value(l.a())
+        V::Str(self.lit_str(l))
+    }
+
+    fn lit_str(&'g self, l: &Lit) -> &'g JsStr {
+        if let Some((Some(s), _)) = self.atoms.borrow().get(l.a().0 as usize) {
+            return s;
+        }
+        self.lit_first(l)
+    }
+
+    #[cold]
+    fn lit_first(&'g self, l: &Lit) -> &'g JsStr {
+        match self.atom_entry(l.a()).0 {
+            Some(s) => s,
+            None => unreachable!("a literal has its name when the module runs"),
+        }
     }
 
     // Making things.
@@ -881,12 +924,18 @@ impl<'g> Ctx<'g> {
         self.alloc(P::Object, Kind::Plain)
     }
 
+    #[inline(always)]
     pub fn array(&'g self, items: Vec<V<'g>>) -> V<'g> {
-        V::Obj(self.alloc(P::Array, Kind::Array(RefCell::new(items))))
+        V::Obj(self.array_object(items))
+    }
+
+    fn array_object(&'g self, items: Vec<V<'g>>) -> &'g Obj<'g> {
+        self.alloc(P::Array, Kind::Array(RefCell::new(items)))
     }
 
     /// An object literal whose names are all known: the shape is found once
     /// for each place in the source.
+    #[inline(always)]
     pub fn literal(
         &'g self,
         m: &'g Module<'g>,
@@ -894,6 +943,16 @@ impl<'g> Ctx<'g> {
         names: &[&Lit],
         values: &[V<'g>],
     ) -> V<'g> {
+        V::Obj(self.literal_object(m, site, names, values))
+    }
+
+    fn literal_object(
+        &'g self,
+        m: &'g Module<'g>,
+        site: usize,
+        names: &[&Lit],
+        values: &[V<'g>],
+    ) -> &'g Obj<'g> {
         let shape = m.shapes[site].get().unwrap_or_else(|| {
             let mut s = self.root_of(Some(self.proto(P::Object)));
             for n in names {
@@ -902,20 +961,24 @@ impl<'g> Ctx<'g> {
             m.shapes[site].set(Some(s));
             s
         });
-        V::Obj(
-            self.pools
-                .objs
-                .alloc(Obj::new(shape, Slots::from_slice(values), Kind::Plain)),
-        )
+        self.pools
+            .objs
+            .alloc(Obj::new(shape, Slots::from_slice(values), Kind::Plain))
     }
 
+    #[inline(always)]
     pub fn var(&'g self, v: V<'g>) -> V<'g> {
-        V::Cell(self.pools.cells.alloc(VarCell {
-            mark: Cell::new(false),
-            v: Cell::new(v),
-        }))
+        V::Cell(self.var_cell(In::of(v)))
     }
 
+    fn var_cell(&'g self, v: In<'g>) -> &'g VarCell<'g> {
+        self.pools.cells.alloc(VarCell {
+            mark: Cell::new(false),
+            v: Cell::new(v.v()),
+        })
+    }
+
+    #[inline(always)]
     pub fn func(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> V<'g> {
         V::Obj(self.func_with(info, env, self.proto(P::Function)))
     }
@@ -991,18 +1054,38 @@ impl<'g> Ctx<'g> {
 
     // Calls.
 
+    #[inline(always)]
     pub fn call(&'g self, f: V<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
+        self.call_in(In::of(f), In::of(this), args).r()
+    }
+
+    pub fn call_in(&'g self, f: In<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+        if let V::Obj(Obj {
+            kind: Kind::Func(func),
+            ..
+        }) = f.v()
+            && !func.info.kind.is_class()
+        {
+            // Not a `new`, whatever one before left behind.
+            self.new_target.set(V::Undef);
+            return self.run_in(func, this, args);
+        }
+        self.call_other(f, this, args)
+    }
+
+    #[inline(never)]
+    fn call_other(&'g self, f: In<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+        Out::of(self.call_slow(f.v(), this.v(), args))
+    }
+
+    /// Calls what is no plain function.
+    fn call_slow(&'g self, f: V<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
         if let V::Obj(o) = f {
             if let Kind::Func(func) = &o.kind {
-                if matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
-                    return self.type_error(&format!(
-                        "Class constructor {} cannot be invoked without 'new'",
-                        func.info.name
-                    ));
-                }
-                // Not a `new`, whatever one before left behind.
-                self.new_target.set(V::Undef);
-                return self.run(func, this, args);
+                return self.type_error(&format!(
+                    "Class constructor {} cannot be invoked without 'new'",
+                    func.info.name
+                ));
             }
             if let Kind::Proxy(target, handler) = &o.kind {
                 self.check_stack()?;
@@ -1046,13 +1129,23 @@ impl<'g> Ctx<'g> {
         self.range_error("Maximum call stack size exceeded")
     }
 
-    #[inline]
+    #[inline(always)]
+    fn run_in(&'g self, func: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+        if let Err(e) = self.check_stack() {
+            return Out::of(Err(e));
+        }
+        match func.info.code {
+            Entry::Fast(f) => f(self, func, this, args),
+            Entry::Code(f) => Out::of(f(self, &func.env, this.v(), args)),
+        }
+    }
+
     fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
-        self.check_stack()?;
-        (func.info.code)(self, &func.env, this, args)
+        self.run_in(func, In::of(this), args).r()
     }
 
     /// `v.name(args)`.
+    #[inline(always)]
     pub fn call_method(
         &'g self,
         v: V<'g>,
@@ -1060,32 +1153,42 @@ impl<'g> Ctx<'g> {
         ic: &crate::object::Ic,
         args: &[V<'g>],
     ) -> R<'g> {
-        let f = self.get(v, a, ic)?;
-        self.invoke(f, v, a, args)
+        self.call_method_in(In::of(v), a, ic, args).r()
+    }
+
+    pub fn call_method_in(
+        &'g self,
+        v: In<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> Out<'g> {
+        match self.get_in(v, a, ic).r() {
+            Ok(f) => self.invoke_in(In::of(f), v, a, args),
+            Err(e) => Out::of(Err(e)),
+        }
     }
 
     /// Calls `f`, which was read as `v.name`.
+    #[inline(always)]
     pub fn invoke(&'g self, f: V<'g>, v: V<'g>, a: Atom, args: &[V<'g>]) -> R<'g> {
-        if let V::Obj(Obj {
-            kind: Kind::Func(func),
-            ..
-        }) = f
-            && !matches!(
-                func.info.kind,
-                FnKind::Class | FnKind::Derived | FnKind::Ctor
-            )
-        {
-            self.new_target.set(V::Undef);
-            return self.run(func, v, args);
+        self.invoke_in(In::of(f), In::of(v), a, args).r()
+    }
+
+    pub fn invoke_in(&'g self, f: In<'g>, v: In<'g>, a: Atom, args: &[V<'g>]) -> Out<'g> {
+        match f.v() {
+            V::Obj(_) => self.call_in(f, v, args),
+            _ => self.no_method(v, a),
         }
-        if f.obj().is_none() {
-            return self.type_error(&format!(
-                "{}.{} is not a function",
-                self.show(v),
-                self.atom_name(a)
-            ));
-        }
-        self.call(f, v, args)
+    }
+
+    #[cold]
+    fn no_method(&'g self, v: In<'g>, a: Atom) -> Out<'g> {
+        Out::of(self.type_error(&format!(
+            "{}.{} is not a function",
+            self.show(v.v()),
+            self.atom_name(a)
+        )))
     }
 
     /// `v.name?.(args)`.
@@ -1236,7 +1339,7 @@ impl<'g> Ctx<'g> {
     }
 
     /// A variable that is read before its declaration may have run.
-    #[inline]
+    #[inline(always)]
     pub fn ready(&'g self, v: V<'g>) -> R<'g> {
         match v {
             V::Empty => self.unready(),
@@ -1286,13 +1389,20 @@ impl<'g> Ctx<'g> {
     }
 
     /// A global of the page.
+    #[inline(always)]
     pub fn global_get(&'g self, l: &Lit, ic: &crate::object::Ic) -> R<'g> {
-        let g = V::Obj(self.global());
-        let v = self.get(g, l.a(), ic)?;
-        if matches!(v, V::Undef) && !self.has(self.global(), l.a())? {
+        match self.get(V::Obj(self.global()), l.a(), ic) {
+            Ok(V::Undef) => self.global_undefined(l),
+            r => r,
+        }
+    }
+
+    #[cold]
+    fn global_undefined(&'g self, l: &Lit) -> R<'g> {
+        if !self.has(self.global(), l.a())? {
             return self.unbound(&self.atom_name(l.a()));
         }
-        Ok(v)
+        Ok(V::Undef)
     }
 
     // Modules.

@@ -25,13 +25,19 @@ macro_rules! props {
     ($($name:literal |$cx:ident, $this:ident| $get:expr $(, set |$scx:ident, $sthis:ident, $v:ident| $set:expr)?;)*) => {
         &[$((
             $name,
-            FnInfo::new($name, |$cx, _env, $this, _args| $get, 0, FnKind::Arrow),
+            FnInfo::fast($name, |$cx, _me, this, _args| {
+                let $this = this.v();
+                crate::regs::out(|| $get)
+            }, 0, FnKind::Arrow),
             props!(@set $name $(|$scx, $sthis, $v| $set)?),
         )),*]
     };
     (@set $name:literal) => { None };
     (@set $name:literal |$cx:ident, $this:ident, $v:ident| $set:expr) => {
-        Some(FnInfo::new($name, |$cx, _env, $this, args| { let $v = arg(args, 0); $set }, 1, FnKind::Arrow))
+        Some(FnInfo::fast($name, |$cx, _me, this, args| {
+            let ($this, $v) = (this.v(), arg(args, 0));
+            crate::regs::out(|| $set)
+        }, 1, FnKind::Arrow))
     };
 }
 

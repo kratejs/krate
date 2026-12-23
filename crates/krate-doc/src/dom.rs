@@ -19,7 +19,18 @@ fn attr_qual(name: &str) -> QualName {
 pub fn attr_label(name: &QualName) -> String {
     match &name.prefix {
         Some(p) if !p.is_empty() => format!("{p}:{}", name.local),
-        _ => name.local.to_string(),
+        _ => String::from(&*name.local),
+    }
+}
+
+/// Whether `attr_label` of the name is `label`.
+fn is_label(name: &QualName, label: &str) -> bool {
+    match &name.prefix {
+        Some(p) if !p.is_empty() => label
+            .strip_prefix(&**p)
+            .and_then(|l| l.strip_prefix(':'))
+            .is_some_and(|l| l == &*name.local),
+        _ => &*name.local == label,
     }
 }
 
@@ -69,7 +80,7 @@ pub fn is_element(doc: &BaseDocument, id: NodeId) -> bool {
 pub fn tag(doc: &BaseDocument, id: NodeId) -> String {
     doc.get_node(id)
         .and_then(|n| n.element_data())
-        .map(|e| e.name.local.to_string())
+        .map(|e| String::from(&*e.name.local))
         .unwrap_or_default()
 }
 
@@ -78,7 +89,7 @@ pub fn attribute(doc: &BaseDocument, id: NodeId, name: &str) -> Option<String> {
         .element_data()?
         .attrs()
         .iter()
-        .find(|a| attr_label(&a.name) == name)
+        .find(|a| is_label(&a.name, name))
         .map(|a| a.value.to_string())
 }
 
