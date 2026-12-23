@@ -5,11 +5,12 @@
   "/blog-index/": {},
   "/blog/": {},
   "/blog/hello-collections/": {},
-  "/component-keyboard/": {
-    "effects": true
-  },
+  "/component-keyboard/": {},
   "/components-demo/": {
-    "effects": true
+    "issues": [
+      "attrs: <code> data-code: null -> function App() {\n  return <h1>Hello World</h1>;\n}"
+    ],
+    "reason": "The Code component stores its text in data-code on mount (onMount in packages/components/src/code/code.tsx), by design."
   },
   "/csssignals/": {},
   "/decorators/": {},
@@ -58,12 +59,8 @@
   "/markdown/": {},
   "/memo-demo/": {},
   "/native-context/": {},
-  "/overlay-control/": {
-    "effects": true
-  },
-  "/overlay-novalue/": {
-    "effects": true
-  },
+  "/overlay-control/": {},
+  "/overlay-novalue/": {},
   "/persist-demo/": {},
   "/react-actions/": {
     "effects": true
@@ -81,18 +78,12 @@
   "/resource-nested-demo/": {},
   "/shadcn-radix/": {},
   "/syntax-robustness/": {},
-  "/tabs-demo/": {
-    "effects": true
-  },
+  "/tabs-demo/": {},
   "/test/": {},
   "/testing/": {},
-  "/ui-demo/": {
-    "effects": true
-  },
+  "/ui-demo/": {},
   "/video/abc123/": {},
   "/video/demo-42/": {},
   "/video/hello-world/": {},
-  "/zerojs-demo/": {
-    "effects": true
-  }
+  "/zerojs-demo/": {}
 }

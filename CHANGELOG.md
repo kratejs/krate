@@ -5,7 +5,7 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.7.0-alpha.5 (unreleased)
 
 ### Added
 
@@ -14,13 +14,22 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 - Components: `EmptyState` and `CopyButton`.
 - `mockRouter` in `@krate/runtime/testing`, for components that use the router.
 - A Playwright fixture in `@krate/core` that builds, serves and stops the app.
+- Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
 
 ### Fixed
 
-- A more specific prerendered page beats a server-rendered catch-all route.
+- A more specific prerendered page beats a server-rendered catch-all route. A page that a catch-all listed does not
+  hide a more specific route on a deployed server either.
 - `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.
 - A hash link moves focus to its target.
 - `onClose` and `onCancel` are typed on `<dialog>`.
+- `krate dev`: Ctrl+C or SIGTERM right after the start or during a restart was lost, and Ctrl+Z right after the
+  start left the shell a terminal that does not show what is typed. A config that broke while the server started
+  ended it instead of being reported.
+- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds, and
+  that wait is no longer part of an API route's `maxDuration`.
+- Native apps on Windows keep a cookie that a remote page set right before its window was released and shown again.
+- Native apps on Linux run a script that is sent to a window while its page is still coming back.
 
 ## 0.7.0-alpha.4 (2026-12-23)
 

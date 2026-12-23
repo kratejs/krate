@@ -449,7 +449,9 @@ into `outDir`; until then it serves the old files and does not find new ones
 and `start` the port is resolved as: `--port`, then `KRATE_SERVE_PORT`, then
 `PORT`, then `server.port` / `devServer.port` (default 3000); `krate dev` uses
 `--port` then the config. `KRATE_SERVE_HOST` sets the bind address the same
-way. An invalid value (`--port abc`, `PORT=70000`) is an error. A busy port is an
+way. Port `0` takes any free port, which the terminal names, and `krate dev`
+keeps it across restarts. An invalid value (`--port abc`, `PORT=70000`) is an
+error. A busy port is an
 error for `serve` and `start`, and for `krate dev --port <n>`; `krate dev` without
 `--port` moves to the next free port and prints the one it chose. Internal
 sidecars pick free ports automatically (in dev, never next to the server port).

@@ -291,7 +291,7 @@ fn a_rollout_offers_the_update_to_a_part() {
     let around: Range<f64> = place - 0.001..place + 0.001;
     assert_eq!(offered(around.start.max(0.0), "", false, "", after), None);
     assert_eq!(
-        offered(around.end, "", false, "", after),
+        offered(around.end.min(100.0), "", false, "", after),
         Some((false, false))
     );
     assert_eq!(offered(0.0, "", false, "", after), None);

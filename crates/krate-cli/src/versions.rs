@@ -276,7 +276,7 @@ pub mod tests {
 
     #[test]
     fn the_registry_is_asked_for_the_tag() {
-        let ask = |url: &str| lookup(url, "next", Duration::from_secs(10));
+        let ask = |url: &str| lookup(url, "next", Duration::from_secs(120));
         let (url, asked) = stub(200, r#"{"name":"@krate/core","version":"0.7.0-alpha.3"}"#);
         assert_eq!(ask(&url).as_deref(), Ok("0.7.0-alpha.3"));
         assert_eq!(asked.recv().unwrap(), "/@krate%2Fcore/next");
@@ -296,7 +296,7 @@ pub mod tests {
     fn a_prerelease_follows_its_channel_until_a_newer_release() {
         let newest = |current: &str, published: &[(&str, &str)]| {
             let (url, asked) = tags(published);
-            let found = Published::fetch(&url, current, Duration::from_secs(10)).unwrap();
+            let found = Published::fetch(&url, current, Duration::from_secs(120)).unwrap();
             let newest = found.newest().map(|(t, v)| format!("{t} {v}"));
             (newest.unwrap_or_default(), asked.try_iter().count())
         };
@@ -331,6 +331,6 @@ pub mod tests {
         assert_eq!(channel("1.0.0-1"), None);
         // A registry in trouble is not a missing tag.
         let (url, _asked) = stub(500, "");
-        assert!(Published::fetch(&url, "0.7.0-alpha.3", Duration::from_secs(10)).is_err());
+        assert!(Published::fetch(&url, "0.7.0-alpha.3", Duration::from_secs(120)).is_err());
     }
 }

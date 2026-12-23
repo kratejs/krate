@@ -2,6 +2,7 @@
 //   node island_errors.mjs <origin> <chromium|firefox|webkit> <path...>
 // Prints what went wrong, one line each, and exits with 1 then.
 import { createRequire } from 'node:module';
+import { patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -11,8 +12,7 @@ const TEXT = 'This component could not load.';
 const failures = [];
 const browser = await playwright[engine].launch();
 await Promise.all(paths.map(async (path) => {
-  const page = await browser.newPage();
-  page.setDefaultTimeout(8000);
+  const page = patient(await browser.newPage());
   const is = (what, got, want) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) failures.push(`${path} ${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
   };
@@ -30,10 +30,10 @@ await Promise.all(paths.map(async (path) => {
       is(`start${kind}`, await part(`start${kind}`), [TEXT, TEXT]);
       for (const [id, want] of [['update', [TEXT, TEXT]], ['effect', [TEXT, TEXT]], ['safe', ['own boundary']]]) {
         // Until the island has mounted a click does nothing.
-        for (let i = 0; i < 40 && (await part(id + kind))[0] === id + kind; i++) {
-          await click(id + kind);
-          await page.waitForTimeout(50);
-        }
+        await page.waitForFunction((id) => {
+          if (document.getElementById(`in-${id}`)?.textContent === id) document.getElementById(id)?.click();
+          return document.getElementById(`in-${id}`)?.textContent !== id;
+        }, id + kind, { polling: 50 }).catch(() => {});
         await until(id + kind, want[0]);
         is(id + kind, await part(id + kind), want);
       }

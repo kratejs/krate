@@ -8,6 +8,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { LIMIT, live, patient } from "./live.mjs";
 
 const require = createRequire(import.meta.url);
 const pw = require("playwright");
@@ -32,7 +33,7 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await browserType.launch({ headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 const failures = [];
-const until = (p, fn) => p.waitForFunction(fn, undefined, { timeout: 10000 });
+const until = (p, fn) => p.waitForFunction(fn, undefined, { timeout: LIMIT });
 const boxColor = () => window.__three?.scene?.getObjectByName("box")?.material.color.getHexString();
 
 async function sceneFollowsState(p) {
@@ -52,7 +53,7 @@ async function sceneFollowsState(p) {
 }
 
 async function run(name, url, fn) {
-  const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  const page = patient(await browser.newPage({ viewport: { width: 800, height: 600 } }));
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
@@ -60,6 +61,7 @@ async function run(name, url, fn) {
   });
   try {
     await page.goto(`${base}${url}`, { waitUntil: "load" });
+    await live(page);
     const out = await fn(page);
     if (out !== true) failures.push(`${name}: ${out}`);
   } catch (e) {

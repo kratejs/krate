@@ -33,6 +33,7 @@ use super::{Win, com, menus, wide};
 use crate::layout::Rect;
 use crate::main_only::MainOnly;
 use crate::menu::PageCommand;
+use crate::remote::Store;
 use crate::stream::{Message, SHIM, Streams};
 use crate::toolkit::{Core, Evaluated, Native};
 use crate::{Error, Event, ORIGIN, Request, Response, Result, ViewRef, origin, wv2};
@@ -53,6 +54,8 @@ pub struct Webview {
     visible: Cell<bool>,
     /// What is behind the window shows through.
     clear: Cell<bool>,
+    /// The partition of a page of the web.
+    pub store: Option<Rc<Store>>,
     /// The server wants a login. The page of its refusal ends to load too, but
     /// it is not what the user sees.
     pub login: Cell<bool>,
@@ -195,6 +198,9 @@ impl Win {
             },
         ));
         if let Some(page) = Self::current().page_of(view) {
+            if super::remote::wait_for_profile(&Self::current(), window, view, &page.store) {
+                return Ok(());
+            }
             return super::remote::request(&environment, window, &page, &done);
         }
         // SAFETY: called on the thread of the window.
@@ -226,8 +232,9 @@ fn set_up(
         let page = controller.CoreWebView2()?;
         let settings = page.Settings()?;
         settings.SetAreDevToolsEnabled(core.options.debug)?;
-        match core.page_of(view) {
-            Some(remote) => super::remote::watch(&page, view, &remote)?,
+        let remote = core.page_of(view);
+        match &remote {
+            Some(remote) => super::remote::watch(&page, view, remote)?,
             None => watch_own(core, &page, &settings, view)?,
         }
 
@@ -325,6 +332,7 @@ fn set_up(
             streams: RefCell::default(),
             visible: Cell::new(true),
             clear: Cell::new(false),
+            store: remote.map(|r| r.store.clone()),
             login: Cell::new(false),
         };
         webview.set_memory_target(true, &core.options);

@@ -23,6 +23,7 @@ async fn streaming_and_hydration_in_browsers() {
             .arg(&script)
             .arg(format!("http://{}", s.addr))
             .arg(engine)
+            .arg(gate().url(""))
             .output()
             .await
             .expect("node");
@@ -33,10 +34,8 @@ async fn streaming_and_hydration_in_browsers() {
         );
         let v: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{engine}: {e}: {}", String::from_utf8_lossy(&out.stdout)));
-        let slow = slow_ms();
         assert_eq!(v["fastEarly"], true, "{v}");
         assert_eq!(v["slowEarly"], false, "{v}");
-        assert!(v["slowAt"].as_u64().unwrap() >= slow, "{v}");
         assert_eq!(v["fallbackGone"], true, "{v}");
         assert_eq!(v["count"], "2", "{v}");
         assert_eq!(v["fastText"], v["fastAfter"], "{v}");

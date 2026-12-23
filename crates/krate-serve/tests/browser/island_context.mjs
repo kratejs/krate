@@ -5,6 +5,7 @@
 // Preact and a real-React island both open a Radix Tooltip under the layout's
 // TooltipProvider and follow a counter context the provider owns.
 import { createRequire } from "node:module";
+import { LIMIT, patient } from "../../../krate-bundler/scripts/live.mjs";
 
 const require = createRequire(new URL("../../../../package.json", import.meta.url));
 const { chromium, firefox, webkit } = require("playwright");
@@ -15,7 +16,7 @@ async function waitHydrated(page, sel) {
     const el = document.querySelector(sel);
     const host = el && el.closest("krate-island");
     return !!(host && host.__krateHandle);
-  }, sel, { timeout: 15000 });
+  }, sel, { timeout: LIMIT });
 }
 
 const browserType = { chromium, firefox, webkit }[process.argv[2] || "chromium"];
@@ -23,7 +24,7 @@ const base = process.argv[3];
 const browser = await browserType.launch({ headless: true });
 const failures = [];
 try {
-  const page = await (await browser.newContext()).newPage();
+  const page = patient(await (await browser.newContext()).newPage());
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("console", (m) => {
@@ -44,7 +45,7 @@ try {
   for (const id of ["preact", "real"]) {
     try {
       await page.hover("#" + id + "-trigger");
-      await page.waitForSelector("#" + id + "-content", { state: "visible", timeout: 5000 });
+      await page.waitForSelector("#" + id + "-content", { state: "visible" });
     } catch {
       failures.push("the " + id + " tooltip did not open on hover");
     }
@@ -52,6 +53,7 @@ try {
     // the next tooltip opens on its own.
     await page.keyboard.press("Escape");
     await page.mouse.move(0, 0, { steps: 8 });
+    await page.waitForSelector("#" + id + "-content", { state: "detached" }).catch(() => failures.push("the " + id + " tooltip did not close"));
     await page.waitForTimeout(600);
   }
   const counts = () => page.evaluate(() => [
@@ -66,7 +68,6 @@ try {
     await page.waitForFunction(
       () => document.querySelector("#preact-n")?.textContent === "1" && document.querySelector("#real-n")?.textContent === "1",
       null,
-      { timeout: 5000 },
     );
   } catch {
     failures.push("the context update did not reach the nested islands: " + (await counts()).join("|"));
@@ -77,7 +78,7 @@ try {
   const go = (url, sel) => page.evaluate((u) => {
     window.__sameDocument = true;
     return globalThis[Symbol.for("krate.router")].push(u);
-  }, url).then(() => page.waitForSelector(sel, { timeout: 5000 }));
+  }, url).then(() => page.waitForSelector(sel));
   await page.goto(base + "/tally/");
   await waitHydrated(page, "#tally");
   if ((await tier()) !== "krate") failures.push("the tally is not a Krate island: " + (await tier()));

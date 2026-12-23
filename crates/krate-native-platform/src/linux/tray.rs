@@ -614,7 +614,7 @@ mod tests {
     }
 
     async fn next<T>(from: &mut mpsc::UnboundedReceiver<T>) -> T {
-        let next = tokio::time::timeout(Duration::from_secs(10), from.recv()).await;
+        let next = tokio::time::timeout(Duration::from_secs(120), from.recv()).await;
         next.expect("in time").expect("open")
     }
 

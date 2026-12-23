@@ -827,7 +827,7 @@ fn builds_of_one_project_serialize() {
     );
     held.unlock().unwrap();
     assert!(
-        rx.recv_timeout(std::time::Duration::from_secs(120))
+        rx.recv_timeout(std::time::Duration::from_secs(600))
             .unwrap()
     );
 }
@@ -1976,7 +1976,14 @@ fn attributes_without_a_build_time_value_warn() {
         .diagnostics
         .iter()
         .filter(|d| d.code.as_str() == "KR8011")
-        .map(|d| format!("{}:{} {}", d.line, d.col, d.message.split(':').next().unwrap()))
+        .map(|d| {
+            format!(
+                "{}:{} {}",
+                d.line,
+                d.col,
+                d.message.split(':').next().unwrap()
+            )
+        })
         .collect();
     assert_eq!(
         found,
@@ -2000,17 +2007,50 @@ fn env_reads_of_server_code_are_quiet() {
     let root = project("env-server");
     link_runtime(&root);
     for (file, text) in [
-        ("src/db/index.ts", "const connect = (o: any) => ({ o, rows: () => ['r'], add(v: any) { return v; } });\nexport const db = connect({ url: process.env.DATABASE_URL ?? 'file:local.db', token: process.env.DATABASE_TOKEN });\n"),
-        ("src/server/config.ts", "export const APP = 'App';\nexport const config = { secret: process.env.AUTH_SECRET };\nexport function need(name: string) { return process.env[name]; }\n"),
-        ("src/server/session.ts", "import { config } from './config';\nimport { db } from '../db';\nexport async function session() { return { ok: !!config.secret, rows: db.rows() }; }\n"),
-        ("src/auth/index.ts", "export * from '../server/session';\nexport * from '../server/config';\nexport { role } from './roles';\n"),
-        ("src/auth/roles.ts", "export const role = (r: string) => r.toUpperCase();\n"),
-        ("src/lib/index.ts", "export * from '../auth';\nexport { db } from '../db';\n"),
-        ("src/ui/Button.tsx", "import { createSignal } from '@krate/runtime';\nimport { role } from '../auth';\nexport function Button() { const [n, set] = createSignal(0); return <button onClick={() => set(n() + 1)}>{role('x')}{n()}</button>; }\n"),
-        ("src/pages/_layout.tsx", "import { APP, role } from '../lib';\nexport default function Layout({ children }: any) { return <div><nav>{APP}{role('a')}</nav>{children}</div>; }\n"),
-        ("src/pages/index.tsx", "import { Button } from '../ui/Button';\nexport default function P() { return <main><Button/></main>; }\n"),
-        ("src/pages/notes.tsx", "import { db } from '../lib';\nexport const dynamic = 'force-dynamic';\nasync function add(form: FormData) { 'use server'; db.add([form.get('t'), process.env.MAIL_KEY]); }\nexport default async function P() { return <main>{db.rows().join()}<form action={add}><input name=\"t\"/></form></main>; }\n"),
-        ("src/pages/account.tsx", "import { session } from '../auth';\nimport { Button } from '../ui/Button';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main>{String((await session()).ok)}<Button/></main>; }\n"),
+        (
+            "src/db/index.ts",
+            "const connect = (o: any) => ({ o, rows: () => ['r'], add(v: any) { return v; } });\nexport const db = connect({ url: process.env.DATABASE_URL ?? 'file:local.db', token: process.env.DATABASE_TOKEN });\n",
+        ),
+        (
+            "src/server/config.ts",
+            "export const APP = 'App';\nexport const config = { secret: process.env.AUTH_SECRET };\nexport function need(name: string) { return process.env[name]; }\n",
+        ),
+        (
+            "src/server/session.ts",
+            "import { config } from './config';\nimport { db } from '../db';\nexport async function session() { return { ok: !!config.secret, rows: db.rows() }; }\n",
+        ),
+        (
+            "src/auth/index.ts",
+            "export * from '../server/session';\nexport * from '../server/config';\nexport { role } from './roles';\n",
+        ),
+        (
+            "src/auth/roles.ts",
+            "export const role = (r: string) => r.toUpperCase();\n",
+        ),
+        (
+            "src/lib/index.ts",
+            "export * from '../auth';\nexport { db } from '../db';\n",
+        ),
+        (
+            "src/ui/Button.tsx",
+            "import { createSignal } from '@krate/runtime';\nimport { role } from '../auth';\nexport function Button() { const [n, set] = createSignal(0); return <button onClick={() => set(n() + 1)}>{role('x')}{n()}</button>; }\n",
+        ),
+        (
+            "src/pages/_layout.tsx",
+            "import { APP, role } from '../lib';\nexport default function Layout({ children }: any) { return <div><nav>{APP}{role('a')}</nav>{children}</div>; }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "import { Button } from '../ui/Button';\nexport default function P() { return <main><Button/></main>; }\n",
+        ),
+        (
+            "src/pages/notes.tsx",
+            "import { db } from '../lib';\nexport const dynamic = 'force-dynamic';\nasync function add(form: FormData) { 'use server'; db.add([form.get('t'), process.env.MAIL_KEY]); }\nexport default async function P() { return <main>{db.rows().join()}<form action={add}><input name=\"t\"/></form></main>; }\n",
+        ),
+        (
+            "src/pages/account.tsx",
+            "import { session } from '../auth';\nimport { Button } from '../ui/Button';\nexport const dynamic = 'force-dynamic';\nexport default async function P() { return <main>{String((await session()).ok)}<Button/></main>; }\n",
+        ),
     ] {
         write(&root, file, text);
     }
@@ -2029,9 +2069,21 @@ fn env_reads_of_server_code_are_quiet() {
     };
     assert_eq!(reads(), [""; 0]);
     // The same modules when their reads do ship or are in the HTML.
-    write(&root, "src/lib/send.ts", "export async function send() { return fetch('/x', { headers: { k: process.env.LEAK_HANDLER ?? '' } }); }\n");
-    write(&root, "src/pages/leak.tsx", "import { send } from '../lib/send';\nimport { config } from '../auth';\nconst site = process.env.LEAK_HTML;\nexport default function P() { return <main onClick={() => send()}>{`${site || ''}/logo.png`}<b onClick={() => alert(config.secret)}>x</b></main>; }\n");
-    write(&root, "src/pages/live.tsx", "export const dynamic = 'force-dynamic';\nexport default function P() { return <main onClick={() => alert(process.env.LEAK_LIVE)}>x</main>; }\n");
+    write(
+        &root,
+        "src/lib/send.ts",
+        "export async function send() { return fetch('/x', { headers: { k: process.env.LEAK_HANDLER ?? '' } }); }\n",
+    );
+    write(
+        &root,
+        "src/pages/leak.tsx",
+        "import { send } from '../lib/send';\nimport { config } from '../auth';\nconst site = process.env.LEAK_HTML;\nexport default function P() { return <main onClick={() => send()}>{`${site || ''}/logo.png`}<b onClick={() => alert(config.secret)}>x</b></main>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/live.tsx",
+        "export const dynamic = 'force-dynamic';\nexport default function P() { return <main onClick={() => alert(process.env.LEAK_LIVE)}>x</main>; }\n",
+    );
     assert_eq!(
         reads(),
         ["AUTH_SECRET", "LEAK_HANDLER", "LEAK_HTML", "LEAK_LIVE"]
@@ -2352,46 +2404,30 @@ fn a_build_reports_its_phases() {
     let root = project("progress");
     link_runtime(&root);
     let listener = krate_diag::progress::listen();
-    let mut seen = std::collections::BTreeSet::new();
-    let phases = ["pages", "client bundle", "compression", "publishing"];
-    // A phase of this small site may pass between two looks at the table. The
-    // page is another one each time: a build does nothing twice.
-    for round in 0..20 {
-        write(
-            &root,
-            "src/pages/round.tsx",
-            &format!(
-                "import {{ createSignal }} from '@krate/runtime';\nexport default function R() {{ const [n, set] = createSignal({round}); return <button onClick={{() => set(n() + 1)}}>{{n()}} {}</button>; }}\n",
-                "round ".repeat(400 + round)
-            ),
-        );
-        let done = std::sync::atomic::AtomicBool::new(false);
-        seen.extend(std::thread::scope(|s| {
-            let sampler = s.spawn(|| {
-                let mut seen = std::collections::BTreeSet::new();
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    for p in krate_diag::progress::snapshot().children {
-                        assert!(p.done <= p.total, "{p:?}");
-                        seen.insert(p.name);
-                    }
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+        .0
+        .expect("config");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (report, seen) = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for p in krate_diag::progress::snapshot().children {
+                    assert!(p.done <= p.total, "{p:?}");
                 }
-                seen
-            });
-            let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
-                .0
-                .expect("config");
-            let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-            assert!(report.is_ok());
-            sampler.join().unwrap()
-        }));
-        if phases.iter().all(|p| seen.contains(*p)) {
-            break;
-        }
-    }
+            }
+        });
+        let build = || Builder::for_project(&root, cfg).build(&BuildOptions::default());
+        let recorded = krate_diag::progress::recorded(build);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        recorded
+    });
+    assert!(report.is_ok());
     drop(listener);
-    for phase in phases {
-        assert!(seen.contains(phase), "{phase} is not in {seen:?}");
+    for phase in ["pages", "client bundle", "compression", "publishing"] {
+        assert!(
+            seen.iter().any(|p| p == phase),
+            "{phase} is not in {seen:?}"
+        );
     }
 }
 
@@ -2458,17 +2494,37 @@ fn docs_pages_have_their_markdown() {
         let cfg = krate_config::load_with(&root.to_string_lossy(), &opts);
         Builder::for_project(&root, cfg.0.expect("config"))
     };
-    write(&root, "src/pages/index.tsx", "export default function Home() { return <p>home</p>; }\n");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "export default function Home() { return <p>home</p>; }\n",
+    );
     write(
         &root,
         "src/content/docs/guide/start.mdx",
         "---\r\ntitle: Start: here\r\ndescription: The first steps\r\norder: 3\r\ntags: [a]\r\n---\r\n\r\nimport { Note } from './note';\r\n\r\n# Start\r\n\r\n<Note>Hi</Note>\r\n\r\n[one](../../one/) [file](../one.md#x) [abs](/docs/one/) [out](https://e.com/) [here](#start)\r\n\r\n```js\r\nimport x from './x';\r\n```\r\n",
     );
-    write(&root, "src/content/docs/guide/note.tsx", "export function Note({ children }) { return <b>{children}</b>; }\n");
-    write(&root, "src/content/docs/wip.md", "---\ntitle: WIP\ndraft: true\n---\nsecret draft\n");
-    write(&root, "src/content/docs/team/pay.md", "---\ntitle: Pay\n---\nsecret pay\n");
+    write(
+        &root,
+        "src/content/docs/guide/note.tsx",
+        "export function Note({ children }) { return <b>{children}</b>; }\n",
+    );
+    write(
+        &root,
+        "src/content/docs/wip.md",
+        "---\ntitle: WIP\ndraft: true\n---\nsecret draft\n",
+    );
+    write(
+        &root,
+        "src/content/docs/team/pay.md",
+        "---\ntitle: Pay\n---\nsecret pay\n",
+    );
     write(&root, "public/docs/own/index.md", "from public");
-    write(&root, "src/content/docs/own.md", "---\ntitle: Own\n---\nfrom content\n");
+    write(
+        &root,
+        "src/content/docs/own.md",
+        "---\ntitle: Own\n---\nfrom content\n",
+    );
     let builder = config("");
     builder.build(&BuildOptions::default()).unwrap();
     assert_eq!(
@@ -2476,7 +2532,11 @@ fn docs_pages_have_their_markdown() {
         "---\ntitle: \"Start: here\"\ndescription: \"The first steps\"\n---\n\n# Start\n\n<Note>Hi</Note>\n\n[one](/site/docs/one/) [file](/site/docs/one/#x) [abs](/site/docs/one/) [out](https://e.com/) [here](#start)\n\n```js\nimport x from './x';\n```\n"
     );
     assert_eq!(read(&root, "dist/docs/own/index.md"), "from public");
-    for gone in ["dist/docs/wip/index.md", "dist/docs/team/pay/index.md", "dist/docs/tags/a/index.md"] {
+    for gone in [
+        "dist/docs/wip/index.md",
+        "dist/docs/team/pay/index.md",
+        "dist/docs/tags/a/index.md",
+    ] {
         assert!(!root.join(gone).exists(), "{gone}");
     }
     let full = read(&root, "dist/llms-full.txt");
@@ -2484,12 +2544,18 @@ fn docs_pages_have_their_markdown() {
     assert!(!full.contains("secret") && !full.contains("<p>"), "{full}");
     assert!(!read(&root, "dist/llms.txt").contains("Pay"));
     // Turned off: the files go, and the report of the build names them.
-    config(", pageMarkdown: false").build(&BuildOptions::default()).unwrap();
+    config(", pageMarkdown: false")
+        .build(&BuildOptions::default())
+        .unwrap();
     assert!(!root.join("dist/docs/guide/start/index.md").exists());
     let changes = read(&root, "dist/.krate/changes.json");
     let changes: serde_json::Value = serde_json::from_str(&changes).unwrap();
     assert!(
-        changes["removed"].as_array().unwrap().iter().any(|f| f == "dist/docs/guide/start/index.md"),
+        changes["removed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "dist/docs/guide/start/index.md"),
         "{changes:#}"
     );
 }

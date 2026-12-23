@@ -475,13 +475,10 @@ fn core_functions_match_go() {
 /// Compares an out-of-tree corpus dumped with KRATE_CSS_EXTRA_DIR. Set
 /// KRATE_CSS_EXTRA_GOLDEN to the dump and KRATE_CSS_EXTRA_BASE to the dir.
 #[test]
+#[ignore]
 fn extra_corpus_matches_go() {
-    let (Ok(golden), Ok(base)) = (
-        std::env::var("KRATE_CSS_EXTRA_GOLDEN"),
-        std::env::var("KRATE_CSS_EXTRA_BASE"),
-    ) else {
-        return;
-    };
+    let golden = std::env::var("KRATE_CSS_EXTRA_GOLDEN").unwrap();
+    let base = std::env::var("KRATE_CSS_EXTRA_BASE").unwrap();
     let base = fpath::clean(&base);
     let golden = load(Path::new(&golden));
     let rel = Rel {

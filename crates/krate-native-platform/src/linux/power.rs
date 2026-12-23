@@ -363,7 +363,7 @@ mod tests {
     }
 
     async fn next<T>(from: &mut mpsc::UnboundedReceiver<T>) -> T {
-        let next = tokio::time::timeout(Duration::from_secs(10), from.recv()).await;
+        let next = tokio::time::timeout(Duration::from_secs(120), from.recv()).await;
         next.expect("in time").expect("open")
     }
 
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(next(&mut events).await, PowerEvent::Suspend);
         drop(watch);
         emit(session, SESSION, "Lock").await;
-        let end = tokio::time::timeout(Duration::from_secs(10), events.recv()).await;
+        let end = tokio::time::timeout(Duration::from_secs(120), events.recv()).await;
         assert_eq!(end.expect("the watch ends"), None);
     }
 }

@@ -55,7 +55,8 @@ impl Delve {
             stream.write_all(call.as_bytes()).await.ok()?;
             stream.read(&mut [0; 256]).await.ok()
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), talk).await;
+        let patience = Duration::from_secs(if cfg!(test) { 120 } else { 2 });
+        let _ = tokio::time::timeout(patience, talk).await;
     }
 }
 

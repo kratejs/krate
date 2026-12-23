@@ -11,13 +11,13 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 
 use crate::remote::Web;
-use crate::{Test, input};
+use crate::{PATIENCE, Test, input};
 
 /// How long the last change took on the main thread, in microseconds.
 static CALL: AtomicU64 = AtomicU64::new(0);
 
 const TALL: &str = "document.body.style.height = '5000px'; scrollTo(0, 700); sessionStorage.setItem('__krate_win', 'w7'); fetch('/report', {method: 'POST', body: '1'})";
-const WHERE: &str = "fetch('/report', {method: 'POST', body: JSON.stringify([location.pathname + location.search, scrollY])})";
+const WHERE: &str = "[location.pathname + location.search, scrollY]";
 
 impl Test {
     pub async fn on_main<T: Send + 'static>(
@@ -35,11 +35,7 @@ impl Test {
 
     /// Waits for the window manager.
     pub async fn until(&self, w: WindowRef, what: &str, wanted: impl Fn(&WindowState) -> bool) {
-        // macOS animates full screen, which takes its time without a graphics
-        // card.
-        let long = cfg!(target_os = "macos") && what.contains("full screen");
-        let limit = Duration::from_secs(if long { 40 } else { 10 });
-        let end = Instant::now() + limit;
+        let end = Instant::now() + PATIENCE;
         loop {
             let state = self.on_main(move |d| d.window_state(w)).await;
             let state = state.expect("a live window");
@@ -222,7 +218,7 @@ impl Test {
             ..Pane::new(first)
         });
         assert_eq!(self.layout(w).await, alone);
-        self.size(first, "innerWidth", 640).await;
+        self.until_page(first, "innerWidth", 640).await;
         self.close(w).await;
     }
 
@@ -246,26 +242,31 @@ impl Test {
         let set = self.on_main(move |d| d.set_layout(w, first_one)).await;
         set.expect("valid");
         let mut counts = Vec::new();
-        let mut medians = Vec::new();
-        for _ in 0..3 {
-            let mut took = Vec::new();
+        let mut fastest = Vec::new();
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let mut best = Duration::MAX;
             for n in 0..60 {
                 let next = layout(if n % 2 == 0 { 0.4 } else { 0.6 });
                 let begun = Instant::now();
                 let set = self.on_main(move |d| d.set_layout(w, next)).await;
                 set.expect("valid");
-                took.push(begun.elapsed());
+                best = best.min(begun.elapsed());
             }
-            took.sort_unstable();
-            medians.push(took[took.len() / 2]);
+            fastest.push(best);
             counts.push(input::constraints(&self.app).await);
+            // What stays behind makes every round slower than the one before,
+            // a busy machine only some of them.
+            let limit = fastest[0] * 3 + Duration::from_millis(3);
+            if fastest.len() > 2 && best < limit {
+                break;
+            }
+            assert!(Instant::now() < end, "each layout is slower: {fastest:?}");
         }
-        println!("  a layout takes {medians:?}, constraints {counts:?}");
+        println!("  a layout takes {fastest:?}, constraints {counts:?}");
         // The system adds some of its own when it first lays the views out.
-        assert_eq!(counts[2], counts[1]);
-        let limit = medians[0] * 3 + Duration::from_millis(3);
-        assert!(medians[2] < limit, "each layout is slower: {medians:?}");
-        self.size(side, "innerHeight", 40).await;
+        assert!(counts[1..].iter().all(|n| *n == counts[1]), "{counts:?}");
+        self.until_page(side, "innerHeight", 40).await;
     }
 
     /// Opens and closes a page of the web beside the main page, and changes
@@ -370,21 +371,8 @@ impl Test {
         self.report(view).await.as_i64().expect("a number")
     }
 
-    /// Waits until a page measures itself as `want` pixels.
-    async fn size(&mut self, view: ViewRef, what: &str, want: i64) {
-        let js = format!("fetch('/report', {{method: 'POST', body: JSON.stringify({what})}})");
-        for _ in 0..100 {
-            self.eval(view, &js).await;
-            if self.report(view).await == want {
-                return;
-            }
-            sleep(Duration::from_millis(30)).await;
-        }
-        panic!("{what} of {view:?} never became {want}");
-    }
-
     pub async fn release_and_restore(&mut self) {
-        let (w, first) = self.open("/blank?a=1").await;
+        let (w, first) = self.open("/grows?a=1").await;
         let side = self.add(w, first, Placement::default()).await;
         self.eval(first, TALL).await;
         self.report(first).await;
@@ -393,26 +381,25 @@ impl Test {
         let gone = self.on_main(move |d| d.eval(first, "1")).await;
         assert!(gone.is_err(), "a released view runs nothing");
         let path = self.on_main(move |d| d.view_path(first)).await;
-        assert_eq!(path.as_deref(), Ok("/blank?a=1&__krate_win=w7"));
-        self.control(w, C::Show).await;
+        assert_eq!(path.as_deref(), Ok("/grows?a=1&__krate_win=w7"));
+        // What is asked at once reaches the page that comes, and not the empty
+        // one that a new webview starts with.
+        let early = self.on_main(move |d| {
+            d.control(w, C::Show)?;
+            d.eval(
+                first,
+                "fetch('/report', {method: 'POST', body: '\"early\"'})",
+            )
+        });
+        early.await.expect("a live window");
         self.window_event(w, WindowEventKind::Restored).await;
+        assert_eq!(self.report(first).await, "early");
         self.loaded(side, "/blank").await;
         assert_eq!(self.layout(w).await.panes().len(), 2);
-        // The page comes back as short as it was served, so give it its
-        // height again; the scroll script waits for a page that grows.
-        self.eval(first, "document.body.style.height = '5000px'")
-            .await;
-        let want = serde_json::json!(["/blank?a=1&__krate_win=w7", 700]);
-        let mut last = serde_json::Value::Null;
-        for _ in 0..50 {
-            self.eval(first, WHERE).await;
-            last = self.report(first).await;
-            if last == want {
-                break;
-            }
-            sleep(Duration::from_millis(40)).await;
-        }
-        assert_eq!(last, want);
+        // The page comes back as short as it was served, and the scroll script
+        // waits until it has grown.
+        let want = serde_json::json!(["/grows?a=1&__krate_win=w7", 700]);
+        self.until_page(first, WHERE, want).await;
 
         // The last window of an app that stays is released, not closed.
         self.control(w, C::Close).await;
@@ -421,12 +408,26 @@ impl Test {
         self.control(w, C::Show).await;
         self.window_event(w, WindowEventKind::Restored).await;
         self.loaded(side, "/blank").await;
-        self.control(w, C::Release).await;
-        self.control(w, C::Show).await;
-        sleep(Duration::from_millis(300)).await;
-        self.eval(side, "fetch('/report', {method: 'POST', body: '2'})")
-            .await;
-        assert_eq!(self.report(side).await, 2, "the release was called off");
+        self.eval(side, "window.stayed = 1").await;
+        self.until_page(side, "window.stayed", 1).await;
+        // In one go, so that no page answers in between.
+        let both = self.on_main(move |d| {
+            d.control(w, C::Release)?;
+            d.control(w, C::Show)
+        });
+        both.await.expect("a live window");
+        // What a page says now comes behind its answer to the release.
+        for view in [first, side] {
+            self.until_page(view, "2", 2).await;
+        }
+        let page = "[window.stayed]";
+        self.eval(
+            side,
+            &format!("fetch('/report', {{method: 'POST', body: JSON.stringify({page})}})"),
+        )
+        .await;
+        let stayed = self.report(side).await;
+        assert_eq!(stayed, serde_json::json!([1]), "the release was called off");
         self.close(w).await;
     }
 }

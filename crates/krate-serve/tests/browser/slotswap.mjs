@@ -1,21 +1,24 @@
 // Kept wrapper islands whose server children change shape across client
 // navigations, back and forward, router.refresh() and an action's refresh
 // (Go's island_slotswap.mjs):
-//   node slotswap.mjs <base URL> <chromium|firefox|webkit>
+//   node slotswap.mjs <base URL> <chromium|firefox|webkit> <expected JSON>
+// (the texts, islands and portals each step ends with, which it waits for)
 // prints, after each step, <main>'s text, which tracked islands are
 // mounted, the portals, and whether ShellFrame kept its node and state.
 import { createRequire } from 'node:module';
+import { LIMIT, comes, patient, routed } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
-const [base, engine] = process.argv.slice(2);
+const [base, engine, expected] = process.argv.slice(2);
+const wants = JSON.parse(expected);
 const browser = await playwright[engine].launch();
 const errors = [];
 const steps = {};
 const order = [];
 try {
   const context = await browser.newContext();
-  const page = await context.newPage();
+  const page = patient(await context.newPage());
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text());
@@ -26,10 +29,16 @@ try {
   });
   const ends = () => page.evaluate(() => window.__ends);
   const settled = async (n) => {
-    await page.waitForFunction((n) => window.__ends > n, n, { timeout: 5000 }).catch(() => errors.push('no navigate-end'));
-    await page.waitForFunction(() => [...document.querySelectorAll('krate-island')].every((h) => h.__krateHandle), null, { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
+    await page.waitForFunction((n) => window.__ends > n, n, { timeout: LIMIT }).catch(() => errors.push('no navigate-end'));
+    await page.waitForFunction(() => [...document.querySelectorAll('krate-island')].every((h) => h.__krateHandle), null, { timeout: LIMIT }).catch(() => {});
   };
+  // Effects of islands that go may run a moment after the swap.
+  const ended = (name) => comes(page, ({ has, not, mounted, unmounted, portals }) => {
+    const main = document.getElementById('main')?.textContent ?? '';
+    return has.every((t) => main.includes(t)) && !not.some((t) => main.includes(t))
+      && mounted.every((k) => window['__' + k] === 'mounted') && !unmounted.some((k) => window['__' + k] === 'mounted')
+      && document.querySelectorAll('#x-portal').length === portals;
+  }, wants[name]);
   const look = () =>
     page.evaluate(() => {
       const main = document.getElementById('main');
@@ -47,19 +56,21 @@ try {
     const n = await ends();
     await act();
     await settled(n);
-    if (wait) await page.waitForSelector(wait, { timeout: 5000 }).catch(() => errors.push('no ' + wait + ' at ' + name));
+    if (wait) await page.waitForSelector(wait, { timeout: LIMIT }).catch(() => errors.push('no ' + wait + ' at ' + name));
+    await ended(name);
     steps[name] = await look();
     order.push(name);
   };
   await page.goto(base + '/ws/bot/a/');
   await page.waitForSelector('#x');
-  await page.waitForFunction(() => window.__x === 'mounted', null, { timeout: 15000 });
+  await page.waitForFunction(() => window.__x === 'mounted', null, { timeout: LIMIT });
   await page.mouse.move(5, 5);
-  await page.waitForFunction(() => !!globalThis[Symbol.for('krate.router')], null, { timeout: 5000 });
-  await page.waitForTimeout(300);
+  await routed(page);
+  await page.waitForFunction(() => [...document.querySelectorAll('krate-island')].every((h) => h.__krateHandle));
   await page.click('#bump');
   await page.click('#bump');
   await page.evaluate(() => (window.__bump = document.getElementById('bump')));
+  await ended('a');
   steps.a = await look();
   order.push('a');
   await step('b', () => page.click('#to-b'), '#y');
