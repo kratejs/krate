@@ -24,13 +24,11 @@ try {
   });
   await page.goto(base + '/');
   await page.waitForFunction(() => document.querySelector('krate-dev') && document.querySelector('#n'));
-  // A click before the page hydrates does nothing: it clicks until one counts.
-  const counted = () => page.waitForFunction(() => document.querySelector('#n').textContent !== '0', null, { timeout: 1000 });
-  for (let tries = 1; ; tries++) {
-    await page.click('#inc');
-    if (await counted().then(() => true, () => false)) break;
-    if (tries === 30) throw new Error('no click counts: the page did not hydrate');
-  }
+  // The HTML is there before the page is live: a click counts from then on.
+  await page.waitForFunction(() => {
+    if (document.querySelector('#n').textContent === '0') document.querySelector('#inc').click();
+    return document.querySelector('#n').textContent !== '0';
+  }, null, { polling: 100 });
   Object.assign(
     out,
     await page.evaluate(() => {
