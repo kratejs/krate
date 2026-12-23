@@ -3752,6 +3752,11 @@ pub fn compile_with<'a>(
         .collect();
     let mut code = String::from("use krate_js_rt::gen_prelude::*;\n");
     let n = c.names.len();
+    let ends = c.names.iter().scan(0, |at, name| {
+        *at += name.len();
+        Some(*at)
+    });
+    let ends: Vec<usize> = ends.collect();
     let _ = writeln!(
         code,
         "static A: [Lit; {n}] = [const {{ Lit::new() }}; {n}];"
@@ -3763,11 +3768,12 @@ pub fn compile_with<'a>(
     );
     let _ = writeln!(
         code,
-        "pub static MOD: ModInfo = ModInfo {{ url: {}, id: std::sync::atomic::AtomicU32::new(0), vars: {}, shapes: {}, names: &{:?}, lits: &A, exports: &{:?}, deps: &[{}], hoist, run, direct: {} }};",
+        "pub static MOD: ModInfo = ModInfo {{ url: {}, id: std::sync::atomic::AtomicU32::new(0), vars: {}, shapes: {}, names: NameList {{ text: {}, ends: &{:?} }}, lits: &A, exports: &{:?}, deps: &[{}], hoist, run, direct: {} }};",
         rust_str(&format!("/{url}")),
         c.a.vars,
         c.shapes,
-        c.names,
+        rust_str(&c.names.concat()),
+        ends,
         slots.iter().collect::<Vec<_>>(),
         deps.join(", "),
         direct.as_deref().unwrap_or("None")

@@ -1,5 +1,6 @@
 //! A page on compiled scripts, as the renderer drives it: `Logic` over a `Vm`.
 
+use crate::dom::Late;
 use crate::heap::{Running, Vm};
 use crate::rt::ModInfo;
 use krate_logic_abi::{Host, Logic, Node};
@@ -9,13 +10,26 @@ use std::cell::RefCell;
 /// page in the order they run.
 pub struct Site {
     pub modules: &'static [&'static ModInfo],
-    pub pages: &'static [(&'static str, &'static [&'static ModInfo])],
+    /// Parts of the platform that run when a script asks for them.
+    pub late: &'static [Late],
+    pub pages: &'static [Scripts],
     /// The inline scripts, by the hash of their text.
     pub inline: &'static [(u64, &'static ModInfo)],
 }
 
+/// What a page runs.
+pub struct Scripts {
+    pub page: &'static str,
+    /// Parts of the platform that its scripts find in place.
+    pub parts: &'static [&'static ModInfo],
+    pub scripts: &'static [&'static ModInfo],
+    /// How many of the scripts run before the first picture.
+    pub blocking: usize,
+}
+
 pub struct Page {
-    vm: RefCell<Vm>,
+    /// `None` when the document is gone.
+    vm: RefCell<Option<Vm>>,
     site: &'static Site,
     running: Running,
 }
@@ -24,11 +38,12 @@ impl Page {
     pub fn new(host: Box<dyn Host>, site: &'static Site) -> Self {
         let mut vm = Vm::new();
         vm.enter(|cx| {
-            cx.open(host, site.modules);
+            cx.prepare(&[], site.late);
+            cx.open_prepared(host, site.modules, site.late);
             cx.know(site);
         });
         Page {
-            vm: RefCell::new(vm),
+            vm: RefCell::new(Some(vm)),
             site,
             running: Running::default(),
         }
@@ -37,7 +52,8 @@ impl Page {
     /// Runs `f` in the realm, then collects when it is worth it.
     pub fn with<R>(&self, f: impl for<'g> FnOnce(crate::Cx<'g>) -> R) -> R {
         let mut vm = self.vm.borrow_mut();
-        let r = self.running.enter(&mut vm, f);
+        let vm = vm.get_or_insert_with(Vm::new);
+        let r = self.running.enter(vm, f);
         // Nothing else reads them, and they are kept until then.
         #[cfg(feature = "dom")]
         vm.enter(|cx| crate::dom::forward_console(cx));
@@ -59,10 +75,10 @@ impl Page {
 
 impl Logic for Page {
     fn open(&self, page: &str) -> bool {
-        let Some((_, scripts)) = self.site.pages.iter().find(|p| p.0 == page) else {
+        let Some(p) = self.site.pages.iter().find(|p| p.page == page) else {
             return false;
         };
-        scripts.iter().for_each(|m| self.start(m));
+        p.parts.iter().chain(p.scripts).for_each(|m| self.start(m));
         self.with(|cx| cx.loaded());
         true
     }
@@ -140,7 +156,7 @@ impl Logic for Page {
             let _ = crate::dom::fire(cx, window, crate::dom::H::Event, "pagehide", false);
         });
         // The table that serves this page is never freed: its values are.
-        *self.vm.borrow_mut() = Vm::new();
+        self.vm.take();
     }
 
     fn traversed(&self, url: &str, state: &str) {
@@ -148,20 +164,27 @@ impl Logic for Page {
     }
 
     fn open_first(&self, page: &str, count: u32) -> bool {
-        let Some((_, scripts)) = self.site.pages.iter().find(|p| p.0 == page) else {
+        let Some(p) = self.site.pages.iter().find(|p| p.page == page) else {
             return false;
         };
-        let first = scripts.iter().take(count as usize);
-        first.for_each(|m| self.start(m));
+        // The document as it is shown may have scripts of the shell too, which
+        // the build does not know.
+        let count = p.blocking.min(count as usize);
+        if count > 0 {
+            let first = p.scripts.iter().take(count);
+            p.parts.iter().chain(first).for_each(|m| self.start(m));
+        }
         true
     }
 
     fn discard(&self) {
-        *self.vm.borrow_mut() = Vm::new();
+        self.vm.take();
     }
 
     fn collect(&self) {
-        self.vm.borrow_mut().rest();
+        if let Some(vm) = &mut *self.vm.borrow_mut() {
+            vm.rest();
+        }
     }
 
     fn heap(&self) -> Vec<f64> {

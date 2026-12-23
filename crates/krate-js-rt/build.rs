@@ -7,6 +7,7 @@ fn main() {
         use std::fmt::Write;
         let out = std::env::var("OUT_DIR").expect("OUT_DIR");
         let mut all = String::new();
+        let mut late = String::from("pub static LATE: &[Late] = &[\n");
         let mut list = String::from("pub const ALL: &[(&str, &ModInfo)] = &[\n");
         for p in krate_native_logic::web::PARTS {
             let name = p.name;
@@ -16,7 +17,16 @@ fn main() {
             );
             std::fs::write(format!("{out}/{name}.body.rs"), p.rust()).expect("writing a part");
             let _ = writeln!(list, "    ({:?}, &{name}::MOD),", p.name);
+            if !p.late.is_empty() {
+                let _ = writeln!(
+                    late,
+                    "    Late {{ module: &{name}::MOD, names: &{:?} }},",
+                    p.late
+                );
+            }
         }
+        list.push_str("];\n");
+        list += &late;
         list.push_str("];\n");
         std::fs::write(format!("{out}/parts.rs"), all + &list).expect("writing the parts");
         fixtures(&out);

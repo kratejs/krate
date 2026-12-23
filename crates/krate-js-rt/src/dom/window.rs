@@ -320,6 +320,13 @@ const HANDLERS: &str = "abort blur cancel change click close contextmenu copy cu
     touchmove touchstart transitionend animationend animationstart animationiteration wheel \
     beforeinput";
 
+/// The time of the page starts with its document, not with the realm.
+pub(super) fn begin<'g>(cx: Cx<'g>) {
+    if let Ok(V::Obj(performance)) = cx.get_named(V::Obj(cx.global()), "performance") {
+        cx.define(performance, cx.atom("timeOrigin"), V::Num(now()), 7);
+    }
+}
+
 pub(crate) fn install<'g>(cx: Cx<'g>) {
     let p = |h: H| cx.proto(P::Host(h));
     for (h, up) in [
@@ -507,7 +514,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.set_global("CSS", V::Obj(css));
     let performance = cx.object();
     cx.add_methods(performance, PERFORMANCE);
-    cx.define(performance, cx.atom("timeOrigin"), V::Num(now()), 7);
     cx.set_global("performance", V::Obj(performance));
     let navigator = cx.object();
     for (n, v) in [

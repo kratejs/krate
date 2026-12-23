@@ -69,16 +69,21 @@ fn pages_say_why_they_stay_on_the_engine() {
     // imported by the start script, not run by the page.
     assert!(w_loads(&p).contains(&"p.js".to_string()));
     assert_eq!(p.pages["index.html"].order, ["index.html#0", "a.js"]);
+    // It waits for the picture, and the inline script does not.
+    assert_eq!(p.pages["index.html"].blocking, 1);
 
     let out = root.join("logic");
     let w = write(&p, &out, &Runtime::Version("0.6.0")).unwrap();
     assert!(w.unsupported.is_empty(), "{:?}", w.unsupported);
     let lib = std::fs::read_to_string(out.join("krate_app_logic/lib.rs")).unwrap();
     assert!(
-        lib.contains(r#"("index.html", &[&js_index_html_0"#),
+        lib.contains(r#"page: "index.html", parts: &[], scripts: &[&js_index_html_0"#),
         "{lib}"
     );
-    assert!(lib.contains(r#"("count.html", &[&js_a::MOD])"#), "{lib}");
+    assert!(
+        lib.contains(r#"page: "count.html", parts: &[], scripts: &[&js_a::MOD], blocking: 1 }"#),
+        "{lib}"
+    );
     assert!(
         !lib.contains("eval.html") && !lib.contains("js_e::"),
         "{lib}"

@@ -1,8 +1,37 @@
 use super::*;
 
 impl<'g> Ctx<'g> {
+    /// What a realm has before it has a document. Registers `modules`; others
+    /// are when they run.
+    pub fn prepare(&'g self, modules: &[&'static ModInfo], late: &'static [Late]) {
+        web::install(self);
+        modules.iter().for_each(|m| self.register(m));
+        late::install(self, late);
+    }
+
     /// Opens the document the realm's scripts work on.
     pub fn open(&'g self, over: Box<dyn Host>, modules: &[&'static ModInfo]) {
+        self.open_with(over, modules, &[]);
+    }
+
+    /// The same with parts of the platform that wait for a use.
+    pub fn open_with(
+        &'g self,
+        over: Box<dyn Host>,
+        modules: &[&'static ModInfo],
+        late: &'static [Late],
+    ) {
+        self.prepare(modules, late);
+        self.open_prepared(over, modules, late);
+    }
+
+    /// The same after [`Self::prepare`]. `modules` are those `import()` finds.
+    pub fn open_prepared(
+        &'g self,
+        over: Box<dyn Host>,
+        modules: &[&'static ModInfo],
+        late: &'static [Late],
+    ) {
         let _ = self.dom.set(Box::new(Dom {
             host: over,
             wrappers: RefCell::default(),
@@ -23,6 +52,7 @@ impl<'g> Ctx<'g> {
             on: RefCell::default(),
             hooks: Default::default(),
             exact: RefCell::default(),
+            late: Cell::new(late),
             site: Cell::default(),
             loads: RefCell::default(),
             loaded: RefCell::default(),
@@ -40,9 +70,7 @@ impl<'g> Ctx<'g> {
         {
             dom(self).state.set(state);
         }
-        web::install(self);
-        // Their names are made before the scripts make any of their own.
-        modules.iter().for_each(|m| self.register(m));
+        window::begin(self);
         self.set_global("document", node(self, host(self).document()));
         loads::platform(self, &HashSet::new());
     }

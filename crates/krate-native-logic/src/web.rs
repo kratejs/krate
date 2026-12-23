@@ -21,6 +21,10 @@ pub struct Part {
     triggers: &'static [&'static str],
     /// Parts that have to run before it.
     needs: &'static [&'static str],
+    /// All that it gives: names of the window, and members of a class as
+    /// `Class.member`. It runs when a script asks for one of them. Empty for a
+    /// part that has to be there from the start.
+    pub late: &'static [&'static str],
     body: fn() -> String,
 }
 
@@ -163,6 +167,12 @@ fn url() -> String {
         + "expose({ URL, URLSearchParams });\n"
 }
 
+/// Apart from the rest of the network: the client runtime makes one at the
+/// start of every page.
+fn encoder() -> String {
+    passage(NET, "// Text encoding", "function toBytes") + "expose({ TextEncoder });\n"
+}
+
 fn net() -> String {
     // Files of the user and what is dragged are not here yet.
     let body =
@@ -178,7 +188,7 @@ const formEntries = (form, submitter) => globalThis[Symbol.for('krate.formEntrie
     .to_string()
         + &body
         + "n.onAnswer(fetchEvent);
-expose({ TextEncoder, TextDecoder, TextDecoderStream, TextEncoderStream, btoa, atob, Headers, Blob, File, FormData, ReadableStream, WritableStream, TransformStream, Request, Response, fetch, XMLHttpRequest });
+expose({ TextDecoder, TextDecoderStream, TextEncoderStream, btoa, atob, Headers, Blob, File, FormData, ReadableStream, WritableStream, TransformStream, Request, Response, fetch, XMLHttpRequest });
 "
 }
 
@@ -489,42 +499,53 @@ pub static PARTS: &[Part] = &[
         name: "web_exception",
         triggers: &["DOMException"],
         needs: &[],
+        late: &["DOMException"],
         body: exception,
     },
     Part {
         name: "web_rect",
         triggers: &["DOMRect"],
         needs: &[],
+        late: &["DOMRect"],
         body: rect,
     },
     Part {
         name: "web_clone",
         triggers: &["structuredClone"],
         needs: &["web_exception"],
+        late: &["structuredClone"],
         body: clone,
     },
     Part {
         name: "web_parser",
         triggers: &["DOMParser"],
         needs: &[],
+        late: &["DOMParser"],
         body: parser,
     },
     Part {
         name: "web_svg",
         triggers: &["getTotalLength", "getPointAtLength"],
         needs: &[],
+        late: &[],
         body: svg,
     },
     Part {
         name: "web_observers",
         triggers: &["IntersectionObserver", "ResizeObserver", "checkVisibility"],
         needs: &["web_rect"],
+        late: &[
+            "ResizeObserver",
+            "IntersectionObserver",
+            "Element.checkVisibility",
+        ],
         body: observers,
     },
     Part {
         name: "web_mutation",
         triggers: &["MutationObserver"],
         needs: &[],
+        late: &["MutationObserver"],
         body: mutation,
     },
     Part {
@@ -536,24 +557,36 @@ pub static PARTS: &[Part] = &[
             "TreeWalker",
         ],
         needs: &["web_exception", "web_rect"],
+        late: &[
+            "NodeFilter",
+            "TreeWalker",
+            "NodeIterator",
+            "Range",
+            "Document.createTreeWalker",
+            "Document.createNodeIterator",
+            "Document.createRange",
+        ],
         body: walker,
     },
     Part {
         name: "web_media",
         triggers: &["matchMedia"],
         needs: &[],
+        late: &["MediaQueryList", "MediaQueryListEvent", "matchMedia"],
         body: media,
     },
     Part {
         name: "web_storage",
         triggers: &["localStorage", "sessionStorage"],
         needs: &[],
+        late: &["Storage", "localStorage", "sessionStorage"],
         body: storage,
     },
     Part {
         name: "web_url",
         triggers: &["URLSearchParams", "searchParams", "new URL"],
         needs: &[],
+        late: &["URL", "URLSearchParams"],
         body: url,
     },
     Part {
@@ -579,13 +612,22 @@ pub static PARTS: &[Part] = &[
             "forms",
         ],
         needs: &["web_exception", "web_url"],
+        late: &[],
         body: forms,
     },
     Part {
         name: "web_image",
         triggers: &["Image", "naturalWidth", "naturalHeight", "HTMLImageElement"],
         needs: &["web_url"],
+        late: &[],
         body: image,
+    },
+    Part {
+        name: "web_encoder",
+        triggers: &["TextEncoder"],
+        needs: &[],
+        late: &["TextEncoder"],
+        body: encoder,
     },
     Part {
         name: "web_net",
@@ -599,19 +641,37 @@ pub static PARTS: &[Part] = &[
             "TransformStream",
             "WritableStream",
             "TextDecoder",
-            "TextEncoder",
             "atob",
             "btoa",
             "Response",
             "Request",
         ],
         needs: &["web_exception", "web_url"],
+        late: &[
+            "TextDecoder",
+            "TextDecoderStream",
+            "TextEncoderStream",
+            "btoa",
+            "atob",
+            "Headers",
+            "Blob",
+            "File",
+            "FormData",
+            "ReadableStream",
+            "WritableStream",
+            "TransformStream",
+            "Request",
+            "Response",
+            "fetch",
+            "XMLHttpRequest",
+        ],
         body: net,
     },
     Part {
         name: "web_clipboard",
         triggers: &["clipboard", "ClipboardItem"],
         needs: &["web_exception", "web_net"],
+        late: &["ClipboardItem", "navigator.clipboard"],
         body: clipboard,
     },
     Part {
@@ -682,6 +742,7 @@ pub static PARTS: &[Part] = &[
         name: "web_canvas",
         triggers: &["getContext", "HTMLCanvasElement", "toDataURL"],
         needs: &[],
+        late: &[],
         body: canvas,
     },
 ];
@@ -746,4 +807,40 @@ pub fn needed<'a>(sources: impl IntoIterator<Item = &'a str>) -> Vec<&'static Pa
         }
     }
     PARTS.iter().filter(|p| wanted.contains(p.name)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a part puts into the window and is not named would only be there
+    /// after something else of the part was used.
+    #[test]
+    fn a_part_that_runs_late_names_all_it_gives() {
+        for p in PARTS.iter().filter(|p| !p.late.is_empty()) {
+            let body = (p.body)();
+            let given = body.split("expose({").nth(1).expect("the names it gives");
+            // Up to the end of the object: no value here has a brace in it.
+            let given = given.split('}').next().unwrap_or_default();
+            let given: std::collections::BTreeSet<&str> = given
+                .split(',')
+                .map(|n| n.split(':').next().unwrap_or_default().trim())
+                .filter(|n| !n.is_empty())
+                .collect();
+            let named = p.late.iter().copied().filter(|n| !n.contains('.'));
+            assert_eq!(given, named.collect(), "{}", p.name);
+            // Members it adds to classes that are not its own.
+            for class in ["Element", "Document", "Node", "HTMLElement"] {
+                let adds = format!("defineProperty({class}.prototype, '");
+                for (i, _) in body.match_indices(&adds) {
+                    let member = body[i + adds.len()..]
+                        .split('\'')
+                        .next()
+                        .unwrap_or_default();
+                    let name = format!("{class}.{member}");
+                    assert!(p.late.contains(&name.as_str()), "{}: {name}", p.name);
+                }
+            }
+        }
+    }
 }

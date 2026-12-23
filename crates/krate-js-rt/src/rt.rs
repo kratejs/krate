@@ -8,7 +8,10 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU32,
+    Ordering::{AcqRel, Acquire, Relaxed},
+};
 
 pub type Cx<'g> = &'g Ctx<'g>;
 /// A function: environment, `this`, arguments.
@@ -209,6 +212,26 @@ struct Interner {
     names: Vec<(&'static str, u32)>,
     map: FastMap<&'static str, u32>,
 }
+
+impl Interner {
+    fn new() -> Self {
+        let mut map = FastMap::default();
+        // What the runtime has itself, and the scripts of a page.
+        map.reserve(3000);
+        let mut names = Vec::with_capacity(3000);
+        names.push(("", NO_INDEX));
+        Interner { names, map }
+    }
+
+    /// A name that is not there yet.
+    fn add(&mut self, name: &'static str) -> u32 {
+        let a = self.names.len() as u32;
+        self.names.push((name, index_of(name)));
+        self.map.insert(name, a);
+        a
+    }
+}
+
 /// A name of a realm.
 struct Made<'g> {
     text: Box<str>,
@@ -240,20 +263,45 @@ pub(crate) fn intern(name: &str) -> u32 {
     intern_name(name).0
 }
 
+/// The names of a module in one text: a library has one address to fill in for
+/// them when it is loaded, not one for each.
+pub struct NameList {
+    pub text: &'static str,
+    /// Where each ends.
+    pub ends: &'static [u32],
+}
+
+impl NameList {
+    pub fn iter(&self) -> impl Iterator<Item = &'static str> {
+        let text = self.text;
+        let mut from = 0;
+        self.ends.iter().map(move |end| {
+            let to = *end as usize;
+            text.get(std::mem::replace(&mut from, to)..to)
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// Gives the names of a module their numbers.
+fn intern_all(names: &NameList, lits: &[Lit]) {
+    let mut guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
+    let i = guard.get_or_insert_with(Interner::new);
+    for (name, l) in names.iter().zip(lits) {
+        let a = i.map.get(name).copied();
+        // The name is in the library, which stays loaded.
+        l.0.store(a.unwrap_or_else(|| i.add(name)), Relaxed);
+    }
+}
+
 fn intern_name(name: &str) -> (u32, &'static str) {
     let mut guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
-    let i = guard.get_or_insert_with(|| Interner {
-        names: vec![("", NO_INDEX)],
-        map: FastMap::default(),
-    });
+    let i = guard.get_or_insert_with(Interner::new);
     if let Some((name, a)) = i.map.get_key_value(name) {
         return (*a, name);
     }
     let name: &'static str = Box::leak(name.to_string().into_boxed_str());
-    let a = i.names.len() as u32;
-    i.names.push((name, index_of(name)));
-    i.map.insert(name, a);
-    (a, name)
+    (i.add(name), name)
 }
 
 /// The number of a name that every realm has, if it is one.
@@ -281,7 +329,7 @@ pub struct ModInfo {
     pub id: AtomicU32,
     pub vars: usize,
     pub shapes: usize,
-    pub names: &'static [&'static str],
+    pub names: NameList,
     pub lits: &'static [Lit],
     pub exports: &'static [(&'static str, usize)],
     pub deps: &'static [&'static ModInfo],
@@ -1504,22 +1552,25 @@ impl<'g> Ctx<'g> {
 
     /// Makes the module and those it imports known, without running them.
     pub fn register(&'g self, info: &'static ModInfo) {
-        if self
-            .modules
-            .borrow()
-            .iter()
-            .any(|m| std::ptr::eq(m.info, info))
-        {
+        let mut id = info.id.load(Acquire);
+        if id != 0 && self.by_id[id as usize & (MODULES - 1)].get().is_some() {
             return;
         }
-        let mut renamed = false;
-        for (n, l) in info.names.iter().zip(info.lits) {
-            let a = intern(n);
-            l.0.store(a, Relaxed);
-            renamed |= self.settle_name(n, Atom(a));
+        // The first realm of the program that has the module.
+        if id == 0 {
+            intern_all(&info.names, info.lits);
         }
-        if renamed {
-            self.pools.objs.each(|o| o.set_shape(o.shape()));
+        if !self.dynamic.borrow().is_empty() {
+            let mut renamed = false;
+            for (n, l) in info.names.iter().zip(info.lits) {
+                renamed |= self.settle_name(n, l.a());
+            }
+            for n in info.direct.map_or(&[][..], |_| crate::direct::KNOWN) {
+                renamed |= self.settle_name(n, Atom(intern(n)));
+            }
+            if renamed {
+                self.pools.objs.each(|o| o.set_shape(o.shape()));
+            }
         }
         let m = Module {
             info,
@@ -1544,10 +1595,10 @@ impl<'g> Ctx<'g> {
         // One number for each module in the process: compiled code finds its
         // module by it in every realm.
         static NEXT: AtomicU32 = AtomicU32::new(1);
-        let mut id = info.id.load(Relaxed);
         if id == 0 {
             let new = NEXT.fetch_add(1, Relaxed);
-            id = match info.id.compare_exchange(0, new, Relaxed, Relaxed) {
+            // Whoever sees the number sees the names above too.
+            id = match info.id.compare_exchange(0, new, AcqRel, Acquire) {
                 Ok(_) => new,
                 Err(taken) => taken,
             };
@@ -1572,9 +1623,17 @@ impl<'g> Ctx<'g> {
         let Some(old) = self.dynamic.borrow_mut().remove(name) else {
             return false;
         };
-        self.made.borrow_mut().remove(&old);
+        let made = self.made.borrow_mut().remove(&old);
         self.pools.shapes.each(|s| s.rename(Atom(old), a));
         self.epoch.set(self.epoch.get().wrapping_add(1));
+        #[cfg(feature = "dom")]
+        if made.is_some_and(|m| m.pinned)
+            && let Some(dom) = self.dom.get()
+        {
+            dom.rename(&self.pools, Atom(old), a);
+        }
+        #[cfg(not(feature = "dom"))]
+        let _ = made;
         true
     }
 

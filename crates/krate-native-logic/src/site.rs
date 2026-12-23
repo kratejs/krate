@@ -10,6 +10,9 @@ pub struct PageScripts {
     /// The same in the order they run; page modules, which the start script
     /// imports, are not in it.
     pub order: Vec<String>,
+    /// How many of them a browser runs before it shows the page: up to the
+    /// last one without `defer`, `async` or `type=module`.
+    pub blocking: usize,
     /// Scripts of another origin.
     pub remote: BTreeSet<String>,
     /// The markup has popovers, which work without a script naming them.
@@ -129,6 +132,9 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
                             page.scripts.insert(file.clone());
                             if a == "src" {
                                 (if late { &mut later } else { &mut now }).push(file.clone());
+                                if !late && attr(tag, "async").is_none() {
+                                    page.blocking = now.len();
+                                }
                             }
                             if let Ok(source) = std::fs::read_to_string(root.join(&file)) {
                                 site.scripts.entry(file).or_insert(Script {
@@ -155,6 +161,9 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
                 n += 1;
                 page.scripts.insert(key.clone());
                 (if late { &mut later } else { &mut now }).push(key.clone());
+                if !late {
+                    page.blocking = now.len();
+                }
                 site.scripts.entry(key).or_insert(Script {
                     source: body.to_string(),
                     module: kind == "module",

@@ -20,7 +20,7 @@ use krate_doc::Button;
 use krate_doc::control::parse_key;
 use krate_js_rt::V;
 use krate_js_rt::editing_scripts::{RECORDER, SCRIPTS};
-use krate_js_rt::page::{Page, Site};
+use krate_js_rt::page::{Page, Scripts, Site};
 use krate_js_rt::rt::ModInfo;
 use krate_js_rt::web_parts;
 use krate_logic_abi::{Host, Logic, Node, RemoteHost, Table, VERSION, outcome, serve_logic};
@@ -137,16 +137,31 @@ impl Logic for Harness {
 fn site() -> Option<&'static Site> {
     let name = SCENARIO.with(|s| s.borrow().clone());
     let (_, parts, script) = SCRIPTS.iter().find(|s| s.0 == name)?;
+    // As the build does: parts that can wait run at their first use.
+    let late = web_parts::LATE;
+    let waits = |m: &ModInfo| late.iter().any(|l| std::ptr::eq(l.module, m));
     let mut modules: Vec<&'static ModInfo> = parts
         .iter()
         .filter_map(|p| web_parts::ALL.iter().find(|a| a.0 == *p).map(|a| a.1))
+        .filter(|m| !waits(m))
         .collect();
+    let first = modules.len();
     modules.push(RECORDER?);
     modules.push(*script);
     let modules: &'static [&'static ModInfo] = Box::leak(modules.into_boxed_slice());
     let page: &'static str = Box::leak(format!("{name}.html").into_boxed_str());
-    let pages = Box::leak(Box::new([(page, modules)]));
-    Some(Box::leak(Box::new(Site { modules, pages, inline: &[] })))
+    let pages = Box::leak(Box::new([Scripts {
+        page,
+        parts: &modules[..first],
+        scripts: &modules[first..],
+        blocking: 0,
+    }]));
+    Some(Box::leak(Box::new(Site {
+        modules,
+        late,
+        pages,
+        inline: &[],
+    })))
 }
 
 unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {

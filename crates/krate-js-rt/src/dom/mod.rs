@@ -48,6 +48,7 @@ mod element;
 mod errors;
 mod events;
 mod exotic;
+mod late;
 mod loads;
 mod nodes;
 mod page;
@@ -60,6 +61,7 @@ use element::*;
 pub(crate) use errors::{uncaught, unhandled};
 use events::*;
 pub use events::{dispatch, fire, new_event};
+pub use late::Late;
 pub(crate) use loads::{platform, window_names};
 use nodes::*;
 pub(crate) use window::install;
@@ -224,6 +226,8 @@ pub struct Dom<'g> {
     hooks: web::Hooks<'g>,
     /// Declarations of SVG lengths that were given as numbers, and how they read.
     exact: RefCell<FastMap<NodeId, Vec<(String, String)>>>,
+    /// Parts of the platform that run at the first use of a name.
+    late: Cell<&'static [Late]>,
 }
 
 impl<'g> Dom<'g> {
@@ -367,6 +371,30 @@ impl<'g> Dom<'g> {
         self.marks.borrow_mut().retain(there);
         self.loads.borrow_mut().retain(there);
         self.loaded.borrow_mut().retain(|id, _| there(id));
+    }
+
+    /// A name that the realm made got the number that compiled code has for it:
+    /// events and listeners with it follow.
+    pub(crate) fn rename(&self, pools: &crate::heap::Pools<'g>, old: Atom, new: Atom) {
+        for l in self.listeners.borrow_mut().values_mut().flatten() {
+            if l.kind == old {
+                l.kind = new;
+            }
+        }
+        let mut on = self.on.borrow_mut();
+        let renamed = |a: Atom| if a == old { new } else { a };
+        *on = on.drain().map(|(k, v)| (renamed(k), renamed(v))).collect();
+        let mut own = self.platform.borrow_mut();
+        if own.remove(&old.0) {
+            own.insert(new.0);
+        }
+        pools.objs.each(|o| {
+            if let Kind::Host(HostKind::Event(e)) = &o.kind
+                && e.kind.get() == old
+            {
+                e.kind.set(new);
+            }
+        });
     }
 
     fn id(&self) -> u32 {

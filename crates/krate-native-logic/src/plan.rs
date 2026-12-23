@@ -19,6 +19,8 @@ pub struct Page {
     pub runs: Runs,
     /// The scripts in the order they run.
     pub order: Vec<String>,
+    /// How many of them run before the first picture.
+    pub blocking: usize,
     /// Those and the module the start script imports for the page.
     pub loads: Vec<String>,
     /// Every script the page can reach, `import()` included.
@@ -147,6 +149,7 @@ pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
             Page {
                 runs,
                 order: p.order.clone(),
+                blocking: p.blocking,
                 loads,
                 reaches: seen,
                 popovers: p.popovers,

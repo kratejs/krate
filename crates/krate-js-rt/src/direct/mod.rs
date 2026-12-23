@@ -133,6 +133,7 @@ pub(crate) const RECORDS: usize = 1;
 
 macro_rules! known {
     ($($f:ident $s:literal),* $(,)?) => {
+        pub(crate) const KNOWN: &[&str] = &[$($s),*];
         /// Names that every event or row asks for, as numbers.
         pub struct Known { $(pub $f: Atom),* }
         impl Known {
@@ -440,7 +441,7 @@ mod tests {
         id: std::sync::atomic::AtomicU32::new(0),
         vars: 0,
         shapes: 0,
-        names: &[],
+        names: crate::rt::NameList { text: "", ends: &[] },
         lits: &[],
         exports: &[],
         deps: &[],

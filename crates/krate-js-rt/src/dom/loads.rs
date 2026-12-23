@@ -323,9 +323,9 @@ fn parts(cx: Cx<'_>, url: &str) {
         },
         format!("{dir}.html"),
     ];
-    let page = site.pages.iter().find(|p| names.iter().any(|n| n == p.0));
-    let scripts = page.into_iter().flat_map(|p| p.1.iter());
-    for m in scripts.filter(|m| m.url.starts_with("/krate:") || m.url.starts_with("krate:")) {
+    let page = site.pages.iter().find(|p| names.iter().any(|n| n == p.page));
+    // Those that wait for a use are there on every page already.
+    for m in page.into_iter().flat_map(|p| p.parts) {
         if cx.run_module(m).is_err() {
             cx.report();
         }

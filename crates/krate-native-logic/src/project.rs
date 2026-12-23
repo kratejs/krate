@@ -206,29 +206,41 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         head("krate_app_logic")
     );
     let mut code = String::from(
-        "//! Written by `krate native build`.\nuse krate_js_rt::page::Site;\nuse krate_js_rt::rt::ModInfo;\n\nstatic MODULES: &[&ModInfo] = &[\n",
+        "//! Written by `krate native build`.\nuse krate_js_rt::dom::Late;\nuse krate_js_rt::page::{Scripts, Site};\nuse krate_js_rt::rt::ModInfo;\n\nstatic MODULES: &[&ModInfo] = &[\n",
     );
     for c in &written.crates {
         let _ = writeln!(toml, "{c} = {{ path = \"../{c}\" }}");
         let _ = writeln!(code, "    &{c}::MOD,");
     }
-    code.push_str("];\nstatic SITE: Site = Site {\n    modules: MODULES,\n    pages: &[\n");
+    code.push_str("];\nstatic SITE: Site = Site {\n    modules: MODULES,\n    late: &[\n");
+    let mut late: Vec<&web::Part> = parts.values().flatten().copied().collect();
+    late.sort_by_key(|p| p.name);
+    late.dedup_by_key(|p| p.name);
+    for p in late.iter().filter(|p| !p.late.is_empty()) {
+        let module = crate_name(&p.url());
+        let _ = writeln!(
+            code,
+            "        Late {{ module: &{module}::MOD, names: &{:?} }},",
+            p.late
+        );
+    }
+    code.push_str("    ],\n    pages: &[\n");
+    let list = |urls: &mut dyn Iterator<Item = String>| {
+        let all: Vec<String> = urls.map(|k| format!("&{}::MOD", crate_name(&k))).collect();
+        all.join(", ")
+    };
     for (page, p) in &plan.pages {
         if matches!(p.runs, Runs::Engine(_)) {
             continue;
         }
-        let first = parts
-            .get(page.as_str())
-            .into_iter()
-            .flatten()
-            .map(|p| p.url());
-        let list: Vec<String> = first
-            .collect::<Vec<_>>()
-            .iter()
-            .chain(&p.order)
-            .map(|k| format!("&{}::MOD", crate_name(k)))
-            .collect();
-        let _ = writeln!(code, "        ({page:?}, &[{}]),", list.join(", "));
+        let needed = parts.get(page.as_str()).into_iter().flatten();
+        let first = list(&mut needed.filter(|p| p.late.is_empty()).map(|p| p.url()));
+        let scripts = list(&mut p.order.iter().cloned());
+        let _ = writeln!(
+            code,
+            "        Scripts {{ page: {page:?}, parts: &[{first}], scripts: &[{scripts}], blocking: {} }},",
+            p.blocking
+        );
     }
     // Inline scripts by their text, for the router, which makes them again.
     code.push_str("    ],\n    inline: &[\n");

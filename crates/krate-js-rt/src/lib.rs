@@ -73,7 +73,7 @@ pub mod gen_prelude {
     pub use crate::co::{Co, Fut, fut};
     pub use crate::object::{Func, Ic, IterState, Obj};
     pub use crate::regs::{In, Out, out};
-    pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, arg, cell, rest};
+    pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, NameList, arg, cell, rest};
     pub use crate::value::{R, Thrown, V};
 
     /// What a block that catches ends with.

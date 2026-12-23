@@ -4,7 +4,7 @@
 #![allow(unsafe_code)]
 
 use krate_js_rt::fixtures::FIXTURES;
-use krate_js_rt::page::{Page, Site};
+use krate_js_rt::page::{Page, Scripts, Site};
 use krate_js_rt::rt::ModInfo;
 use krate_js_rt::web_parts;
 use krate_logic_abi::{Entry, Host, RemoteHost, Table, VERSION, serve_logic};
@@ -17,15 +17,26 @@ unsafe extern "C" fn user(version: u32, host: *const Table) -> *const Table {
         return std::ptr::null();
     }
     let (_, parts, script) = FIXTURES.iter().find(|f| f.0 == "user").expect("a script");
+    // As the build does: parts that can wait run at their first use.
+    let late = web_parts::LATE;
+    let waits = |m: &ModInfo| late.iter().any(|l| std::ptr::eq(l.module, m));
     let mut modules: Vec<&'static ModInfo> = parts
         .iter()
         .filter_map(|p| web_parts::ALL.iter().find(|a| a.0 == *p).map(|a| a.1))
+        .filter(|m| !waits(m))
         .collect();
+    let first = modules.len();
     modules.push(*script);
     let modules: &'static [&'static ModInfo] = Box::leak(modules.into_boxed_slice());
-    let pages = Box::leak(Box::new([("index.html", modules)]));
+    let pages = Box::leak(Box::new([Scripts {
+        page: "index.html",
+        parts: &modules[..first],
+        scripts: &modules[first..],
+        blocking: 0,
+    }]));
     let site = Box::leak(Box::new(Site {
         modules,
+        late,
         pages,
         inline: &[],
     }));

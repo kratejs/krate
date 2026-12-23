@@ -2,6 +2,7 @@
 //! what `krate-headless` prints for it on the script engine.
 
 use krate_js_rt::doc_host::{DocHost, advance};
+use krate_js_rt::dom::Late;
 use krate_js_rt::heap::Running;
 use krate_js_rt::rt::{FnInfo, FnKind, ModInfo};
 use krate_js_rt::{Cx, V, Vm};
@@ -16,10 +17,15 @@ thread_local! {
 }
 
 fn run(name: &str) -> Vec<String> {
-    run_collecting(name, false)
+    run_with(name, false, false)
 }
 
 fn run_collecting(name: &str, stress: bool) -> Vec<String> {
+    run_with(name, stress, false)
+}
+
+/// With `late`, parts of the platform run when the script asks for them.
+fn run_with(name: &str, stress: bool, late: bool) -> Vec<String> {
     let (_, parts, script) = built::FIXTURES
         .iter()
         .find(|f| f.0 == name)
@@ -51,8 +57,15 @@ fn run_collecting(name: &str, stress: bool) -> Vec<String> {
     }));
     let mut vm = Vm::new();
     running.enter(&mut vm, |cx| {
-        cx.open(Box::new(host), &[]);
-        for m in parts.iter().map(|p| part(p)).chain([*script]) {
+        let waiting: &[Late] = if late {
+            krate_js_rt::web_parts::LATE
+        } else {
+            &[]
+        };
+        cx.open_with(Box::new(host), &[], waiting);
+        let waits = |m: &ModInfo| waiting.iter().any(|l| std::ptr::eq(l.module, m));
+        let parts = parts.iter().map(|p| part(p)).filter(|m| !waits(m));
+        for m in parts.chain([*script]) {
             if cx.run_module(m).is_err() {
                 cx.report();
             }
@@ -78,6 +91,8 @@ fn check(name: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
     let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the output");
     assert_eq!(run(name).join("\n"), want.trim_end());
+    let late = run_with(name, false, true).join("\n");
+    assert_eq!(late, want.trim_end(), "with parts that run late");
 }
 
 #[test]
@@ -281,7 +296,7 @@ fn what_nobody_caught_reaches_the_window() {
 
 #[test]
 fn what_a_page_logs_reaches_the_host() {
-    use krate_js_rt::page::{Page, Site};
+    use krate_js_rt::page::{Page, Scripts, Site};
     use krate_logic_abi::Logic;
     let (_, _, script) = built::FIXTURES
         .iter()
@@ -297,15 +312,20 @@ fn what_a_page_logs_reaches_the_host() {
         found.expect("a part").1
     });
     let modules: &'static [&'static ModInfo] = Box::leak(Box::new([parts[0], *script]));
-    let pages = Box::leak(Box::new([("page.html", modules)]));
-    let page = Page::new(
-        Box::new(host),
-        Box::leak(Box::new(Site {
-            modules,
-            pages,
-            inline: &[],
-        })),
-    );
+    let pages = Box::leak(Box::new([Scripts {
+        page: "page.html",
+        parts: &modules[..1],
+        scripts: &modules[1..],
+        blocking: 0,
+    }]));
+    let late = krate_js_rt::web_parts::LATE;
+    let site = Site {
+        modules,
+        late,
+        pages,
+        inline: &[],
+    };
+    let page = Page::new(Box::new(host), Box::leak(Box::new(site)));
     assert!(page.open("page.html"));
     let logs = shared.logs.borrow();
     assert_eq!(
@@ -379,4 +399,146 @@ fn fragments_are_freed_after_they_were_put_in() {
     assert!(vm.enter(|cx| cx.node_count().1) >= 50);
     vm.collect();
     assert_eq!(vm.enter(|cx| cx.node_count().1), 0);
+}
+
+/// What a script puts in the place of a name stays when the part runs after.
+#[test]
+fn names_of_a_part_that_waits_can_be_replaced() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(dir, "page.html")).expect("the page");
+    let host = DocHost::new(doc, "http://localhost/").expect("an address");
+    let ran = |cx: Cx<'_>, name: &str| {
+        let m = krate_js_rt::web_parts::ALL.iter().find(|p| p.0 == name);
+        cx.module(m.expect("a part").1).state.get() != 0
+    };
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let modules: Vec<_> = krate_js_rt::web_parts::ALL.iter().map(|p| p.1).collect();
+        cx.open_with(Box::new(host), &modules, krate_js_rt::web_parts::LATE);
+        let g = V::Obj(cx.global());
+        let get = |name: &str| cx.get_named(g, name).ok().expect("a value");
+        assert!(!ran(cx, "web_net"));
+        // By definition, which asks nobody, before the part runs.
+        let own = V::Obj(cx.object());
+        cx.define(cx.global(), cx.atom("fetch"), own, 7);
+        cx.delete(cx.global(), cx.atom("atob")).ok().expect("gone");
+        assert!(!ran(cx, "web_net"));
+        assert!(get("Headers").obj().is_some_and(|o| o.func().is_some()));
+        assert!(ran(cx, "web_net"));
+        assert!(get("fetch").strict_eq(own));
+        assert!(matches!(get("atob"), V::Undef));
+        // By assignment.
+        assert!(!ran(cx, "web_storage"));
+        cx.set_named(g, "Storage", own).ok().expect("set");
+        assert!(get("Storage").strict_eq(own));
+        assert!(get("localStorage").obj().is_some());
+    });
+}
+
+/// The renderer counts the scripts of the document it shows, which may have
+/// some of the shell: only those the build knows to block run early.
+#[test]
+fn deferred_scripts_never_run_with_the_blocking_ones() {
+    use krate_js_rt::abi::Logic;
+    use krate_js_rt::page::{Page, Scripts, Site};
+    use krate_js_rt::rt::NameList;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    static RAN: AtomicU32 = AtomicU32::new(0);
+    macro_rules! script {
+        ($name:ident, $url:literal, $bit:literal) => {
+            static $name: ModInfo = ModInfo {
+                url: $url,
+                id: AtomicU32::new(0),
+                vars: 0,
+                shapes: 0,
+                names: NameList { text: "", ends: &[] },
+                lits: &[],
+                exports: &[],
+                deps: &[],
+                hoist: |_| Ok(()),
+                run: |_, _, _, _| {
+                    RAN.fetch_add($bit, SeqCst);
+                    Ok(V::Undef)
+                },
+                direct: None,
+            };
+        };
+    }
+    script!(BLOCKS, "/early-blocks.js", 1);
+    script!(DEFERRED, "/early-deferred.js", 16);
+    static SITE: Site = Site {
+        modules: &[&BLOCKS, &DEFERRED],
+        late: &[],
+        pages: &[Scripts {
+            page: "index.html",
+            parts: &[],
+            scripts: &[&BLOCKS, &DEFERRED],
+            blocking: 1,
+        }],
+        inline: &[],
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(dir, "page.html")).expect("the page");
+    let host = DocHost::new(doc, "http://localhost/").expect("an address");
+    let page = Page::new(Box::new(host), &SITE);
+    assert!(page.open_first("index.html", 2));
+    assert_eq!(RAN.load(SeqCst), 1);
+    assert!(page.open("index.html"));
+    assert_eq!(RAN.load(SeqCst), 17);
+}
+
+/// A module is made known when it runs, so a script may have used its names
+/// before: as properties and as the names of events.
+#[test]
+fn names_made_before_a_module_came_are_those_of_its_code() {
+    use krate_js_rt::rt::{Lit, NameList};
+    static LITS: [Lit; 1] = [Lit::new()];
+    static LATER: ModInfo = ModInfo {
+        url: "/later.js",
+        id: std::sync::atomic::AtomicU32::new(0),
+        vars: 0,
+        shapes: 0,
+        names: NameList {
+            text: "nameOfLater",
+            ends: &[11],
+        },
+        lits: &LITS,
+        exports: &[],
+        deps: &[],
+        hoist: |_| Ok(()),
+        run: |_, _, _, _| Ok(V::Undef),
+        direct: None,
+    };
+    static HEARD: FnInfo = FnInfo::new(
+        "heard",
+        |cx, _, _, _| cx.set_named(V::Obj(cx.global()), "heard", V::Bool(true)).map(|()| V::Undef),
+        0,
+        FnKind::Arrow,
+    );
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(dir, "page.html")).expect("the page");
+    let host = DocHost::new(doc, "http://localhost/").expect("an address");
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        cx.open(Box::new(host), &[]);
+        let g = V::Obj(cx.global());
+        let o = V::Obj(cx.object());
+        cx.set_index(o, cx.str("nameOfLater"), V::Num(7.0)).ok().expect("set");
+        assert_eq!(cx.made_names(), 1);
+        let document = cx.get_named(g, "document").ok().expect("the document");
+        let args = [cx.str("nameOfLater"), cx.func(&HEARD, &[])];
+        cx.call_named(document, "addEventListener", &args).ok().expect("listens");
+        let class = cx.get_named(g, "Event").ok().expect("the class");
+        let event = cx.construct(class, &args[..1]).ok().expect("an event");
+
+        cx.run_module(&LATER).ok().expect("runs");
+        assert_eq!(cx.made_names(), 0);
+        assert!(matches!(cx.get_atom(o, LITS[0].a()), Ok(V::Num(n)) if n == 7.0));
+        let again = cx.construct(class, &args[..1]).ok().expect("an event");
+        for event in [event, again] {
+            cx.set_named(g, "heard", V::Undef).ok().expect("set");
+            cx.call_named(document, "dispatchEvent", &[event]).ok().expect("sent");
+            assert!(cx.get_named(g, "heard").ok().expect("a value").truthy());
+        }
+    });
 }
