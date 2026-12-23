@@ -11,9 +11,9 @@
 use std::path::PathBuf;
 
 use crate::common::*;
+use crate::react::*;
 use krate_bundler::AppConfig;
 use krate_bundler::react_ssr::ClientOnlyReason;
-use crate::react::*;
 
 /// A React component library, listed in `react.islands`.
 const PLAIN_UI: &str = r#"

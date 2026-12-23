@@ -816,7 +816,11 @@ fn has_client_component(
 }
 
 /// Where an import is declared, as (module, exported name).
-pub(crate) fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
+pub(crate) fn resolve_reexport(
+    tiers: &TierAnalyzer,
+    start: &str,
+    imported: &str,
+) -> (String, String) {
     match meaning_of_import(tiers, start, imported) {
         Meaning::Value {
             module, exported, ..
@@ -945,476 +949,479 @@ fn extract_in(
     server: bool,
 ) -> Extracted {
     krate_frontend::with_allocator(|alloc| {
-    let st = source_type(path);
-    let ret = Parser::new(alloc, source, st).parse();
-    if ret.diagnostics.has_errors() {
-        // The client compiler reports syntax errors.
-        return Extracted::default();
-    }
-    let program = ret.program;
-    let semantic = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&program)
-        .semantic;
-    let scoping = semantic.scoping();
-
-    let mut imports: Vec<ImportBinding<'_>> = Vec::new();
-    // What each of them stands for; None for a package's component.
-    let mut meanings: Vec<Option<Meaning>> = Vec::new();
-    for stmt in &program.body {
-        let Statement::ImportDeclaration(d) = stmt else {
-            continue;
-        };
-        if d.import_kind.is_type() {
-            continue;
+        let st = source_type(path);
+        let ret = Parser::new(alloc, source, st).parse();
+        if ret.diagnostics.has_errors() {
+            // The client compiler reports syntax errors.
+            return Extracted::default();
         }
-        let Some(src) = d.source.value.as_str() else {
-            continue;
-        };
-        let target = tiers.resolve(path, src);
-        for spec in d.specifiers.iter().flatten() {
-            let (imported, kind_type) = match spec {
-                ImportDeclarationSpecifier::ImportSpecifier(s) => {
-                    (s.imported.name().as_str(), s.import_kind.is_type())
-                }
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => ("default", false),
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => ("*", false),
+        let program = ret.program;
+        let semantic = SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&program)
+            .semantic;
+        let scoping = semantic.scoping();
+
+        let mut imports: Vec<ImportBinding<'_>> = Vec::new();
+        // What each of them stands for; None for a package's component.
+        let mut meanings: Vec<Option<Meaning>> = Vec::new();
+        for stmt in &program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
             };
-            if kind_type {
+            if d.import_kind.is_type() {
                 continue;
             }
-            let meaning = target
-                .as_deref()
-                .map(|t| meaning_of_import(tiers, t, imported));
-            let resolved = meaning.as_ref().map(|m| match m {
-                Meaning::Value {
-                    module, exported, ..
-                } => (module.clone(), exported.clone()),
-                Meaning::Module(path) => (path.clone(), "*".to_owned()),
-            });
-            let def_path = resolved.as_ref().map(|(p, _)| p.as_str());
-            let def_name = resolved.as_ref().map_or(imported, |(_, n)| n.as_str());
-            let mut tier = def_path.map_or(Tier::Krate, |t| boundary_tier(tiers, t));
-            if server
-                && tier == Tier::Preact
-                && def_path.is_some_and(|p| {
-                    !krate_frontend::resolve::in_node_modules(p)
-                        && crate::tiers::is_script(p)
-                        && tiers
-                            .read_module(p)
-                            .is_ok_and(|src| is_server_only_component(tiers, p, &src, def_name))
-                })
-            {
-                tier = Tier::Krate;
-            } else if server
-                && tier != Tier::Krate
-                && def_path.is_some_and(|p| {
-                    !krate_frontend::resolve::in_node_modules(p)
-                        && crate::tiers::is_script(p)
-                        && tiers
-                            .read_module(p)
-                            .is_ok_and(|src| async_export(p, &src, def_name))
-                })
-            {
-                tier = Tier::Krate;
-            }
-            let local = spec.local();
-            if let Some(symbol) = local.symbol_id.get() {
-                let is_client = tier == Tier::Krate
-                    && meaning
-                        .as_ref()
-                        .is_some_and(|m| is_client(tiers, client, m, 4));
-                meanings.push(meaning.filter(|_| tier == Tier::Krate));
-                imports.push(ImportBinding {
-                    symbol,
-                    local: local.name.as_str(),
-                    source: src,
-                    imported,
-                    tier,
-                    client: is_client,
-                    needs: Vec::new(),
-                    lazy: false,
-                    client_parts: Vec::new(),
-                    declared: resolved.clone().filter(|(p, _)| {
-                        is_client
-                            && target.as_deref() != Some(p.as_str())
-                            && !krate_frontend::resolve::in_node_modules(p)
-                    }),
-                });
-            }
-        }
-    }
-    let mut out = Extracted::default();
-    if server {
-        lazy_imports(
-            path,
-            source,
-            tiers,
-            client,
-            &semantic,
-            &mut imports,
-            &mut meanings,
-            &mut out.diagnostics,
-        );
-        parts_of_imports(
-            path,
-            source,
-            tiers,
-            client,
-            &semantic,
-            &mut imports,
-            &meanings,
-            &mut out.diagnostics,
-        );
-        for (import, meaning) in imports.iter_mut().zip(&meanings) {
-            let Some(root) = meaning else { continue };
-            let parts = import.client_parts.iter().map(String::as_str);
-            for part in import.client.then_some("").into_iter().chain(parts) {
-                let of = part
-                    .split('.')
-                    .filter(|p| !p.is_empty())
-                    .try_fold(root.clone(), |of, name| meaning_of_part(tiers, &of, name));
-                if let Some(n) = of.and_then(|of| needs_of(needs, &of)) {
-                    import.needs.push((part.to_owned(), n));
-                }
-            }
-        }
-    }
-    if !imports.iter().any(ImportBinding::has_islands) {
-        if server {
-            handlers_of_server_components(path, source, &semantic, &[], &mut out.diagnostics);
-        }
-        return out;
-    }
-
-    // Candidate elements: those whose tag is an island import.
-    let mut finder = Finder {
-        scoping,
-        imports: &imports,
-        found: Vec::new(),
-    };
-    finder.visit_program(&program);
-    let mut found = finder.found;
-    if server {
-        // What a client component beside the server's renders is its own.
-        let own = client_components_of(path, client, needs, &program);
-        found.retain(|(span, tier)| {
-            *tier != Tier::Krate || !own.iter().any(|c| c.contains_inclusive(*span))
-        });
-    }
-    found.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
-    // Outermost elements, and those in the server children of a Krate
-    // island; an inner tag raises the outer island's tier.
-    let mut outer: Vec<(Span, Tier)> = Vec::new();
-    let mut parts: Vec<Vec<Span>> = Vec::new();
-    // A Krate island's server children (one slot) come first; the other
-    // server parts are JSX elements a server component renders in it.
-    let server_parts = |span: Span, tier: Tier| -> Vec<Span> {
-        let children = (tier == Tier::Krate)
-            .then(|| server_children(&semantic, span))
-            .flatten();
-        let mut out: Vec<Span> = children.into_iter().collect();
-        if server {
-            out.extend(
-                client_server_parts(&semantic, scoping, &imports, span)
-                    .into_iter()
-                    .filter(|p| children.is_none_or(|c| !(c.start <= p.start && p.end <= c.end))),
-            );
-        }
-        out
-    };
-    for (span, tier) in found {
-        let within = outer
-            .iter()
-            .enumerate()
-            .filter(|(_, (o, _))| o.start <= span.start && span.end <= o.end)
-            .max_by_key(|(_, (o, _))| o.start)
-            .map(|(i, _)| i);
-        match within {
-            // In the server children of an island: an island of its own.
-            Some(i)
-                if parts[i]
-                    .iter()
-                    .any(|s| s.start <= span.start && span.end <= s.end) =>
-            {
-                outer.push((span, tier));
-                parts.push(server_parts(span, tier));
-            }
-            // A Krate island keeps its tier: its island module is Krate
-            // code, whose own islands the client compiler extracts.
-            Some(i) if outer[i].1 == Tier::Krate => {}
-            Some(i) => {
-                // A tag of a higher tier raises the island's: its server
-                // parts are found again for that tier.
-                if tier > outer[i].1 {
-                    outer[i].1 = tier;
-                }
-            }
-            None => {
-                outer.push((span, tier));
-                parts.push(server_parts(span, tier));
-            }
-        }
-    }
-    if server {
-        let islands: Vec<(Span, &[Span])> = outer
-            .iter()
-            .zip(&parts)
-            .map(|((span, _), parts)| (*span, parts.as_slice()))
-            .collect();
-        values_of_client_components(
-            path,
-            source,
-            client,
-            &semantic,
-            &imports,
-            &islands,
-            &mut out.diagnostics,
-        );
-        handlers_of_server_components(path, source, &semantic, &islands, &mut out.diagnostics);
-    }
-    for node in semantic.nodes().iter() {
-        let AstKind::CallExpression(call) = node.kind() else {
-            continue;
-        };
-        if outer
-            .iter()
-            .any(|(span, _)| span.contains_inclusive(call.span))
-        {
-            continue;
-        }
-        let (id, method) = match call.callee.without_parentheses() {
-            Expression::Identifier(id) => (id.as_ref(), None),
-            Expression::StaticMemberExpression(m) => {
-                let Expression::Identifier(id) = m.object.without_parentheses() else {
-                    continue;
+            let Some(src) = d.source.value.as_str() else {
+                continue;
+            };
+            let target = tiers.resolve(path, src);
+            for spec in d.specifiers.iter().flatten() {
+                let (imported, kind_type) = match spec {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        (s.imported.name().as_str(), s.import_kind.is_type())
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => ("default", false),
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => ("*", false),
                 };
-                (id.as_ref(), Some(m.property.name.as_str()))
+                if kind_type {
+                    continue;
+                }
+                let meaning = target
+                    .as_deref()
+                    .map(|t| meaning_of_import(tiers, t, imported));
+                let resolved = meaning.as_ref().map(|m| match m {
+                    Meaning::Value {
+                        module, exported, ..
+                    } => (module.clone(), exported.clone()),
+                    Meaning::Module(path) => (path.clone(), "*".to_owned()),
+                });
+                let def_path = resolved.as_ref().map(|(p, _)| p.as_str());
+                let def_name = resolved.as_ref().map_or(imported, |(_, n)| n.as_str());
+                let mut tier = def_path.map_or(Tier::Krate, |t| boundary_tier(tiers, t));
+                if server
+                    && tier == Tier::Preact
+                    && def_path.is_some_and(|p| {
+                        !krate_frontend::resolve::in_node_modules(p)
+                            && crate::tiers::is_script(p)
+                            && tiers
+                                .read_module(p)
+                                .is_ok_and(|src| is_server_only_component(tiers, p, &src, def_name))
+                    })
+                {
+                    tier = Tier::Krate;
+                } else if server
+                    && tier != Tier::Krate
+                    && def_path.is_some_and(|p| {
+                        !krate_frontend::resolve::in_node_modules(p)
+                            && crate::tiers::is_script(p)
+                            && tiers
+                                .read_module(p)
+                                .is_ok_and(|src| async_export(p, &src, def_name))
+                    })
+                {
+                    tier = Tier::Krate;
+                }
+                let local = spec.local();
+                if let Some(symbol) = local.symbol_id.get() {
+                    let is_client = tier == Tier::Krate
+                        && meaning
+                            .as_ref()
+                            .is_some_and(|m| is_client(tiers, client, m, 4));
+                    meanings.push(meaning.filter(|_| tier == Tier::Krate));
+                    imports.push(ImportBinding {
+                        symbol,
+                        local: local.name.as_str(),
+                        source: src,
+                        imported,
+                        tier,
+                        client: is_client,
+                        needs: Vec::new(),
+                        lazy: false,
+                        client_parts: Vec::new(),
+                        declared: resolved.clone().filter(|(p, _)| {
+                            is_client
+                                && target.as_deref() != Some(p.as_str())
+                                && !krate_frontend::resolve::in_node_modules(p)
+                        }),
+                    });
+                }
             }
-            _ => continue,
+        }
+        let mut out = Extracted::default();
+        if server {
+            lazy_imports(
+                path,
+                source,
+                tiers,
+                client,
+                &semantic,
+                &mut imports,
+                &mut meanings,
+                &mut out.diagnostics,
+            );
+            parts_of_imports(
+                path,
+                source,
+                tiers,
+                client,
+                &semantic,
+                &mut imports,
+                &meanings,
+                &mut out.diagnostics,
+            );
+            for (import, meaning) in imports.iter_mut().zip(&meanings) {
+                let Some(root) = meaning else { continue };
+                let parts = import.client_parts.iter().map(String::as_str);
+                for part in import.client.then_some("").into_iter().chain(parts) {
+                    let of = part
+                        .split('.')
+                        .filter(|p| !p.is_empty())
+                        .try_fold(root.clone(), |of, name| meaning_of_part(tiers, &of, name));
+                    if let Some(n) = of.and_then(|of| needs_of(needs, &of)) {
+                        import.needs.push((part.to_owned(), n));
+                    }
+                }
+            }
+        }
+        if !imports.iter().any(ImportBinding::has_islands) {
+            if server {
+                handlers_of_server_components(path, source, &semantic, &[], &mut out.diagnostics);
+            }
+            return out;
+        }
+
+        // Candidate elements: those whose tag is an island import.
+        let mut finder = Finder {
+            scoping,
+            imports: &imports,
+            found: Vec::new(),
         };
-        let Some(symbol) = id
-            .reference_id
-            .get()
-            .and_then(|r| scoping.get_reference(r).symbol_id())
-        else {
-            continue;
+        finder.visit_program(&program);
+        let mut found = finder.found;
+        if server {
+            // What a client component beside the server's renders is its own.
+            let own = client_components_of(path, client, needs, &program);
+            found.retain(|(span, tier)| {
+                *tier != Tier::Krate || !own.iter().any(|c| c.contains_inclusive(*span))
+            });
+        }
+        found.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
+        // Outermost elements, and those in the server children of a Krate
+        // island; an inner tag raises the outer island's tier.
+        let mut outer: Vec<(Span, Tier)> = Vec::new();
+        let mut parts: Vec<Vec<Span>> = Vec::new();
+        // A Krate island's server children (one slot) come first; the other
+        // server parts are JSX elements a server component renders in it.
+        let server_parts = |span: Span, tier: Tier| -> Vec<Span> {
+            let children = (tier == Tier::Krate)
+                .then(|| server_children(&semantic, span))
+                .flatten();
+            let mut out: Vec<Span> = children.into_iter().collect();
+            if server {
+                out.extend(
+                    client_server_parts(&semantic, scoping, &imports, span)
+                        .into_iter()
+                        .filter(|p| {
+                            children.is_none_or(|c| !(c.start <= p.start && p.end <= c.end))
+                        }),
+                );
+            }
+            out
         };
-        let Some(import) = imports
-            .iter()
-            .find(|i| i.symbol == symbol && i.tier != Tier::Krate)
-        else {
-            continue;
-        };
-        let name = method.unwrap_or(if import.imported == "default" {
-            import.local
-        } else {
-            import.imported
-        });
-        if crate::tiers::is_hook_name(name) {
-            let (line, col) = line_col(source, call.span.start);
-            out.diagnostics.push(Diagnostic::error(format!("{name} from {} requires a {} component",import.source,import.tier.as_str()))
+        for (span, tier) in found {
+            let within = outer
+                .iter()
+                .enumerate()
+                .filter(|(_, (o, _))| o.start <= span.start && span.end <= o.end)
+                .max_by_key(|(_, (o, _))| o.start)
+                .map(|(i, _)| i);
+            match within {
+                // In the server children of an island: an island of its own.
+                Some(i)
+                    if parts[i]
+                        .iter()
+                        .any(|s| s.start <= span.start && span.end <= s.end) =>
+                {
+                    outer.push((span, tier));
+                    parts.push(server_parts(span, tier));
+                }
+                // A Krate island keeps its tier: its island module is Krate
+                // code, whose own islands the client compiler extracts.
+                Some(i) if outer[i].1 == Tier::Krate => {}
+                Some(i) => {
+                    // A tag of a higher tier raises the island's: its server
+                    // parts are found again for that tier.
+                    if tier > outer[i].1 {
+                        outer[i].1 = tier;
+                    }
+                }
+                None => {
+                    outer.push((span, tier));
+                    parts.push(server_parts(span, tier));
+                }
+            }
+        }
+        if server {
+            let islands: Vec<(Span, &[Span])> = outer
+                .iter()
+                .zip(&parts)
+                .map(|((span, _), parts)| (*span, parts.as_slice()))
+                .collect();
+            values_of_client_components(
+                path,
+                source,
+                client,
+                &semantic,
+                &imports,
+                &islands,
+                &mut out.diagnostics,
+            );
+            handlers_of_server_components(path, source, &semantic, &islands, &mut out.diagnostics);
+        }
+        for node in semantic.nodes().iter() {
+            let AstKind::CallExpression(call) = node.kind() else {
+                continue;
+            };
+            if outer
+                .iter()
+                .any(|(span, _)| span.contains_inclusive(call.span))
+            {
+                continue;
+            }
+            let (id, method) = match call.callee.without_parentheses() {
+                Expression::Identifier(id) => (id.as_ref(), None),
+                Expression::StaticMemberExpression(m) => {
+                    let Expression::Identifier(id) = m.object.without_parentheses() else {
+                        continue;
+                    };
+                    (id.as_ref(), Some(m.property.name.as_str()))
+                }
+                _ => continue,
+            };
+            let Some(symbol) = id
+                .reference_id
+                .get()
+                .and_then(|r| scoping.get_reference(r).symbol_id())
+            else {
+                continue;
+            };
+            let Some(import) = imports
+                .iter()
+                .find(|i| i.symbol == symbol && i.tier != Tier::Krate)
+            else {
+                continue;
+            };
+            let name = method.unwrap_or(if import.imported == "default" {
+                import.local
+            } else {
+                import.imported
+            });
+            if crate::tiers::is_hook_name(name) {
+                let (line, col) = line_col(source, call.span.start);
+                out.diagnostics.push(Diagnostic::error(format!("{name} from {} requires a {} component",import.source,import.tier.as_str()))
                 .with_code("KR8011").with_span(path,line,col)
                 .with_hint("Move the hook call into a component in a separate module and render that component as an island."));
-        }
-    }
-    if outer.is_empty() {
-        return out;
-    }
-
-    let mut edits: Vec<(Span, String)> = Vec::new();
-    // Inner islands first: the server children an outer island keeps
-    // carry their getters.
-    let mut order: Vec<(Span, Tier, Vec<Span>)> = outer
-        .into_iter()
-        .zip(parts)
-        .map(|((span, tier), parts)| (span, tier, parts))
-        .collect();
-    order.sort_by_key(|(s, _, _)| std::cmp::Reverse(s.start));
-    for (span, tier, parts) in order {
-        let Some(el) = element_at(&semantic, span) else {
-            continue;
-        };
-        // A Krate island's server children are one slot (`__slot`); the
-        // server parts of a Preact or React island are captures of their
-        // own (`__s0`, ...), JSX the page renders and the island places.
-        let slot = (tier == Tier::Krate)
-            .then(|| server_children(&semantic, span))
-            .flatten();
-        let pieces: Vec<Span> = parts.iter().copied().filter(|p| Some(*p) != slot).collect();
-        // The root's attributes without JSX in them are evaluated by the
-        // page, in a getter: the island gets their live values (signal
-        // reads re-render it) and functions by reference. The rest of the
-        // subtree moves into the island as written, with the caller's
-        // bindings it reads passed along.
-        let mut props: Vec<String> = Vec::new();
-        let mut prop_names: Vec<String> = Vec::new();
-        let mut moved: Vec<Span> = Vec::new();
-        let mut fallback = None;
-        let mut schedule = "";
-        // The root's key: hosts of a server component carry it, so a
-        // router swap pairs them by it.
-        let mut key_expr: Option<String> = None;
-        let mut text_edits: Vec<(Span, String)> = Vec::new();
-        // Keep the entire sequence together when any expression needs
-        // the island runtime. Splitting it reorders spreads and calls.
-        let keep_attributes = el.opening_element.attributes.iter().any(|attr| match attr {
-            JSXAttributeItem::Attribute(a) => {
-                matches!(&a.name,JSXAttributeName::Identifier(n) if n.name=="key")
-                    || match &a.value {
-                        Some(JSXAttributeValue::ExpressionContainer(c)) => {
-                            c.expression.as_expression().is_some_and(has_jsx)
-                        }
-                        Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => {
-                            true
-                        }
-                        _ => false,
-                    }
             }
-            JSXAttributeItem::SpreadAttribute(sp) => has_jsx(&sp.argument),
-        });
-        for attr in &el.opening_element.attributes {
-            match attr {
+        }
+        if outer.is_empty() {
+            return out;
+        }
+
+        let mut edits: Vec<(Span, String)> = Vec::new();
+        // Inner islands first: the server children an outer island keeps
+        // carry their getters.
+        let mut order: Vec<(Span, Tier, Vec<Span>)> = outer
+            .into_iter()
+            .zip(parts)
+            .map(|((span, tier), parts)| (span, tier, parts))
+            .collect();
+        order.sort_by_key(|(s, _, _)| std::cmp::Reverse(s.start));
+        for (span, tier, parts) in order {
+            let Some(el) = element_at(&semantic, span) else {
+                continue;
+            };
+            // A Krate island's server children are one slot (`__slot`); the
+            // server parts of a Preact or React island are captures of their
+            // own (`__s0`, ...), JSX the page renders and the island places.
+            let slot = (tier == Tier::Krate)
+                .then(|| server_children(&semantic, span))
+                .flatten();
+            let pieces: Vec<Span> = parts.iter().copied().filter(|p| Some(*p) != slot).collect();
+            // The root's attributes without JSX in them are evaluated by the
+            // page, in a getter: the island gets their live values (signal
+            // reads re-render it) and functions by reference. The rest of the
+            // subtree moves into the island as written, with the caller's
+            // bindings it reads passed along.
+            let mut props: Vec<String> = Vec::new();
+            let mut prop_names: Vec<String> = Vec::new();
+            let mut moved: Vec<Span> = Vec::new();
+            let mut fallback = None;
+            let mut schedule = "";
+            // The root's key: hosts of a server component carry it, so a
+            // router swap pairs them by it.
+            let mut key_expr: Option<String> = None;
+            let mut text_edits: Vec<(Span, String)> = Vec::new();
+            // Keep the entire sequence together when any expression needs
+            // the island runtime. Splitting it reorders spreads and calls.
+            let keep_attributes = el.opening_element.attributes.iter().any(|attr| match attr {
                 JSXAttributeItem::Attribute(a) => {
-                    if let JSXAttributeName::NamespacedName(n) = &a.name
-                        && n.namespace.name == "client"
-                    {
-                        match n.name.name.as_str() {
-                            "idle" => schedule = ", \"idle\"",
-                            "visible" => schedule = ", \"visible\"",
-                            _ => {}
+                    matches!(&a.name,JSXAttributeName::Identifier(n) if n.name=="key")
+                        || match &a.value {
+                            Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                                c.expression.as_expression().is_some_and(has_jsx)
+                            }
+                            Some(
+                                JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_),
+                            ) => true,
+                            _ => false,
                         }
-                        if n.name.name == "fallback"
-                            && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
+                }
+                JSXAttributeItem::SpreadAttribute(sp) => has_jsx(&sp.argument),
+            });
+            for attr in &el.opening_element.attributes {
+                match attr {
+                    JSXAttributeItem::Attribute(a) => {
+                        if let JSXAttributeName::NamespacedName(n) = &a.name
+                            && n.namespace.name == "client"
                         {
-                            fallback = s.value.as_str().map(str::to_owned);
+                            match n.name.name.as_str() {
+                                "idle" => schedule = ", \"idle\"",
+                                "visible" => schedule = ", \"visible\"",
+                                _ => {}
+                            }
+                            if n.name.name == "fallback"
+                                && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
+                            {
+                                fallback = s.value.as_str().map(str::to_owned);
+                            }
+                            text_edits.push((a.span, String::new()));
+                            continue;
                         }
-                        text_edits.push((a.span, String::new()));
-                        continue;
-                    }
-                    let name = match &a.name {
-                        JSXAttributeName::Identifier(i) => i.name.to_string(),
-                        JSXAttributeName::NamespacedName(n) => {
-                            format!("{}:{}", n.namespace.name, n.name.name)
+                        let name = match &a.name {
+                            JSXAttributeName::Identifier(i) => i.name.to_string(),
+                            JSXAttributeName::NamespacedName(n) => {
+                                format!("{}:{}", n.namespace.name, n.name.name)
+                            }
+                        };
+                        if name == "key" {
+                            key_expr = match &a.value {
+                                Some(JSXAttributeValue::StringLiteral(l)) => Some(
+                                    serde_json::to_string(l.value.as_str().unwrap_or(""))
+                                        .unwrap_or_default(),
+                                ),
+                                Some(JSXAttributeValue::ExpressionContainer(c)) => c
+                                    .expression
+                                    .as_expression()
+                                    .filter(|e| !has_jsx(e))
+                                    .map(|e| {
+                                        format!(
+                                            "({})",
+                                            &source[e.span().start as usize..e.span().end as usize]
+                                        )
+                                    }),
+                                _ => None,
+                            };
                         }
-                    };
-                    if name == "key" {
-                        key_expr = match &a.value {
+                        if keep_attributes {
+                            continue;
+                        }
+                        let value = match &a.value {
+                            None => Some("true".to_owned()),
                             Some(JSXAttributeValue::StringLiteral(l)) => Some(
                                 serde_json::to_string(l.value.as_str().unwrap_or(""))
                                     .unwrap_or_default(),
                             ),
-                            Some(JSXAttributeValue::ExpressionContainer(c)) => c
-                                .expression
-                                .as_expression()
-                                .filter(|e| !has_jsx(e))
-                                .map(|e| {
-                                    format!(
+                            Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                                match c.expression.as_expression() {
+                                    Some(e) => Some(format!(
                                         "({})",
                                         &source[e.span().start as usize..e.span().end as usize]
-                                    )
-                                }),
-                            _ => None,
-                        };
-                    }
-                    if keep_attributes {
-                        continue;
-                    }
-                    let value = match &a.value {
-                        None => Some("true".to_owned()),
-                        Some(JSXAttributeValue::StringLiteral(l)) => Some(
-                            serde_json::to_string(l.value.as_str().unwrap_or(""))
-                                .unwrap_or_default(),
-                        ),
-                        Some(JSXAttributeValue::ExpressionContainer(c)) => {
-                            match c.expression.as_expression() {
-                                Some(e) => Some(format!(
-                                    "({})",
-                                    &source[e.span().start as usize..e.span().end as usize]
-                                )),
-                                None => Some("undefined".to_owned()),
+                                    )),
+                                    None => Some("undefined".to_owned()),
+                                }
                             }
+                            Some(_) => None,
+                        };
+                        if let Some(v) = value {
+                            props.push(format!(
+                                "{}: {v}",
+                                serde_json::to_string(&name).unwrap_or_default()
+                            ));
+                            prop_names.push(name);
+                            moved.push(a.span);
+                            text_edits.push((a.span, String::new()));
                         }
-                        Some(_) => None,
-                    };
-                    if let Some(v) = value {
-                        props.push(format!(
-                            "{}: {v}",
-                            serde_json::to_string(&name).unwrap_or_default()
-                        ));
-                        prop_names.push(name);
-                        moved.push(a.span);
-                        text_edits.push((a.span, String::new()));
                     }
+                    JSXAttributeItem::SpreadAttribute(sp) if !keep_attributes => {
+                        props.push(format!(
+                            "...({})",
+                            &source[sp.argument.span().start as usize
+                                ..sp.argument.span().end as usize]
+                        ));
+                        prop_names.push("...".to_owned());
+                        moved.push(sp.span);
+                        text_edits.push((sp.span, String::new()));
+                    }
+                    JSXAttributeItem::SpreadAttribute(_) => {}
                 }
-                JSXAttributeItem::SpreadAttribute(sp) if !keep_attributes => {
-                    props.push(format!(
-                        "...({})",
-                        &source[sp.argument.span().start as usize..sp.argument.span().end as usize]
-                    ));
-                    prop_names.push("...".to_owned());
-                    moved.push(sp.span);
-                    text_edits.push((sp.span, String::new()));
-                }
-                JSXAttributeItem::SpreadAttribute(_) => {}
             }
-        }
-        // The bindings the rest of the subtree reads from outside it.
-        let mut skip = moved.clone();
-        skip.extend(pieces.iter().copied());
-        let server_exprs = if server {
-            hoistable_server_exprs(el, scoping, &imports, span, &skip, slot)
-        } else {
-            Vec::new()
-        };
-        // A shared layout may have both a client wrapper and a server
-        // wrapper taking extracted slots (`__s*`) or hoisted server
-        // expressions (`__e*`). They have different bindings, so give the
-        // server variant a distinct island ID.
-        let id = if server && (!pieces.is_empty() || !server_exprs.is_empty()) {
-            island_id(
-                &format!("{}#server-slots", tiers.stable_path(path)),
-                span.start,
-            )
-        } else {
-            island_id(&tiers.stable_path(path), span.start)
-        };
-        skip.extend(server_exprs.iter().map(|(s, _)| *s));
-        let mut refs = FreeRefs {
-            scoping,
-            span,
-            skip,
-            slot,
-            refs: Vec::new(),
-            tags: Vec::new(),
-            in_handler: 0,
-            read_elsewhere: Vec::new(),
-        };
-        refs.visit_jsx_element(el);
-        let mut island_imports: Vec<String> = Vec::new();
-        let mut captures: Vec<String> = Vec::new();
-        for (name, sym) in &refs.refs {
-            if let Some(imp) = imports.iter().find(|i| i.symbol == *sym) {
-                let (spec, imported) = match &imp.declared {
-                    Some((module, name)) => (module.clone(), name.as_str()),
-                    None => (import_specifier(path, imp.source, tiers), imp.imported),
-                };
-                let line = match imported {
-                    "*" => format!("import * as {} from {spec:?};", imp.local),
-                    "default" => format!("import {} from {spec:?};", imp.local),
-                    n => format!("import {{ {n} as {} }} from {spec:?};", imp.local),
-                };
-                if !island_imports.contains(&line) {
-                    island_imports.push(line);
+            // The bindings the rest of the subtree reads from outside it.
+            let mut skip = moved.clone();
+            skip.extend(pieces.iter().copied());
+            let server_exprs = if server {
+                hoistable_server_exprs(el, scoping, &imports, span, &skip, slot)
+            } else {
+                Vec::new()
+            };
+            // A shared layout may have both a client wrapper and a server
+            // wrapper taking extracted slots (`__s*`) or hoisted server
+            // expressions (`__e*`). They have different bindings, so give the
+            // server variant a distinct island ID.
+            let id = if server && (!pieces.is_empty() || !server_exprs.is_empty()) {
+                island_id(
+                    &format!("{}#server-slots", tiers.stable_path(path)),
+                    span.start,
+                )
+            } else {
+                island_id(&tiers.stable_path(path), span.start)
+            };
+            skip.extend(server_exprs.iter().map(|(s, _)| *s));
+            let mut refs = FreeRefs {
+                scoping,
+                span,
+                skip,
+                slot,
+                refs: Vec::new(),
+                tags: Vec::new(),
+                in_handler: 0,
+                read_elsewhere: Vec::new(),
+            };
+            refs.visit_jsx_element(el);
+            let mut island_imports: Vec<String> = Vec::new();
+            let mut captures: Vec<String> = Vec::new();
+            for (name, sym) in &refs.refs {
+                if let Some(imp) = imports.iter().find(|i| i.symbol == *sym) {
+                    let (spec, imported) = match &imp.declared {
+                        Some((module, name)) => (module.clone(), name.as_str()),
+                        None => (import_specifier(path, imp.source, tiers), imp.imported),
+                    };
+                    let line = match imported {
+                        "*" => format!("import * as {} from {spec:?};", imp.local),
+                        "default" => format!("import {} from {spec:?};", imp.local),
+                        n => format!("import {{ {n} as {} }} from {spec:?};", imp.local),
+                    };
+                    if !island_imports.contains(&line) {
+                        island_imports.push(line);
+                    }
+                } else if !captures.contains(name) {
+                    captures.push(name.clone());
                 }
-            } else if !captures.contains(name) {
-                captures.push(name.clone());
             }
-        }
-        for (name, sym) in &refs.tags {
-            if !imports.iter().any(|i| i.symbol == *sym) {
-                let (line, col) = line_col(source, span.start);
-                out.diagnostics.push(
+            for (name, sym) in &refs.tags {
+                if !imports.iter().any(|i| i.symbol == *sym) {
+                    let (line, col) = line_col(source, span.start);
+                    out.diagnostics.push(
                     Diagnostic::error(format!(
                         "<{name}> is a component of this module rendered inside an island; it cannot cross into the island's runtime"
                     ))
@@ -1425,202 +1432,202 @@ fn extract_in(
                     .with_span(path, line, col)
                     .with_hint(format!("move {name} into its own module, or render it outside the island")),
                 );
+                }
             }
-        }
-        if !keep_attributes {
-            let name_end = el.opening_element.name.span().end;
-            text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
-        }
-        // Server children: rendered where the getter is, with the islands
-        // in them already replaced.
-        let children = slot.map(|s| {
-            text_edits.push((s, "{__slot}".to_owned()));
-            let inner: Vec<(Span, String)> = edits
-                .iter()
-                .filter(|(e, _)| s.start <= e.start && e.end <= s.end)
-                .cloned()
-                .collect();
-            format!(", () => (<>{}</>)", apply_edits(source, s, &inner))
-        });
-        // Server parts: evaluated by the page with the islands in them
-        // already replaced, placed in the island where they were.
-        let mut piece_props: Vec<String> = Vec::new();
-        for (n, p) in pieces.iter().enumerate() {
-            let name = format!("__s{n}");
-            let in_jsx = semantic
-                .nodes()
-                .iter()
-                .find(|node| matches!(node.kind(), AstKind::JSXElement(e) if e.span == *p))
-                .is_some_and(|node| {
-                    matches!(
-                        semantic.nodes().parent_kind(node.id()),
-                        AstKind::JSXElement(_) | AstKind::JSXFragment(_)
-                    )
-                });
-            text_edits.push((
-                *p,
-                if in_jsx {
-                    format!("{{{name}}}")
+            if !keep_attributes {
+                let name_end = el.opening_element.name.span().end;
+                text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
+            }
+            // Server children: rendered where the getter is, with the islands
+            // in them already replaced.
+            let children = slot.map(|s| {
+                text_edits.push((s, "{__slot}".to_owned()));
+                let inner: Vec<(Span, String)> = edits
+                    .iter()
+                    .filter(|(e, _)| s.start <= e.start && e.end <= s.end)
+                    .cloned()
+                    .collect();
+                format!(", () => (<>{}</>)", apply_edits(source, s, &inner))
+            });
+            // Server parts: evaluated by the page with the islands in them
+            // already replaced, placed in the island where they were.
+            let mut piece_props: Vec<String> = Vec::new();
+            for (n, p) in pieces.iter().enumerate() {
+                let name = format!("__s{n}");
+                let in_jsx = semantic
+                    .nodes()
+                    .iter()
+                    .find(|node| matches!(node.kind(), AstKind::JSXElement(e) if e.span == *p))
+                    .is_some_and(|node| {
+                        matches!(
+                            semantic.nodes().parent_kind(node.id()),
+                            AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+                        )
+                    });
+                text_edits.push((
+                    *p,
+                    if in_jsx {
+                        format!("{{{name}}}")
+                    } else {
+                        name.clone()
+                    },
+                ));
+                let inner: Vec<(Span, String)> = edits
+                    .iter()
+                    .filter(|(e, _)| p.start <= e.start && e.end <= p.end)
+                    .cloned()
+                    .collect();
+                piece_props.push(format!("{name}: ({})", apply_edits(source, *p, &inner)));
+            }
+            let mut expr_props: Vec<String> = Vec::new();
+            for (n, (e, guards)) in server_exprs.iter().enumerate() {
+                let name = format!("__e{n}");
+                text_edits.push((*e, name.clone()));
+                let expr = &source[e.start as usize..e.end as usize];
+                if guards.is_empty() {
+                    expr_props.push(format!("{name}: ({expr})"));
                 } else {
-                    name.clone()
+                    let cond = guards
+                        .iter()
+                        .map(|(g, truthy)| {
+                            let s = &source[g.start as usize..g.end as usize];
+                            if *truthy {
+                                format!("({s})")
+                            } else {
+                                format!("!({s})")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" && ");
+                    expr_props.push(format!("{name}: (({cond}) ? ({expr}) : undefined)"));
+                }
+            }
+            let subtree = apply_edits(source, span, &text_edits);
+            let mut names = vec!["__props".to_owned()];
+            if slot.is_some() {
+                names.push("__slot".to_owned());
+            }
+            names.extend((0..pieces.len()).map(|n| format!("__s{n}")));
+            names.extend((0..expr_props.len()).map(|n| format!("__e{n}")));
+            names.extend(captures.iter().cloned());
+            let module_source = format!(
+                "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
+                island_imports.join("\n"),
+                names.join(", ")
+            );
+            // The extracted module bypasses the file transform. Its own JSX
+            // needs the island runtime's built-in tags, just like a source file.
+            let module_source = if tier == Tier::Preact {
+                crate::client::with_builtin_imports("island.tsx", &module_source)
+                    .unwrap_or(module_source)
+            } else {
+                module_source
+            };
+            let schedule = match (&children, schedule) {
+                (Some(_), "") => ", undefined",
+                _ => schedule,
+            };
+            let key_part = key_expr
+                .as_deref()
+                .filter(|_| server)
+                .map(|k| format!(", __key: {k}"))
+                .unwrap_or_default();
+            // A Krate island's parts are server code it places (as its
+            // children); a Preact or React island's are props the server stub
+            // makes slots of.
+            let mut bindings = Vec::new();
+            let mut krate_parts = String::new();
+            if tier == Tier::Krate {
+                if !piece_props.is_empty() {
+                    krate_parts = format!(
+                        "{}, () => ({{ {} }})",
+                        if children.is_some() {
+                            ""
+                        } else {
+                            ", undefined"
+                        },
+                        piece_props.join(", ")
+                    );
+                }
+            } else {
+                bindings = piece_props;
+            }
+            bindings.extend(expr_props);
+            bindings.extend(captures.iter().cloned());
+            let schedule = if !krate_parts.is_empty() && schedule.is_empty() {
+                ", undefined"
+            } else {
+                schedule
+            };
+            // Server props are read once. Evaluate them in the surrounding
+            // async function so an awaited attribute stays in its scope.
+            let read = if server { "" } else { "() => " };
+            let getter = format!(
+                "__krateIsland({id:?}, {:?}, {read}({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{}{krate_parts})",
+                tier.as_str(),
+                props.join(", "),
+                if bindings.is_empty() { "" } else { ", " },
+                bindings.join(", "),
+                children.as_deref().unwrap_or("")
+            );
+            let in_jsx = matches!(
+                semantic.nodes().parent_kind(el_node_id(&semantic, span)),
+                AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+            );
+            edits.push((
+                span,
+                if in_jsx {
+                    format!("{{{getter}}}")
+                } else {
+                    getter
                 },
             ));
-            let inner: Vec<(Span, String)> = edits
-                .iter()
-                .filter(|(e, _)| p.start <= e.start && e.end <= p.end)
-                .cloned()
-                .collect();
-            piece_props.push(format!("{name}: ({})", apply_edits(source, *p, &inner)));
-        }
-        let mut expr_props: Vec<String> = Vec::new();
-        for (n, (e, guards)) in server_exprs.iter().enumerate() {
-            let name = format!("__e{n}");
-            text_edits.push((*e, name.clone()));
-            let expr = &source[e.start as usize..e.end as usize];
-            if guards.is_empty() {
-                expr_props.push(format!("{name}: ({expr})"));
-            } else {
-                let cond = guards
+            out.islands.push(Island {
+                id,
+                tier,
+                module: path.to_owned(),
+                start: span.start,
+                source: module_source,
+                props: prop_names,
+                handler_captures: refs
+                    .refs
                     .iter()
-                    .map(|(g, truthy)| {
-                        let s = &source[g.start as usize..g.end as usize];
-                        if *truthy {
-                            format!("({s})")
-                        } else {
-                            format!("!({s})")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" && ");
-                expr_props.push(format!("{name}: (({cond}) ? ({expr}) : undefined)"));
+                    .filter(|(n, s)| captures.contains(n) && !refs.read_elsewhere.contains(s))
+                    .map(|(n, _)| n.clone())
+                    .collect(),
+                captures,
+                fallback,
+                deferred: !schedule.is_empty() && schedule != ", undefined",
+                lazy: refs
+                    .refs
+                    .iter()
+                    .any(|(_, sym)| imports.iter().any(|i| i.symbol == *sym && i.lazy)),
+                slot: slot.is_some(),
+                parts: pieces.len(),
+            });
+        }
+        out.islands.sort_by_key(|i| i.start);
+        let body = apply_edits(source, Span::new(0, source.len() as u32), &edits);
+        let body = prune_imports(&body, st, &imports);
+        // Extracted virtual modules bypass the file transform that supplies
+        // the server runtime's built-in tags.
+        let mut prelude = String::new();
+        if server {
+            // Server bundles give @krate/runtime the `Icon` that has the icons.
+            let (icon, tags): (Vec<_>, Vec<_>) = krate_jseval::implicit_jsx_tags(&semantic)
+                .into_iter()
+                .partition(|t| *t == "Icon");
+            for (tags, from) in [(tags, "@krate/runtime/server"), (icon, "@krate/runtime")] {
+                if !tags.is_empty() {
+                    prelude.push_str(&format!(
+                        "import {{ {} }} from \"{from}\";\n",
+                        tags.join(", ")
+                    ));
+                }
             }
         }
-        let subtree = apply_edits(source, span, &text_edits);
-        let mut names = vec!["__props".to_owned()];
-        if slot.is_some() {
-            names.push("__slot".to_owned());
-        }
-        names.extend((0..pieces.len()).map(|n| format!("__s{n}")));
-        names.extend((0..expr_props.len()).map(|n| format!("__e{n}")));
-        names.extend(captures.iter().cloned());
-        let module_source = format!(
-            "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
-            island_imports.join("\n"),
-            names.join(", ")
-        );
-        // The extracted module bypasses the file transform. Its own JSX
-        // needs the island runtime's built-in tags, just like a source file.
-        let module_source = if tier == Tier::Preact {
-            crate::client::with_builtin_imports("island.tsx", &module_source)
-                .unwrap_or(module_source)
-        } else {
-            module_source
-        };
-        let schedule = match (&children, schedule) {
-            (Some(_), "") => ", undefined",
-            _ => schedule,
-        };
-        let key_part = key_expr
-            .as_deref()
-            .filter(|_| server)
-            .map(|k| format!(", __key: {k}"))
-            .unwrap_or_default();
-        // A Krate island's parts are server code it places (as its
-        // children); a Preact or React island's are props the server stub
-        // makes slots of.
-        let mut bindings = Vec::new();
-        let mut krate_parts = String::new();
-        if tier == Tier::Krate {
-            if !piece_props.is_empty() {
-                krate_parts = format!(
-                    "{}, () => ({{ {} }})",
-                    if children.is_some() {
-                        ""
-                    } else {
-                        ", undefined"
-                    },
-                    piece_props.join(", ")
-                );
-            }
-        } else {
-            bindings = piece_props;
-        }
-        bindings.extend(expr_props);
-        bindings.extend(captures.iter().cloned());
-        let schedule = if !krate_parts.is_empty() && schedule.is_empty() {
-            ", undefined"
-        } else {
-            schedule
-        };
-        // Server props are read once. Evaluate them in the surrounding
-        // async function so an awaited attribute stays in its scope.
-        let read = if server { "" } else { "() => " };
-        let getter = format!(
-            "__krateIsland({id:?}, {:?}, {read}({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{}{krate_parts})",
-            tier.as_str(),
-            props.join(", "),
-            if bindings.is_empty() { "" } else { ", " },
-            bindings.join(", "),
-            children.as_deref().unwrap_or("")
-        );
-        let in_jsx = matches!(
-            semantic.nodes().parent_kind(el_node_id(&semantic, span)),
-            AstKind::JSXElement(_) | AstKind::JSXFragment(_)
-        );
-        edits.push((
-            span,
-            if in_jsx {
-                format!("{{{getter}}}")
-            } else {
-                getter
-            },
-        ));
-        out.islands.push(Island {
-            id,
-            tier,
-            module: path.to_owned(),
-            start: span.start,
-            source: module_source,
-            props: prop_names,
-            handler_captures: refs
-                .refs
-                .iter()
-                .filter(|(n, s)| captures.contains(n) && !refs.read_elsewhere.contains(s))
-                .map(|(n, _)| n.clone())
-                .collect(),
-            captures,
-            fallback,
-            deferred: !schedule.is_empty() && schedule != ", undefined",
-            lazy: refs
-                .refs
-                .iter()
-                .any(|(_, sym)| imports.iter().any(|i| i.symbol == *sym && i.lazy)),
-            slot: slot.is_some(),
-            parts: pieces.len(),
-        });
-    }
-    out.islands.sort_by_key(|i| i.start);
-    let body = apply_edits(source, Span::new(0, source.len() as u32), &edits);
-    let body = prune_imports(&body, st, &imports);
-    // Extracted virtual modules bypass the file transform that supplies
-    // the server runtime's built-in tags.
-    let mut prelude = String::new();
-    if server {
-        // Server bundles give @krate/runtime the `Icon` that has the icons.
-        let (icon, tags): (Vec<_>, Vec<_>) = krate_jseval::implicit_jsx_tags(&semantic)
-            .into_iter()
-            .partition(|t| *t == "Icon");
-        for (tags, from) in [(tags, "@krate/runtime/server"), (icon, "@krate/runtime")] {
-            if !tags.is_empty() {
-                prelude.push_str(&format!(
-                    "import {{ {} }} from \"{from}\";\n",
-                    tags.join(", ")
-                ));
-            }
-        }
-    }
-    out.code = Some(format!("{prelude}{ISLAND_IMPORT}{body}"));
-    out
+        out.code = Some(format!("{prelude}{ISLAND_IMPORT}{body}"));
+        out
     })
 }
 

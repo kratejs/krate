@@ -75,6 +75,8 @@ pub struct NativeFlags {
     pub out: String,
     pub shell: String,
     pub layout: String,
+    /// Every `--target`, which a release can have several of.
+    pub targets: Vec<String>,
     pub release: bool,
     /// `init --go`.
     pub go: bool,
@@ -168,7 +170,10 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--config" => flags.config_path = val,
                 "--mode" => flags.mode = val,
                 "--out-dir" => flags.out_dir = val,
-                "--target" => flags.target = val,
+                "--target" => {
+                    flags.native.targets.extend(comma_list(&val));
+                    flags.target = val;
+                }
                 "--report" => flags.report = val,
                 "--token" => flags.token = val,
                 "--root" => flags.roots.push(val),

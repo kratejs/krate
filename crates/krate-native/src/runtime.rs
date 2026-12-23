@@ -1,5 +1,7 @@
 //! The commands that run host code and workers outside of the shell.
 
+use crate::app::Target;
+
 /// The script, as the shell knows it.
 const ENTRY: &str = "{entry}";
 /// The directory of the sockets of the shell.
@@ -26,6 +28,20 @@ pub fn command(runtime: &str, permissions: &[String], inspect: Option<&str>) -> 
     }
     words.push(ENTRY.into());
     words
+}
+
+/// The flags of a Deno host in one program. It is compiled before anybody knows
+/// its socket, so the ways to the shell are open wider: any file, and the
+/// network where sockets count as that.
+pub fn deno_flags_of_a_program(permissions: &[String], target: &Target) -> Vec<String> {
+    let flags = deno_flags(permissions).into_iter();
+    flags
+        .map(|flag| match flag.split_once('=') {
+            Some(("--allow-net", _)) if target.os == "windows" => "--allow-net=127.0.0.1".into(),
+            Some((name, _)) => name.into(),
+            None => flag,
+        })
+        .collect()
 }
 
 /// What Deno lets the script do. The permissions that are not here belong to
@@ -77,6 +93,18 @@ mod tests {
             "deno run --no-prompt --allow-env --allow-read --allow-write --allow-net --allow-sys {entry}"
         );
         assert!(line("deno", &["fs:read"], None).contains("--allow-read --allow-write={sockdir}"));
+    }
+
+    #[test]
+    fn a_program_of_deno_has_no_socket_yet() {
+        let flags = |permissions: &[String], target| {
+            let target = Target::parse(target).expect("a target");
+            deno_flags_of_a_program(permissions, &target).join(" ")
+        };
+        let least = "--no-prompt --allow-env --allow-read --allow-write --allow-net";
+        assert_eq!(flags(&[], "linux/amd64"), least);
+        assert_eq!(flags(&[], "windows/amd64"), format!("{least}=127.0.0.1"));
+        assert_eq!(flags(&["net".into()], "windows/amd64"), least);
     }
 
     #[test]

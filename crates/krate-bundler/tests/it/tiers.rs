@@ -15,15 +15,12 @@ use crate::common::*;
 use krate_bundler::{AppConfig, Tier};
 
 fn oracle(name: &str) -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("packages/react-oracle/node_modules")
-        .join(name))
+    krate_diag::paths::canonicalize(repo().join("packages/react-oracle/node_modules").join(name))
         .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
 }
 
 fn preact() -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("examples/node_modules/preact"))
+    krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact"))
         .expect("preact in examples/node_modules (pnpm install)")
 }
 

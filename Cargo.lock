@@ -2449,6 +2449,8 @@ dependencies = [
 name = "krate-native"
 version = "0.6.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
  "image",
  "krate-build",
  "krate-bundler",
@@ -2457,6 +2459,7 @@ dependencies = [
  "krate-diag",
  "krate-frontend",
  "krate-jseval",
+ "krate-native-embed",
  "krate-native-proto",
  "oxc_allocator",
  "oxc_ast",
@@ -2467,9 +2470,22 @@ dependencies = [
  "oxc_syntax",
  "rayon",
  "regex",
+ "ring",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "krate-native-embed"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+ "ring",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -2607,6 +2623,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "krate-diag",
+ "krate-native-embed",
  "krate-native-platform",
  "krate-native-proto",
  "krate-native-update",

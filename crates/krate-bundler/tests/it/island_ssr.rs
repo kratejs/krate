@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use crate::common::*;
 
 fn preact() -> PathBuf {
-    krate_diag::paths::canonicalize(repo()
-        .join("examples/node_modules/preact"))
+    krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact"))
         .expect("preact in examples/node_modules (pnpm install)")
 }
 

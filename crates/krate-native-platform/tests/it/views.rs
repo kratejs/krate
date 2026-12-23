@@ -179,10 +179,20 @@ impl Test {
             .expect("valid");
         self.size(first, "innerWidth", 200).await;
         self.size(side, "innerHeight", 40).await;
-        let Layout::Split(split) = self.layout(w).await else {
-            panic!("the window is split")
-        };
-        assert!((0.29..0.34).contains(&split.ratio), "{}", split.ratio);
+        // The toolkit may still be about to move the divider that the page has
+        // seen move.
+        let mut ratio = 0.0;
+        for _ in 0..100 {
+            let Layout::Split(split) = self.layout(w).await else {
+                panic!("the window is split")
+            };
+            ratio = split.ratio;
+            if (0.29..0.34).contains(&ratio) {
+                break;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+        assert!((0.29..0.34).contains(&ratio), "{ratio}");
         let refused = self
             .on_main(move |d| d.set_layout(w, Layout::pane(first)))
             .await;

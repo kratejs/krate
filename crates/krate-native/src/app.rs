@@ -12,7 +12,7 @@
 mod icon;
 pub(crate) mod manifest;
 pub mod shell;
-mod workers;
+pub(crate) mod workers;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,9 @@ pub struct Build {
     pub out: PathBuf,
     pub target: Target,
     pub verbose: bool,
+    /// Leaves out the programs that are compiled for a target: the Go host and
+    /// the workers. A release makes them for each.
+    pub pages_only: bool,
     /// Set by `krate native dev` and `test`.
     pub develop: Option<Develop>,
 }
@@ -201,7 +204,10 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         app: &app,
         code: &code,
         uses: &uses,
-        go: manifest::GoBinary::default(),
+        go: manifest::GoBinary {
+            kept: options.pages_only,
+            ..manifest::GoBinary::default()
+        },
         notes: Vec::new(),
         warnings,
     };
@@ -256,10 +262,10 @@ fn fail(errors: Vec<Diagnostic>) -> Result<(), Vec<Diagnostic>> {
 }
 
 /// How a Go host is compiled in a build.
-fn purpose(build: &Build) -> Purpose {
+fn purpose(build: &Build) -> Purpose<'_> {
     match &build.develop {
         Some(d) if d.debug_go => Purpose::Debug,
         Some(_) => Purpose::Develop,
-        None => Purpose::Release,
+        None => Purpose::Release(None),
     }
 }

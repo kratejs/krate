@@ -3,6 +3,7 @@
 mod build;
 mod dev;
 mod init;
+mod release;
 mod test;
 
 use std::process::ExitCode;
@@ -21,12 +22,15 @@ Commands:
   init       Create a native app in a directory (--go adds Go host code)
   dev        Run the app with hot reload (--browser serves it on a loopback port)
   build      Build the app directory (dist-native/app) that the shell runs, and with the shell
-             of this machine a runnable dist-native/<os>-<arch>/<name> with app/ next to it
+             of this machine a runnable dist-native/<os>-<arch>/<name> with app/ next to it;
+             with --release one executable for each target, with the app inside
   test       Build the app and run its *.native.test.ts files against the real shell
 
 Build flags:
+  --release        One executable: dist-native/<os>-<arch>/<name>, and dist-native/report.json
+  --layout executable   The same as --release
   --out <dir>      Output directory (default dist-native); the app is <dir>/app
-  --target <o/a>   Platform of the Go host and the shell, for example linux/arm64
+  --target <o/a>   Platform to build for, for example linux/arm64; with --release several, with commas
   --shell <path>   Shell binary (default: $KRATE_SHELL, or the krate-shell next to the krate executable)
 
 Dev flags:

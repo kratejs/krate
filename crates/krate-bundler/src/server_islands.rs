@@ -398,8 +398,11 @@ pub(crate) fn analyze(
                 slot: false,
                 parts: 0,
             };
-            out.client_page_props = named_props(m)
-                .map(|p| p.into_iter().filter(|n| !page.is_error_page() || !is_reset(n)).collect());
+            out.client_page_props = named_props(m).map(|p| {
+                p.into_iter()
+                    .filter(|n| !page.is_error_page() || !is_reset(n))
+                    .collect()
+            });
             if tier == Tier::Krate {
                 let compiled = compiler.compile(&island_module_path(&island), &island.source);
                 diagnostics.extend(compiled.diagnostics.iter().cloned());

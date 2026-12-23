@@ -2109,13 +2109,15 @@ fn compile_page_in<'a>(
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
-        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props, page.handlers()) {
-            Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
-            Err(d) => {
-                diagnostics.push(*d);
-                None
+        (Some(props), Some(_)) => {
+            match crate::params::props_wrapper(&page.source, props, page.handlers()) {
+                Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
+                Err(d) => {
+                    diagnostics.push(*d);
+                    None
+                }
             }
-        },
+        }
         _ => None,
     };
     if let Some(c) = cache.as_deref_mut() {

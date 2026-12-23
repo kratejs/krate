@@ -121,7 +121,7 @@ pub fn app(manifest: &str) -> tempfile::TempDir {
     dir
 }
 
-fn get(url: &str, headers: &str) -> String {
+pub fn get(url: &str, headers: &str) -> String {
     let rest = url.strip_prefix("http://").expect("http");
     let (host, path) = rest.split_at(rest.find('/').expect("a path"));
     let mut s = TcpStream::connect(host).expect("connects");

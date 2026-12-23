@@ -92,7 +92,9 @@ impl Making<'_> {
         let needs = self.permissions(&mut m, needs)?;
         self.host(&mut m)
             .map_err(|e| io_error("writing the host code", &e))?;
-        m.workers = workers::write(self.project, self.native, self.build, bundler, self.app)?;
+        if !self.build.pages_only {
+            m.workers = workers::write(self.project, self.native, self.build, bundler, self.app)?;
+        }
         self.extensions(&mut m)?;
         self.automation(&mut m);
         m.updater = self.native.updater.as_ref().map(|u| UpdaterSpec {
@@ -285,7 +287,7 @@ impl Making<'_> {
             }
             let at = inspect.next().map(|a| &**a);
             let command = runtime::command(&g.runtime, &self.native.permissions, at);
-            if crate::go::program(&command[0]).is_none() {
+            if !self.build.pages_only && crate::go::program(&command[0]).is_none() {
                 self.notes.push(format!("{} is not on PATH: this app directory needs it to start its host code (a release build bundles the runtime)", command[0]));
             }
             m.host_children.push(HostChildSpec {
@@ -340,6 +342,7 @@ impl Making<'_> {
         let binary = format!("gohost/{}", self.build.target.program(&self.go.name));
         m.go_host = Some(GoHostSpec {
             binary: binary.clone(),
+            sha256: String::new(),
             // Without those that have run already.
             funcs: owned(host.served()),
             streams: owned(host.ids(Kind::Stream)),

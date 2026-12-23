@@ -1,7 +1,6 @@
 //! What the Web API modules in `js/webapi` need from Rust: URL parsing,
 //! digests, random numbers, multipart bodies and HTTP.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use ring::{digest, hmac, pbkdf2};
@@ -263,38 +262,6 @@ const MAX_REDIRECTS: u32 = 20;
 /// The largest response body a host fetch keeps in memory.
 const MAX_RESPONSE: u64 = 1 << 30;
 
-/// HTTP for the whole shell, with the certificates the system trusts.
-// The provider is ring, as everywhere in Krate; the newer one needs a C
-// compiler and an assembler for the target.
-#[allow(deprecated)]
-pub fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let certs: Vec<_> = rustls_native_certs::load_native_certs()
-            .certs
-            .iter()
-            .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
-            .collect();
-        let roots = if certs.is_empty() {
-            ureq::tls::RootCerts::WebPki
-        } else {
-            ureq::tls::RootCerts::Specific(std::sync::Arc::new(certs))
-        };
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .root_certs(roots)
-            .build();
-        ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .build()
-            .new_agent()
-    })
-}
-
 #[derive(Deserialize)]
 struct FetchRequest {
     url: String,
@@ -332,7 +299,7 @@ pub fn fetch(payload: &str, body: Vec<u8>) -> Result<(String, Vec<u8>), String> 
     macro_rules! send {
         ($body:expr) => {{
             let request = request.body($body).map_err(built)?;
-            let request = agent()
+            let request = crate::net::agent()
                 .configure_request(request)
                 .timeout_global(Some(FETCH_TIMEOUT))
                 .max_redirects(follow)
@@ -340,7 +307,7 @@ pub fn fetch(payload: &str, body: Vec<u8>) -> Result<(String, Vec<u8>), String> 
                 .save_redirect_history(true)
                 .allow_non_standard_methods(true)
                 .build();
-            agent().run(request).map_err(failed)?
+            crate::net::agent().run(request).map_err(failed)?
         }};
     }
     let mut response = if bodiless { send!(()) } else { send!(body) };

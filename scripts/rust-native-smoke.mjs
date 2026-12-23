@@ -13,7 +13,7 @@
  * app.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -184,6 +184,54 @@ async function develop() {
   }
 }
 
+/** One call of a host function, in the frames of the client. */
+async function call(origin, cookie, fn, args) {
+  const json = Buffer.from(JSON.stringify({ calls: [{ id: 1, fn, args }] }));
+  const body = Buffer.alloc(json.length + 6);
+  body.writeUInt32BE(json.length);
+  json.copy(body, 4);
+  const headers = { cookie, origin, 'content-type': 'application/x-krate-frames' };
+  return (await fetch(`${origin}/__krate/call`, { method: 'POST', headers, body })).text();
+}
+
+/** One file with everything, moved to where nothing of the project is. */
+async function release() {
+  const built = run(krate, ['native', 'build', app, '--release'], top);
+  if (!check(built.ok, 'build --release', built.out)) return;
+  const report = JSON.parse(read('dist-native/report.json'));
+  const [target] = report.targets;
+  if (!check(report.layout === 'executable' && target?.size > 1e6 && !target.host, 'report.json', JSON.stringify(report))) return;
+  const program = join(top, `release é${windows ? '.exe' : ''}`);
+  copyFileSync(file(`dist-native/${target.binary}`), program);
+  if (process.platform === 'darwin') {
+    const signed = run('codesign', ['--verify', '--strict', program], top);
+    check(signed.ok, 'the signature of the linker', signed.out);
+  }
+  const version = run(program, ['--version'], top);
+  check(version.out.trim() === 'My App 0.1.0', '--version of the app', version.out);
+  const started = spawn(program, ['--browser'], { cwd: top, env });
+  let out = '';
+  for (const s of [started.stdout, started.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
+  try {
+    const url = () => /url (http:\S+)/.exec(out)?.[1];
+    for (let n = 0; n < 600 && !(url() && /^ready$/m.test(out)) && started.exitCode === null; n++) await sleep(50);
+    if (!check(url(), 'the program starts', out)) return;
+    const first = await fetch(url(), { redirect: 'manual' });
+    const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const { origin } = new URL(url());
+    const html = await (await fetch(`${origin}/`, { headers: { cookie, accept: 'text/html' } })).text();
+    check(html.includes('<h1>My App</h1>'), 'a page out of the program', html);
+    const { gohost } = JSON.parse(read('.krate/native/release/stage/app/app.json'));
+    if (go) {
+      const fn = gohost.funcs.find((f) => f.endsWith('.Add'));
+      const answer = await call(origin, cookie, fn, ['from a release']);
+      check(answer.includes('from a release'), 'a call of the Go host in the program', `${fn}: ${answer}\n${out}`);
+    }
+  } finally {
+    started.kill();
+  }
+}
+
 function test() {
   const tested = run(krate, ['native', 'test', app], top);
   check(tested.ok, 'test in a real window', tested.out);
@@ -192,6 +240,7 @@ function test() {
 try {
   if (create()) {
     build();
+    await release();
     await develop();
     if (process.env.KRATE_NATIVE_GUI === '1') test();
   }

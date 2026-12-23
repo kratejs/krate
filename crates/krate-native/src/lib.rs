@@ -11,11 +11,14 @@ pub mod features;
 pub mod go;
 pub mod host;
 pub mod lean;
+pub mod package;
 pub mod placement;
 pub mod project;
+pub mod release;
 mod runtime;
 pub mod scaffold;
 mod sites;
+mod step;
 pub mod target;
 pub mod testing;
 

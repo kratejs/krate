@@ -4,7 +4,6 @@
 //! `krate` carries a small Go program as source (`gobind/`), which is built once
 //! with the user's own toolchain and tells what the UI can call.
 
-mod step;
 mod toolchain;
 
 use std::collections::BTreeMap;
@@ -14,8 +13,6 @@ use std::process::Command;
 use krate_diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
-use self::step::Step;
-pub(crate) use self::step::program;
 pub use self::toolchain::{Go, need_go};
 use crate::app::Target;
 use crate::host::bake::{self, Table};
@@ -24,6 +21,8 @@ use crate::host::{
     specifier,
 };
 use crate::project::Project;
+pub(crate) use crate::step::program;
+use crate::step::{self, Step};
 
 /// The Go module of the native host, which the generated code imports.
 pub const NATIVE_MODULE: &str = "github.com/kratejs/krate/packages/native";
@@ -83,6 +82,8 @@ pub struct Module {
 pub struct GoHost {
     pub glue: Vec<Glue>,
     pub modules: Vec<Module>,
+    /// The areas of the SDK it imports.
+    pub areas: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -119,6 +120,7 @@ impl<'r> Import<'r> {
 struct Response {
     glue: Vec<Glue>,
     modules: Vec<Module>,
+    areas: Vec<String>,
     diagnostics: Vec<Problem>,
 }
 
@@ -237,13 +239,13 @@ pub fn connect(
 
 /// What a Go host is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
+pub enum Purpose<'p> {
     /// With what a stack trace needs.
     Develop,
     /// For a debugger: not optimised, and with the real paths of the files.
     Debug,
-    /// Without symbols.
-    Release,
+    /// Without symbols, and with a profile of how the app is used when there is one.
+    Release(Option<&'p Path>),
 }
 
 impl Go {
@@ -334,6 +336,7 @@ impl Go {
             return Ok(GoHost {
                 glue: answer.glue,
                 modules: answer.modules,
+                areas: answer.areas,
             });
         }
         let all = answer.diagnostics.into_iter().map(|p| {
@@ -482,7 +485,7 @@ impl Go {
         out: &Path,
         to: &Path,
         target: &Target,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
     ) -> Result<(), Vec<Diagnostic>> {
         let (os, arch) = (&*target.os, &*target.arch);
         let dir = out.join("gohost");
@@ -496,8 +499,13 @@ impl Go {
         match purpose {
             Purpose::Develop => build.arg("-trimpath"),
             Purpose::Debug => build.arg("-gcflags=all=-N -l"),
-            Purpose::Release => build.args(["-trimpath", "-ldflags=-s -w"]),
+            Purpose::Release(_) => build.args(["-trimpath", "-ldflags=-s -w"]),
         };
+        if let Purpose::Release(Some(profile)) = purpose {
+            let mut flag = std::ffi::OsString::from("-pgo=");
+            flag.push(profile);
+            build.arg(flag);
+        }
         build.arg("-o").arg(to).arg(package(&self.root, &dir));
         build.env("GOOS", os).env("GOARCH", arch);
         if (os, arch) != (&*self.os, &*self.arch) {
@@ -688,7 +696,7 @@ mod tests {
                 glue("app/.krate/native/glue/a"),
                 glue("app/.krate/native/glue/b"),
             ],
-            modules: Vec::new(),
+            ..GoHost::default()
         };
         let main = host.main();
         assert!(

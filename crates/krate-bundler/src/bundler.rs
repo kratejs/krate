@@ -122,12 +122,21 @@ pub struct BundleRequest {
     pub script: Option<ScriptOptions>,
 }
 
+/// What a script is to its runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScriptForm {
+    #[default]
+    Module,
+    /// One call of a function, which leaves nothing in the global scope.
+    Enclosed,
+    /// The script of a Node program in one file, which is not a module.
+    CommonJs,
+}
+
 /// What only a bundle for a JavaScript runtime of its own needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptOptions {
-    /// One call of a function, which leaves nothing in the global scope, and
-    /// not an ES module.
-    pub enclosed: bool,
+    pub form: ScriptForm,
     /// The version of the language, as `es2020`.
     pub target: String,
     /// The conditions of package exports, in place of the platform's.

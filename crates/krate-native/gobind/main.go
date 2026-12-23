@@ -23,6 +23,7 @@ type request struct {
 type response struct {
 	Glue        []Glue       `json:"glue,omitempty"`
 	Modules     []Module     `json:"modules,omitempty"`
+	Areas       []string     `json:"areas,omitempty"`
 	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
 }
 
@@ -74,7 +75,7 @@ func answer() error {
 	}
 	out := response{Diagnostics: diags}
 	if res != nil {
-		out.Glue, out.Modules = res.Glue, res.Modules
+		out.Glue, out.Modules, out.Areas = res.Glue, res.Modules, res.Areas
 	}
 	return json.NewEncoder(os.Stdout).Encode(out)
 }

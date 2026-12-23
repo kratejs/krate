@@ -11,6 +11,7 @@ use krate_diag::paths::canonicalize;
 use krate_native_proto::manifest::{MANIFEST_FILE, Manifest};
 use serde::Serialize;
 
+use crate::files::AppFiles;
 use crate::scheme::Upstream;
 use crate::shell::{Backends, Mode, RunOptions, log, run};
 
@@ -22,6 +23,7 @@ const USAGE: &str =
   --addr      browser-mode listen address (default 127.0.0.1:0)
   --dev       developer tools, stack traces, and control commands on stdin
   --pages     with --dev, the dev server that builds the pages of the app
+  --version   print the name and version of the app, or of a shell without one
   --doctor    print a JSON report of the system webview and display, then exit
 ";
 
@@ -32,6 +34,7 @@ struct Args {
     dev: bool,
     pages: Option<Upstream>,
     doctor: bool,
+    version: bool,
     /// The app directory, when the first argument is one.
     app: Option<PathBuf>,
 }
@@ -45,6 +48,7 @@ fn parse(args: &[OsString]) -> Result<Option<Args>, String> {
         dev: false,
         pages: None,
         doctor: false,
+        version: false,
         app: None,
     };
     // Older macOS versions add "-psn_<n>_<n>" when Finder starts an app.
@@ -74,6 +78,7 @@ fn parse(args: &[OsString]) -> Result<Option<Args>, String> {
             "browser" => out.browser = switch(value)?,
             "dev" => out.dev = switch(value)?,
             "doctor" => out.doctor = switch(value)?,
+            "version" => out.version = switch(value)?,
             "addr" => {
                 let next = || args.next().map(|a| a.to_string_lossy().into_owned());
                 out.addr = value.or_else(next).ok_or("--addr needs a value")?;
@@ -119,7 +124,7 @@ fn check_launch(exe: &Path, app: Option<&Path>, dev: bool) -> Result<(), String>
     if !is_app_dir(&own) {
         return Ok(());
     }
-    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    let name = name_of(exe);
     if let Some(app) = app
         && !matches!((canonicalize(app), canonicalize(&own)), (Ok(a), Ok(b)) if a == b)
     {
@@ -130,15 +135,44 @@ fn check_launch(exe: &Path, app: Option<&Path>, dev: bool) -> Result<(), String>
         ));
     }
     if dev {
-        let json = std::fs::read(own.join(MANIFEST_FILE)).map_err(|e| e.to_string())?;
-        let manifest = Manifest::parse(&json, MANIFEST_FILE, &Arc::default())?;
-        if !manifest.debug {
-            return Err(format!(
-                "--dev is not available in a distributed app: it would let whoever starts {name} run script in its pages. Use krate native dev, run krate-shell --dev with the app directory, or build with native.debug"
-            ));
-        }
+        check_dev(&AppFiles::Dir(own), &name)?;
     }
     Ok(())
+}
+
+fn name_of(exe: &Path) -> std::borrow::Cow<'_, str> {
+    exe.file_name().unwrap_or_default().to_string_lossy()
+}
+
+fn manifest_of(files: &AppFiles) -> Result<Manifest, String> {
+    let json = files.read(MANIFEST_FILE).map_err(|e| e.to_string())?;
+    Manifest::parse(&json, MANIFEST_FILE, &Arc::default())
+}
+
+/// Refuses `--dev` for an app that people have.
+fn check_dev(files: &AppFiles, name: &str) -> Result<(), String> {
+    if manifest_of(files)?.debug {
+        return Ok(());
+    }
+    Err(format!(
+        "--dev is not available in a distributed app: it would let whoever starts {name} run script in its pages. Use krate native dev, run krate-shell --dev with the app directory, or build with native.debug"
+    ))
+}
+
+/// The files of the app to run. A program with an app in it runs that one and
+/// no other, for the reasons of [`check_launch`]; a directory in the arguments
+/// is then something the app may open.
+fn find_app(exe: &Path, args: &mut Args) -> Result<AppFiles, String> {
+    if let Some(files) = AppFiles::own() {
+        let files = files?;
+        if args.dev {
+            check_dev(&files, &name_of(exe))?;
+        }
+        return Ok(files);
+    }
+    check_launch(exe, args.app.as_deref(), args.dev)?;
+    let dir = args.app.take().unwrap_or_else(|| own_app_dir(exe));
+    Ok(AppFiles::Dir(dir))
 }
 
 /// Writes one protocol line. A closed stdout is not our problem.
@@ -171,7 +205,7 @@ fn print_doctor(backends: Backends) -> Result<(), String> {
 /// The whole `main` of the binary, with what it has to draw pages next to the
 /// webview of the system. Must be called on the main thread.
 pub fn main(args: Vec<OsString>, backends: Backends) -> ExitCode {
-    let args = match parse(&args) {
+    let mut args = match parse(&args) {
         Ok(Some(args)) => args,
         Ok(None) => {
             eprint!("{USAGE}");
@@ -193,11 +227,19 @@ pub fn main(args: Vec<OsString>, backends: Backends) -> ExitCode {
         Ok(exe) => canonicalize(&exe).unwrap_or(exe),
         Err(e) => return fail(1, format!("finding the executable: {e}")),
     };
-    if let Err(e) = check_launch(&exe, args.app.as_deref(), args.dev) {
-        return fail(2, e);
+    let files = match find_app(&exe, &mut args) {
+        Ok(files) => files,
+        Err(e) => return fail(2, e),
+    };
+    if args.version {
+        let app = manifest_of(&files).map(|m| format!("{} {}", m.product_name, m.version));
+        print_line(
+            &app.unwrap_or_else(|_| concat!("krate-shell ", env!("CARGO_PKG_VERSION")).into()),
+        );
+        return ExitCode::SUCCESS;
     }
     let result = run(RunOptions {
-        app_dir: args.app.unwrap_or_else(|| own_app_dir(&exe)),
+        files,
         mode: if args.browser {
             Mode::Browser(args.addr)
         } else {

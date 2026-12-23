@@ -28,9 +28,17 @@ fn controllers(scope: &Scope, token: &str) -> String {
         let name = if scope.form_name.is_empty() {
             format!("{{{token}+{:?}}}", scope.control_name("", opt))
         } else {
-            format!("{{{}}} value={{{}}}", js_string(&scope.form_name), js_string(opt))
+            format!(
+                "{{{}}} value={{{}}}",
+                js_string(&scope.form_name),
+                js_string(opt)
+            )
         };
-        let disabled = if scope.is_disabled(opt) { " disabled" } else { "" };
+        let disabled = if scope.is_disabled(opt) {
+            " disabled"
+        } else {
+            ""
+        };
         html.push_str(&format!(r#"<input class="krc-h {class}" type="{kind}" name={name} id={{{token}+{id:?}}}{checked}{disabled}/>"#));
     }
     html
@@ -215,8 +223,10 @@ impl Markup<'_> {
                     node
                 }
             };
-            self.edits
-                .push((el.span, keep_lines(el.span.source_text(self.source), replacement)));
+            self.edits.push((
+                el.span,
+                keep_lines(el.span.source_text(self.source), replacement),
+            ));
         } else {
             self.children(&el.children, stack);
         }
@@ -806,14 +816,18 @@ pub fn lower_mode(
                     markup.edits.insert(0, (Span::empty(open.span.end), inputs));
                 } else {
                     // First: an edit replacing the root starts at the same offset.
-                    markup.edits.insert(0, (Span::empty(root.span.start), anchor));
+                    markup
+                        .edits
+                        .insert(0, (Span::empty(root.span.start), anchor));
                     markup
                         .edits
                         .push((Span::empty(root.span.end), "</div>".into()));
                 }
             }
             (Render::Single(_), Some(root)) => {
-                markup.edits.insert(0, (Span::empty(root.span().start), anchor));
+                markup
+                    .edits
+                    .insert(0, (Span::empty(root.span().start), anchor));
                 markup
                     .edits
                     .push((Span::empty(root.span().end), "</div>".into()));
@@ -827,15 +841,18 @@ pub fn lower_mode(
                 for r in all {
                     match r.argument.as_ref().map(Expression::without_parentheses) {
                         Some(e @ (Expression::JSXElement(_) | Expression::JSXFragment(_))) => {
-                            markup.edits.insert(0, (Span::empty(e.span().start), anchor.clone()));
-                            markup.edits.push((Span::empty(e.span().end), "</div>".into()));
+                            markup
+                                .edits
+                                .insert(0, (Span::empty(e.span().start), anchor.clone()));
+                            markup
+                                .edits
+                                .push((Span::empty(e.span().end), "</div>".into()));
                         }
                         Some(e) => {
                             let e = e.span();
-                            markup.edits.push((
-                                e,
-                                format!("{anchor}{{{}}}</div>", e.source_text(source)),
-                            ));
+                            markup
+                                .edits
+                                .push((e, format!("{anchor}{{{}}}</div>", e.source_text(source))));
                         }
                         None => markup.edits.push((
                             Span::new(r.span.start, r.span.end),
@@ -923,7 +940,11 @@ export function Plan() {
         assert!(text.contains(r#"name={"plan"} value={"free"}"#), "{text}");
         assert!(text.contains(r#"name={"plan"} value={"pro"}"#), "{text}");
         assert_eq!(text.matches(" disabled/>").count(), 1, "{text}");
-        assert_eq!(text.matches(r#" aria-disabled="true""#).count(), 1, "{text}");
+        assert_eq!(
+            text.matches(r#" aria-disabled="true""#).count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]
@@ -1057,12 +1078,18 @@ export function Multi(props: { children?: any }) {
         );
         assert_eq!(got[0].2, 6);
         assert_eq!(got[1].0, "Arrow");
-        assert!(got[1].1.starts_with("createCSS* in Arrow:11: "), "{}", got[1].1);
+        assert!(
+            got[1].1.starts_with("createCSS* in Arrow:11: "),
+            "{}",
+            got[1].1
+        );
         // An anonymous default export is named after its file, as in Go;
         // krate-ir knows it as "".
         assert_eq!(got[2].0, "");
         assert!(
-            got[2].1.starts_with("createCSS* in Index:15: component return value must be JSX."),
+            got[2]
+                .1
+                .starts_with("createCSS* in Index:15: component return value must be JSX."),
             "{}",
             got[2].1
         );
@@ -1099,7 +1126,9 @@ export default function Page() {{
             );
             let got = messages("p.tsx", &handle);
             assert_eq!(got.len(), 1, "{extra}: {got:#?}");
-            assert!(got[0].1.starts_with(&format!("{extra} on a CSS trigger at line 5 would be dropped")));
+            assert!(got[0].1.starts_with(&format!(
+                "{extra} on a CSS trigger at line 5 would be dropped"
+            )));
         }
     }
 
@@ -1135,12 +1164,18 @@ const Guard = memo(function Guard(props: { hide?: boolean }) {
 export default function P() { return <main><Good /><Frag /><Guard /></main>; }"#;
         let (text, css) = lower("page.tsx", src).expect("lowered");
         assert!(!text.contains("createCSSToggle(false)"), "{text}");
-        assert!(!text.contains("showIf") && !text.contains("onClick"), "{text}");
+        assert!(
+            !text.contains("showIf") && !text.contains("onClick"),
+            "{text}"
+        );
         assert_eq!(text.matches("<label").count(), 3, "{text}");
         // The fragment and the guarded component render in an anchor; the
         // guard's null branch gets one too (Go wraps the whole conditional).
         assert_eq!(text.matches("display:\"contents\"").count(), 3, "{text}");
-        assert!(text.contains("if (props.hide) return <div style="), "{text}");
+        assert!(
+            text.contains("if (props.hide) return <div style="),
+            "{text}"
+        );
         assert_eq!(css.matches(":has(").count() > 0, true);
         // Every line keeps its number.
         assert_eq!(

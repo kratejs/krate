@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use krate_bundler::{
-    BundleRequest, Bundler, EntryPoint, Platform, ResolveHook, ScriptOptions, SourceTransform,
+    BundleRequest, Bundler, EntryPoint, Platform, ResolveHook, ScriptForm, ScriptOptions,
+    SourceTransform,
 };
 use krate_diag::Diagnostic;
 use krate_frontend::Resolver;
@@ -27,7 +28,8 @@ const CHILD_SOURCE: &str = include_str!("../../../../packages/native/hostchild/h
 
 /// Packages written for CommonJS ask for the built-in modules of Node with
 /// `require`, which an ES module does not have.
-const CHILD_BANNER: &str = "import { createRequire as __krateCreateRequire } from \"node:module\";
+pub const CHILD_BANNER: &str =
+    "import { createRequire as __krateCreateRequire } from \"node:module\";
 const require = __krateCreateRequire(import.meta.url);";
 
 /// Decorators such as `@host` are no syntax of any runtime.
@@ -134,7 +136,11 @@ impl Bundles<'_> {
             _ => &["node", "import", "default"],
         };
         request.script = Some(ScriptOptions {
-            enclosed: !child,
+            form: if child {
+                ScriptForm::Module
+            } else {
+                ScriptForm::Enclosed
+            },
             target: if child { "es2022" } else { "es2020" }.into(),
             conditions: conditions.iter().map(|c| (*c).to_owned()).collect(),
             main_fields: (!child).then(|| vec!["module".into(), "main".into()]),

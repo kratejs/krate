@@ -120,6 +120,15 @@ impl Needs {
         kept.map(|p| (*p).clone()).collect()
     }
 
+    /// The places that need a permission, or one that it implies.
+    pub fn sites(&self, permission: &str) -> Vec<&Site> {
+        let own = self.0.get(permission).into_iter().flatten();
+        let list = [permission.to_owned()];
+        let implied = self.0.iter();
+        let implied = implied.filter(|(o, _)| *o != permission && covers(&list, o));
+        own.chain(implied.flat_map(|(_, s)| s)).collect()
+    }
+
     /// The uses that the list of the config does not allow. An app without a
     /// list allows what it uses.
     pub fn refused(&self, allowed: &[String]) -> Vec<Diagnostic> {
@@ -156,10 +165,7 @@ impl Needs {
         for p in &permissions {
             let _ = writeln!(out, "  {p}");
             // With the places of what it implies, which has no line of its own.
-            let own = std::slice::from_ref(p);
-            let implied = self.0.iter().filter(|(o, _)| *o != p && covers(own, o));
-            let own = self.0.get(p).into_iter().flatten();
-            let sites: Vec<&Site> = own.chain(implied.flat_map(|(_, s)| s)).collect();
+            let sites = self.sites(p);
             for s in sites.iter().take(SHOWN) {
                 let _ = writeln!(out, "    {}:{}  {}", s.file, s.line, s.symbol);
             }

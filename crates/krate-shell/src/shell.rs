@@ -1,6 +1,6 @@
 //! Loads an app directory and runs it in windows or in a browser.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -20,17 +20,17 @@ use crate::browser::Browser;
 use crate::chrome;
 use crate::control::{Control, read_commands};
 use crate::devtools::{DevTools, HMR};
+use crate::files::AppFiles;
 use crate::hosts::Hosts;
 use crate::inject::{self, inject};
 use crate::memory;
 use crate::query::Queries;
 use crate::registry::{Registration, Registry};
 use crate::reports::{self, Reports};
-use crate::scheme::{self, DirAssets, Server, Upstream};
+use crate::scheme::{self, Server, Upstream};
 use crate::sdk::app::{self, AppArea, Capabilities};
 use crate::sdk::badge::BadgeArea;
 use crate::sdk::crash::CrashArea;
-use crate::sdk::db::Database;
 use crate::sdk::desk::Desk;
 use crate::sdk::dirs::{AppDirs, AppInfo};
 use crate::sdk::extension::ExtensionArea;
@@ -61,7 +61,7 @@ pub enum Mode {
 }
 
 pub struct RunOptions {
-    pub app_dir: PathBuf,
+    pub files: AppFiles,
     pub mode: Mode,
     /// Developer tools, stacks in errors, and commands on stdin.
     pub dev: bool,
@@ -93,7 +93,7 @@ fn choose_backend(
         name,
         window,
         logic: m.logic.clone(),
-        app_dir: o.app_dir.clone(),
+        app_dir: o.files.dir().to_owned(),
     };
     Ok((backend, renderer))
 }
@@ -117,7 +117,7 @@ pub(crate) struct Shell {
     pub dev: Option<Arc<DevTools>>,
     server: Arc<Server>,
     pages: Option<Upstream>,
-    app_dir: PathBuf,
+    files: AppFiles,
     pub hosts: Arc<Hosts>,
     /// More elements for every page.
     scripts: String,
@@ -132,12 +132,11 @@ pub(crate) fn log(message: impl std::fmt::Display) {
 impl Shell {
     fn load(o: &RunOptions) -> Result<Arc<Self>, String> {
         let table: Arc<PermissionTable> = Arc::default();
-        let manifest = read_manifest(&o.app_dir, &table)?;
+        let manifest = read_manifest(&o.files, &table)?;
         if !manifest.plugins.is_empty() {
             log("app.json has plugins, which this shell does not run");
         }
-        let assets = o.app_dir.join(&manifest.assets);
-        if !assets.is_dir() && o.pages.is_none() {
+        if !o.files.has_dir(&manifest.assets) && o.pages.is_none() {
             return Err(format!(
                 "assets directory {:?} not found in the app",
                 manifest.assets
@@ -157,7 +156,7 @@ impl Shell {
             .register("sdk", areas)
             .map_err(|e| format!("registering the SDK: {e}"))?;
         let mut options = scheme::Options::new(registry.clone());
-        options.assets = Some(Arc::new(DirAssets::new(assets)));
+        options.assets = Some(o.files.assets(&manifest.assets));
         options.fallbacks = RouteMatcher::new(
             manifest
                 .fallbacks
@@ -175,7 +174,8 @@ impl Shell {
         let own_bar = o.mode == Mode::Window && chrome.is_some_and(|c| c.needs_script());
         let hosts = Arc::new(Hosts::new(
             registry,
-            o.app_dir.clone(),
+            o.files.clone(),
+            sdk.cache.clone(),
             o.dev,
             sdk.crash.clone(),
         ));
@@ -190,6 +190,7 @@ impl Shell {
             updater,
             workers,
             extensions,
+            cache: _,
         } = sdk;
         workers.run_with(WorkerHost {
             hosts: hosts.clone(),
@@ -211,7 +212,7 @@ impl Shell {
             queries: Queries::default(),
             server: Server::new(options),
             hosts,
-            app_dir: o.app_dir.clone(),
+            files: o.files.clone(),
             own_bar,
             scripts: if o.dev {
                 inject::DEV_ERRORS.into()
@@ -234,12 +235,13 @@ impl Shell {
     }
 
     fn current_manifest(&self) -> Result<Manifest, String> {
-        read_manifest(&self.app_dir, self.windows.permissions().table())
+        read_manifest(&self.files, self.windows.permissions().table())
     }
 }
 
 /// The parts of the SDK that the shell itself needs.
 struct Sdk {
+    cache: PathBuf,
     desk: Arc<Desk>,
     app: Arc<AppArea>,
     notify: Arc<NotifyArea>,
@@ -269,13 +271,16 @@ fn sdk_areas(
     let decisions = dirs.data.join("permissions.json");
     let media = Media::new(&info.name, m.media.as_ref(), Some(decisions));
     let desk = Desk::new(windows.clone(), Arc::new(files), media);
-    let db = Database::of_app(&dirs);
     let mut areas = sdk::permission::area(windows.permissions().clone());
     areas.extend(sdk::os::area(&info, &dirs));
     areas.extend(sdk::login::area(&info));
     areas.extend(sdk::fs::area(&desk.files));
-    areas.extend(sdk::db::area(&db));
-    areas.extend(sdk::kv::area(&db));
+    #[cfg(feature = "sqlite")]
+    {
+        let db = sdk::db::Database::of_app(&dirs);
+        areas.extend(sdk::db::area(&db));
+        areas.extend(sdk::kv::area(&db));
+    }
     areas.extend(sdk::window::area(&desk));
     areas.extend(sdk::chrome::area(&desk));
     areas.extend(sdk::dialog::area(&desk));
@@ -311,7 +316,7 @@ fn sdk_areas(
     let workers = Workers::new(&m.workers, &desk.ports);
     areas.extend(sdk::worker::area(&workers));
     areas.extend(sdk::automation::area(&desk, o.dev || m.debug));
-    let extensions = ExtensionArea::new(&desk, &o.app_dir, &m.extensions);
+    let extensions = ExtensionArea::new(&desk, o.files.dir(), &m.extensions);
     areas.extend(sdk::extension::area(&extensions));
     let mut has = Capabilities::default();
     has.add("notify", &notify, |a| async move {
@@ -335,6 +340,7 @@ fn sdk_areas(
     has.add("updater", &updater, |a| async move { a.available() });
     areas.extend(app::area(&launched, has));
     let sdk = Sdk {
+        cache: dirs.cache.clone(),
         desk,
         app: launched,
         notify,
@@ -349,9 +355,10 @@ fn sdk_areas(
     Ok((sdk, sdk::all(areas)))
 }
 
-fn read_manifest(app_dir: &Path, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
-    let path = app_dir.join(MANIFEST_FILE);
-    let json = std::fs::read(&path)
+fn read_manifest(files: &AppFiles, table: &Arc<PermissionTable>) -> Result<Manifest, String> {
+    let path = files.dir().join(MANIFEST_FILE);
+    let json = files
+        .read(MANIFEST_FILE)
         .map_err(|e| format!("reading the app manifest {}: {e}", path.display()))?;
     Manifest::parse(&json, &path.display().to_string(), table)
 }

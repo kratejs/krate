@@ -56,6 +56,21 @@ type Module struct {
 type Result struct {
 	Glue    []Glue
 	Modules []Module
+	// Areas are the areas of the SDK that the Go code imports, sorted.
+	Areas []string
+}
+
+// sdkAreas picks the areas of the SDK out of the packages a program needs.
+func sdkAreas(pkgs map[string]*listedPkg) []string {
+	var areas []string
+	for name := range pkgs {
+		area, ok := strings.CutPrefix(name, "github.com/kratejs/krate/packages/native/sdk/")
+		if ok && !strings.Contains(area, "/") {
+			areas = append(areas, area)
+		}
+	}
+	sort.Strings(areas)
+	return areas
 }
 
 var invalidPathChars = regexp.MustCompile(`[^A-Za-z0-9._~-]`)
@@ -171,7 +186,7 @@ func generate(root string, imports []Import, outDir string) (*Result, []Diagnost
 		return nil, a.diags, nil
 	}
 
-	res := &Result{}
+	res := &Result{Areas: sdkAreas(listed)}
 	byPkg := map[string][]*hostItem{}
 	pkgOrder := []string{}
 	glueDirs := map[string]string{}

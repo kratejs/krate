@@ -55,6 +55,33 @@ impl Target {
     }
 }
 
+/// What an app needs of a shell that not every app does. Shells without them
+/// are smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    /// QuickJS, for TypeScript host code in the process of the shell.
+    pub typescript: bool,
+    /// SQLite, for the areas `kv` and `db`.
+    pub sqlite: bool,
+}
+
+impl Parts {
+    pub const ALL: Self = Self {
+        typescript: true,
+        sqlite: true,
+    };
+
+    /// The name of the shell with just these parts, without its ending.
+    pub fn program(self) -> &'static str {
+        match (self.typescript, self.sqlite) {
+            (true, true) => "krate-shell",
+            (true, false) => "krate-shell-ts",
+            (false, true) => "krate-shell-db",
+            (false, false) => "krate-shell-lean",
+        }
+    }
+}
+
 /// Where a shell may be.
 #[derive(Debug, Clone, Default)]
 pub struct Lookup {
@@ -74,8 +101,14 @@ impl Lookup {
         }
     }
 
-    /// The shell for a target. A path that somebody gave has to exist.
+    /// The shell with everything for a target. A path that somebody gave has to
+    /// exist.
     pub fn find(&self, target: &Target) -> Result<PathBuf, String> {
+        self.find_with(target, Parts::ALL)
+    }
+
+    /// The smallest shell with some parts.
+    pub fn find_with(&self, target: &Target, parts: Parts) -> Result<PathBuf, String> {
         let given = |path: &Path| !path.as_os_str().is_empty() && path != "auto";
         let asked = Path::new(&self.asked);
         if given(asked) {
@@ -96,12 +129,16 @@ impl Lookup {
                 Err(format!("${VAR} names {path}, which does not exist"))
             };
         }
-        let name = target.program("krate-shell");
+        let name = target.program(Parts::ALL.program());
         // The program may be behind a link that npm made.
         let krate = self.krate.as_ref().filter(|_| *target == Target::default());
         let real = krate.map(|k| krate_diag::paths::canonicalize(k).unwrap_or_else(|_| k.clone()));
-        let beside = real.map(|k| k.with_file_name(&name));
-        beside.filter(|p| p.is_file()).ok_or_else(|| {
+        let beside = |name: &str| {
+            let path = real.as_ref()?.with_file_name(target.program(name));
+            path.is_file().then_some(path)
+        };
+        let found = beside(parts.program()).or_else(|| beside(Parts::ALL.program()));
+        found.ok_or_else(|| {
             format!(
                 "no {name} for {}/{} found. It is looked for in --shell, ${VAR} and next to the krate executable (the @krate/core-<platform> package has it there). Reinstall @krate/core, pass --shell <path>, or set {VAR}",
                 target.os, target.arch

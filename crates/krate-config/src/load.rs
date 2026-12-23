@@ -518,7 +518,8 @@ fn imported_syntax_error(config_path: &str, err: &EvalFail) -> Option<Diagnostic
             }
             continue;
         }
-        if let Some(mut d) = parse_failure(&paths::to_slash(&file), &String::from_utf8_lossy(&src)) {
+        if let Some(mut d) = parse_failure(&paths::to_slash(&file), &String::from_utf8_lossy(&src))
+        {
             d.message = format!(
                 "syntax error in {}, imported by the config: {}",
                 paths::base(&file),
