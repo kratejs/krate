@@ -71,6 +71,11 @@ try {
   assert.equal(await query("(document.getElementById('b').click(), document.getElementById('b').textContent)"), 'pressed');
   const same = async (id) => Math.abs((await width(`i${fonts.indexOf(id)}`)) - (await width(`m${fonts.indexOf(id)}`))) < 0.1;
   assert.ok(await same('monospace'), 'monospace is not');
+  if (process.platform === 'win32') {
+    const m = (name) => width(`m${fonts.indexOf(name)}`);
+    assert.notEqual(await m('system-ui'), await m('sans-serif'), 'the font of the system was not found');
+    assert.notEqual(await m('system-ui'), await m('serif'));
+  }
   if (mac) {
     const m = (name) => width(`m${fonts.indexOf(name)}`);
     const system = await m('system-ui');
@@ -83,6 +88,13 @@ try {
   if (shots) {
     mkdirSync(shots, { recursive: true });
     if (mac) spawnSync('/usr/sbin/screencapture', ['-x', join(shots, 'app.png')], { stdio: 'inherit' });
+    // Two pictures: the window takes a moment to be drawn, and the first one tells
+    // whether it was white meanwhile.
+    if (process.platform === 'win32') {
+      const take = (name) => `$i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${join(resolve(shots), name).replaceAll("'", "''")}')`;
+      const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; ${take('app-1.png')}; Start-Sleep 1; ${take('app-2.png')}`;
+      spawnSync('powershell', ['-NoProfile', '-Command', script], { stdio: 'inherit' });
+    }
   }
   assert.equal(await send('quit'), 'ok');
   assert.equal(await ended, 0);

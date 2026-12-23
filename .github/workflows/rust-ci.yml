@@ -422,6 +422,10 @@ jobs:
         include:
           - { name: macOS Intel, os: macos-26-intel }
           - { name: macOS Apple silicon, os: macos-15 }
+          - { name: Windows, os: windows-latest, exe: .exe }
+    defaults:
+      run:
+        shell: bash
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_BACKTRACE: "1"
@@ -444,6 +448,7 @@ jobs:
           cargo build -p krate-native-shell
 
       - name: Describe the machine
+        if: runner.os == 'macOS'
         run: |
           sw_vers
           launchctl managername
@@ -463,14 +468,18 @@ jobs:
       - name: An app in the shell
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: node crates/krate-native-shell/tests/app.mjs target/debug/krate-shell-native shots
+        run: node crates/krate-native-shell/tests/app.mjs target/debug/krate-shell-native${{ matrix.exe }} shots
 
       - name: Take a picture of the screen
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           mkdir -p shots
-          screencapture -x shots/screen.png
+          if [ "$RUNNER_OS" = macOS ]; then
+            screencapture -x shots/screen.png
+          else
+            powershell -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \$i = New-Object System.Drawing.Bitmap \$b.Width, \$b.Height; [System.Drawing.Graphics]::FromImage(\$i).CopyFromScreen(\$b.Location, [System.Drawing.Point]::Empty, \$b.Size); \$i.Save('shots/screen.png')"
+          fi
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

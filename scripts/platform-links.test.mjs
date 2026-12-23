@@ -20,7 +20,7 @@ test('the shells are the ones krate looks for', () => {
   assert.ok(source.includes(`const NATIVE: &str = "${nativeShell}"`));
   for (const target of platforms) {
     const files = platformManifest(target, '1.0.0').publishConfig.executableFiles;
-    assert.equal(files.includes(`./bin/${nativeShell}${target.ext}`), target.os === 'darwin');
+    assert.equal(files.includes(`./bin/${nativeShell}${target.ext}`), target.os !== 'linux');
     assert.equal(files.length, programsOf(target).length);
   }
   assert.ok(platforms.every((t) => /^(x86_64|aarch64)-/.test(t.rust)));

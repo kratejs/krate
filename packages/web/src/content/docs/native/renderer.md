@@ -1,14 +1,14 @@
 ---
 title: Native renderer
 order: 16
-description: An experimental renderer that draws pages without a webview, on Linux and macOS. How to turn it on, what works, what does not, known defects.
+description: An experimental renderer that draws pages without a webview, on Linux, macOS and Windows. How to turn it on, what works, what does not, known defects.
 ---
 
 # Native renderer
 
 > **Experimental.** Part of [Krate Native](/docs/native/). Linux (X11), and
-> macOS 12 and later as a preview that has seen little use; in no release yet, and
-> off unless you turn it on. Pages that work in the webview can look or behave
+> macOS 12 and later and Windows as previews that have seen little use; in no
+> release yet, and off unless you turn it on. Pages that work in the webview can look or behave
 > differently here; the list of known defects below is not complete.
 
 By default a Krate Native window is the system webview: WebKitGTK, WKWebView or
@@ -76,15 +76,19 @@ The same shell also runs apps in the webview.
 - Page zoom, find in page, and capture of a view or of the whole page to a PNG.
 - On macOS the menu bar, menus, context menus, the lists of selects, messages and
   file dialogs are those of the system, with its key bindings and input methods.
-- On Linux, [menus](/docs/native/sdk-ui/): the app menu as a menu bar inside the window,
+- On Linux and Windows, [menus](/docs/native/sdk-ui/): the app menu as a menu bar inside the window,
   menus at a point, the context menu with its policies and commands. The renderer
   draws them itself, so they follow the desktop only in light and dark.
-- Message dialogs, also behind `alert`, `confirm` and `prompt`. File dialogs are
-  the desktop portal's (`xdg-desktop-portal`) and answer `unsupported` without one.
+- Message dialogs, also behind `alert`, `confirm` and `prompt`. On Windows those
+  of the app are the system's. File dialogs are the system's: on Linux the desktop
+  portal's (`xdg-desktop-portal`), and `unsupported` without one.
 - The clipboard with every format: text, HTML, images, files and formats of your
   own.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
+- On Windows also the badge and progress in the taskbar, thumbnail buttons, the
+  jump list, and a title bar overlay with the snap layouts of Windows 11.
+  Installers of such an app do not install the WebView2 runtime.
 - What does not go through a window works as with the webview: files, databases,
   workers, the updater, notifications, the tray and the like.
 - `krate native dev` with hot reload, style sheets swapped in place and a plain
@@ -104,12 +108,11 @@ web inspector, camera, microphone, screen capture and location.
 - Undo and redo in text fields, and the spelling items of the context menu. On
   macOS also vibrancy, the list of accents of a held key, and the bounce at the
   end of a page.
-- Transparent windows, and the icon of the old kind of tray.
+- Transparent windows, backdrops of Windows, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay,
   which need a shadow DOM.
 - Input methods on Linux, and Wayland: windows go through XWayland.
-- Windows.
-- The packages of `krate native package` name the libraries of the webview as
+- On Linux the packages of `krate native package` name the libraries of the webview as
   what they depend on.
 - Checks of the build: an app that uses an unsupported area learns it when the call
   answers.
@@ -125,6 +128,8 @@ web inspector, camera, microphone, screen capture and location.
 - A `<select>` with `multiple` or a `size` above one cannot be used as a list box.
   `datalist` and the pickers of color, date and time inputs are missing.
 - Text selection works within one block at a time.
+- On Windows a pen and fingers act as the mouse, fingers scroll without a bounce,
+  and text is smoothed in shades of gray, not with ClearType.
 - Pages see `https://app.localhost` as their origin, as they do on Windows, and
   not `krate://app`.
 - Style sheets, scripts, fonts and images are loaded while the page waits for them.

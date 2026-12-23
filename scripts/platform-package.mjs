@@ -11,8 +11,8 @@ export const repo = {
 };
 
 export const platforms = [
-  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', rust: 'x86_64-pc-windows-msvc', ext: '.exe' },
-  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', rust: 'aarch64-pc-windows-msvc', ext: '.exe' },
+  { pkg: 'core-win32-x64', os: 'win32', cpu: 'x64', rust: 'x86_64-pc-windows-msvc', ext: '.exe', native: true },
+  { pkg: 'core-win32-arm64', os: 'win32', cpu: 'arm64', rust: 'aarch64-pc-windows-msvc', ext: '.exe', native: true },
   { pkg: 'core-linux-x64', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-gnu', ext: '' },
   { pkg: 'core-linux-x64-musl', os: 'linux', cpu: 'x64', rust: 'x86_64-unknown-linux-musl', ext: '', musl: true },
   { pkg: 'core-linux-arm64', os: 'linux', cpu: 'arm64', rust: 'aarch64-unknown-linux-gnu', ext: '' },

@@ -31,8 +31,12 @@ fn quoted(text: &str) -> String {
     out + "\""
 }
 
-/// How the app gets the runtime of its webview.
+/// How the app gets the runtime of its webview. One with the native renderer has
+/// none.
 fn mode(m: &Meta) -> &str {
+    if m.app.renderer == "native" {
+        return "none";
+    }
     match &*m.native.bundle.windows.web_view2 {
         "" => "download",
         mode => mode,
@@ -188,6 +192,9 @@ fn script(m: &Meta, dir: &Path, out: &Path, root: &Path) -> String {
     };
     let webview = match &get {
         Some(get) => include_str!("webview2.nsi").replace("@get@", get),
+        None if m.app.renderer == "native" => {
+            "; The app draws its pages itself and needs no WebView2 runtime.\n".into()
+        }
         None => format!(
             "; native.bundle.windows.webview2 is {:?}: the installer does not install the runtime.\n",
             mode(m)
@@ -309,4 +316,33 @@ fn registry(m: &Meta) -> (String, String) {
         remove.push_str(told);
     }
     (add, remove)
+}
+
+#[cfg(test)]
+mod tests {
+    use krate_config::native::NativeConfig;
+    use krate_native_proto::manifest::Manifest;
+
+    use super::*;
+
+    #[test]
+    fn an_app_without_a_webview_installs_no_runtime() {
+        let text = |renderer: &str| {
+            let app = Manifest {
+                app_id: "com.acme.notes".into(),
+                product_name: "Notes".into(),
+                version: "1.0.0".into(),
+                renderer: renderer.into(),
+                ..Manifest::default()
+            };
+            let root = Path::new("app");
+            let m = Meta::read(root, &NativeConfig::default(), app).expect("an app");
+            script(&m, &root.join("files"), &root.join("setup.exe"), root)
+        };
+        let webview = text("");
+        assert!(webview.contains("Call EnsureWebView2") && webview.contains("Function HasWebView2"));
+        let native = text("native");
+        assert!(!native.contains("EnsureWebView2"), "{native}");
+        assert!(native.contains("needs no WebView2 runtime"));
+    }
 }

@@ -152,6 +152,8 @@ needs no compressed sizes.
 
 The app shows its pages with Microsoft's Evergreen WebView2 Runtime. Windows 11
 and current Windows 10 machines with Edge have it; an older Windows 10 may not.
+An app with the [native renderer](/docs/native/renderer/) needs no runtime, and its
+installer does nothing of this, whatever the setting says.
 `native.bundle.windows.webview2` says what the NSIS installer does about that:
 
 | Value | The installer |

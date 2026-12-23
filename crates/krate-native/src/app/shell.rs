@@ -88,7 +88,7 @@ impl Parts {
 /// all parts.
 const NATIVE: &str = "krate-shell-native";
 /// The systems it runs on.
-const NATIVE_ON: [&str; 2] = ["linux", "darwin"];
+const NATIVE_ON: [&str; 3] = ["linux", "darwin", "windows"];
 
 /// Where a shell may be.
 #[derive(Debug, Clone, Default)]
@@ -137,7 +137,7 @@ impl Lookup {
             return Ok(());
         }
         Err(format!(
-            "the native renderer runs on Linux and macOS only so far, not on {}/{}. Use --renderer webview, or --target linux/amd64",
+            "the native renderer runs on Linux, macOS and Windows only, not on {}/{}. Use --renderer webview, or --target linux/amd64",
             target.os, target.arch
         ))
     }
@@ -182,7 +182,7 @@ impl Lookup {
         if self.native {
             return beside(NATIVE).ok_or_else(|| {
                 format!(
-                    "the app asks for the native renderer, and no {NATIVE} is next to the krate executable. The packages for macOS have it. For Linux build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and pass it with --shell or ${VAR}, or use --renderer webview"
+                    "the app asks for the native renderer, and no {NATIVE} is next to the krate executable. The packages for macOS and Windows have it. For Linux build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and pass it with --shell or ${VAR}, or use --renderer webview"
                 )
             });
         }
@@ -317,14 +317,13 @@ mod tests {
         let linux = Target::parse("linux/amd64").expect("a target");
         assert!(native.find(&linux).unwrap_err().contains(NATIVE));
         let windows = Target::parse("windows/arm64").expect("a target");
-        assert!(native.find(&windows).unwrap_err().contains("macOS only"));
+        assert!(native.find(&windows).unwrap_err().contains(NATIVE));
+        assert_eq!(native.can_run_on(&windows), Ok(()));
         let mac = Target::parse("darwin/arm64").expect("a target");
         assert_eq!(native.can_run_on(&mac), Ok(()));
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
-            let with = file(NATIVE);
-            let real = krate_diag::paths::canonicalize(&with).expect("there");
-            assert_eq!(native.find(&here), Ok(real));
-        }
+        let with = file(NATIVE);
+        let real = krate_diag::paths::canonicalize(&with).expect("there");
+        assert_eq!(native.find(&here), Ok(real));
         l.asked = dir.path().join("gone").to_string_lossy().into_owned();
         assert!(l.find(&here).unwrap_err().contains("does not exist"));
         l.asked = String::new();

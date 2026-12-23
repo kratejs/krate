@@ -242,10 +242,11 @@ mod tests {
             assert!(!found.with_file_name("krate.exe").exists());
         }
         // The other shells do not have the renderer the app asks for.
-        let mut native = shells(String::new(), "good");
+        let again = registry(packed.clone(), &integrity, 2);
+        let mut native = shells(again, "good");
         native.lookup.native = true;
         let why = native.find(&target, Parts::ALL).expect_err("refused");
-        assert!(why.contains("macOS only"), "{why}");
+        assert!(why.contains("has no krate-shell-native.exe"), "{why}");
         let other = format!("sha512-{}", STANDARD.encode([0; 64]));
         let bad = shells(registry(packed, &other, 2), "bad");
         let why = bad.find(&target, Parts::ALL).expect_err("refused");
