@@ -447,9 +447,10 @@ async fn generate_once(
                     }
                 };
                 let path = c.filename.to_string();
-                if req.script.is_none() {
-                    crate::names::save(&path, &c.code, c.map.as_ref());
-                }
+                let names = match &c.map {
+                    Some(map) if req.script.is_none() => crate::names::names(&c.code, map),
+                    _ => String::new(),
+                };
                 let imports: Vec<String> = c.imports.iter().map(ToString::to_string).collect();
                 let dynamic_imports: Vec<String> =
                     c.dynamic_imports.iter().map(ToString::to_string).collect();
@@ -464,6 +465,7 @@ async fn generate_once(
                     imports,
                     dynamic_imports,
                     modules,
+                    names,
                 });
             }
             // The source map was only for the names of the chunk.
@@ -475,6 +477,7 @@ async fn generate_once(
                 imports: Vec::new(),
                 dynamic_imports: Vec::new(),
                 modules: a.original_file_names.clone(),
+                names: String::new(),
             }),
         }
     }

@@ -11,20 +11,21 @@ use oxc_span::{SourceType, Span};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-static DIR: OnceLock<PathBuf> = OnceLock::new();
+static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Asks for the names of the chunks bundled from now on, in `dir`.
 pub fn write_to(dir: PathBuf) {
-    let _ = DIR.set(dir);
+    *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
 }
 
 /// Where the names go: as `write_to` said, or `KRATE_CHUNK_NAMES`.
-pub(crate) fn dir() -> Option<&'static PathBuf> {
+pub(crate) fn dir() -> Option<PathBuf> {
     static ENV: OnceLock<Option<PathBuf>> = OnceLock::new();
     let env = || std::env::var_os("KRATE_CHUNK_NAMES").map(PathBuf::from);
-    DIR.get().or_else(|| ENV.get_or_init(env).as_ref())
+    let asked = DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    asked.or_else(|| ENV.get_or_init(env).clone())
 }
 
 /// A module of the runtime by its short name: `signal` for `dist/signal.js`.
@@ -158,17 +159,13 @@ pub(crate) fn names(code: &str, map: &rolldown_sourcemap::SourceMap) -> String {
     out
 }
 
-/// Writes the names of a chunk.
-pub(crate) fn save(file: &str, code: &str, map: Option<&rolldown_sourcemap::SourceMap>) {
-    let (Some(dir), Some(map)) = (dir(), map) else {
-        return;
-    };
-    let text = names(code, map);
-    if text.is_empty() {
-        return;
+/// Writes the names of the chunks of a bundle, which may be from the cache.
+pub(crate) fn save(out: &crate::BundleOutput) {
+    let Some(dir) = dir() else { return };
+    for f in out.files.iter().filter(|f| !f.names.is_empty()) {
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let _ = std::fs::create_dir_all(&dir);
+        // Without its names a chunk is compiled as plain JavaScript.
+        let _ = std::fs::write(dir.join(format!("{name}.names")), &f.names);
     }
-    let name = file.rsplit('/').next().unwrap_or(file);
-    let _ = std::fs::create_dir_all(dir);
-    // Without its names a chunk is compiled as plain JavaScript.
-    let _ = std::fs::write(dir.join(format!("{name}.names")), text);
 }

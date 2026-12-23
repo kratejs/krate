@@ -245,6 +245,10 @@ pub struct OutputFile {
     pub dynamic_imports: Vec<String>,
     /// The source modules bundled into it (paths, and virtual ids).
     pub modules: Vec<String>,
+    /// Which functions of the runtime its functions are, when a native build
+    /// asked for that (`names.rs`).
+    #[serde(default)]
+    pub names: String,
 }
 
 /// The result of a bundling job.

@@ -13,14 +13,45 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 impl<'a> Compiler<'_, 'a> {
     /// Chooses the ports of the module, and gives what they need to know of
     /// it as Rust: `None` when it has none.
     fn choose_ports(&mut self, program: &Program<'a>, names: &Names) -> String {
-        let chosen = choose(names);
+        // The functions at the top, and who names them.
+        let tops: Vec<(&str, SymbolId, Span)> = program
+            .body
+            .iter()
+            .filter_map(|s| match s {
+                Statement::FunctionDeclaration(f) => {
+                    let id = f.id.as_ref()?;
+                    Some((id.name.as_str(), id.symbol_id(), f.span))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (name, sym, _) in &tops {
+            let of = callers.entry(name.to_string()).or_default();
+            let used = self.a.syms.get(sym).map(|s| &s.used_in);
+            for f in used.into_iter().flatten() {
+                let mut f = *f;
+                while f < self.a.fns.len() && self.a.fns[f].parent != 0 {
+                    f = self.a.fns[f].parent;
+                }
+                let by = tops.iter().find(|t| self.a.at.get(&t.2) == Some(&f));
+                of.insert(by.map_or("", |t| t.0).to_string());
+            }
+        }
+        let text = |name: &str| {
+            let top = tops.iter().find(|t| t.0 == name);
+            top.map_or("", |t| t.2.source_text(self.source))
+        };
+        let chosen = choose(names, &callers, text);
+        self.without = chosen.without.iter().cloned().collect();
+        self.direct = chosen.ports.len();
         if chosen.ports.is_empty() {
             return "None".into();
         }
@@ -78,6 +109,9 @@ pub struct Output {
     pub code: String,
     pub unsupported: Vec<String>,
     pub functions: usize,
+    /// Functions that are direct code, and why others are not.
+    pub direct: usize,
+    pub without: Vec<String>,
 }
 
 impl Output {
@@ -217,6 +251,8 @@ pub struct Compiler<'c, 'a> {
     f: Fun,
     links: &'c HashMap<String, Exports>,
     unsupported: Vec<String>,
+    without: Vec<String>,
+    direct: usize,
     class: Vec<(u32, Vec<(String, u32)>)>,
     /// Functions that are static parts of classes, where `super` is the
     /// parent class and not its prototype.
@@ -3363,6 +3399,8 @@ pub fn compile_with<'a>(
         },
         links,
         unsupported: Vec::new(),
+        without: Vec::new(),
+        direct: 0,
         class: Vec::new(),
         statics: Default::default(),
         ports: HashMap::new(),
@@ -3464,5 +3502,7 @@ pub fn compile_with<'a>(
         code,
         unsupported: c.unsupported,
         functions: c.a.fns.len(),
+        direct: c.direct,
+        without: c.without,
     }
 }

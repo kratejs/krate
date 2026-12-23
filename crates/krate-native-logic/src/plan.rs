@@ -33,6 +33,22 @@ pub struct Plan {
     pub pages: BTreeMap<String, Page>,
     /// Scripts by address or, for inline ones, by a name of their own.
     pub scripts: BTreeMap<String, String>,
+    /// What the bundler said of the functions in them, by script. A script
+    /// with names has direct code for the runtime in it.
+    pub names: BTreeMap<String, crate::direct::Names>,
+}
+
+impl Plan {
+    /// Reads the names the bundler wrote beside the build.
+    pub fn read_names(&mut self, dir: &Path) {
+        for script in self.scripts.keys() {
+            let file = script.rsplit('/').next().unwrap_or(script);
+            if let Ok(text) = std::fs::read_to_string(dir.join(format!("{file}.names"))) {
+                let names = crate::direct::Names::parse(&text);
+                self.names.insert(script.clone(), names);
+            }
+        }
+    }
 }
 
 /// Uses that make text into code while the page runs.

@@ -450,6 +450,22 @@ pub fn create_signal<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Optio
     Some(Ok(cx.array(vec![get, cx.func(&SET, &[s])])))
 }
 
+/// `createSignal` of a build without persistence.
+pub fn create_plain_signal<'g>(
+    cx: Cx<'g>,
+    m: &'g Module<'g>,
+    _: V<'g>,
+    args: &[V<'g>],
+) -> R<'g> {
+    create_signal(cx, m, args).unwrap_or_else(|| {
+        let e = cx.error(
+            P::Error,
+            "[krate] signal persistence was left out of this build: the build found no code that uses it",
+        );
+        cx.throw(e)
+    })
+}
+
 /// `sources.add` as a compiled signal calls it: `env` has the effect.
 static ADD_SOURCE: FnInfo = FnInfo::new(
     "add",

@@ -88,14 +88,10 @@ const FIRST: &[(&str, &str)] = &[
 /// Functions that only ports may contain: they look into signals, effects
 /// or lists of subscribers, which are not JavaScript objects then.
 const INSIDE: &[&str] = &[
-    "settleSources",
     "createMemo",
     "krateDerived",
     "newEffectState",
-    "runCleanups",
-    "unsubscribe",
     "disposeEffect",
-    "runEffect",
     "createEffect",
     "addOwnerCleanup",
     "createRoot",
@@ -107,6 +103,12 @@ const INSIDE: &[&str] = &[
     "abortUpdateLoop",
     "routeOwnerError",
 ];
+
+/// The same, without a port: only ports call them, and those have their own.
+const HELPERS: &[&str] = &["runCleanups", "runEffect", "settleSources", "unsubscribe"];
+
+/// What a build that leaves persistence out has in `createSignal`.
+const NO_PERSIST: &str = "signal persistence was left out of this build";
 
 /// Compiled functions a port calls, and which ports need them.
 pub const FUNS: &[(&str, &str)] = &[
@@ -150,7 +152,13 @@ pub struct Chosen {
     pub without: BTreeSet<String>,
 }
 
-pub fn choose(names: &Names) -> Chosen {
+/// `callers` has the functions that name each function of the chunk, `text`
+/// the code of a function.
+pub fn choose<'t>(
+    names: &Names,
+    callers: &BTreeMap<String, BTreeSet<String>>,
+    text: impl Fn(&str) -> &'t str,
+) -> Chosen {
     let mut out = Chosen::default();
     let all: BTreeSet<&str> = names.is.values().map(String::as_str).collect();
     if !all.contains("signal#createSignal") {
@@ -160,9 +168,12 @@ pub fn choose(names: &Names) -> Chosen {
     for (name, what) in &names.has {
         let inside = what
             .strip_prefix("signal#")
-            .is_some_and(|f| INSIDE.contains(&f));
+            .is_some_and(|f| INSIDE.contains(&f) || HELPERS.contains(&f));
         let of = names.is.get(name).map_or("the module", String::as_str);
-        if inside && whole(of).is_none() {
+        let helper = of
+            .strip_prefix("signal#")
+            .is_some_and(|f| HELPERS.contains(&f));
+        if inside && whole(of).is_none() && !helper {
             out.without.insert(format!("{what} is in {of}"));
         }
     }
@@ -170,6 +181,18 @@ pub fn choose(names: &Names) -> Chosen {
         let f = what.strip_prefix("signal#").unwrap_or("");
         if INSIDE.contains(&f) && whole(what).is_none() {
             out.without.insert(format!("{what} has no port"));
+        }
+    }
+    for (name, what) in &names.is {
+        let helper = |w: &str| w.strip_prefix("signal#").is_some_and(|f| HELPERS.contains(&f));
+        if !helper(what) {
+            continue;
+        }
+        for by in callers.get(name).into_iter().flatten() {
+            let by = names.is.get(by).map_or("the module", String::as_str);
+            if whole(by).is_none() && !helper(by) {
+                out.without.insert(format!("{by} calls {what}"));
+            }
         }
     }
     if !out.without.is_empty() {
@@ -191,7 +214,13 @@ pub fn choose(names: &Names) -> Chosen {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }
-            out.ports.insert(name.clone(), Port::First(p.1));
+            let only = p.0 == "signal#createSignal" && text(name).contains(NO_PERSIST);
+            let port = if only {
+                Port::Whole("signals::create_plain_signal")
+            } else {
+                Port::First(p.1)
+            };
+            out.ports.insert(name.clone(), port);
         }
     }
     out

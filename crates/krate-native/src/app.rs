@@ -202,6 +202,13 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         fail(needs.refused(&native.permissions))?;
     }
 
+    if native.renderer == "native" && options.develop.is_none() {
+        // The compiled page scripts have some functions of the runtime in
+        // Rust; the bundler says which those are.
+        let names = crate::logic::names_dir(&root);
+        let _ = std::fs::remove_dir_all(&names);
+        krate_bundler::names::write_to(names);
+    }
     let overlays = prepare(&mut builder, &app);
     overlays.set(code.host.overlays.clone());
     let site = BuildOptions {

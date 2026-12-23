@@ -30,16 +30,14 @@ fn chunks_are_the_same_and_have_names_beside_them() {
     let tmp = tempfile::tempdir().expect("a directory");
     let req = request(tmp.path());
     let before = RolldownBundler.bundle(&req).expect("bundles");
-    let names = tmp.path().join("names");
-    krate_bundler::names::write_to(names.clone());
+    krate_bundler::names::write_to(tmp.path().join("names"));
     let after = RolldownBundler.bundle(&req).expect("bundles");
     assert_eq!(before.files.len(), after.files.len());
     for (a, b) in before.files.iter().zip(&after.files) {
         assert_eq!((&a.path, &a.contents), (&b.path, &b.contents));
     }
-    let entry = after.entry("page").expect("the page");
-    let file = entry.path.rsplit('/').next().unwrap_or_default();
-    let text = std::fs::read_to_string(names.join(format!("{file}.names"))).expect("the names");
+    assert!(before.files.iter().all(|f| f.names.is_empty()));
+    let text = &after.entry("page").expect("the page").names;
     let found: BTreeSet<&str> = text
         .lines()
         .filter(|l| l.starts_with("is "))

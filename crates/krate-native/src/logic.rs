@@ -88,6 +88,11 @@ pub struct Scripts<'a> {
     pub verbose: bool,
 }
 
+/// Where the bundler writes the names of the chunks of a project.
+pub fn names_dir(root: &Path) -> PathBuf {
+    crate::Code::dir_of(root).join("names")
+}
+
 /// The triple of the shell of a target.
 fn triple(target: &Target) -> &'static str {
     match (&*target.os, &*target.arch) {
@@ -168,6 +173,11 @@ impl<'a> Scripts<'a> {
             vec![Diagnostic::error(message).with_code(FAILED)]
         };
         let mut plan = plan::plan(&self.dist, &plan::platform()).map_err(failed)?;
+        // KRATE_LOGIC=plain compiles the runtime as the JavaScript it is, to
+        // tell a fault of its direct code from any other.
+        if std::env::var("KRATE_LOGIC").as_deref() != Ok("plain") {
+            plan.read_names(&names_dir(self.root));
+        }
         let mut notes = self.budget(&mut plan);
         let made = self.toolchain(&work).map_err(failed)?.and_then(|tools| {
             match self.cargo_build(&tools, &work, &mut plan, &mut notes, mode == "always") {

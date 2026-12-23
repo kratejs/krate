@@ -5,7 +5,7 @@
 //! root that is a path outside the site is compiled as a script of its own.
 
 use krate_native_logic::compile::{Exports, compile_with, exports};
-use krate_native_logic::direct::{Names, choose};
+use krate_native_logic::direct::Names;
 use krate_native_logic::{site, survey};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
@@ -104,12 +104,11 @@ fn main() {
             .map(|d| Path::new(&d).join(format!("{}.names", p.0.rsplit('/').next().unwrap_or(p.0))))
             .and_then(|f| std::fs::read_to_string(f).ok())
             .map(|t| Names::parse(&t));
-        if let Some(n) = &names {
-            let c = choose(n);
-            eprintln!("{}: {} direct functions", p.0, c.ports.len());
-            c.without.iter().for_each(|w| eprintln!("  without: {w}"));
-        }
         let o = compile_with(&p.3.program, s, p.1, p.0, &links, names.as_ref());
+        if names.is_some() {
+            println!("{}: {} direct functions", p.0, o.direct);
+            o.without.iter().for_each(|w| println!("  without: {w}"));
+        }
         for u in &o.unsupported {
             eprintln!("{}: not compiled: {u}", p.0);
         }

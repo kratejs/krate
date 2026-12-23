@@ -1,12 +1,16 @@
 //! Which functions of a chunk are replaced by their ports.
 
 use krate_native_logic::compile::compile_with;
-use krate_native_logic::direct::{Names, Port, choose};
+use krate_native_logic::direct::{Chosen, Names, Port};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+fn choose(names: &Names) -> Chosen {
+    krate_native_logic::direct::choose(names, &BTreeMap::new(), |_| "")
+}
 
 const SIGNALS: &str = "is a signal#createSignal\nis b signal#createEffect\nis p signal#pending\n";
 
@@ -26,6 +30,15 @@ fn code_of_a_port_in_another_function_keeps_all_of_it_compiled() {
     let c = choose(&Names::parse(&names));
     assert!(c.ports.is_empty());
     assert!(c.without.contains("signal#disposeEffect is in router#navigate"));
+}
+
+#[test]
+fn a_helper_belongs_to_its_ports() {
+    let names = Names::parse(&format!("{SIGNALS}is h signal#runEffect\nis x router#go\n"));
+    let by = |f: &str| [("h".to_string(), [f.to_string()].into())].into();
+    let of = |f| krate_native_logic::direct::choose(&names, &by(f), |_| "");
+    assert_eq!(of("b").ports.len(), 2);
+    assert!(of("x").without.contains("router#go calls signal#runEffect"));
 }
 
 #[test]

@@ -1804,7 +1804,9 @@ pub(crate) fn bundle_cached(
     compiler: &ClientCompiler,
 ) -> Result<BundleOutput, Vec<Diagnostic>> {
     let Some(cache) = &cfg.cache else {
-        return bundler.bundle(req);
+        let out = bundler.bundle(req)?;
+        crate::names::save(&out);
+        return Ok(out);
     };
     let key = crate::cache::request_key(req);
     if let Some(out) = cache.bundle(name, &key) {
@@ -1813,12 +1815,14 @@ pub(crate) fn bundle_cached(
                 let _ = compiler.asset_module(f);
             }
         }
+        crate::names::save(&out);
         return Ok(out);
     }
     let out = bundler.bundle(req)?;
     if out.warnings.iter().all(|w| w.severity != Severity::Error) {
         cache.store_bundle(name, &key, &out);
     }
+    crate::names::save(&out);
     Ok(out)
 }
 

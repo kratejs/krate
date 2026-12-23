@@ -5,6 +5,7 @@
 //! library crate, `krate_app_logic`, names the scripts of each page.
 
 use crate::compile::{Exports, Output, compile, exports};
+use crate::compile::{Exports, compile_with, exports};
 use crate::plan::{Plan, Runs};
 use crate::{site, survey, web};
 use oxc_allocator::Allocator;
@@ -35,6 +36,9 @@ pub struct Written {
     /// The script or part of the platform of each crate.
     pub scripts: BTreeMap<String, String>,
     pub functions: usize,
+    /// Functions of the runtime that are direct code, and why others are not.
+    pub direct: usize,
+    pub without: Vec<String>,
     pub javascript: usize,
 }
 
@@ -171,6 +175,10 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
             compile(program, s, source, k, &links)
         }))
         .unwrap_or_else(|why| Output::failed(&why));
+        let o = compile_with(program, s, source, k, &links, plan.names.get(*k));
+        written.direct += o.direct;
+        let why = o.without.into_iter().map(|w| format!("{k}: {w}"));
+        written.without.extend(why);
         let name = crate_name(k);
         let mut toml = format!("{}\n[dependencies]\n{rt}", head(&name));
         for d in deps
