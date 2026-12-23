@@ -18,6 +18,8 @@ pub(super) struct Hooks<'g> {
     pub answer: Cell<V<'g>>,
     /// Told of each change of the tree while an observer listens.
     pub mutation: Cell<V<'g>>,
+    /// Told of the events of editing, the clipboard and dragging.
+    pub user: Cell<V<'g>>,
     /// A part asked for a frame.
     pub wanted: Cell<bool>,
     /// Observers are connected: each rendered frame is one for them.
@@ -34,6 +36,7 @@ impl<'g> Hooks<'g> {
         self.tags.borrow().values().for_each(|o| t.obj(o));
         t.value(self.answer.get());
         t.value(self.mutation.get());
+        t.value(self.user.get());
     }
 }
 
@@ -52,12 +55,12 @@ fn some<'g>(cx: Cx<'g>, all: Vec<f64>, count: usize) -> V<'g> {
     numbers(cx, &all)
 }
 
-fn bytes<'g>(cx: Cx<'g>, all: &[u8]) -> V<'g> {
+pub(super) fn bytes<'g>(cx: Cx<'g>, all: &[u8]) -> V<'g> {
     cx.bytes(all.to_vec())
 }
 
 /// The bytes of a buffer or a view, and of anything else its text.
-fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
+pub(super) fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
     Ok(match cx.read_bytes(v) {
         Some(all) => all,
         None => cx.to_string(v)?.into_bytes(),
@@ -150,20 +153,18 @@ static NATIVE: &[FnInfo] = methods! {
         Ok(V::Undef)
     };
     "setSel" 4 |cx, _, args| {
-        let id = id_of(cx, arg(args, 0))?;
-        let start = cx.to_num(arg(args, 1))? as u32;
-        let end = cx.to_num(arg(args, 2))? as u32;
-        let before = host(cx).selection(id);
-        host(cx).set_selection(id, start, end);
-        Ok(V::Bool(before != host(cx).selection(id)))
+        let mut all = [0.0; 4];
+        all[0] = id_of(cx, arg(args, 0))?.0 as f64;
+        all[1] = cx.to_num(arg(args, 1))?;
+        all[2] = cx.to_num(arg(args, 2))?;
+        all[3] = f64::from(u8::from(arg(args, 3).truthy()));
+        let answer = host(cx).editing("setSel", &all, &[]);
+        Ok(V::Bool(krate_logic_abi::unpack(&answer).0.first() == Some(&1.0)))
     };
     "fieldSel" 1 |cx, _, args| {
-        let id = id_of(cx, arg(args, 0))?;
-        let mut at = host(cx).selection(id);
-        if !at.is_empty() {
-            at.push(0.0);
-        }
-        Ok(numbers(cx, &at))
+        let id = id_of(cx, arg(args, 0))?.0 as f64;
+        let answer = host(cx).editing("fieldSel", &[id], &[]);
+        Ok(numbers(cx, &krate_logic_abi::unpack(&answer).0))
     };
     "sanitize" 3 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;
@@ -390,6 +391,7 @@ static NATIVE: &[FnInfo] = methods! {
 pub(super) fn install<'g>(cx: Cx<'g>) {
     let native = cx.object();
     cx.add_methods(native, NATIVE);
+    super::editing::install(cx, native);
     let key = cx.symbol_for("krate.native".to_string());
     cx.define(cx.global(), key, V::Obj(native), 0);
 }

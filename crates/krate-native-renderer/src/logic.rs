@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use krate_doc::{
+    UserEvent, UserHook,
     BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook,
     window_node,
 };
@@ -375,6 +376,7 @@ impl Scripts {
         }
         state.scrolled_to(doc.viewport_scroll());
         let listeners = listen(doc, &state, &logic);
+        doc.set_user_hook(Some(told(&state, &logic)));
         self.page = Some(Compiled {
             logic,
             page: page.to_owned(),
@@ -466,6 +468,7 @@ impl Scripts {
         for id in page.listeners {
             doc.listeners().remove(id);
         }
+        doc.set_user_hook(None);
         if let Some((state, _)) = &self.host {
             self.session.leave(state.document(), doc.viewport_scroll());
             if page.logic.fault().is_none() {
@@ -658,7 +661,10 @@ impl Scripts {
         if page.idle.is_none() {
             let mut engine = Embed::with_session(true, Session::sharing(self.local.clone()));
             engine.set_host(self.net.clone());
-            if !engine.loaded_only(doc, None, &[]) {
+            let told = doc.user_hook();
+            let started = engine.loaded_only(doc, None, &[]);
+            doc.set_user_hook(told);
+            if !started {
                 return None;
             }
             // What the user does is for the compiled code and the document to act
@@ -787,6 +793,18 @@ fn control(doc: &BaseDocument, node: NodeId) -> Option<Control> {
     }
 }
 
+/// Tells the logic the events of editing, the clipboard, dragging and the
+/// selection, which the document has for scripts alone.
+fn told(state: &Rc<State>, logic: &Rc<RemoteLogic>) -> UserHook {
+    let (state, logic) = (state.clone(), logic.clone());
+    Rc::new(move |event: &UserEvent<'_>, doc: &mut BaseDocument| {
+        let (numbers, strings) = state.scripted().told(event, false);
+        let strings: Vec<&[u8]> = strings.iter().map(Vec::as_slice).collect();
+        let strings = krate_logic_abi::pack(&[], &strings);
+        state.enter_base(doc, || logic.user_event(event.name, &numbers, &strings))
+    })
+}
+
 /// Registers the logic for the events of a document. Listeners see them all:
 /// those of the user, and those an engine dispatches for a test.
 fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<ListenerId> {
@@ -804,7 +822,8 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                 true,
                 move |event: &mut Event<'_>, doc: &mut BaseDocument| {
                     let (name, target) = (event.name, event.target);
-                    if target == window_node() {
+                    // What the edit itself tells goes to the user hook.
+                    if target == window_node() || event.token == krate_doc::TOLD {
                         return;
                     }
                     let payload = event.payload();
@@ -847,14 +866,6 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                         && changed(doc).is_some()
                     {
                         send(doc, "change", false, &data);
-                    }
-                    if name == "keydown"
-                        && payload.text == "Enter"
-                        && !event.default_prevented()
-                        && matches!(control(doc, target), Some(Control::Text))
-                        && krate_doc::dom::tag(doc, target) == "input"
-                    {
-                        send(doc, "implicitsubmit", false, &data);
                     }
                     if toggled && !event.default_prevented() {
                         send(doc, "input", false, &data);

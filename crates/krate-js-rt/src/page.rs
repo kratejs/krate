@@ -1,6 +1,6 @@
 //! A page on compiled scripts, as the renderer drives it: `Logic` over a `Vm`.
 
-use crate::heap::Vm;
+use crate::heap::{Running, Vm};
 use crate::rt::ModInfo;
 use krate_logic_abi::{Host, Logic, Node};
 use std::cell::RefCell;
@@ -15,6 +15,7 @@ pub struct Site {
 pub struct Page {
     vm: RefCell<Vm>,
     site: &'static Site,
+    running: Running,
 }
 
 impl Page {
@@ -24,13 +25,14 @@ impl Page {
         Page {
             vm: RefCell::new(vm),
             site,
+            running: Running::default(),
         }
     }
 
     /// Runs `f` in the realm, then collects when it is worth it.
     pub fn with<R>(&self, f: impl for<'g> FnOnce(crate::Cx<'g>) -> R) -> R {
         let mut vm = self.vm.borrow_mut();
-        let r = vm.enter(f);
+        let r = self.running.enter(&mut vm, f);
         if vm.enter(|cx| cx.wants_collection()) {
             vm.collect();
         }
@@ -67,6 +69,20 @@ impl Logic for Page {
 
     fn event(&self, kind: &str, target: Node, cancelable: bool, data: &[f64], text: &str) -> u32 {
         self.with(|cx| cx.user_event(kind, target, cancelable, data, text))
+    }
+
+    fn user_event(&self, name: &str, numbers: &[f64], strings: &[u8]) -> bool {
+        let strings = krate_logic_abi::unpack(strings).1;
+        let strings: Vec<_> = strings.iter().map(|s| String::from_utf8_lossy(s)).collect();
+        // An edit a script asked for says its events while that script runs.
+        let again = self.running.again(|cx| cx.told(name, numbers, &strings));
+        again.unwrap_or_else(|| {
+            self.with(|cx| {
+                let prevented = cx.told(name, numbers, &strings);
+                cx.run_jobs();
+                prevented
+            })
+        })
     }
 
     /// Everything that is due, but no more than a hundred tasks: a page that

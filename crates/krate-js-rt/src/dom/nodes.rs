@@ -169,11 +169,55 @@ pub(super) static NODE: &[FnInfo] = methods! {
         let id = id_of(cx, this)?;
         let at = cx.to_num(arg(args, 0))? as usize;
         let text: Vec<u16> = host(cx).data(id).unwrap_or_default().encode_utf16().collect();
-        let (a, b) = text.split_at(at.min(text.len()));
-        put_data(cx, id, &String::from_utf16_lossy(a));
-        let rest = new_text(cx, &String::from_utf16_lossy(b));
+        let at = at.min(text.len());
+        let rest = new_text(cx, &String::from_utf16_lossy(&text[at..]));
         before(cx, this, &[rest], true)?;
+        // Ranges and the selection go with the text to its new node.
+        let other = id_of(cx, rest)?;
+        host(cx).editing("splitPlaces", &[id.0 as f64, at as f64, other.0 as f64], &[]);
+        replace_data(cx, id, at, text.len() - at, "");
         Ok(rest)
+    };
+    "getRootNode" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        let top = host(cx).ancestors(id).last().copied().unwrap_or(id);
+        Ok(node(cx, top))
+    };
+    "appendData" 1 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let text = cx.to_string(arg(args, 0))?;
+        replace_data(cx, id, usize::MAX, 0, &text);
+        Ok(V::Undef)
+    };
+    "insertData" 2 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let at = cx.to_num(arg(args, 0))? as usize;
+        let text = cx.to_string(arg(args, 1))?;
+        replace_data(cx, id, at, 0, &text);
+        Ok(V::Undef)
+    };
+    "deleteData" 2 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let at = cx.to_num(arg(args, 0))? as usize;
+        let count = cx.to_num(arg(args, 1))? as usize;
+        replace_data(cx, id, at, count, "");
+        Ok(V::Undef)
+    };
+    "replaceData" 3 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let at = cx.to_num(arg(args, 0))? as usize;
+        let count = cx.to_num(arg(args, 1))? as usize;
+        let text = cx.to_string(arg(args, 2))?;
+        replace_data(cx, id, at, count, &text);
+        Ok(V::Undef)
+    };
+    "substringData" 2 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let at = cx.to_num(arg(args, 0))? as usize;
+        let count = cx.to_num(arg(args, 1))? as usize;
+        let data = host(cx).data(id).unwrap_or_default();
+        let part: Vec<u16> = data.encode_utf16().skip(at).take(count).collect();
+        Ok(cx.str(&String::from_utf16_lossy(&part)))
     };
     "querySelector" 1 |cx, this, args| selected(cx, this, args, false);
     "querySelectorAll" 1 |cx, this, args| selected(cx, this, args, true);

@@ -59,7 +59,7 @@ const documentTarget = document;
 const windowTarget = globalThis;
 const dispatch = (target, ev) => target.dispatchEvent(ev);
 const queueTask = (fn) => n.queueTask(fn);
-const wrap = (node) => node;
+const wrap = (node) => (typeof node === 'number' ? n.nodeOf(node) : node);
 const insertNode = (parent, node, ref) => parent.insertBefore(node, ref);
 const removeNode = (node) => node.remove();
 function mixin(proto, source) {
@@ -119,14 +119,12 @@ expose({ MutationObserver });
 }
 
 fn walker() -> String {
-    let walkers = passage(DOM, "// Tree walking", "// Ranges and the selection");
-    let body = walkers + include_str!("web_range.js");
+    let body = passage(DOM, "// Tree walking", "// Ranges and the selection");
     body + r#"
 const method = (name, value) => Object.defineProperty(Document.prototype, name, { value, writable: true, configurable: true });
 method('createTreeWalker', (root, show, filter) => new TreeWalker(root, show, filter));
 method('createNodeIterator', (root, show, filter) => new NodeIterator(root, show, filter));
-method('createRange', () => new Range());
-expose({ NodeFilter, TreeWalker, NodeIterator, Range });
+expose({ NodeFilter, TreeWalker, NodeIterator });
 "#
 }
 
@@ -322,6 +320,95 @@ expose({{ Image, HTMLImageElement }});
     )
 }
 
+/// The natives of `krate_doc::editing::script`, under the names the engine's
+/// layer calls them by.
+const EDITING_SHIM: &str = r#"
+const many = (name) => (...args) => n.editing(name, ...args);
+const one = (name) => (...args) => n.editing(name, ...args)[0];
+"#;
+
+fn ranges() -> String {
+    let ranges = passage(DOM, "// Ranges and the selection", "class DOMImplementation");
+    let selection = passage(DOM, "class Selection {", "class DOMParser");
+    format!(
+        "{EDITING_SHIM}{RANGES_SHIM}\n{ranges}\n{selection}\n{RANGES_TAIL}"
+    )
+}
+
+const RANGES_SHIM: &str = r#"
+for (const name of ['selGet', 'placeGet', 'rangeRects', 'rangeDelete', 'rangeExtract', 'caretAt']) n[name] = many(name);
+for (const name of ['selSet', 'selClear', 'selDelete', 'selModify', 'selText', 'place', 'placeSet', 'placeFree',
+  'placeCompare', 'length', 'rangeText', 'rangeClone', 'replaceText', 'exec', 'execSupported', 'execEnabled',
+  'execOn', 'execValue']) n[name] = one(name);
+n.connected = (node) => (node.isConnected ? 1 : 0);
+const mainDocId = document;
+const watched = { selection: false };
+"#;
+
+const RANGES_TAIL: &str = r#"
+const method = (name, value) => Object.defineProperty(Document.prototype, name, { value, writable: true, configurable: true });
+method('createRange', () => new Range());
+method('getSelection', () => selection);
+method('execCommand', (command, ui, value) => !!n.exec(String(command), value === undefined || value === null ? '' : String(value)));
+method('queryCommandSupported', (command) => !!n.execSupported(String(command)));
+method('queryCommandEnabled', (command) => !!n.execEnabled(String(command)));
+method('queryCommandState', (command) => !!n.execOn(String(command)));
+method('queryCommandValue', (command) => n.execValue(String(command)));
+method('queryCommandIndeterm', () => false);
+method('caretRangeFromPoint', (x, y) => {
+  const at = n.caretAt(Number(x), Number(y));
+  if (at.length === 0) return null;
+  const r = new Range();
+  r.setStart(nodeOf(at[0]), at[1]);
+  return r;
+});
+method('caretPositionFromPoint', (x, y) => {
+  const r = document.caretRangeFromPoint(x, y);
+  if (r === null) return null;
+  return { offsetNode: r.startContainer, offset: r.startOffset, getClientRect: () => r.getBoundingClientRect() };
+});
+expose({ Range, StaticRange, Selection, getSelection: () => selection });
+"#;
+
+fn editing() -> String {
+    let transfers = passage(NET, "// A file of the user", "class ClipboardItem");
+    let select = passage(HTML, "// `select` comes in a task", "class HTMLInputElement");
+    let events = passage(HTML, "const later = new Set();", "// An edit moved nodes");
+    let index = passage(DOM, "const indexProp = ", "const liveHandler");
+    format!("{EDITING_SHIM}{EVENTS_SHIM}\n{index}\n{transfers}\n{select}\n{events}\n{EVENTS_TAIL}")
+}
+
+const EVENTS_SHIM: &str = r#"
+for (const name of ['dtTypes', 'dtEffects', 'dtItems', 'dtFile']) n[name] = many(name);
+for (const name of ['dtNew', 'dtFree', 'dtGet', 'dtSet', 'dtClear', 'dtSetEffect', 'dtRemove', 'dtAddFile', 'dtImage', 'dtFileKeep']) n[name] = one(name);
+n.dtFileBytes = (handle) => n.editing('dtFileBytes', handle);
+const nodeOf = (id) => n.nodeOf(id);
+const StaticRange = globalThis.StaticRange;
+const isTextControl = (el) => el.localName === 'textarea' || el.localName === 'input';
+// What the engine keeps beside a control is the document's here.
+const stateOf = () => ({});
+class ClipboardEvent extends Event {
+  constructor(type, init) {
+    super(type, init);
+    Object.defineProperty(this, 'clipboardData', { value: (init && init.clipboardData) || null, enumerable: true });
+  }
+}
+class DragEvent extends MouseEvent {
+  constructor(type, init) {
+    super(type, init);
+    Object.defineProperty(this, 'dataTransfer', { value: (init && init.dataTransfer) || null, enumerable: true });
+  }
+}
+"#;
+
+const EVENTS_TAIL: &str = r#"
+n.onUser((o) => {
+  // A transfer is a number here; `userEvent` asks for its object.
+  return userEvent(o);
+});
+expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, ClipboardEvent, DragEvent, StaticRange });
+"#;
+
 fn clipboard() -> String {
     let item = passage(NET, "class ClipboardItem", "class FormData");
     let board = passage(WINDOW, "const refused = ", "const navigator = ");
@@ -382,7 +469,6 @@ pub static PARTS: &[Part] = &[
         triggers: &[
             "createTreeWalker",
             "createNodeIterator",
-            "createRange",
             "NodeFilter",
             "TreeWalker",
         ],
@@ -464,6 +550,52 @@ pub static PARTS: &[Part] = &[
         triggers: &["clipboard", "ClipboardItem"],
         needs: &["web_exception", "web_net"],
         body: clipboard,
+    },
+    Part {
+        name: "web_ranges",
+        triggers: &[
+            "createRange",
+            "Range",
+            "StaticRange",
+            "Selection",
+            "getSelection",
+            "execCommand",
+            "queryCommandState",
+            "queryCommandEnabled",
+            "queryCommandValue",
+            "queryCommandSupported",
+            "caretRangeFromPoint",
+            "caretPositionFromPoint",
+            "getTargetRanges",
+        ],
+        needs: &["web_exception", "web_rect"],
+        body: ranges,
+    },
+    Part {
+        name: "web_editing",
+        triggers: &[
+            "clipboardData",
+            "dataTransfer",
+            "DataTransfer",
+            "ClipboardEvent",
+            "DragEvent",
+            "inputType",
+            "beforeinput",
+            "selectionchange",
+            "onselectionchange",
+            "paste",
+            "onpaste",
+            "oncopy",
+            "oncut",
+            "drop",
+            "ondrop",
+            "dragstart",
+            "dragover",
+            "dragenter",
+            "dragend",
+        ],
+        needs: &["web_ranges", "web_net"],
+        body: editing,
     },
     Part {
         name: "web_canvas",

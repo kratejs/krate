@@ -232,6 +232,54 @@ impl<'g> Tracer<'g> {
     }
 }
 
+/// The realm a [`Vm`] runs in, for a call that comes back from inside one.
+#[derive(Default)]
+pub struct Running(std::cell::Cell<Option<NonNull<Ctx<'static>>>>);
+
+impl Running {
+    /// [`Vm::enter`], with the realm noted while `f` runs.
+    pub fn enter<R>(&self, vm: &mut Vm, f: impl for<'g> FnOnce(&'g Ctx<'g>) -> R) -> R {
+        let outer = self.0.replace(Some(vm.ctx));
+        let r = vm.enter(f);
+        self.0.set(outer);
+        r
+    }
+
+    /// `f` in the realm that runs now; `None` when none does.
+    pub fn again<R>(&self, f: impl for<'g> FnOnce(&'g Ctx<'g>) -> R) -> Option<R> {
+        // SAFETY: set while `enter` runs, so the context lives and nothing can
+        // collect; all of it is reached by shared references only.
+        self.0.get().map(|ctx| f(unsafe { ctx.as_ref() }))
+    }
+}
+
+/// Something lent to the calls that come back while it is used, for the test
+/// host, whose document an edit holds while it tells its events.
+pub struct Lent<T>(std::cell::Cell<Option<NonNull<T>>>);
+
+impl<T> Default for Lent<T> {
+    fn default() -> Self {
+        Lent(std::cell::Cell::new(None))
+    }
+}
+
+impl<T> Lent<T> {
+    /// Runs `f` with `it`, which [`Self::again`] gives to the calls inside.
+    pub fn lend<R>(&self, it: &mut T, f: impl FnOnce(&mut T) -> R) -> R {
+        let outer = self.0.replace(Some(NonNull::from(&mut *it)));
+        let r = f(it);
+        self.0.set(outer);
+        r
+    }
+
+    /// `f` on what is lent now; `None` when nothing is.
+    pub fn again<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        // SAFETY: set while `lend` runs, so it lives. A call comes back here
+        // from a hook of the edit, which does not use it while the hook runs.
+        self.0.get().map(|mut it| f(unsafe { it.as_mut() }))
+    }
+}
+
 /// One JavaScript realm with its heap.
 pub struct Vm {
     ctx: NonNull<Ctx<'static>>,

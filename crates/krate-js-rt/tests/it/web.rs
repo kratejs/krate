@@ -2,9 +2,11 @@
 //! what `krate-headless` prints for it on the script engine.
 
 use krate_js_rt::doc_host::{DocHost, advance};
+use krate_js_rt::heap::Running;
 use krate_js_rt::rt::{FnInfo, FnKind, ModInfo};
 use krate_js_rt::{Cx, V, Vm};
 use std::path::Path;
+use std::rc::Rc;
 
 mod built {
     use krate_js_rt::rt::ModInfo;
@@ -35,8 +37,18 @@ fn run_collecting(name: &str, stress: bool) -> Vec<String> {
         let found = krate_js_rt::web_parts::ALL.iter().find(|p| p.0 == n);
         found.expect("a part").1
     };
+    // What an edit says, to the script that asked for it.
+    let running = Rc::new(Running::default());
+    let (again, scripted) = (running.clone(), host.scripted());
+    host.set_user_hook(Rc::new(move |e, _| {
+        let (numbers, strings) = scripted.told(e, false);
+        let strings: Vec<_> = strings.iter().map(|b| String::from_utf8_lossy(b)).collect();
+        again
+            .again(|cx| cx.told(e.name, &numbers, &strings))
+            .unwrap_or(false)
+    }));
     let mut vm = Vm::new();
-    vm.enter(|cx| {
+    running.enter(&mut vm, |cx| {
         cx.open(Box::new(host), &[]);
         for m in parts.iter().map(|p| part(p)).chain([*script]) {
             if cx.run_module(m).is_err() {
@@ -126,6 +138,11 @@ fn pages_with_other_modules_run_side_by_side() {
 #[test]
 fn a_page_is_copied_as_the_docs_theme_does_it() {
     check("copy");
+}
+
+#[test]
+fn ranges_the_selection_commands_and_their_events() {
+    check("editing");
 }
 
 #[test]

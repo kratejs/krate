@@ -15,7 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use krate_doc::{BaseDocument, Doc, NodeId, QualName, Scheme, dom as d, parse, toplayer};
-use krate_logic_abi::{Host, Logic, Node, inserted};
+use krate_doc::Dispatcher;
+use krate_doc::editing::script::{self, Scripted};
+use krate_doc::editing::transfer::Format;
+use krate_logic_abi::{Host, Logic, Node, inserted, pack, unpack};
 
 use super::{App, Runs};
 use crate::net::{PageNet, Parts, inside};
@@ -174,6 +177,10 @@ pub struct State {
     /// The address changed, which an engine beside has to hear.
     moved: RefCell<Option<String>>,
     errors: RefCell<Vec<String>>,
+    /// The transfers scripts hold.
+    scripted: RefCell<Rc<Scripted>>,
+    /// Tells the events of an edit a script asks for.
+    dispatcher: RefCell<Dispatcher>,
 }
 
 impl State {
@@ -199,6 +206,8 @@ impl State {
             traversals: RefCell::default(),
             moved: RefCell::default(),
             errors: RefCell::default(),
+            scripted: RefCell::default(),
+            dispatcher: RefCell::default(),
         }
     }
 
@@ -224,6 +233,12 @@ impl State {
         self.moved.take();
         self.errors.take();
         self.beside.take();
+        self.scripted.take();
+        self.dispatcher.take();
+    }
+
+    pub fn scripted(&self) -> Rc<Scripted> {
+        self.scripted.borrow().clone()
     }
 
     pub fn document(&self) -> u64 {
@@ -236,6 +251,7 @@ impl State {
         self.dark.set(doc.scheme() == Scheme::Dark);
         self.time.set(doc.time());
         *self.files.borrow_mut() = Some(doc.net());
+        *self.dispatcher.borrow_mut() = doc.dispatcher();
     }
 
     /// Calls the logic with `doc` as the document its requests are about.
@@ -1440,6 +1456,49 @@ impl Host for Bridge {
     }
     fn clipboard(&self) -> Option<String> {
         crate::native::read_text()
+    }
+    fn editing(&self, name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8> {
+        let strings = unpack(strings).1;
+        let net = &self.0.net;
+        match name {
+            "clipFormats" => {
+                let all = net.clipboard_formats().unwrap_or_default();
+                let all: Vec<&[u8]> = all.iter().map(String::as_bytes).collect();
+                return pack(&[], &all);
+            }
+            "clipReadFormat" => {
+                let format = String::from_utf8_lossy(strings.first().copied().unwrap_or_default());
+                let found = net.clipboard_read_format(&format);
+                let found: Vec<&[u8]> = found.iter().map(Vec::as_slice).collect();
+                return pack(&[], &found);
+            }
+            "clipWriteFormats" => {
+                let (names, data) = strings.split_at(strings.len() / 2);
+                let formats = names.iter().zip(data);
+                let formats =
+                    formats.map(|(n, d)| Format::new(&String::from_utf8_lossy(n), d.to_vec()));
+                net.clipboard_write_formats(formats.collect());
+                return pack(&[], &[]);
+            }
+            _ => {}
+        }
+        // Both are taken out: the edit may tell events, whose listeners ask here again.
+        let scripted = self.0.scripted();
+        let dispatcher = self.0.dispatcher.borrow().clone();
+        let doc = if script::needs_layout(name) {
+            self.0.layout()
+        } else {
+            self.doc()
+        };
+        let time = self.0.time.get();
+        let answer = scripted.call(doc, &dispatcher, time, name, numbers, &strings);
+        self.0.redraw();
+        // A script reads the clipboard right after it copied.
+        if let Some(copied) = answer.copied {
+            net.clipboard_write_formats(copied);
+        }
+        let items: Vec<&[u8]> = answer.items.iter().map(Vec::as_slice).collect();
+        pack(&answer.numbers, &items)
     }
     fn set_clipboard(&self, text: &str) {
         crate::native::write_text(text);

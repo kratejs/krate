@@ -91,6 +91,13 @@ impl Logic for Scripted {
         0
     }
 
+    // What typing says comes this way, with the target among the numbers.
+    fn user_event(&self, name: &str, numbers: &[f64], _: &[u8]) -> bool {
+        let target = Node(numbers.get(1).copied().unwrap_or(0.0) as u64);
+        self.event(name, target, false, &[], "");
+        false
+    }
+
     fn pump(&self) -> f64 {
         -1.0
     }

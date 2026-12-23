@@ -1,0 +1,11 @@
+two false 4 true
+1 two 4 7 Range
+7 two
+true >> one TWO three
+true false
+true <p id="p"><b>&gt;&gt; one TWO three</b></p>
+true
+0
+text/plain,text/html 2 0 b
+clipboard put by the page
+input insertText TWO | input formatBold null | copy text/plain,text/x-own | selectionchange >> one TWO three

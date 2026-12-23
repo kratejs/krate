@@ -39,6 +39,7 @@ pub use edit::{EditCommand, EditState};
 pub use events::{
     dispatch_synthetic, event_name, window_node, Dispatcher, Event, Hooked, ListenerId, Listeners,
     Change, Payload, Phase, ScriptHook, UserEvent, UserHook, UserKind, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
+    TOLD,
 };
 pub use find::{occurrences, FindOptions, Found};
 pub use fonts::{FontConfig, Generic};
@@ -248,6 +249,11 @@ impl Doc {
             hook: self.hook.clone(),
             user: self.user.clone(),
         }
+    }
+
+    /// The hook [`Self::set_user_hook`] installed, for who replaces it for a while.
+    pub fn user_hook(&self) -> Option<UserHook> {
+        self.user.clone()
     }
 
     /// The same for the events of editing, the clipboard and dragging.

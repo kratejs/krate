@@ -5,7 +5,10 @@
 //! is where that one starts from.
 
 use blitz_dom::{BaseDocument, NodeData, NodeId, QualName};
-use krate_doc::{Doc, dom as d, parse, toplayer};
+use crate::heap::Lent;
+use krate_doc::editing::script::Scripted;
+use krate_logic_abi::pack;
+use krate_doc::{Dispatcher, Doc, dom as d, parse, toplayer};
 use krate_logic_abi::{Host, Node, inserted};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -45,6 +48,12 @@ pub struct DocHost {
     cookies: RefCell<HashMap<String, String>>,
     clipboard: RefCell<Option<String>>,
     doc: RefCell<Doc>,
+    /// The document while an edit holds it, for the calls that come from the
+    /// events of the edit.
+    inside: Lent<BaseDocument>,
+    scripted: Rc<Scripted>,
+    /// That of the document while `inside` is set.
+    dispatcher: RefCell<Dispatcher>,
     url: RefCell<url::Url>,
     state: RefCell<Option<String>>,
     started: std::time::Instant,
@@ -158,6 +167,9 @@ impl DocHost {
     pub fn new(doc: Doc, url: &str) -> Option<Self> {
         Some(DocHost {
             doc: RefCell::new(doc),
+            inside: Lent::default(),
+            scripted: Rc::default(),
+            dispatcher: RefCell::default(),
             url: RefCell::new(url::Url::parse(url).ok()?),
             state: RefCell::default(),
             started: std::time::Instant::now(),
@@ -234,7 +246,21 @@ impl DocHost {
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut BaseDocument) -> R) -> R {
-        f(self.doc.borrow_mut().inner_mut())
+        // An edit has the document while its events are told.
+        let mut f = Some(f);
+        let lent = self.inside.again(|doc| (f.take().expect("once"))(doc));
+        lent.unwrap_or_else(|| (f.take().expect("not yet"))(self.doc.borrow_mut().inner_mut()))
+    }
+
+    /// Who hears what edits say, for a test.
+    pub fn set_user_hook(&self, hook: krate_doc::UserHook) {
+        self.doc.borrow_mut().set_user_hook(Some(hook));
+    }
+
+    /// The transfers scripts hold, for a test that tells events of edits.
+    #[must_use]
+    pub fn scripted(&self) -> Rc<Scripted> {
+        self.scripted.clone()
     }
 }
 
@@ -680,6 +706,56 @@ impl Host for DocHost {
     }
     fn set_clipboard(&self, text: &str) {
         *self.clipboard.borrow_mut() = Some(text.to_string());
+    }
+    fn editing(&self, name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8> {
+        let strings = krate_logic_abi::unpack(strings).1;
+        match name {
+            "clipFormats" => {
+                let found = self.clipboard.borrow().is_some();
+                let formats: &[&[u8]] = if found { &[b"text/plain"] } else { &[] };
+                return pack(&[], formats);
+            }
+            "clipReadFormat" => {
+                let text = self.clipboard.borrow();
+                let text = text.as_ref().filter(|_| strings.first() == Some(&&b"text/plain"[..]));
+                return pack(&[], &text.iter().map(|t| t.as_bytes()).collect::<Vec<_>>());
+            }
+            "clipWriteFormats" => {
+                let half = strings.len() / 2;
+                for (name, data) in strings[..half].iter().zip(&strings[half..]) {
+                    if *name == b"text/plain" {
+                        self.set_clipboard(&String::from_utf8_lossy(data));
+                    }
+                }
+                return pack(&[], &[]);
+            }
+            _ => {}
+        }
+        let dispatcher = self.dispatcher.borrow().clone();
+        let nested = self.inside.again(|doc| {
+            self.scripted
+                .call(doc, &dispatcher, 0.0, name, numbers, &strings)
+        });
+        let answer = nested.unwrap_or_else(|| {
+            let dispatcher = self.doc.borrow().dispatcher();
+            self.dispatcher.replace(dispatcher.clone());
+            let mut doc = self.doc.borrow_mut();
+            if krate_doc::editing::script::needs_layout(name) {
+                doc.resolve();
+            }
+            let mut base = doc.inner_mut();
+            self.inside.lend(&mut base, |doc| {
+                self.scripted
+                    .call(doc, &dispatcher, 0.0, name, numbers, &strings)
+            })
+        });
+        if let Some(copied) = &answer.copied
+            && let Some(text) = copied.iter().find(|f| f.name == "text/plain")
+        {
+            self.set_clipboard(&text.text());
+        }
+        let items: Vec<&[u8]> = answer.items.iter().map(Vec::as_slice).collect();
+        pack(&answer.numbers, &items)
     }
     fn set_url_part(&self, url: &str, part: u32, value: &str) -> Vec<String> {
         use url::quirks as q;

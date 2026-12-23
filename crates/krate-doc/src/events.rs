@@ -412,6 +412,10 @@ pub enum Change {
     },
 }
 
+/// The `token` of an event as Rust listeners see it when [`Dispatcher::tell`] sends
+/// it: the user hook gets it too.
+pub const TOLD: u64 = u64::MAX;
+
 /// The script engine's entry for a [`UserEvent`]. True when a listener prevented what
 /// comes next.
 pub type UserHook = Rc<dyn Fn(&UserEvent<'_>, &mut BaseDocument) -> bool>;
@@ -468,7 +472,7 @@ impl Dispatcher {
                 event.bubbles,
                 event.cancelable,
                 true,
-                0,
+                TOLD,
                 &data,
             );
         }

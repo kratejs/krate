@@ -35,6 +35,7 @@ macro_rules! props {
 }
 
 mod document;
+mod editing;
 mod element;
 mod events;
 mod exotic;
@@ -466,6 +467,18 @@ fn put_attribute(cx: Cx<'_>, id: NodeId, name: &str, value: Option<&str>) {
     }
     if let Some(old) = old {
         record(cx, Change::Attribute(id, name, old));
+    }
+}
+
+/// `CharacterData.replaceData`, in UTF-16 units; the document moves the ranges
+/// that are in the text.
+fn replace_data(cx: Cx<'_>, id: NodeId, at: usize, count: usize, text: &str) {
+    let old = observed(cx).then(|| host(cx).data(id));
+    let numbers = [id.0 as f64, at as f64, count as f64];
+    let strings = krate_logic_abi::pack(&[], &[text.as_bytes()]);
+    host(cx).editing("replaceText", &numbers, &strings);
+    if let Some(old) = old {
+        record(cx, Change::Text(id, old));
     }
 }
 

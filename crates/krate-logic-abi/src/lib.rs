@@ -15,7 +15,8 @@
 //!
 //! 1. One document, one thread. The logic only calls the host while the host
 //!    calls the logic.
-//! 2. The host never calls the logic from inside an operation. What an
+//! 2. The host never calls the logic from inside an operation, but for
+//!    `Host::editing` and the events of an edit. What any other
 //!    operation causes (a change of the focus, a scroll) is told by its answer
 //!    or by a later call, and the logic sends the events.
 //! 3. A node is a [`Node`] number until the host says it is gone: the logic
@@ -27,8 +28,10 @@
 //! 5. Operations are only added, at the end of a trait, and [`VERSION`] grows
 //!    with every change. A renderer loads logic of its own version only.
 
+mod pack;
 mod wire;
 
+pub use pack::{pack, unpack};
 pub use wire::{Arg, Fault, Reply, Table, Word, panic_message};
 
 /// Changes with every change of an interface here.
@@ -255,6 +258,12 @@ interface! {
         fn value_faults(node: Node, kind: &str, text: &str) -> Vec<f64>;
         fn date_number(kind: &str, text: &str) -> f64;
         fn date_text(kind: &str, number: f64) -> String;
+
+        // Selection, ranges, commands, transfers and the other clipboard formats.
+        /// `krate_doc::editing::script`, by the name of the operation. `strings`
+        /// is made by [`pack`], the answer too. The one operation from inside
+        /// which the host calls the logic (`Logic::user_event`).
+        fn editing(name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8>;
     }
 }
 
@@ -300,5 +309,10 @@ interface! {
         /// Frees what the page holds without running any of its code: after a
         /// fault.
         fn discard() -> ();
+        /// An event of editing, the clipboard, dragging or a selection, which the
+        /// renderer may say from inside `Host::editing`. `numbers` and `strings`
+        /// as `krate_js_rt` reads them; true when a listener prevented what comes
+        /// next.
+        fn user_event(name: &str, numbers: &[f64], strings: &[u8]) -> bool;
     }
 }

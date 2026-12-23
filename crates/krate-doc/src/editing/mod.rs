@@ -17,6 +17,7 @@ pub mod list;
 pub mod pointer;
 pub mod ranges;
 pub mod rich;
+pub mod script;
 pub mod sel;
 pub mod transfer;
 pub mod undo;
