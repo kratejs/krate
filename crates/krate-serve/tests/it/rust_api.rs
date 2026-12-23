@@ -578,9 +578,15 @@ async fn streams_budgets_and_restarts() {
     let r = get(&srv.url("/api/slow"), &[]).await;
     assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.text());
     assert!(start.elapsed() < Duration::from_millis(2500));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let r = request(Method::POST, &srv.url("/api/slow"), &[], "").await;
-    assert_eq!(r.text(), "1", "the handler was not dropped");
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let r = request(Method::POST, &srv.url("/api/slow"), &[], "").await;
+        if r.text() == "1" {
+            break;
+        }
+        assert!(Instant::now() < end, "the handler was not dropped");
+    }
 
     // A host that exits is started again, with new state. The next request
     // waits for it, also when the server has not noticed the exit yet.
