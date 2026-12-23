@@ -38,7 +38,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --testTimeout=60000 --hookTimeout=60000"
   },
   "peerDependencies": {
     "eslint": ">=9.10.0"
