@@ -58,6 +58,56 @@ pub fn decode_box_id(id: u64) -> (NodeId, Option<StrutEdge>) {
     (node, edge)
 }
 
+/// Chromium's min-content width of text in inline boxes: a word that is
+/// neither first nor last in a box still counts the box's end side. A table
+/// column of inline code is that much wider than its longest word.
+pub(crate) fn min_content_in_boxes<B: parley::Brush>(
+    layout: &mut parley::Layout<B>,
+    min: f32,
+) -> f32 {
+    let ends: Vec<(NodeId, f32)> = layout
+        .inline_boxes()
+        .filter_map(|ibox| match decode_box_id(ibox.id) {
+            (node, Some(StrutEdge::End)) if ibox.width > 0.0 => Some((node, ibox.width)),
+            _ => None,
+        })
+        .collect();
+    if ends.is_empty() {
+        return min;
+    }
+    layout.break_all_lines(Some(0.0));
+    let mut open: Vec<(NodeId, f32)> = Vec::new();
+    let mut widest = min;
+    for line in layout.lines() {
+        let mut has_edge = false;
+        for item in line.items() {
+            let parley::PositionedLayoutItem::InlineBox(ibox) = item else {
+                continue;
+            };
+            match decode_box_id(ibox.id) {
+                (node, Some(StrutEdge::Start)) => {
+                    has_edge = true;
+                    if let Some(end) = ends.iter().find(|end| end.0 == node) {
+                        open.push(*end);
+                    }
+                }
+                (node, Some(StrutEdge::End)) => {
+                    has_edge = true;
+                    open.retain(|end| end.0 != node);
+                }
+                _ => {}
+            }
+        }
+        if let Some(&(_, end)) = open.last()
+            && !has_edge
+        {
+            let metrics = line.metrics();
+            widest = widest.max(metrics.advance - metrics.hanging_advance + end);
+        }
+    }
+    widest
+}
+
 /// The margin, border and padding of the inline box sides, in CSS pixels:
 /// what a strut reserves and how much of that is margin.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
