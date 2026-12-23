@@ -1,5 +1,5 @@
 //! Copies the tiles of a scene into the pixels of a window.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -35,12 +35,26 @@ const MOST: usize = 12;
 impl Painter {
     /// Draws a scene into `0RGB` pixels, which are those the last call left
     /// unless they are `lost`. The result is where they changed.
+    // The windows of macOS have several buffers in turn.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn draw(
         &mut self,
         scene: &Scene,
         buffer: &mut [u32],
         size: (u32, u32),
         lost: bool,
+    ) -> Vec<Rect> {
+        self.draw_into(scene, size, lost, |_| buffer)
+    }
+
+    /// The same into pixels that are only needed once it is known where they
+    /// change. They are not asked for when nothing does.
+    pub fn draw_into<'a>(
+        &mut self,
+        scene: &Scene,
+        size: (u32, u32),
+        lost: bool,
+        pixels: impl FnOnce(&[Rect]) -> &'a mut [u32],
     ) -> Vec<Rect> {
         self.caches
             .retain(|key, _| scene.parts.iter().any(|p| p.key == *key));
@@ -82,6 +96,11 @@ impl Painter {
             vec![window]
         };
 
+        let buffer = if damage.is_empty() {
+            &mut []
+        } else {
+            pixels(&damage)
+        };
         let _span = logged(Phase::Blit);
         for rect in &damage {
             if !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
@@ -118,9 +137,8 @@ fn cut(a: Rect, b: Rect) -> Rect {
 
 /// Where the tiles of a part differ from those before.
 fn changes(before: &[Placed], now: &[Placed], area: Rect, damage: &mut Vec<Rect>) {
-    let same = |a: &Placed, b: &Placed| {
-        (a.x, a.y, a.alpha, a.tile.key) == (b.x, b.y, b.alpha, b.tile.key)
-    };
+    let same =
+        |a: &Placed, b: &Placed| (a.x, a.y, a.alpha, a.tile.key) == (b.x, b.y, b.alpha, b.tile.key);
     let mut add = |p: &Placed| {
         let (w, h) = (p.tile.width.cast_signed(), p.tile.height.cast_signed());
         damage.push(cut(Rect::new(p.x + area.x, p.y + area.y, w, h), area));
@@ -265,7 +283,11 @@ mod tests {
         let all = painter.draw(&first, &mut pixels, size, false);
         assert_eq!(all, [Rect::new(0, 0, 900, 700)]);
         assert!(painter.draw(&first, &mut pixels, size, false).is_empty());
-        assert!(painter.draw(&scene(&mut doc), &mut pixels, size, false).is_empty());
+        assert!(
+            painter
+                .draw(&scene(&mut doc), &mut pixels, size, false)
+                .is_empty()
+        );
 
         let b = doc.select("#b").expect("b");
         doc.set_attribute(b, "style", "left: 610px");

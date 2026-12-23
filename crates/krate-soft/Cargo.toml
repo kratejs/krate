@@ -25,10 +25,101 @@ winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06
 x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit = "0.25"
+accesskit_macos = "0.27"
+block2 = "0.6"
+bytes = "1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSCursor",
+    "NSDragging",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSTextInputClient",
+    "NSTextInputContext",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+    "CFCGTypes",
+    "CFDate",
+    "CFDictionary",
+    "CFNumber",
+    "CFRunLoop",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDirectDisplay"] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+    "objc2-core-graphics",
+    "CVBase",
+    "CVDisplayLink",
+    "CVReturn",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSAttributedString",
+    "NSDictionary",
+    "NSGeometry",
+    "NSObject",
+    "NSRange",
+    "NSRunLoop",
+    "NSString",
+    "NSUserDefaults",
+    "NSValue",
+] }
+# That of accesskit_macos, for a point it takes.
+objc2-foundation-old = { package = "objc2-foundation", version = "0.2", default-features = false, features = ["NSGeometry"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "objc2",
+    "objc2-core-foundation",
+    "IOSurfaceRef",
+    "IOSurfaceTypes",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CALayer",
+    "CADisplayLink",
+    "CATransaction",
+] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+http = "1"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSScreen"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGRemoteOperation",
+] }
+png = "0.18"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 # The loop of winit needs the main thread, which the test harness keeps for
 # itself.

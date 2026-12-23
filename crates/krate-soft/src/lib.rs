@@ -1,10 +1,15 @@
-//! Plain windows for the native renderer, drawn on the CPU: `winit` for windows
-//! and input, `softbuffer` to show the pixels, and no GPU.
+//! Plain windows for the native renderer, drawn on the CPU.
 //!
-//! What a system adds is in a module of its own. Linux has one, for X11; under
-//! Wayland the windows go through XWayland.
+//! Each system has a module of its own. Linux has one for X11, on `winit` and
+//! `softbuffer`; under Wayland the windows go through XWayland. That of macOS is on
+//! AppKit itself, for the reasons in `../krate-native/DESIGN.md`.
 
+#[cfg(any(target_os = "macos", test))]
+mod apple;
 mod blit;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -14,30 +19,37 @@ use krate_native_renderer::window::{Loop, WindowSystem};
 /// The window named `cpu`.
 pub struct Cpu;
 
+#[cfg(target_os = "macos")]
+use mac as os;
+#[cfg(target_os = "linux")]
+use x11 as os;
+
+/// A system without windows of this kind.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod os {
+    use super::{Loop, Options, Result, probe};
+
+    pub fn probe() -> probe::Display {
+        probe::Display::default()
+    }
+
+    pub fn start(_: &Options) -> Result<Box<dyn Loop>> {
+        Err(krate_native_platform::Error::Unsupported(
+            "the CPU window of the native renderer".into(),
+        ))
+    }
+}
+
 impl WindowSystem for Cpu {
     fn name(&self) -> &'static str {
         "cpu"
     }
 
-    #[cfg(target_os = "linux")]
     fn probe(&self) -> probe::Display {
-        x11::probe()
+        os::probe()
     }
 
-    #[cfg(target_os = "linux")]
     fn start(&self, options: &Options) -> Result<Box<dyn Loop>> {
-        x11::start(options)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn probe(&self) -> probe::Display {
-        probe::Display::default()
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn start(&self, _: &Options) -> Result<Box<dyn Loop>> {
-        Err(krate_native_platform::Error::Unsupported(
-            "the CPU window of the native renderer".into(),
-        ))
+        os::start(options)
     }
 }

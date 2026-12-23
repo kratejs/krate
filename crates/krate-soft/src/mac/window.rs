@@ -1,0 +1,332 @@
+//! One window: a frame of the platform crate, with a view that shows pictures.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use krate_doc::CursorIcon;
+use krate_native_platform::backend::mac::{MacWindow, main_height, soon};
+use krate_native_platform::chrome::{
+    ChromeChange, ChromeState, Edge, Feature, Look, ShareItems, TitleBar,
+};
+use krate_native_platform::layout::Rect;
+use krate_native_platform::{Result, WindowCommand, WindowOptions, WindowRef, WindowState};
+use krate_native_renderer::window::{Access, OsWindow, Scene, WindowEvent, WindowSpec};
+use objc2::MainThreadOnly;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSView, NSWindowOcclusionState};
+use objc2_foundation::{NSNumber, ns_string};
+
+use super::link::Link;
+use super::picture::Picture;
+use super::view::Canvas;
+use super::{Kit, kit};
+use crate::apple::pace::{Pace, pace};
+use crate::apple::places;
+
+pub struct SoftWindow {
+    pub id: WindowRef,
+    pub frame: Rc<MacWindow>,
+    pub view: Retained<Canvas>,
+    picture: RefCell<Picture>,
+    link: RefCell<Option<Link>>,
+    offscreen: bool,
+    /// Something of it is on a display.
+    seen: Cell<bool>,
+    wants: Cell<bool>,
+    painted: Cell<Option<Instant>>,
+}
+
+/// What is left of a window that nobody has any more. AppKit may still be in a
+/// call of it.
+pub struct Buried {
+    frame: Rc<MacWindow>,
+    _view: Retained<Canvas>,
+}
+
+impl Buried {
+    pub fn close(self) {
+        self.frame.close();
+    }
+}
+
+impl SoftWindow {
+    pub fn open(kit: &Kit, id: WindowRef, spec: &WindowSpec<'_>) -> Self {
+        let options = WindowOptions {
+            title: spec.title.to_owned(),
+            width: spec.width,
+            height: spec.height,
+            resizable: spec.resizable,
+            offscreen: spec.offscreen,
+            ..WindowOptions::default()
+        };
+        let look = Look {
+            title_bar: if spec.decorated {
+                TitleBar::Native
+            } else {
+                TitleBar::Hidden
+            },
+            ..Look::default()
+        };
+        let mtm = kit.desk.mtm;
+        let picture = Picture::new();
+        let view = Canvas::new(mtm, id, MacWindow::first_rect(&options), picture.layer());
+        let content: Retained<NSView> = Retained::into_super(view.clone());
+        let frame = MacWindow::new(mtm, id, &options, &look, content);
+        frame.frame.makeFirstResponder(Some(&view));
+        let window = Self {
+            id,
+            frame: Rc::new(frame),
+            view,
+            picture: RefCell::new(picture),
+            link: RefCell::default(),
+            offscreen: spec.offscreen,
+            seen: Cell::new(false),
+            wants: Cell::new(true),
+            painted: Cell::default(),
+        };
+        window.fit();
+        window
+    }
+
+    /// The layer follows the view.
+    pub fn fit(&self) {
+        // A picture that is being drawn has its size already.
+        if let Ok(picture) = self.picture.try_borrow() {
+            picture.fit(self.view.bounds(), self.scale());
+        }
+        if let Some(link) = &*self.link.borrow()
+            && let Some(display) = self.display()
+        {
+            link.moved_to(display);
+        }
+    }
+
+    /// The number of the display it is on.
+    fn display(&self) -> Option<u32> {
+        let about = self.frame.frame.screen()?.deviceDescription();
+        let number = about.objectForKey(ns_string!("NSScreenNumber"))?;
+        Some(number.downcast::<NSNumber>().ok()?.as_u32())
+    }
+
+    pub fn pace(&self) -> Pace {
+        let (wants, seen) = (self.wants.get(), self.seen.get());
+        pace(wants, seen, self.offscreen, self.painted.get())
+    }
+
+    /// It is covered whole, or can be seen again.
+    pub fn set_seen(&self, seen: bool) {
+        if self.seen.replace(seen) != seen {
+            if !seen && let Ok(mut picture) = self.picture.try_borrow_mut() {
+                picture.trim();
+            }
+            // What it shows may be old.
+            self.redraw();
+        }
+    }
+
+    /// Whether AppKit says that something of it can be seen.
+    pub fn look(&self) {
+        let state = self.frame.frame.occlusionState();
+        self.set_seen(state.contains(NSWindowOcclusionState::Visible));
+    }
+
+    /// Draws it when it wants that.
+    pub fn paint(&self, kit: &Kit) {
+        if self.wants.replace(false) {
+            self.painted.set(Some(Instant::now()));
+            kit.tell(self.id, WindowEvent::Paint);
+        }
+        self.follow();
+    }
+
+    /// The display calls only while something has to be drawn.
+    fn follow(&self) {
+        let on = self.pace() == Pace::Display;
+        let mut link = self.link.borrow_mut();
+        if on && link.is_none() {
+            *link = Link::new(&self.view, self.id);
+            if let (Some(link), Some(display)) = (&*link, self.display()) {
+                link.moved_to(display);
+            }
+        }
+        if let Some(link) = &*link {
+            link.run(on);
+        }
+    }
+}
+
+impl Drop for SoftWindow {
+    fn drop(&mut self) {
+        self.link.take();
+        self.frame.frame.setDelegate(None);
+        let buried = Buried {
+            frame: self.frame.clone(),
+            _view: self.view.clone(),
+        };
+        // The renderer has its tables open now, and closing tells other windows of
+        // the focus.
+        kit((), |kit| kit.bury(buried));
+    }
+}
+
+impl OsWindow for SoftWindow {
+    fn handle(&self) -> u64 {
+        u64::try_from(self.frame.frame.windowNumber()).unwrap_or(0)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let size = self.view.bounds().size;
+        places::pixels((size.width, size.height), self.scale())
+    }
+
+    fn scale(&self) -> f64 {
+        self.frame.frame.backingScaleFactor()
+    }
+
+    fn show(&self) {
+        self.frame.show_first();
+        // AppKit tells only of changes, and does so later.
+        self.seen.set(true);
+        self.redraw();
+        let id = self.id;
+        soon(move || {
+            if let Some(window) = kit(None, |kit| kit.window(id)) {
+                window.look();
+            }
+        });
+    }
+
+    fn command(&self, command: &WindowCommand) {
+        if matches!(command, WindowCommand::Focus) {
+            kit((), |kit| kit.desk.activate());
+        }
+        self.frame.command(command);
+    }
+
+    fn set_decorated(&self, on: bool) {
+        let title_bar = if on {
+            TitleBar::Native
+        } else {
+            TitleBar::Hidden
+        };
+        let look = Look {
+            title_bar,
+            ..Look::default()
+        };
+        if let Err(e) = self.frame.dress(&look) {
+            eprintln!("krate: the frame of a window: {e}");
+        }
+    }
+
+    fn state(&self) -> WindowState {
+        self.frame.state()
+    }
+
+    fn outer(&self) -> Rect {
+        let size = self.frame.frame.frame().size;
+        let at = self.frame.state();
+        Rect::new(at.x, at.y, size.width as i32, size.height as i32)
+    }
+
+    fn origin(&self) -> Option<(i32, i32)> {
+        let window = &self.frame.frame;
+        let place = self.view.convertRect_toView(self.view.bounds(), None);
+        let on_screen = window.convertRectToScreen(place);
+        let main = main_height(self.view.mtm());
+        let (at, height) = (on_screen.origin, on_screen.size.height);
+        Some(places::corner((at.x, at.y), height, main, self.scale()))
+    }
+
+    fn set_cursor(&self, icon: CursorIcon) {
+        self.view.set_cursor(icon);
+    }
+
+    fn text_input(&self, caret: Option<[f64; 4]>) {
+        self.view.set_caret(caret);
+    }
+
+    fn redraw(&self) {
+        self.wants.set(true);
+        match self.pace() {
+            // The loop looks at the time after each turn.
+            Pace::At(_) => super::wake(),
+            _ => self.follow(),
+        }
+    }
+
+    fn present(&self, scene: &Scene) {
+        // The pictures of its page are not taken from the window.
+        if self.offscreen {
+            return;
+        }
+        let Ok(mut picture) = self.picture.try_borrow_mut() else {
+            return;
+        };
+        if !picture.present(scene, self.size()) {
+            // The window server has all pictures. The next one is on its way.
+            self.wants.set(true);
+        }
+    }
+
+    fn access(&self, access: Access) {
+        self.view.access(access);
+    }
+
+    fn drag(&self, edge: Option<Edge>) -> Result<()> {
+        if edge.is_some() {
+            return Err(Feature::Resize.missing());
+        }
+        self.view.forget_buttons();
+        kit(Ok(()), |kit| kit.desk.drag(&self.frame))
+    }
+
+    fn set_look(&self, _: &Look, look: &Look) -> Result<()> {
+        self.frame.dress(look)
+    }
+
+    fn read_chrome(&self, state: &mut ChromeState) {
+        self.frame.read_chrome(state);
+    }
+
+    fn change_chrome(&self, change: &ChromeChange) -> Result<()> {
+        use ChromeChange as C;
+        match change {
+            C::DocumentEdited(on) => self.frame.set_edited(*on),
+            C::RepresentedFile(path) => self.frame.represent(path),
+            C::MergeWindows => self.frame.merge_windows(),
+            C::MoveTabToNewWindow => self.frame.leave_tabs(),
+            other => return Err(other.feature().missing()),
+        }
+        Ok(())
+    }
+
+    fn title_bar_double_click(&self) -> bool {
+        self.frame.double_click()
+    }
+
+    fn set_tabbing(&self, id: &str, mode: &str) {
+        self.frame.set_tabbing(id, mode);
+    }
+
+    fn tabs(&self) -> Vec<WindowRef> {
+        self.frame.tab_group()
+    }
+
+    fn begin_sheet(&self, child: WindowRef) {
+        if let Some(child) = kit(None, |kit| kit.window(child)) {
+            self.frame.begin_sheet(&child.frame);
+            child.look();
+        }
+    }
+
+    fn end_sheet(&self, child: WindowRef) {
+        if let Some(child) = kit(None, |kit| kit.window(child)) {
+            self.frame.end_sheet(&child.frame);
+        }
+    }
+
+    fn share(&self, items: &ShareItems) {
+        kit((), |kit| kit.desk.show_share(&self.frame, items));
+    }
+}

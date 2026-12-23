@@ -1,8 +1,12 @@
-//! The window layer alone on a real display, with another X client as the user.
+//! The window layer alone on a real display, with another program as the user:
+//! an X client on Linux, events of the system on macOS.
 //!
 //! It needs a display with a window manager and nobody else on it, so it runs
 //! only with `KRATE_NATIVE_GUI=1`.
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -17,4 +21,6 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     x11::run();
+    #[cfg(target_os = "macos")]
+    mac::run();
 }
