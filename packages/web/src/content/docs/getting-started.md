@@ -42,7 +42,7 @@ npm run dev
 terminal it asks which starter to use, whether to set up
 [Tailwind CSS](/docs/core-concepts/styling/#tailwind-css), and which add-ons you want; pass
 `--template react|krate|dashboard` and `--tailwind` or `--no-tailwind` to choose without the
-prompts. The starters:
+prompts, and `--ci` for a GitHub Actions workflow. The starters:
 
 - `react` (the default) writes components the way you write them in React:
   `useState` from `"react"`, `className`, and `@types/react` for the types.

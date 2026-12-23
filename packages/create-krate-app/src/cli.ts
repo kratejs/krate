@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { planAdd, projectPackageManager } from './add.js';
 import { ADDON_NAMES, applyAddons, parseAddons, type Addon, type AddonName } from './addons.js';
+import { ciWorkflow } from './ci.js';
 import { projectNames } from './names.js';
 import { writeFiles } from './files.js';
 import { setUpGit } from './git.js';
@@ -54,6 +55,7 @@ interface Options {
   git: boolean;
   template: TemplateName;
   tailwind: boolean;
+  ci: boolean;
   addons: AddonName[];
   yes: boolean;
 }
@@ -73,6 +75,7 @@ ${c.bold}Options${c.reset}
   --no-tailwind           Plain CSS (the default)
   --with <add-ons>        Add-ons, separated by commas: auth, drizzle, vitest (default: none)
                           auth: sign-in with @krate/auth; drizzle: a SQLite database; vitest: tests
+  --ci                    Add a GitHub Actions workflow (typecheck, build, krate check)
   -y, --yes               Ask nothing: take the default of every option not given
   --use-npm               Install dependencies with npm
   --use-pnpm              Install dependencies with pnpm
@@ -165,6 +168,9 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
       case '--no-tailwind':
         opts.tailwind = false;
         break;
+      case '--ci':
+        opts.ci = true;
+        break;
       case '--with':
         opts.addons = [...(opts.addons ?? []), ...addonNames(argv[++i], arg)];
         break;
@@ -226,7 +232,7 @@ function installDependencies(pm: PackageManager, dir: string): string | null {
 }
 
 function add(parsed: ReturnType<typeof parseArgs>): void {
-  const foreign = (['template', 'tailwind', 'git', 'addons'] as const).filter((name) => parsed[name] !== undefined);
+  const foreign = (['template', 'tailwind', 'ci', 'git', 'addons'] as const).filter((name) => parsed[name] !== undefined);
   if (foreign.length > 0) fail(`\`create-krate-app add\` takes the names of add-ons, --use-<package manager> and --skip-install only. To create a project in a folder named "add", pass ./add.`);
   const names = addonNames(parsed.positional.slice(1).join(',') || undefined, 'add');
   const dir = process.cwd();
@@ -297,6 +303,7 @@ async function main(): Promise<void> {
     starter: { name: template, manifest: starterManifest(templatesRoot, template) },
     inPnpmWorkspace: findUp(targetDir, 'pnpm-workspace.yaml') !== null,
   });
+  if (parsed.ci) files.set('.github/workflows/ci.yml', ciWorkflow(packageManager, { test: addonList.includes('vitest') }));
   const plan = planTarget(targetDir, files);
   if (plan.problem) fail(plan.problem);
   writeFiles(targetDir, plan.files);

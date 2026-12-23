@@ -60,6 +60,7 @@ npx create-krate-app@latest my-app
 | `-t`, `--template <react\|krate\|dashboard>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class`; `dashboard` is an [app with sign-in](#the-dashboard-starter) |
 | `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
 | `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
+| `--ci` | Add `.github/workflows/ci.yml`: install, typecheck, test (with `vitest`), build and `krate check` |
 | `-y`, `--yes` | Ask nothing: take the default of every option not given |
 | `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
 | `--skip-install` (`--no-install`) | Skip dependency installation |
