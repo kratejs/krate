@@ -372,3 +372,38 @@ fn deep_forwarding_and_star_cycles_resolve_the_same_binding() {
         Outcome::Value(Value::Number(42.0))
     ));
 }
+
+/// A module that keeps its values on `globalThis`, so copies of it share
+/// them, makes them on a new page; what other code put there is not known.
+#[test]
+fn values_kept_on_the_global_object_are_made_on_a_new_page() {
+    let shared = "function shared(key, make) { const all = (globalThis.__all ||= {}); if (!(key in all)) all[key] = make(); return all[key]; }\nexport const [n, name] = shared('pair', () => [1, 'one']);\nexport const again = shared('pair', () => [2, 'two'])[1];\n";
+    assert_eq!(
+        run(&[
+            ("page", "import { n, name } from './shared'; [n, name]"),
+            ("shared", shared)
+        ]),
+        r#"[1,"one"]"#
+    );
+    assert_eq!(run(&[("page", "globalThis.other")]), "<unknown>");
+    assert_eq!(run(&[("page", "typeof globalThis.Math.max")]), "\"function\"");
+}
+
+/// Functions and getters of an object literal are what they are, whatever
+/// else the module writes to. One that keeps data is not.
+#[test]
+fn records_of_functions_are_known_next_to_unrelated_writes() {
+    let view = "const seen = {};\nexport function note(k) { seen[k] = 1; }\nexport const view = { get text() { return 'a'; }, make: (n) => n + 1 };\n";
+    assert_eq!(
+        run(&[
+            ("page", "import { view } from './view'; [view.text, view.make(1)]"),
+            ("view", view)
+        ]),
+        r#"["a",2]"#
+    );
+    let counter = "const counter = { get n() { return this.k ?? 0; }, inc() { this.k = 1; } }; counter.inc(); counter.n";
+    assert_eq!(
+        run(&[("page", counter)]),
+        "<declined: property of unknown value>"
+    );
+}

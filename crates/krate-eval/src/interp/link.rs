@@ -17,6 +17,7 @@ use oxc_ast::ast::{
 };
 use oxc_syntax::symbol::SymbolId;
 
+use super::lazy::holds_state;
 use super::{Evaluator, R};
 use crate::value::{FuncNode, ModuleId, ObjectKind, Value};
 
@@ -502,7 +503,8 @@ impl<'a> Evaluator<'a, '_> {
                     _ => continue,
                 };
                 if !self.in_module(m, |ev| ev.aliases_safe(sym)) {
-                    self.invalidate(cell);
+                    let kept = self.in_module(m, |ev| ev.aliases_kept(sym));
+                    self.invalidate(cell, !kept);
                 }
             }
         }
@@ -510,7 +512,9 @@ impl<'a> Evaluator<'a, '_> {
         Ok(order)
     }
 
-    fn invalidate(&mut self, cell: Cell) {
+    /// `written`: it is, or may be; else a method of it is called that would
+    /// change a collection.
+    fn invalidate(&mut self, cell: Cell, written: bool) {
         let mut work = vec![cell];
         while let Some((m, b)) = work.pop() {
             // A constant primitive literal can be passed anywhere: it holds
@@ -519,7 +523,11 @@ impl<'a> Evaluator<'a, '_> {
             if !sem.nodes().is_empty() && is_literal_const(sem, b) {
                 continue;
             }
-            if !self.module_rec_mut(m).unsafe_exports.insert(b) {
+            let known = self.module_rec_mut(m).unsafe_exports.insert(b, written);
+            if known.is_some_and(|before| before || !written) {
+                self.module_rec_mut(m)
+                    .unsafe_exports
+                    .insert(b, known == Some(true) || written);
                 continue;
             }
             // An exported initializer may wrap or alias another import.
@@ -583,10 +591,11 @@ impl<'a> Evaluator<'a, '_> {
             }
         });
         let value = result.unwrap_or(Value::Unknown);
-        let value = if !value.is_primitive() && self.module_rec(m).unsafe_exports.contains(&b) {
-            Value::Unknown
-        } else {
-            value
+        let value = match self.module_rec(m).unsafe_exports.get(&b) {
+            Some(written) if !value.is_primitive() && (*written || !holds_state(&value)) => {
+                Value::Unknown
+            }
+            _ => value,
         };
         self.module_rec_mut(m).cells.insert(b, value.clone());
         Ok(value)
