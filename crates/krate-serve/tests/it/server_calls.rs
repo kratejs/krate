@@ -3,8 +3,7 @@
 //! sees the page's request. The browser keeps calling the endpoint, also
 //! from a client component of the same page.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 use hyper::{Method, StatusCode};
 use serde_json::json;
@@ -198,34 +197,7 @@ async fn a_server_component_runs_the_action_itself() {
         .unwrap();
     let server = root.join("dist/.krate/server/server.mjs");
     assert!(files.contains(&server), "{files:?}");
-    let (_child, base) = node_server(&server).await;
-    check(&base).await;
-}
-
-/// Starts a deployed `server.mjs`; it ends with the returned value.
-async fn node_server(server: &Path) -> (tokio::process::Child, String) {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let child = tokio::process::Command::new("node")
-        .arg(server)
-        .env("PORT", port.to_string())
-        .env("HOST", "127.0.0.1")
-        .env("KRATE_ACTION_SECRET", "a-test-secret-of-32-characters!!")
-        .stdout(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("node");
-    for _ in 0..600 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            return (child, format!("http://127.0.0.1:{port}"));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("server.mjs did not listen");
+    let secret = ("KRATE_ACTION_SECRET", "a-test-secret-of-32-characters!!");
+    let server = node_server(&server, &[secret]).await;
+    check(&server.base).await;
 }

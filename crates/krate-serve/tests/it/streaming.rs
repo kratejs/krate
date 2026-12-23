@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use crate::common::*;
 use hyper::StatusCode;
@@ -29,9 +28,15 @@ function Counter() {
   return <button id="inc" data-ext={ext} onClick={() => setN(n + 1)}>{shown}</button>;
 }
 
+// On the server when the test says so, in the browser after a time.
+function part(name: string, ms: number) {
+  if (typeof window !== "undefined") return later(name + " done", ms);
+  return fetch("GATE-" + name).then(() => name + " done");
+}
+
 export default function Page() {
-  const [slow] = useState(() => later("slow done", 600));
-  const [fast] = useState(() => later("fast done", 150));
+  const [slow] = useState(() => part("slow", 600));
+  const [fast] = useState(() => part("fast", 150));
   return (
     <main>
       <h1 id="h">stream</h1>
@@ -61,7 +66,10 @@ fn fixture() -> &'static Path {
             "package.json",
             r#"{"name":"suspense-fixture","private":true,"type":"module"}"#,
         );
-        write(&root, "src/pages/s.tsx", PAGE);
+        for name in ["s", "parts", "shown"] {
+            let text = PAGE.replace("GATE", &gate().url(name));
+            write(&root, &format!("src/pages/{name}.tsx"), &text);
+        }
         let dst = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
@@ -71,17 +79,6 @@ fn fixture() -> &'static Path {
         assert!(report.succeeded(), "{:?}", report.diagnostics);
         root
     })
-}
-
-fn at(chunks: &[(Duration, bytes::Bytes)], needle: &str) -> Option<Duration> {
-    let mut seen = String::new();
-    for (t, c) in chunks {
-        seen.push_str(&String::from_utf8_lossy(c));
-        if seen.contains(needle) {
-            return Some(*t);
-        }
-    }
-    None
 }
 
 #[test]
@@ -107,33 +104,35 @@ async fn fallbacks_first_then_boundaries_as_they_finish() {
         return;
     }
     let srv = Running::start(fixture()).await;
-    // A busy machine may read two parts at once, or the first one late: one
-    // answer of a few with the parts apart shows that they are sent apart.
-    let mut tries = 0;
-    let (res, chunks, [doc, fast, slow]) = loop {
-        let (res, chunks) = chunks(&srv.url("/s/")).await;
-        assert_eq!(res.status, StatusCode::OK);
-        let times = ["f", "fast", "slow"].map(|id| at(&chunks, &format!("id=\"{id}\"")).unwrap());
-        let [doc, fast, slow] = times;
-        let apart = doc + Duration::from_millis(100) <= fast
-            && fast < slow
-            && doc + Duration::from_millis(450) <= slow;
-        tries += 1;
-        if apart || tries == 5 {
-            break (res, chunks, times);
-        }
-    };
-    assert_eq!(res.header("cache-control"), "no-store");
-    let body = res.text();
-    // The document (both fallbacks, the boundary that resolved at once)
-    // goes out before the boundaries; then the fast one, then the slow one.
-    // (The promises take 150 and 600 ms from the render's start.)
-    assert_eq!(at(&chunks, "id=\"fb-slow\""), at(&chunks, "id=\"fb-fast\""));
-    assert!(doc + Duration::from_millis(100) <= fast, "{doc:?} {fast:?}");
-    assert!(
-        fast < slow && doc + Duration::from_millis(450) <= slow,
-        "{fast:?} {slow:?}"
-    );
+    // Each part waits until what comes before it is here: the document (both
+    // fallbacks, the boundary that resolved at once) goes out before the
+    // boundaries; then the fast one, though it is second, then the slow one.
+    let (fast, slow) = ("parts-fast", "parts-slow");
+    gate().close(fast);
+    gate().close(slow);
+    let mut res = read(&srv.url("/parts/")).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["cache-control"], "no-store");
+    res.until("id=\"f\"").await;
+    for (id, there) in [
+        ("fb-slow", true),
+        ("fb-fast", true),
+        ("fast", false),
+        ("slow", false),
+    ] {
+        assert_eq!(
+            res.text.contains(&format!("id=\"{id}\"")),
+            there,
+            "{id}: {}",
+            res.text
+        );
+    }
+    gate().open(fast);
+    res.until("id=\"fast\"").await;
+    assert!(!res.text.contains("id=\"slow\""), "{}", res.text);
+    gate().open(slow);
+    let body = res.rest().await;
+    assert!(body.contains("id=\"slow\""), "{body}");
     assert!(
         body.contains("<!--k:ks2--><p id=\"now\">at once</p><!--/k:ks2-->"),
         "{body}"
@@ -156,14 +155,13 @@ async fn concurrent_streams_are_independent() {
     let mut tasks = Vec::new();
     for _ in 0..12 {
         let srv = srv.clone();
-        tasks.push(tokio::spawn(async move { chunks(&srv.url("/s/")).await }));
+        tasks.push(tokio::spawn(async move { get(&srv.url("/s/"), &[]).await }));
     }
     for t in tasks {
-        let (res, c) = t.await.unwrap();
-        let body = res.text();
+        let body = t.await.unwrap().text();
         assert_eq!(body.matches("id=\"slow\"").count(), 1, "{body}");
         assert_eq!(body.matches("id=\"fast\"").count(), 1);
-        assert!(at(&c, "id=\"f\"").unwrap() < at(&c, "id=\"slow\"").unwrap());
+        assert!(body.find("id=\"f\"") < body.find("id=\"slow\""), "{body}");
     }
     std::sync::Arc::into_inner(srv).unwrap().stop().await;
 }
@@ -183,8 +181,9 @@ async fn streamed_pages_hydrate_cleanly_in_browsers() {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/streaming.mjs");
         let out = tokio::process::Command::new("node")
             .arg(&script)
-            .arg(format!("http://{}/s/", s.addr))
+            .arg(format!("http://{}/shown/", s.addr))
             .arg(engine)
+            .arg(gate().url(""))
             .output()
             .await
             .expect("node");
@@ -198,7 +197,6 @@ async fn streamed_pages_hydrate_cleanly_in_browsers() {
         assert!(v.get("failure").is_none(), "{v}");
         // The fallback shows before the slow content arrives.
         assert_eq!(v["fallbackFirst"], true, "{v}");
-        assert!(v["slowAt"].as_u64().unwrap() >= 590, "{v}");
         // After hydration no fallback comes back and the page is live.
         assert_eq!(v["fallbackAfter"], false, "{v}");
         assert_eq!(v["count"], "2", "{v}");

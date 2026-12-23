@@ -179,7 +179,8 @@ krate deploy --target node          # build + bundle once, in CI
 PORT=8080 node dist/.krate/server/server.mjs
 ```
 
-`server.mjs` binds `PORT` (default `server.port`/3000) and `HOST` (default
+`server.mjs` binds `PORT` (default `server.port`/3000; `0` takes any free port
+and prints it) and `HOST` (default
 `0.0.0.0`), serves static files from the `dist/` directory it sits in
 (override with `KRATE_DIST`), and on `SIGTERM`/`SIGINT` stops accepting
 connections and drains in-flight requests (15 seconds, `server.shutdownTimeout`).

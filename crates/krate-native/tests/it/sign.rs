@@ -103,7 +103,6 @@ fn a_bundle_for_the_microsoft_store() {
 
 #[cfg(unix)]
 mod with_tools {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     use krate_native::package::sign::Keys;
@@ -125,9 +124,7 @@ mod with_tools {
                     "#!/bin/sh\necho \"{name} $*\" >>\"{}\"\nfor last; do :; done\n{body}\n",
                     log.display()
                 );
-                std::fs::write(&path, text).expect("written");
-                let mode = std::fs::Permissions::from_mode(0o755);
-                std::fs::set_permissions(&path, mode).expect("executable");
+                crate::common::script(&path, &text);
             }
             Self(dir)
         }

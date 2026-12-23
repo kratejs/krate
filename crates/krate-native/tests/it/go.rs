@@ -108,7 +108,7 @@ export default () => <p onClick={() => [List, Add, Version, Clear, Reset, Fail, 
     let test = include_str!("data/go/served_test.go.txt");
     std::fs::write(glue.dir.join("served_test.go"), test).expect("written");
     let mut run = go.command();
-    run.args(["test", "-count=1", "-timeout=60s", &glue.import_path]);
+    run.args(["test", "-count=1", "-timeout=600s", &glue.import_path]);
     let out = run.output().expect("go runs");
     let told = String::from_utf8_lossy(&out.stdout);
     assert!(

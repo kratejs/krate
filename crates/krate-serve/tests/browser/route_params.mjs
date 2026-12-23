@@ -4,6 +4,7 @@
 // and "forward", each with the texts the live page must show. Prints the
 // problems as JSON.
 import { createRequire } from 'node:module';
+import { LIMIT, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -13,7 +14,7 @@ const context = await browser.newContext();
 const problems = [];
 
 async function run(steps) {
-  const page = await context.newPage();
+  const page = patient(await context.newPage());
   page.on('pageerror', (e) => problems.push(`${page.url()}: ${e}`));
   page.on('console', (m) => {
     if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
@@ -32,7 +33,7 @@ async function run(steps) {
         window.__got = got;
         const live = [...document.querySelectorAll('button')].every((b) => b.textContent !== '0');
         return live && Object.keys(want).every((s) => got[s] === want[s]);
-      }, want, { timeout: 60000, polling: 100 })
+      }, want, { timeout: LIMIT, polling: 100 })
       .then(() => true, () => false);
     if (!seen) problems.push(`${step} (${page.url()}): ${JSON.stringify(await page.evaluate(() => window.__got))}, not ${JSON.stringify(want)}`);
   }

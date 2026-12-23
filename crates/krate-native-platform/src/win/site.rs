@@ -21,7 +21,7 @@ use crate::{AppHandle, Error, ORIGIN, Result};
 /// How long the runtime may take to remove one kind of data.
 const CLEAR_WITHIN: Duration = Duration::from_secs(10);
 /// How long a removed cookie may still be there.
-const GONE_WITHIN: Duration = Duration::from_secs(2);
+const GONE_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(25);
 
 const SAME_SITE: [(COREWEBVIEW2_COOKIE_SAME_SITE_KIND, SameSite); 3] = [

@@ -14,8 +14,9 @@ use crate::restore::{MEMORY_PRESSURE, PageState, READ_STATE};
 use crate::settle;
 use crate::{Error, Event, Result, ViewRef, WindowEventKind};
 
-/// How long the pages have to tell their state.
-const WAIT: Duration = Duration::from_millis(1500);
+/// How long the pages have to tell their state. Nobody waits for it: the
+/// window is hidden already.
+const WAIT: Duration = Duration::from_secs(10);
 
 /// The pages that have not answered yet, each with the route WebKit reports.
 type Waiting = Rc<RefCell<HashMap<ViewRef, (Rc<View>, String)>>>;

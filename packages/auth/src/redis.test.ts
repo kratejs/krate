@@ -58,6 +58,8 @@ describe("redis clients", () => {
 });
 
 describe("redis over a url", () => {
+  // Longer than a busy machine takes for an answer.
+  const timeoutMs = 30_000;
   let server: Server;
   let sockets: Socket[];
   let commands: string[][];
@@ -101,7 +103,7 @@ describe("redis over a url", () => {
   });
 
   it("authenticates, picks the database and keeps one connection", async () => {
-    const store = redisRateLimitStore({ url: `redis://app:p%40ss@127.0.0.1:${await listen()}/2`, prefix: "p:" });
+    const store = redisRateLimitStore({ url: `redis://app:p%40ss@127.0.0.1:${await listen()}/2`, prefix: "p:", timeoutMs });
     const first = await store.consume("k", 3, 60);
     expect(first).toEqual({ allowed: true, retryAfter: 0 });
     for (let i = 0; i < 3; i++) await store.consume("k", 3, 60);
@@ -114,33 +116,32 @@ describe("redis over a url", () => {
   it("counts attempts made at the same time", async () => {
     // One write per reply here, so that replies cannot interleave.
     answer = (a) => (a[0] === "EVAL" ? redis.eval(a[1]!, a[3]!, a[4]!).reduce((s, n) => `${s}:${n}\r\n`, "*2\r\n") : undefined!);
-    const store = redisRateLimitStore({ url: `redis://127.0.0.1:${await listen()}` });
+    const store = redisRateLimitStore({ url: `redis://127.0.0.1:${await listen()}`, timeoutMs });
     const all = await Promise.all(Array.from({ length: 20 }, () => store.consume("k", 5, 60)));
     expect(all.filter((r) => r.allowed)).toHaveLength(5);
     expect(sockets).toHaveLength(1);
   });
 
   it("connects again after a lost connection and after an error", async () => {
-    const store = redisRateLimitStore({ url: `redis://:pw@127.0.0.1:${await listen()}`, timeoutMs: 100 });
+    const store = redisRateLimitStore({ url: `redis://:pw@127.0.0.1:${await listen()}`, timeoutMs: 3000 });
     answer = (a) => (a[0] === "AUTH" ? "-WRONGPASS no\r\n" : undefined!);
     await expect(store.consume("k", 5, 60)).rejects.toThrow(/WRONGPASS/);
     answer = undefined;
     expect((await store.consume("k", 5, 60)).allowed).toBe(true);
     for (const s of sockets) s.destroy();
-    await new Promise((ok) => setTimeout(ok, 20));
-    expect((await store.consume("k", 5, 60)).allowed).toBe(true);
+    // Until the store has heard of it, an attempt may still go to the old one.
+    await vi.waitFor(async () => expect((await store.consume("k", 50, 60)).allowed).toBe(true), { timeout: 30_000 });
     // A reply that never comes does not hold the next attempt.
     answer = () => null;
-    await expect(store.consume("k", 5, 60)).rejects.toThrow(/100ms/);
+    await expect(store.consume("k", 5, 60)).rejects.toThrow(/3000ms/);
     answer = undefined;
-    await new Promise((ok) => setTimeout(ok, 20));
-    expect((await store.consume("k", 5, 60)).allowed).toBe(true);
+    await vi.waitFor(async () => expect((await store.consume("k", 50, 60)).allowed).toBe(true), { timeout: 30_000 });
   });
 
   it("limits sign-in across two instances of an app, with Redis up or down", async () => {
     const url = `redis://127.0.0.1:${await listen()}`;
     const warn = vi.fn();
-    const app = () => makeClient({ providers: [credentials({ authorize: async () => null })], rateLimit: { max: 2, store: redisRateLimitStore({ url, timeoutMs: 200 }) }, logger: { warn } });
+    const app = () => makeClient({ providers: [credentials({ authorize: async () => null })], rateLimit: { max: 2, store: redisRateLimitStore({ url, timeoutMs }) }, logger: { warn } });
     const [a, b] = [app(), app()];
     const attempt = async (c: typeof a, email: string) => (await c!.post("/api/auth/callback/credentials", { email, password: "x" }, { json: true })).status;
     expect(await attempt(a, "1@x.test")).not.toBe(429);

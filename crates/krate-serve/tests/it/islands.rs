@@ -79,7 +79,8 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
     ] {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+            .unwrap();
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
         .build(&krate_build::BuildOptions::default())
@@ -450,10 +451,18 @@ async fn kept_providers_take_new_server_children() {
         ),
     ];
     for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let expected: serde_json::Map<_, _> = wants
+            .iter()
+            .map(|(name, (has, not, mounted, unmounted, portals, _))| {
+                let want = serde_json::json!({ "has": has, "not": not, "mounted": mounted, "unmounted": unmounted, "portals": portals });
+                (name.to_string(), want)
+            })
+            .collect();
         let o = tokio::process::Command::new("node")
             .arg(&script)
             .arg(format!("http://{}", s.addr))
             .arg(engine)
+            .arg(serde_json::Value::Object(expected).to_string())
             .output()
             .await
             .expect("node");
@@ -598,7 +607,8 @@ async fn router_swaps_keep_mounted_islands() {
         ] {
             let link = root.join("node_modules").join(name);
             std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-            krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+            krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+                .unwrap();
         }
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
@@ -687,7 +697,8 @@ fn link_packages(root: &Path, links: &[(&str, std::path::PathBuf)]) {
     for (name, target) in links {
         let link = root.join("node_modules").join(name);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link).unwrap();
+        krate_diag::paths::link_dir(krate_diag::paths::canonicalize(&target).unwrap(), link)
+            .unwrap();
     }
 }
 

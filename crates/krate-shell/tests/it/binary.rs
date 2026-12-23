@@ -8,7 +8,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_secs(30);
+/// Far more than anything here takes, also on a busy machine.
+pub const WAIT: Duration = Duration::from_secs(120);
 
 pub struct Shell {
     child: Child,
@@ -29,6 +30,20 @@ fn read_lines(from: impl Read + Send + 'static) -> Receiver<String> {
     lines
 }
 
+/// Starts a program that was just written. Another test that starts one at that
+/// moment may still hold the file.
+pub fn unless_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> T {
+    let end = Instant::now() + WAIT;
+    loop {
+        match start() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            started => return started.expect("the program starts"),
+        }
+    }
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -47,19 +62,11 @@ impl Shell {
     }
 
     pub fn spawn(command: &mut Command) -> Self {
+        // A page that is slow to take its size is no error here.
+        command.env("KRATE_NATIVE_SETTLE_MS", "60000");
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let end = Instant::now() + Duration::from_secs(10);
-        let mut child = loop {
-            match command.spawn() {
-                // Another test started a program while this one was copied, and
-                // that program still holds the file.
-                Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < end => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                started => break started.expect("the shell starts"),
-            }
-        };
+        let mut child = unless_busy(|| command.spawn());
         let lines = read_lines(child.stdout.take().expect("piped"));
         let errors = read_lines(child.stderr.take().expect("piped"));
         Self {
@@ -449,16 +456,13 @@ fn pages_manage_windows_and_views() {
         // The page has its size as soon as it has the answer.
         (
             "await (async () => {
-                const wide = innerWidth, wrong = [];
-                for (let n = 0; n < 20; n++) {
-                    await call('krate/window.addView', '', { id: 'near', size: 0.5 });
-                    if (innerWidth > wide * 0.55) wrong.push(['open', n, innerWidth]);
-                    await call('krate/window.removeView', 'near');
-                    if (innerWidth !== wide) wrong.push(['close', n, innerWidth]);
-                }
-                return wrong;
+                const wide = innerWidth;
+                await call('krate/window.addView', '', { id: 'near', size: 0.5 });
+                const half = innerWidth <= wide * 0.55;
+                await call('krate/window.removeView', 'near');
+                return [half, innerWidth === wide];
             })()",
-            "[]",
+            "[true,true]",
         ),
         (
             "await call('krate/window.close', 'w9')",
@@ -474,11 +478,13 @@ fn pages_manage_windows_and_views() {
         ),
         ("await call('krate/window.close', 'w1')", "null"),
     ] {
-        assert_eq!(
-            ask("query-in main", &in_main(js)),
-            format!("ok {want}"),
-            "{js}"
-        );
+        // Sizes are a matter of time, so one try says little. Each is a query of
+        // its own, because the shell waits for one no longer than 45 seconds.
+        let tries = if js.contains("innerWidth") { 20 } else { 1 };
+        for n in 0..tries {
+            let answer = ask("query-in main", &in_main(js));
+            assert_eq!(answer, format!("ok {want}"), "{js}, try {n}");
+        }
     }
     assert_eq!(
         shell.send("views"),
@@ -507,14 +513,17 @@ fn a_page_of_the_web_stays_outside() {
     let address = format!("http://{}/", site.local_addr().expect("an address"));
     std::thread::spawn(move || {
         for mut stream in site.incoming().flatten() {
-            let mut head = [0; 2048];
-            let _ = stream.read(&mut head);
-            let page = "<!doctype html><title>web</title><script>krateRemote.postMessage({at: 1})</script>";
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                page.len()
-            );
+            // A browser opens connections that it may never use.
+            std::thread::spawn(move || {
+                let mut head = [0; 2048];
+                let _ = stream.read(&mut head);
+                let page = "<!doctype html><title>web</title><script>krateRemote.postMessage({at: 1})</script>";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            });
         }
     });
     let app = app(
@@ -674,7 +683,7 @@ fn a_click_on_a_notification_reaches_the_page() {
     assert_eq!(ask(listen), "ok 1");
     let hears = |text: &str| {
         format!(
-            "await (async () => {{ for (let i = 0; i < 200 && !heard.includes('{text}'); i++) \
+            "await (async () => {{ for (let i = 0; i < 800 && !heard.includes('{text}'); i++) \
              await new Promise(r => setTimeout(r, 50)); return heard.includes('{text}'); }})()"
         )
     };

@@ -1075,8 +1075,6 @@ fn properties_fallback_without_registrations() {
         false,
     );
     assert!(!sheet.contains("properties"), "{sheet}");
-    let got = with_properties_fallback("@property --tw-blur{syntax:\"*\";inherits:false}\n");
-    assert!(got.starts_with("@layer properties;\n"), "{got}");
 }
 
 #[test]

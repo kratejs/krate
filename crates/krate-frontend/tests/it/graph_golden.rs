@@ -14,9 +14,7 @@ use krate_frontend::resolve::{Resolver, fpath};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
-        .unwrap()
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn fixtures() -> PathBuf {
@@ -434,72 +432,5 @@ fn walk_matches_go_golden() {
     assert_eq!(got.len(), golden.len());
     for (k, want) in &golden {
         assert_eq!(got.get(k), Some(want), "walk from {k}");
-    }
-}
-
-/// Compares Rust with Go dumps of any corpus without committing them:
-/// KRATE_GRAPH_PARITY=<base>|<graph.json>|<route.json>[|<walk.json>|<project>|<entries>]
-/// Prints counts and the first differences.
-#[test]
-fn external_parity() {
-    let Ok(spec) = std::env::var("KRATE_GRAPH_PARITY") else {
-        return;
-    };
-    let parts: Vec<&str> = spec.split('|').collect();
-    let base = Path::new(parts[0]);
-    let read = |p: &str| -> BTreeMap<String, Value> {
-        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-    };
-    let g = read(parts[1]);
-    let r = read(parts[2]);
-    let gf = compare(&g, base, graph_view);
-    let rf = compare(&r, base, route_view);
-    let files_g: std::collections::BTreeSet<&str> =
-        gf.iter().map(|f| f.split(' ').next().unwrap()).collect();
-    let files_r: std::collections::BTreeSet<&str> =
-        rf.iter().map(|f| f.split(' ').next().unwrap()).collect();
-    println!(
-        "PARITY graph: {} files, {} differ ({} fields); route: {} files, {} differ ({} fields)",
-        g.len(),
-        files_g.len(),
-        gf.len(),
-        r.len(),
-        files_r.len(),
-        rf.len()
-    );
-    for f in gf.iter().chain(rf.iter()).take(40) {
-        println!("{f}");
-    }
-    if parts.len() >= 6 {
-        let w = read(parts[3]);
-        let got = walk_all(parts[4], Path::new(parts[5]), parts[0]);
-        let mut same = 0;
-        let mut nodes = 0;
-        for (k, want) in &w {
-            nodes += want.as_array().map_or(0, |a| a.len());
-            if got.get(k) == Some(want) {
-                same += 1;
-            } else {
-                let empty = vec![];
-                let ga = got.get(k).and_then(|v| v.as_array()).unwrap_or(&empty);
-                let wa = want.as_array().unwrap();
-                let first = ga
-                    .iter()
-                    .zip(wa.iter())
-                    .position(|(a, b)| a != b)
-                    .unwrap_or(ga.len().min(wa.len()));
-                println!(
-                    "WALK {k}: rust {} nodes, go {} nodes, first difference at {first}:\n    go:   {}\n    rust: {}",
-                    ga.len(),
-                    wa.len(),
-                    wa.get(first).unwrap_or(&Value::Null),
-                    ga.get(first).unwrap_or(&Value::Null)
-                );
-            }
-        }
-        println!(
-            "PARITY walk: {} entries ({nodes} nodes), {same} identical",
-            w.len()
-        );
     }
 }

@@ -41,6 +41,8 @@ pub struct View {
     pub state: RefCell<PageState>,
     /// Runs when the page that comes back has loaded.
     scroll: RefCell<Option<String>>,
+    /// Scripts for a page that is not there yet.
+    pending: RefCell<Vec<String>>,
     pub drag: RefCell<Drag>,
     /// What a right click does, when it differs from the window.
     pub context: RefCell<Option<ContextPolicy>>,
@@ -98,6 +100,7 @@ impl View {
             widget: Cell::new(widget),
             state: RefCell::default(),
             scroll: RefCell::default(),
+            pending: RefCell::default(),
             drag: RefCell::default(),
             context: RefCell::default(),
             page: PageControls::default(),
@@ -187,6 +190,16 @@ impl View {
     /// Runs JavaScript without waiting for it.
     pub fn run(&self, js: &str) {
         ask(self.widget(), js, None);
+    }
+
+    /// The same for the app. A new webview starts with an empty document, where
+    /// a script would be lost, so it waits for the first page.
+    pub fn run_in_page(&self, js: &str) {
+        if self.loaded.get() {
+            self.run(js);
+        } else {
+            self.pending.borrow_mut().push(js.to_owned());
+        }
     }
 
     /// Runs JavaScript and hands what it evaluates to, as text, to `answer`;
@@ -673,7 +686,8 @@ unsafe extern "C" fn on_load(_: Ptr, event: c_int, id: Ptr) {
     callback((), |gtk| {
         if let Ok((w, view)) = gtk.view(ViewRef(id as usize as u64)) {
             view.loaded.set(true);
-            if let Some(js) = view.scroll.take() {
+            let scroll = view.scroll.take().into_iter();
+            for js in scroll.chain(view.pending.take()) {
                 view.run(&js);
             }
             gtk.navigated(&w, &view);

@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { LIMIT, arrived, comes, live, patient, routed } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -23,7 +24,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch();
-const page = await browser.newPage();
+const page = patient(await browser.newPage());
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -41,18 +42,16 @@ page.on('request', async (r) => {
 });
 const routerLoaded = page.waitForResponse((r) => /router/.test(r.url()));
 await page.goto(`${origin}/`);
-const hydrated = await page.evaluate(async () => {
-  for (let i = 0; i < 100 && !document.querySelector('#b'); i++) await new Promise((r) => setTimeout(r, 20));
-  return true;
-});
+await live(page);
+const hydrated = true;
 await page.click('#b');
 const home = await page.textContent('#b');
 await page.waitForLoadState('networkidle');
 await page.evaluate(() => { window.__kept = true; });
 // The router listens for hovers once it has started.
 await routerLoaded;
-await page.waitForTimeout(100);
-const prefetched = page.waitForRequest((r) => !!r.headers()['x-krate-prefetch'], { timeout: 5000 }).catch(() => null);
+await routed(page);
+const prefetched = page.waitForRequest((r) => !!r.headers()['x-krate-prefetch'], { timeout: LIMIT }).catch(() => null);
 await page.hover('#about');
 await prefetched;
 await page.waitForLoadState('networkidle');
@@ -61,6 +60,7 @@ const scrolled = await page.evaluate(() => scrollY);
 // A scripted click: Playwright's would scroll the link into view first.
 await page.evaluate(() => document.querySelector('#about').click());
 await page.waitForSelector('#c');
+await arrived(page);
 await page.click('#c');
 const about = await page.evaluate(() => ({
   count: document.querySelector('#c').textContent,
@@ -72,7 +72,8 @@ const about = await page.evaluate(() => ({
 }));
 await page.goBack();
 await page.waitForSelector('#b');
-await page.waitForFunction(() => scrollY > 0, null, { timeout: 2000 }).catch(() => {});
+await arrived(page);
+await comes(page, () => scrollY > 0);
 // Late styles would shift the page under the restored position.
 await page.waitForTimeout(400);
 const back = await page.evaluate(() => ({

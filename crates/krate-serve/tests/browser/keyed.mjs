@@ -2,6 +2,7 @@
 //   node keyed.mjs <base URL> <chromium|firefox|webkit>
 // prints the cards shown and the server's count after each step as JSON.
 import { createRequire } from 'node:module';
+import { LIMIT, mounted, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -9,13 +10,8 @@ const [base, engine] = process.argv.slice(2);
 const browser = await playwright[engine].launch();
 const errors = [];
 const steps = {};
-const mounted = (sel) => {
-  const el = document.querySelector(sel);
-  const host = el && el.closest('krate-island');
-  return !!(host && host.__krateHandle);
-};
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text());
@@ -27,23 +23,23 @@ try {
     }));
   const del = async (id, count) => {
     await page.click(`.card[data-id="${id}"] .del`);
+    // The count and the list come with the same refresh.
     await page
-      .waitForFunction((c) => document.getElementById('count').textContent === c, count, { timeout: 10000 })
+      .waitForFunction(([c, gone]) => document.getElementById('count').textContent === c && !document.querySelector(`#list .card[data-id="${gone}"]`), [count, id], { timeout: LIMIT })
       .catch(() => errors.push('no refresh after deleting ' + id));
-    await page.waitForTimeout(300);
   };
   await page.goto(`${base}/rows/`);
-  await page.waitForFunction(mounted, '.card[data-id="c"] .del');
+  for (const id of 'abc') await mounted(page, `.card[data-id="${id}"] .del`);
   steps.load = await look();
   await page.click('.card[data-id="c"] .hide');
-  await page.waitForTimeout(100);
+  await page.waitForSelector('.card[data-id="c"]', { state: 'detached' });
   steps['hide-c'] = await look();
   await del('a', '2');
   steps['delete-a'] = await look();
   await del('b', '1');
   steps['delete-b'] = await look();
   await page.reload();
-  await page.waitForFunction(mounted, '.card[data-id="c"] .del');
+  await mounted(page, '.card[data-id="c"] .del');
   steps.reload = await look();
   await del('c', '0');
   steps['delete-c'] = await look();

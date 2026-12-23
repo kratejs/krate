@@ -232,12 +232,29 @@ pub fn guard_terminal() {
 }
 
 static LEAVE: AtomicBool = AtomicBool::new(false);
+/// Whether the signals come to the thread of [`restore_on_exit`].
+static GUARDED: AtomicBool = AtomicBool::new(false);
+/// Asked to end while [`LEAVE`] is set. It keeps one that nobody waits for yet:
+/// a server is there before it listens, and one that restarts is not there.
+static END: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Waits until the process is asked to end (Ctrl+C or SIGTERM), or was since
+/// the last time, for a server that called [`leave_signals`].
+pub async fn asked_to_end() {
+    if GUARDED.load(Ordering::SeqCst) {
+        END.notified().await;
+    } else {
+        krate_serve::shutdown_signal().await;
+    }
+}
 
 /// Removes the tree and shows the cursor before a signal ends the process
-/// and before a panic prints. Set up with the first tree.
+/// and before a panic prints. Set up with the first tree, and by the time this
+/// returns: a signal that comes before leaves the terminal as it is then.
 fn restore_on_exit() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        let (set_up, ready) = std::sync::mpsc::channel();
         let _ = std::thread::Builder::new()
             .name("krate-signals".into())
             .spawn(|| {
@@ -248,16 +265,32 @@ fn restore_on_exit() {
                     return;
                 };
                 rt.block_on(async {
-                    while let Some(signal) = next_signal().await {
+                    let mut set_up = Some(set_up);
+                    loop {
+                        let mut next = std::pin::pin!(next_signal());
+                        let signal = match set_up.take() {
+                            // The first look at it sets up the handlers.
+                            Some(set_up) => tokio::select! {
+                                biased;
+                                signal = &mut next => signal,
+                                () = async {
+                                    GUARDED.store(true, Ordering::SeqCst);
+                                    let _ = set_up.send(());
+                                } => next.await,
+                            },
+                            None => next.await,
+                        };
+                        let Some(signal) = signal else { return };
                         match signal {
                             Signal::Stop => suspend().await,
                             Signal::End(code) if !LEAVE.load(Ordering::SeqCst) => exit(code),
-                            Signal::End(_) => {}
+                            Signal::End(_) => END.notify_one(),
                             Signal::Gone(code) => exit(code),
                         }
                     }
                 });
             });
+        let _ = ready.recv();
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // The panic may come from the thread that draws.
@@ -360,7 +393,7 @@ mod tests {
             krate_diag::errln!("an early line");
             let _ = done.send(());
         });
-        assert!(printed.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert!(printed.recv_timeout(Duration::from_secs(120)).is_ok());
     }
 
     #[test]

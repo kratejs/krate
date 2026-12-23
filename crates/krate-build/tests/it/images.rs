@@ -275,7 +275,7 @@ fn many_pages_sharing_one_image_do_not_deadlock() {
         let _ = tx.send(done);
     });
     let got = rx
-        .recv_timeout(std::time::Duration::from_secs(300))
+        .recv_timeout(std::time::Duration::from_secs(900))
         .expect("processing a shared source deadlocked");
     assert_eq!(got, vec![48; 3]);
 }

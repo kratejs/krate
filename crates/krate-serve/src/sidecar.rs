@@ -32,7 +32,10 @@ use crate::body::Body;
 const SCRIPT: &str = include_str!("sidecar.mjs");
 /// How long a renderer may take to start: Node on a busy Windows machine
 /// needs more than half a minute at times.
-const START_LIMIT: Duration = Duration::from_secs(60);
+pub const START_LIMIT: Duration = Duration::from_secs(60);
+/// How long a request waits once a start failed: the next one may work, but the
+/// visitor is not kept for as long as a slow start takes.
+const FAILED_LIMIT: Duration = Duration::from_secs(15);
 const READY: &str = "KRATE_SIDECAR_READY ";
 
 /// The JavaScript runtime that runs the sidecar (`ssr.ssrRuntime`).
@@ -178,7 +181,14 @@ pub(crate) fn header_text(s: &str) -> String {
 impl Sidecar {
     /// Writes the script and starts the supervisor (on the current tokio
     /// runtime).
-    pub fn start(mut cfg: SidecarConfig) -> std::io::Result<Sidecar> {
+    pub fn start(cfg: SidecarConfig) -> std::io::Result<Sidecar> {
+        let sc = Sidecar::new(cfg)?;
+        let sup = sc.clone();
+        tokio::spawn(async move { sup.supervise().await });
+        Ok(sc)
+    }
+
+    fn new(mut cfg: SidecarConfig) -> std::io::Result<Sidecar> {
         cfg.cwd = krate_diag::paths::strip_verbatim(cfg.cwd);
         let base = cfg.cwd.join(".krate/sidecar");
         let dir = if !cfg.cwd.as_os_str().is_empty() && std::fs::create_dir_all(&base).is_ok() {
@@ -198,7 +208,7 @@ impl Sidecar {
         let (state, _) = watch::channel(State::Starting);
         let (stop, _) = watch::channel(None);
         let (restart, _) = watch::channel(0);
-        let sc = Sidecar(Arc::new(Inner {
+        Ok(Sidecar(Arc::new(Inner {
             cfg,
             secret: random_secret(),
             state,
@@ -209,10 +219,7 @@ impl Sidecar {
             dispatch: tokio::sync::Semaphore::new(96),
             _dir: dir,
             script,
-        }));
-        let sup = sc.clone();
-        tokio::spawn(async move { sup.supervise().await });
-        Ok(sc)
+        })))
     }
 
     async fn supervise(self) {
@@ -377,27 +384,29 @@ impl Sidecar {
     /// Waits until the sidecar is ready; its port.
     pub async fn port(&self) -> Result<u16, SidecarError> {
         let mut rx = self.0.state.subscribe();
-        let wait = async {
-            loop {
-                match &*rx.borrow_and_update() {
-                    State::Ready(p) => return Ok(*p),
-                    State::Stopped => {
-                        return Err(SidecarError::Unavailable("the sidecar was stopped".into()));
-                    }
-                    State::Starting | State::Failed(_) => {}
+        let start = tokio::time::Instant::now();
+        let mut limit = self.0.cfg.ready_timeout;
+        loop {
+            match &*rx.borrow_and_update() {
+                State::Ready(p) => return Ok(*p),
+                State::Stopped => {
+                    return Err(SidecarError::Unavailable("the sidecar was stopped".into()));
                 }
-                if rx.changed().await.is_err() {
+                State::Failed(_) => limit = limit.min(FAILED_LIMIT),
+                State::Starting => {}
+            }
+            match tokio::time::timeout_at(start + limit, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
                     return Err(SidecarError::Unavailable("the sidecar is gone".into()));
                 }
+                Err(_) => break,
             }
-        };
-        match tokio::time::timeout(self.0.cfg.ready_timeout, wait).await {
-            Ok(r) => r,
-            Err(_) => Err(SidecarError::Unavailable(match &*self.0.state.borrow() {
-                State::Failed(m) => m.clone(),
-                _ => "the sidecar is not ready".into(),
-            })),
         }
+        Err(SidecarError::Unavailable(match &*self.0.state.borrow() {
+            State::Failed(m) => m.clone(),
+            _ => "the sidecar is not ready".into(),
+        }))
     }
 
     /// Sends a request to `path` on the sidecar, adding the secret.
@@ -543,6 +552,36 @@ impl Frames {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The clock here is the test's: it stands still while something runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_a_slow_start_but_not_for_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let sc = Sidecar::new(SidecarConfig {
+            runtime: Runtime::Node,
+            cwd: dir.path().to_path_buf(),
+            env: Vec::new(),
+            hot: false,
+            ready_timeout: START_LIMIT,
+            log: None,
+        })
+        .unwrap();
+        let ask = || {
+            let (sc, asked) = (sc.clone(), tokio::time::Instant::now());
+            tokio::spawn(async move { (sc.port().await, asked.elapsed()) })
+        };
+        let request = ask();
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        sc.0.state.send_replace(State::Ready(4000));
+        assert_eq!(request.await.unwrap().0.unwrap(), 4000);
+
+        sc.0.state.send_replace(State::Failed("no luck".into()));
+        let (answer, took) = ask().await.unwrap();
+        assert!(answer.unwrap_err().to_string().contains("no luck"));
+        assert!(took >= FAILED_LIMIT && took < START_LIMIT, "{took:?}");
+    }
+
     #[test]
     fn header_text_is_ascii_and_reversible() {
         let text = super::header_text("C:\\Users\\Jos\u{e9}\\100% #1");

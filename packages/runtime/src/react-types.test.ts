@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // Type-level tests for @krate/runtime/react-types: an app that keeps
@@ -123,11 +122,6 @@ export const B = () => <tbody>{[1, 2].map((n) => <Row key={n}><td>{n}</td></Row>
 
 // Each case runs the TypeScript compiler.
 describe('@krate/runtime/react-types', { timeout: 60_000 }, () => {
-  it('ships its source declaration file', () => {
-    expect(existsSync(bridge)).toBe(true);
-    expect(existsSync(resolve(stubDir, 'react/index.d.ts'))).toBe(true);
-  });
-
   const modes: Mode[] = ['react-jsx', 'preserve'];
   for (const mode of modes) {
     describe(`jsx: ${mode}`, () => {

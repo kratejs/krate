@@ -2,6 +2,7 @@
 //   node deploy.mjs <base URL> <chromium|firefox|webkit>
 // prints what it saw as JSON.
 import { createRequire } from 'node:module';
+import { live, patient, text } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -10,7 +11,7 @@ const [base, engine] = process.argv.slice(2);
 const browser = await playwright[engine].launch();
 const out = { engine, errors: [] };
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   page.on('pageerror', (e) => out.errors.push(String(e)));
   page.on('console', (m) => {
     if (m.type() === 'error') out.errors.push(m.text());
@@ -19,9 +20,9 @@ try {
   await page.waitForSelector('#slow', { state: 'attached' });
   out.fallbackGone = await page.evaluate(() => !document.querySelector('#fallback'));
   const fast = await page.textContent('#fast');
+  await live(page);
   await page.click('#inc');
-  await page.waitForFunction(() => document.querySelector('#inc')?.textContent === '1', null, { timeout: 5000 }).catch(() => {});
-  out.count = await page.textContent('#inc');
+  out.count = await text(page, '#inc', '1');
   // Hydration kept the runtime components' server markup.
   out.fastKept = (await page.textContent('#fast')) === fast;
   out.slowKept = (await page.textContent('#slow')) === 'slow done';

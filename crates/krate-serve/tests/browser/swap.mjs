@@ -3,6 +3,7 @@
 //   node swap.mjs <base URL> <chromium|firefox|webkit>
 // Prints JSON last.
 import { createRequire } from "node:module";
+import { LIMIT, comes, patient, routed } from "../../../krate-bundler/scripts/live.mjs";
 
 const require = createRequire(new URL("../../../../package.json", import.meta.url));
 const { chromium, firefox, webkit } = require("playwright");
@@ -12,7 +13,7 @@ async function waitHydrated(page, sel) {
     const el = document.querySelector(sel);
     const host = el && el.closest("krate-island");
     return !!(host && host.__krateHandle);
-  }, sel, { timeout: 15000 });
+  }, sel, { timeout: LIMIT });
 }
 
 const [base, browserName = "chromium"] = process.argv.slice(2);
@@ -20,7 +21,7 @@ const browser = await { chromium, firefox, webkit }[browserName].launch();
 const errors = [];
 const result = { errors };
 try {
-  const page = await browser.newPage();
+  const page = patient(await browser.newPage());
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
@@ -32,11 +33,11 @@ try {
   const ends = () => page.evaluate(() => window.__ends);
   // A step that cannot run (the element it needs is gone) is recorded, and
   // the checks of that flow then fail on the state it left.
-  const click = (sel) => page.click(sel, { timeout: 5000 }).catch((e) => errors.push("click " + sel + ": " + e.message.split("\n")[0]));
-  const waitSel = (sel) => page.waitForSelector(sel, { timeout: 5000 }).catch((e) => errors.push("wait " + sel + ": " + e.message.split("\n")[0]));
+  const click = (sel) => page.click(sel, { timeout: LIMIT }).catch((e) => errors.push("click " + sel + ": " + e.message.split("\n")[0]));
+  const waitSel = (sel) => page.waitForSelector(sel, { timeout: LIMIT }).catch((e) => errors.push("wait " + sel + ": " + e.message.split("\n")[0]));
   const refreshed = async (n) => {
     const ok = await page
-      .waitForFunction((n) => window.__ends > n, n, { timeout: 5000 })
+      .waitForFunction((n) => window.__ends > n, n, { timeout: LIMIT })
       .then(() => true)
       .catch(() => false);
     await page.waitForTimeout(250);
@@ -45,7 +46,7 @@ try {
   const ready = async (path, sel) => {
     await page.goto(base + path);
     await waitHydrated(page, sel);
-    await page.waitForFunction(() => !!globalThis[Symbol.for("krate.router")], null, { timeout: 5000 });
+    await routed(page);
   };
   const state = () =>
     page.evaluate(() => ({
@@ -74,9 +75,9 @@ try {
     n = await ends();
     let before = s.stamp;
     await click("#revoke");
-    await page.waitForFunction(() => (document.getElementById("note") || {}).textContent === "Link revoked", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => (document.getElementById("note") || {}).textContent === "Link revoked", null, { timeout: LIMIT }).catch(() => {});
     ok = await refreshed(n);
-    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: LIMIT }).catch(() => {});
     s = await state();
     out.revoke = { ...s, refreshed: ok && s.stamp !== before };
 
@@ -88,9 +89,9 @@ try {
     n = await ends();
     before = (await state()).stamp;
     await click("#touch");
-    await page.waitForFunction(() => (document.getElementById("note") || {}).textContent === "Touched", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => (document.getElementById("note") || {}).textContent === "Touched", null, { timeout: LIMIT }).catch(() => {});
     ok = await refreshed(n);
-    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), null, { timeout: LIMIT }).catch(() => {});
     s = await state();
     out.touch = { ...s, refreshed: ok && s.stamp !== before };
 
@@ -101,7 +102,7 @@ try {
     await refreshed(n);
     await page.evaluate(() => globalThis[Symbol.for("krate.router")].push("/other/"));
     await waitSel("#other-page");
-    await page.waitForTimeout(300);
+    await comes(page, () => !document.querySelector('[role="dialog"], [data-radix-focus-guard]'));
     out.leave = await page.evaluate(() => ({
       dialogs: document.querySelectorAll('[role="dialog"]').length,
       guards: document.querySelectorAll("[data-radix-focus-guard]").length,
@@ -122,8 +123,9 @@ try {
     await page.keyboard.type("x");
     let n = await ends();
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => location.search === "?q=cvx", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => location.search === "?q=cvx", null, { timeout: LIMIT }).catch(() => {});
     await refreshed(n);
+    await comes(page, () => ["seen", "server-q"].every((id) => document.getElementById(id).textContent === "cvx"));
     const out = await page.evaluate(() => {
       const input = document.getElementById("search");
       return {
@@ -138,8 +140,9 @@ try {
     });
     n = await ends();
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => location.search === "", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => location.search === "", null, { timeout: LIMIT }).catch(() => {});
     await refreshed(n);
+    await comes(page, () => document.getElementById("seen").textContent === "");
     const cleared = await page.evaluate(() => ({
       cleared: document.getElementById("search") === window.__input && document.activeElement === window.__input && window.__input.value === "",
       clearSeen: document.getElementById("seen").textContent,

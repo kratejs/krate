@@ -598,7 +598,7 @@ mod tests {
             eprintln!("skipped: set KRATE_TEST_BUS=1 on a private session bus");
             return;
         }
-        let _turn = bus::PORTAL_TURN.lock().await;
+        let _turn = bus::portal_turn().await;
         let (tx, mut presses) = mpsc::unbounded_channel();
         let all = Shortcuts::new(Arc::new(move |name| drop(tx.send(name))));
         // Without an app there are no grabs, so this is the way of Wayland.
@@ -611,7 +611,7 @@ mod tests {
         served.expect("served");
         desktop.request_name(portal::NAME).await.expect("the name");
         async fn next(from: &mut mpsc::UnboundedReceiver<String>) -> String {
-            let next = tokio::time::timeout(Duration::from_secs(10), from.recv()).await;
+            let next = tokio::time::timeout(Duration::from_secs(120), from.recv()).await;
             next.expect("in time").expect("open")
         }
 

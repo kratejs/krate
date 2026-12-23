@@ -13,6 +13,7 @@
 // the document while it mounts, Chrome reports one largest-contentful-paint
 // entry, and the islands work afterwards.
 import { createRequire } from "node:module";
+import { LIMIT, patient } from "../../../krate-bundler/scripts/live.mjs";
 
 const require = createRequire(new URL("../../../../package.json", import.meta.url));
 const { chromium, firefox, webkit } = require("playwright");
@@ -74,10 +75,10 @@ const paints = (page) => page.evaluate(() => new Promise((done) => {
 
 async function waitText(page, label, sel, want) {
   let got = "";
-  for (let i = 0; i < 50; i++) {
+  for (const end = Date.now() + LIMIT; Date.now() < end; ) {
     got = await page.evaluate((sel) => document.querySelector(sel)?.textContent ?? "(missing)", sel);
     if (got === want) return;
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(50);
   }
   failures.push(`${label}: ${sel} reads ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 }
@@ -90,7 +91,7 @@ async function waitText(page, label, sel, want) {
 // the islands mount.
 async function check(route, islands, keep, after, hold) {
   const context = await browser.newContext({ viewport: { width: 900, height: 700 } });
-  const page = await context.newPage();
+  const page = patient(await context.newPage());
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("console", (m) => {
@@ -120,7 +121,7 @@ async function check(route, islands, keep, after, hold) {
   // but text that is taken out of the document and put back afterwards is
   // reported again, at its new size.
   swap();
-  await page.waitForFunction(() => document.fonts.status === "loaded" && [...document.fonts].some((f) => f.status === "loaded"), null, { timeout: 15000 }).catch(() => failures.push(`${route}: the web font did not load`));
+  await page.waitForFunction(() => document.fonts.status === "loaded" && [...document.fonts].some((f) => f.status === "loaded"), null, { timeout: LIMIT }).catch(() => failures.push(`${route}: the web font did not load`));
   await paints(page);
   const before = await page.evaluate((keep) => {
     window.__kept = keep.map((sel) => document.querySelector(sel));
@@ -131,7 +132,7 @@ async function check(route, islands, keep, after, hold) {
   if (before.mounted) failures.push(`${route}: ${before.mounted} islands mounted before their chunks were let through`);
   open();
   if (hold) await hold(page);
-  await page.waitForFunction((n) => (window.__krateIslands || []).filter((i) => i.status === "hydrated").length === n, islands, { timeout: 15000 }).catch(async () => {
+  await page.waitForFunction((n) => (window.__krateIslands || []).filter((i) => i.status === "hydrated").length === n, islands, { timeout: LIMIT }).catch(async () => {
     failures.push(`${route}: islands did not mount: ${await page.evaluate(() => JSON.stringify((window.__krateIslands || []).map((i) => i.export + ":" + i.status)))}`);
   });
   await paints(page);
@@ -232,7 +233,7 @@ try {
     await waitText(page, "context in the server prop", "#side", "night:1");
     await page.click("#toggle");
   }, async (page) => {
-    await page.waitForFunction(() => typeof window.__openLate === "function", null, { timeout: 15000 }).catch(() => failures.push("/late/: the component never suspended"));
+    await page.waitForFunction(() => typeof window.__openLate === "function", null, { timeout: LIMIT }).catch(() => failures.push("/late/: the component never suspended"));
     await paints(page);
     const waiting = await page.evaluate(() => ({
       lead: document.querySelector("#lead") === window.__kept[3] && window.__kept[3].isConnected,
@@ -247,12 +248,12 @@ try {
   // The first render in the browser leaves out children the server
   // rendered: they go, as server nodes a render does not claim do.
   const context = await browser.newContext();
-  const page = await context.newPage();
+  const page = patient(await context.newPage());
   await page.addInitScript(registry);
   const errors = [];
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   await page.goto(base + "/skip/");
-  await page.waitForFunction(() => (window.__krateIslands || []).filter((i) => i.status === "hydrated").length === 3, null, { timeout: 15000 }).catch(() => failures.push("/skip/: islands did not mount"));
+  await page.waitForFunction(() => (window.__krateIslands || []).filter((i) => i.status === "hydrated").length === 3, null, { timeout: LIMIT }).catch(() => failures.push("/skip/: islands did not mount"));
   await waitText(page, "children the render left out", "#main", "client aclient bkept");
   const left = await page.evaluate(() => [...document.querySelectorAll("#main, #skip")].map((el) => [...el.childNodes].filter((n) => n.nodeType === 3 && !n.data.trim()).length).join(","));
   if (left !== "0,0") failures.push("/skip/: empty text nodes left in #main, #skip: " + left);

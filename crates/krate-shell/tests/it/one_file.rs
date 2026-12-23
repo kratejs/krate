@@ -5,7 +5,7 @@ use std::process::Command;
 
 use krate_native_embed::{Packer, exe, sha256};
 
-use super::binary::{Shell, get};
+use super::binary::{Shell, get, unless_busy};
 
 /// Puts files into a copy of the shell.
 fn program(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
@@ -62,8 +62,7 @@ fn a_program_runs_the_app_inside_it() {
             ),
         ],
     );
-    let out = Command::new(&shell).arg("--version").output();
-    let out = out.expect("it starts").stdout;
+    let out = unless_busy(|| Command::new(&shell).arg("--version").output()).stdout;
     assert_eq!(String::from_utf8_lossy(&out).trim(), "One 1.2.3");
     let out = Command::new(&shell).args(["--browser", "--dev"]).output();
     let out = out.expect("it starts");
@@ -114,8 +113,9 @@ fn the_go_host_is_unpacked_and_checked() {
         ];
         let shell = program(dir.path(), &files);
         let mut command = Command::new(shell);
-        let out = at_home(&mut command, &home).arg("--browser").output();
-        String::from_utf8_lossy(&out.expect("it starts").stderr).into_owned()
+        let command = at_home(&mut command, &home).arg("--browser");
+        let out = unless_busy(|| command.output());
+        String::from_utf8_lossy(&out.stderr).into_owned()
     };
     let said = start(&"0".repeat(64));
     assert!(said.contains("is damaged"), "{said}");

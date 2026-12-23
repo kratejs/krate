@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -74,10 +73,9 @@ async fn answer(s: TcpStream, name: &str, log: Arc<Mutex<Vec<String>>>) {
         s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: one\n\n")
             .await
             .unwrap();
-        // The second event comes only once the reader has the first.
-        let mut wait = [0u8; 1];
-        let _ = tokio::time::timeout(Duration::from_secs(5), s.read(&mut wait)).await;
-        let _ = s.write_all(b"data: two\n\n").await;
+        // Nothing more until the reader leaves: what it has by then came
+        // while the answer was open.
+        let _ = s.read(&mut [0u8; 1]).await;
         return;
     }
     let length = lower
@@ -178,7 +176,7 @@ async fn dev_with(rules: &[(&str, String)]) -> (tempfile::TempDir, Dev) {
 async fn read_until(s: &mut TcpStream, want: &str) -> String {
     let mut out = Vec::new();
     let mut buf = [0u8; 1024];
-    let done = tokio::time::timeout(Duration::from_secs(4), async {
+    let done = tokio::time::timeout(WAIT, async {
         while !String::from_utf8_lossy(&out).contains(want) {
             let n = s.read(&mut buf).await.unwrap();
             assert!(n > 0, "closed: {}", String::from_utf8_lossy(&out));
@@ -292,10 +290,8 @@ async fn streams_and_websockets_pass_as_they_come() {
     )
     .await
     .unwrap();
-    // The first event is here while the backend still holds the second.
-    let start = std::time::Instant::now();
+    // The event is here while the backend's answer has no end.
     read_until(&mut s, "data: one").await;
-    assert!(start.elapsed() < Duration::from_secs(3));
     drop(s);
 
     let mut s = TcpStream::connect(dev.addr).await.unwrap();
@@ -331,9 +327,8 @@ async fn a_backend_that_is_down_is_a_502_that_names_it() {
     if !prerequisites() {
         return;
     }
-    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let target = format!("http://{}", gone.local_addr().unwrap());
-    drop(gone);
+    // Not a port that was free a moment ago: another test may get it.
+    let target = "http://127.0.0.1:1".to_owned();
     let (_dir, dev) = dev_with(&[("/api", target.clone()), ("/bad", "localhost:1".into())]).await;
     let r = dev.get("/api/x").await;
     assert_eq!(

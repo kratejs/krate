@@ -57,6 +57,10 @@ static USED: AtomicU32 = AtomicU32::new(0);
 static FREE: AtomicU64 = AtomicU64::new(NONE as u64);
 static ORDER: AtomicU32 = AtomicU32::new(0);
 static LISTENING: AtomicBool = AtomicBool::new(false);
+/// Whether the names of phases are kept, for tests: one may be over before
+/// anyone looks at the table.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static DONE: AtomicU32 = AtomicU32::new(0);
 static TOTAL: AtomicU32 = AtomicU32::new(0);
 
@@ -165,6 +169,9 @@ pub fn phase(name: &str, total: Option<usize>) -> Node {
     if !LISTENING.load(Ordering::Relaxed) {
         return Node(NONE);
     }
+    if RECORDING.load(Ordering::Relaxed) {
+        NAMES.lock().expect("names").push(name.to_owned());
+    }
     let node = start(ROOT, name, total.unwrap_or(0));
     if node.0 != NONE {
         // A phase that does not count its work is one step itself.
@@ -174,6 +181,15 @@ pub fn phase(name: &str, total: Option<usize>) -> Node {
             .store(u32::from(total.is_some()), Ordering::Relaxed);
     }
     node
+}
+
+/// The phases that start while `f` runs and somebody listens, for tests.
+/// The table is one per process: those of other work may be among them.
+pub fn recorded<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    RECORDING.store(true, Ordering::Relaxed);
+    let done = f();
+    RECORDING.store(false, Ordering::Relaxed);
+    (done, std::mem::take(&mut NAMES.lock().expect("names")))
 }
 
 impl Node {
