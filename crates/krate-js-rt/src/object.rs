@@ -635,6 +635,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if let V::Obj(o) = v.v() {
             let key = ic.0.load(Relaxed);
             if (key >> 32) as u32 == o.seen_as.get() {
+                self.may_answer(o, a);
                 let info = key as u32;
                 if info < OWN {
                     return Out::of(Ok(o.slot(info as usize)));
@@ -643,6 +644,18 @@ impl<'g> crate::rt::Ctx<'g> {
             }
         }
         self.get_miss(v, a, ic)
+    }
+
+    /// Caches go by the shape alone. An object whose kind has names of its own
+    /// that no shape knows must not have a shape that others have too, or it
+    /// is answered for them: this says so in tests.
+    #[inline(always)]
+    fn may_answer(&'g self, o: &'g Obj<'g>, a: Atom) {
+        debug_assert!(
+            !o.is_open() && !(o.is_exotic() && self.place(a).is_some()),
+            "a cache answers for an object with properties of its own: {}",
+            self.atom_name(a)
+        );
     }
 
     /// Finds the object `depth` prototypes up, as a cache says.
@@ -675,7 +688,7 @@ impl<'g> crate::rt::Ctx<'g> {
 
     /// The method a place calls, when its cache knows it as a value.
     #[inline(always)]
-    pub(crate) fn known_method(&'g self, v: In<'g>, ic: &Ic) -> Option<V<'g>> {
+    pub(crate) fn known_method(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Option<V<'g>> {
         let o = match v.v() {
             V::Obj(o) => o,
             // No name of a method is one of a text's own.
@@ -690,6 +703,7 @@ impl<'g> crate::rt::Ctx<'g> {
         {
             return None;
         }
+        self.may_answer(o, a);
         Some(Self::up(o, info)?.slot((info & (OWN - 1)) as usize))
     }
 
@@ -757,10 +771,14 @@ impl<'g> crate::rt::Ctx<'g> {
 
     /// What the cache all places share knows about a name of this shape.
     #[inline(always)]
-    fn seen(&self, o: &'g Obj<'g>, a: Atom) -> Option<u32> {
+    fn seen(&'g self, o: &'g Obj<'g>, a: Atom) -> Option<u32> {
         let id = o.seen_as.get();
         let (shape, name, info, epoch) = self.shared[Self::shared_at(id, a)].get();
-        (shape == id && name == a.0 && epoch == self.epoch.get()).then_some(info)
+        if shape != id || name != a.0 || epoch != self.epoch.get() {
+            return None;
+        }
+        self.may_answer(o, a);
+        Some(info)
     }
 
     fn shared_at(shape: u32, a: Atom) -> usize {
@@ -878,6 +896,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if let V::Obj(o) = v.v() {
             let key = ic.0.load(Relaxed);
             if (key >> 32) as u32 == o.seen_as.get() {
+                self.may_answer(o, a);
                 let info = key as u32;
                 if info < OWN {
                     o.slots.set(info as usize, x.v());
@@ -927,6 +946,7 @@ impl<'g> crate::rt::Ctx<'g> {
             && !o.fixed.get()
             && !o.is_proto.get()
         {
+            self.may_answer(o, a);
             let n = next.props.borrow().len() - 1;
             o.set_shape(next);
             o.slots.push(n, x);
@@ -1015,6 +1035,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let id = o.seen_as.get();
         let known = self.shared[Self::shared_at(id, a)].get();
         if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed.get() {
+            self.may_answer(o, a);
             self.grow(o, a, x);
             return Ok(());
         }

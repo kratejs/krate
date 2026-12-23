@@ -1197,7 +1197,7 @@ impl<'g> Ctx<'g> {
         if let Some(V::Obj(Obj {
             kind: Kind::Func(func),
             ..
-        })) = self.known_method(v, ic)
+        })) = self.known_method(v, a, ic)
             && !func.info.kind.is_class()
         {
             self.new_target.set(V::Undef);
