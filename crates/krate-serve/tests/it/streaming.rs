@@ -196,12 +196,9 @@ async fn streamed_pages_hydrate_cleanly_in_browsers() {
         let v: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{engine}: {e}: {}", String::from_utf8_lossy(&out.stdout)));
         assert!(v.get("failure").is_none(), "{v}");
-        // The fallback shows well before the slow content arrives.
-        let (fb, slow) = (
-            v["fallbackAt"].as_u64().unwrap(),
-            v["slowAt"].as_u64().unwrap(),
-        );
-        assert!(fb + 100 < slow && slow >= 590, "{v}");
+        // The fallback shows before the slow content arrives.
+        assert_eq!(v["fallbackFirst"], true, "{v}");
+        assert!(v["slowAt"].as_u64().unwrap() >= 590, "{v}");
         // After hydration no fallback comes back and the page is live.
         assert_eq!(v["fallbackAfter"], false, "{v}");
         assert_eq!(v["count"], "2", "{v}");

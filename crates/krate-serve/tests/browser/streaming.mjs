@@ -19,6 +19,13 @@ try {
   // Records every fallback that is added after the document finished.
   await page.addInitScript(() => {
     window.__fallbacks = [];
+    // What was there first: asked from outside, a busy machine answers late.
+    const early = new MutationObserver(() => {
+      if (!document.querySelector('#fb-slow')) return;
+      window.__early = !document.querySelector('#slow');
+      early.disconnect();
+    });
+    early.observe(document, { childList: true, subtree: true });
     new MutationObserver((ms) => {
       if (document.readyState === 'loading') return;
       for (const m of ms) for (const n of m.addedNodes) {
@@ -28,11 +35,10 @@ try {
   });
   const start = Date.now();
   await page.goto(url, { waitUntil: 'commit' });
-  await page.waitForSelector('#fb-slow', { state: 'attached' });
-  out.fallbackAt = Date.now() - start;
   await page.waitForSelector('#slow', { state: 'attached' });
   out.slowAt = Date.now() - start;
   await page.waitForLoadState('load');
+  out.fallbackFirst = await page.evaluate(() => window.__early);
   // The client loads its own data again; the server content must stay.
   await page.waitForTimeout(900);
   out.fallbackAfter = await page.evaluate(() => window.__fallbacks.length > 0 || !!document.querySelector('[id^="fb-"]'));
