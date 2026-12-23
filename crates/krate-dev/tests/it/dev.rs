@@ -1464,6 +1464,8 @@ async fn community_plugins_run_in_dev() {
         }];
     })
     .await;
+    // The reload below has to be that of the edit.
+    dev.settle().await;
     // AfterRender changes the page, BeforeBuild's file is served, and
     // GenerateRoutes' page exists, all with devMode set.
     let r = dev.get("/").await;
@@ -1654,6 +1656,8 @@ async fn an_async_layout_starts_the_renderer() {
         ("src/pages/app/plain.tsx", &plain),
     ]);
     let dev = Dev::start(dir.path(), false).await;
+    // The reload below has to be that of the edit.
+    dev.settle().await;
     let open = dev.get("/app/plain/").await;
     assert_eq!(open.status, 200);
     let mut tab = Stream::open(dev.addr, "/app/plain/", &open.revision()).await;
