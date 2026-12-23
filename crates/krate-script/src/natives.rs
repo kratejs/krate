@@ -2,6 +2,7 @@
 //! A node is its id, a number: no handle objects cross the boundary.
 
 use crate::host::{FetchRequest, FetchSink, Level};
+use crate::observe;
 use crate::parse::{self, DOCUMENT, FRAGMENT, attr_name, kids};
 use crate::{Navigation, Shared, Traverse, hooked};
 use atomic_refcell::AtomicRefCell;
@@ -62,7 +63,7 @@ impl<'js> IntoJs<'js> for Out {
     }
 }
 
-fn is_element(doc: &Doc, id: NodeId) -> bool {
+pub(crate) fn is_element(doc: &Doc, id: NodeId) -> bool {
     doc.get_node(id).is_some_and(|n| n.is_element())
 }
 
@@ -109,7 +110,7 @@ fn namespace(index: i32) -> Namespace {
     }
 }
 
-fn connected(doc: &Doc, id: NodeId) -> bool {
+pub(crate) fn connected(doc: &Doc, id: NodeId) -> bool {
     doc.get_node(id)
         .is_some_and(|n| n.flags.is_in_document() || n.id == doc.root_node().id)
 }
@@ -481,7 +482,7 @@ fn sync_style_attribute(doc: &mut Doc, id: NodeId) {
 
 /// Whether the element itself is `display: none`. Asked for each element that is
 /// observed and all around it with every frame.
-fn is_undisplayed(doc: &Doc, id: NodeId) -> bool {
+pub(crate) fn is_undisplayed(doc: &Doc, id: NodeId) -> bool {
     doc.with_computed_style(id, |style| style.clone_display().is_none())
         .unwrap_or(false)
 }
@@ -1701,32 +1702,36 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     });
     def!("boxes", |s, id: f64| -> Vec<f64> {
         s.flush();
-        match s.doc().get_node(nid(id)) {
-            Some(n) => {
-                let l = n.final_layout();
-                let cw = l.size.width
-                    - l.border.left
-                    - l.border.right
-                    - l.scrollbar_size.width
-                    - l.padding.left
-                    - l.padding.right;
-                let ch = l.size.height
-                    - l.border.top
-                    - l.border.bottom
-                    - l.scrollbar_size.height
-                    - l.padding.top
-                    - l.padding.bottom;
-                vec![
-                    cw.max(0.0) as f64,
-                    ch.max(0.0) as f64,
-                    l.size.width as f64,
-                    l.size.height as f64,
-                    l.padding.left as f64,
-                    l.padding.top as f64,
-                ]
-            }
-            None => vec![0.0; 6],
-        }
+        observe::sizes(s.doc(), nid(id)).to_vec()
+    });
+    // Which targets of an observer changed, by their places in the list;
+    // nothing when none did. `known` is what the observer was told last.
+    def!("resized", |s,
+                     targets: rquickjs::TypedArray<'js, f64>,
+                     known: rquickjs::TypedArray<'js, f64>|
+     -> Option<Vec<f64>> {
+        s.flush();
+        // SAFETY: no script runs from here on, so that nothing writes to them.
+        #[allow(unsafe_code)]
+        let (targets, known) = unsafe { (targets.as_slice(), known.as_slice()) };
+        let ids = targets.iter().map(|id| nid(*id));
+        Some(observe::resized(s.doc(), ids, known)).filter(|found| !found.is_empty())
+    });
+    def!("crossed", |s,
+                     targets: rquickjs::TypedArray<'js, f64>,
+                     known: rquickjs::TypedArray<'js, i32>,
+                     root: Vec<f64>,
+                     thresholds: Vec<f64>|
+     -> Option<Vec<f64>> {
+        s.flush();
+        let root = <[f64; 4]>::try_from(root).ok()?;
+        // SAFETY: no script runs from here on, so that nothing writes to them.
+        #[allow(unsafe_code)]
+        let (targets, known) = unsafe { (targets.as_slice(), known.as_slice()) };
+        let ids = targets.iter().map(|id| nid(*id));
+        let mut clips = observe::Clips::default();
+        let found = observe::crossed(s.doc(), &mut clips, ids, known, root, &thresholds);
+        Some(found).filter(|found| !found.is_empty())
     });
     def!("scroll", |s, id: f64| -> Vec<f64> {
         s.flush();

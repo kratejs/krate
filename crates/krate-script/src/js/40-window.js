@@ -724,19 +724,24 @@ class ResizeObserver {
     if (typeof callback !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'.");
     this._callback = callback;
     this._targets = new Map();
+    // The targets as the engine is asked about them, made when they change.
+    this._list = null;
   }
   observe(target, options) {
     checkNode(target, 'observe');
-    this._targets.set(target, { box: (options && options.box) || 'content-box', last: null });
+    this._targets.set(target, { box: (options && options.box) || 'content-box', w: NaN, h: NaN });
+    this._list = null;
     resizeObservers.add(this);
     n.requestFrame();
   }
   unobserve(target) {
     this._targets.delete(target);
+    this._list = null;
     if (this._targets.size === 0) resizeObservers.delete(this);
   }
   disconnect() {
     this._targets.clear();
+    this._list = null;
     resizeObservers.delete(this);
   }
 }
@@ -744,12 +749,20 @@ class ResizeObserver {
 function deliverResize() {
   let ran = false;
   for (const o of [...resizeObservers]) {
+    if (o._list === null) {
+      o._list = [...o._targets];
+      o._ids = Float64Array.from(o._list, ([target]) => target[kId]);
+      o._known = Float64Array.from(o._list.flatMap(([, s]) => [s.box === 'border-box' ? 1 : 0, s.w, s.h]));
+    }
+    const changed = n.resized(o._ids, o._known);
+    if (changed === undefined) continue;
     const entries = [];
-    for (const [target, state] of o._targets) {
+    for (const i of changed) {
+      const [target, state] = o._list[i];
       const b = n.boxes(target[kId]);
-      const key = state.box === 'border-box' ? `${b[2]}x${b[3]}` : `${b[0]}x${b[1]}`;
-      if (state.last === key) continue;
-      state.last = key;
+      const border = state.box === 'border-box';
+      o._known[i * 3 + 1] = state.w = b[border ? 2 : 0];
+      o._known[i * 3 + 2] = state.h = b[border ? 3 : 1];
       const size = (w, h) => [{ inlineSize: w, blockSize: h }];
       entries.push({
         target,
@@ -791,20 +804,26 @@ class IntersectionObserver {
     this.thresholds = th.sort((a, b) => a - b);
     this._margin = parseMargin(o.rootMargin);
     this._targets = new Map();
+    this._list = null;
     this._records = [];
   }
   observe(target) {
     checkNode(target, 'observe');
-    if (!this._targets.has(target)) this._targets.set(target, { index: -1, intersecting: null });
+    if (!this._targets.has(target)) {
+      this._targets.set(target, { index: -1, intersecting: null });
+      this._list = null;
+    }
     intersectionObservers.add(this);
     n.requestFrame();
   }
   unobserve(target) {
     this._targets.delete(target);
+    this._list = null;
     if (this._targets.size === 0) intersectionObservers.delete(this);
   }
   disconnect() {
     this._targets.clear();
+    this._list = null;
     intersectionObservers.delete(this);
   }
   takeRecords() {
@@ -826,8 +845,17 @@ function deliverIntersections() {
     const m = o._margin;
     const px = (side, extent) => (side.percent ? (side.value / 100) * extent : side.value);
     root = [root[0] - px(m[3], w), root[1] - px(m[0], h), root[2] + px(m[1], w), root[3] + px(m[2], h)];
+    if (o._list === null) {
+      o._list = [...o._targets];
+      o._ids = Float64Array.from(o._list, ([target]) => target[kId]);
+      // A target that was not told about yet differs from every answer.
+      o._known = Int32Array.from(o._list.flatMap(([, s]) => (s.intersecting === null ? [-2, 0] : [s.index, s.intersecting ? 1 : 0])));
+    }
+    const changed = n.crossed(o._ids, o._known, root, o.thresholds);
+    if (changed === undefined) continue;
     const entries = [];
-    for (const [target, state] of o._targets) {
+    for (const i of changed) {
+      const [target, state] = o._list[i];
       const connected = target.isConnected;
       const r = connected ? n.rect(target[kId]) : [0, 0, 0, 0];
       const rendered = connected && target.checkVisibility();
@@ -848,7 +876,8 @@ function deliverIntersections() {
       }
       const isIntersecting = intersecting && (o.thresholds[0] === 0 || ratio >= o.thresholds[0]);
       if (state.intersecting === isIntersecting && state.index === index) continue;
-      state.index = index;
+      o._known[i * 2] = state.index = index;
+      o._known[i * 2 + 1] = isIntersecting ? 1 : 0;
       state.intersecting = isIntersecting;
       entries.push({
         target,

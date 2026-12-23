@@ -15,6 +15,7 @@ mod session;
 mod loader;
 mod editing;
 mod natives;
+mod observe;
 pub mod page;
 mod parse;
 

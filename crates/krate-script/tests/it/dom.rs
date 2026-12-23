@@ -1041,3 +1041,77 @@ fn popover_says_its_state() {
         r#"["auto","manual","manual",null]"#
     );
 }
+
+const WATCHED: &str = r#"<style>body{margin:0} i{display:block;height:100px} #box{height:150px;overflow:auto;border:5px solid}</style>
+<div id=box><i id=a></i><i id=b></i><i id=c></i></div><i id=d></i><div id=far style="height:3000px"></div><i id=e></i>
+<script>
+const seen = globalThis.seen = [], el = (id) => document.getElementById(id);
+const io = globalThis.io = new IntersectionObserver((list) => {
+  for (const r of list) seen.push([r.target.id, r.isIntersecting, Math.round(r.intersectionRatio * 100)]);
+}, { threshold: [0, 0.5], rootMargin: '0px 0px -400px 0px' });
+for (const id of 'abcde') io.observe(el(id));
+const sizes = globalThis.sizes = [];
+const ro = globalThis.ro = new ResizeObserver((list) => {
+  for (const r of list) sizes.push([r.target.id, r.contentRect.height, r.borderBoxSize[0].blockSize]);
+});
+ro.observe(el('box'), { box: 'border-box' });
+ro.observe(el('d'));
+</script>"#;
+
+/// The window is 600 pixels high, of which the observer looks at the upper 200.
+#[test]
+fn observers_hear_of_what_changed_and_of_nothing_else() {
+    let root = site("observers", &[("index.html", &format!("{DOC}{WATCHED}"))]);
+    let mut page = open(&root, "index.html");
+    let mut said = |js: &str| {
+        eval(&mut page, &format!("({js}, 0)"));
+        ok(&mut page, "advance 50");
+        eval(&mut page, "[seen.splice(0), sizes.splice(0)]")
+    };
+    assert_eq!(
+        said("0"),
+        r#"[[["a",true,100],["b",true,50],["c",false,0],["d",true,40],["e",false,0]],[["box",150,160],["d",100,100]]]"#
+    );
+    assert_eq!(said("0"), "[[],[]]");
+    // Inside the box, whose edges cut them. A target that stays between the same
+    // two thresholds is not told about.
+    assert_eq!(
+        said("el('box').scrollTop = 60"),
+        r#"[[["a",true,40],["c",true,10]],[]]"#
+    );
+    assert_eq!(said("el('box').scrollTop = 61"), "[[],[]]");
+    assert_eq!(
+        said("scrollTo(0, 100)"),
+        r#"[[["a",false,0],["b",true,44],["d",true,100]],[]]"#
+    );
+    // Hidden with the box around them; the one below comes to touch the edge.
+    assert_eq!(
+        said("el('box').style.display = 'none'"),
+        r#"[[["b",false,0],["c",false,0],["d",true,0]],[["box",0,0]]]"#
+    );
+    said("(el('box').style.display = '', scrollTo(0, 0), el('box').scrollTop = 0)");
+    // One that is not observed any more says nothing, one that is new does.
+    assert_eq!(
+        said(
+            "(io.unobserve(el('a')), ro.unobserve(el('d')), el('d').style.height = '50px', el('a').remove(), io.observe(el('far')))"
+        ),
+        r#"[[["c",true,50],["d",true,80],["far",false,0]],[]]"#
+    );
+}
+
+/// Every target used to be asked about in several calls with each frame.
+#[test]
+fn a_frame_asks_about_all_targets_at_once() {
+    let body = "<i style='display:block;height:40px'></i>".repeat(300);
+    let script =
+        "<script>const io = new IntersectionObserver(() => {}), ro = new ResizeObserver(() => {});
+        for (const e of document.querySelectorAll('i')) { io.observe(e); ro.observe(e); }</script>";
+    let root = site("many", &[("index.html", &format!("{DOC}{body}{script}"))]);
+    let mut page = open(&root, "index.html");
+    ok(&mut page, "advance 50");
+    krate_doc::profile::take();
+    eval(&mut page, "scrollTo(0, 3), 0");
+    ok(&mut page, "advance 50");
+    let (_, counts) = krate_doc::profile::take();
+    assert!(counts.flushes < 60, "{counts:?}");
+}
