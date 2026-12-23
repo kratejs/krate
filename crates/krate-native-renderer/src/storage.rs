@@ -20,6 +20,9 @@ fn data_dir() -> Option<PathBuf> {
 /// Beside what the webview would keep of the same app. Without such a place it
 /// lasts as long as the app runs.
 pub fn of_app(id: &str) -> Option<PathBuf> {
+    if id.is_empty() {
+        return None;
+    }
     let dir = data_dir()?.join(id).join("native-renderer");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)

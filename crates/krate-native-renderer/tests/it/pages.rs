@@ -1,0 +1,284 @@
+//! Pages: loading, scripts, requests, search, pictures, and coming back.
+
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use krate_native_platform::layout::Placement;
+use krate_native_platform::menu::PageCommand;
+use krate_native_platform::page::FindOptions;
+use krate_native_platform::theme::Source;
+use krate_native_platform::{ViewOptions, WindowCommand};
+use krate_native_renderer::window::WindowEvent;
+
+use crate::paper::{play, play_with};
+
+#[test]
+fn a_page_loads_with_its_style_and_talks_to_the_app() {
+    let page = r#"<title>One</title><link rel=stylesheet href="/a.css"><p id=out></p><script>
+        fetch('/echo', {method: 'POST', body: 'hello'}).then(r => r.text()).then(t => { el("out").textContent = t })
+        </script>"#;
+    let style = "body{background:#204060}";
+    play(&[("/one", page), ("/a.css", style)], |s| {
+        let (w, v) = s.open("/one?x=1");
+        assert_eq!(s.query(v, "document.title").as_deref(), Ok("\"One\""));
+        let text = "new Promise(done => { const look = () => el('out').textContent ? done(el('out').textContent) : setTimeout(look, 5); look() })";
+        assert_eq!(s.query(v, text).as_deref(), Ok("\"hello\""));
+        assert!(s.ever("GET /a.css v1") && s.ever("POST /echo v1 hello"));
+        s.until("the color", || s.color(w, 200, 250) == [0x20, 0x40, 0x60]);
+        let path = s.desktop(move |d| d.view_path(v));
+        assert_eq!(path.as_deref(), Ok("/one?x=1"));
+    });
+}
+
+#[test]
+fn queries_await_and_tell_errors() {
+    play(&[("/", "<p>x</p>")], |s| {
+        let (_, v) = s.open("/");
+        for (js, want) in [
+            ("1 + 1 // two", Ok("2")),
+            ("{a: 1}", Ok(r#"{"a":1}"#)),
+            ("undefined", Ok("null")),
+            (
+                "new Promise(done => setTimeout(() => done('late'), 20))",
+                Ok("\"late\""),
+            ),
+            ("null.x", Err("TypeError")),
+            (
+                "Promise.reject(new RangeError('far'))",
+                Err("RangeError: far"),
+            ),
+        ] {
+            match (s.query(v, js), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{js}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{js}: {got}"),
+                (got, _) => panic!("{js}: {got:?}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn a_page_that_leaves_ends_what_it_asked_for() {
+    let page = r#"<script>fetch('/ticks').then(async r => {
+        for (const reader = r.body.getReader();;) { const {value} = await reader.read(); globalThis.seen = value.length } })</script>"#;
+    play(&[("/", page), ("/two", "<title>Two</title>")], |s| {
+        let (_, v) = s.open("/");
+        s.until("a part", || {
+            s.query(v, "globalThis.seen > 0").as_deref() == Ok("true")
+        });
+        let (tx, rx) = channel();
+        s.desktop(move |d| {
+            d.query(
+                v,
+                "new Promise(() => {})",
+                Box::new(move |a| drop(tx.send(a))),
+            )?;
+            // Through a redirect of the app.
+            d.navigate(v, "/moved")
+        })
+        .expect("on its way");
+        s.until("the next page", || s.logged("Navigated v1 /two"));
+        s.until("the end of the stream", || s.logged("ticks ended"));
+        let left = rx.recv_timeout(Duration::from_secs(1)).expect("an answer");
+        assert!(left.expect_err("gone").contains("unloaded"));
+    });
+}
+
+#[test]
+fn links_out_of_the_app_are_told_and_not_followed() {
+    let page = "<a id=out href='https://example.com/x'>out</a> <a id=in href='/two'>in</a>";
+    play(&[("/", page), ("/two", "<title>Two</title>")], |s| {
+        let (_, v) = s.open("/");
+        s.query(v, "document.querySelector('#out').click()")
+            .expect("clicked");
+        s.hears("NavigationBlocked { view: ViewRef(1), url: \"https://example.com/x\" }");
+        s.query(v, "document.querySelector('#in').click()")
+            .expect("clicked");
+        s.hears("Navigated v1 /two");
+        s.query(v, "history.back()").expect("back");
+        s.hears("Navigated v1 /");
+        // `window.close()` closes the window of its first view.
+        s.desktop(move |d| d.eval(v, "window.close()"))
+            .expect("closed");
+        s.hears("Closed w1");
+    });
+}
+
+#[test]
+fn text_is_found_and_the_page_zoomed_and_drawn() {
+    let page = "<p>cat Cat cat</p><div style='height:900px'></div>";
+    play(&[("/", page)], |s| {
+        let (_, v) = s.open("/");
+        s.desktop(move |d| d.find(v, "cat", FindOptions::default()))
+            .expect("found");
+        s.hears("matches: 3, active: 1");
+        let next = FindOptions {
+            go_on: true,
+            ..FindOptions::default()
+        };
+        s.desktop(move |d| d.find(v, "cat", next)).expect("found");
+        s.hears("matches: 3, active: 2");
+        s.desktop(move |d| d.stop_find(v)).expect("stopped");
+
+        s.desktop(move |d| d.set_zoom(v, 2.0)).expect("zoomed");
+        assert_eq!(s.desktop(move |d| d.zoom(v)), Ok(2.0));
+        assert_eq!(s.query(v, "innerWidth").as_deref(), Ok("200"));
+        s.desktop(move |d| d.set_zoom(v, 1.0)).expect("zoomed");
+
+        for (whole, tall) in [(false, 300), (true, 952)] {
+            let (tx, rx) = channel();
+            s.desktop(move |d| d.capture(v, whole, Box::new(move |p| drop(tx.send(p)))))
+                .expect("a picture");
+            let got = std::cell::Cell::new(None);
+            s.until("a picture", || {
+                got.set(rx.try_recv().ok());
+                let picture = got.take();
+                let there = picture.is_some();
+                got.set(picture);
+                there
+            });
+            let picture = got.take().expect("one").expect("a picture");
+            assert_eq!((picture.width, picture.height), (400, tall));
+        }
+        let missing = s.desktop(move |d| d.print(v)).expect_err("no printer");
+        assert_eq!(missing.to_string(), "printing is not supported here");
+    });
+}
+
+#[test]
+fn a_released_window_comes_back_where_it_was() {
+    let page = "<div style='height:2000px'>tall</div>";
+    play_with(true, &[("/", page), ("/two", page)], |s| {
+        let (w, v) = s.open("/");
+        s.query(v, "history.pushState(null, '', '/two?a=1')")
+            .expect("pushed");
+        s.query(v, "scrollTo(0, 500)").expect("scrolled");
+        s.desktop(move |d| d.control(w, WindowCommand::Close))
+            .expect("closed");
+        s.hears("Released w1");
+        s.desktop(move |d| d.control(w, WindowCommand::Show))
+            .expect("shown");
+        s.hears("Navigated v1 /two?a=1");
+        s.until("the scroll", || {
+            s.query(v, "scrollY").as_deref() == Ok("500")
+        });
+    });
+}
+
+#[test]
+fn views_share_storage_but_not_pages() {
+    play(
+        &[("/", "<p>a</p>"), ("/side", "<title>Side</title>")],
+        |s| {
+            let (w, first) = s.open("/");
+            s.query(first, "localStorage.setItem('k', 'v')")
+                .expect("kept");
+            let options = ViewOptions {
+                path: "/side".into(),
+                beside: first,
+                at: Placement::default(),
+                remote: None,
+            };
+            let side = s.desktop(move |d| d.add_view(w, options)).expect("a view");
+            s.hears("Navigated v2 /side");
+            assert_eq!(
+                s.query(side, "localStorage.getItem('k')").as_deref(),
+                Ok("\"v\"")
+            );
+            assert_eq!(s.query(first, "document.title").as_deref(), Ok("\"\""));
+            // 394 pixels next to a divider of 6.
+            assert_eq!(s.query(first, "innerWidth").as_deref(), Ok("197"));
+            s.desktop(move |d| d.remove_view(side)).expect("removed");
+            assert_eq!(s.query(first, "innerWidth").as_deref(), Ok("400"));
+        },
+    );
+}
+
+#[test]
+fn the_theme_of_the_system_reaches_the_pages() {
+    let page = "<style>@media (prefers-color-scheme: dark) { body { background: #000 } }</style>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        s.until("light", || s.color(w, 9, 9) == [255; 3]);
+        s.desktop(|d| d.set_theme(Source::System, true))
+            .expect("dark");
+        s.until("dark", || s.color(w, 9, 9) == [0; 3]);
+        let js = "matchMedia('(prefers-color-scheme: dark)').matches";
+        assert_eq!(s.query(v, js).as_deref(), Ok("true"));
+    });
+}
+
+#[test]
+fn a_dialog_of_a_page_holds_only_the_page_up() {
+    use krate_native_renderer::window::SurfaceEvent as E;
+    play(&[("/", "<p>a</p>"), ("/two", "<p>b</p>")], |s| {
+        let (_, v) = s.open("/");
+        let keys = |keys: &[&str]| {
+            let keys = keys.iter().map(|k| E::Key((*k).into(), 0));
+            s.kit.replies.borrow_mut().extend(keys);
+        };
+        keys(&["Enter"]);
+        assert_eq!(s.query(v, "confirm('sure?')").as_deref(), Ok("true"));
+        keys(&["Tab", "Enter"]);
+        assert_eq!(s.query(v, "confirm('sure?')").as_deref(), Ok("false"));
+        keys(&["a", "b", "Enter"]);
+        assert_eq!(
+            s.query(v, "prompt('name?', 'old')").as_deref(),
+            Ok("\"ab\"")
+        );
+        keys(&["Escape"]);
+        assert_eq!(s.query(v, "prompt('name?')").as_deref(), Ok("null"));
+        assert!(s.kit.shown().is_empty());
+
+        // Another window opens while this page waits, and the page is asked for
+        // something meanwhile.
+        s.handle.post(move |d| {
+            d.eval(v, "globalThis.first = confirm('wait')")
+                .expect("asked");
+        });
+        s.handle.post(move |d| {
+            d.eval(v, "globalThis.second = true").expect("queued");
+            let options = krate_native_platform::WindowOptions {
+                path: "/two".into(),
+                ..Default::default()
+            };
+            d.open_window(options).expect("a window");
+        });
+        let handle = s.handle.clone();
+        s.handle.post(move |_| handle.post(|_| ()));
+        let answered = std::cell::Cell::new(false);
+        // The answer comes only after the jobs: the queue of keys is empty now.
+        std::thread::scope(|_| {
+            s.kit
+                .replies
+                .borrow_mut()
+                .extend([E::Paint, E::Paint, E::Key("Enter".into(), 0)]);
+            s.until("the other page", || {
+                answered.set(true);
+                s.logged("Navigated v2 /two")
+            });
+        });
+        let both = s.query(v, "[globalThis.first, globalThis.second]");
+        assert_eq!(both.as_deref(), Ok("[true,true]"));
+    });
+}
+
+#[test]
+fn a_page_does_what_a_menu_asks() {
+    let page = "<input id=i value=word autofocus>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        s.query(v, "el('i').focus()").expect("focused");
+        let ask = |command: PageCommand| s.desktop(move |d| d.page_command(w, command));
+        ask(PageCommand::SelectAll).expect("selected");
+        ask(PageCommand::Cut).expect("cut");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"\""));
+        ask(PageCommand::Paste).expect("pasted");
+        ask(PageCommand::Paste).expect("pasted");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"wordword\""));
+        let undo = ask(PageCommand::Undo).expect_err("no history");
+        assert!(undo.to_string().contains("not supported"), "{undo}");
+        s.send(w, WindowEvent::CloseRequested);
+        s.hears("Closed w1");
+    });
+}

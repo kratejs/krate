@@ -1,0 +1,128 @@
+//! The pointer, the keys, drops, and moving a window.
+
+use krate_doc::{Button, CursorIcon, MOD_CTRL};
+use krate_native_platform::ViewOptions;
+use krate_native_platform::chrome::{ChromeChange, Edge};
+use krate_native_platform::layout::{Layout, Placement};
+use krate_native_renderer::window::WindowEvent;
+
+use crate::paper::play;
+
+#[test]
+fn a_page_hears_the_pointer_and_the_keys() {
+    let page = r#"<button id=b style="cursor:pointer">+</button><input id=i><script>
+        let n = 0; const b = el('b'); b.onclick = () => { b.textContent = ++n }</script><div style='height:3000px'>"#;
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let button = s.middle(v, "#b");
+        s.click(w, button, Button::Main);
+        s.click(w, button, Button::Main);
+        assert_eq!(s.query(v, "el('b').textContent").as_deref(), Ok("\"2\""));
+        assert_eq!(s.windows()[0].cursor.get(), CursorIcon::Pointer);
+        s.click(w, s.middle(v, "#i"), Button::Main);
+        for key in ["h", "i"] {
+            s.key(w, key, 0);
+        }
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"hi\""));
+        s.send(
+            w,
+            WindowEvent::Wheel {
+                dx: 0.0,
+                dy: 120.0,
+                lines: false,
+                mods: 0,
+            },
+        );
+        assert_eq!(s.query(v, "scrollY").as_deref(), Ok("120"));
+        s.key(w, "+", MOD_CTRL);
+        s.turn();
+        assert_eq!(s.desktop(move |d| d.zoom(v)), Ok(1.1));
+        s.key(w, "0", MOD_CTRL);
+        s.turn();
+        assert_eq!(s.desktop(move |d| d.zoom(v)), Ok(1.0));
+    });
+}
+
+#[test]
+fn a_divider_is_dragged_and_each_view_has_its_input() {
+    let page = "<body style='height:100%' onclick='globalThis.at = [event.clientX, event.clientY]'><div style='height:300px'>x</div>";
+    play(&[("/", page)], |s| {
+        let (w, first) = s.open("/");
+        let options = ViewOptions {
+            path: "/".into(),
+            beside: first,
+            at: Placement::default(),
+            remote: None,
+        };
+        let side = s.desktop(move |d| d.add_view(w, options)).expect("a view");
+        s.hears("Navigated v2 /");
+        s.click(w, (213.0, 20.0), Button::Main);
+        assert_eq!(s.query(side, "globalThis.at").as_deref(), Ok("[10,20]"));
+        assert_eq!(s.query(first, "globalThis.at").as_deref(), Ok("null"));
+
+        let mods = 0;
+        let button = Button::Main;
+        let go = |x: f64| s.send(w, WindowEvent::Move { x, y: 50.0, mods });
+        go(200.0);
+        assert_eq!(s.windows()[0].cursor.get(), CursorIcon::ColResize);
+        s.send(w, WindowEvent::Down { button, mods });
+        go(100.0);
+        s.send(w, WindowEvent::Up { button, mods });
+        let layout = s.desktop(move |d| d.layout(w)).expect("a layout");
+        assert!(matches!(layout, Layout::Split { .. }), "{layout:?}");
+        let width: i32 = s
+            .query(first, "innerWidth")
+            .expect("a width")
+            .parse()
+            .expect("a number");
+        assert!((95..=100).contains(&width), "{width}");
+    });
+}
+
+#[test]
+fn files_go_to_the_view_under_them() {
+    play(&[("/", "<p>x</p>")], |s| {
+        let (w, _) = s.open("/");
+        let path = std::env::temp_dir().join("a b.txt");
+        let paths = vec![path.clone(), "relative".into()];
+        let at = Some((30.0, 40.0));
+        s.send(w, WindowEvent::Drop { paths, at });
+        s.hears(&format!(
+            "FilesDropped {{ view: ViewRef(1), paths: [{path:?}], x: 30, y: 40 }}"
+        ));
+    });
+}
+
+#[test]
+fn a_window_moves_only_under_a_press() {
+    play(&[("/", "<p>x</p>")], |s| {
+        let (w, _) = s.open("/");
+        let ask = |change: ChromeChange| s.desktop(move |d| d.change_chrome(w, change));
+        let e = ask(ChromeChange::StartDrag).expect_err("no press");
+        assert!(e.to_string().contains("no pointer button"), "{e}");
+        let press = || {
+            let mods = 0;
+            let button = Button::Main;
+            s.send(
+                w,
+                WindowEvent::Move {
+                    x: 9.0,
+                    y: 9.0,
+                    mods,
+                },
+            );
+            s.send(w, WindowEvent::Down { button, mods });
+        };
+        let log = || s.windows()[0].log.take().join(", ");
+        log();
+        press();
+        ask(ChromeChange::StartDrag).expect("dragged");
+        press();
+        ask(ChromeChange::StartResize(Edge::Left)).expect("resized");
+        s.click(w, (9.0, 9.0), Button::Main);
+        ask(ChromeChange::StartDrag).expect("too late, and no error");
+        assert_eq!(log(), "drag None, drag Some(Left)");
+        let e = ask(ChromeChange::Backdrop("mica".into())).expect_err("no such thing");
+        assert!(e.to_string().contains("not supported"), "{e}");
+    });
+}
