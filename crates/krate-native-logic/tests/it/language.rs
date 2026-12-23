@@ -50,3 +50,11 @@ fn super_in_a_static_part_is_the_parent_class() {
     // The first capture is the class, the second its prototype.
     assert!(body.starts_with("env[0]"), "{}", o.code);
 }
+
+#[test]
+fn a_module_variable_set_before_anything_runs_needs_no_check() {
+    let o = rust("function f() { return a } const a = new Map(); export const x = f();");
+    assert!(!o.code.contains("cx.ready("), "{}", o.code);
+    let o = rust("function f() { return a } f(); const a = 1; export const x = a;");
+    assert!(o.code.contains("cx.ready("), "{}", o.code);
+}

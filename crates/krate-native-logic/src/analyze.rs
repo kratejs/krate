@@ -544,6 +544,60 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
     }
 }
 
+/// Whether evaluating `e` runs no code of the module and reads no variable.
+fn calls_nothing(e: &Expression<'_>) -> bool {
+    match e {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => true,
+        Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        Expression::UnaryExpression(u) => calls_nothing(&u.argument),
+        Expression::ArrayExpression(a) => a
+            .elements
+            .iter()
+            .all(|e| e.as_expression().is_some_and(calls_nothing)),
+        Expression::ObjectExpression(o) => o.properties.iter().all(|p| {
+            matches!(p, ObjectPropertyKind::ObjectProperty(p)
+                if p.key.static_name().is_some() && calls_nothing(&p.value))
+        }),
+        // An empty collection, the usual state of a module.
+        Expression::NewExpression(n) => {
+            n.arguments.is_empty()
+                && matches!(&n.callee, Expression::Identifier(i)
+                    if matches!(i.name.as_str(), "Map" | "Set" | "WeakMap" | "WeakSet"))
+        }
+        _ => false,
+    }
+}
+
+/// Where the first statement of the module starts that may run a function of
+/// it: before that, no function can see a variable that is not set yet.
+fn quiet_until(program: &Program<'_>) -> u32 {
+    let quiet = |d: &VariableDeclaration<'_>| {
+        d.declarations.iter().all(|d| {
+            matches!(d.id, BindingPattern::BindingIdentifier(_))
+                && d.init.as_ref().is_none_or(calls_nothing)
+        })
+    };
+    program
+        .body
+        .iter()
+        .find(|s| match s {
+            Statement::FunctionDeclaration(_) | Statement::ImportDeclaration(_) => false,
+            Statement::VariableDeclaration(d) => !quiet(d),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(_) => false,
+                Declaration::VariableDeclaration(d) => !quiet(d),
+                _ => true,
+            },
+            _ => true,
+        })
+        .map_or(u32::MAX, |s| s.span().start)
+}
+
 pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
     let mut w = Walk {
         s,
@@ -616,6 +670,7 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             a.fns[p].uses.insert(c);
         }
     }
+    let quiet = quiet_until(program);
     for (id, s) in &mut a.syms {
         let inner = s.used_in.iter().any(|f| *f != s.owner);
         // A closure that is made before the declaration ran, or a name that
@@ -630,7 +685,11 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             }
             a.fns[f].made_at < s.declared_until
         });
-        s.early = s.lexical && (before || s.first_use.is_some_and(|u| u < s.declared_until));
+        // Of the module's variables, those declared before anything can run
+        // are never read too early, wherever their names stand.
+        s.early = s.lexical
+            && !(s.root && s.declared_until <= quiet)
+            && (before || s.first_use.is_some_and(|u| u < s.declared_until));
         let store = if s.root {
             if inner || s.hoisted {
                 a.vars += 1;
