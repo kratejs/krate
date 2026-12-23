@@ -1,4 +1,5 @@
 use blitz_traits::node_id::NodeId;
+use markup5ever::local_name;
 use selectors::SelectorList;
 use smallvec::SmallVec;
 use style::dom::TDocument;
@@ -19,6 +20,23 @@ impl BaseDocument {
             [] => None,
             [node_id] => Some(*node_id),
             candidates => self.first_in_tree_order(candidates),
+        }
+    }
+
+    /// Krate patch: the `href` of the first `<base>` with one, as it is
+    /// written. Scripts ask for the base URL with every link they look at.
+    pub fn base_href(&self) -> Option<&str> {
+        let href = |id: NodeId| self.nodes[id].attr(local_name!("href"));
+        let with_href: SmallVec<[NodeId; 1]> = self
+            .base_elements
+            .iter()
+            .copied()
+            .filter(|id| href(*id).is_some())
+            .collect();
+        match with_href.as_slice() {
+            [] => None,
+            [only] => href(*only),
+            several => self.first_in_tree_order(several).and_then(href),
         }
     }
 

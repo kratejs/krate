@@ -16,7 +16,7 @@ use style::computed_values::position::T as Position;
 use stylo_taffy::CopyStyleGetters as _;
 use taffy::{CoreStyle as _, MaybeResolve as _};
 
-use crate::BaseDocument;
+use crate::{BaseDocument, Node};
 use crate::layout::resolve_calc_value;
 
 /// What the pass did to a sticky box last time.
@@ -29,36 +29,47 @@ pub struct StickyState {
     applied: taffy::Point<f32>,
 }
 
+fn is_sticky(node: &Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|style| style.clone_position() == Position::Sticky)
+}
+
 impl BaseDocument {
     /// Moves every sticky box to where the current scroll offsets put it.
-    /// Returns whether a box moved.
-    pub(crate) fn update_sticky_positions(&mut self) -> bool {
-        let mut moved = false;
+    pub(crate) fn update_sticky_positions(&mut self) {
         for id in self.sticky_boxes() {
-            moved |= self.update_sticky_position(id);
+            if self.update_sticky_position(id) {
+                self.round_moved_box(id);
+            }
         }
-        moved
     }
 
-    /// Krate patch: the sticky boxes of the document, outer ones first.
+    /// The sticky boxes of the document, outer ones first: an inner one is
+    /// measured where its ancestors now are.
     pub(crate) fn sticky_boxes(&self) -> Vec<NodeId> {
-        self
-            .nodes
-            .iter()
-            .filter(|(_, node)| {
-                node.flags.is_in_document()
-                    && node
-                        .primary_styles()
-                        .is_some_and(|style| style.clone_position() == Position::Sticky)
-            })
-            .map(|(id, _)| id)
-            // Outer boxes first: an inner sticky box is measured where its
-            // ancestors now are.
-            .collect()
+        let mut styled = self.nodes.sticky.lock().unwrap();
+        self.nodes.work.sticky.add(styled.len() as u64);
+        styled.sort_unstable();
+        styled.dedup();
+        // A node that is sticky again later is styled again before.
+        styled.retain(|id| self.nodes.get(*id).is_some_and(is_sticky));
+        let depth = |id: NodeId| {
+            let parent = |id: &NodeId| self.nodes[*id].parent;
+            std::iter::successors(Some(id), parent).count()
+        };
+        let in_document = |id: &NodeId| self.nodes[*id].flags.is_in_document();
+        let mut boxes: Vec<NodeId> = styled.iter().copied().filter(in_document).collect();
+        boxes.sort_by_cached_key(|id| depth(*id));
+        if crate::resolve::verify_skipped_resolves() {
+            let all = self.nodes.iter().filter(|(_, n)| n.flags.is_in_document() && is_sticky(n));
+            let missing = all.map(|(id, _)| id).find(|id| !boxes.contains(id));
+            assert_eq!(missing, None, "KRATE_DOC_VERIFY_RESOLVE: a sticky box is not known");
+        }
+        boxes
     }
 
-    /// Returns whether the box moved.
-    pub(crate) fn update_sticky_position(&mut self, id: NodeId) -> bool {
+    /// Returns whether the box moved. Its place is not rounded yet then.
+    fn update_sticky_position(&mut self, id: NodeId) -> bool {
         // Take back what was applied, unless layout has placed the box anew.
         let (previous, location) = {
             let node = &self.nodes[id];
@@ -254,15 +265,8 @@ impl BaseDocument {
             y: static_location.y + offset.y,
         };
         let node = &mut self.nodes[id];
-        let delta = taffy::Point {
-            x: new_location.x - location.x,
-            y: new_location.y - location.y,
-        };
-        let moved = delta.x != 0.0 || delta.y != 0.0;
+        let moved = new_location != location;
         node.unrounded_layout_mut().location = new_location;
-        let final_location = &mut node.final_layout_mut().location;
-        final_location.x += delta.x;
-        final_location.y += delta.y;
         if let Some(element) = node.element_data() {
             element.sticky.set(Some(StickyState {
                 location: new_location,

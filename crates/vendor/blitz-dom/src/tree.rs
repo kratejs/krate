@@ -1,12 +1,14 @@
 //! Versioned storage for the nodes of the DOM tree.
 
 use std::ops::{Index, IndexMut};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use blitz_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
 
 use crate::Node;
+use crate::work::Work;
 
 slotmap::new_key_type! {
     /// The internal [`slotmap`] key for node storage. Only used at the
@@ -41,6 +43,15 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    /// Krate patch: bumped whenever a box got another place, size, overflow or
+    /// transform, but not by scrolling. What is kept about the boxes of a node
+    /// (see `layout::paint_index`) is valid for one generation.
+    layout_generation: AtomicU64,
+    /// Krate patch: nodes that were styled `position: sticky`, for
+    /// `BaseDocument::sticky_boxes`. Some may not be any more.
+    pub(crate) sticky: Mutex<Vec<NodeId>>,
+    /// Krate patch: see `Work`.
+    pub work: Work,
 }
 
 impl NodeTree {
@@ -49,7 +60,19 @@ impl NodeTree {
             map: SlotMap::with_key(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
+            layout_generation: AtomicU64::new(1),
+            sticky: Mutex::default(),
+            work: Work::default(),
         }
+    }
+
+    /// See the `layout_generation` field.
+    pub(crate) fn layout_generation(&self) -> u64 {
+        self.layout_generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_layout_generation(&self) {
+        self.layout_generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {

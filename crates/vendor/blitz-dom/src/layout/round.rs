@@ -1,0 +1,165 @@
+//! Krate patch: rounding of what changed.
+//!
+//! `taffy::round_layout` visits every box of the document after every layout
+//! pass, also when the whole layout came out of the caches. How a box and its
+//! descendants are rounded depends on nothing but where the box is in the page
+//! and the unrounded layouts below it. The layout of a child is written while
+//! the layout algorithm of its parent runs, so below a box that is where it was
+//! and whose algorithm did not run since the last rounding, nothing changed.
+//!
+//! With `KRATE_DOC_VERIFY_RESOLVE` the rounding of the whole document follows
+//! each of these and must change nothing.
+
+use blitz_traits::node_id::NodeId;
+use taffy::{Layout, Point, RoundTree, ScrollableOverflow, TraversePartialTree as _};
+
+use super::LayoutPassState;
+use crate::{BaseDocument, dom_node_id, taffy_node_id};
+
+/// What the last rounding of a box started from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rounding {
+    /// The unrounded position of the parent in the page.
+    parent: Point<f32>,
+    /// The same of the box, which its children were rounded with.
+    own: Point<f32>,
+    /// The layout algorithm of the box did not run since.
+    current: bool,
+}
+
+impl Rounding {
+    pub(crate) const NEVER: Self = Self {
+        parent: Point { x: 0.0, y: 0.0 },
+        own: Point { x: 0.0, y: 0.0 },
+        current: false,
+    };
+}
+
+fn round(value: f32) -> f32 {
+    (value + 0.5).floor()
+}
+
+/// The layout of a box at `at` in the page, rounded as `taffy::round_layout`
+/// does it, with the same operations in the same order.
+fn rounded(unrounded: &Layout, parent: Point<f32>, at: Point<f32>) -> Layout {
+    let mut layout = *unrounded;
+    let u = unrounded;
+    layout.location.x = round(at.x) - round(parent.x);
+    layout.location.y = round(at.y) - round(parent.y);
+    layout.size.width = round(at.x + u.size.width) - round(at.x);
+    layout.size.height = round(at.y + u.size.height) - round(at.y);
+    layout.scrollbar_size.width = round(u.scrollbar_size.width);
+    layout.scrollbar_size.height = round(u.scrollbar_size.height);
+    layout.border.left = round(at.x + u.border.left) - round(at.x);
+    layout.border.right =
+        round(at.x + u.size.width) - round(at.x + u.size.width - u.border.right);
+    layout.border.top = round(at.y + u.border.top) - round(at.y);
+    layout.border.bottom =
+        round(at.y + u.size.height) - round(at.y + u.size.height - u.border.bottom);
+    layout.padding.left = round(at.x + u.padding.left) - round(at.x);
+    layout.padding.right =
+        round(at.x + u.size.width) - round(at.x + u.size.width - u.padding.right);
+    layout.padding.top = round(at.y + u.padding.top) - round(at.y);
+    layout.padding.bottom =
+        round(at.y + u.size.height) - round(at.y + u.size.height - u.padding.bottom);
+
+    let rect = u.scrollable_overflow_rect.rect();
+    let edge = |offset: f32, edge: f32| {
+        let rounded = round(offset + edge) - round(offset);
+        if rounded == 0.0 { rounded.copysign(edge) } else { rounded }
+    };
+    layout.scrollable_overflow_rect = ScrollableOverflow::new(
+        taffy::Rect {
+            left: edge(at.x, rect.left),
+            right: edge(at.x, rect.right),
+            top: edge(at.y, rect.top),
+            bottom: edge(at.y, rect.bottom),
+        },
+        u.scrollable_overflow_rect.is_reversed(),
+    );
+    layout
+}
+
+impl BaseDocument {
+    /// The layout algorithm of the box runs, or what it wrote is of boxes
+    /// further down: the boxes below have to be rounded again.
+    pub(crate) fn mark_unrounded(&mut self, id: NodeId) {
+        self.nodes[id].layout_data_mut().rounding.current = false;
+    }
+
+    /// Rounds a box that moved in its parent, and what is below it.
+    pub(crate) fn round_moved_box(&mut self, id: NodeId) {
+        let parent = self.nodes[id].layout_data().rounding.parent;
+        LayoutPassState::new(self).round_box(id, parent, true);
+        self.verify_rounding();
+    }
+
+    fn verify_rounding(&mut self) {
+        if !crate::resolve::verify_skipped_resolves() {
+            return;
+        }
+        let all = |doc: &Self| -> Vec<(NodeId, Layout)> {
+            let boxes = doc.nodes.iter().filter(|(_, n)| n.try_layout_data().is_some());
+            boxes.map(|(id, n)| (id, *n.final_layout())).collect()
+        };
+        let before = all(self);
+        let root = taffy_node_id(self.root_element().id);
+        taffy::round_layout(&mut LayoutPassState::new(self), root);
+        for ((id, a), (_, b)) in before.iter().zip(&all(self)) {
+            assert!(
+                a == b,
+                "KRATE_DOC_VERIFY_RESOLVE: rounding left out {id:?} {}:\n  {a:?}\n  {b:?}",
+                self.nodes[*id].node_debug_str()
+            );
+        }
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// `taffy::round_layout` for the boxes whose rounding can have changed.
+    pub(crate) fn round_changed_layout(&mut self, root: taffy::NodeId) {
+        self.round_box(dom_node_id(root), Point::ZERO, false);
+        self.doc.verify_rounding();
+    }
+
+    /// `is_sticky`: the box moved with a scroll offset, which nothing that is
+    /// kept until the next layout depends on.
+    fn round_box(&mut self, id: NodeId, parent: Point<f32>, is_sticky: bool) {
+        let node = &mut self.doc.nodes[id];
+        let unrounded = *node.unrounded_layout();
+        let at = Point {
+            x: parent.x + unrounded.location.x,
+            y: parent.y + unrounded.location.y,
+        };
+        let layout = rounded(&unrounded, parent, at);
+        let data = node.layout_data_mut();
+        let changed = data.final_layout != layout;
+        data.final_layout = layout;
+        let last = data.rounding;
+        data.rounding = Rounding {
+            parent,
+            own: at,
+            current: true,
+        };
+        self.doc.nodes.work.rounded.add(1);
+        if changed && !is_sticky {
+            self.doc.nodes.bump_layout_generation();
+        }
+        self.doc.clamp_node_scroll_offset(id);
+        if last.current && last.own == at {
+            return;
+        }
+
+        let tree_id = taffy_node_id(id);
+        for index in 0..self.child_count(tree_id) {
+            let child = self.get_child_id(tree_id, index);
+            if !self.is_out_of_flow(child) {
+                self.round_box(dom_node_id(child), at, false);
+            }
+        }
+        for index in 0..self.hoisted_child_count(tree_id) {
+            let child = self.get_hoisted_child_id(tree_id, index);
+            self.round_box(dom_node_id(child), at, false);
+        }
+    }
+}

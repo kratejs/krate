@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
 use style::computed_values::overflow_x::T as Overflow;
@@ -120,6 +120,8 @@ pub struct Node {
     pub anonymous_blocks: ThinVec<NodeId>,
     /// The same as layout_children, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
+    /// Krate patch: see `Node::paint_children_near`.
+    pub(crate) paint_index: RefCell<Option<Box<crate::layout::paint_index::PaintIndex>>>,
     pub stacking_context: Option<Box<StackingContext>>,
     /// The hoisted entries this node's subtree pushed into the enclosing
     /// stacking context on its last (non-skipped) paint-tree build. Replayed
@@ -132,6 +134,8 @@ pub struct Node {
     /// Written by the style traversal from the node's new primary style, so that layout
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
+    /// Krate patch: where the node was last found among its siblings.
+    place: AtomicU32,
 
     /// Node type (Element, TextNode, etc) specific data.
     ///
@@ -435,11 +439,13 @@ impl Node {
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
             paint_children: RefCell::new(None),
+            paint_index: RefCell::new(None),
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
 
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
+            place: AtomicU32::new(0),
             data,
         }
     }
@@ -1074,11 +1080,28 @@ impl Node {
     }
 
     // Get the index of the current node in the parents child list
+    ///
+    /// Krate patch: a walk from sibling to sibling asks this at every step, and
+    /// a search each time would make it quadratic. The node remembers its place,
+    /// and a search corrects that of all its siblings.
     pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
-            .iter()
-            .position(|id| *id == self.id)
+        let tree = self.tree();
+        let siblings = &tree[self.parent?].children;
+        let known = self.place.load(Ordering::Relaxed) as usize;
+        if siblings.get(known) == Some(&self.id) {
+            return Some(known);
+        }
+        tree.work.siblings.add(siblings.len() as u64);
+        let mut found = None;
+        for (index, id) in siblings.iter().enumerate() {
+            if let Some(node) = tree.get(*id) {
+                node.place.store(index as u32, Ordering::Relaxed);
+            }
+            if *id == self.id {
+                found = Some(index);
+            }
+        }
+        found
     }
 
     // Get the nth node in the parents child list
@@ -1335,7 +1358,11 @@ impl Node {
 
     /// Record in [`Node::out_of_flow`] whether `style` (the node's new primary style)
     /// makes its box out of flow.
+    /// Krate patch: and in `NodeTree::sticky` a box that is sticky with it.
     pub(crate) fn record_out_of_flow(&self, style: &ComputedValues) {
+        if style.clone_position() == style::computed_values::position::T::Sticky {
+            self.tree().sticky.lock().unwrap().push(self.id);
+        }
         self.out_of_flow
             .store(style_is_out_of_flow(style), Ordering::Relaxed);
     }
@@ -1552,6 +1579,8 @@ impl Node {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
 
+        self.tree().work.hit_tested.add(1);
+
         // Don't hit on visbility:hidden elements
         if let Some(style) = self.primary_styles() {
             if matches!(
@@ -1684,7 +1713,21 @@ impl Node {
         }
 
         // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
-        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+        // Krate patch: only the children that can be here
+        let paint_children = self.paint_children.borrow();
+        let paint_children = paint_children.as_deref().unwrap_or_default();
+        let here = taffy::Rect {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        };
+        let near = self.paint_children_near(paint_children, here, scale);
+        for child_id in near
+            .into_iter()
+            .rev()
+            .flat_map(|run| paint_children[run].iter().rev())
+        {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };

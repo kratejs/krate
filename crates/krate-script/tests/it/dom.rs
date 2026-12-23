@@ -727,3 +727,23 @@ fn only_the_named_scripts_run() {
         "\"1,undefined,1,1,undefined\""
     );
 }
+
+#[test]
+fn links_resolve_without_a_search_for_base() {
+    let root = site(
+        "base",
+        &[(
+            "a/index.html",
+            &format!("{DOC}<a id=l href=x/y?z>l</a><base target=_top><base id=b href=/deep/></body>"),
+        )],
+    );
+    let mut page = open(&root, "a/index.html");
+    eval(
+        &mut page,
+        "Document.prototype.querySelector = () => { throw new Error('searched') }, 0",
+    );
+    let read = "[document.getElementById('l').pathname, new URL(document.baseURI).pathname].join()";
+    assert_eq!(eval(&mut page, read), "\"/deep/x/y,/deep/\"");
+    eval(&mut page, "document.getElementById('b').remove()");
+    assert_eq!(eval(&mut page, read), "\"/a/x/y,/a/\"");
+}

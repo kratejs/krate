@@ -393,6 +393,7 @@ impl BaseDocument {
                     .map(|(_, id)| id),
             );
 
+            self.nodes[node_id].forget_paint_index();
             let node = &self.nodes[node_id];
             *node.paint_children.borrow_mut() = Some(paint_children);
             *node.layout_children.borrow_mut() = Some(children);

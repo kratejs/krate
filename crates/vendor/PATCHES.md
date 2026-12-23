@@ -508,8 +508,7 @@ cover it.
 
 - What: `blitz-dom` `resolve.rs` (`needs_resolve`, `needs_resolve_at`,
   the start of `resolve`), `document.rs` (`resolved_geometry`,
-  `resolved_time`, `animations_started`, `sticky_moved`),
-  `layout/sticky.rs` (`sticky_boxes`, whether a sticky box moved),
+  `resolved_time`, `animations_started`),
   `stylo/traversal.rs` (whether a restyle started animations).
 - `resolve` first asks whether anything needs style or layout: a restyle
   hint, a snapshot or damage under the root element, changed style sheets
@@ -518,10 +517,9 @@ cover it.
   the animation clock moved since the last resolve or the last resolve
   started some (a transition shows its value from the restyle after the
   one that started it). When nothing does, it only does what follows the
-  scroll offsets, as a whole resolve would: when the geometry changed or a
-  sticky box moved in the last pass, layout (all in its caches) rounds
-  every box again, the scroll offsets are clamped, sticky boxes move and
-  the hovered element is found again.
+  scroll offsets, as a whole resolve would: when the geometry changed, the
+  scroll offsets are clamped, sticky boxes move and the hovered element is
+  found again.
 - The document node's `dirty_descendants` flag is not asked: the style
   traversal starts at the root element and never clears it.
 - Why: every layout read of a script (`getBoundingClientRect`, an
@@ -537,9 +535,7 @@ cover it.
   changing the pages of `examples`, `web` and `native-tasks`.
 - Repro: test `a_scroll_step_restyles_nothing_and_rasterizes_only_new_page_tiles`
   (`../krate-doc/tests/it/tiles.rs`).
-- Upstreamable: yes, as a dirty check; the sticky rule is what makes it
-  exact against the engine's own repeated resolves, which move a sticky
-  box once from where layout rounded it and round it there the next time.
+- Upstreamable: yes, as a dirty check.
 
 ### 25. Box construction skips clean subtrees
 
@@ -570,3 +566,67 @@ cover it.
   in the 15 rows under the top of the viewport, on 9 of 88 renders of the
   fidelity pages).
 - Upstreamable: no; it belongs with the overscan painter of patch 22.
+
+### 27. Only boxes that changed are rounded
+
+- What: `blitz-dom` `layout/round.rs` (new), the mark in `layout/mod.rs`
+  (`compute_child_layout_internal`) and `layout/table.rs`, a field of
+  `LayoutData`, `layout/sticky.rs`.
+- `taffy::round_layout` visits every box after every layout pass, also when
+  the whole layout came out of the caches. A box now remembers where it was
+  when it was rounded and whether its layout algorithm ran since; below a box
+  for which neither changed nothing is visited. The arithmetic is Taffy's.
+- A sticky box that moved is rounded where it is now, with what is in it.
+  Before, its offset was added to the rounded place and the next resolve
+  rounded it, by a pass over the whole document for every scroll step.
+- Why: 38 percent of a scroll step over a list of 10,000 rows, where the
+  hovered row changes with every step.
+- Check: with `KRATE_DOC_VERIFY_RESOLVE` each of these is followed by
+  `taffy::round_layout`, which must change nothing.
+- Repro: tests `boxes_are_rounded_where_they_are_now`,
+  `a_sticky_box_is_rounded_where_it_sticks` (`../krate-doc/tests/it/work.rs`).
+- Upstreamable: yes, best in Taffy.
+
+### 28. Sticky boxes are known
+
+- What: `NodeTree::sticky`, filled by `Node::record_out_of_flow`, which sees
+  every new primary style; `BaseDocument::sticky_boxes`.
+- Upstream of this patch (13) every scroll step looked at every node twice to
+  find them. They now come outer boxes first, by depth, which the order of the
+  slots only promised.
+- Check: with `KRATE_DOC_VERIFY_RESOLVE` all nodes are searched as before and
+  no sticky box may be missing.
+- Upstreamable: with patch 13.
+
+### 29. Children that are elsewhere are not looked at
+
+- What: `blitz-dom` `layout/paint_index.rs` (new), `Node::hit_inner`;
+  `blitz-paint` `render.rs` (`draw_children`); `NodeTree::layout_generation`.
+- A node with 64 children or more keeps the area of each run of 32 of its
+  paint children, until a layout changes a box. The hit test and the painter
+  look only at the runs that can be under the point or in the clip rectangle.
+  A child that moves without a layout (sticky, fixed, absolute, a scroll
+  container, one with hoisted content) counts as being everywhere.
+- Why: both went through all rows of a long list on every scroll step.
+- Repro: test `a_scroll_step_looks_at_what_is_near`.
+- Upstreamable: yes.
+
+### 30. The place among the siblings, and the base URL
+
+- What: `Node::child_index` remembers its answer; a search corrects that of
+  all siblings. `BaseDocument::base_href` and the list of `<base>` elements.
+- Why: Stylo walks to the next sibling by asking for the place first, so a
+  selector query over n siblings took n * n / 2 steps; and the script engine
+  ran such a query for `document.baseURI`, which every URL of a link needs.
+  Together 35 percent of the load of the largest docs page.
+- Repro: tests `a_walk_over_siblings_searches_once`,
+  `the_base_url_is_that_of_the_first_base_with_one`, and in `krate-script`
+  `links_resolve_without_a_search_for_base`.
+- Upstreamable: the place yes.
+
+### 31. Counts of work
+
+- What: `blitz-dom` `work.rs` (new), `NodeTree::work`: how many boxes were
+  rounded, hit tested, painted and so on, for tests that a change does not cost
+  the size of the document.
+- Upstreamable: no.

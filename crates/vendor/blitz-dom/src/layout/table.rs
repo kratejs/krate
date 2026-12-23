@@ -1561,6 +1561,7 @@ impl TableContext {
             if !top.is_finite() || !bottom.is_finite() {
                 continue;
             }
+            doc.mark_unrounded(row.node_id);
             let layout = doc.nodes[row.node_id].unrounded_layout_mut();
             layout.location = taffy::Point { x: x.0, y: top };
             layout.size = taffy::Size {
@@ -1578,6 +1579,7 @@ impl TableContext {
             }
         }
         for (group, top, bottom) in groups {
+            doc.mark_unrounded(group);
             let layout = doc.nodes[group].unrounded_layout_mut();
             layout.location = taffy::Point { x: x.0, y: top };
             layout.size = taffy::Size {

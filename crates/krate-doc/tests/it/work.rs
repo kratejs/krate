@@ -1,0 +1,195 @@
+//! A change costs what it changes and not the size of the document, by the
+//! engine's own counts of the boxes it looks at.
+
+use krate_doc::{Doc, NodeId, Options};
+
+const ROWS: usize = 6000;
+
+fn load(html: &str) -> Doc {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    Doc::load(html, &opts)
+}
+
+/// A long list with a row that is lit under the pointer.
+fn list(head: &str) -> Doc {
+    let rows: String = (0..ROWS)
+        .map(|i| format!("<div class=row id=r{i}><b>{i}</b> <i>row</i></div>"))
+        .collect();
+    load(&format!(
+        "<!doctype html><style>body {{ margin: 0 }}
+         .row {{ height: 20.3px; border-bottom: 1px solid #ccc }}
+         .row:hover {{ background: #fe8 }}
+         .bar {{ position: sticky; top: 0; height: 30px; background: #246 }}</style>
+         {head}<main>{rows}</main>"
+    ))
+}
+
+#[derive(Debug)]
+struct Counts {
+    rounded: u64,
+    hit_tested: u64,
+    painted: u64,
+    indexed: u64,
+    sticky: u64,
+}
+
+fn counts(doc: &Doc) -> Counts {
+    let work = &doc.inner().tree().work;
+    Counts {
+        rounded: work.rounded.get(),
+        hit_tested: work.hit_tested.get(),
+        painted: work.painted.get(),
+        indexed: work.indexed.get(),
+        sticky: work.sticky.get(),
+    }
+}
+
+fn hovered_row(doc: &Doc) -> NodeId {
+    doc.select(".row:hover").expect("a row under the pointer")
+}
+
+fn scroll_and_draw(doc: &mut Doc, y: f64) {
+    doc.scroll_viewport_to(0.0, y);
+    doc.resolve();
+    // What the hover restyled.
+    doc.resolve();
+    doc.record();
+}
+
+#[test]
+fn a_scroll_step_looks_at_what_is_near() {
+    for head in ["", "<div class=bar>Bar</div>"] {
+        let mut doc = list(head);
+        doc.pointer_move(100.0, 300.0, 0);
+        scroll_and_draw(&mut doc, 40.0);
+        for step in 2..12 {
+            let y = f64::from(step) * 40.0;
+            let before = counts(&doc);
+            scroll_and_draw(&mut doc, y);
+            let after = counts(&doc);
+            // The row under the pointer follows the scroll.
+            let [_, top, _, height] = doc.rect(hovered_row(&doc)).unwrap();
+            let at = y + 300.0;
+            assert!(top - 1.0 <= at && at <= top + height + 1.0, "{top} at {y}");
+            assert!(after.rounded - before.rounded < 20, "{before:?} {after:?}");
+            assert!(after.hit_tested - before.hit_tested < 400, "{before:?} {after:?}");
+            assert!(after.painted - before.painted < 600, "{before:?} {after:?}");
+            assert_eq!(after.indexed, before.indexed);
+            assert!(after.sticky - before.sticky < 10, "{before:?} {after:?}");
+        }
+    }
+}
+
+/// Every box after each change, and in a document made of what it left.
+fn same_as_afresh(html: &str, changes: &[&dyn Fn(&mut Doc)]) {
+    let boxes = |doc: &Doc| -> Vec<String> {
+        let all = krate_doc::dom::all_elements(doc.inner()).into_iter();
+        // What is not displayed keeps the boxes it had.
+        let hidden = |id: NodeId| {
+            let parent = |id: &NodeId| krate_doc::dom::parent(doc.inner(), *id);
+            std::iter::successors(Some(id), parent).any(|id| doc.style(id, "display") == "none")
+        };
+        let shown = all.filter(|id| !hidden(*id));
+        shown
+            .map(|id| {
+                let node = doc.inner().get_node(id).unwrap();
+                format!("{} {:?}", node.node_debug_str(), node.final_layout())
+            })
+            .collect()
+    };
+    let mut doc = load(html);
+    for (n, change) in changes.iter().enumerate() {
+        change(&mut doc);
+        doc.resolve();
+        let fresh = load(&krate_doc::dom::snapshot_html(doc.inner()));
+        let (now, want) = (boxes(&doc), boxes(&fresh));
+        assert_eq!(now.len(), want.len());
+        for (a, b) in now.iter().zip(&want) {
+            assert_eq!(a, b, "after change {n}");
+        }
+    }
+}
+
+#[test]
+fn boxes_are_rounded_where_they_are_now() {
+    let cells: String = (0..40)
+        .map(|i| format!("<tr id=t{i}><td>{i}.<td><p style='margin:.4px'>x</p></tr>"))
+        .collect();
+    let html = format!(
+        "<!doctype html><style>div, td, p {{ padding: .7px; border: .6px solid }}
+         #abs {{ position: absolute; right: 3.3px; top: 10.45px }}
+         #rel {{ position: relative }}</style>
+         <div id=top style='height:10.2px'>a</div>
+         <div id=rel><div><div id=abs><div>abs <button>b</button></div></div></div></div>
+         <div style='display:flex'><div id=grow>g</div><div><span><button>in</button></span></div></div>
+         <table>{cells}</table><div id=last>last<div>inner</div></div>"
+    );
+    let set = |sel: &'static str, style: &'static str| {
+        move |doc: &mut Doc| {
+            let id = doc.select(sel).unwrap();
+            doc.set_attribute(id, "style", style);
+        }
+    };
+    same_as_afresh(
+        &html,
+        &[
+            &set("#top", "height: 10.6px"),
+            &set("#t3", "display: none"),
+            &set("#grow", "width: 33.3px"),
+            &set("#rel", "margin-top: 5.55px"),
+            &set("#t3", "display: table-row"),
+            &set("#abs", "right: 9.9px"),
+            &set("#rel", "position: static"),
+            &set("#last", "display: none"),
+            &set("#last", "margin-left: .5px"),
+        ],
+    );
+}
+
+#[test]
+fn a_sticky_box_is_rounded_where_it_sticks() {
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0 }} #s {{ position: sticky; top: 4.3px; height: 20.4px;
+         padding-top: .3px }} #in {{ height: 5.3px }}</style>
+         <p style='height:50.7px;margin:0'></p><div id=s><div id=in></div></div>{}",
+        "<p style='height:300px'></p>".repeat(9)
+    );
+    let mut doc = load(&html);
+    for y in [30.0, 51.0, 200.0, 201.0, 7.0] {
+        doc.scroll_viewport_to(0.0, y);
+        doc.resolve();
+        let place = |doc: &Doc, sel: &str| {
+            let node = doc.inner().get_node(doc.select(sel).unwrap()).unwrap();
+            f64::from(node.final_layout().location.y)
+        };
+        let (outer, inner) = (place(&doc, "#s"), place(&doc, "#in"));
+        let top = 50.7f64.max(y + 4.3);
+        assert_eq!(outer, top.round(), "scrolled to {y}");
+        assert_eq!(outer + inner, (top + 0.3).round(), "scrolled to {y}");
+        // Nothing is left for a second pass.
+        doc.resolve();
+        assert_eq!((outer, inner), (place(&doc, "#s"), place(&doc, "#in")));
+    }
+}
+
+#[test]
+fn a_walk_over_siblings_searches_once() {
+    let doc = list("");
+    let before = doc.inner().tree().work.siblings.get();
+    assert!(doc.select("nothing[here]").is_none());
+    let looked = doc.inner().tree().work.siblings.get() - before;
+    assert!(looked < 5 * ROWS as u64, "{looked}");
+}
+
+#[test]
+fn the_base_url_is_that_of_the_first_base_with_one() {
+    let mut doc = load("<base target=_top><base id=a href=/a/><p><base id=b href=/b/>");
+    assert_eq!(doc.inner().base_href(), Some("/a/"));
+    let id = doc.select("#a").unwrap();
+    doc.remove_attribute(id, "href");
+    assert_eq!(doc.inner().base_href(), Some("/b/"));
+    let id = doc.select("#b").unwrap();
+    doc.inner_mut().mutate().remove_and_drop_node(id);
+    assert_eq!(doc.inner().base_href(), None);
+}

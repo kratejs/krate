@@ -1825,8 +1825,8 @@ class Document extends Node {
   }
   get baseURI() {
     if (this !== documentTarget) return 'about:blank';
-    const base = this.querySelector('base[href]');
-    return base !== null ? new URL(base.getAttribute('href'), locationHref()).href : locationHref();
+    const href = n.baseHref();
+    return href === undefined ? locationHref() : new URL(href, locationHref()).href;
   }
   get readyState() {
     return this === documentTarget ? readyState : 'complete';

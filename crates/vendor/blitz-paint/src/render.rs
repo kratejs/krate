@@ -499,6 +499,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         clip_rect: Rect,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
+        self.dom.as_ref().tree().work.count_painted();
 
         // Early return if the element is hidden
         if matches!(node.taffy_display(), taffy::Display::None) {
@@ -1292,7 +1293,23 @@ impl ElementCx<'_, '_> {
 
         // Regular children
         if let Some(children) = &*self.node.paint_children.borrow() {
-            for child_id in children {
+            // Krate patch: only the children that can be in the clip rectangle,
+            // which starts at the viewport.
+            let to_screen = parent_style_transform
+                .then_translate(Vec2::new(-self.context.initial_x, -self.context.initial_y));
+            let near = if to_screen.determinant().abs() > 1e-9 {
+                let area = to_screen.inverse().transform_rect_bbox(clip_rect);
+                let area = taffy::Rect {
+                    left: (area.x0 / self.scale) as f32,
+                    top: (area.y0 / self.scale) as f32,
+                    right: (area.x1 / self.scale) as f32,
+                    bottom: (area.y1 / self.scale) as f32,
+                };
+                self.node.paint_children_near(children, area, self.scale)
+            } else {
+                std::iter::once(0..children.len()).collect()
+            };
+            for child_id in near.into_iter().flat_map(|run| &children[run]) {
                 // Fixed-position children of the root element are positioned against
                 // the viewport and do not scroll with it, so cancel out the viewport
                 // scroll (applied in `paint_scene`). A fixed box contained by a

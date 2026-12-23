@@ -2216,6 +2216,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             .url()
             .unwrap_or_else(|| s.doc().base_url().to_string())
     });
+    def!("baseHref", |s| -> Option<String> {
+        s.doc().base_href().map(str::to_owned)
+    });
     def!("setUrl", |s, href: String| s.doc().set_base_url(&href));
     def!("navigate", |s, url: String, replace: i32| {
         *s.navigation.borrow_mut() = Some(Navigation {

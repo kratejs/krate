@@ -369,9 +369,6 @@ pub struct BaseDocument {
     /// Krate patch: the last resolve started animations or transitions,
     /// whose values the next restyle applies, at any time.
     pub(crate) animations_started: bool,
-    /// Krate patch: the last resolve moved a sticky box, from where layout
-    /// had rounded it; the next one rounds it there.
-    pub(crate) sticky_moved: bool,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
@@ -381,6 +378,8 @@ pub struct BaseDocument {
     /// May contain multiple nodes for the same id: `get_element_by_id`
     /// returns the first in tree order.
     pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
+    /// Krate patch: the `<base>` elements in the document, see `base_href`.
+    pub(crate) base_elements: SmallVec<[NodeId; 1]>,
     /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
     pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
     /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
@@ -547,6 +546,7 @@ impl BaseDocument {
             animations: DocumentAnimationSet::default(),
             snapshots,
             nodes_to_id,
+            base_elements: SmallVec::new(),
             viewport,
             media_type,
             pending_device_changes: DeviceChanges::empty(),
@@ -575,7 +575,6 @@ impl BaseDocument {
             resolved_geometry: None,
             resolved_time: f64::NAN,
             animations_started: false,
-            sticky_moved: false,
             subdoc_is_animating: false,
             has_canvas: false,
             sub_document_nodes: HashSet::new(),

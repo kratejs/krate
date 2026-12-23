@@ -28,8 +28,10 @@ pub(crate) mod construct;
 pub(crate) mod damage;
 pub(crate) mod inline;
 pub(crate) mod list;
+pub(crate) mod paint_index;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
+pub(crate) mod round;
 pub(crate) mod sticky;
 pub(crate) mod table;
 pub(crate) mod text_transform;
@@ -219,6 +221,8 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        // Krate patch: this run may place the children of the node anew.
+        self.mark_unrounded(dom_node_id(node_id));
         #[cfg(feature = "writing-mode")]
         {
             self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)

@@ -65,7 +65,7 @@ impl std::fmt::Debug for StyleValues {
 
 /// Krate patch: `KRATE_DOC_VERIFY_RESOLVE` runs the whole resolve after
 /// every one that was skipped and panics if it changed anything.
-fn verify_skipped_resolves() -> bool {
+pub(crate) fn verify_skipped_resolves() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KRATE_DOC_VERIFY_RESOLVE").is_some())
 }
@@ -107,25 +107,11 @@ impl BaseDocument {
                 self.scrollbar_activity
                     .retain(|_, last| last.elapsed() < FADE_DELAY + FADE_DURATION);
             }
-            if self.resolved_geometry != Some(self.nodes.geometry_generation())
-                || self.sticky_moved
-            {
-                let sticky = self.sticky_boxes();
-                if !sticky.is_empty() {
-                    // A sticky box moves from where layout rounded it, as
-                    // in a whole resolve: layout finds everything in its
-                    // caches and rounds every box afresh.
-                    self.resolve_layout();
-                    self.nodes.bump_geometry_generation();
-                }
+            if self.resolved_geometry != Some(self.nodes.geometry_generation()) {
                 self.clamp_viewport_scroll();
                 self.clamp_scroll_animation();
                 self.nodes.bump_geometry_generation();
-                let mut moved = false;
-                for id in sticky {
-                    moved |= self.update_sticky_position(id);
-                }
-                self.sticky_moved = moved;
+                self.update_sticky_positions();
                 self.refresh_hover();
                 self.resolved_geometry = Some(self.nodes.geometry_generation());
             }
@@ -214,7 +200,7 @@ impl BaseDocument {
         timer.record_time("transform");
 
         // Krate patch: `position: sticky` follows the scroll offsets
-        self.sticky_moved = self.update_sticky_positions();
+        self.update_sticky_positions();
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
         // after layout and transforms so that stacking-context roots created by
@@ -393,6 +379,7 @@ impl BaseDocument {
             return transform.transform_rect_bbox(overflow);
         }
 
+        let old_transform = self.nodes[node_id].transform().as_deref().copied();
         let transform = self.nodes[node_id].set_transform(scale as f32);
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
@@ -432,6 +419,10 @@ impl BaseDocument {
             overflow = overflow.union(child_rect_in_self);
         }
 
+        // Krate patch: see `layout::paint_index`.
+        if transform != old_transform || *self.nodes[node_id].scrollable_overflow() != overflow {
+            self.nodes.bump_layout_generation();
+        }
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
@@ -667,7 +658,7 @@ impl BaseDocument {
         #[cfg(feature = "writing-mode")]
         state.physicalise_and_round_layout(root_element_id);
         #[cfg(not(feature = "writing-mode"))]
-        taffy::round_layout(&mut state, root_element_id);
+        state.round_changed_layout(root_element_id);
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)

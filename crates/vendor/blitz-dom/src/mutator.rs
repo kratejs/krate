@@ -1304,6 +1304,9 @@ impl<'doc> DocumentMutator<'doc> {
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                 doc.add_to_id_map(&id_attr, node_id);
             }
+            if doc.nodes[node_id].data.is_element_with_tag_name(&local_name!("base")) {
+                doc.base_elements.push(node_id);
+            }
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
@@ -1393,6 +1396,7 @@ impl<'doc> DocumentMutator<'doc> {
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                 doc.remove_from_id_map(&id_attr, node_id);
             }
+            doc.base_elements.retain(|id| *id != node_id);
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
