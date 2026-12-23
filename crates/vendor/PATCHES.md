@@ -957,6 +957,16 @@ cover it.
 - Repro: `../krate-doc/tests/it/layout_parity.rs`.
 - Upstreamable: yes, all but the min-content quirk is plain CSS.
 
+### 62. Lists of boxes and nodes that are gone
+
+- What: `blitz-dom` `resolve.rs` (`check_layout_lists`; the debug assertion reads
+  only lists in reach; a skipped child gets its `layout_parent` back),
+  `document.rs`, `layout/mod.rs` (`display: none` before the table path).
+- A list in reach that names a removed node is mended and logged, not fatal.
+  `KRATE_DOC_VERIFY_RESOLVE` reads all of them and panics.
+- Repro: `../krate-doc/tests/it/box_lists.rs`.
+- Upstreamable: the `display: none` table.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

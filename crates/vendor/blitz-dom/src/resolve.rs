@@ -1,6 +1,7 @@
 //! Resolve style and layout
 
 use blitz_traits::node_id::NodeId;
+use thin_vec::ThinVec;
 use std::cell::RefCell;
 
 use debug_timer::debug_timer;
@@ -237,6 +238,7 @@ impl BaseDocument {
 
             // Fix up tree for layout (insert anonymous blocks as necessary, etc)
             self.resolve_layout_children();
+            self.check_layout_lists(false);
             #[cfg(debug_assertions)]
             self.assert_layout_parents_consistent();
             timer.record_time("construct");
@@ -279,6 +281,7 @@ impl BaseDocument {
         // after layout and transforms so that stacking-context roots created by
         // this frame's transforms are picked up, and before damage is cleared.
         self.build_paint_tree(root_node_id);
+        self.check_layout_lists(true);
         timer.record_time("paint_tree");
 
         // Clear all damage and dirty flags, walking only subtrees which are
@@ -639,6 +642,9 @@ impl BaseDocument {
                 for child_id in layout_children.iter().copied() {
                     let was_here = (place..place + 2).find(|at| before.get(*at) == Some(&child_id));
                     place = was_here.map_or(place, |at| at + 1);
+                    // Also for a child skipped here: inline construction
+                    // points it at the inline box it is in.
+                    doc.nodes.set_layout_parent(child_id, node_id);
                     if was_here.is_some() && doc.nodes.marks.is_clean(child_id) {
                         continue;
                     }
@@ -684,17 +690,125 @@ impl BaseDocument {
         }
     }
 
+    /// Krate patch: no box layout can reach names a node that has left the
+    /// slab. Layout reads those lists without asking, so one that does is a
+    /// bug: the id is taken out, the box built again and the error logged, in
+    /// place of the end of the app. A node that is no box of the tree any more
+    /// may still hold an old list, which nothing reads.
+    ///
+    /// Only the owners of removed nodes are looked at; with
+    /// `KRATE_DOC_VERIFY_RESOLVE` every list in reach is, and it panics. The
+    /// lists of children are made by construction, those of paint after
+    /// layout: each are read when they are made.
+    fn check_layout_lists(&mut self, paint: bool) {
+        let mut listers = if paint {
+            std::mem::take(&mut self.listers_of_removed)
+        } else {
+            self.listers_of_removed.clone()
+        };
+        if verifying() {
+            listers = self.reachable_boxes();
+        }
+        listers.sort_unstable();
+        listers.dedup();
+        for id in listers {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            let list = if paint {
+                &node.paint_children
+            } else {
+                &node.layout_children
+            };
+            let live: ThinVec<NodeId> = match list.borrow().as_ref() {
+                Some(list) if list.iter().any(|&c| !self.nodes.contains_key(c)) => list
+                    .iter()
+                    .copied()
+                    .filter(|&c| self.nodes.contains_key(c))
+                    .collect(),
+                _ => continue,
+            };
+            let read = self.is_reachable_box(id);
+            if read {
+                assert!(
+                    !verifying(),
+                    "a layout list of {id:?} names a removed node (paint: {paint})"
+                );
+                eprintln!("krate: a layout list of {id:?} named a removed node; its box is built again");
+                self.mended_lists += 1;
+            }
+            let node = &mut self.nodes[id];
+            let list = if paint {
+                &mut node.paint_children
+            } else {
+                &mut node.layout_children
+            };
+            *list.get_mut() = Some(live);
+            node.forget_paint_index();
+            if !read {
+                continue;
+            }
+            // Built again by the next resolve, from its nearest element up.
+            let mut at = Some(id);
+            while let Some(node) = at.and_then(|id| self.nodes.get_mut(id)) {
+                node.invalidate_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+                node.set_dirty_descendants();
+                at = node.parent.or(node.layout_parent.get());
+            }
+            self.resolved_geometry = None;
+        }
+    }
+
+    /// Whether the lists lead from the root to the box.
+    fn is_reachable_box(&self, mut id: NodeId) -> bool {
+        while id != self.root_node_id {
+            let Some(parent) = self.nodes.get(id).and_then(|n| n.layout_parent.get()) else {
+                return false;
+            };
+            let listed = self.nodes.get(parent).is_some_and(|p| {
+                p.layout_children
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|list| list.contains(&id))
+            });
+            if !listed {
+                return false;
+            }
+            id = parent;
+        }
+        true
+    }
+
+    /// Every node the lists of layout lead to from the root.
+    fn reachable_boxes(&self) -> Vec<NodeId> {
+        let mut found = vec![self.root_node_id];
+        let mut at = 0;
+        while at < found.len() {
+            if let Some(node) = self.nodes.get(found[at])
+                && let Some(list) = node.layout_children.borrow().as_ref()
+            {
+                found.extend(list.iter().copied());
+            }
+            at += 1;
+        }
+        found
+    }
+
+    /// How often a layout list had to be mended, which is never without a bug.
+    pub fn mended_layout_lists(&self) -> u64 {
+        self.mended_lists
+    }
+
     /// Every layout child must point back at its container via
     /// `layout_parent`, which `propagate_damage_flags` relies on to reach
     /// anonymous boxes.
     #[cfg(debug_assertions)]
     fn assert_layout_parents_consistent(&self) {
-        use crate::node::NodeFlags;
-
-        for (parent_id, node) in self.nodes.iter() {
-            if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
+        for parent_id in self.reachable_boxes() {
+            let Some(node) = self.nodes.get(parent_id) else {
                 continue;
-            }
+            };
             let Some(children) = node.layout_children.borrow().clone() else {
                 continue;
             };

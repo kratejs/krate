@@ -733,6 +733,16 @@ impl LayoutPassState<'_> {
                     );
                 }
 
+                // Krate patch: a node with `display: none` is not constructed
+                // and keeps the table or the text it had, which names nodes
+                // that may be gone.
+                if node
+                    .primary_styles()
+                    .is_some_and(|style| style.get_box().display.is_none())
+                {
+                    return taffy::LayoutOutput::HIDDEN;
+                }
+
                 if node.flags.is_table_root() {
                     // The space available to an absolutely positioned table never exceeds
                     // the size of its containing block (less the table's margins), even

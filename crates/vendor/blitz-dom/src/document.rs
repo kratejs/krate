@@ -346,6 +346,10 @@ pub struct BaseDocument {
     pub(crate) hovered_scrollbar_part: Option<crate::ScrollbarPart>,
     /// Krate patch: see `BaseDocument::set_scrollbar_snap_back`.
     pub(crate) snap_back: bool,
+    /// Krate patch: see `check_layout_lists`.
+    pub(crate) listers_of_removed: Vec<NodeId>,
+    /// Krate patch: lists that named a removed node and were mended.
+    pub(crate) mended_lists: u64,
     /// Krate patch: see `crate::counters`.
     pub(crate) counter_texts: crate::counters::CounterTexts,
     /// Krate patch: see `crate::scrollbars`.
@@ -637,6 +641,8 @@ impl BaseDocument {
             snap_back: cfg!(windows),
             viewport_bars: Default::default(),
             counter_texts: Default::default(),
+            listers_of_removed: Vec::new(),
+            mended_lists: 0,
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
             smooth_wheel: false,
@@ -1206,7 +1212,12 @@ impl BaseDocument {
     /// it so that stale NodeIds are never dereferenced after the slot is freed.
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
         self.clear_interaction_state_for_removed_node(node_id);
-        self.nodes.remove(node_id)
+        let removed = self.nodes.remove(node_id);
+        // Krate patch: see `check_layout_lists`.
+        if let Some(parent) = removed.as_ref().and_then(|n| n.layout_parent.get()) {
+            self.listers_of_removed.push(parent);
+        }
+        removed
     }
 
     /// The nearest element ancestor of `node_id` that is still in the
