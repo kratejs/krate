@@ -70,6 +70,73 @@ pub(super) static SIGNAL_PROPS: Props = props! {
     "aborted" |_cx, this| Ok(V::Bool(matches!(this, V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, _)), .. }) if a.get())));
     "reason" |_cx, this| Ok(match this { V::Obj(Obj { kind: Kind::Host(HostKind::Signal(_, r)), .. }) => r.get(), _ => V::Undef });
 };
+fn signal<'g>(cx: Cx<'g>) -> V<'g> {
+    let kind = Kind::Host(HostKind::Signal(Cell::new(false), Cell::default()));
+    V::Obj(cx.alloc(P::Host(H::Signal), kind))
+}
+
+/// Aborts a signal once, with a reason or the error of the given name.
+fn abort_signal<'g>(cx: Cx<'g>, s: V<'g>, reason: V<'g>, name: &str, message: &str) -> R<'g> {
+    if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s
+        && !a.replace(true)
+    {
+        r.set(if matches!(reason, V::Undef) {
+            let e = cx.error(P::Error, message);
+            if let V::Obj(o) = e {
+                cx.define(o, cx.names.name, cx.str(name), C);
+            }
+            e
+        } else {
+            reason
+        });
+        fire(cx, s, H::Event, "abort", false)?;
+    }
+    Ok(V::Undef)
+}
+
+static TIMED_OUT: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| abort_signal(cx, env[0], V::Undef, "TimeoutError", "signal timed out"),
+    0,
+    FnKind::Arrow,
+);
+static FOLLOW: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| {
+        let reason = cx.get_named(env[1], "reason")?;
+        abort_signal(cx, env[0], reason, "AbortError", "")
+    },
+    0,
+    FnKind::Arrow,
+);
+
+static SIGNAL_STATICS: &[FnInfo] = methods! {
+    "abort" 0 |cx, _, args| {
+        let s = signal(cx);
+        abort_signal(cx, s, arg(args, 0), "AbortError", "signal is aborted without reason")?;
+        Ok(s)
+    };
+    "timeout" 1 |cx, _, args| {
+        let s = signal(cx);
+        let f = cx.func(&TIMED_OUT, &[s]);
+        timer(cx, &[f, arg(args, 0)], false)?;
+        Ok(s)
+    };
+    "any" 1 |cx, _, args| {
+        let s = signal(cx);
+        for other in cx.array_like(arg(args, 0))? {
+            if cx.get_named(other, "aborted")?.truthy() {
+                let reason = cx.get_named(other, "reason")?;
+                abort_signal(cx, s, reason, "AbortError", "")?;
+                break;
+            }
+            let f = cx.func(&FOLLOW, &[s, other]);
+            listen(cx, other, &[cx.str("abort"), f], true)?;
+        }
+        Ok(s)
+    };
+};
+
 pub(super) static CONTROLLER: &[FnInfo] = methods! {
     "abort" 0 |cx, this, args| {
         let s = cx.get_named(this, "signal")?;
@@ -127,7 +194,7 @@ pub(super) static WINDOW: &[FnInfo] = methods! {
     "requestIdleCallback" 1 |cx, _, args| timer(cx, &[arg(args, 0), V::Num(1.0)], false);
     "getComputedStyle" 1 |cx, _, args| {
         flush(cx);
-        Ok(V::Obj(cx.alloc(P::Host(H::Style), Kind::Host(HostKind::Style(id_of(cx, arg(args, 0))?)))))
+        Ok(V::Obj(cx.alloc(P::Host(H::Style), Kind::Host(HostKind::Computed(id_of(cx, arg(args, 0))?)))))
     };
     "scrollTo" 2 |cx, _, args| {
         let (x, y) = match arg(args, 0) {
@@ -260,6 +327,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         Ok(V::Obj(cx.alloc(P::Host(H::Url), kind)))
     });
     class!(cx, "AbortSignal", H::Signal, |cx, _a| no(cx));
+    if let Ok(V::Obj(f)) = cx.get_named(V::Obj(cx.global()), "AbortSignal") {
+        cx.add_methods(f, SIGNAL_STATICS);
+    }
     class!(cx, "AbortController", H::Controller, |cx, _a| {
         let o = cx.alloc(P::Host(H::Controller), Kind::Plain);
         let s = cx.alloc(
@@ -284,6 +354,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(p(H::Event), EVENT);
     add_props(cx, p(H::Event), EVENT_PROPS);
     cx.add_methods(p(H::ClassList), CLASS_LIST);
+    add_props(cx, p(H::ClassList), CLASS_PROPS);
     cx.add_methods(p(H::Style), STYLE);
     cx.add_methods(p(H::List), LIST);
     cx.add_methods(p(H::Url), URL_METHODS);

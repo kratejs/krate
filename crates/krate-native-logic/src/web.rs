@@ -48,6 +48,8 @@ const SHIM: &str = r#"
 const n = globalThis[Symbol.for('krate.native')];
 const kId = Symbol('node');
 Object.defineProperty(Node.prototype, kId, { get() { return this; }, configurable: true });
+const kLocal = Symbol('local');
+Object.defineProperty(Node.prototype, kLocal, { get() { return this.localName; }, configurable: true });
 const reportError = (e) => n.report(e);
 const domError = (name, message) => new DOMException(message, name);
 const documentTarget = document;
@@ -201,6 +203,72 @@ expose({ HTMLCanvasElement });
     .to_string()
 }
 
+fn forms() -> String {
+    let collections = passage(DOM, "// Collections.", "function selectorError");
+    let state = passage(DOM, "function stateOf", "class Element extends");
+    let reflect = passage(HTML, "function reflect", "function focusableByDefault");
+    let controls = passage(HTML, "// Form controls.", "// Activation behaviour");
+    format!(
+        "{FORMS_SHIM}\n{collections}\n{state}\n{reflect}\n{controls}\n{FORMS_TAIL}"
+    )
+}
+
+/// The natives of form controls take the node itself.
+const FORMS_SHIM: &str = r#"
+const define = (names, cls) => {
+  for (const name of names.split(' ')) n.define(name, cls);
+  return cls;
+};
+class SubmitEvent extends Event {
+  constructor(type, init) {
+    super(type, init);
+    Object.defineProperty(this, 'submitter', { value: (init && init.submitter) || null });
+  }
+}
+const kState = Symbol('state');
+const navigateTo = (href) => n.navigate(href);
+"#;
+
+const FORMS_TAIL: &str = r#"
+// An element that keeps state beside an attribute writes it its own way.
+for (const cls of [HTMLInputElement, HTMLOptionElement]) {
+  const plain = { set: Element.prototype.setAttribute, remove: Element.prototype.removeAttribute };
+  if (cls.prototype._setAttr === undefined) continue;
+  Object.defineProperty(cls.prototype, 'setAttribute', {
+    value(name, value) {
+      name = String(name).toLowerCase();
+      if (name === 'value' || name === 'checked' || name === 'selected') this._setAttr(name, String(value));
+      else plain.set.call(this, name, value);
+    },
+    writable: true, configurable: true,
+  });
+  Object.defineProperty(cls.prototype, 'removeAttribute', {
+    value(name) {
+      name = String(name).toLowerCase();
+      if ((name === 'value' || name === 'checked') && this._delAttr !== undefined) this._delAttr(name);
+      else plain.remove.call(this, name);
+    },
+    writable: true, configurable: true,
+  });
+}
+globalThis[Symbol.for('krate.formEntries')] = formEntries;
+expose({
+  SubmitEvent, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOptionElement,
+  HTMLSelectElement, HTMLLabelElement, HTMLFieldSetElement, HTMLFormElement,
+});
+"#;
+
+fn clone() -> String {
+    passage(WINDOW, "// Structured clone", "// The navigation timing entry")
+        + "expose({ structuredClone });\n"
+}
+
+fn parser() -> String {
+    passage(DOM, "class DOMParser", "class XMLSerializer")
+        .replace("n.parseDocument(", "n.parseDocument(")
+        + "expose({ DOMParser });\n"
+}
+
 /// In the order they have to run.
 pub static PARTS: &[Part] = &[
     Part {
@@ -214,6 +282,18 @@ pub static PARTS: &[Part] = &[
         triggers: &["DOMRect"],
         needs: &[],
         body: rect,
+    },
+    Part {
+        name: "web_clone",
+        triggers: &["structuredClone"],
+        needs: &["web_exception"],
+        body: clone,
+    },
+    Part {
+        name: "web_parser",
+        triggers: &["DOMParser"],
+        needs: &[],
+        body: parser,
     },
     Part {
         name: "web_observers",
@@ -256,6 +336,30 @@ pub static PARTS: &[Part] = &[
         triggers: &["URLSearchParams", "searchParams", "new URL"],
         needs: &[],
         body: url,
+    },
+    Part {
+        name: "web_forms",
+        triggers: &[
+            "submit",
+            "requestSubmit",
+            "checkValidity",
+            "reportValidity",
+            "setCustomValidity",
+            "validity",
+            "validationMessage",
+            "selectedIndex",
+            "selectedOptions",
+            "FormData",
+            "HTMLFormElement",
+            "HTMLInputElement",
+            "HTMLTextAreaElement",
+            "HTMLSelectElement",
+            "HTMLButtonElement",
+            "HTMLOptionElement",
+            "HTMLLabelElement",
+        ],
+        needs: &["web_exception", "web_url"],
+        body: forms,
     },
     Part {
         name: "web_net",

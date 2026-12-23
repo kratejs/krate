@@ -1,3 +1,4 @@
+use super::element::tokens;
 use super::*;
 
 /// Members that are not in a shape.
@@ -10,6 +11,7 @@ impl<'g> Ctx<'g> {
                 let c = host(self).child_at(*id, i as u32, *elements);
                 c.map(|c| node(self, c))
             }
+            HostKind::ClassList(id) => tokens(self, *id).get(i).map(|t| self.str(t)),
             _ => None,
         }
     }
@@ -38,22 +40,33 @@ impl<'g> Ctx<'g> {
                 self.atom_index(a)
                     .and_then(|i| self.host_index(h, i as f64))
             }
+            HostKind::ClassList(_) => self
+                .atom_index(a)
+                .and_then(|i| self.host_index(h, i as f64)),
             HostKind::Dataset(id) => {
                 let n = data_name(&self.atom_name(a));
                 host(self).attribute(*id, &n).map(|s| self.str(&s))
             }
-            HostKind::Style(id) => {
+            HostKind::Style(id) | HostKind::Computed(id) => {
                 let n = self.atom_name(a);
                 if self.proto(P::Host(H::Style)).shape.get().find(a).is_some() || n == "constructor"
                 {
                     return Ok(None);
                 }
+                let inline = matches!(h, HostKind::Style(_));
+                let text = || host(self).attribute(*id, "style").unwrap_or_default();
                 if n == "cssText" {
-                    return Ok(Some(
-                        self.str(&host(self).attribute(*id, "style").unwrap_or_default()),
-                    ));
+                    return Ok(Some(self.str(&if inline { text() } else { String::new() })));
                 }
-                Some(self.str(&host(self).style(*id, &css_name(&n))))
+                if n == "length" && inline {
+                    return Ok(Some(V::Num(declarations(&text()).len() as f64)));
+                }
+                let n = css_name(&n);
+                Some(self.str(&if inline {
+                    value_of(&text(), &n)
+                } else {
+                    host(self).style(*id, &n)
+                }))
             }
             _ => None,
         })
@@ -134,4 +147,52 @@ fn css_name(n: &str) -> String {
         s.push(c.to_ascii_lowercase());
     }
     s
+}
+
+/// The declarations of a block as the engine serializes it: name, value, and
+/// whether it is important.
+pub(super) fn declarations(text: &str) -> Vec<(&str, &str, bool)> {
+    let mut out = Vec::new();
+    let (mut depth, mut quote, mut start) = (0i32, None, 0);
+    let mut escaped = false;
+    for (i, c) in text.char_indices().chain([(text.len(), ';')]) {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            if i < text.len() {
+                continue;
+            }
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ';' if depth <= 0 || i == text.len() => {
+                if let Some((name, value)) = text[start..i].split_once(':') {
+                    let value = value.trim();
+                    let (value, important) = match value.strip_suffix("important") {
+                        Some(v) if v.trim_end().ends_with('!') => {
+                            (v.trim_end().trim_end_matches('!').trim_end(), true)
+                        }
+                        _ => (value, false),
+                    };
+                    out.push((name.trim(), value, important));
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(super) fn value_of(text: &str, name: &str) -> String {
+    let all = declarations(text);
+    let found = all.iter().rev().find(|d| d.0 == name);
+    found.map_or(String::new(), |d| d.1.to_string())
 }

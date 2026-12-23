@@ -86,7 +86,10 @@ pub enum HostKind<'g> {
     Children(NodeId, bool),
     List(Vec<V<'g>>),
     Dataset(NodeId),
+    /// The declarations of the `style` attribute.
     Style(NodeId),
+    /// What `getComputedStyle` gives.
+    Computed(NodeId),
     ClassList(NodeId),
     Event(Box<EventData<'g>>),
     /// The parts of an address, as `Host::parse_url` gives them.
@@ -114,7 +117,7 @@ impl<'g> HostKind<'g> {
     pub fn exotic(&self) -> bool {
         matches!(
             self,
-            HostKind::Children(..) | HostKind::List(_) | HostKind::Dataset(_) | HostKind::Style(_)
+            HostKind::Children(..) | HostKind::List(_) | HostKind::Dataset(_) | HostKind::Style(_) | HostKind::Computed(_) | HostKind::ClassList(_)
         )
     }
 

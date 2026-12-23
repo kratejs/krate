@@ -691,6 +691,18 @@ impl Host for DocHost {
     fn history_length(&self) -> u32 {
         1
     }
+    fn set_indeterminate(&self, n: Node, on: bool) {
+        self.with(|doc| d::set_indeterminate(doc, id(n), on));
+    }
+    fn set_selection(&self, n: Node, start: u32, end: u32) {
+        // The engine's natives set no other range.
+        if start == 0 && end > 0 {
+            self.with(|doc| d::select_all(doc, id(n)));
+        }
+    }
+    fn navigate(&self, url: &str, _: bool) {
+        eprintln!("navigate {url}");
+    }
     fn normalize_style(&self, n: Node) {
         self.with(|doc| d::normalize_style(doc, id(n)));
     }

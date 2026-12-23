@@ -1,8 +1,17 @@
 use super::*;
 
-pub(super) fn first_tag<'g>(cx: Cx<'g>, tag: &str) -> R<'g> {
+fn root_of<'g>(cx: Cx<'g>, document: V<'g>) -> R<'g, Option<NodeId>> {
+    let id = id_of(cx, document)?;
+    Ok(if id == host(cx).document() {
+        host(cx).root_element()
+    } else {
+        host(cx).first_child(id, true)
+    })
+}
+
+pub(super) fn first_tag<'g>(cx: Cx<'g>, document: V<'g>, tag: &str) -> R<'g> {
     let host = host(cx);
-    let id = host.root_element().and_then(|root| {
+    let id = root_of(cx, document)?.and_then(|root| {
         if tag == "html" {
             return Some(root);
         }
@@ -14,14 +23,14 @@ pub(super) fn first_tag<'g>(cx: Cx<'g>, tag: &str) -> R<'g> {
 }
 
 pub(super) static DOCUMENT_PROPS: Props = props! {
-    "body" |cx, _this| first_tag(cx, "body");
-    "head" |cx, _this| first_tag(cx, "head");
-    "documentElement" |cx, _this| first_tag(cx, "html");
+    "body" |cx, this| first_tag(cx, this, "body");
+    "head" |cx, this| first_tag(cx, this, "head");
+    "documentElement" |cx, this| first_tag(cx, this, "html");
     "readyState" |cx, _this| Ok(cx.str(dom(cx).ready.get()));
     "URL" |cx, _this| Ok(cx.str(&host(cx).url()));
     "visibilityState" |cx, _this| Ok(cx.str("visible"));
     "activeElement" |cx, _this| {
-        match host(cx).active() { Some(id) => Ok(node(cx, id)), None => first_tag(cx, "body") }
+        match host(cx).active() { Some(id) => Ok(node(cx, id)), None => first_tag(cx, _this, "body") }
     };
     "title" |cx, this| {
         let t = cx.call_named(this, "querySelector", &[cx.str("title")])?;
@@ -38,9 +47,15 @@ pub(super) fn create<'g>(cx: Cx<'g>, ns: &str, name: &str) -> V<'g> {
 }
 
 pub(super) static DOCUMENT: &[FnInfo] = methods! {
-    "getElementById" 1 |cx, _, args| {
+    "getElementById" 1 |cx, _this, args| {
         let s = cx.to_string(arg(args, 0))?;
-        let id = host(cx).element_by_id(&s);
+        let this = id_of(cx, _this)?;
+        let id = if this == host(cx).document() {
+            host(cx).element_by_id(&s)
+        } else {
+            let selector = format!("[id={s:?}]");
+            host(cx).query(this, &selector, 1).and_then(|l| l.first().copied())
+        };
         Ok(maybe(cx, id))
     };
     "createElement" 1 |cx, _, args| {

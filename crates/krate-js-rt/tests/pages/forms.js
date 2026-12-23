@@ -1,0 +1,22 @@
+const form = document.createElement('form');
+form.id = 'f';
+form.action = '/send';
+form.innerHTML = '<input name="who" required><input type="checkbox" name="ok" checked><select name="s"><option>a</option><option value="b" selected>bee</option></select><textarea name="t">hi</textarea><button name="go" value="1">Go</button>';
+document.body.appendChild(form);
+const [who, ok] = form.querySelectorAll('input');
+const select = form.querySelector('select');
+console.log(form instanceof HTMLFormElement, form.method, form.elements.length, who.type, who.value === '', who.form === form);
+console.log(select.value, select.selectedIndex, select.options.length, form.elements.t.value);
+console.log(form.checkValidity(), who.validity.valueMissing, who.validationMessage);
+who.value = 'me';
+console.log(form.checkValidity(), new FormData(form).get('who'), [...new FormData(form).keys()].join());
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  console.log('submit', e.submitter.name, new URLSearchParams(new FormData(e.target, e.submitter)).toString());
+});
+form.querySelector('button').click();
+who.setAttribute('value', 'default');
+ok.click();
+console.log(who.value, who.defaultValue, ok.checked, ok.defaultChecked);
+form.reset();
+console.log(who.value, ok.checked, select.value);

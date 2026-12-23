@@ -318,6 +318,10 @@ impl<'g> Ctx<'g> {
         let r = ev.and_then(|ev| dispatch(self, node(self, target), ev));
         self.run_jobs();
         match r {
+            Ok(true) if kind == "click" && self.activate(target) => {
+                self.run_jobs();
+                krate_logic_abi::outcome::HANDLED
+            }
             Ok(true) => 0,
             Ok(false) => krate_logic_abi::outcome::PREVENTED,
             Err(_) => {
@@ -325,6 +329,40 @@ impl<'g> Ctx<'g> {
                 0
             }
         }
+    }
+
+    /// What a click does when nothing prevented it: a submit or reset button
+    /// acts on its form. Whether that was done here.
+    pub fn activate(&'g self, target: NodeId) -> bool {
+        let h = host(self);
+        let found = h.closest(target, "button, input").unwrap_or_default();
+        let Some(button) = found.first().copied() else {
+            return false;
+        };
+        let kind = h.attribute(button, "type").unwrap_or_default().to_ascii_lowercase();
+        let input = h.local_name(button) == "input";
+        let method = match kind.as_str() {
+            "reset" => "reset",
+            "submit" | "image" => "requestSubmit",
+            "" if !input => "requestSubmit",
+            _ => return false,
+        };
+        if h.attribute(button, "disabled").is_some() {
+            return false;
+        }
+        let this = node(self, button);
+        let Ok(form @ V::Obj(_)) = self.get_named(this, "form") else {
+            return false;
+        };
+        // Without the part that has forms, nothing listens for them.
+        if self.get_named(form, method).map_or(true, |f| f.nullish()) {
+            return false;
+        }
+        let args: &[V<'g>] = if method == "reset" { &[] } else { &[this] };
+        if self.call_named(form, method, args).is_err() {
+            self.report();
+        }
+        true
     }
 
     /// Calls a method of the object at `Symbol.for(object)`, if there is one.

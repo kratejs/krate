@@ -95,6 +95,65 @@ fn push_hook<'g>(list: &RefCell<Vec<V<'g>>>, f: V<'g>) -> R<'g> {
 }
 
 static NATIVE: &[FnInfo] = methods! {
+    "attr" 2 |cx, _, args| {
+        let (id, name) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        Ok(host(cx).attribute(id, &name).map_or(V::Undef, |v| cx.str(&v)))
+    };
+    "setAttr" 3 |cx, _, args| {
+        let (id, name) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        let value = cx.to_string(arg(args, 2))?;
+        put_attribute(cx, id, &name, Some(&value));
+        Ok(V::Undef)
+    };
+    "delAttr" 2 |cx, _, args| {
+        let (id, name) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        put_attribute(cx, id, &name, None);
+        Ok(V::Undef)
+    };
+    "value" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(host(cx).value(id).map_or(V::Undef, |v| cx.str(&v)))
+    };
+    "setValue" 2 |cx, _, args| {
+        let (id, value) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        host(cx).set_value(id, &value);
+        Ok(V::Undef)
+    };
+    "checked" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(host(cx).checked(id).map_or(V::Undef, |on| V::Num(on.into())))
+    };
+    "setChecked" 2 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        host(cx).set_checked(id, arg(args, 1).truthy());
+        Ok(V::Undef)
+    };
+    "setIndeterminate" 2 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        host(cx).set_indeterminate(id, arg(args, 1).truthy());
+        Ok(V::Undef)
+    };
+    "selected" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(host(cx).option_selected(id).map_or(V::Undef, |on| V::Num(on.into())))
+    };
+    "setSelected" 2 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        host(cx).set_option_selected(id, arg(args, 1).truthy());
+        Ok(V::Undef)
+    };
+    "setSel" 3 |_cx, _, _| Ok(V::Undef);
+    "selectAll" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        let end = host(cx).value(id).map_or(0, |v| v.encode_utf16().count() as u32);
+        host(cx).set_selection(id, 0, end);
+        Ok(V::Undef)
+    };
+    "navigate" 1 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        host(cx).navigate(&url, false);
+        Ok(V::Undef)
+    };
     "report" 1 |cx, _, args| {
         cx.exc.set(arg(args, 0));
         cx.report();
@@ -160,6 +219,11 @@ static NATIVE: &[FnInfo] = methods! {
         cx.caught();
         let html = cx.to_string(arg(args, 1))?;
         let id = host(cx).parse_fragment(context, &html);
+        Ok(new_node(cx, id))
+    };
+    "parseDoc" 1 |cx, _, args| {
+        let html = cx.to_string(arg(args, 0))?;
+        let id = host(cx).parse_document(&html);
         Ok(new_node(cx, id))
     };
     "storeAll" 1 |cx, _, args| {

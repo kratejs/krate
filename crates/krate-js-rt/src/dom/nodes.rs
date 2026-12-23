@@ -29,6 +29,22 @@ pub(super) static NODE_PROPS: Props = props! {
         let whole = href.map(|h| host(cx).parse_url(&h, Some(&page)));
         Ok(cx.str(whole.as_ref().and_then(|p| p.first()).unwrap_or(&page)))
     };
+    "childElementCount" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(V::Num(host(cx).child_count(id, true).into()))
+    };
+    "isContentEditable" |cx, this| {
+        let id = id_of(cx, this)?;
+        let mut at = Some(id);
+        while let Some(n) = at {
+            match host(cx).attribute(n, "contenteditable").as_deref() {
+                Some("false") => return Ok(V::Bool(false)),
+                Some(_) => return Ok(V::Bool(true)),
+                None => at = host(cx).parent(n),
+            }
+        }
+        Ok(V::Bool(false))
+    };
     "nodeType" |cx, this| { let id = id_of(cx, this)?; Ok(V::Num(host(cx).node_type(id) as f64)) };
     "parentNode" |cx, this| tree!(cx, this, |h, id| h.parent(id));
     "parentElement" |cx, this| tree!(cx, this, |h, id| h.parent(id).filter(|p| h.node_type(*p) == 1));

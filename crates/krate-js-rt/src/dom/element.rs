@@ -1,3 +1,4 @@
+use super::exotic::{declarations, value_of};
 use super::*;
 
 pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
@@ -11,6 +12,9 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
         host(cx).set_checked(id, !on);
     }
     let go = fire(cx, this, H::UiEvent, "click", true)?;
+    if go && checked.is_none() {
+        cx.activate(id);
+    }
     if let Some(on) = checked {
         if go {
             fire(cx, this, H::UiEvent, "input", true)?;
@@ -373,20 +377,82 @@ pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (NodeId, Vec<Str
     else {
         return cx.type_error("not a DOMTokenList");
     };
-    let c = host(cx).attribute(*id, "class").unwrap_or_default();
-    Ok((
-        *id,
-        c.split_ascii_whitespace().map(str::to_string).collect(),
-    ))
+    Ok((*id, tokens(cx, *id)))
 }
-pub(super) fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
+fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
     // Removing from nothing leaves no empty attribute.
     if !names.is_empty() || host(cx).attribute(id, "class").is_some() {
         put_attribute(cx, id, "class", Some(&names.join(" ")));
     }
     Ok(V::Undef)
 }
+/// The tokens, each once, in the order they first come.
+pub(super) fn tokens<'g>(cx: Cx<'g>, id: NodeId) -> Vec<String> {
+    let c = host(cx).attribute(id, "class").unwrap_or_default();
+    let mut all: Vec<String> = Vec::new();
+    for t in c.split_ascii_whitespace() {
+        if !all.iter().any(|a| a == t) {
+            all.push(t.to_string());
+        }
+    }
+    all
+}
+
+fn token_array<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, V<'g>> {
+    let (_, names) = class_names(cx, this)?;
+    Ok(cx.array(names.iter().map(|n| cx.str(n)).collect()))
+}
+
+pub(super) static CLASS_PROPS: Props = props! {
+    "length" |cx, this| Ok(V::Num(class_names(cx, this)?.1.len() as f64));
+    "value" |cx, this| {
+        let (id, _) = class_names(cx, this)?;
+        Ok(cx.str(&host(cx).attribute(id, "class").unwrap_or_default()))
+    }, set |cx, this, v| {
+        let (id, _) = class_names(cx, this)?;
+        let v = cx.to_string(v)?;
+        put_attribute(cx, id, "class", Some(&v));
+        Ok(V::Undef)
+    };
+};
+
 pub(super) static CLASS_LIST: &[FnInfo] = methods! {
+    "item" 1 |cx, this, args| {
+        let i = cx.to_num(arg(args, 0))?;
+        let (_, names) = class_names(cx, this)?;
+        let found = (i >= 0.0).then(|| names.get(i as usize)).flatten();
+        Ok(found.map_or(V::Null, |n| cx.str(n)))
+    };
+    "toString" 0 |cx, this, _| {
+        let (id, _) = class_names(cx, this)?;
+        Ok(cx.str(&host(cx).attribute(id, "class").unwrap_or_default()))
+    };
+    "forEach" 1 |cx, this, args| {
+        let (_, names) = class_names(cx, this)?;
+        for (i, n) in names.iter().enumerate() {
+            cx.call(arg(args, 0), arg(args, 1), &[cx.str(n), V::Num(i as f64), this])?;
+        }
+        Ok(V::Undef)
+    };
+    "@@iterator" 0 |cx, this, _| match token_array(cx, this)? {
+        V::Obj(o) => Ok(cx.iter_object(IterState::Array(o, 0, 1))),
+        _ => Ok(V::Undef),
+    };
+    "replace" 2 |cx, this, args| {
+        let (a, b) = (cx.to_string(arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        let (id, mut names) = class_names(cx, this)?;
+        let Some(at) = names.iter().position(|n| *n == a) else {
+            return Ok(V::Bool(false));
+        };
+        if names.contains(&b) {
+            names.remove(at);
+        } else {
+            names[at] = b;
+        }
+        put_class(cx, id, &names)?;
+        Ok(V::Bool(true))
+    };
+    "supports" 1 |_cx, _, _| Ok(V::Bool(true));
     "add" 1 |cx, this, args| {
         let (id, mut names) = class_names(cx, this)?;
         for a in args {
@@ -432,18 +498,39 @@ pub(super) fn style_id<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, NodeId> {
 }
 pub(super) static STYLE: &[FnInfo] = methods! {
     "setProperty" 2 |cx, this, args| {
-        let (id, n, v) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?, cx.to_string(arg(args, 1))?);
+        let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
+        let v = if arg(args, 1).nullish() { String::new() } else { cx.to_string(args[1])? };
         host(cx).set_style(id, &n, &v);
         Ok(V::Undef)
     };
     "removeProperty" 1 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
+        let old = value_of(&host(cx).attribute(id, "style").unwrap_or_default(), &n);
         host(cx).set_style(id, &n, "");
-        Ok(cx.str(""))
+        Ok(cx.str(&old))
     };
     "getPropertyValue" 1 |cx, this, args| {
+        let n = cx.to_string(arg(args, 0))?;
+        match this {
+            V::Obj(Obj { kind: Kind::Host(HostKind::Computed(id)), .. }) => {
+                Ok(cx.str(&host(cx).style(*id, &n)))
+            }
+            _ => {
+                let id = style_id(cx, this)?;
+                Ok(cx.str(&value_of(&host(cx).attribute(id, "style").unwrap_or_default(), &n)))
+            }
+        }
+    };
+    "getPropertyPriority" 1 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
-        Ok(cx.str(&host(cx).style(id, &n)))
+        let text = host(cx).attribute(id, "style").unwrap_or_default();
+        let important = declarations(&text).iter().rev().find(|d| d.0 == n).is_some_and(|d| d.2);
+        Ok(cx.str(if important { "important" } else { "" }))
+    };
+    "item" 1 |cx, this, args| {
+        let (id, i) = (style_id(cx, this)?, cx.to_num(arg(args, 0))? as usize);
+        let text = host(cx).attribute(id, "style").unwrap_or_default();
+        Ok(cx.str(declarations(&text).get(i).map_or("", |d| d.0)))
     };
 };
 

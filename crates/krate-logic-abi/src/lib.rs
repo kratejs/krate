@@ -241,6 +241,7 @@ interface! {
         /// Writes a `style` attribute as the engine serializes its block, after
         /// a write of `cssText`.
         fn normalize_style(node: Node) -> ();
+        fn set_indeterminate(node: Node, on: bool) -> ();
     }
 }
 

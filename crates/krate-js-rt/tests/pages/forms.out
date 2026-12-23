@@ -1,0 +1,7 @@
+true get 5 text true true
+b 1 2 hi
+false true Please fill out this field.
+true me who,ok,s,t
+submit go who=me&ok=on&s=b&t=hi&go=1
+me default false true
+default true b

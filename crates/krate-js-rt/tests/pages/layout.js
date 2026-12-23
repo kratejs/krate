@@ -1,0 +1,18 @@
+const box = document.getElementById('box');
+const li = document.querySelector('#list li');
+console.log(box.offsetWidth, box.offsetHeight, box.clientWidth, box.clientHeight, box.offsetTop, box.offsetLeft, box.offsetParent.localName);
+console.log(document.documentElement.clientWidth, document.documentElement.scrollHeight > 3000, box.scrollWidth, box.childElementCount);
+console.log(JSON.stringify(box.style.width), getComputedStyle(box).width, getComputedStyle(box).getPropertyValue('padding-left'));
+box.style.width = '50px';
+box.style.setProperty('--x', ' 1 ');
+box.style.backgroundColor = '#ff0000';
+console.log(box.style.width, box.style.backgroundColor, box.style.length, box.style.cssText);
+console.log(box.style.removeProperty('width'), '|', box.getAttribute('style'));
+box.style.cssText = 'display:contents';
+console.log(box.getAttribute('style'), box.style.display);
+box.style.display = 'contents';
+console.log(box.getAttribute('style'));
+li.classList.add('c', 'a');
+console.log(li.className, li.classList.length, li.classList.item(1), [...li.classList].join('+'));
+li.dataset.fooBar = 'x';
+console.log(li.getAttribute('data-foo-bar'), li.dataset.fooBar, navigator.onLine, document.URL.endsWith('.html'));

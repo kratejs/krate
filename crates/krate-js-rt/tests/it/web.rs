@@ -89,3 +89,13 @@ fn storage_and_addresses() {
 fn requests_are_answered_with_streams() {
     check("net");
 }
+
+#[test]
+fn forms_validate_and_submit() {
+    check("forms");
+}
+
+#[test]
+fn boxes_inline_style_classes_and_data() {
+    check("layout");
+}
