@@ -260,9 +260,7 @@ fn create<'g>(
     );
     put_in(cx, fragment, start, None)?;
     let depth = c.swap(Var::VnodeDepth, V::Num(0.0));
-    let r = in_root(l, row, item, i, |v| {
-        elements::add(c, into, v)
-    });
+    let r = in_root(l, row, item, i, |v| elements::add(c, into, v));
     c.s(Var::VnodeDepth, depth);
     r?;
     put_in(cx, fragment, end, None)?;

@@ -169,9 +169,7 @@ impl Tables {
                 .iter()
                 .map(|n| crate::rt::intern(n))
                 .collect(),
-            vars: named
-                .map(|(i, v)| slot(v.0).unwrap_or(first + i))
-                .collect(),
+            vars: named.map(|(i, v)| slot(v.0).unwrap_or(first + i)).collect(),
             has: Var::ALL.iter().map(|v| slot(v.0).is_some()).collect(),
             fns: Fun::ALL
                 .iter()

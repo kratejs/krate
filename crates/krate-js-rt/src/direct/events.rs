@@ -45,8 +45,7 @@ impl<'g> Synthetic<'g> {
             return Ok(m);
         }
         let cx = self.c.cx;
-        let (V::Obj(proto), V::Obj(traps)) =
-            (self.c.v(Var::EventProto), self.c.v(Var::EventTraps))
+        let (V::Obj(proto), V::Obj(traps)) = (self.c.v(Var::EventProto), self.c.v(Var::EventTraps))
         else {
             return cx.type_error("the event layer has not started");
         };
@@ -73,13 +72,19 @@ impl<'g> Synthetic<'g> {
         ] {
             cx.define(o, cx.atom(name), v, 7);
         }
-        let made = (o, V::Obj(cx.alloc(P::Object, Kind::Proxy(o, traps))));
+        let made = (
+            o,
+            V::Obj(cx.alloc(P::Object, Kind::Proxy(o, Cell::new(traps)))),
+        );
         self.made.set(Some(made));
         Ok(made)
     }
 
     fn stopped(&self) -> bool {
-        let stopped = self.made.get().and_then(|m| own(m.0, self.c.known().stopped));
+        let stopped = self
+            .made
+            .get()
+            .and_then(|m| own(m.0, self.c.known().stopped));
         stopped.is_some_and(V::truthy)
     }
 
@@ -151,7 +156,8 @@ fn emit<'g>(
         // A runtime that does not know which names have one.
         _ => true,
     };
-    let capture = (phases & 1 != 0 && captured).then(|| cx.atom(&format!("{}$", cx.atom_name(name))));
+    let capture =
+        (phases & 1 != 0 && captured).then(|| cx.atom(&format!("{}$", cx.atom_name(name))));
     let bubble = (phases & 2 != 0).then_some(name);
     if capture.is_none() && bubble.is_none() {
         return Ok(());
@@ -277,8 +283,21 @@ pub fn dispatch_both<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]
 }
 
 const TEXT_TYPES: &[&str] = &[
-    "", "text", "email", "password", "search", "tel", "url", "number", "date", "datetime",
-    "datetime-local", "month", "week", "time", "color",
+    "",
+    "text",
+    "email",
+    "password",
+    "search",
+    "tel",
+    "url",
+    "number",
+    "date",
+    "datetime",
+    "datetime-local",
+    "month",
+    "week",
+    "time",
+    "color",
 ];
 
 /// A text field or a text area: its value is what the user types.
@@ -361,12 +380,7 @@ fn restore<'g>(c: Core<'g>, field: &'g Obj<'g>, id: Node) -> R<'g, ()> {
 }
 
 /// `krateSetControl` for the value of a text field or a text area.
-pub(super) fn set_text_value<'g>(
-    cx: Cx<'g>,
-    field: &'g Obj<'g>,
-    id: Node,
-    v: V<'g>,
-) -> R<'g, ()> {
+pub(super) fn set_text_value<'g>(cx: Cx<'g>, field: &'g Obj<'g>, id: Node, v: V<'g>) -> R<'g, ()> {
     if v.nullish() {
         return Ok(());
     }

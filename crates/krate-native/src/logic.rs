@@ -348,11 +348,13 @@ impl<'a> Scripts<'a> {
                     continue;
                 }
                 return Err(written.unsupported.join("\n"));
-            if written.throwing.is_empty() {
-                for why in &written.without {
-                    notes.push(format!("{why}, so that part of the runtime is compiled as JavaScript"));
+            }
+            for why in &written.without {
+                let note = format!("{why}, so that part of the runtime is compiled as JavaScript");
+                // The build may go through here again.
+                if !notes.contains(&note) {
+                    notes.push(note);
                 }
-                break written;
             }
             let (bytes, seconds) = plan::estimate(written.javascript);
             let note = format!(

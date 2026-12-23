@@ -21,7 +21,11 @@ fn functions_are_known_by_their_names() {
     assert_eq!(c.ports["b"], Port::Whole("signals::create_effect"));
     assert!(c.without.is_empty());
     // Without the signals of the runtime there is nothing to be direct on.
-    assert!(choose(&Names::parse("is b signal#createEffect\n")).ports.is_empty());
+    assert!(
+        choose(&Names::parse("is b signal#createEffect\n"))
+            .ports
+            .is_empty()
+    );
 }
 
 #[test]
@@ -29,14 +33,21 @@ fn code_of_a_port_in_another_function_keeps_all_of_it_compiled() {
     let names = format!("{SIGNALS}is x router#navigate\nhas x signal#newEffectState\n");
     let c = choose(&Names::parse(&names));
     assert!(c.ports.is_empty());
-    assert!(c.without.contains("signal#newEffectState is in router#navigate"));
+    assert!(
+        c.without
+            .contains("signal#newEffectState is in router#navigate")
+    );
 }
 
 #[test]
 fn a_port_needs_what_it_calls() {
     let c = choose(&Names::parse(&format!("{SIGNALS}is r client#region\n")));
     assert!(!c.ports.contains_key("r"));
-    assert!(c.without.iter().any(|w| w.starts_with("client#region needs")));
+    assert!(
+        c.without
+            .iter()
+            .any(|w| w.starts_with("client#region needs"))
+    );
 }
 
 #[test]
@@ -68,7 +79,9 @@ fn another_runtime_keeps_its_own_functions() {
         let l = krate_native_logic::direct::SOURCES
             .lines()
             .find(|l| l.contains(&format!(" {what} ")));
-        l.and_then(|l| l.split(' ').nth(2)).expect("a hash").to_string()
+        l.and_then(|l| l.split(' ').nth(2))
+            .expect("a hash")
+            .to_string()
     };
     let ours = format!(
         "src signal#createEffect {}\nsrc dom#retrack {}\n",
@@ -80,8 +93,15 @@ fn another_runtime_keeps_its_own_functions() {
     let nodes = of("src dom#disposeNode 000000000000\n");
     assert!(nodes.ports.contains_key("a") && !nodes.ports.contains_key("t"));
     // Everything needs the signals.
-    for src in ["src signal#untrack 000000000000\n", "src signal#brandNew 1\n"] {
+    for src in [
+        "src signal#untrack 000000000000\n",
+        "src signal#brandNew 1\n",
+    ] {
         let c = of(src);
-        assert!(c.ports.is_empty() && c.without.len() == 1, "{:?}", c.without);
+        assert!(
+            c.ports.is_empty() && c.without.len() == 1,
+            "{:?}",
+            c.without
+        );
     }
 }

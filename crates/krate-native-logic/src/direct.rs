@@ -68,7 +68,10 @@ fn left_out(names: &Names, what: &str) -> bool {
 }
 
 /// Parts whose sources are not those of this build, with the reason.
-fn stale(names: &Names, callers: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<&'static str, String> {
+fn stale(
+    names: &Names,
+    callers: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<&'static str, String> {
     let mut out: BTreeMap<&'static str, String> = BTreeMap::new();
     let mut known = BTreeSet::new();
     for l in SOURCES.lines() {
@@ -87,7 +90,8 @@ fn stale(names: &Names, callers: &BTreeMap<String, BTreeSet<String>>) -> BTreeMa
     // Everything in the module of the signals may touch what they share.
     for what in names.src.keys().filter(|w| w.starts_with("signal#")) {
         if !known.contains(what.as_str()) {
-            out.entry("signals").or_insert(format!("{what} is not known"));
+            out.entry("signals")
+                .or_insert(format!("{what} is not known"));
         }
     }
     // What is tied to nodes is not in the table of the runtime any more.
@@ -278,7 +282,10 @@ pub fn choose<'t>(
             if left(port) {
                 continue;
             }
-            if let Some(m) = missing.iter().find(|m| port.starts_with(m.1.trim_end_matches('?'))) {
+            if let Some(m) = missing
+                .iter()
+                .find(|m| port.starts_with(m.1.trim_end_matches('?')))
+            {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }
@@ -287,7 +294,10 @@ pub fn choose<'t>(
             if left_out(names, what) {
                 continue;
             }
-            if let Some(m) = missing.iter().find(|m| p.1.starts_with(m.1.trim_end_matches('?'))) {
+            if let Some(m) = missing
+                .iter()
+                .find(|m| p.1.starts_with(m.1.trim_end_matches('?')))
+            {
                 out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }

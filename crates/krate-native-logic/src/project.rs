@@ -4,8 +4,7 @@
 //! its content: cargo compiles again only what the bundler wrote again. One
 //! library crate, `krate_app_logic`, names the scripts of each page.
 
-use crate::compile::{Exports, Output, compile, exports};
-use crate::compile::{Exports, compile_with, exports};
+use crate::compile::{Exports, Output, compile_with, exports};
 use crate::plan::{Plan, Runs};
 use crate::{site, survey, web};
 use oxc_allocator::Allocator;
@@ -172,10 +171,9 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         // A fault of the compiler costs the compiled code of one script, not
         // the build.
         let o = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            compile(program, s, source, k, &links)
+            compile_with(program, s, source, k, &links, plan.names.get(*k))
         }))
         .unwrap_or_else(|why| Output::failed(&why));
-        let o = compile_with(program, s, source, k, &links, plan.names.get(*k));
         written.direct += o.direct;
         let why = o.without.into_iter().map(|w| format!("{k}: {w}"));
         written.without.extend(why);

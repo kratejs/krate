@@ -30,8 +30,18 @@ fn kind_of(key: &str) -> Is {
         "key" | "children" => Is::Nothing,
         "class" | "className" => Is::Class,
         "style" => Is::Style,
-        "value" | "checked" | "selected" | "defaultValue" | "defaultChecked" | "ref" | "href"
-        | "src" | "action" | "formaction" | "xlink:href" | "dangerouslySetInnerHTML" => Is::Other,
+        "value"
+        | "checked"
+        | "selected"
+        | "defaultValue"
+        | "defaultChecked"
+        | "ref"
+        | "href"
+        | "src"
+        | "action"
+        | "formaction"
+        | "xlink:href"
+        | "dangerouslySetInnerHTML" => Is::Other,
         _ if b.len() > 2 && b[..2].eq_ignore_ascii_case(b"on") && b[2].is_ascii_alphabetic() => {
             Is::Handler
         }
@@ -213,18 +223,19 @@ pub fn build<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
     else {
         return None;
     };
-    element(Core::new(cx, m), tag.ascii()?, arg(args, 1), &children.borrow().clone())
+    element(
+        Core::new(cx, m),
+        tag.ascii()?,
+        arg(args, 1),
+        &children.borrow().clone(),
+    )
 }
 
-fn element<'g>(
-    c: Core<'g>,
-    tag: &str,
-    props: V<'g>,
-    children: &[V<'g>],
-) -> Option<R<'g>> {
+fn element<'g>(c: Core<'g>, tag: &str, props: V<'g>, children: &[V<'g>]) -> Option<R<'g>> {
     let cx = c.cx;
     let V::Obj(Obj {
-        kind: Kind::Set(svg), ..
+        kind: Kind::Set(svg),
+        ..
     }) = c.v(Var::SvgTags)
     else {
         return None;
@@ -237,7 +248,11 @@ fn element<'g>(
         let some = props.truthy();
         // With `late`, the compiled function looks at the properties twice.
         let mut late = false;
-        if some && apply(cx, c.m, &[el, props, V::Bool(false)]).transpose()?.is_none() {
+        if some
+            && apply(cx, c.m, &[el, props, V::Bool(false)])
+                .transpose()?
+                .is_none()
+        {
             c.call(Fun::ApplyProps, &[el, props, V::Bool(false)])?;
             late = true;
         }

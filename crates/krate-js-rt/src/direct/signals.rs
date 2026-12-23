@@ -431,7 +431,6 @@ fn notify<'g>(c: Core<'g>, of: &'g Obj<'g>, react: bool) {
     schedule(c, react);
 }
 
-
 /// `createSignal`; one that is persisted is left to the compiled function.
 pub fn create_signal<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
     let options = arg(args, 1);
@@ -451,12 +450,7 @@ pub fn create_signal<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Optio
 }
 
 /// `createSignal` of a build without persistence.
-pub fn create_plain_signal<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    args: &[V<'g>],
-) -> R<'g> {
+pub fn create_plain_signal<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     create_signal(cx, m, args).unwrap_or_else(|| {
         let e = cx.error(
             P::Error,
@@ -601,12 +595,7 @@ fn current_scope<'g>(c: Core<'g>) -> V<'g> {
     }
 }
 
-pub fn krate_current_scope<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    _: &[V<'g>],
-) -> R<'g> {
+pub fn krate_current_scope<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'g>]) -> R<'g> {
     Ok(current_scope(core(cx, m)))
 }
 
@@ -672,12 +661,7 @@ pub fn new_effect<'g>(c: Core<'g>, body: Body<'g>) -> R<'g, &'g Obj<'g>> {
     Ok(e)
 }
 
-pub fn new_effect_state<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    args: &[V<'g>],
-) -> R<'g> {
+pub fn new_effect_state<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     new_effect(core(cx, m), Body::Js(arg(args, 0))).map(V::Obj)
 }
 
@@ -699,7 +683,10 @@ pub(super) fn run_cleanup<'g>(c: Core<'g>, f: Cleanup<'g>) -> R<'g, ()> {
         Cleanup::Memo(o) => {
             let Some(m) = memo_of(o) else { return Ok(()) };
             let states = [m.node.get(), m.checker.get()];
-            if states[0].and_then(effect_of).is_some_and(|e| e.disposed.get()) {
+            if states[0]
+                .and_then(effect_of)
+                .is_some_and(|e| e.disposed.get())
+            {
                 return Ok(());
             }
             states
@@ -847,12 +834,7 @@ fn add_cleanup<'g>(c: Core<'g>, of: &Effect<'g>, f: Cleanup<'g>) -> R<'g, ()> {
 }
 
 /// `addOwnerCleanup`.
-pub fn add_owner_cleanup<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    args: &[V<'g>],
-) -> R<'g> {
+pub fn add_owner_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     if let Some(e) = effect(arg(args, 0)) {
         add_cleanup(core(cx, m), e, Cleanup::Call(arg(args, 1)))?;
     }
@@ -916,12 +898,7 @@ fn route_to<'g>(c: Core<'g>, boundary: V<'g>, owner: V<'g>, err: V<'g>) -> R<'g,
     Ok(r.truthy())
 }
 
-pub fn route_owner_error<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    args: &[V<'g>],
-) -> R<'g> {
+pub fn route_owner_error<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     // An effect, or an entry of a ref with the same members.
     let (c, of) = (core(cx, m), arg(args, 0));
     let member = |name: &str| cx.get_named(of, name);
@@ -932,23 +909,23 @@ pub fn route_owner_error<'g>(
 /// What an effect does, and the cleanup it gives.
 fn body<'g>(c: Core<'g>, e: &Effect<'g>) -> R<'g> {
     Ok(match e.body {
-            Body::Js(f) => c.cx.call(f, V::Undef, &[])?,
-            #[cfg(feature = "dom")]
-            Body::Region(r) => {
-                super::region::render(c, r)?;
-                V::Undef
-            }
-            #[cfg(feature = "dom")]
-            Body::Binding(b) => {
-                super::elements::bind(c, b)?;
-                V::Undef
-            }
-            Body::Memo(m) => {
-                pull(c, m)?;
-                V::Undef
-            }
-            Body::Nothing => V::Undef,
-        })
+        Body::Js(f) => c.cx.call(f, V::Undef, &[])?,
+        #[cfg(feature = "dom")]
+        Body::Region(r) => {
+            super::region::render(c, r)?;
+            V::Undef
+        }
+        #[cfg(feature = "dom")]
+        Body::Binding(b) => {
+            super::elements::bind(c, b)?;
+            V::Undef
+        }
+        Body::Memo(m) => {
+            pull(c, m)?;
+            V::Undef
+        }
+        Body::Nothing => V::Undef,
+    })
 }
 
 /// `runEffect`, for compiled code.
@@ -960,12 +937,7 @@ pub fn run<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g>
 }
 
 /// `unsubscribe`, for compiled code.
-pub fn forget_sources<'g>(
-    _: Cx<'g>,
-    _: &'g Module<'g>,
-    _: V<'g>,
-    args: &[V<'g>],
-) -> R<'g> {
+pub fn forget_sources<'g>(_: Cx<'g>, _: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     if let V::Obj(o) = arg(args, 0)
         && let Some(e) = effect_of(o)
     {
@@ -1068,13 +1040,16 @@ pub fn create_root<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) 
 static HOSTED: FnInfo = FnInfo::new(
     "",
     |cx, env, _, args| {
-        let c = core(cx, match env[1] {
-            V::Obj(Obj {
-                kind: Kind::Module(m, _),
-                ..
-            }) => m,
-            _ => return Ok(V::Undef),
-        });
+        let c = core(
+            cx,
+            match env[1] {
+                V::Obj(Obj {
+                    kind: Kind::Module(m, _),
+                    ..
+                }) => m,
+                _ => return Ok(V::Undef),
+            },
+        );
         let was = c.swap(Var::Host, env[2]);
         let r = cx.call(env[0], V::Undef, args);
         c.s(Var::Host, was);
@@ -1203,12 +1178,49 @@ static MOUNT: FnInfo = FnInfo::new(
 // The flush.
 
 pub(super) const DISCRETE: &[&str] = &[
-    "auxclick", "beforeinput", "blur", "cancel", "change", "click", "close", "compositionend",
-    "compositionstart", "compositionupdate", "contextmenu", "copy", "cut", "dblclick", "dragend",
-    "dragstart", "drop", "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup",
-    "mousedown", "mouseup", "paste", "pause", "play", "pointercancel", "pointerdown", "pointerup",
-    "ratechange", "reset", "resize", "seeked", "select", "submit", "touchcancel", "touchend",
-    "touchstart", "volumechange", "focus",
+    "auxclick",
+    "beforeinput",
+    "blur",
+    "cancel",
+    "change",
+    "click",
+    "close",
+    "compositionend",
+    "compositionstart",
+    "compositionupdate",
+    "contextmenu",
+    "copy",
+    "cut",
+    "dblclick",
+    "dragend",
+    "dragstart",
+    "drop",
+    "focusin",
+    "focusout",
+    "input",
+    "invalid",
+    "keydown",
+    "keypress",
+    "keyup",
+    "mousedown",
+    "mouseup",
+    "paste",
+    "pause",
+    "play",
+    "pointercancel",
+    "pointerdown",
+    "pointerup",
+    "ratechange",
+    "reset",
+    "resize",
+    "seeked",
+    "select",
+    "submit",
+    "touchcancel",
+    "touchend",
+    "touchstart",
+    "volumechange",
+    "focus",
 ];
 
 pub fn in_discrete_event(c: Core<'_>) -> bool {
@@ -1495,12 +1507,7 @@ pub fn flush_effects<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'g>]) -
     flush(core(cx, m)).map(|()| V::Undef)
 }
 
-pub fn flush_effects_inner<'g>(
-    cx: Cx<'g>,
-    m: &'g Module<'g>,
-    _: V<'g>,
-    _: &[V<'g>],
-) -> R<'g> {
+pub fn flush_effects_inner<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'g>]) -> R<'g> {
     flush_inner(core(cx, m)).map(|()| V::Undef)
 }
 
@@ -1705,7 +1712,11 @@ fn new_memo<'g>(
     );
     let mut states = [None, None];
     for (i, s) in states.iter_mut().enumerate().take(1 + usize::from(memo)) {
-        let body = if i == 0 { Body::Nothing } else { Body::Memo(of) };
+        let body = if i == 0 {
+            Body::Nothing
+        } else {
+            Body::Memo(of)
+        };
         let o = new_effect(c, body)?;
         let mut all = c.table(Var::AllEffects).borrow_mut();
         all.set(V::Obj(o), V::Obj(o));
@@ -1774,7 +1785,8 @@ pub fn derived<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R
 fn remember<'g>(c: Core<'g>, list: Var, getter: V<'g>) {
     if c.has(list)
         && let V::Obj(Obj {
-            kind: Kind::Weak(w), ..
+            kind: Kind::Weak(w),
+            ..
         }) = c.v(list)
     {
         let key = crate::value::HashKey(getter);

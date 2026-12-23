@@ -44,8 +44,15 @@ fn chunks_are_the_same_and_have_names_beside_them() {
         .filter(|l| l.starts_with("is "))
         .filter_map(|l| l.split(' ').nth(2))
         .collect();
-    assert!(text.lines().any(|l| l.starts_with("src signal#once ")), "{text}");
-    for want in ["signal#createEffect", "signal#pendingEffects", "signal#untrack"] {
+    assert!(
+        text.lines().any(|l| l.starts_with("src signal#once ")),
+        "{text}"
+    );
+    for want in [
+        "signal#createEffect",
+        "signal#pendingEffects",
+        "signal#untrack",
+    ] {
         assert!(found.contains(want), "{want} in\n{text}");
     }
 }
@@ -54,7 +61,9 @@ fn chunks_are_the_same_and_have_names_beside_them() {
 fn javascript(path: &Path, source: &str) -> String {
     let allocator = oxc_allocator::Allocator::default();
     let kind = oxc_span::SourceType::from_path(path).expect("a module");
-    let mut program = oxc_parser::Parser::new(&allocator, source, kind).parse().program;
+    let mut program = oxc_parser::Parser::new(&allocator, source, kind)
+        .parse()
+        .program;
     let scoping = oxc_semantic::SemanticBuilder::new()
         .with_enum_eval(true)
         .build(&program)
@@ -122,7 +131,10 @@ fn the_ports_follow_their_sources() {
             panic!("a line of the list: {l}");
         };
         let (module, name) = what.split_once('#').expect("a module and a name");
-        let hash = hashes(module).get(name).cloned().unwrap_or_else(|| "gone".into());
+        let hash = hashes(module)
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "gone".into());
         new.push_str(&line(part, what, &hash));
     }
     if std::env::var_os("KRATE_DIRECT_UPDATE").is_some() {
@@ -130,6 +142,12 @@ fn the_ports_follow_their_sources() {
         std::fs::write(&list, &new).expect("written");
         return;
     }
-    let changed: Vec<&str> = new.lines().filter(|l| !old.lines().any(|o| o == *l)).collect();
-    assert!(changed.is_empty() && new.len() == old.len(), "changed: {changed:#?}");
+    let changed: Vec<&str> = new
+        .lines()
+        .filter(|l| !old.lines().any(|o| o == *l))
+        .collect();
+    assert!(
+        changed.is_empty() && new.len() == old.len(),
+        "changed: {changed:#?}"
+    );
 }
