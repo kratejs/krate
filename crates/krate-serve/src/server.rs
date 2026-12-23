@@ -1510,6 +1510,12 @@ async fn proxy_api(
         Ok(r) => r,
         Err(_) => return body::status(StatusCode::BAD_REQUEST),
     };
+    // The budget is the handler's: a sidecar that still starts, which a slow
+    // machine takes long for, does not use it up.
+    if let Err(e) = sc.port().await {
+        krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
+        return unavailable();
+    }
     // A handler still running at its budget is answered 504; dropping the
     // call closes the sidecar connection, which aborts the handler's signal.
     let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {

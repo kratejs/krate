@@ -52,7 +52,8 @@ on a page stay at their first value.
   moment, most often on macOS right after the start.
 - `krate dev`: Ctrl+Z right after the start left the shell a terminal that does not show what is typed. A config
   that broke while the server started ended it instead of being reported.
-- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds.
+- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds, and
+  that wait is no longer part of an API route's `maxDuration`.
 - `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
 - The node server listens on localhost in a container. A request right after a crash of an API host waits for the
   next one.

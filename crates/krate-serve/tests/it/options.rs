@@ -38,6 +38,18 @@ fn fixture() -> &'static Path {
 }
 "#,
         );
+        // The renderer starts when the test lets it.
+        write(&root, ".env", "NODE_OPTIONS=--import=./start.mjs\n");
+        write(
+            &root,
+            "start.mjs",
+            &format!("await fetch('{}');\n", gate().url("start")),
+        );
+        write(
+            &root,
+            "src/api/quick.ts",
+            "export const maxDuration = 1;\nexport function GET() { return Response.json({ quick: true }); }\n",
+        );
         write(
             &root,
             "src/api/slow.ts",
@@ -185,6 +197,33 @@ async fn api_routes_answer_504_at_their_max_duration() {
         json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await)["aborted"] == 1
     };
     assert!(eventually(aborted).await, "the handler was not aborted");
+    srv.stop().await;
+}
+
+/// The time a renderer takes to start is not the handler's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_start_does_not_use_up_the_budget_of_a_route() {
+    if !prerequisites() {
+        return;
+    }
+    let root = fixture();
+    let asked = gate().asked("start");
+    gate().close("start");
+    let srv = Running::start(root).await;
+    let url = srv.url("/api/quick");
+    let first = tokio::spawn(async move { get(&url, &[]).await });
+    assert!(eventually(async || gate().asked("start") > asked).await);
+    // Longer than the route may take: an answer now would be a 504.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waits = !first.is_finished();
+    gate().open("start");
+    let first = first.await.unwrap();
+    assert!(waits, "{} {}", first.status, first.text());
+    // Loading the route is its own time, which one request may not be enough
+    // for on a slow machine.
+    let url = srv.url("/api/quick");
+    let answers = async || get(&url, &[]).await.status == StatusCode::OK;
+    assert!(eventually(answers).await);
     srv.stop().await;
 }
 
