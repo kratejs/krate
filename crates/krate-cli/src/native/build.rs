@@ -8,11 +8,13 @@ use krate_native::app::{self, App, Build, Lookup, Target, shell};
 use krate_native::release::Made;
 use krate_native::release::report::Report;
 
-use crate::cli::{C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail, rel_path, report};
+use crate::cli::{
+    C_BOLD, C_CYAN, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, Project, fail, rel_path, report,
+};
 
 pub fn run(cli: &Cli) -> ExitCode {
     let flags = &cli.flags.native;
-    let targets = match targets(&flags.targets) {
+    let mut targets = match targets(&flags.targets) {
         Ok(targets) => targets,
         Err(code) => return code,
     };
@@ -20,6 +22,9 @@ pub fn run(cli: &Cli) -> ExitCode {
         Ok(project) => project,
         Err(code) => return code,
     };
+    if flags.release && is_universal(cli, &project) {
+        both_processors(&mut targets);
+    }
     let _log = project.log("native build");
     if project.env_mode.is_empty() {
         project.env_mode = "production".into();
@@ -103,6 +108,21 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Whether apps for macOS run on both processors.
+pub fn is_universal(cli: &Cli, project: &Project) -> bool {
+    let native = app::effective(&project.config);
+    cli.flags.native.universal || native.bundle.macos.universal
+}
+
+/// Builds for macOS need both processors for one app.
+fn both_processors(targets: &mut Vec<Target>) {
+    if targets.iter().any(|t| t.os == "darwin") {
+        for text in ["darwin/arm64", "darwin/amd64"] {
+            targets.extend(Target::parse(text).filter(|t| !targets.contains(t)));
+        }
+    }
 }
 
 /// The targets of the flags, each once, or this machine.

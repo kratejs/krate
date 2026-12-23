@@ -234,6 +234,32 @@ pub fn is_signed(data: &[u8]) -> Result<bool, String> {
         .map_or(Ok(false), |at| Ok(get32(data, at + 8)? > 0))
 }
 
+/// A universal program: a big-endian list of the images, then these, each at a
+/// multiple of a memory page. Intel comes first, as `lipo` has it.
+pub fn join(mut images: Vec<(u32, &[u8])>) -> Result<Vec<u8>, String> {
+    images.sort_by_key(|(cpu, _)| *cpu);
+    if images.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err("the two builds are for the same processor".into());
+    }
+    let mut out = Vec::new();
+    for n in [0xcafe_babe, small(images.len())?] {
+        out.extend(n.to_be_bytes());
+    }
+    let mut at = PAGE;
+    for (cpu, image) in &images {
+        let kind = get32(image, 8)?;
+        for n in [*cpu, kind, small(at)?, small(image.len())?, PAGE.ilog2()] {
+            out.extend(n.to_be_bytes());
+        }
+        at = (at + image.len()).next_multiple_of(PAGE);
+    }
+    for (_, image) in &images {
+        pad(&mut out, PAGE);
+        out.extend_from_slice(image);
+    }
+    Ok(out)
+}
+
 /// Whether an image is a program for one of the two processors.
 pub fn cpu(data: &[u8]) -> Result<u32, String> {
     if get16(data, 0)? == 0 {

@@ -133,6 +133,18 @@ pub fn detach(program: &mut Vec<u8>) -> Result<(), String> {
     }
 }
 
+/// Puts the images for several processors into one program of macOS.
+pub fn join(images: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let mut all = Vec::new();
+    for image in images {
+        if kind(image)? != Kind::MachO {
+            return Err("the two builds differ in a file that is no program of macOS".into());
+        }
+        all.push((macho::cpu(image)?, *image));
+    }
+    macho::join(all)
+}
+
 /// Whether a macOS image has a signature, be it one without a certificate.
 pub fn is_signed(program: &[u8]) -> Result<bool, String> {
     macho::is_signed(program)

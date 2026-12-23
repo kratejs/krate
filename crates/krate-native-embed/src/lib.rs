@@ -15,6 +15,8 @@ pub mod exe;
 mod macho;
 mod pe;
 pub mod resources;
+#[doc(hidden)]
+pub mod samples;
 pub mod slot;
 
 pub use archive::{Archive, Packer};

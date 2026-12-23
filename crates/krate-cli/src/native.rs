@@ -3,6 +3,7 @@
 mod build;
 mod dev;
 mod init;
+mod package;
 mod release;
 mod test;
 
@@ -24,6 +25,7 @@ Commands:
   build      Build the app directory (dist-native/app) that the shell runs, and with the shell
              of this machine a runnable dist-native/<os>-<arch>/<name> with app/ next to it;
              with --release one executable for each target, with the app inside
+  package    Make installers and archives of what build made (dist-native/packages)
   test       Build the app and run its *.native.test.ts files against the real shell
 
 Build flags:
@@ -32,6 +34,17 @@ Build flags:
   --out <dir>      Output directory (default dist-native); the app is <dir>/app
   --target <o/a>   Platform to build for, for example linux/arm64; with --release several, with commas
   --shell <path>   Shell binary (default: $KRATE_SHELL, or the krate-shell next to the krate executable)
+
+  --package        Package every target after building it
+  --arch universal For macOS: build for both processors
+
+Package flags:
+  --target <o/a>   Platform to package for, also darwin/universal (default: this machine); several with commas
+  --arch universal For macOS: one app of the builds for both processors
+  --format <list>  macOS: app, zip, dmg, pkg. Windows: zip, nsis, msix. Linux: tar.gz, deb, rpm, appimage, flatpak, snap
+                   (default: the config; the zip and the tar.gz are always made)
+  --out <dir>      Directory of the build (default dist-native)
+  --update-base-url <url>   Where the packages will be hosted, for the Flathub manifest
 
 Dev flags:
   --browser        No window: print a tokenized http://127.0.0.1 URL instead
@@ -50,8 +63,8 @@ Test flags (krate native test [dir] [patterns...]):
 ";
 
 /// The commands that only the Go version has so far.
-const LATER: [&str; 9] = [
-    "profile", "package", "sign", "notarize", "keygen", "rollout", "patch", "doctor", "plugin",
+const LATER: [&str; 8] = [
+    "profile", "sign", "notarize", "keygen", "rollout", "patch", "doctor", "plugin",
 ];
 
 /// Takes the arguments after `native`.
@@ -69,7 +82,11 @@ pub fn run(argv: Vec<String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         "check" => check(&cli),
-        "build" => build::run(&cli),
+        "build" => match build::run(&cli) {
+            ExitCode::SUCCESS if cli.flags.native.package => package::run(&cli),
+            code => code,
+        },
+        "package" => package::run(&cli),
         "dev" => dev::run(&cli),
         "test" => test::run(&cli),
         "init" => init::run(&cli),

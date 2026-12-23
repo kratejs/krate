@@ -37,8 +37,8 @@ export default defineConfig({
 | `deno` | A Deno child process | `deno compile` |
 | `scriptc` | QuickJS in development; a native executable with no JavaScript engine in a release | `scriptc build` |
 
-Go host code does not depend on this setting: it runs in the shell process in a
-release and in a Go child process in development.
+Go host code does not depend on this setting: it is a program of its own, in
+development and in a release.
 
 ## Islands
 

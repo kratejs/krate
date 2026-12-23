@@ -2,6 +2,7 @@
 //! goes on is shown on the way: in the display of the build where there is one,
 //! and as plain lines in a log.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -50,13 +51,17 @@ pub(crate) struct Output {
 
 /// A program of PATH. Tools of npm are `.cmd` files on Windows.
 pub(crate) fn program(name: &str) -> Option<PathBuf> {
+    program_in(name, &std::env::var_os("PATH")?)
+}
+
+/// A program of a list of directories.
+pub(crate) fn program_in(name: &str, path: &OsStr) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {
         &[""]
     };
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    std::env::split_paths(path)
         .flat_map(|dir| endings.iter().map(move |e| dir.join(format!("{name}{e}"))))
         .find(|p| p.is_file())
 }

@@ -1,7 +1,7 @@
 ---
 title: Release Builds, Derived Permissions and PGO
 order: 11
-description: krate native build --release links one executable per platform with only the SDK areas the app uses, derives permissions, and supports PGO and window scopes.
+description: krate native build --release makes one executable per platform with the app inside, derives its permissions, and supports window scopes and PGO of Go host code.
 ---
 
 # Release builds, derived permissions and PGO
@@ -10,10 +10,8 @@ description: krate native build --release links one executable per platform with
 
 `krate native build` produces an app directory that the prebuilt `krate-shell`
 runs. `krate native build --release` produces **one executable per platform**
-instead: the platform layer, the scheme handler, the SDK areas the app reaches,
-the app's Go host code (registered in process, no child process), the
-QuickJS host only if the app has TypeScript host code, and the built UI, all in
-one file.
+instead: a copy of the shell with the built UI, the host code and the manifest
+inside.
 
 ```sh
 krate native build --release                                  # this machine
@@ -22,93 +20,60 @@ krate native build --release --target windows/amd64,darwin/arm64,linux/arm64
 
 | Flag | Meaning |
 |------|---------|
-| `--release` | Link executables. Needs Go on `PATH` (see [compile modes](#compile-modes)). |
-| `--target <os>/<arch>` | `windows`, `darwin` (or `macos`) and `linux`, with `amd64` or `arm64`. Repeat the flag or separate targets with commas. Every target is built with `CGO_ENABLED=0`, so one machine builds all of them. Default: this machine. |
+| `--release` | Make executables. The shells are compiled ahead, so this needs no toolchain; an app with Go host code needs Go, which compiles that code. |
+| `--target <os>/<arch>` | `windows`, `darwin` (or `macos`) and `linux`, with `amd64` or `arm64`. Repeat the flag or separate targets with commas. One machine builds all of them. Default: this machine. |
+| `--arch universal` | Build for both processors when a target is for macOS. |
 | `--out <dir>` | Output directory. Default `dist-native`. |
-| `--layout shell\|executable` | For plain `krate native build` (without `--release`). An app with Go host code builds as one executable, like `--release`, when Go is installed (Go is needed to compile that code anyway): one process instead of the shell plus a Go host child, which saves the child's runtime (about 10 MB). `--layout shell` keeps the prebuilt-shell layout with the Go host child; `--shell <path>` does too. `krate native dev` always runs the shell and the child. |
+| `--layout shell\|executable` | `executable` is another way to write `--release`. A plain `krate native build` keeps the shell and `app/` apart. |
+| `--package` | [Package](/docs/native/packaging/) every target after building it. |
 
 Output:
 
 ```
 dist-native/
   linux-amd64/Acme              one executable per target: <os>-<arch>/<productName>[.exe]
-  windows-amd64/Acme.exe        built with -H windowsgui (no console window)
-  linux-amd64/host/             compiled node, bun, deno or scriptc host children, when the app has them
-  report.json                   permissions with their sites, linked SDK areas, sizes
+  windows-amd64/Acme.exe        opens no console window
+  linux-amd64/host/             compiled node, bun, deno or scriptc host children and workers, when the app has them
+  linux-amd64/extensions/       browser extensions of the app, which the engines read from disk
+  report.json                   permissions with their sites, SDK areas, sizes
 ```
 
 `report.json` lists each target with its `binary` path (relative to the output
-directory) and its `host` children; `krate native package` reads it to find the
-payload. A Windows executable carries the icon, version information and a
-DPI-aware manifest: the build writes `rsrc_windows_<arch>.syso` next to the
-generated main from `native.icons` and the app metadata, and the Go linker
-picks it up for that target only. With `--package`, the build packages every
-`--target` after linking (see [Packaging](/docs/native/packaging/)).
+directory) and what has to stay beside it (`host`); `krate native package` reads
+it to find the payload. A Windows executable carries the icon, version
+information and a DPI-aware manifest from `native.icons` and the app metadata.
 
-The executables are built with `go build -trimpath -ldflags "-s -w"` (plus
-`-H windowsgui` on Windows), and `-pgo=<file>` when a [profile](#profile-guided-optimization)
-exists. They run in a window like the shell does; `--browser` serves the app on a
-loopback port behind a session token instead (the same protocol as
+The executable opens a window like the shell does; `--browser` serves the app on
+a loopback port behind a session token instead (the same protocol as
 [`krate-shell --browser`](/docs/native/app-json/)), `--addr` picks the address,
-and `--version` prints the product name and version. Set `KRATE_CPUPROFILE=<file>`
-to write a CPU profile when the process exits.
+and `--version` prints the product name and version. It runs only the app inside
+it, and takes `--dev` only when the app was built with `native.debug`.
 
-## What the build generates
+## What is in the file
 
-The build first runs the normal native build into `.krate/native/release/stage`
-(the same UI, host bundle and manifest as the app directory), then packs that
-directory into one zip archive and generates a tiny main package:
+The app is a zip archive inside the copy of the shell, and the shell reads files
+out of it as pages ask for them: nothing is unpacked, and text stays compressed.
+On Linux and Windows the archive is behind the program's own image. On macOS,
+where `codesign` refuses data there, it is part of the image, and the file gets the
+ad hoc signature that Apple silicon asks for. Signing with your own certificate
+works on all of them, because a signature covers the archive too.
 
-```go
-// Code generated by krate. DO NOT EDIT.
-package main
+**Go host code** is a program of its own, which runs beside the shell as it does in
+development. In the file of a release it travels in the archive. The first start
+writes it to the app's cache directory, under a name made of its SHA-256, and each
+start checks that hash. An installed app does not need that: `krate native package`
+puts the program beside the app, where your signature covers it.
 
-import (
-	_ "embed"
-	"runtime"
+## Finding shells for other systems
 
-	glue0 "example.com/acme/.krate/native/src/lib" // generated glue of the Go host code
-	"github.com/kratejs/krate/packages/native/scheme"
-	"github.com/kratejs/krate/packages/native/shell"
-)
-
-//go:embed app.zip
-var appZip []byte
-
-func init() { runtime.LockOSThread() }
-
-func main() {
-	shell.Main(shell.MustZipFS(appZip), func(r *scheme.Registry) {
-		glue0.Register(r)
-	})
-}
-```
-
-The archive is embedded with `go:embed` and served from memory. One archive
-instead of an `embed.FS` of the directory, because `go:embed` rejects the
-`tasks/[id]/index.html` file names dynamic routes produce, and because the
-archive keeps the assets compressed. Its `app.json` has no `gohost` section: the
-Go host code is linked in and registered before the first call.
-
-Where the main package lives depends on the app:
-
-- **With Go host code** it is `.krate/native/release/pkg` inside the project's
-  own Go module, so the Go host packages link directly. The build uses a copy of
-  the project's `go.mod` and `go.sum` (`go build -modfile`) completed with the
-  native module's dependencies, so your own files are not touched. (With an
-  active `go.work`, the workspace is used as it is: run `go mod tidy` for the
-  native module's dependencies.)
-- **Without Go host code** it is a module of its own,
-  `.krate/native/release/mod`, that requires
-  `github.com/kratejs/krate/packages/native`. Inside the Krate repository the
-  requirement is a `replace` to `packages/native`. Outside it, the requirement is
-  the module version that matches the compiler: `v` plus the compiler's version
-  (`krate --version`; every release tags `packages/native/v<version>`). The
-  module's own requirements and checksums are embedded in the compiler. A
-  development build of the compiler has no version: the build fails with
-  [KR7213](/docs/reference/diagnostics/#kr7213) unless `KRATE_NATIVE_VERSION`
-  names a released version, or `KRATE_NATIVE_DIR` points at a checkout of
-  `packages/native`.
+npm installs the shell for your machine only. For another target `krate` gets the
+same version of `@krate/core-<os>-<cpu>` from the npm registry once (the one in
+`npm_config_registry`, or npmjs.org), checks it against the SHA-512 the registry
+names, and keeps the shells in its cache directory. To build without the network,
+set `KRATE_SHELL_<OS>_<ARCH>` (`KRATE_SHELL_WINDOWS_ARM64`) to a `krate-shell`, or
+install the other package next to yours. `--shell` and `KRATE_SHELL` name the shell
+for this machine. No shell for a target is
+[KR7211](/docs/reference/diagnostics/#kr7211).
 
 ## Compile modes
 
@@ -116,56 +81,29 @@ Where the main package lives depends on the app:
 
 | Value | Behavior |
 |-------|----------|
-| `auto` (default) | Link executables when `go` is on `PATH`; otherwise build the prebuilt-shell layout (`dist-native/<os>-<arch>/<productName>` plus `app/`, or just `dist-native/app` when no shell is found) and say so. |
-| `always` | Link executables; without Go, fail with [KR7212](/docs/reference/diagnostics/#kr7212). |
-| `never` | Always build the prebuilt-shell layout, as `krate native build` does. |
+| `auto` (default), `always` | One executable per target. |
+| `never` | The prebuilt-shell layout, as `krate native build` makes it, with a `report.json`. |
 
-An app with Go host code always needs Go, in every mode (KR7212): the Go host is
-type-checked and compiled with the toolchain. A compile error in the release
-executable is [KR7211](/docs/reference/diagnostics/#kr7211). The report is
-written in every mode.
+An app with Go host code always needs Go (KR7212): the code is type-checked and
+compiled with the toolchain.
 
-## Shaking the SDK
+## Sizes
 
-Each optional SDK area registers itself from a file behind a build tag
-`krate_no_<area>`. The build works out which areas the app reaches and passes
-`-tags` for the others, so their platform code is not linked:
+Two parts of the shell are large and not used by every app: QuickJS, which runs
+TypeScript host code, and SQLite, which `@krate/app/kv` and `@krate/app/db` use. A
+release takes the smallest shell with what the app needs. The other SDK areas are
+in every shell; a page can use only those the
+[permissions](#derived-permissions) name.
 
-| Tag | Leaves out |
-|-----|------------|
-| `krate_no_fs`, `krate_no_kv`, `krate_no_db`, `krate_no_net` | the data areas. `kv` imports `db`, so SQLite is out only when both are. |
-| `krate_no_window`, `krate_no_dialog`, `krate_no_clipboard`, `krate_no_menu`, `krate_no_tray`, `krate_no_shortcut`, `krate_no_notify`, `krate_no_app` | the UI areas. `tray` needs `menu`, `shortcut` needs `app`. |
-| `krate_no_hostjs` | QuickJS and the TypeScript host. Set whenever the app has no TypeScript host code. |
+| The app has | Shell (linux/amd64) | Compressed |
+|-------------|---------------------|------------|
+| TypeScript host code and `kv` or `db` | @full@ | @fullz@ |
+| TypeScript host code | @ts@ | @tsz@ |
+| `kv` or `db` | @db@ | @dbz@ |
+| neither | @lean@ | @leanz@ |
 
-`os` and `permission` are always linked. An area is reached by an import from
-`@krate/app/<area>` in UI or TypeScript host code, by a `krate/<area>.<op>`
-string, or by Go host code importing `.../packages/native/sdk/<area>`. Ids of an
-area that is not linked do not exist: a call answers `not_found`.
-
-Measured sizes (linux/amd64, stripped, Go 1.26):
-
-| App | Executable |
-|-----|-----------|
-| every SDK area and QuickJS linked (no shaking) | 15.70 MB |
-| TypeScript host code and `kv` (links `kv`, `db`, SQLite) | 15.04 MB |
-| `examples/native-tasks` (Go and TypeScript host code, no SDK area) | 11.43 MB |
-| Go host code only, no SDK area, no QuickJS | 8.04 MB |
-| the same plus `@krate/app/tray` (links `tray`, `menu`) | + 0.41 MB |
-
-The tests check that a Go-only app has no QuickJS (`go version -m` lists no
-`modernc.org/quickjs`, `go tool nm` no `jsruntime` symbols) and that an app that
-does not use the tray has no `sdk/tray` symbol.
-
-### Shaking plugin ops
-
-[Native plugins](/docs/native/plugins/) are shaken the same way, one level
-finer: a release links only the plugin ops the code reaches (an import from
-`krate/plugin/<name>`, or a `"plugin/<name>.<op>"` string), generates glue for
-those and defines only the permissions they need. The SDK areas a plugin's Go
-code imports stay linked. A plugin with no used op is still linked (its `Init`
-and hooks run). An app with plugins is always built as one executable and needs
-the Go toolchain. `report.json` has a `plugins` list with the ops each plugin
-kept and left out.
+The UI adds its compressed size, and Go host code a program of its own: a small one
+is about 5 MB, and half of that in the archive.
 
 ## Derived permissions
 
@@ -179,7 +117,7 @@ under `src`, the pages directory and `hostDirs`:
 | Source | What counts | Precision |
 |--------|-------------|-----------|
 | UI code and TypeScript host code | Named imports from `@krate/app/<area>` map to the ids the exported function reaches (`readText` needs `fs:read`, `writeText` needs `fs`). `import * as fs` counts the members used as `fs.name`, and the whole area if `fs` is used any other way. A default import, `export *` or `import()` counts as the whole area. | Imports are read from the syntax tree. A string `"krate/fs.readText"` counts as that id; a string with an unknown or missing operation counts as the whole area. A call whose id is built at run time from a variable is invisible. Files that nothing imports still count. |
-| Go host code | Imports of `.../packages/native/sdk/<area>` in the Go packages the UI imports and in their dependencies (`go list -deps`). | The import decides which areas are **linked**, not which permissions the page gets: Go host code is trusted and never permission-gated. |
+| Go host code | Imports of `.../packages/native/sdk/<area>` in the Go packages the UI imports and in their dependencies. | The import decides whether the shell needs SQLite, not which permissions the page gets: Go host code is trusted and never permission-gated. |
 
 An export that reaches several permissions (the window `Window` class) counts
 all of them; every window id shares the `window` permission, so this is exact in
@@ -205,8 +143,7 @@ dev` keeps the configured list or the defaults.
 
 `krate native check` and `krate check` (when the config has a `native` block)
 print a capability report: each permission with the first sites that need it, the
-linked SDK areas and the ones a release build leaves out. `report.json` holds the
-same data for tools:
+allowlist. `report.json` holds the same data for tools:
 
 ```json
 {
@@ -216,16 +153,16 @@ same data for tools:
     {"name": "fs:read", "sites": [{"file": "src/pages/index.tsx", "line": 1, "col": 1, "kind": "ui", "symbol": "readText from @krate/app/fs"}]}
   ],
   "allowlist": ["kv", "fs"],
-  "areas": {"linked": ["db", "fs", "kv"], "shaken": ["app", "clipboard", "dialog", "menu", "net", "notify", "shortcut", "tray", "window"]},
-  "goImports": [],
+  "areas": {"linked": ["app", "badge", "db", "fs", "kv"], "shaken": []},
   "hostJs": true, "goHost": false,
-  "tags": ["krate_no_app", "krate_no_clipboard"],
-  "targets": [{"target": "linux/amd64", "binary": "linux-amd64/Acme", "size": 15040000}]
+  "targets": [{"target": "linux/amd64", "binary": "linux-amd64/Acme", "size": 12500000}]
 }
 ```
 
-`kind` is `ui`, `host` (a TypeScript host module) or `go`. `layout` is
-`executable`, or `app-dir` when no executable was built.
+`kind` is `ui` or `host` (a TypeScript host module). `layout` is `executable`, or
+`app-dir` for a shell with the app beside it. `areas.shaken` names the areas that
+the shell of the release does not have, and `goImports` the areas that Go host code
+imports.
 
 ## Per-window scopes
 
@@ -288,8 +225,8 @@ call the host functions that matter, then **close the window or press Ctrl-C**
 (a killed process writes no profile; on Windows close the window). `--browser`
 runs the app in browser mode and prints its URL; `--out <file>` writes the profile
 elsewhere (`--memory` measures memory instead; see [Measuring memory](#measuring-memory)). Commit the file: every later `--release` build finds it and passes
-`-pgo=<file>` to `go build`, typically a few percent faster at the cost of a
-longer compile. A configured `native.release.pgo` that does not exist is a note,
+`-pgo=<file>` to the compiler of the Go host, typically a few percent faster at the
+cost of a longer compile. The shell and TypeScript host code have nothing of it. A configured `native.release.pgo` that does not exist is a note,
 not an error. Without a profile nothing changes.
 
 ## Measuring memory

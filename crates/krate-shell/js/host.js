@@ -114,7 +114,49 @@
     }
   }
 
-  // Decoding of call arguments.
+  // Whether JSON says everything there is to say about an array or an object. Most
+  // values are like that, and then the engine writes them, which is many times
+  // faster than enc. Everything else, mistakes too, is left to enc.
+  function plain(v, stack) {
+    if (stack.indexOf(v) >= 0) return false;
+    var i, x, t;
+    if (Array.isArray(v)) {
+      if (typeof v.toJSON === 'function') return false;
+      stack.push(v);
+      for (i = 0; i < v.length; i++) {
+        x = v[i]; t = typeof x;
+        if (t === 'object') { if (x !== null && !plain(x, stack)) return false; }
+        else if (t === 'number' ? !isFinite(x) : t === 'function' || t === 'symbol' || t === 'bigint') return false;
+      }
+      stack.pop();
+      return true;
+    }
+    var proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) return false;
+    var keys = Object.keys(v), kept = 0, last = '';
+    stack.push(v);
+    for (i = 0; i < keys.length; i++) {
+      x = v[keys[i]]; t = typeof x;
+      if (t === 'undefined') continue;
+      if (t === 'object') { if (x !== null && !plain(x, stack)) return false; }
+      else if (t === 'number' ? !isFinite(x) : t === 'function' || t === 'symbol' || t === 'bigint') return false;
+      kept++; last = keys[i];
+    }
+    stack.pop();
+    return kept !== 1 || last.charCodeAt(0) !== 36;
+  }
+
+  function toJSON(v, st, path) {
+    if (v !== null && typeof v === 'object' && plain(v, [])) return JSON.stringify(v);
+    return JSON.stringify(enc(v, st, path, []));
+  }
+
+  // Decoding of call arguments. A text without a key that begins with "$" has
+  // nothing to decode.
+  function parse(text, cid) {
+    var v = JSON.parse(text);
+    return text.indexOf('"$') < 0 && text.indexOf('"\\u0024') < 0 ? v : dec(v, cid);
+  }
   function dec(t, cid) {
     if (t === null || typeof t !== 'object') return t;
     if (Array.isArray(t)) { for (var i = 0; i < t.length; i++) t[i] = dec(t[i], cid); return t; }
@@ -160,7 +202,7 @@
 
   function settleValue(id, v) {
     var st = { blobs: [] };
-    var json = JSON.stringify(enc(v, st, '', []));
+    var json = toJSON(v, st, '');
     for (var i = 0; i < st.blobs.length; i++) host(G.__kh_out_blob, id, toHost(st.blobs[i]));
     G.__kh_settle(id, VALUE, json);
   }
@@ -200,7 +242,7 @@
     calls.set(id, st);
     var ctx = { signal: ac.signal, window: windowID };
     var args;
-    try { args = dec(JSON.parse(argsJSON), id); } catch (e) { fail(id, e); return; }
+    try { args = parse(argsJSON, id); } catch (e) { fail(id, e); return; }
     if (ent.kind === 'stream') {
       st.it = Promise.resolve().then(function () { return toIterator(ent.fn.apply(ctx, args)); });
       st.it.catch(function (e) { fail(id, e); });
@@ -272,7 +314,7 @@
     if (args === undefined) args = [];
     if (!Array.isArray(args)) throw new TypeError('__krateHost: arguments must be an array');
     var st = { blobs: [] };
-    var json = JSON.stringify(enc(args, st, 'arguments', []));
+    var json = toJSON(args, st, 'arguments');
     var rid = G.__kh_bnew();
     for (var i = 0; i < st.blobs.length; i++) host(G.__kh_out_blob, rid, toHost(st.blobs[i]));
     bridge.set(rid, h);
@@ -290,7 +332,7 @@
     if (!h) return;
     if (kind === VALUE) {
       var v;
-      try { v = dec(JSON.parse(text), rid); } catch (e) { bridge.delete(rid); G.__kh_bfree(rid); h.fail(e); return; }
+      try { v = parse(text, rid); } catch (e) { bridge.delete(rid); G.__kh_bfree(rid); h.fail(e); return; }
       if (h.once) { bridge.delete(rid); G.__kh_bfree(rid); }
       h.value(v);
     } else if (kind === END) {

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_native_embed::resources::Resources;
-use krate_native_embed::{Archive, Packer, exe};
+use krate_native_embed::{Archive, Packer, exe, samples};
 
 const ASKED: &str = "KRATE_EMBED_TEST_READS";
 const NAMES: [&str; 3] = ["app.json", "dist/t\u{fc}r/[id]/index.html", "dist/big.png"];
@@ -150,6 +150,48 @@ fn explorer(path: &Path) {
         text.trim().trim_start_matches('\u{feff}'),
         "Acme & S\u{f6}hne|1.2.3-beta.1|1.2.3.0|Acme.exe"
     );
+}
+
+#[test]
+fn programs_of_other_systems_carry_an_app() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let archive = archive();
+    for os in ["linux", "windows", "darwin"] {
+        for arch in ["amd64", "arm64"] {
+            let name = format!("{os}-{arch}");
+            let plain = samples::program(os, arch);
+            let mut program = plain.clone();
+            exe::dress(&mut program, &Resources::default()).expect("dressed");
+            exe::attach(&mut program, &archive, "com.acme.app").expect("attached");
+            let path = write(dir.path(), &name, &program);
+            let machine = exe::machine(&path).expect("known");
+            assert_eq!((machine.os, machine.arch), (os, arch));
+            let app = Archive::of_program(&path).expect("readable").expect("one");
+            for file in NAMES {
+                assert_eq!(app.read(file).expect(file), content(file), "{name}");
+            }
+            if os == "darwin" {
+                assert!(exe::is_signed(&program).expect("readable"));
+            }
+            exe::detach(&mut program).expect("detached");
+            let path = write(dir.path(), "without", &program);
+            assert!(Archive::of_program(&path).expect("readable").is_none());
+        }
+    }
+    let both = [
+        samples::program("darwin", "arm64"),
+        samples::program("darwin", "amd64"),
+    ];
+    let both = both.map(|mut p| {
+        exe::attach(&mut p, &archive, "com.acme.app").expect("attached");
+        p
+    });
+    let joined = exe::join(&[&both[0], &both[1]]).expect("joined");
+    let path = write(dir.path(), "both", &joined);
+    assert_eq!(exe::machine(&path).expect("known").arch, "universal");
+    let app = Archive::of_program(&path).expect("readable").expect("one");
+    assert_eq!(app.read("app.json").expect("there"), content("app.json"));
+    assert!(exe::join(&[&both[0], &both[0]]).is_err());
 }
 
 #[test]

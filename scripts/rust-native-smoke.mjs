@@ -209,26 +209,66 @@ async function release() {
   }
   const version = run(program, ['--version'], top);
   check(version.out.trim() === 'My App 0.1.0', '--version of the app', version.out);
+  await starts(program, 'one file');
+}
+
+/** Starts an app in browser mode, reads a page and calls its Go host. */
+async function starts(program, what) {
   const started = spawn(program, ['--browser'], { cwd: top, env });
   let out = '';
+  started.on('error', (e) => (out += e));
   for (const s of [started.stdout, started.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
   try {
     const url = () => /url (http:\S+)/.exec(out)?.[1];
     for (let n = 0; n < 600 && !(url() && /^ready$/m.test(out)) && started.exitCode === null; n++) await sleep(50);
-    if (!check(url(), 'the program starts', out)) return;
+    if (!check(url(), `${what}: it starts`, out)) return;
     const first = await fetch(url(), { redirect: 'manual' });
     const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
     const { origin } = new URL(url());
     const html = await (await fetch(`${origin}/`, { headers: { cookie, accept: 'text/html' } })).text();
-    check(html.includes('<h1>My App</h1>'), 'a page out of the program', html);
+    check(html.includes('<h1>My App</h1>'), `${what}: a page`, html);
     const { gohost } = JSON.parse(read('.krate/native/release/stage/app/app.json'));
     if (go) {
       const fn = gohost.funcs.find((f) => f.endsWith('.Add'));
       const answer = await call(origin, cookie, fn, ['from a release']);
-      check(answer.includes('from a release'), 'a call of the Go host in the program', `${fn}: ${answer}\n${out}`);
+      check(answer.includes('from a release'), `${what}: a call of the Go host`, `${fn}: ${answer}\n${out}`);
     }
   } finally {
     started.kill();
+    await Promise.race([new Promise((done) => started.on('exit', done)), sleep(5000)]);
+  }
+}
+
+/** The packages of this system, and one of them installed as people do it. */
+async function install() {
+  const formats = { linux: 'deb,rpm', darwin: 'dmg,pkg', win32: 'nsis' }[process.platform];
+  const made = run(krate, ['native', 'package', app, '--format', formats], top);
+  if (!check(made.ok, `package --format ${formats}`, made.out)) return;
+  const packages = file('dist-native/packages');
+  const find = (ending) => join(packages, readdirSync(packages).find((n) => n.endsWith(ending)) ?? `no ${ending}`);
+  if (process.platform === 'linux') {
+    const put = run('sudo', ['-n', 'dpkg', '-i', find('.deb')], top);
+    if (check(put.ok, 'dpkg installs the .deb', put.out)) await starts('/usr/bin/my-app', 'the installed app');
+    const gone = run('sudo', ['-n', 'dpkg', '-r', 'my-app'], top);
+    check(gone.ok && !existsSync('/usr/bin/my-app') && !existsSync('/usr/lib/my-app'), 'dpkg removes it', gone.out);
+  } else if (process.platform === 'darwin') {
+    const at = join(top, 'mounted');
+    const mount = run('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', at, find('.dmg')], top);
+    if (!check(mount.ok, 'the .dmg opens', mount.out)) return;
+    const to = join(top, 'Applications');
+    const copy = run('ditto', [join(at, 'My App.app'), join(to, 'My App.app')], top);
+    check(copy.ok && existsSync(join(at, 'Applications')), 'it has the app and a link to Applications', copy.out);
+    run('hdiutil', ['detach', '-force', at], top);
+    await starts(join(to, 'My App.app/Contents/MacOS/My App'), 'the app of the .dmg');
+  } else {
+    const put = run(find('-setup.exe'), ['/S'], top);
+    const dir = join(process.env.ProgramFiles, 'My App');
+    if (!check(put.ok && existsSync(join(dir, 'My App.exe')), 'the installer installs silently', put.out)) return;
+    await starts(join(dir, 'My App.exe'), 'the installed app');
+    // It runs a copy of itself, which goes on after it has ended.
+    run(join(dir, 'Uninstall.exe'), ['/S'], top);
+    for (let n = 0; n < 200 && existsSync(dir); n++) await sleep(100);
+    check(!existsSync(dir), 'the uninstaller removes it');
   }
 }
 
@@ -241,6 +281,7 @@ try {
   if (create()) {
     build();
     await release();
+    if (process.env.KRATE_NATIVE_INSTALL === '1') await install();
     await develop();
     if (process.env.KRATE_NATIVE_GUI === '1') test();
   }
