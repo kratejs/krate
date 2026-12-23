@@ -1,4 +1,5 @@
 import '../button/button.css';
+import '../visually-hidden/visually-hidden.css';
 import './copy-button.css';
 import { createSignal, onCleanup } from '@krate/runtime';
 import { copyText } from './copy-text';
@@ -35,20 +36,24 @@ export function CopyButton(props: CopyButtonProps) {
     if (props.onCopy) props.onCopy(value);
   }
 
+  // The status is beside the button: what is inside one is only its name, and
+  // screen readers do not announce a change there.
   return (
-    <button
-      class={"krate-button krate-copy-button krate-button-" + (props.variant || "outline") + " krate-button-" + (props.iconOnly ? "icon" : props.size || "sm") + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-      type="button"
-      id={props.id}
-      disabled={props.disabled}
-      data-copied={copied() ? "true" : undefined}
-      aria-label={props.iconOnly ? label : undefined}
-      onClick={copy}
-    >
-      <Icon name="lucide:copy" width="14" height="14" class="krate-copy-button-copy" />
-      <Icon name="lucide:check" width="14" height="14" class="krate-copy-button-done" />
-      {props.iconOnly ? null : <span>{copied() ? copiedLabel : label}</span>}
-      <span class="krate-copy-button-status" role="status">{copied() ? copiedLabel : ""}</span>
-    </button>
+    <>
+      <button
+        class={"krate-button krate-copy-button krate-button-" + (props.variant || "outline") + " krate-button-" + (props.iconOnly ? "icon" : props.size || "sm") + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
+        type="button"
+        id={props.id}
+        disabled={props.disabled}
+        data-copied={copied() ? "true" : undefined}
+        aria-label={props.iconOnly ? label : undefined}
+        onClick={copy}
+      >
+        <Icon name="lucide:copy" width="14" height="14" class="krate-copy-button-copy" />
+        <Icon name="lucide:check" width="14" height="14" class="krate-copy-button-done" />
+        {props.iconOnly ? null : <span>{copied() ? copiedLabel : label}</span>}
+      </button>
+      <span class="krate-visually-hidden" role="status">{copied() ? copiedLabel : ""}</span>
+    </>
   );
 }
