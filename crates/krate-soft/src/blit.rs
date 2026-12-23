@@ -2,111 +2,197 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use krate_doc::profile::{Phase, logged};
-use krate_doc::tiles::{Coverage, Placed, TileCache};
+use krate_doc::tiles::{Frame, Placed, Target, TileCache, blit};
 use krate_native_platform::layout::Rect;
 use krate_native_renderer::window::Scene;
 
-/// The tiles of the documents of a window.
+/// The tiles of the documents of a window, and what its pixels show.
 #[derive(Default)]
 pub struct Painter {
     caches: HashMap<u64, TileCache>,
+    shown: Option<Shown>,
 }
+
+struct Shown {
+    size: (u32, u32),
+    empty: u32,
+    parts: Vec<ShownPart>,
+}
+
+struct ShownPart {
+    key: u64,
+    area: Rect,
+    frame: Rc<Frame>,
+    placed: Vec<Placed>,
+}
+
+/// More rectangles than these are drawn as one around them.
+const MOST: usize = 12;
 
 impl Painter {
-    /// Draws a scene into `0RGB` pixels.
-    pub fn draw(&mut self, scene: &Scene, buffer: &mut [u32], size: (u32, u32)) {
+    /// Draws a scene into `0RGB` pixels, which are those the last call left
+    /// unless they are `lost`. The result is where they changed.
+    pub fn draw(
+        &mut self,
+        scene: &Scene,
+        buffer: &mut [u32],
+        size: (u32, u32),
+        lost: bool,
+    ) -> Vec<Rect> {
         self.caches
             .retain(|key, _| scene.parts.iter().any(|p| p.key == *key));
-        let covered = |r: &Rect| {
-            r.x <= 0
-                && r.y <= 0
-                && r.x + r.width >= size.0.cast_signed()
-                && r.y + r.height >= size.1.cast_signed()
+        let mut before = self.shown.take().filter(|shown| {
+            let same = |(a, b): (&ShownPart, &krate_native_renderer::window::Part)| {
+                a.key == b.key && a.area == b.area
+            };
+            !lost
+                && shown.size == size
+                && shown.empty == scene.empty
+                && shown.parts.len() == scene.parts.len()
+                && shown.parts.iter().zip(&scene.parts).all(same)
+        });
+        let window = Rect::new(0, 0, size.0.cast_signed(), size.1.cast_signed());
+        let mut damage = Vec::new();
+        let mut parts = Vec::with_capacity(scene.parts.len());
+        for (n, part) in scene.parts.iter().enumerate() {
+            let old = before.as_mut().map(|shown| &mut shown.parts[n]);
+            let placed = match old {
+                Some(old) if Rc::ptr_eq(&old.frame, &part.frame) => std::mem::take(&mut old.placed),
+                old => {
+                    let placed = self.caches.entry(part.key).or_default().page(&part.frame);
+                    if let Some(old) = old {
+                        changes(&old.placed, &placed, part.area, &mut damage);
+                    }
+                    placed
+                }
+            };
+            parts.push(ShownPart {
+                key: part.key,
+                area: part.area,
+                frame: part.frame.clone(),
+                placed,
+            });
+        }
+        let damage = if before.is_some() {
+            merged(damage, window)
+        } else {
+            vec![window]
         };
-        if !scene.parts.iter().any(|p| covered(&p.area)) {
-            buffer.fill(scene.empty);
-        }
-        for part in &scene.parts {
-            let cache = self.caches.entry(part.key).or_default();
-            let placed = cache.page(&part.frame);
-            let _span = logged(Phase::Blit);
-            blit(buffer, size, part.area, &placed);
-        }
-    }
-}
 
-/// Opaque tiles as they are, those with alpha over what is there. The tiles are
-/// placed from the corner of `area` and cut to it.
-fn blit(buffer: &mut [u32], (width, height): (u32, u32), area: Rect, placed: &[Placed]) {
-    let (left, top) = (area.x.max(0), area.y.max(0));
-    let right = (area.x + area.width).min(width.cast_signed());
-    let bottom = (area.y + area.height).min(height.cast_signed());
-    // Pixels `x0..x1` of a row of a tile: where they come from and go, and how
-    // many there are inside the area.
-    let span = |px: i32, py: i32, tile_width: u32, row: i32, x0: i32, x1: i32| {
-        let y = py + row;
-        let (x0, x1) = ((px + x0).max(left), (px + x1).min(right));
-        if y < top || y >= bottom || x1 <= x0 {
-            return None;
-        }
-        let src = ((row as u32 * tile_width + (x0 - px) as u32) * 4) as usize;
-        let dst = (y as u32 * width + x0 as u32) as usize;
-        Some((src, dst, (x1 - x0) as usize))
-    };
-    for p in placed {
-        let t = &p.tile;
-        let (px, py) = (p.x + area.x, p.y + area.y);
-        let whole = !p.alpha || t.coverage() == Coverage::Opaque;
-        if !whole && t.coverage() == Coverage::Clear {
-            continue;
-        }
-        let rgba = t.pixels();
-        if whole {
-            for row in 0..t.height as i32 {
-                if let Some((src, dst, n)) = span(px, py, t.width, row, 0, t.width as i32) {
-                    copy(&mut buffer[dst..dst + n], &rgba[src..src + n * 4]);
+        let _span = logged(Phase::Blit);
+        for rect in &damage {
+            if !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
+                for y in rect.y..rect.y + rect.height {
+                    let at = (y * window.width + rect.x) as usize;
+                    buffer[at..at + rect.width as usize].fill(scene.empty);
                 }
             }
-            continue;
-        }
-        for run in t.runs() {
-            if run.coverage == Coverage::Clear {
-                continue;
-            }
-            let (row, start, end) = (run.row.into(), run.start.into(), run.end.into());
-            let Some((src, dst, n)) = span(px, py, t.width, row, start, end) else {
-                continue;
-            };
-            let (out, src) = (&mut buffer[dst..dst + n], &rgba[src..src + n * 4]);
-            if run.coverage == Coverage::Opaque {
-                copy(out, src);
-            } else {
-                over(out, src);
+            for part in &parts {
+                let clip = cut(part.area, *rect);
+                let mut to = Target {
+                    pixels: buffer,
+                    width: size.0,
+                    clip: [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height],
+                };
+                blit(&mut to, &part.placed, (part.area.x, part.area.y));
             }
         }
+        self.shown = Some(Shown {
+            size,
+            empty: scene.empty,
+            parts,
+        });
+        damage
     }
 }
 
-/// Written so that it vectorizes.
-fn copy(out: &mut [u32], rgba: &[u8]) {
-    for (out, px) in out.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        let v = u32::from_le_bytes(*px);
-        *out = (v & 0xff) << 16 | (v & 0xff00) | ((v >> 16) & 0xff);
+fn cut(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    Rect::new(x, y, (right - x).max(0), (bottom - y).max(0))
+}
+
+/// Where the tiles of a part differ from those before.
+fn changes(before: &[Placed], now: &[Placed], area: Rect, damage: &mut Vec<Rect>) {
+    let same = |a: &Placed, b: &Placed| {
+        (a.x, a.y, a.alpha, a.tile.key) == (b.x, b.y, b.alpha, b.tile.key)
+    };
+    let mut add = |p: &Placed| {
+        let (w, h) = (p.tile.width.cast_signed(), p.tile.height.cast_signed());
+        damage.push(cut(Rect::new(p.x + area.x, p.y + area.y, w, h), area));
+    };
+    // With other tiles in between only those at both ends are compared, so that
+    // tiles that come in another order count as changed.
+    let ends = before.len() != now.len();
+    let start = before.iter().zip(now).take_while(|(a, b)| same(a, b));
+    let start = if ends { start.count() } else { 0 };
+    let end = before[start..].iter().rev().zip(now[start..].iter().rev());
+    let end = if ends {
+        end.take_while(|(a, b)| same(a, b)).count()
+    } else {
+        0
+    };
+    let (old, new) = (
+        &before[start..before.len() - end],
+        &now[start..now.len() - end],
+    );
+    if ends {
+        old.iter().chain(new).for_each(&mut add);
+        return;
+    }
+    for (a, b) in old.iter().zip(new).filter(|(a, b)| !same(a, b)) {
+        add(a);
+        add(b);
     }
 }
 
-/// Premultiplied pixels over what is there.
-fn over(out: &mut [u32], rgba: &[u8]) {
-    for (out, px) in out.iter_mut().zip(rgba.as_chunks::<4>().0) {
-        let keep = 255 - u32::from(px[3]);
-        let mix = |shift: u32, c: u8| {
-            let under = (*out >> shift) & 0xff;
-            (u32::from(c) + (under * keep + 127) / 255).min(255) << shift
-        };
-        *out = mix(16, px[0]) | mix(8, px[1]) | mix(0, px[2]);
+/// The rectangles inside the window, neighbours joined, or the one around them
+/// when that is not much more.
+fn merged(mut damage: Vec<Rect>, window: Rect) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::new();
+    for rect in &mut damage {
+        *rect = cut(*rect, window);
     }
+    damage.retain(|r| r.width > 0 && r.height > 0);
+    damage.sort_unstable_by_key(|r| (r.y, r.height, r.x, r.width));
+    damage.dedup();
+    for rect in damage {
+        match out.last_mut() {
+            Some(last)
+                if (last.y, last.height) == (rect.y, rect.height)
+                    && last.x + last.width >= rect.x =>
+            {
+                last.width = last.width.max(rect.x + rect.width - last.x);
+            }
+            _ => out.push(rect),
+        }
+    }
+    // Rows of the same width.
+    out.sort_unstable_by_key(|r| (r.x, r.width, r.y));
+    out.dedup_by(|next, last| {
+        let joins = (last.x, last.width) == (next.x, next.width) && last.y + last.height >= next.y;
+        if joins {
+            last.height = last.height.max(next.y + next.height - last.y);
+        }
+        joins
+    });
+    let size = |r: &Rect| i64::from(r.width) * i64::from(r.height);
+    let Some(around) = out.iter().copied().reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        let right = (a.x + a.width).max(b.x + b.width);
+        let bottom = (a.y + a.height).max(b.y + b.height);
+        Rect::new(x, y, right - x, bottom - y)
+    }) else {
+        return out;
+    };
+    if out.len() > MOST || out.iter().map(size).sum::<i64>() * 4 >= size(&around) * 3 {
+        return vec![around];
+    }
+    out
 }
 
 #[cfg(test)]
@@ -142,8 +228,9 @@ mod tests {
             ],
         };
         let mut pixels = vec![0; 10 * 6];
-        Painter::default().draw(&scene, &mut pixels, (10, 6));
-        let at = |x: usize, y: usize| pixels[y * 10 + x];
+        Painter::default().draw(&scene, &mut pixels, (10, 6), true);
+        // The upper byte is not shown.
+        let at = |x: usize, y: usize| pixels[y * 10 + x] & 0xff_ffff;
         assert_eq!((at(0, 0), at(3, 5)), (0xff_0000, 0xff_0000));
         assert_eq!(
             (at(4, 0), at(5, 5), at(6, 1)),
@@ -153,9 +240,54 @@ mod tests {
     }
 
     #[test]
-    fn half_a_color_is_mixed() {
-        let mut out = [0x00ff_ffff];
-        over(&mut out, &[128, 0, 0, 128]);
-        assert_eq!(out, [0x00ff_7f7f]);
+    fn only_what_changed_is_drawn() {
+        let mut options = Options::new("", "a.html");
+        options.viewport = (900, 700);
+        let html = "<!doctype html><style>body { margin: 0 } i { position: absolute; width: 20px;
+            height: 20px } #a { left: 5px; top: 5px; background: red }
+            #b { left: 600px; top: 600px; background: rgba(0, 0, 255, .5) }</style><i id=a></i><i id=b></i>";
+        let mut doc = Doc::load(html, &options);
+        let mut painter = Painter::default();
+        let mut pixels = vec![0; 900 * 700];
+        let scene = |doc: &mut Doc| {
+            doc.resolve();
+            Scene {
+                empty: 0,
+                parts: vec![Part {
+                    key: 1,
+                    area: Rect::new(0, 0, 900, 700),
+                    frame: Rc::new(doc.record()),
+                }],
+            }
+        };
+        let size = (900, 700);
+        let first = scene(&mut doc);
+        let all = painter.draw(&first, &mut pixels, size, false);
+        assert_eq!(all, [Rect::new(0, 0, 900, 700)]);
+        assert!(painter.draw(&first, &mut pixels, size, false).is_empty());
+        assert!(painter.draw(&scene(&mut doc), &mut pixels, size, false).is_empty());
+
+        let b = doc.select("#b").expect("b");
+        doc.set_attribute(b, "style", "left: 610px");
+        let next = scene(&mut doc);
+        // The tile it is in, cut to the window.
+        let changed = painter.draw(&next, &mut pixels, size, false);
+        assert_eq!(changed, [Rect::new(512, 512, 256, 188)]);
+        let mut whole = vec![0; 900 * 700];
+        Painter::default().draw(&next, &mut whole, size, true);
+        assert!(pixels == whole);
+        assert_eq!(painter.draw(&next, &mut pixels, size, true), all);
+    }
+
+    #[test]
+    fn neighbours_are_one_rectangle() {
+        let window = Rect::new(0, 0, 1000, 1000);
+        let r = Rect::new;
+        let row = vec![r(256, 0, 256, 256), r(0, 0, 256, 256), r(0, 256, 512, 256)];
+        assert_eq!(merged(row, window), [r(0, 0, 512, 512)]);
+        let apart = vec![r(0, 0, 10, 10), r(990, 990, 20, 20)];
+        let cut = [r(0, 0, 10, 10), r(990, 990, 10, 10)];
+        assert_eq!(merged(apart, window), cut);
+        assert!(merged(vec![r(-20, 0, 20, 20)], window).is_empty());
     }
 }

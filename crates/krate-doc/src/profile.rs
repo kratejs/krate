@@ -78,6 +78,8 @@ pub struct Counts {
     pub page_rasters: u64,
     /// Tiles of the page shown in this frame and not in the one before.
     pub exposed: u64,
+    /// Backdrops filtered anew.
+    pub backdrops: u64,
 }
 
 const ZERO: Counts = Counts {
@@ -87,6 +89,7 @@ const ZERO: Counts = Counts {
     rasters: 0,
     page_rasters: 0,
     exposed: 0,
+    backdrops: 0,
 };
 
 thread_local! {

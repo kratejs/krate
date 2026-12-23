@@ -302,3 +302,92 @@ fn a_scroll_step_restyles_nothing_and_rasterizes_only_new_page_tiles() {
         assert!(exposed > 0);
     }
 }
+
+/// A bar that sticks with a blurred backdrop, over text.
+fn bar_doc(scale: f32) -> Doc {
+    let text = "<p>Words that scroll under the bar, over and over, until the end.</p>".repeat(90);
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0; font: 16px/24px sans-serif }}
+         nav {{ height: 30.5px }} p {{ margin: 0 }}
+         header {{ position: sticky; top: 0; height: 60px; z-index: 5; border-bottom: 1px solid #88a;
+           background: rgba(255, 255, 255, .6); backdrop-filter: blur(6px); box-shadow: 0 1px 4px #0003 }}
+         #round {{ position: fixed; left: 300px; top: 200px; width: 120px; height: 120px; z-index: 6;
+           transform: rotate(45deg); backdrop-filter: invert(1) }}</style>
+         <nav>nav</nav><header>The bar</header><div id=round></div>{text}"
+    );
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    opts.scale = scale;
+    opts.fonts.system = true;
+    Doc::load(&html, &opts)
+}
+
+// A box that sticks keeps its tiles while the page scrolls under it, and what
+// shows through it is made of the tiles of the page.
+#[test]
+fn a_bar_that_sticks_keeps_its_tiles() {
+    use krate_doc::profile;
+    for scale in [1.0, 2.0] {
+        let mut d = bar_doc(scale);
+        let mut cache = TileCache::new();
+        d.scroll_viewport_to(0.0, 100.0);
+        d.resolve();
+        cache.page(&d.record());
+        for step in 1..40 {
+            // Also between CSS pixels.
+            d.scroll_viewport_to(0.0, 100.0 + f64::from(step) * 7.5);
+            d.resolve();
+            let frame = d.record();
+            profile::take();
+            cache.page(&frame);
+            let (_, counts) = profile::take();
+            assert!(counts.rasters <= counts.exposed, "step {step}: {counts:?}");
+            assert_eq!(counts.backdrops, 2, "step {step}");
+        }
+        // The page stands still: nothing is drawn.
+        let frame = d.record();
+        profile::take();
+        cache.page(&frame);
+        let (_, counts) = profile::take();
+        assert_eq!((counts.rasters, counts.backdrops), (0, 0));
+    }
+}
+
+// The backdrop as tiles make it, against one filter run over a picture of the
+// page without the bar.
+#[test]
+fn a_composited_backdrop_is_that_of_the_page() {
+    let mut d = bar_doc(1.0);
+    let picture = |d: &mut Doc, y: f64| {
+        d.scroll_viewport_to(0.0, y);
+        d.resolve();
+        let frame = d.record();
+        compose(&TileCache::new().page(&frame), frame.width, frame.height)
+    };
+    let with = picture(&mut d, 333.0);
+    let round = d.select("#round").unwrap();
+    d.set_attribute(round, "style", "display: none");
+    let without = picture(&mut d, 333.0);
+    let px = |all: &[u8], x: usize, y: usize| {
+        let at = (y * 700 + x) * 4;
+        [all[at], all[at + 1], all[at + 2]]
+    };
+    let mut dark = 0;
+    // The box stands on its corner, around 360,260.
+    for y in 180..340usize {
+        for x in 280..440usize {
+            if x.abs_diff(360) + y.abs_diff(260) > 82 {
+                if x.abs_diff(360) + y.abs_diff(260) > 88 {
+                    assert_eq!(px(&with, x, y), px(&without, x, y), "{x},{y}");
+                }
+                continue;
+            }
+            let (a, b) = (px(&with, x, y), px(&without, x, y));
+            dark += usize::from(b[0] < 100);
+            for c in 0..3 {
+                assert!(a[c].abs_diff(255 - b[c]) <= 1, "{x},{y}: {a:?} over {b:?}");
+            }
+        }
+    }
+    assert!(dark > 100, "no text under the box");
+}

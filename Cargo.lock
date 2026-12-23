@@ -2998,6 +2998,7 @@ dependencies = [
  "parley",
  "peniko",
  "png",
+ "rayon",
  "selectors 0.43.0",
  "stylo",
  "stylo_dom",

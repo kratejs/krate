@@ -42,6 +42,8 @@ pub struct SoftWindow {
     offscreen: bool,
     shown: Cell<bool>,
     redraw: Cell<bool>,
+    /// The server does not show what was drawn last any more.
+    lost: Cell<bool>,
     painted: Cell<Option<Instant>>,
     dropped: RefCell<Vec<PathBuf>>,
 }
@@ -88,6 +90,16 @@ fn mods_of(state: ModifiersState) -> Mods {
     .sum()
 }
 
+fn damage(r: &Rect) -> Option<softbuffer::Rect> {
+    let of = |v: i32| u32::try_from(v).ok();
+    Some(softbuffer::Rect {
+        x: of(r.x)?,
+        y: of(r.y)?,
+        width: NonZeroU32::new(of(r.width)?)?,
+        height: NonZeroU32::new(of(r.height)?)?,
+    })
+}
+
 impl SoftWindow {
     pub fn open(
         on: &ActiveEventLoop,
@@ -131,6 +143,7 @@ impl SoftWindow {
             offscreen: spec.offscreen,
             shown: Cell::new(false),
             redraw: Cell::new(true),
+            lost: Cell::new(true),
             painted: Cell::default(),
             dropped: RefCell::default(),
         })
@@ -172,6 +185,7 @@ impl SoftWindow {
             Raw::Destroyed => WindowEvent::Gone,
             Raw::RedrawRequested => {
                 // The server keeps nothing of a window that was covered.
+                self.lost.set(true);
                 self.redraw.set(true);
                 return None;
             }
@@ -321,9 +335,14 @@ impl OsWindow for SoftWindow {
         let shown = pixels.resize(w, h).and_then(|()| {
             let mut buffer = pixels.buffer_mut()?;
             let mut painter = self.painter.borrow_mut();
-            painter.draw(scene, &mut buffer, (width, height));
+            let lost = self.lost.replace(false) || buffer.age() != 1;
+            let changed = painter.draw(scene, &mut buffer, (width, height), lost);
+            let damage: Vec<_> = changed.iter().filter_map(damage).collect();
+            if damage.is_empty() {
+                return Ok(());
+            }
             let _span = profile::logged(profile::Phase::Present);
-            buffer.present()
+            buffer.present_with_damage(&damage)
         });
         profile::log_frame();
         if let Err(e) = shown {

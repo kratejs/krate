@@ -819,9 +819,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                // Krate patch: what a viewport-fixed box draws is bracketed
-                // by a marker (see `FIXED_MARK`).
-                let mark = self.overscan && node.is_viewport_fixed();
+                // Krate patch: what a box draws that keeps its place in the
+                // viewport is bracketed by a marker (see `FIXED_MARK`).
+                let mark =
+                    self.overscan && (node.is_viewport_fixed() || node.is_stuck_to_viewport());
                 if mark {
                     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &FIXED_MARK);
                 }

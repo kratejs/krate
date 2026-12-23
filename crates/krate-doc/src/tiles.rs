@@ -38,6 +38,9 @@ pub struct Item {
     pub(crate) filter: Option<Arc<[Step]>>,
     /// For a layer with a `backdrop-filter`: its functions.
     pub(crate) backdrop: Option<Arc<[Step]>>,
+    /// The backdrop is made of the tiles under the layer (`Layer::backdrop`)
+    /// and not with the content of the layer.
+    composited: bool,
 }
 
 /// The drawing commands for the viewport and the tiles around it.
@@ -67,9 +70,12 @@ pub struct Layer {
     /// The commands: `start..end`.
     pub start: u32,
     pub end: u32,
-    /// Drawn by `position: fixed` boxes of the viewport: it stays where it
-    /// is in the window whatever the scroll offset.
+    /// Drawn by boxes that are fixed to the viewport or stick to it now: it
+    /// stays where it is in the window when the viewport scrolls.
     pub fixed: bool,
+    /// The first command opens a layer with a `backdrop-filter`: what the
+    /// layers before this one show there is filtered and goes under it.
+    pub backdrop: bool,
 }
 
 impl Frame {
@@ -109,7 +115,8 @@ impl Frame {
         drop(recording);
         let _span = crate::profile::span(crate::profile::Phase::Describe);
         let layers = split_layers(&mut scene);
-        let items = describe(&scene, region, scale);
+        let mut items = describe(&scene, region, scale);
+        let layers = split_backdrops(layers, &scene, &mut items);
         crate::profile::count(|c| c.commands += items.len() as u64);
         Self {
             scene,
@@ -167,7 +174,7 @@ impl Frame {
                     } else {
                         out.push(i);
                         // A backdrop filter draws what is under the layer.
-                        draws |= item.backdrop.is_some();
+                        draws |= item.backdrop.is_some() && !item.composited;
                     }
                 }
                 RenderCommand::PopLayer => out.push(i),
@@ -203,7 +210,7 @@ impl Frame {
                 }
             }
             item.hash.hash(&mut h);
-            if let Some(steps) = &item.backdrop {
+            if let Some(steps) = item.backdrop.as_ref().filter(|_| !item.composited) {
                 // What lies under the layer within the filter's reach
                 // shows through it, also from other layers of the frame.
                 if let Some((x, y, w, hh)) = self.backdrop_area(i, origin, size, steps) {
@@ -331,6 +338,7 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
                     start: at,
                     end: start,
                     fixed: false,
+                    backdrop: false,
                 });
             }
             // Two fixed boxes in a row are one layer.
@@ -340,6 +348,7 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
                     start,
                     end,
                     fixed: true,
+                    backdrop: false,
                 }),
             }
             at = end;
@@ -349,6 +358,7 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
                 start: at,
                 end: scene.commands.len() as u32,
                 fixed: false,
+                backdrop: false,
             });
         }
     }
@@ -357,9 +367,59 @@ fn split_layers(scene: &mut Scene) -> Vec<Layer> {
             start: 0,
             end: scene.commands.len() as u32,
             fixed: false,
+            backdrop: false,
         });
     }
     layers
+}
+
+/// Cuts the layers of a frame that keep their place in the viewport where a
+/// `backdrop-filter` starts and ends. What scrolls under such a box changes
+/// what shows through it with every step, but not the box: its backdrop is
+/// made of the tiles that are there already.
+fn split_backdrops(layers: Vec<Layer>, scene: &Scene, items: &mut [Item]) -> Vec<Layer> {
+    let mut out = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let mut start = layer.start;
+        let mut at = layer.start;
+        while at < layer.end && layer.fixed {
+            let command = &scene.commands[at as usize];
+            let item = &mut items[at as usize];
+            let opens = matches!(
+                command,
+                RenderCommand::PushLayer(_)
+                    | RenderCommand::PushClipLayer(_)
+                    | RenderCommand::PushMaskLayer(_)
+            );
+            if !opens || item.pair == u32::MAX {
+                at += 1;
+                continue;
+            }
+            let end = item.pair + 1;
+            if item.backdrop.is_some() {
+                item.composited = true;
+                if start < at {
+                    out.push(Layer {
+                        start,
+                        end: at,
+                        ..layer
+                    });
+                }
+                out.push(Layer {
+                    start: at,
+                    end,
+                    fixed: true,
+                    backdrop: true,
+                });
+                start = end;
+            }
+            at = end;
+        }
+        if start < layer.end {
+            out.push(Layer { start, ..layer });
+        }
+    }
+    out
 }
 
 /// Bounds, hash and anchor of every command.
@@ -536,6 +596,7 @@ fn describe(scene: &Scene, region: (u32, u32), scale: f64) -> Vec<Item> {
             flood,
             filter: layer_filter,
             backdrop: layer_backdrop,
+            composited: false,
         });
     }
     items
@@ -730,9 +791,9 @@ pub struct Tile {
     pub key: u64,
     pub width: u32,
     pub height: u32,
-    pixels: std::cell::RefCell<Vec<u8>>,
-    coverage: std::cell::OnceCell<Coverage>,
-    runs: std::cell::OnceCell<Vec<Run>>,
+    pixels: Vec<u32>,
+    coverage: Coverage,
+    runs: Vec<Run>,
 }
 
 /// Pixels `start..end` of row `row` of a tile, all of one coverage.
@@ -755,94 +816,73 @@ pub enum Coverage {
 }
 
 impl Tile {
-    fn new(key: u64, width: u32, height: u32, rgba: Vec<u8>) -> Self {
+    /// `rgba` are the pixels of a raster, which are opaque when it is `whole`.
+    fn new(key: u64, width: u32, height: u32, rgba: &[u8], whole: bool) -> Self {
+        let pixels: Vec<u32> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, a]| u32::from_be_bytes([a, r, g, b]))
+            .collect();
+        let runs = if whole {
+            Vec::new()
+        } else {
+            runs(&pixels, width as usize)
+        };
+        let all = |coverage| runs.iter().all(|run| run.coverage == coverage);
         Self {
             key,
             width,
             height,
-            pixels: std::cell::RefCell::new(rgba),
-            coverage: std::cell::OnceCell::new(),
-            runs: std::cell::OnceCell::new(),
+            coverage: if whole || all(Coverage::Opaque) {
+                Coverage::Opaque
+            } else if all(Coverage::Clear) {
+                Coverage::Clear
+            } else {
+                Coverage::Mixed
+            },
+            pixels,
+            runs,
         }
     }
 
-    /// The rows as runs of opaque, clear and mixed pixels, found the first
-    /// time they are asked for, while the tile has its pixels.
-    pub fn runs(&self) -> &[Run] {
-        self.runs.get_or_init(|| {
-            let pixels = self.pixels.borrow();
-            let kind = |a: u8| match a {
-                255 => Coverage::Opaque,
-                0 => Coverage::Clear,
-                _ => Coverage::Mixed,
-            };
-            let mut runs = Vec::new();
-            for (row, line) in pixels
-                .chunks_exact(self.width as usize * 4)
-                .take(self.height as usize)
-                .enumerate()
-            {
-                let mut start = 0usize;
-                let mut current = None;
-                for (x, px) in line.as_chunks::<4>().0.iter().enumerate() {
-                    let k = kind(px[3]);
-                    if current != Some(k) {
-                        if let Some(coverage) = current {
-                            runs.push(Run {
-                                row: row as u16,
-                                start: start as u16,
-                                end: x as u16,
-                                coverage,
-                            });
-                        }
-                        current = Some(k);
-                        start = x;
-                    }
-                }
-                if let Some(coverage) = current {
-                    runs.push(Run {
-                        row: row as u16,
-                        start: start as u16,
-                        end: self.width as u16,
-                        coverage,
-                    });
-                }
-            }
-            runs
-        })
+    /// The rows of a tile that is neither opaque nor clear, as runs of opaque
+    /// and mixed pixels. Clear ones are left out.
+    pub fn runs(&self) -> impl Iterator<Item = &Run> {
+        self.runs.iter().filter(|run| run.coverage != Coverage::Clear)
     }
 
-    /// Found from the pixels the first time it is asked, while the tile
-    /// has them.
     pub fn coverage(&self) -> Coverage {
-        *self.coverage.get_or_init(|| {
-            let pixels = self.pixels.borrow();
-            let alpha = pixels.as_chunks::<4>().0.iter().map(|px| px[3]);
-            let (mut opaque, mut clear) = (true, true);
-            for a in alpha {
-                opaque &= a == 255;
-                clear &= a == 0;
-            }
-            match (opaque, clear) {
-                (true, _) => Coverage::Opaque,
-                (_, true) => Coverage::Clear,
-                _ => Coverage::Mixed,
-            }
-        })
+        self.coverage
     }
 
-    /// RGBA8. Opaque over white for a page tile, premultiplied alpha for a
-    /// layer. Empty after `release`.
-    pub fn pixels(&self) -> std::cell::Ref<'_, Vec<u8>> {
-        self.pixels.borrow()
+    /// `0xAARRGGBB`, premultiplied.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
     }
+}
 
-    /// Frees the pixels and returns them. For a window that keeps its own
-    /// copy (a texture): the cache then only remembers that the content
-    /// exists.
-    pub fn release(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.pixels.borrow_mut())
+fn runs(pixels: &[u32], width: usize) -> Vec<Run> {
+    let kind = |px: u32| match px >> 24 {
+        255 => Coverage::Opaque,
+        0 => Coverage::Clear,
+        _ => Coverage::Mixed,
+    };
+    let mut runs = Vec::new();
+    for (row, line) in pixels.chunks_exact(width.max(1)).enumerate() {
+        let mut start = 0;
+        for part in line.chunk_by(|a, b| kind(*a) == kind(*b)) {
+            let end = start + part.len();
+            runs.push(Run {
+                row: row as u16,
+                start: start as u16,
+                end: end as u16,
+                coverage: kind(part[0]),
+            });
+            start = end;
+        }
     }
+    runs
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -876,7 +916,6 @@ struct Slot {
 
 pub struct TileCache {
     tiles: HashMap<u64, Slot>,
-    renderer: Option<VelloCpuImageRenderer>,
     generation: u64,
     /// Tiles unused for this many frames are dropped once the cache holds
     /// more than `budget` bytes.
@@ -891,6 +930,10 @@ pub struct TileCache {
     evicted: Vec<u64>,
     /// Where the page tiles of the last frame were, in the page.
     shown: std::collections::HashSet<(i64, i64)>,
+    /// The filtered backdrops of the last frame.
+    backdrops: Vec<Rc<Tile>>,
+    /// The shapes they were cut to, by hash.
+    masks: Vec<(u64, Vec<u8>)>,
 }
 
 impl Default for TileCache {
@@ -903,7 +946,6 @@ impl TileCache {
     pub fn new() -> Self {
         Self {
             tiles: HashMap::new(),
-            renderer: None,
             generation: 0,
             keep_frames: 2,
             // About three viewports of 1280 by 800.
@@ -913,13 +955,15 @@ impl TileCache {
             scratch: Vec::new(),
             evicted: Vec::new(),
             shown: Default::default(),
+            backdrops: Vec::new(),
+            masks: Vec::new(),
         }
     }
 
     pub fn stats(&self) -> TileStats {
         TileStats {
             held: self.tiles.len(),
-            bytes: self.tiles.values().map(|s| s.tile.pixels().len()).sum(),
+            bytes: self.tiles.values().map(|s| s.tile.pixels.len() * 4).sum(),
             ..self.stats
         }
     }
@@ -936,7 +980,6 @@ impl TileCache {
     /// Ends a frame: drops tiles that were not used lately when the cache
     /// is over its budget.
     pub fn end(&mut self) {
-        // Counted by area: a window may have taken the pixels over.
         let bytes: usize = self
             .tiles
             .values()
@@ -975,7 +1018,15 @@ impl TileCache {
         let (cols, rows) = frame.grid();
         let mut out = Vec::with_capacity((cols * rows) as usize);
         let mut commands = std::mem::take(&mut self.scratch);
+        let backdrops = std::mem::take(&mut self.backdrops);
         for (n, layer) in frame.layers.iter().enumerate() {
+            let under = layer
+                .backdrop
+                .then(|| self.backdrop(frame, layer.start, &out, &backdrops));
+            if let Some(placed) = under.flatten() {
+                self.backdrops.push(placed.tile.clone());
+                out.push(placed);
+            }
             let range = layer.start..layer.end;
             // The first layer is the canvas: opaque, and whole.
             let base = n == 0 && !layer.fixed;
@@ -1064,53 +1115,53 @@ impl TileCache {
         if jobs.len() < 2 {
             return;
         }
+        let pool = pool(self.threads);
         let _span = crate::profile::span(crate::profile::Phase::Raster);
         crate::profile::count(|c| {
             c.rasters += jobs.len() as u64;
             c.page_rasters += jobs.iter().filter(|j| j.opaque).count() as u64;
         });
         let started = std::time::Instant::now();
-        let workers = self.threads.min(jobs.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let done: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    let (jobs, next) = (&jobs, &next);
-                    scope.spawn(move || {
-                        let mut renderer = VelloCpuImageRenderer::new(TILE, TILE);
-                        let mut out = Vec::new();
-                        loop {
-                            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(job) = jobs.get(at) else {
-                                break;
-                            };
-                            let rgba = rasterize(
-                                &mut renderer,
-                                frame,
-                                &job.commands,
-                                job.origin,
-                                (TILE, TILE),
-                                job.opaque,
-                            );
-                            out.push((at, rgba));
-                        }
-                        out
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap_or_default())
-                .collect()
-        });
+        let done = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
+        let work = || {
+            RENDERER.with_borrow_mut(|renderer| {
+                let renderer =
+                    renderer.get_or_insert_with(|| VelloCpuImageRenderer::new(TILE, TILE));
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(job) = jobs.get(at) else { break };
+                    let rgba = rasterize(
+                        renderer,
+                        frame,
+                        &job.commands,
+                        job.origin,
+                        (TILE, TILE),
+                        job.opaque,
+                    );
+                    let tile = Tile::new(job.key, TILE, TILE, &rgba, job.opaque);
+                    done.lock().unwrap_or_else(|e| e.into_inner()).push(tile);
+                }
+            });
+        };
+        match &pool {
+            // This thread takes its share.
+            Some(pool) => pool.in_place_scope(|scope| {
+                for _ in 1..self.threads.min(jobs.len()) {
+                    scope.spawn(|_| work());
+                }
+                work();
+            }),
+            None => work(),
+        }
+        let done = done.into_inner().unwrap_or_else(|e| e.into_inner());
         self.stats.raster_ms += started.elapsed().as_secs_f64() * 1000.0;
-        for (at, rgba) in done {
-            let key = jobs[at].key;
+        for tile in done {
             self.stats.rasterized += 1;
             self.tiles.insert(
-                key,
+                tile.key,
                 Slot {
-                    tile: Rc::new(Tile::new(key, TILE, TILE, rgba)),
+                    tile: Rc::new(tile),
                     used: self.generation,
                 },
             );
@@ -1183,10 +1234,10 @@ impl TileCache {
             c.page_rasters += opaque as u64;
         });
         let started = std::time::Instant::now();
-        let renderer = self
-            .renderer
-            .get_or_insert_with(|| VelloCpuImageRenderer::new(TILE, TILE));
-        let mut rgba = rasterize(renderer, frame, commands, origin, (TILE, TILE), opaque);
+        let mut rgba = RENDERER.with_borrow_mut(|renderer| {
+            let renderer = renderer.get_or_insert_with(|| VelloCpuImageRenderer::new(TILE, TILE));
+            rasterize(renderer, frame, commands, origin, (TILE, TILE), opaque)
+        });
         if size != (TILE, TILE) {
             // A layer piece: the part of a tile it covers.
             let (w, h) = (size.0.min(TILE) as usize, size.1.min(TILE) as usize);
@@ -1199,7 +1250,7 @@ impl TileCache {
         }
         self.stats.rasterized += 1;
         self.stats.raster_ms += started.elapsed().as_secs_f64() * 1000.0;
-        let tile = Rc::new(Tile::new(key, size.0, size.1, rgba));
+        let tile = Rc::new(Tile::new(key, size.0, size.1, &rgba, opaque));
         self.tiles.insert(
             key,
             Slot {
@@ -1209,6 +1260,29 @@ impl TileCache {
         );
         tile
     }
+}
+
+thread_local! {
+    /// The renderer of tiles of this thread, with the images it converted.
+    static RENDERER: std::cell::RefCell<Option<VelloCpuImageRenderer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The threads that help the one that draws, started the first time they are
+/// needed. They sleep in between.
+fn pool(threads: usize) -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    if threads < 2 {
+        return None;
+    }
+    let start = || {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(raster_threads().max(2) - 1)
+            .thread_name(|n| format!("tiles {n}"))
+            .build()
+            .ok()
+    };
+    POOL.get_or_init(start).as_ref()
 }
 
 /// How many threads rasterize tiles: `KRATE_RENDER_THREADS`, or the
@@ -1270,11 +1344,11 @@ fn raster(
                 continue;
             }
             let item = &frame.items[i as usize];
-            if item.filter.is_none() && item.backdrop.is_none() {
+            if item.filter.is_none() && (item.backdrop.is_none() || item.composited) {
                 continue;
             }
             let mut under = None;
-            if let Some(steps) = &item.backdrop {
+            if let Some(steps) = item.backdrop.as_ref().filter(|_| !item.composited) {
                 let area = frame.backdrop_area(i, (origin.0 as f64, origin.1 as f64), size, steps);
                 if let Some((x, y, w, h)) = area {
                     let mut list = Vec::new();
@@ -1352,11 +1426,12 @@ fn raster(
                     continue;
                 }
                 let cmd = &frame.scene.commands[i as usize];
-                let (Some((under, content)), RenderCommand::PushLayer(c)) = (pictures.get(&i), cmd)
-                else {
+                let RenderCommand::PushLayer(c) = cmd else {
                     replay(painter, cmd, shift);
                     continue;
                 };
+                // One without filters, or whose backdrop is there already.
+                let (under, content) = pictures.get(&i).unwrap_or(&(None, None));
                 if let Some(under) = under {
                     // The filtered backdrop shows inside the layer's shape.
                     painter.push_clip_layer(c.fill, shift * c.transform, &c.clip);
@@ -1426,51 +1501,69 @@ pub fn raster_frame(frame: &Frame) -> Vec<u8> {
     compose(&placed, frame.width, frame.height)
 }
 
-fn blit(
-    out: &mut [u8],
-    width: u32,
-    height: u32,
-    src: &[u8],
-    (w, h): (u32, u32),
-    (px, py): (i32, i32),
-    alpha: bool,
-) {
-    for row in 0..h as i32 {
-        let y = py + row;
-        if y < 0 || y >= height as i32 {
-            continue;
-        }
-        let x0 = px.max(0);
-        let x1 = (px + w as i32).min(width as i32);
-        if x1 <= x0 {
-            continue;
-        }
-        let from = ((row as u32 * w + (x0 - px) as u32) * 4) as usize;
-        let to = ((y as u32 * width + x0 as u32) * 4) as usize;
-        let len = ((x1 - x0) * 4) as usize;
-        if alpha {
-            over(&mut out[to..to + len], &src[from..from + len]);
-        } else {
-            out[to..to + len].copy_from_slice(&src[from..from + len]);
-        }
-    }
+/// A premultiplied `0xAARRGGBB` pixel over an opaque one.
+#[inline(always)]
+fn over(under: u32, px: u32) -> u32 {
+    let keep = 255 - (px >> 24);
+    let mix = |shift: u32| {
+        let (c, u) = ((px >> shift) & 0xff, (under >> shift) & 0xff);
+        (c + (u * keep + 127) / 255).min(255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
 }
 
-/// Premultiplied RGBA pixels over opaque ones.
-pub fn over(dst: &mut [u8], src: &[u8]) {
-    for (d, s) in dst
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<4>().0)
-    {
-        match s[3] {
-            0 => {}
-            255 => *d = *s,
-            a => {
-                let keep = 255 - a as u32;
-                for c in 0..3 {
-                    d[c] = (s[c] as u32 + (d[c] as u32 * keep + 127) / 255).min(255) as u8;
+/// A rectangle of pixels that tiles are copied into.
+pub struct Target<'a> {
+    /// `0x00RRGGBB`; the upper byte is not meaningful.
+    pub pixels: &'a mut [u32],
+    pub width: u32,
+    /// The part that is drawn into: left, top, right, bottom.
+    pub clip: [i32; 4],
+}
+
+/// Puts placed tiles over what is in `to`, moved by `by`.
+pub fn blit(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
+    let [left, top, right, bottom] = to.clip;
+    for p in placed {
+        let t = &*p.tile;
+        let (px, py) = (p.x + by.0, p.y + by.1);
+        let (w, h) = (t.width as i32, t.height as i32);
+        let apart = px >= right || py >= bottom || px + w <= left || py + h <= top;
+        let whole = !p.alpha || t.coverage == Coverage::Opaque;
+        if apart || (!whole && t.coverage == Coverage::Clear) {
+            continue;
+        }
+        // Pixels `x0..x1` of a row of the tile: where they come from and go,
+        // and how many are inside the clip.
+        let span = |row: i32, x0: i32, x1: i32| {
+            let y = py + row;
+            let (x0, x1) = ((px + x0).max(left), (px + x1).min(right));
+            if y < top || y >= bottom || x1 <= x0 {
+                return None;
+            }
+            let from = (row * w + x0 - px) as usize;
+            let dst = y as usize * to.width as usize + x0 as usize;
+            let n = (x1 - x0) as usize;
+            Some((from..from + n, dst..dst + n))
+        };
+        if whole {
+            for row in 0..h {
+                if let Some((from, dst)) = span(row, 0, w) {
+                    to.pixels[dst].copy_from_slice(&t.pixels[from]);
+                }
+            }
+            continue;
+        }
+        for run in t.runs() {
+            let Some((from, dst)) = span(run.row.into(), run.start.into(), run.end.into()) else {
+                continue;
+            };
+            let (out, src) = (&mut to.pixels[dst], &t.pixels[from]);
+            if run.coverage == Coverage::Opaque {
+                out.copy_from_slice(src);
+            } else {
+                for (out, px) in out.iter_mut().zip(src) {
+                    *out = over(*out, *px);
                 }
             }
         }
@@ -1492,18 +1585,171 @@ pub fn over_white(rgba: &mut [u8]) {
 
 /// Copies placed tiles into a viewport-sized RGBA buffer.
 pub fn compose(placed: &[Placed], width: u32, height: u32) -> Vec<u8> {
-    let mut out = vec![255u8; (width * height * 4) as usize];
-    for p in placed {
-        let t = &p.tile;
-        blit(
-            &mut out,
-            width,
-            height,
-            &t.pixels(),
-            (t.width, t.height),
-            (p.x, p.y),
-            p.alpha,
+    let mut pixels = vec![0x00ff_ffff; (width * height) as usize];
+    let clip = [0, 0, width as i32, height as i32];
+    let mut to = Target {
+        pixels: &mut pixels,
+        width,
+        clip,
+    };
+    blit(&mut to, placed, (0, 0));
+    opaque_rgba(&pixels)
+}
+
+fn opaque_rgba(pixels: &[u32]) -> Vec<u8> {
+    let bytes = |px: &u32| {
+        let [_, r, g, b] = px.to_be_bytes();
+        [r, g, b, 255]
+    };
+    pixels.iter().flat_map(bytes).collect()
+}
+
+impl TileCache {
+    /// The backdrop of the layer that command `push` opens: what is placed
+    /// before it, filtered, in the shape of the layer.
+    ///
+    /// A filter looks no further than the viewport, where browsers have nothing
+    /// either: the pixels at its edge go on.
+    fn backdrop(
+        &mut self,
+        frame: &Frame,
+        push: u32,
+        under: &[Placed],
+        known: &[Rc<Tile>],
+    ) -> Option<Placed> {
+        let item = &frame.items[push as usize];
+        let steps = item.backdrop.as_deref()?;
+        let RenderCommand::PushLayer(layer) = &frame.scene.commands[push as usize] else {
+            return None;
+        };
+        let origin = Vec2::new(frame.origin.0.into(), frame.origin.1.into());
+        let viewport = Rect::new(0.0, 0.0, frame.width.into(), frame.height.into());
+        let shown = (item.bounds - origin).intersect(viewport).expand();
+        if shown.width() <= 0.0 || shown.height() <= 0.0 {
+            return None;
+        }
+        let reach = f64::from(filter::reach(steps));
+        let area = shown.inflate(reach, reach).intersect(viewport);
+        let (left, top) = (area.x0 as i32, area.y0 as i32);
+        let (width, height) = (area.width() as u32, area.height() as u32);
+
+        let mut h = DefaultHasher::new();
+        (item.hash, left, top, width, height).hash(&mut h);
+        quantize(item.anchor.x - origin.x).hash(&mut h);
+        quantize(item.anchor.y - origin.y).hash(&mut h);
+        let shape = h.finish();
+        let near: Vec<Placed> = under
+            .iter()
+            .filter(|p| {
+                let (w, h) = (f64::from(p.tile.width), f64::from(p.tile.height));
+                let at = Point::new(p.x.into(), p.y.into());
+                overlaps(area, Rect::from_origin_size(at, (w, h)))
+            })
+            .cloned()
+            .collect();
+        for p in &near {
+            (p.tile.key, p.x, p.y).hash(&mut h);
+        }
+        let key = h.finish();
+        let at = |tile: Rc<Tile>| Placed {
+            x: shown.x0 as i32,
+            y: shown.y0 as i32,
+            tile,
+            alpha: true,
+        };
+        if let Some(tile) = known.iter().find(|tile| tile.key == key) {
+            return Some(at(tile.clone()));
+        }
+
+        let _span = crate::profile::span(crate::profile::Phase::Raster);
+        crate::profile::count(|c| c.backdrops += 1);
+        let mut rgba = {
+            let mut pixels = vec![0x00ff_ffff; (width * height) as usize];
+            let mut to = Target {
+                pixels: &mut pixels,
+                width,
+                clip: [0, 0, width as i32, height as i32],
+            };
+            blit(&mut to, &near, (-left, -top));
+            opaque_rgba(&pixels)
+        };
+        let part = (
+            (shown.x0 - area.x0) as usize,
+            (shown.y0 - area.y0) as usize,
+            (shown.x1 - area.x0) as usize,
+            (shown.y1 - area.y0) as usize,
         );
+        filter::apply_within(&mut rgba, width as usize, height as usize, steps, part);
+
+        let mut cut = Vec::with_capacity((part.2 - part.0) * (part.3 - part.1) * 4);
+        for row in rgba
+            .chunks_exact(width as usize * 4)
+            .take(part.3)
+            .skip(part.1)
+        {
+            cut.extend_from_slice(&row[part.0 * 4..part.2 * 4]);
+        }
+        let (width, height) = (shown.width() as u32, shown.height() as u32);
+        let [a, b, c, d, e, f] = layer.transform.as_coeffs();
+        let on_pixels = |r: Rect| r == r.round();
+        let whole = b == 0.0
+            && c == 0.0
+            && is_rect(&layer.clip)
+            && on_pixels(
+                Affine::new([a, b, c, d, e, f]).transform_rect_bbox(layer.clip.bounding_box()),
+            );
+        if !whole {
+            let place = Affine::translate(-(origin + shown.origin().to_vec2())) * layer.transform;
+            let mask = self.mask(shape, layer, place, (width, height));
+            for (px, alpha) in cut.as_chunks_mut::<4>().0.iter_mut().zip(mask) {
+                for v in px {
+                    *v = ((u32::from(*v) * u32::from(*alpha) + 127) / 255) as u8;
+                }
+            }
+        }
+        Some(at(Rc::new(Tile::new(key, width, height, &cut, whole))))
     }
-    out
+
+    /// How much of each pixel the clip of a layer covers.
+    fn mask(
+        &mut self,
+        shape: u64,
+        layer: &anyrender::recording::LayerCommand,
+        place: Affine,
+        (width, height): (u32, u32),
+    ) -> &[u8] {
+        let found = self.masks.iter().position(|(key, _)| *key == shape);
+        let at = found.unwrap_or_else(|| {
+            let mut rgba = Vec::new();
+            VelloCpuImageRenderer::new(width, height).render_to_vec(
+                |painter| {
+                    let white = peniko::Color::WHITE;
+                    let aa = anyrender::AntiAliasing::Enabled;
+                    painter.fill(layer.fill, place, white, None, &layer.clip, aa);
+                },
+                &mut rgba,
+            );
+            if self.masks.len() >= 8 {
+                self.masks.remove(0);
+            }
+            let alpha = rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
+            self.masks.push((shape, alpha));
+            self.masks.len() - 1
+        });
+        &self.masks[at].1
+    }
+}
+
+impl Frame {
+    /// A number for everything the frame shows.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        (self.width, self.height, self.page_origin, self.origin).hash(&mut h);
+        for item in &self.items {
+            item.hash.hash(&mut h);
+            quantize(item.anchor.x).hash(&mut h);
+            quantize(item.anchor.y).hash(&mut h);
+        }
+        h.finish()
+    }
 }
