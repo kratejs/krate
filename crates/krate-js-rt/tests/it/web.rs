@@ -12,6 +12,10 @@ mod built {
 }
 
 fn run(name: &str) -> Vec<String> {
+    run_collecting(name, false)
+}
+
+fn run_collecting(name: &str, stress: bool) -> Vec<String> {
     let (_, parts, script) = built::FIXTURES
         .iter()
         .find(|f| f.0 == name)
@@ -26,6 +30,7 @@ fn run(name: &str) -> Vec<String> {
         .files(&dir)
         .virtual_clock();
     let shared = host.shared();
+    shared.stress.set(stress);
     let part = |n: &str| -> &ModInfo {
         let found = krate_js_rt::web_parts::ALL.iter().find(|p| p.0 == n);
         found.expect("a part").1
@@ -199,3 +204,16 @@ static HEARD: FnInfo = FnInfo::new(
     1,
     FnKind::Arrow,
 );
+
+#[test]
+fn what_the_parts_keep_survives_a_collection_after_each_task() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    for (name, ..) in built::FIXTURES {
+        let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the output");
+        assert_eq!(
+            run_collecting(name, true).join("\n"),
+            want.trim_end(),
+            "{name}"
+        );
+    }
+}

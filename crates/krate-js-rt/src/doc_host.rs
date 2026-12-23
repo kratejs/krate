@@ -33,6 +33,8 @@ pub struct Shared {
     pub answers: RefCell<VecDeque<Answer>>,
     /// The page asked for a frame.
     pub frame: Cell<bool>,
+    /// Collect after every task of `advance`, to find what is not kept.
+    pub stress: Cell<bool>,
 }
 
 pub struct DocHost {
@@ -966,7 +968,7 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
             continue;
         }
         let wait = vm.enter(|cx| cx.turn(false));
-        if vm.enter(|cx| cx.wants_collection()) {
+        if host.stress.get() || vm.enter(|cx| cx.wants_collection()) {
             vm.collect();
         }
         if wait == Some(0.0) || !host.answers.borrow().is_empty() {
