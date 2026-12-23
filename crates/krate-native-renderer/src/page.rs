@@ -131,6 +131,7 @@ impl Page {
     pub fn new(net: Rc<PageNet>, local: Rc<LocalStore>, scheme: Scheme, scale: f32) -> Self {
         let mut script = Embed::with_session(true, Session::sharing(local));
         script.set_host(net.clone());
+        script.set_late_scripts(true);
         Self {
             doc: None,
             net,

@@ -31,6 +31,17 @@ fn a_page_loads_with_its_style_and_talks_to_the_app() {
 }
 
 #[test]
+fn a_document_is_drawn_before_its_deferred_scripts_run() {
+    let page = r#"<body style="background:#204060"><script>document.body.style.height = '200px'</script>
+        <script type=module>document.body.style.background = '#602040'</script>"#;
+    play(&[("/", page)], |s| {
+        let (w, _) = s.open("/");
+        assert_eq!(s.color(w, 200, 150), [0x20, 0x40, 0x60]);
+        s.until("the scripts", || s.color(w, 200, 150) == [0x60, 0x20, 0x40]);
+    });
+}
+
+#[test]
 fn queries_await_and_tell_errors() {
     play(&[("/", "<p>x</p>")], |s| {
         let (_, v) = s.open("/");

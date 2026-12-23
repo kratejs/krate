@@ -96,6 +96,8 @@ impl Embed {
 
     pub fn set_host(&mut self, _: Rc<dyn Host>) {}
 
+    pub fn set_late_scripts(&mut self, _: bool) {}
+
     pub fn running(&self) -> bool {
         false
     }

@@ -158,7 +158,7 @@ function boot() {
     runClassic(el, n.read(url), url);
     return undefined;
   };
-  let chain = Promise.resolve();
+  let chain = n.lateScripts() === 1 ? new Promise((resolve) => queueTask(resolve)) : Promise.resolve();
   for (const el of deferred) chain = chain.then(() => runOne(el));
   chain
     .then(() => {

@@ -44,6 +44,9 @@ pub struct Options {
     pub virtual_now: f64,
     /// Evaluated after the platform layer and before the page's scripts.
     pub init_script: Option<String>,
+    /// The deferred and module scripts of a document are a task of `pump` and
+    /// not of `run`, so that the embedder can draw the document before them.
+    pub late_scripts: bool,
 }
 
 impl Default for Options {
@@ -56,6 +59,7 @@ impl Default for Options {
             virtual_time: None,
             virtual_now: 0.0,
             init_script: None,
+            late_scripts: false,
         }
     }
 }

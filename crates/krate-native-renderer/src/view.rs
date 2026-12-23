@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use krate_doc::CursorIcon;
 use krate_doc::tiles::Frame;
@@ -15,6 +15,10 @@ use crate::native::{self, core};
 use crate::net::{PageNet, outside};
 use crate::page::{Ask, Page};
 use crate::popup;
+
+/// How long the scripts of a new document wait for its first picture. A window
+/// may not be drawn at all.
+const FIRST_PICTURE: Duration = Duration::from_millis(100);
 
 type Task = Box<dyn FnOnce(&mut Page)>;
 
@@ -35,6 +39,10 @@ pub struct View {
     pub cursor: Cell<CursorIcon>,
     /// When the scripts have more to do.
     pub due: Cell<Option<Instant>>,
+    /// The document was not drawn yet. Its deferred scripts wait for that until
+    /// then, as those of a page wait in a browser: what the build rendered shows
+    /// before they are loaded.
+    fresh: Cell<Option<Instant>>,
     gone: Cell<bool>,
 }
 
@@ -52,6 +60,7 @@ impl View {
             zoom: Cell::new(1.0),
             cursor: Cell::new(CursorIcon::Default),
             due: Cell::default(),
+            fresh: Cell::default(),
             gone: Cell::new(false),
         })
     }
@@ -125,7 +134,10 @@ impl View {
                     w.os.text_input(caret.map(place));
                 }
             }
-            Ask::Loaded => core.page_loaded(self.id),
+            Ask::Loaded => {
+                self.fresh.set(Some(Instant::now() + FIRST_PICTURE));
+                core.page_loaded(self.id);
+            }
             Ask::Load(number, url) => native::load(self, number, url),
             Ask::Leave(url) => core.navigation_blocked(self.id, url),
             Ask::Close => core.page_closed(self.id),
@@ -137,6 +149,13 @@ impl View {
 
     /// Runs the scripts when they have something to do.
     pub fn tick(self: &Rc<Self>, now: Instant) {
+        if let Some(until) = self.fresh.get() {
+            if now < until {
+                self.due.set(Some(until));
+                return;
+            }
+            self.fresh.set(None);
+        }
         let due = self.due.get().is_some_and(|due| due <= now);
         if !self.net.take_woken() && !due {
             return;
@@ -159,6 +178,13 @@ impl View {
             self.frame.replace(Some(Rc::new(frame)));
         }
         self.settle();
+        if self.fresh.take().is_some() {
+            // The scripts are due once this picture is shown.
+            self.due.set(Some(Instant::now()));
+            if let Some(core) = core() {
+                core.native.toolkit.waker()();
+            }
+        }
         self.frame.borrow().clone()
     }
 

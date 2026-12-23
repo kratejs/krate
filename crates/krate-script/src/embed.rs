@@ -53,6 +53,12 @@ impl Embed {
         self.host = Some(host);
     }
 
+    /// Leaves the deferred scripts of a document to [`Self::tick`], see
+    /// [`Options::late_scripts`].
+    pub fn set_late_scripts(&mut self, late: bool) {
+        self.options.late_scripts = late;
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }

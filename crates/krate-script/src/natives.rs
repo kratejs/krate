@@ -2213,6 +2213,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     });
 
     // Location and history.
+    def!("lateScripts", |s| -> i32 { s.options.late_scripts as i32 });
     def!("url", |s| -> String {
         s.session
             .url()
