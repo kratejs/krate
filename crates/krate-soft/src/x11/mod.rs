@@ -5,6 +5,7 @@
 //! shows the surfaces, which work while the loop of `winit` is held up by a page
 //! that shows a dialog.
 
+mod access;
 mod clipboard;
 mod files;
 mod inbox;
@@ -65,6 +66,8 @@ pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
     }
     let events = EventLoop::<()>::with_user_event();
     let events = { events }.build().map_err(|e| failed(e.to_string()))?;
+    // Every app has the same executable.
+    accesskit_atspi_common::set_app_name(options.app_id.clone());
     let inbox = Arc::new(Inbox::new(events.create_proxy()));
     let server = Server::connect(inbox.clone()).map_err(failed)?;
     let clipboard = Clipboard::connect().map_err(failed)?;
@@ -102,6 +105,16 @@ impl Kit {
             .filter_map(|(id, w)| Some((*id, w.upgrade()?)))
             .collect()
     }
+
+    /// A window hears what the renderer is about to.
+    fn hears(&self, id: WindowRef, event: &WindowEvent) {
+        if let WindowEvent::Visible(_) | WindowEvent::Access(_) = event {
+            let windows = self.windows();
+            if let Some((_, window)) = windows.iter().find(|(w, _)| *w == id) {
+                window.hears(event);
+            }
+        }
+    }
 }
 
 impl Toolkit for Kit {
@@ -114,7 +127,8 @@ impl Toolkit for Kit {
         if !LOOP.is_set() {
             return Err(Error::failed("the event loop does not run yet"));
         }
-        let window = LOOP.with(|on| SoftWindow::open(on, &self.server, &self.app_id, id, spec))?;
+        let window = LOOP
+            .with(|on| SoftWindow::open(on, &self.server, &self.inbox, &self.app_id, id, spec))?;
         let window = Rc::new(window);
         self.scale.set(window.scale());
         let key = window.key();
@@ -138,8 +152,15 @@ impl Toolkit for Kit {
     }
 
     fn wait(&self, app: &dyn App, limit: Duration) {
-        for (surface, event) in self.inbox.surface_events(limit) {
-            app.surface(surface, event);
+        for told in self.inbox.urgent(limit) {
+            match told {
+                Told::Surface(surface, event) => app.surface(surface, event),
+                Told::Window(id, event) => {
+                    self.hears(id, &event);
+                    app.window(id, event);
+                }
+                Told::Displays => {}
+            }
         }
     }
 
@@ -242,12 +263,7 @@ impl Running {
         while let Some(told) = self.kit.inbox.next() {
             match told {
                 Told::Window(id, event) => {
-                    if let WindowEvent::Visible(on) = event {
-                        let windows = self.kit.windows();
-                        if let Some((_, w)) = windows.iter().find(|(w, _)| *w == id) {
-                            w.seen.set(on);
-                        }
-                    }
+                    self.kit.hears(id, &event);
                     self.app.window(id, event);
                 }
                 Told::Surface(id, event) => self.app.surface(id, event),
@@ -307,6 +323,10 @@ impl ApplicationHandler<()> for Running {
         let next = LOOP.set(on, || {
             self.told();
             for (id, window) in self.kit.windows() {
+                let waited = [window.take_ended(), window.take_dead()];
+                for event in waited.into_iter().flatten() {
+                    self.app.window(id, event);
+                }
                 if let Some(paths) = window.take_dropped() {
                     // winit gives no position, and the window saw no motion during
                     // the drag: the drop is where the pointer is now.

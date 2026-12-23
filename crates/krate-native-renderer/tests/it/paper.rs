@@ -87,9 +87,15 @@ pub struct PaperWindow {
     pub pictures: Cell<usize>,
     last: RefCell<Vec<Rc<krate_doc::tiles::Frame>>>,
     pub log: RefCell<Vec<String>>,
+    /// Where the text field that has the focus has its caret.
     pub caret: Cell<Option<[f64; 4]>>,
     /// The smallest content the user can give it.
     pub least: Cell<(i32, i32)>,
+    /// What a screen reader would see.
+    pub tree: RefCell<Option<accesskit_consumer::Tree>>,
+    pub updates: Cell<usize>,
+    /// What had the focus after each of them.
+    pub focuses: RefCell<Vec<String>>,
 }
 
 impl OsWindow for PaperWindow {
@@ -125,10 +131,32 @@ impl OsWindow for PaperWindow {
         self.cursor.set(icon);
     }
     fn text_input(&self, caret: Option<[f64; 4]>) {
-        if caret.is_some() {
-            self.log.borrow_mut().push("text input".into());
-        }
+        let line = if caret.is_some() {
+            "text input"
+        } else {
+            "no text input"
+        };
+        self.log.borrow_mut().push(line.into());
         self.caret.set(caret);
+    }
+    fn access(&self, access: Access) {
+        self.updates.set(self.updates.get() + 1);
+        let mut tree = self.tree.borrow_mut();
+        match &mut *tree {
+            None => {
+                *tree = Some(accesskit_consumer::Tree::new(access.update, access.focused));
+            }
+            Some(tree) => {
+                tree.update_and_process_changes(access.update, &mut Nobody);
+                tree.update_host_focus_state_and_process_changes(access.focused, &mut Nobody);
+            }
+        }
+        if let Some(focus) = tree.as_ref().and_then(|t| t.state().focus()) {
+            let name = focus.label().unwrap_or_default();
+            self.focuses
+                .borrow_mut()
+                .push(format!("{:?} {name}", focus.role()));
+        }
     }
     fn redraw(&self) {
         self.redraw.set(true);
@@ -165,6 +193,21 @@ impl OsWindow for PaperWindow {
         self.log.borrow_mut().push(format!("drag {edge:?}"));
         Ok(())
     }
+}
+
+/// AccessKit checks a tree itself: what is wrong in an update panics.
+struct Nobody;
+
+impl accesskit_consumer::TreeChangeHandler for Nobody {
+    fn node_added(&mut self, _: &accesskit_consumer::NodeRef) {}
+    fn node_updated(&mut self, _: &accesskit_consumer::NodeRef, _: &accesskit_consumer::NodeRef) {}
+    fn focus_moved(
+        &mut self,
+        _: Option<&accesskit_consumer::NodeRef>,
+        _: Option<&accesskit_consumer::NodeRef>,
+    ) {
+    }
+    fn node_removed(&mut self, _: &accesskit_consumer::NodeRef) {}
 }
 
 pub struct PaperSurface {
@@ -228,6 +271,9 @@ impl Toolkit for Kit {
             log: RefCell::default(),
             caret: Cell::default(),
             least: Cell::default(),
+            tree: RefCell::default(),
+            updates: Cell::default(),
+            focuses: RefCell::default(),
         });
         self.windows.borrow_mut().push(Rc::downgrade(&window));
         Ok(window)

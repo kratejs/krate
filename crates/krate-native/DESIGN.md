@@ -162,7 +162,7 @@ The backend named `native` is in these crates. The webview shell links none of t
 | `krate-native-renderer` | the `Backend`: `Native` over pages, input, menus, dialogs, pictures |
 | `krate-soft` | the window named `cpu`: `winit`, `softbuffer` and what X11 adds on Linux, AppKit on macOS, Win32 on Windows |
 | `krate-native-shell` | the program `krate-shell-native`: the shell with the backend linked in |
-| `vendor` | forks of four crates of the engine, see `crates/vendor/PATCHES.md` |
+| `vendor` | forks of crates of the engine, of `winit` and of AccessKit's AT-SPI mapping, see `crates/vendor/PATCHES.md` |
 
 - **The seam is `krate_native_renderer::window`.** A `WindowSystem` opens windows,
   draws a `Scene` of documents, shows menus and dialogs as pictures and tells of input.
@@ -179,6 +179,18 @@ The backend named `native` is in these crates. The webview shell links none of t
   app that has some is refused without the engine, and with it runs its scripts. Their
   `query` has to answer what the test driver asks and `ask` answers
   with an empty string already.
+- **Accessibility.** `krate_doc::ax` makes a tree of a document by ARIA, HTML-AAM and accname
+  and knows no system. `access.rs` of the renderer puts the trees of the documents of a
+  window into one of AccessKit: each document is a subtree with ids of its own, and its place
+  and zoom are the transform of the node that holds it. There is no tree before the
+  window tells of a listener (`WindowEvent::Access`). Then the engine writes down which nodes
+  change, and `Tree::update` looks at those, what is around them and what they name.
+  Scrolling changes one node. Requests go through `Doc::act`, the way of real input.
+  On Linux this makes the shell 1.5 MB larger (27.7 instead of 26.2), half of it AccessKit's
+  adapter and what it adds to `zbus`.
+- **Input methods.** The window says `Ime::Preedit` or `Ime::Commit`, `ime.rs` tells the page in the
+  order of Chromium, and `OsWindow::text_input` says where the caret is, or that there is
+  none, as in a password.
 - **Two connections to X11.** `winit` has the windows. The other one, with a thread, has
   what `winit` cannot do and the surfaces, which have to work while its loop is held up.
 - **Start.** The platform layer of `krate-script` is bytecode that its build script makes, and

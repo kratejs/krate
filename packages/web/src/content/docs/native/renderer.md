@@ -98,6 +98,15 @@ what the build rendered shows first, and then the page hydrates.
   portal's (`xdg-desktop-portal`), and `unsupported` without one.
 - The clipboard with every format: text, HTML, images, files and formats of your
   own.
+- Screen readers: roles, names, states, live regions and text of the pages, the menu
+  bar, and the menus and dialogs the renderer draws, over AT-SPI on Linux, UI
+  Automation on Windows and the accessibility API of macOS. Checked with a client of
+  AT-SPI and against the tree of Chromium; no screen reader has been tried, and the
+  Windows and macOS sides have not run yet.
+- Input methods in `input` and `textarea`: the text is underlined while it is
+  composed, and the page hears the events in the order of Chromium. Dead keys and
+  compose sequences. On Linux the method of the X server (XIM), which IBus and
+  fcitx offer.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
 - On Windows also the badge and progress in the taskbar, thumbnail buttons, the
@@ -125,7 +134,8 @@ web inspector, camera, microphone, screen capture and location.
 - Transparent windows, backdrops of Windows, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay,
   which need a shadow DOM.
-- Input methods on Linux, and Wayland: windows go through XWayland.
+- Wayland: windows go through XWayland.
+- Typing in an element with `contenteditable`.
 - On Linux the packages of `krate native package` name the libraries of the webview as
   what they depend on.
 - Checks of the build: an app that uses an unsupported area learns it when the call
@@ -133,6 +143,9 @@ web inspector, camera, microphone, screen capture and location.
 
 ## Known defects
 
+- Screen readers on Linux read a line with a link in it in pieces, and have no
+  commands for the cells of a table. AccessKit, which brings the tree to the
+  system, has neither yet.
 - The page gets no HTML drop event, and there is no drag and drop inside a page.
 - A box with `position: fixed` and no `z-index` paints over a later sticky or
   relative box where the two overlap, instead of under it.

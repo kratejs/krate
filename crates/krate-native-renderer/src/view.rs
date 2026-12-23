@@ -80,6 +80,15 @@ impl View {
         self.settle();
     }
 
+    /// Looks at the page now, unless it is busy. What it asks for because of that
+    /// is done with the next task.
+    pub fn now<R>(&self, look: impl FnOnce(&mut Page) -> R) -> Option<R> {
+        self.page
+            .try_borrow_mut()
+            .ok()
+            .map(|mut page| look(&mut page))
+    }
+
     /// Runs what waits for the page, and does what the page asks for after each.
     /// Whoever has the page now does this when it is done.
     pub fn settle(self: &Rc<Self>) {
@@ -123,17 +132,6 @@ impl View {
                     w.show_cursor();
                 }
             }
-            Ask::TextInput(caret) => {
-                if let Some(w) = window {
-                    let (area, scale) = (self.area.get(), w.os.scale());
-                    let place = |[x, y, width, height]: [f32; 4]| {
-                        let on = |v: f32| f64::from(v) * scale;
-                        let (left, top) = (f64::from(area.x), f64::from(area.y + w.top()));
-                        [left + on(x), top + on(y), on(width), on(height)]
-                    };
-                    w.os.text_input(caret.map(place));
-                }
-            }
             Ask::Loaded => {
                 self.fresh.set(Some(Instant::now() + FIRST_PICTURE));
                 native::trim_soon(self.id);
@@ -141,6 +139,11 @@ impl View {
             }
             Ask::Load(number, url) => native::load(self, number, url),
             Ask::Leave(url) => core.navigation_blocked(self.id, url),
+            Ask::Recompose => {
+                if let Some(w) = window {
+                    w.recompose();
+                }
+            }
             Ask::Close => core.page_closed(self.id),
             Ask::Select(select) => popup::open_select(self, select),
             Ask::Context(target, x, y) => popup::open_context(self, target, x, y),

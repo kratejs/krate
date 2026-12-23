@@ -22,7 +22,7 @@ fn a_page_hears_the_pointer_and_the_keys() {
         let asked = |s: &Stage| s.windows()[0].log.borrow().iter().any(|l| l == "text input");
         assert!(!asked(s), "no text field had the focus yet");
         s.click(w, s.middle(v, "#i"), Button::Main);
-        assert!(asked(s));
+        s.until("a caret", || asked(s));
         for key in ["h", "i"] {
             s.key(w, key, 0);
         }

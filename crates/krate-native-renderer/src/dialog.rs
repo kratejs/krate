@@ -13,14 +13,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use krate_doc::{MOD_SHIFT, Scheme};
+use krate_doc::ax::Action as Asked;
+use krate_doc::{MOD_SHIFT, NodeId, Scheme};
 use krate_native_platform::dialog::{Answer, MessageDialog, MessageKind, Pressed};
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{ViewRef, WindowRef};
 
+use crate::access::Shown;
 use crate::input::Win;
 use crate::native::{Events, core, run_jobs};
-use crate::popup::{Sheet, entry_at, entry_rects, esc, load, palette, set_class, work_area};
+use crate::popup::{
+    Sheet, entry_at, entry_of, entry_rects, esc, load, palette, set_class, work_area,
+};
 use crate::window::{SurfaceEvent, SurfaceKind};
 
 /// In pixels of a page.
@@ -90,25 +94,26 @@ body{{font:13px/18px system-ui,sans-serif;color:{fg}}}\
 .btns{{display:flex;justify-content:flex-end;margin-top:16px}}\
 .b{{margin-left:8px;min-width:72px;box-sizing:border-box;padding:5px 14px;text-align:center;border:1px solid {border};border-radius:5px;background:{hover}}}\
 .on{{border-color:{accent};outline:2px solid {accent};outline-offset:-1px}}\
-</style></head><body><div id=\"m\" role=\"alertdialog\" aria-label=\"",
+</style></head><body><div id=\"m\" role=\"alertdialog\" aria-modal=\"true\" aria-describedby=\"msg det\" aria-label=\"",
         bg = p.bg,
         fg = p.fg,
         border = p.border,
         hover = p.hover,
     );
-    esc(spec.title, &mut out);
+    let named = !spec.title.is_empty();
+    esc(if named { spec.title } else { spec.message }, &mut out);
     out.push_str("\"><div class=\"row\"><div class=\"icon\" aria-hidden=\"true\">");
     out.push_str(glyph);
-    out.push_str("</div><div class=\"txt\"><div class=\"msg\">");
+    out.push_str("</div><div class=\"txt\"><div id=\"msg\" class=\"msg\">");
     esc(spec.message, &mut out);
     out.push_str("</div>");
     if !spec.detail.is_empty() {
-        out.push_str("<div class=\"det\">");
+        out.push_str("<div id=\"det\" class=\"det\">");
         esc(spec.detail, &mut out);
         out.push_str("</div>");
     }
     if let Some(text) = &spec.prompt {
-        out.push_str("<input id=\"in\" type=\"text\" value=\"");
+        out.push_str("<input id=\"in\" type=\"text\" aria-labelledby=\"msg\" value=\"");
         esc(text, &mut out);
         out.push_str("\">");
     }
@@ -274,6 +279,7 @@ pub fn of_page(view: ViewRef, kind: u8, message: &str, text: &str) -> Option<(bo
                 ..
             })) => break answer,
             Some(None) if !app.native.ended.get() => {
+                window.speak();
                 toolkit.wait(&Events, STEP);
                 run_jobs(&app);
             }
@@ -342,9 +348,15 @@ impl Dialog {
 
 /// Input for a surface. True when it was that of a dialog.
 pub fn surface_event(surface: u64, event: &SurfaceEvent) -> bool {
+    answer(surface, |dialog| dialog.input(event))
+}
+
+/// Does something with a dialog and ends it when that answers it. True when there
+/// is one.
+fn answer(surface: u64, how: impl FnOnce(&mut Dialog) -> Option<Pressed>) -> bool {
     let answered = with_all(|all| {
         let at = all.iter().position(|d| d.sheet.os.id() == surface)?;
-        let Some(pressed) = all[at].input(event) else {
+        let Some(pressed) = how(&mut all[at]) else {
             return Some(None);
         };
         let text = all[at].text();
@@ -363,6 +375,48 @@ pub fn surface_event(surface: u64, event: &SurfaceEvent) -> bool {
         return true;
     }
     answered.is_some()
+}
+
+/// The open dialogs of a window with the numbers of their surfaces.
+pub fn shown(window: WindowRef, look: &mut dyn FnMut(u64, Shown<'_>)) {
+    let corner = core().and_then(|c| c.native.window(window)?.os.origin());
+    with_all(|all| {
+        for dialog in all.iter_mut().filter(|d| d.window == Some(window)) {
+            let doc = &dialog.sheet.doc;
+            let button = doc.select(&format!("#i{}", dialog.focus));
+            let focus = doc.select("#in").or(button);
+            let number = dialog.sheet.os.id();
+            look(
+                number,
+                dialog
+                    .sheet
+                    .shown(corner.unwrap_or_default(), number, focus),
+            );
+        }
+    });
+}
+
+/// What a screen reader asks for something in a dialog.
+pub fn action(surface: u64, node: NodeId, action: &Asked) {
+    let pressed = with_all(|all| {
+        let dialog = all.iter_mut().find(|d| d.sheet.os.id() == surface)?;
+        let button = entry_of(&dialog.sheet.doc, dialog.count, node);
+        match (action, button) {
+            (Asked::Press, Some(button)) => return Some(button),
+            (Asked::Focus, Some(button)) => dialog.set_focus(button),
+            (Asked::SetValue(text), None) if dialog.prompt => {
+                if let Some(field) = dialog.sheet.doc.select("#in") {
+                    krate_doc::dom::set_value(dialog.sheet.doc.inner_mut(), field, text);
+                    dialog.sheet.paint();
+                }
+            }
+            _ => {}
+        }
+        None
+    });
+    if let Some(button) = pressed {
+        answer(surface, |_| Some(Some(button)));
+    }
 }
 
 /// Whether a window has an open dialog and takes no input.

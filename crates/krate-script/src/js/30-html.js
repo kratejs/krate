@@ -1202,6 +1202,7 @@ class HTMLInputElement extends HTMLElement {
   }
   set indeterminate(v) {
     stateOf(this).indeterminate = !!v;
+    n.setIndeterminate(this[kId], v ? 1 : 0);
   }
   get valueAsNumber() {
     const t = this.type;
@@ -1664,11 +1665,13 @@ function fireClick(target, ev, checkpoint) {
       const wasInd = s.indeterminate;
       s.dirtyChecked = true;
       s.indeterminate = false;
+      if (wasInd) n.setIndeterminate(act[kId], 0);
       n.setChecked(act[kId], was ? 0 : 1);
       undo = () => {
         n.setChecked(act[kId], was ? 1 : 0);
         s.dirtyChecked = wasDirty;
         s.indeterminate = wasInd;
+        if (wasInd) n.setIndeterminate(act[kId], 1);
       };
     } else if (t === 'radio') {
       const was = act.checked;
@@ -1957,6 +1960,9 @@ function runEvent(target, ev, checkpoint) {
 // The key that is down, for the input events it causes.
 let keyDown = null;
 
+// The field an input method composes text in.
+let composition = null;
+
 const MOUSE_KIND = 1;
 const KEY_KIND = 2;
 const INPUT_KIND = 3;
@@ -2026,6 +2032,9 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         key: text,
         code,
         location: keyLocation(code),
+        isComposing: composition !== null,
+        // What the input method took for itself is not that key.
+        ...(type === 'keydown' && composition !== null ? { keyCode: 229 } : undefined),
         repeat: (flags & 4) !== 0,
         shiftKey: (mods & 1) !== 0,
         ctrlKey: (mods & 2) !== 0,

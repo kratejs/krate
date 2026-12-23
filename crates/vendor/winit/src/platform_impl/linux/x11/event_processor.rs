@@ -21,16 +21,16 @@ use xkbcommon_dl::xkb_mod_mask_t;
 
 use crate::dpi::{PhysicalPosition, PhysicalSize};
 use crate::event::{
-    DeviceEvent, ElementState, Event, Ime, InnerSizeWriter, MouseButton, MouseScrollDelta,
+    DeviceEvent, ElementState, Event, Ime, InnerSizeWriter, KeyEvent, MouseButton, MouseScrollDelta,
     RawKeyEvent, Touch, TouchPhase, WindowEvent,
 };
 use crate::event_loop::ActiveEventLoop as RootAEL;
-use crate::keyboard::ModifiersState;
+use crate::keyboard::{Key, KeyLocation, ModifiersState, NamedKey};
 use crate::platform_impl::common::xkb::{self, XkbState};
 use crate::platform_impl::platform::common::xkb::Context;
 use crate::platform_impl::platform::x11::ime::{ImeEvent, ImeEventReceiver, ImeRequest};
 use crate::platform_impl::platform::x11::ActiveEventLoop;
-use crate::platform_impl::platform::ActiveEventLoop as PlatformActiveEventLoop;
+use crate::platform_impl::platform::{ActiveEventLoop as PlatformActiveEventLoop, KeyEventExtra};
 use crate::platform_impl::x11::atoms::*;
 use crate::platform_impl::x11::util::cookie::GenericEventCookie;
 use crate::platform_impl::x11::{
@@ -72,6 +72,9 @@ pub struct EventProcessor {
     pub xfiltered_modifiers: VecDeque<u8>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
+    /// Krate patch: a key press the input method took, until it is known what it
+    /// made of it. See `tell_taken_key`.
+    pub taken_key: Option<(xproto::Window, u8)>,
 }
 
 impl EventProcessor {
@@ -102,6 +105,9 @@ impl EventProcessor {
 
         // Drain IME events.
         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
+            if matches!(event, ImeEvent::Update(..)) {
+                self.tell_taken_key(false, &mut callback);
+            }
             let window_id = mkwid(window as xproto::Window);
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
@@ -109,7 +115,10 @@ impl EventProcessor {
                     self.is_composing = true;
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
-                ImeEvent::Update(text, position) if self.is_composing => {
+                // Krate patch: a method that composes on after a result does not say again
+                // that it starts, and one that has nothing left need not say that it ended.
+                ImeEvent::Update(text, position) => {
+                    self.is_composing = !text.is_empty();
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -121,11 +130,54 @@ impl EventProcessor {
                     self.is_composing = false;
                     WindowEvent::Ime(Ime::Disabled)
                 },
-                _ => continue,
             };
 
             callback(&self.target, Event::WindowEvent { window_id, event });
         }
+    }
+
+    /// Krate patch: tells of a key press that the input method took for itself, as the
+    /// key `Process`. It may still give a key back that means nothing to it, so this
+    /// waits until something is composed or the key is released. A dead key that nothing
+    /// was made of yet (`alone`) is told as such. The press counts as synthetic, unlike
+    /// one that means itself.
+    fn tell_taken_key<T: 'static, F>(&mut self, alone: bool, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let Some((window, keycode)) = self.taken_key.take() else {
+            return;
+        };
+        // The state of the compose sequences has to hear all of the keys.
+        let mut keys = self.xkb_context.key_context();
+        let key = keys.as_mut().map(|keys| {
+            keys.process_key_event(keycode.into(), ElementState::Pressed, false).logical_key
+        });
+        let key = match key {
+            Some(Key::Dead(mark)) if alone => Key::Dead(mark),
+            _ => Key::Named(NamedKey::Process),
+        };
+        let event = KeyEvent {
+            physical_key: xkb::raw_keycode_to_physicalkey(keycode.into()),
+            logical_key: key.clone(),
+            text: None,
+            location: KeyLocation::Standard,
+            state: ElementState::Pressed,
+            repeat: false,
+            platform_specific: KeyEventExtra {
+                text_with_all_modifiers: None,
+                key_without_modifiers: key,
+            },
+        };
+        let event = Event::WindowEvent {
+            window_id: mkwid(window),
+            event: WindowEvent::KeyboardInput {
+                device_id: mkdid(util::VIRTUAL_CORE_KEYBOARD),
+                event,
+                is_synthetic: true,
+            },
+        };
+        callback(&self.target, event);
     }
 
     /// XFilterEvent tells us when an event has been discarded by the input method.
@@ -161,16 +213,21 @@ impl EventProcessor {
                 .and_then(|ime| window.map(|window| ime.borrow().is_ime_allowed(window)))
                 .unwrap_or(false);
 
+            // Krate patch: Xlib makes the press that ends a compose sequence into one of the
+            // key 0, which carries the result.
+            let pressed: &XKeyEvent = xev.as_ref();
+            let pressed = pressed.keycode as u8;
             let filtered = forward_to_ime && self.filter_event(xev);
             if filtered {
-                let xev: &XKeyEvent = xev.as_ref();
-                if self.xmodmap.is_modifier(xev.keycode as u8) {
+                if self.xmodmap.is_modifier(pressed) {
                     // Don't grow the buffer past the `MAX_MOD_REPLAY_LEN`. This could happen
                     // when the modifiers are consumed entirely.
                     if self.xfiltered_modifiers.len() == MAX_MOD_REPLAY_LEN {
                         self.xfiltered_modifiers.pop_back();
                     }
-                    self.xfiltered_modifiers.push_front(xev.keycode as u8);
+                    self.xfiltered_modifiers.push_front(pressed);
+                } else if event_type == xlib::KeyPress && pressed != 0 {
+                    self.taken_key = self.active_window.map(|w| (w, pressed));
                 }
             }
 
@@ -916,6 +973,15 @@ impl EventProcessor {
 
         let keycode = xev.keycode as _;
 
+        // Krate patch: the input method gave the key back, or is done with it.
+        if self.taken_key.is_some_and(|(_, taken)| u32::from(taken) == xev.keycode) {
+            if state == ElementState::Pressed {
+                self.taken_key = None;
+            } else {
+                self.tell_taken_key(true, &mut callback);
+            }
+        }
+
         // Update state to track key repeats and determine whether this key was a repeat.
         //
         // Note, when a key is held before focusing on this window the first
@@ -996,6 +1062,7 @@ impl EventProcessor {
         {
             let written = wt.xconn.lookup_utf8(ic, xev);
             if !written.is_empty() {
+                self.tell_taken_key(false, &mut callback);
                 let event = Event::WindowEvent {
                     window_id,
                     event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),

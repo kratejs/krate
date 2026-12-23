@@ -41,6 +41,7 @@ impl ActivationHandler for Later {
 
 pub struct Accessible {
     adapter: RefCell<Adapter>,
+    waiting: RefCell<VecDeque<Access>>,
     asked: Asked,
     listens: Cell<bool>,
 }
@@ -52,6 +53,7 @@ impl Accessible {
         let asked = Asked::default();
         Self {
             adapter: RefCell::new(Adapter::new(w, false, Asks(asked.clone()))),
+            waiting: RefCell::default(),
             asked,
             listens: Cell::new(false),
         }
@@ -79,17 +81,25 @@ impl Accessible {
 
     /// The tree or what changed in it.
     pub fn update(&self, access: Access) {
-        let events = {
-            let Ok(mut adapter) = self.adapter.try_borrow_mut() else {
-                return;
+        // Each one builds on the one before, so that none may be lost: what comes
+        // while the adapter is at work follows with the next.
+        self.waiting.borrow_mut().push_back(access);
+        loop {
+            let events = {
+                let Ok(mut adapter) = self.adapter.try_borrow_mut() else {
+                    return;
+                };
+                let Some(next) = self.waiting.borrow_mut().pop_front() else {
+                    return;
+                };
+                let Access { update, focused } = next;
+                let first = adapter.update_if_active(|| update);
+                [first, adapter.update_window_focus_state(focused)]
             };
-            let Access { update, focused } = access;
-            let first = adapter.update_if_active(|| update);
-            [first, adapter.update_window_focus_state(focused)]
-        };
-        // These call UI Automation too.
-        for events in events.into_iter().flatten() {
-            events.raise();
+            // These call UI Automation too.
+            for events in events.into_iter().flatten() {
+                events.raise();
+            }
         }
     }
 

@@ -1557,6 +1557,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.redraw();
         set_checked(&s, nid(id), checked != 0)
     });
+    def!("setIndeterminate", |s, id: f64, on: i32| {
+        s.redraw();
+        krate_doc::dom::set_indeterminate(s.doc(), nid(id), on != 0)
+    });
     def!("selected", |s, id: f64| -> Option<i32> {
         krate_doc::select::option_state(s.doc(), nid(id)).map(|c| c as i32)
     });

@@ -17,7 +17,9 @@
 //! async runtime of the shell and wake the main thread when a part of an answer
 //! is there.
 
+mod access;
 mod dialog;
+mod ime;
 mod input;
 mod menu;
 mod native;

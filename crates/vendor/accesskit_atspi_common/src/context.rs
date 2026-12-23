@@ -6,7 +6,7 @@
 use accesskit::{ActionHandler, ActionRequest};
 use accesskit_consumer::Tree;
 use std::fmt::{Debug, Formatter};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::WindowBounds;
 
@@ -95,10 +95,19 @@ pub struct AppContext {
     pub(crate) adapters: Vec<(usize, Arc<Context>)>,
 }
 
+/// Krate patch: see `set_app_name`.
+static APP_NAME: OnceLock<String> = OnceLock::new();
+
+/// Krate patch: what the application is called on the bus, instead of the name of its
+/// executable, which may be the same for many. Only the first call counts, before any adapter.
+pub fn set_app_name(name: String) {
+    let _ = APP_NAME.set(name);
+}
+
 impl AppContext {
     pub fn new(name: Option<String>) -> Arc<RwLock<Self>> {
         Arc::new(RwLock::new(Self {
-            name,
+            name: APP_NAME.get().cloned().or(name),
             toolkit_name: None,
             toolkit_version: None,
             id: None,

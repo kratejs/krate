@@ -9,8 +9,8 @@
 // found in the LICENSE.chromium file.
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Live, NodeId, Orientation, Point, Rect, Role,
-    Toggled, TreeId,
+    Action, ActionData, ActionRequest, Affine, AriaCurrent, AutoComplete, HasPopup, Invalid, Live,
+    NodeId, Orientation, Point, Rect, Role, SortDirection, Toggled, TreeId,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeState};
 use atspi_common::{
@@ -31,6 +31,28 @@ use crate::{
     text_attributes::ATTRIBUTE_GETTERS,
     util::*,
 };
+
+/// Krate patch: the role of ARIA behind roles of AT-SPI that stand for several.
+fn xml_role(role: Role) -> Option<&'static str> {
+    Some(match role {
+        Role::Alert => "alert",
+        Role::AlertDialog => "alertdialog",
+        Role::Banner => "banner",
+        Role::Complementary => "complementary",
+        Role::ContentInfo => "contentinfo",
+        Role::Feed => "feed",
+        Role::Figure => "figure",
+        Role::Form => "form",
+        Role::Main => "main",
+        Role::Navigation => "navigation",
+        Role::Region => "region",
+        Role::Search => "search",
+        Role::Status => "status",
+        Role::Switch => "switch",
+        Role::TabPanel => "tabpanel",
+        _ => return None,
+    })
+}
 
 pub(crate) struct NodeWrapper<'a>(pub(crate) &'a NodeRef<'a>);
 
@@ -358,6 +380,20 @@ impl NodeWrapper<'_> {
             });
         }
 
+        // Krate patch: states of ARIA that were left out.
+        if let Some(expanded) = state.data().is_expanded() {
+            atspi_state.insert(State::Expandable);
+            if expanded {
+                atspi_state.insert(State::Expanded);
+            }
+        }
+        if state.has_popup().is_some() {
+            atspi_state.insert(State::HasPopup);
+        }
+        if state.data().invalid().is_some() {
+            atspi_state.insert(State::InvalidEntry);
+        }
+
         // Special case for indeterminate progressbar.
         if state.role() == Role::ProgressIndicator && state.numeric_value().is_none() {
             atspi_state.insert(State::Indeterminate);
@@ -434,8 +470,117 @@ impl NodeWrapper<'_> {
         if let Some(role_description) = self.braille_role_description() {
             attributes.insert("brailleroledescription", role_description.to_string());
         }
+        self.aria_attributes(&mut attributes);
 
         attributes
+    }
+
+    /// Krate patch: what Core-AAM exposes as object attributes and AT-SPI has no other
+    /// place for. Orca reads heading levels, kinds of landmarks and more from here.
+    fn aria_attributes(&self, attributes: &mut HashMap<&'static str, String>) {
+        let node = self.0;
+        let data = node.data();
+        if let Some(role) = xml_role(node.role()) {
+            attributes.insert("xml-roles", role.to_string());
+        }
+        // These count from 1 in ARIA.
+        for (name, value) in [
+            ("level", data.level()),
+            ("rowindex", data.row_index()),
+            ("colindex", data.column_index()),
+        ] {
+            if let Some(value) = value {
+                attributes.insert(name, (value + 1).to_string());
+            }
+        }
+        for (name, value) in [
+            ("rowcount", data.row_count()),
+            ("colcount", data.column_count()),
+            ("rowspan", data.row_span()),
+            ("colspan", data.column_span()),
+        ] {
+            if let Some(value) = value {
+                attributes.insert(name, value.to_string());
+            }
+        }
+        for (name, value) in [
+            ("roledescription", data.role_description()),
+            ("keyshortcuts", data.keyboard_shortcut()),
+        ] {
+            if let Some(value) = value {
+                attributes.insert(name, value.to_string());
+            }
+        }
+        if data.is_live_atomic() {
+            attributes.insert("atomic", "true".into());
+        }
+        let words = [
+            (
+                "live",
+                data.live().map(|live| match live {
+                    Live::Off => "off",
+                    Live::Polite => "polite",
+                    Live::Assertive => "assertive",
+                }),
+            ),
+            (
+                "current",
+                node.aria_current().map(|current| match current {
+                    AriaCurrent::False => "false",
+                    AriaCurrent::True => "true",
+                    AriaCurrent::Page => "page",
+                    AriaCurrent::Step => "step",
+                    AriaCurrent::Location => "location",
+                    AriaCurrent::Date => "date",
+                    AriaCurrent::Time => "time",
+                }),
+            ),
+            (
+                "haspopup",
+                node.has_popup().map(|popup| match popup {
+                    HasPopup::Menu => "menu",
+                    HasPopup::Listbox => "listbox",
+                    HasPopup::Tree => "tree",
+                    HasPopup::Grid => "grid",
+                    HasPopup::Dialog => "dialog",
+                }),
+            ),
+            (
+                "invalid",
+                data.invalid().map(|invalid| match invalid {
+                    Invalid::True => "true",
+                    Invalid::Grammar => "grammar",
+                    Invalid::Spelling => "spelling",
+                }),
+            ),
+            (
+                "sort",
+                data.sort_direction().map(|sort| match sort {
+                    SortDirection::Ascending => "ascending",
+                    SortDirection::Descending => "descending",
+                    SortDirection::Other => "other",
+                }),
+            ),
+            (
+                "autocomplete",
+                data.auto_complete().map(|complete| match complete {
+                    AutoComplete::Inline => "inline",
+                    AutoComplete::List => "list",
+                    AutoComplete::Both => "both",
+                }),
+            ),
+        ];
+        for (name, value) in words {
+            if let Some(value) = value {
+                attributes.insert(name, value.to_string());
+            }
+        }
+        // The value of a slider or a meter in words.
+        if data.numeric_value().is_some() {
+            if let Some(text) = data.value() {
+                attributes.insert("valuetext", text.to_string());
+            }
+        }
     }
 
     fn is_root(&self) -> bool {
@@ -979,10 +1124,35 @@ impl PlatformNode {
                 .controls()
                 .filter(|controlled| filter(controlled) == FilterResult::Include)
                 .map(|controlled| controlled.id())
-                .map(f)
+                .map(&f)
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
+            }
+            // Krate patch: the other relations of Core-AAM.
+            let (_, tree) = node.locate();
+            let data = node.data();
+            for (kind, ids) in [
+                (RelationType::LabelledBy, data.labelled_by()),
+                (RelationType::DescribedBy, data.described_by()),
+                (RelationType::Details, data.details()),
+                (RelationType::FlowsTo, data.flow_to()),
+                (RelationType::ErrorMessage, data.error_message().as_slice()),
+            ] {
+                let found: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| node.tree_state.node_by_tree_local_id(*id, tree))
+                    // What only holds something is not told, but what is in it is.
+                    .filter_map(|other| match filter(&other) {
+                        FilterResult::Include => Some(other),
+                        FilterResult::ExcludeNode => other.filtered_children(&filter).next(),
+                        FilterResult::ExcludeSubtree => None,
+                    })
+                    .map(|other| f(other.id()))
+                    .collect();
+                if !found.is_empty() {
+                    relations.insert(kind, found);
+                }
             }
             Ok(relations)
         })

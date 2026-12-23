@@ -126,6 +126,10 @@ impl Renderer {
         self.windows.borrow().values().next().cloned()
     }
 
+    fn all_windows(&self) -> Vec<Rc<Win>> {
+        self.windows.borrow().values().cloned().collect()
+    }
+
     fn all_views(&self) -> Vec<Rc<View>> {
         self.views.borrow().values().cloned().collect()
     }
@@ -300,6 +304,7 @@ impl Native for Renderer {
             os.set_tabbing(tabbing.0, tabbing.1);
         }
         let window = Win::new(id, os, o.offscreen, o.resizable);
+        window.title.replace(o.title.clone());
         self.windows.borrow_mut().insert(id, window.clone());
         Ok(window)
     }
@@ -349,6 +354,9 @@ impl Native for Renderer {
     fn command(&self, window: &Rc<Win>, command: &WindowCommand) {
         if matches!(command, WindowCommand::Hide | WindowCommand::Minimize) {
             popup::dismiss_in(window.id);
+        }
+        if let WindowCommand::SetTitle(title) = command {
+            window.title.replace(title.clone());
         }
         window.os.command(command);
     }
@@ -659,6 +667,9 @@ impl App for Events {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+        }
+        for window in core.native.all_windows() {
+            next = [next, window.speak()].into_iter().flatten().min();
         }
         next
     }

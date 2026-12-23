@@ -9,6 +9,7 @@ use krate_native_platform::backend::Client;
 use krate_native_platform::layout::{Axis, Rect};
 use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
 
+use crate::access::Speaker;
 use crate::dialog;
 use crate::native::core;
 use crate::popup::{self, Bar};
@@ -40,6 +41,13 @@ pub struct Win {
     dragging: Cell<bool>,
     /// In the pixels of the device.
     pointer: Cell<(f64, f64)>,
+    pub title: RefCell<String>,
+    /// The caret the window was told last.
+    caret: Cell<Option<[f64; 4]>>,
+    /// It has the focus of the system.
+    pub active: Cell<bool>,
+    /// While an assistive technology listens.
+    pub speaker: RefCell<Option<Speaker>>,
 }
 
 enum Target {
@@ -66,6 +74,10 @@ impl Win {
             over_divider: Cell::default(),
             dragging: Cell::new(false),
             pointer: Cell::default(),
+            title: RefCell::default(),
+            caret: Cell::default(),
+            active: Cell::new(false),
+            speaker: RefCell::default(),
         })
     }
 
@@ -115,7 +127,7 @@ impl Win {
     }
 
     /// The page that gets the keys: the one that has them, or the first.
-    fn focused(&self) -> Option<Rc<View>> {
+    pub fn focused(&self) -> Option<Rc<View>> {
         let has = self.focus.get().and_then(|id| self.view(id));
         has.or_else(|| self.views.borrow().first().cloned())
     }
@@ -320,6 +332,7 @@ impl Win {
             WindowEvent::CloseRequested => core.close_requested(self.id),
             WindowEvent::Gone => core.native.forget_window(self.id),
             WindowEvent::Focus(on) => {
+                self.active.set(on);
                 if !on {
                     popup::dismiss_in(self.id);
                 }
@@ -348,11 +361,24 @@ impl Win {
                     view.with(move |p| p.key_release(&press));
                 }
             }
-            WindowEvent::Access(_) | WindowEvent::AccessAction(_) => {}
             WindowEvent::PressLost => self.press_lost(),
             WindowEvent::Thumb(slot) => core.thumb_clicked(self.id, slot),
             WindowEvent::SheetEnded => core.sheet_ended(self.id),
             WindowEvent::NewTab => core.new_tab(self.id),
+            WindowEvent::Access(on) => {
+                self.speaker.replace(on.then(Speaker::new));
+                self.speak();
+            }
+            WindowEvent::AccessAction(request) => {
+                let asked = self
+                    .speaker
+                    .borrow()
+                    .as_ref()
+                    .and_then(|s| s.asked(&request));
+                if let Some(asked) = asked {
+                    asked.act(self);
+                }
+            }
             _ if blocked => {}
             WindowEvent::Down { button, mods } => self.down(button, mods),
             WindowEvent::History(by) => {
@@ -428,6 +454,48 @@ impl Win {
         }
     }
 
+    /// Makes the input method forget what it composed.
+    pub fn recompose(&self) {
+        if self.caret.take().is_some() {
+            self.os.text_input(None);
+            self.os.redraw();
+        }
+    }
+
+    /// Tells the window where the caret is, when that changed.
+    fn place_caret(&self) {
+        let view = self.focused().filter(|_| !dialog::blocks(self.id));
+        let caret = view.and_then(|view| {
+            let (area, scale) = (view.area.get(), self.os.scale());
+            // A page that is busy keeps its caret.
+            let Some(at) = view.now(|p| p.caret()) else {
+                return self.caret.get();
+            };
+            let [x, y, width, height] = at?.map(f64::from);
+            Some([
+                f64::from(area.x) + x * scale,
+                f64::from(area.y + self.top()) + y * scale,
+                width * scale,
+                height * scale,
+            ])
+        });
+        if self.caret.replace(caret) != caret {
+            self.os.text_input(caret);
+        }
+    }
+
+    /// Tells an assistive technology what changed. The result is when to do so
+    /// again, when that is known.
+    pub fn speak(&self) -> Option<Instant> {
+        let mut speaker = self.speaker.try_borrow_mut().ok()?;
+        let speaker = speaker.as_mut()?;
+        if let Some(later) = speaker.wait() {
+            return Some(later);
+        }
+        speaker.speak(self);
+        speaker.due()
+    }
+
     fn paint(&self) {
         let top = self.top();
         let mut parts = Vec::new();
@@ -459,5 +527,6 @@ impl Win {
             (false, false) => 0x00ff_ffff,
         };
         self.os.present(&Scene { empty, parts });
+        self.place_caret();
     }
 }

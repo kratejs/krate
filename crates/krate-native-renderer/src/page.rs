@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use krate_doc::ax::{Action, Target};
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
@@ -16,9 +17,10 @@ use krate_native_platform::menu::PageCommand;
 use krate_native_platform::page::{MAX_ZOOM, MIN_ZOOM, ZoomKey};
 use krate_native_platform::{Error, Queried, Result};
 
+use crate::ime::{Composer, Tell};
 use crate::net::{Loaded, PageNet, Wish, inside};
-use crate::window::Ime;
 use crate::script::{Embed, Evaluation, LocalStore, Navigation, Session};
+use crate::window::Ime;
 
 /// How far an arrow key scrolls.
 const LINE: f64 = 40.0;
@@ -36,9 +38,6 @@ fn wheel_step(length: u32) -> f64 {
 pub enum Ask {
     Redraw,
     Cursor(CursorIcon),
-    /// Where the caret of the text field with the focus is in the view, if there is
-    /// such a one.
-    TextInput(Option<[f32; 4]>),
     /// A document took the place of the one before.
     Loaded,
     /// Loads an address of the app, under this number.
@@ -46,6 +45,8 @@ pub enum Ask {
     /// An address outside of the app was asked for.
     Leave(String),
     Close,
+    /// An input method has to start over: the page ended what it composed.
+    Recompose,
     /// The list of a select.
     Select(NodeId),
     /// A context menu for an element, at a place in the view.
@@ -96,8 +97,9 @@ pub struct Page {
     /// What the last frame shows, when skipped ones are verified.
     shown: u64,
     asks: Vec<Ask>,
-    /// That of the text field with the focus, in the viewport.
-    caret: Option<[f32; 4]>,
+    composer: Composer,
+    /// Counts the documents.
+    document: u64,
     queries: Vec<(Evaluation, Asked)>,
 }
 
@@ -149,7 +151,8 @@ impl Page {
             dirty: true,
             shown: 0,
             asks: Vec::new(),
-            caret: None,
+            composer: Composer::default(),
+            document: 0,
             queries: Vec::new(),
         }
     }
@@ -258,6 +261,8 @@ impl Page {
 
     fn adopt(&mut self, doc: Doc, navigation: Option<&Navigation>) {
         self.leave();
+        self.document += 1;
+        self.composer = Composer::default();
         let doc = self.doc.insert(doc);
         self.since = Instant::now();
         self.script.loaded(doc, navigation);
@@ -493,6 +498,13 @@ impl Page {
 
     /// Notes what an event or a call did.
     fn after_input(&mut self) {
+        if self.composer.active() {
+            let mut lost = false;
+            self.compose(|composer, doc, tell| lost = composer.check(doc, tell));
+            if lost {
+                self.ask(Ask::Recompose);
+            }
+        }
         self.note_changes();
         // The scripts have work now, and it is not done under the event.
         self.net.wake();
@@ -516,18 +528,6 @@ impl Page {
         }
         if let Some(icon) = effects.cursor {
             self.ask(Ask::Cursor(icon));
-        }
-        if effects.ime_enabled.is_some() || effects.ime_area.is_some() {
-            if let Some(on) = effects.ime_enabled {
-                self.caret = on.then(|| self.caret.unwrap_or_default());
-            }
-            if let Some(caret) = &mut self.caret {
-                *caret = effects.ime_area.unwrap_or(*caret);
-            }
-            let k = self.zoom;
-            let caret = self.caret.map(|c| c.map(|v| v * k));
-            self.asks.retain(|a| !matches!(a, Ask::TextInput(_)));
-            self.ask(Ask::TextInput(caret));
         }
         for select in effects.select_changed {
             self.select_changed(select);
@@ -560,6 +560,7 @@ impl Page {
     }
 
     pub fn pointer_down(&mut self, x: f32, y: f32, button: Button, mods: u32) {
+        self.finish_composing();
         let (x, y) = (self.css(x), self.css(y));
         if let Some(doc) = &mut self.doc {
             doc.pointer_down(x, y, button, mods);
@@ -652,17 +653,6 @@ impl Page {
                 }
             }
             self.default_key(&press.key, press.mods);
-        }
-        self.after_input();
-    }
-
-    /// An input method composes in the text field with the focus.
-    pub fn ime(&mut self, ime: &Ime) {
-        if let Some(doc) = self.doc.as_mut().filter(|d| d.focus_takes_text()) {
-            match ime {
-                Ime::Preedit(text, marked) => doc.compose(text, *marked),
-                Ime::Commit(text) => doc.insert_text(text),
-            }
         }
         self.after_input();
     }
@@ -798,6 +788,73 @@ impl Page {
         };
         if let Some(doc) = &mut self.doc {
             doc.edit_command(what, text);
+        }
+        self.after_input();
+    }
+
+    // Input methods.
+
+    /// Where the caret is for an input method, in pixels of the window from the
+    /// corner of the view.
+    pub fn caret(&self) -> Option<[f32; 4]> {
+        let at = self.doc.as_ref()?.caret()?;
+        Some(at.map(|v| v * self.zoom))
+    }
+
+    pub fn ime(&mut self, ime: &Ime) {
+        self.compose(|composer, doc, tell| composer.ime(doc, ime, tell));
+        self.after_input();
+    }
+
+    /// Ends what is composed, as a click does.
+    fn finish_composing(&mut self) {
+        if self.composer.active() {
+            self.compose(Composer::finish);
+            self.ask(Ask::Recompose);
+        }
+    }
+
+    fn compose(&mut self, what: impl FnOnce(&mut Composer, &mut Doc, Tell<'_>)) {
+        let Some(doc) = &mut self.doc else { return };
+        let script = &mut self.script;
+        let mut tell = |doc: &mut Doc, field: NodeId, event: &'static str, data: &str| {
+            let stops = doc.tell_composition(field, event, data);
+            if !script.running() {
+                return stops;
+            }
+            let data = serde_json::Value::from(data);
+            let js = format!(
+                "globalThis[Symbol.for('krate.user')]?.compose({}, '{event}', {data})",
+                field.as_u64()
+            );
+            // Only this one can keep the text out.
+            let told = if event == "beforeinput" {
+                script.eval(doc, &js).map(|answer| answer == "1")
+            } else {
+                script.eval_detached(doc, &js).map(|()| false)
+            };
+            match told {
+                Ok(prevented) => stops || prevented,
+                Err(e) => {
+                    eprintln!("krate: the events of an input method: {e}");
+                    stops
+                }
+            }
+        };
+        what(&mut self.composer, doc, &mut tell);
+    }
+
+    // Assistive technologies.
+
+    /// The number of the document that is shown.
+    pub fn document(&self) -> u64 {
+        self.document
+    }
+
+    /// Does what a screen reader asks for something in the document.
+    pub fn act(&mut self, target: &Target, action: &Action) {
+        if let Some(doc) = &mut self.doc {
+            doc.act(target, action);
         }
         self.after_input();
     }

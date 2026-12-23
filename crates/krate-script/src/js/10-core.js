@@ -277,6 +277,8 @@ const KEY_CODES = {
   ArrowDown: 40,
   Delete: 46,
   Meta: 91,
+  Dead: 229,
+  Process: 229,
 };
 
 class KeyboardEvent extends UIEvent {

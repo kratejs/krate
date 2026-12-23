@@ -1,6 +1,6 @@
 //! One window.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,15 +11,19 @@ use krate_doc::{Button, CursorIcon, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, prof
 use krate_native_platform::chrome::Edge;
 use krate_native_platform::layout::Rect;
 use krate_native_platform::{Error, Result, WindowCommand, WindowRef, WindowState};
-use krate_native_renderer::window::{Mods, OsWindow, Scene, WindowEvent, WindowSpec};
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent as Raw};
+use krate_native_renderer::window::{Access, Ime, Mods, OsWindow, Scene, WindowEvent, WindowSpec};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{
+    ElementState, Ime as RawIme, MouseButton, MouseScrollDelta, WindowEvent as Raw,
+};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::x11::WindowAttributesExtX11;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, ResizeDirection, Window, WindowId};
 
+use super::access::Speech;
+use super::inbox::Inbox;
 use super::server::Server;
 use crate::blit::Painter;
 
@@ -63,6 +67,17 @@ pub struct SoftWindow {
     painted: Cell<Option<Instant>>,
     dropped: RefCell<Vec<PathBuf>>,
     takes_text: Cell<bool>,
+    /// The input method took back what it composed. Whether that is all or comes
+    /// before the result is known with its next word.
+    ended: Cell<bool>,
+    composing: Cell<bool>,
+    /// A dead key was pressed, and its accent is shown.
+    dead: Cell<Option<char>>,
+    waits: Cell<bool>,
+    id: WindowRef,
+    inbox: Arc<Inbox>,
+    /// From the first picture on, so that it does not hold that up.
+    speech: OnceCell<Speech>,
 }
 
 /// An image of 8 bits for each color. One of another kind is left out.
@@ -88,6 +103,7 @@ fn key_name(key: &Key) -> Option<String> {
     match key {
         Key::Character(c) => Some(c.to_string()),
         Key::Named(NamedKey::Space) => Some(" ".into()),
+        Key::Dead(_) => Some("Dead".into()),
         // The names are those of the DOM.
         Key::Named(named) => Some(format!("{named:?}")),
         _ => None,
@@ -121,6 +137,7 @@ impl SoftWindow {
     pub fn open(
         on: &ActiveEventLoop,
         server: &Arc<Server>,
+        inbox: &Arc<Inbox>,
         app_id: &str,
         id: WindowRef,
         spec: &WindowSpec<'_>,
@@ -165,6 +182,13 @@ impl SoftWindow {
             painted: Cell::default(),
             dropped: RefCell::default(),
             takes_text: Cell::default(),
+            ended: Cell::new(false),
+            composing: Cell::new(false),
+            dead: Cell::default(),
+            waits: Cell::new(false),
+            id,
+            inbox: inbox.clone(),
+            speech: OnceCell::new(),
         })
     }
 
@@ -193,6 +217,73 @@ impl SoftWindow {
         (!paths.is_empty()).then_some(paths)
     }
 
+    pub fn hears(&self, event: &WindowEvent) {
+        match event {
+            WindowEvent::Visible(on) => self.seen.set(*on),
+            WindowEvent::Access(true) => {
+                if let Some(speech) = self.speech.get() {
+                    speech.told();
+                    self.placed();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells a screen reader where the window is.
+    fn placed(&self) {
+        let Some(speech) = self.speech.get().filter(|s| s.listens()) else {
+            return;
+        };
+        let outer = self.server.outer(self.xid, 1.0);
+        let (x, y) = self.origin().unwrap_or_default();
+        let (width, height) = self.size();
+        let inner = Rect::new(x, y, width.cast_signed(), height.cast_signed());
+        speech.moved(outer, inner);
+    }
+
+    /// The accent of a dead key, shown until the next key tells what becomes of it.
+    pub fn take_dead(&self) -> Option<WindowEvent> {
+        let mark = self.dead.take()?;
+        self.ended.set(false);
+        self.waits.set(true);
+        self.composing.set(true);
+        let end = mark.len_utf8();
+        let mark = Ime::Preedit(mark.into(), Some((end, end)));
+        Some(WindowEvent::Ime(mark))
+    }
+
+    /// The composition that the input method ended without a result.
+    pub fn take_ended(&self) -> Option<WindowEvent> {
+        let ended = self.ended.replace(false) && self.composing.replace(false);
+        ended.then(|| WindowEvent::Ime(Ime::Preedit(String::new(), None)))
+    }
+
+    fn composed(&self, ime: RawIme) -> Option<WindowEvent> {
+        Some(WindowEvent::Ime(match ime {
+            RawIme::Preedit(text, _) if text.is_empty() => {
+                self.ended.set(true);
+                return None;
+            }
+            RawIme::Preedit(text, at) => {
+                self.ended.set(false);
+                self.composing.set(true);
+                Ime::Preedit(text, at)
+            }
+            RawIme::Commit(text) => {
+                self.waits.set(false);
+                self.ended.set(false);
+                self.composing.set(false);
+                Ime::Commit(text)
+            }
+            RawIme::Disabled => {
+                self.ended.set(true);
+                return None;
+            }
+            RawIme::Enabled => return None,
+        }))
+    }
+
     /// An event of `winit` in the words of the renderer.
     pub fn translate(&self, event: Raw) -> Option<WindowEvent> {
         let mods = self.mods.get();
@@ -205,7 +296,15 @@ impl SoftWindow {
                 self.redraw.set(true);
                 return None;
             }
-            Raw::Resized(_) => WindowEvent::Resized,
+            Raw::Resized(_) => {
+                self.placed();
+                WindowEvent::Resized
+            }
+            Raw::Moved(_) => {
+                self.placed();
+                return None;
+            }
+            Raw::Ime(ime) => return self.composed(ime),
             Raw::ScaleFactorChanged { scale_factor, .. } => {
                 self.server.set_scale(self.xid, scale_factor);
                 WindowEvent::Resized
@@ -251,6 +350,29 @@ impl SoftWindow {
                     dy,
                     lines,
                     mods,
+                }
+            }
+            // The input method has it, and a dead key waits for the next one.
+            Raw::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } if matches!(
+                event.logical_key,
+                Key::Dead(_) | Key::Named(NamedKey::Process)
+            ) =>
+            {
+                // Whatever waited is done with, unless the result follows at once.
+                if self.waits.replace(false) {
+                    self.ended.set(true);
+                }
+                if let Key::Dead(mark) = event.logical_key {
+                    self.dead.set(mark);
+                }
+                WindowEvent::KeyDown {
+                    key: "Process".into(),
+                    mods,
+                    repeat: false,
                 }
             }
             // The keys that are down when the window gets the focus were pressed
@@ -340,10 +462,21 @@ impl OsWindow for SoftWindow {
     }
 
     fn text_input(&self, caret: Option<[f64; 4]>) {
-        // The first call opens the input method. What it composes is not shown
-        // yet, so that it is not allowed to: keys come as they are.
-        if caret.is_some() && !self.takes_text.replace(true) {
-            self.window.set_ime_allowed(false);
+        // The first call opens the input method.
+        if self.takes_text.replace(caret.is_some()) != caret.is_some() {
+            self.window.set_ime_allowed(caret.is_some());
+        }
+        if let Some([x, y, width, height]) = caret {
+            // Input methods put their candidates under this place.
+            let at = PhysicalPosition::new(x, y + height);
+            let size = PhysicalSize::new(width, height);
+            self.window.set_ime_cursor_area(at, size);
+        }
+    }
+
+    fn access(&self, access: Access) {
+        if let Some(speech) = self.speech.get() {
+            speech.tell(access);
         }
     }
 
@@ -374,6 +507,10 @@ impl OsWindow for SoftWindow {
             buffer.present_with_damage(&damage)
         });
         profile::log_frame();
+        if !self.offscreen {
+            let speech = || Speech::new(self.inbox.clone(), self.id);
+            self.speech.get_or_init(speech);
+        }
         if let Err(e) = shown {
             eprintln!("krate: a window could not be drawn: {e}");
         }

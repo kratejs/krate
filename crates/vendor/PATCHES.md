@@ -823,8 +823,18 @@ its examples and tests. Used by `../krate-soft`.
 - A press that an input method keeps for itself was never told. It is now a press
   of the key `Process`, as browsers name it, before what the method made of it. A
   method can also hand a key back, which is told as before, so the press waits until
-  something is composed or the key is up.
+  something is composed or the key is up. A dead key that waits for the next one is
+  told as such, which the compose table inside Xlib does not do.
 - Upstreamable: perhaps.
+
+### W4. A composition that goes on after a result
+
+- What: `event_processor.rs` (`ImeEvent::Update`).
+- Text that was composed after a commit was dropped, because the method had not
+  said that it starts again. Hangul enters a syllable with the first letter of the
+  next, so that only every other one was shown while it was typed.
+- Checked with fcitx5 and its Hangul engine.
+- Upstreamable: yes.
 
 ## accesskit_atspi_common
 

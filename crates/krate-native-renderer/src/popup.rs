@@ -10,13 +10,14 @@
 //! on Escape, and when its window loses the focus, is resized or closes.
 //!
 //! The documents carry roles and labels (`role="menu"`, `menuitem`, `listbox`,
-//! `option`, `aria-disabled`, `aria-checked`), so that an accessibility tree can
-//! be made of them later.
+//! `option`, `aria-disabled`, `aria-checked`), of which the accessibility tree of
+//! the window is made (`crate::access`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use krate_doc::ax::Action as Asked;
 use krate_doc::tiles::Frame;
 use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, NodeId, Scheme, SelectModel};
 use krate_native_platform::layout::Rect;
@@ -25,6 +26,7 @@ use krate_native_platform::menu::{
 };
 use krate_native_platform::{Event, ViewRef, WindowRef};
 
+use crate::access::Shown;
 use crate::input::Win;
 use crate::menu::{
     Action, Item, accelerator_label, at_path, for_system, items as own_items, label, mark, nth,
@@ -62,6 +64,18 @@ impl Sheet {
     pub fn paint(&mut self) {
         self.doc.resolve();
         self.os.put(&self.doc.render_viewport());
+    }
+
+    /// For a screen reader, over a window whose content is at `corner`.
+    pub fn shown(&mut self, corner: (i32, i32), document: u64, focus: Option<NodeId>) -> Shown<'_> {
+        let pos = self.os.origin().unwrap_or(self.pos);
+        Shown {
+            document,
+            focus,
+            at: (f64::from(pos.0 - corner.0), f64::from(pos.1 - corner.1)),
+            scale: f64::from(self.scale),
+            doc: &mut self.doc,
+        }
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
@@ -286,6 +300,11 @@ fn menu_html(entries: &[Entry], list: bool, min_width: u32, scheme: Scheme) -> S
         if entry.kind == EntryKind::Submenu {
             html.push_str(" aria-haspopup=\"menu\"");
         }
+        if !entry.accelerator.is_empty() {
+            html.push_str(" aria-keyshortcuts=\"");
+            esc(&entry.accelerator, &mut html);
+            html.push('"');
+        }
         html.push_str("><span class=\"k\">");
         match entry.mark {
             Mark::Check(true) => html.push_str("<span class=\"c\"></span>"),
@@ -340,6 +359,26 @@ pub fn load(html: &str, viewport: (u32, u32), scale: f32, scheme: Scheme) -> Doc
     options.scheme = scheme;
     options.fonts = crate::page::fonts();
     Doc::load(html, &options)
+}
+
+fn next_number() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The element of an entry.
+fn entry_node(doc: &Doc, index: usize) -> Option<NodeId> {
+    doc.select(&format!("#i{index}"))
+}
+
+/// The entry an element is, or is in.
+pub fn entry_of(doc: &Doc, count: usize, node: NodeId) -> Option<usize> {
+    let inside = |of: NodeId| {
+        let up = |id: NodeId| doc.inner().get_node(id).and_then(|n| n.parent);
+        std::iter::successors(Some(node), |id| up(*id)).any(|id| id == of)
+    };
+    (0..count).find(|i| entry_node(doc, *i).is_some_and(inside))
 }
 
 /// The rectangles of the entries in the document, by their index.
@@ -603,6 +642,8 @@ struct Chain {
 /// The menu bar of a window, drawn above its views.
 pub struct Bar {
     doc: Doc,
+    /// Bars that take the place of one another have different ones.
+    number: u64,
     drawn: Option<Rc<Frame>>,
     items: Vec<Item>,
     entries: Vec<Entry>,
@@ -674,6 +715,18 @@ impl Bar {
         }
         self.active = to;
         self.drawn = None;
+    }
+
+    /// For a screen reader.
+    pub fn shown(&mut self) -> Shown<'_> {
+        let active = self.active.and_then(|i| entry_node(&self.doc, i));
+        Shown {
+            document: self.number,
+            focus: active,
+            at: (0.0, 0.0),
+            scale: f64::from(self.scale),
+            doc: &mut self.doc,
+        }
     }
 
     /// The entry at a place in the window.
@@ -1167,6 +1220,68 @@ pub fn surface_event(surface: u64, event: &SurfaceEvent) {
     finish(outcome);
 }
 
+/// The open menus and lists of a window with the numbers of their surfaces, the
+/// innermost last.
+pub fn shown(window: WindowRef, look: &mut dyn FnMut(u64, Shown<'_>)) {
+    with_state(|state| {
+        let chain = state.chain.as_mut().filter(|c| c.window.id == window);
+        let Some(chain) = chain else { return };
+        let corner = chain.window.os.origin().unwrap_or_default();
+        for level in &mut chain.levels {
+            let sheet = &mut level.surface;
+            let focus = level.active.and_then(|i| entry_node(&sheet.doc, i));
+            let number = sheet.os.id();
+            look(number, sheet.shown(corner, number, focus));
+        }
+    });
+}
+
+/// What a screen reader asks for an entry of an open menu.
+pub fn menu_action(surface: u64, node: NodeId, action: &Asked) {
+    let outcome = with_state(|state| {
+        let chain = state.chain.as_mut()?;
+        let depth = chain
+            .levels
+            .iter()
+            .position(|l| l.surface.os.id() == surface)?;
+        let level = &chain.levels[depth];
+        let index = entry_of(&level.surface.doc, level.entries.len(), node)?;
+        match action {
+            Asked::Focus | Asked::ScrollIntoView(_) => {
+                chain.levels.truncate(depth + 1);
+                chain.set_active(depth, Some(index));
+                None
+            }
+            Asked::Press | Asked::Expand => {
+                chain.levels.truncate(depth + 1);
+                chain.set_active(depth, Some(index));
+                let outcome = chain.activate(depth, index)?;
+                dismiss(state);
+                Some(outcome)
+            }
+            Asked::Collapse => {
+                chain.levels.truncate(depth + 1);
+                None
+            }
+            _ => None,
+        }
+    });
+    finish(outcome.unwrap_or(Outcome::None));
+}
+
+/// The same for an entry of the bar of a window.
+pub fn bar_action(window: &Rc<Win>, node: NodeId, action: &Asked) {
+    let index = {
+        let bar = window.bar.borrow();
+        bar.as_ref()
+            .and_then(|b| entry_of(&b.doc, b.entries.len(), node))
+    };
+    let Some(index) = index else { return };
+    if matches!(action, Asked::Press | Asked::Expand | Asked::Focus) {
+        with_state(|state| open_bar_menu(state, window, index, true));
+    }
+}
+
 /// Tries again to grab the pointer for a chain that opened while a button was
 /// down. The result is when to try next.
 pub fn tick() -> Option<Instant> {
@@ -1514,6 +1629,7 @@ pub fn set_bar(window: &Rc<Win>, items: Vec<Item>) {
         let tall = doc.select("#m").and_then(|m| doc.rect(m));
         let mut bar = Bar {
             doc,
+            number: next_number(),
             drawn: None,
             items,
             entries: list,

@@ -58,13 +58,18 @@ impl Inbox {
         self.waiting().events.pop_front()
     }
 
-    /// The input of surfaces alone. Waits for some, for a wake-up or for the end
-    /// of `limit`. The rest stays for the loop.
-    pub fn surface_events(&self, limit: Duration) -> Vec<(u64, SurfaceEvent)> {
-        let quiet = |w: &mut Waiting| {
-            let input = |t: &Told| matches!(t, Told::Surface(..));
-            !w.woken && !w.events.iter().any(input)
+    /// The input of surfaces alone, and what assistive technologies want of them.
+    /// Waits for some, for a wake-up or for the end of `limit`. The rest stays for
+    /// the loop.
+    pub fn urgent(&self, limit: Duration) -> Vec<Told> {
+        use WindowEvent::{Access, AccessAction};
+        let input = |t: &Told| {
+            matches!(
+                t,
+                Told::Surface(..) | Told::Window(_, Access(_) | AccessAction(_))
+            )
         };
+        let quiet = |w: &mut Waiting| !w.woken && !w.events.iter().any(&input);
         let waited = self
             .changed
             .wait_timeout_while(self.waiting(), limit, quiet);
@@ -73,9 +78,10 @@ impl Inbox {
         let mut found = Vec::new();
         let mut rest = VecDeque::new();
         for told in waiting.events.drain(..) {
-            match told {
-                Told::Surface(id, event) => found.push((id, event)),
-                told => rest.push_back(told),
+            if input(&told) {
+                found.push(told);
+            } else {
+                rest.push_back(told);
             }
         }
         waiting.events = rest;

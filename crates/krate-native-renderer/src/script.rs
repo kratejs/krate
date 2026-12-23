@@ -126,6 +126,10 @@ impl Embed {
         match *of {}
     }
 
+    pub fn eval(&mut self, _: &mut Doc, _source: &str) -> Result<String, String> {
+        Err("scripts are off".into())
+    }
+
     pub fn eval_detached(&mut self, _: &mut Doc, _source: &str) -> Result<(), String> {
         Err(NO_ENGINE.into())
     }

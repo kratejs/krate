@@ -533,6 +533,31 @@ Object.defineProperty(globalThis, Symbol.for('krate.user'), {
       change._trusted = true;
       dispatch(el, change, true);
     },
+    // An event about what an input method composes. The text of the field
+    // changes between them, so each one is asked for on its own. 1 when a
+    // listener prevented it.
+    compose(id, type, data) {
+      const el = wrap(id);
+      if (el === null || !el.isConnected) return 0;
+      const composing = composition === el;
+      let ev;
+      if (type === 'beforeinput' || type === 'input') {
+        if (type === 'input') {
+          const state = stateOf(el);
+          state.dirty = true;
+          state.selStart = state.selEnd = undefined;
+        }
+        const inputType = composing ? 'insertCompositionText' : 'insertText';
+        const cancelable = type === 'beforeinput' && !composing;
+        ev = new InputEvent(type, { bubbles: true, cancelable, composed: true, view: windowTarget, inputType, data, isComposing: composing });
+      } else {
+        if (type === 'compositionstart') composition = el;
+        else if (type === 'compositionend') composition = null;
+        ev = new CompositionEvent(type, { bubbles: true, cancelable: true, composed: true, view: windowTarget, data });
+      }
+      ev._trusted = true;
+      return dispatch(el, ev, true) ? 0 : 1;
+    },
   },
 });
 

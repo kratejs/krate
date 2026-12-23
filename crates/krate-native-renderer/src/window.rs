@@ -257,9 +257,10 @@ pub trait Toolkit {
         at: Rect,
         title: &str,
     ) -> Option<Rc<dyn Surface>>;
-    /// Tells `app` the input of surfaces that has come. Without any it waits for
-    /// some, for a wake-up or for the end of `limit`. The input of windows may
-    /// wait: this runs while a page shows a dialog.
+    /// Tells `app` the input of surfaces that has come, and [`WindowEvent::Access`]
+    /// and [`WindowEvent::AccessAction`]. Without any it waits for some, for a
+    /// wake-up or for the end of `limit`. The input of windows may wait: this runs
+    /// while a page shows a dialog.
     fn wait(&self, app: &dyn App, limit: Duration);
     /// The primary one first, in the units positions of windows have.
     fn displays(&self) -> Result<Vec<Display>>;
@@ -398,18 +399,19 @@ pub trait OsWindow {
     fn origin(&self) -> Option<(i32, i32)>;
     fn set_cursor(&self, icon: CursorIcon);
     /// Whether keys go to a text field now, and where its caret is: x, y, width
-    /// and height from the corner of the content. Input methods work only
-    /// meanwhile and put their candidates there. Called when it changed.
-    fn text_input(&self, _caret: Option<[f64; 4]>) {}
-    /// The accessibility tree of the window, or changes of it. Only called after
-    /// [`WindowEvent::Access`] said that somebody listens.
-    fn access(&self, _access: Access) {}
+    /// and height from the corner of the content. What only text needs, such as an
+    /// input method, may be made ready at the first call; it works only while there
+    /// is a caret, and puts its candidates there. Called when it changed.
+    fn text_input(&self, caret: Option<[f64; 4]>);
     /// A page came to rest after it was loaded: what was kept of its earlier
     /// pictures can go.
     fn rest(&self) {}
     /// Asks for [`WindowEvent::Paint`]. Many of them come to one.
     fn redraw(&self);
     fn present(&self, scene: &Scene);
+    /// The accessibility tree of the window, or changes of it. Only called after
+    /// [`WindowEvent::Access`] said that somebody listens.
+    fn access(&self, _access: Access) {}
     /// Hands the pointer, whose button is down, to the system to move the window,
     /// or to resize it at an edge.
     fn drag(&self, edge: Option<Edge>) -> Result<()>;

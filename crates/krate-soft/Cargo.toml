@@ -16,6 +16,9 @@ krate-native-platform.workspace = true
 krate-native-renderer.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit = "0.25"
+accesskit_atspi_common = "0.21"
+accesskit_unix = { version = "0.24", default-features = false, features = ["tokio"] }
 bytes = "1"
 png = "0.18"
 scoped-tls = "1"
@@ -133,6 +136,9 @@ windows-core = "0.62"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 http = "1"
+krate-native-renderer = { workspace = true, features = ["script"] }
+serde.workspace = true
+serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
 
