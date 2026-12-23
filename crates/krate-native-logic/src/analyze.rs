@@ -274,11 +274,10 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 ClassElement::PropertyDefinition(p) => &p.key,
                 _ => continue,
             };
-            if let PropertyKey::PrivateIdentifier(p) = key {
-                if !names.iter().any(|n: &(String, u32)| n.0 == p.name.as_str()) {
+            if let PropertyKey::PrivateIdentifier(p) = key
+                && !names.iter().any(|n: &(String, u32)| n.0 == p.name.as_str()) {
                     names.push((p.name.to_string(), p.span.start));
                 }
-            }
         }
         let top = self.top();
         self.a.owners.insert(c.span.start, top);
@@ -316,8 +315,8 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 },
             );
             for e in &c.body.body {
-                if let ClassElement::PropertyDefinition(p) = e {
-                    if !p.r#static {
+                if let ClassElement::PropertyDefinition(p) = e
+                    && !p.r#static {
                         if let PropertyKey::PrivateIdentifier(k) = &p.key {
                             self.private(k.name.as_str());
                         }
@@ -325,7 +324,6 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                             self.visit_expression(v);
                         }
                     }
-                }
             }
             self.stack.pop();
         }
@@ -417,15 +415,13 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 self.sym(id.symbol_id()).written = true;
             }
         }
-        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) {
-            if self.top() == 0 {
-                if let Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) =
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
+            && self.top() == 0
+                && let Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) =
                     init
                 {
                     self.sym(id.symbol_id()).direct = Some(init.span());
                 }
-            }
-        }
         walk::walk_variable_declarator(self, d);
         self.var = var;
     }
@@ -474,8 +470,8 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
 
     fn visit_export_named_declaration(&mut self, d: &ExportNamedDeclaration<'a>) {
         for s in &d.specifiers {
-            if let ModuleExportName::IdentifierReference(id) = &s.local {
-                if let Some(sym) = self.s.get_reference(id.reference_id()).symbol_id() {
+            if let ModuleExportName::IdentifierReference(id) = &s.local
+                && let Some(sym) = self.s.get_reference(id.reference_id()).symbol_id() {
                     let name = s.exported.name().to_string();
                     self.exported.insert(name.clone());
                     self.a.exports.push((name, sym));
@@ -483,7 +479,6 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                     sym.as_value = true;
                     sym.used_in.insert(usize::MAX);
                 }
-            }
         }
     }
 
@@ -568,11 +563,10 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             },
             _ => continue,
         };
-        if let (Some(id), Some(_)) = (&f.id, &f.body) {
-            if let Some(s) = a.syms.get_mut(&id.symbol_id()) {
+        if let (Some(id), Some(_)) = (&f.id, &f.body)
+            && let Some(s) = a.syms.get_mut(&id.symbol_id()) {
                 s.direct = Some(f.span);
             }
-        }
     }
     for s in a.syms.values_mut() {
         if s.written {

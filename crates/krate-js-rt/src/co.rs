@@ -155,6 +155,7 @@ impl<'g> Co<'g> {
 }
 
 impl<'g> Ctx<'g> {
+    #[allow(clippy::too_many_arguments)]
     fn co(
         &'g self,
         is: Is,

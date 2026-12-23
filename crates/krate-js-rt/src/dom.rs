@@ -1007,7 +1007,7 @@ static ELEMENT_PROPS: Props = props! {
     "attributes" |cx, this| {
         let id = id_of(cx, this)?;
         let all = host(cx).attributes(id);
-        Ok(cx.array(all.chunks_exact(2).map(|a| {
+        Ok(cx.array(all.as_chunks::<2>().0.iter().map(|a| {
             let o = cx.object();
             cx.define(o, cx.names.name, cx.str(&a[0]), 7);
             cx.define(o, cx.names.value, cx.str(&a[1]), 7);
@@ -1493,12 +1493,11 @@ static SIGNAL_PROPS: Props = props! {
 static CONTROLLER: &[FnInfo] = methods! {
     "abort" 0 |cx, this, args| {
         let s = cx.get_named(this, "signal")?;
-        if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s {
-            if !a.replace(true) {
+        if let V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, r)), .. }) = s
+            && !a.replace(true) {
                 r.set(if args.is_empty() { cx.error(P::Error, "signal is aborted without reason") } else { args[0] });
                 fire(cx, s, H::Event, "abort", false)?;
             }
-        }
         Ok(V::Undef)
     };
 };
@@ -1568,7 +1567,7 @@ static WINDOW: &[FnInfo] = methods! {
 };
 static WINDOW_PROPS: Props = props! {
     "event" |cx, _this| Ok(dom(cx).event.get());
-    "innerWidth" |cx, _this| Ok(V::Num(host(cx).viewport().get(0).copied().unwrap_or(0.0)));
+    "innerWidth" |cx, _this| Ok(V::Num(host(cx).viewport().first().copied().unwrap_or(0.0)));
     "innerHeight" |cx, _this| Ok(V::Num(host(cx).viewport().get(1).copied().unwrap_or(0.0)));
     "scrollX" |cx, _this| Ok(V::Num(host(cx).viewport().get(2).copied().unwrap_or(0.0)));
     "scrollY" |cx, _this| Ok(V::Num(host(cx).viewport().get(3).copied().unwrap_or(0.0)));
@@ -1725,11 +1724,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(p(H::EventTarget), TARGET);
     cx.add_methods(p(H::Node), NODE);
     add_props(cx, p(H::Node), NODE_PROPS);
-    for h in [H::Element] {
-        cx.add_methods(p(h), ELEMENT);
-        add_props(cx, p(h), ELEMENT_PROPS);
-        add_props(cx, p(h), REFLECTED);
-    }
+    cx.add_methods(p(H::Element), ELEMENT);
+    add_props(cx, p(H::Element), ELEMENT_PROPS);
+    add_props(cx, p(H::Element), REFLECTED);
     // The parts of a link; `href` of an element is not the address of the page.
     add_props(cx, p(H::Element), &URL_PROPS[1..]);
     add_props(cx, p(H::Element), LINK_PROPS);
@@ -2018,8 +2015,8 @@ impl<'g> Ctx<'g> {
                 .min_by(|a, b| a.1.at.total_cmp(&b.1.at))
                 .map(|(i, t)| (i, t.at))
         };
-        if let Some((i, at)) = next {
-            if at <= now {
+        if let Some((i, at)) = next
+            && at <= now {
                 let (f, args) = {
                     let mut timers = dm.timers.borrow_mut();
                     match timers[i].every {
@@ -2039,7 +2036,6 @@ impl<'g> Ctx<'g> {
                 self.run_jobs();
                 return Some(0.0);
             }
-        }
         if frame && !dm.frames.borrow().is_empty() {
             for (_, f) in dm.frames.take() {
                 if self.call(f, V::Undef, &[V::Num(now)]).is_err() {

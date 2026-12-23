@@ -111,8 +111,8 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
         self.add("class");
         if let Some(s) = &c.heritage {
             self.add("class extends");
-            if let Expression::Identifier(id) = &s.expression {
-                if self
+            if let Expression::Identifier(id) = &s.expression
+                && self
                     .semantic
                     .scoping()
                     .get_reference(id.reference_id())
@@ -121,7 +121,6 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
                 {
                     self.add(&format!("extends builtin {}", id.name));
                 }
-            }
         }
         walk::walk_class(self, c);
     }
@@ -281,14 +280,13 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
     }
 
     fn visit_new_expression(&mut self, e: &NewExpression<'a>) {
-        if let Expression::Identifier(id) = &e.callee {
-            if matches!(
+        if let Expression::Identifier(id) = &e.callee
+            && matches!(
                 id.name.as_str(),
                 "Function" | "RegExp" | "Proxy" | "WeakRef"
             ) {
                 self.add(&format!("new {}", id.name));
             }
-        }
         walk::walk_new_expression(self, e);
     }
 
@@ -309,11 +307,10 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
                 }
             }
             Expression::StaticMemberExpression(m) => {
-                if let Expression::Identifier(o) = &m.object {
-                    if matches!(o.name.as_str(), "Reflect" | "Object" | "Symbol") {
+                if let Expression::Identifier(o) = &m.object
+                    && matches!(o.name.as_str(), "Reflect" | "Object" | "Symbol") {
                         self.add(&format!("{}.{}", o.name, m.property.name));
                     }
-                }
             }
             _ => {}
         }

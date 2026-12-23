@@ -203,7 +203,7 @@ impl Give for Vec<u8> {
     }
 }
 fn eights(b: &[u8]) -> impl Iterator<Item = u64> + '_ {
-    b.chunks_exact(8).map(|c| {
+    b.as_chunks::<8>().0.iter().map(|c| {
         let mut n = [0; 8];
         n.copy_from_slice(c);
         u64::from_ne_bytes(n)

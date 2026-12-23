@@ -65,19 +65,17 @@ static REJECT: FnInfo = FnInfo::new("", rejecter, 1, FnKind::Arrow);
 
 /// `env` is the promise and a cell that says whether it was settled.
 fn resolver<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    if let (V::Obj(p), V::Cell(used)) = (env[0], env[1]) {
-        if !used.v.replace(V::Bool(true)).truthy() {
+    if let (V::Obj(p), V::Cell(used)) = (env[0], env[1])
+        && !used.v.replace(V::Bool(true)).truthy() {
             cx.resolve(p, arg(args, 0));
         }
-    }
     Ok(V::Undef)
 }
 fn rejecter<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    if let (V::Obj(p), V::Cell(used)) = (env[0], env[1]) {
-        if !used.v.replace(V::Bool(true)).truthy() {
+    if let (V::Obj(p), V::Cell(used)) = (env[0], env[1])
+        && !used.v.replace(V::Bool(true)).truthy() {
             cx.settle(p, State::Failed(arg(args, 0)));
         }
-    }
     Ok(V::Undef)
 }
 
@@ -96,11 +94,10 @@ impl<'g> Ctx<'g> {
 
     /// `Promise.resolve(v)`.
     pub fn promise_of(&'g self, v: V<'g>) -> &'g Obj<'g> {
-        if let V::Obj(o) = v {
-            if matches!(o.kind, Kind::Promise(_)) {
+        if let V::Obj(o) = v
+            && matches!(o.kind, Kind::Promise(_)) {
                 return o;
             }
-        }
         let p = self.promise();
         self.resolve(p, v);
         p
@@ -212,13 +209,12 @@ impl<'g> Ctx<'g> {
                 }
             }
             for p in self.rejected.take() {
-                if let Kind::Promise(promise) = &p.kind {
-                    if let (State::Failed(e), false) = (promise.state.get(), promise.handled.get())
+                if let Kind::Promise(promise) = &p.kind
+                    && let (State::Failed(e), false) = (promise.state.get(), promise.handled.get())
                     {
                         let text = self.describe(e);
                         self.log(format!("Uncaught (in promise) {text}"));
                     }
-                }
             }
             if self.jobs.borrow().is_empty() {
                 break;

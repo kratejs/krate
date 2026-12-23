@@ -27,11 +27,10 @@ impl<'g> Slots<'g> {
         for (c, v) in s.first.iter().zip(values) {
             c.set(*v);
         }
-        if let Some(rest) = values.get(INLINE..) {
-            if !rest.is_empty() {
+        if let Some(rest) = values.get(INLINE..)
+            && !rest.is_empty() {
                 *s.more.borrow_mut() = rest.to_vec();
             }
-        }
         s
     }
     #[inline]
@@ -58,7 +57,7 @@ impl<'g> Slots<'g> {
         }
     }
     pub fn push(&self, v: V<'g>) {
-        let n = self.len() as usize;
+        let n = self.len();
         self.len.set(n as u32 + 1);
         match self.first.get(n) {
             Some(c) => c.set(v),
@@ -187,7 +186,7 @@ impl<'g> Table<'g> {
         self.index.contains_key(&HashKey(k))
     }
     pub fn set(&mut self, k: V<'g>, v: V<'g>) {
-        let k = if let V::Num(0.0) = k { V::Num(0.0) } else { k };
+        let k = k;
         match self.index.entry(HashKey(k)) {
             std::collections::hash_map::Entry::Occupied(e) => {
                 self.entries[*e.get()].1 = Some((k, v));
@@ -899,17 +898,15 @@ impl<'g> crate::rt::Ctx<'g> {
         flags: u8,
     ) {
         let (mut g, mut s) = (V::Undef, V::Undef);
-        if let Some((slot, f)) = o.shape.get().find(a) {
-            if f & ACC != 0 {
-                if let V::Obj(Obj {
+        if let Some((slot, f)) = o.shape.get().find(a)
+            && f & ACC != 0
+                && let V::Obj(Obj {
                     kind: Kind::Accessor(og, os),
                     ..
                 }) = o.slot(slot)
                 {
                     (g, s) = (*og, *os);
                 }
-            }
-        }
         let pair = self.alloc(None, Kind::Accessor(get.unwrap_or(g), set.unwrap_or(s)));
         self.define(o, a, V::Obj(pair), flags & (E | C) | ACC);
     }
@@ -924,11 +921,10 @@ impl<'g> crate::rt::Ctx<'g> {
                 .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
                 .truthy());
         }
-        if o.is_exotic() {
-            if let Some(done) = self.exotic_delete(o, a)? {
+        if o.is_exotic()
+            && let Some(done) = self.exotic_delete(o, a)? {
                 return Ok(done);
             }
-        }
         let Some((slot, flags)) = o.shape.get().find(a) else {
             return Ok(true);
         };
@@ -967,11 +963,10 @@ impl<'g> crate::rt::Ctx<'g> {
                 _ => Ok(None),
             };
         }
-        if o.is_exotic() {
-            if let Some(p) = self.exotic_own(o, a)? {
+        if o.is_exotic()
+            && let Some(p) = self.exotic_own(o, a)? {
                 return Ok(Some(p));
             }
-        }
         Ok(o.shape
             .get()
             .find(a)
@@ -1259,13 +1254,11 @@ impl<'g> crate::rt::Ctx<'g> {
         if let (V::Obj(o), V::Num(n)) = (v, k) {
             if let Kind::Array(items) = &o.kind {
                 let i = n as usize;
-                if i as f64 == n {
-                    if let Some(x) = items.borrow().get(i) {
-                        if !matches!(x, V::Empty) {
+                if i as f64 == n
+                    && let Some(x) = items.borrow().get(i)
+                        && !matches!(x, V::Empty) {
                             return Ok(*x);
                         }
-                    }
-                }
             }
             if let Kind::Typed(_, items) = &o.kind {
                 let x = if n >= 0.0 && n.fract() == 0.0 {
@@ -1276,17 +1269,15 @@ impl<'g> crate::rt::Ctx<'g> {
                 return Ok(x.map_or(V::Undef, V::Num));
             }
             #[cfg(feature = "dom")]
-            if let Kind::Host(h) = &o.kind {
-                if let Some(x) = self.host_index(h, n) {
+            if let Kind::Host(h) = &o.kind
+                && let Some(x) = self.host_index(h, n) {
                     return Ok(x);
                 }
-            }
         }
-        if let (V::Str(s), V::Num(n)) = (v, k) {
-            if n >= 0.0 && n.fract() == 0.0 {
+        if let (V::Str(s), V::Num(n)) = (v, k)
+            && n >= 0.0 && n.fract() == 0.0 {
                 return Ok(s.unit(n as usize).map_or(V::Undef, |u| self.unit_str(u)));
             }
-        }
         if v.nullish() {
             return self.base(v, || self.show(k)).map(V::Obj);
         }
@@ -1296,11 +1287,10 @@ impl<'g> crate::rt::Ctx<'g> {
 
     pub fn set_index(&'g self, v: V<'g>, k: V<'g>, x: V<'g>) -> R<'g, ()> {
         if let (V::Obj(o), V::Num(n)) = (v, k) {
-            if let Kind::Array(_) = &o.kind {
-                if n >= 0.0 && n.fract() == 0.0 {
+            if let Kind::Array(_) = &o.kind
+                && n >= 0.0 && n.fract() == 0.0 {
                     return self.put(o, n as usize, x);
                 }
-            }
             if let Kind::Typed(e, items) = &o.kind {
                 let x = e.keep(self.to_num(x)?);
                 if let (true, Some(at)) = (

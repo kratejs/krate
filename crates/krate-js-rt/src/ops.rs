@@ -315,12 +315,11 @@ impl<'g> Ctx<'g> {
             IterState::Str(s, i) => {
                 let Some(u) = s.unit(*i) else { return Ok(None) };
                 *i += 1;
-                if (0xd800..0xdc00).contains(&u) {
-                    if let Some(l @ 0xdc00..0xe000) = s.unit(*i) {
+                if (0xd800..0xdc00).contains(&u)
+                    && let Some(l @ 0xdc00..0xe000) = s.unit(*i) {
                         *i += 1;
                         return Ok(Some(self.text(Text::Wide(Box::new([u, l])))));
                     }
-                }
                 Some(self.unit_str(u))
             }
             IterState::List(l, i) => {
@@ -347,11 +346,10 @@ impl<'g> Ctx<'g> {
             IterState::Matches(re, s) => {
                 let m = crate::builtins::regex_exec(self, re, s)?;
                 if let V::Obj(m) = m {
-                    if let Some(V::Str(t)) = m.array().and_then(|a| a.borrow().first().copied()) {
-                        if t.is_empty() {
+                    if let Some(V::Str(t)) = m.array().and_then(|a| a.borrow().first().copied())
+                        && t.is_empty() {
                             crate::builtins::regex_advance(self, re)?;
                         }
-                    }
                     Some(V::Obj(m))
                 } else {
                     None
@@ -362,14 +360,13 @@ impl<'g> Ctx<'g> {
 
     /// Tells an iterator that nobody asks for more.
     pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
-        if let IterState::Js(o, _) = it {
-            if !matches!(o.kind, Kind::Iter(_)) {
+        if let IterState::Js(o, _) = it
+            && !matches!(o.kind, Kind::Iter(_)) {
                 let f = self.get_named(V::Obj(o), "return")?;
                 if !f.nullish() {
                     self.call(f, V::Obj(o), &[])?;
                 }
             }
-        }
         Ok(())
     }
 
@@ -399,11 +396,10 @@ impl<'g> Ctx<'g> {
 
     /// All values of an iterable.
     pub fn list(&'g self, v: V<'g>) -> R<'g, Vec<V<'g>>> {
-        if let V::Obj(o) = v {
-            if let Some(a) = o.array() {
+        if let V::Obj(o) = v
+            && let Some(a) = o.array() {
                 return Ok(a.borrow().iter().map(|v| v.solid()).collect());
             }
-        }
         let mut it = self.iter(v)?;
         let mut out = Vec::new();
         while let Some(x) = self.step(&mut it)? {

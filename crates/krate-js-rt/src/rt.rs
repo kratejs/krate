@@ -477,11 +477,10 @@ impl<'g> Ctx<'g> {
 
     fn atom_entry(&'g self, a: Atom) -> (Option<&'g JsStr>, u32) {
         let i = a.0 as usize;
-        if let Some(e) = self.atoms.borrow().get(i) {
-            if e.0.is_some() {
+        if let Some(e) = self.atoms.borrow().get(i)
+            && e.0.is_some() {
                 return *e;
             }
-        }
         let (name, index) = {
             let guard = INTERNER.lock().unwrap_or_else(|e| e.into_inner());
             guard
@@ -763,11 +762,10 @@ impl<'g> Ctx<'g> {
         };
         if let Some(func) = o.func() {
             func.home.set(Some(home));
-            if func.info.name.is_empty() {
-                if let V::Str(s) = self.atom_value(a) {
+            if func.info.name.is_empty()
+                && let V::Str(s) = self.atom_value(a) {
                     func.name.set(Some(s));
                 }
-            }
         }
         match kind {
             0 => self.define(home, a, f, HIDDEN),
@@ -840,11 +838,9 @@ impl<'g> Ctx<'g> {
             kind: Kind::Func(func),
             ..
         }) = f
-        {
-            if !matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
+            && !matches!(func.info.kind, FnKind::Class | FnKind::Derived) {
                 return self.run(func, v, args);
             }
-        }
         if f.obj().is_none() {
             return self.type_error(&format!(
                 "{}.{} is not a function",
@@ -1009,15 +1005,14 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn describe(&'g self, v: V<'g>) -> String {
-        if let V::Obj(o) = v {
-            if matches!(o.kind, Kind::Error) {
+        if let V::Obj(o) = v
+            && matches!(o.kind, Kind::Error) {
                 let get = |a| match self.get_atom(v, a) {
                     Ok(x) => self.show(x),
                     Err(_) => String::new(),
                 };
                 return format!("{}: {}", get(self.names.name), get(self.names.message));
             }
-        }
         self.show(v)
     }
 

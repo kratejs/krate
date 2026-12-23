@@ -82,7 +82,6 @@ enum Ctl {
 struct Fun {
     id: usize,
     co: bool,
-    generator: bool,
     is_async: bool,
     /// Slots of the coroutine in use.
     slots: usize,
@@ -275,13 +274,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     fn read_import(&mut self, from: &str, name: &str) -> String {
         let Some((path, slot)) = self.link(from, name) else {
-            if name == "*" {
-                if let Some(url) = crate::site::resolve(&self.url, from) {
-                    if let Some(l) = self.links.get(&url) {
+            if name == "*"
+                && let Some(url) = crate::site::resolve(&self.url, from)
+                    && let Some(l) = self.links.get(&url) {
                         return format!("cx.namespace(&{}::MOD)", l.path);
                     }
-                }
-            }
             return self
                 .todo(&format!("import {name} from {from}"), Span::default())
                 .s;
@@ -380,7 +377,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let f = Fun {
             id: fid,
             co,
-            generator,
             is_async,
             slots: 0,
             sym_slots: HashMap::new(),
@@ -634,13 +630,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
     fn hoist(&mut self, body: &[Statement<'a>]) -> String {
         let mut out = String::new();
         for s in body {
-            if let Statement::FunctionDeclaration(f) = s {
-                if let Some(id) = &f.id {
+            if let Statement::FunctionDeclaration(f) = s
+                && let Some(id) = &f.id {
                     let e = self.func_expr(f, "", "Function");
                     let w = self.write_sym(id.symbol_id(), &e);
                     let _ = writeln!(out, "{w};");
                 }
-            }
         }
         out
     }
@@ -1239,13 +1234,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn pattern_get(&mut self, d: &str, key: &PropertyKey<'a>, keep: bool) -> (String, String) {
-        if let Some(n) = key.static_name() {
-            if let Some(n) = n.as_str() {
+        if let Some(n) = key.static_name()
+            && let Some(n) = n.as_str() {
                 let a = self.atom(n);
                 let ic = self.ic();
                 return (self.q(&format!("cx.get({d}, {a}, {ic})")), a);
             }
-        }
         let Some(e) = key.as_expression() else {
             return (
                 self.todo("a private name in a pattern", key.span()).s,
@@ -1396,8 +1390,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ClassElement::PropertyDefinition(p) => &p.key,
                 _ => continue,
             };
-            if let PropertyKey::PrivateIdentifier(p) = key {
-                if !names.iter().any(|n| n.0 == p.name.as_str()) {
+            if let PropertyKey::PrivateIdentifier(p) = key
+                && !names.iter().any(|n| n.0 == p.name.as_str()) {
                     names.push((p.name.to_string(), p.span.start));
                     let _ = writeln!(
                         out,
@@ -1406,7 +1400,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         rust_str(&format!("#{}", p.name))
                     );
                 }
-            }
         }
         let parent = match &c.heritage {
             Some(h) => {
@@ -1493,12 +1486,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let f = self.closure(fid, "", 0, "Arrow", |cc| {
                 let mut out = String::new();
                 for e in &c.body.body {
-                    if let ClassElement::PropertyDefinition(p) = e {
-                        if !p.r#static {
+                    if let ClassElement::PropertyDefinition(p) = e
+                        && !p.r#static {
                             let s = cc.field(p);
                             out.push_str(&s);
                         }
-                    }
                 }
                 out
             });
@@ -1551,11 +1543,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let p = self.private(p.name.as_str());
             return self.q(&format!("cx.to_key({p})"));
         }
-        if let Some(n) = k.static_name() {
-            if let Some(n) = n.as_str() {
+        if let Some(n) = k.static_name()
+            && let Some(n) = n.as_str() {
                 return self.atom(n);
             }
-        }
         let e = match k.as_expression() {
             Some(e) => self.expr(e).v(),
             None => self.todo("a property key", k.span()).s,
@@ -1596,10 +1587,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     fn num(&mut self, e: &Expression<'a>) -> String {
         let e = self.expr(e);
-        self.to_num(e)
+        self.as_num(e)
     }
 
-    fn to_num(&mut self, e: Ex) -> String {
+    fn as_num(&mut self, e: Ex) -> String {
         match e.t {
             Ty::Num => e.s,
             _ => {
@@ -1822,7 +1813,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 return Self::with(pre, ex(q, Ty::Val));
             }
         }
-        let out = match callee {
+        
+        match callee {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {
                     let (pre, a) = self.args(&c.arguments);
@@ -1897,8 +1889,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let f = self.expr(e).v();
                 self.call_value(&f, "V::Undef", &c.arguments, c.optional, paused)
             }
-        };
-        out
+        }
     }
 
     fn call_value(
@@ -2040,7 +2031,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ex(self.q(&format!("cx.instance_of({x}, {y})")), Ty::Bool)
             }
             op => {
-                let (x, y) = (self.to_num(x), self.to_num(y));
+                let (x, y) = (self.as_num(x), self.as_num(y));
                 self.arith(op, &x, &y)
             }
         };
@@ -2120,12 +2111,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     .map(str::to_string),
                 _ => None,
             };
-            if let (Expression::UnaryExpression(u), Some(l)) = (u, text) {
-                if u.operator == UnaryOperator::Typeof {
+            if let (Expression::UnaryExpression(u), Some(l)) = (u, text)
+                && u.operator == UnaryOperator::Typeof {
                     let t = self.type_of(&u.argument);
                     return ex(format!("({not}({t} == {}))", rust_str(&l)), Ty::Bool);
                 }
-            }
         }
         let special = |e: &Expression<'a>| match e {
             Expression::NullLiteral(_) => Some("V::Null"),
@@ -2164,8 +2154,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn type_of(&mut self, e: &Expression<'a>) -> String {
-        if let Expression::Identifier(id) = e {
-            if self
+        if let Expression::Identifier(id) = e
+            && self
                 .s
                 .get_reference(id.reference_id())
                 .symbol_id()
@@ -2176,7 +2166,6 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let g = self.q(&format!("cx.get(V::Obj(cx.global()), {a}, {ic})"));
                 return format!("cx.type_of({g})");
             }
-        }
         let e = self.expr(e).v();
         format!("cx.type_of({e})")
     }
@@ -2197,7 +2186,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let s = match &u.argument {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let v = self.ident(id);
-                let old = self.to_num(v);
+                let old = self.as_num(v);
                 let w = self.assign_id(id, "V::Num(n)");
                 format!("{{ let old = {old}; {new} {w}; {result} }}")
             }
@@ -2326,7 +2315,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
         } else {
             let x = self.q(&format!("cx.to_num({old})"));
-            let y = self.to_num(r);
+            let y = self.as_num(r);
             self.arith(op, &x, &y)
         };
         let v = e.v();
@@ -2892,7 +2881,6 @@ pub fn compile<'a>(
         f: Fun {
             id: 0,
             co: false,
-            generator: false,
             is_async: false,
             slots: 0,
             sym_slots: HashMap::new(),

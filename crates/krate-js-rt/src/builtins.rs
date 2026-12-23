@@ -132,7 +132,7 @@ impl<'g> Ctx<'g> {
         } as usize)
     }
 
-    fn from_descriptor(&'g self, p: Prop<'g>) -> V<'g> {
+    fn descriptor(&'g self, p: Prop<'g>) -> V<'g> {
         let o = self.object();
         let set = |n: &str, v| self.define(o, self.atom(n), v, DEFAULT);
         let f = p.flags();
@@ -157,12 +157,11 @@ impl<'g> Ctx<'g> {
         };
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
-        if let Some(old) = &old {
-            if old.flags() & C == 0 && old.flags() & (W | ACC) != W {
+        if let Some(old) = &old
+            && old.flags() & C == 0 && old.flags() & (W | ACC) != W {
                 return self
                     .type_error(&format!("Cannot redefine property: {}", self.atom_name(a)));
             }
-        }
         // What the description does not say stays as it was.
         let mut flags = new.flags();
         for (name, bit) in [("enumerable", E), ("configurable", C), ("writable", W)] {
@@ -1106,13 +1105,13 @@ static OBJECT_STATIC: List = methods! {
     "getOwnPropertyDescriptor" 2 |cx, _, args| {
         let V::Obj(o) = arg(args, 0) else { return Ok(V::Undef) };
         let a = cx.to_key(arg(args, 1))?;
-        Ok(cx.own(o, a)?.map_or(V::Undef, |p| cx.from_descriptor(p)))
+        Ok(cx.own(o, a)?.map_or(V::Undef, |p| cx.descriptor(p)))
     };
     "getOwnPropertyDescriptors" 1 |cx, _, args| {
         let (o, out) = (arg_obj(cx, args, 0)?, cx.object());
         for a in cx.own_keys(o)? {
             if let Some(p) = cx.own(o, a)? {
-                cx.define(out, a, cx.from_descriptor(p), DEFAULT);
+                cx.define(out, a, cx.descriptor(p), DEFAULT);
             }
         }
         Ok(V::Obj(out))
