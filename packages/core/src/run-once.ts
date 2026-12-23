@@ -9,7 +9,9 @@ export async function runOnce(dir: string, work: () => Promise<void>, timeout = 
   let first = true;
   try {
     mkdirSync(dir);
-  } catch {
+  } catch (err) {
+    // Only a folder that is there means that another worker builds.
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     first = false;
   }
   if (first) {

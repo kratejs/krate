@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -35,3 +35,11 @@ test('gives every caller the error', async () => {
   await expect(runOnce(dir, work)).rejects.toThrow('build failed');
   expect(work).toHaveBeenCalledTimes(1);
 });
+
+test('fails at once when the folder cannot be made', async () => {
+  // A file where the parent should be: it fails on every system.
+  writeFileSync(join(root, 'taken'), '');
+  const work = vi.fn(async () => {});
+  await expect(runOnce(join(root, 'taken', 'run'), work, 60_000)).rejects.toThrow(/ENOTDIR|EEXIST|ENOENT/);
+  expect(work).not.toHaveBeenCalled();
+}, 10_000);

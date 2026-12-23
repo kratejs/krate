@@ -1,5 +1,4 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createServer, type AddressInfo } from 'node:net';
 import { ensureExecutable, locateBinary, spawnFailure } from './binary.js';
 
 export interface AppServer {
@@ -33,15 +32,9 @@ export async function buildApp(dir: string, env: NodeJS.ProcessEnv = {}): Promis
   if (failure) throw new Error(`${failure}\n${output()}`);
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
+/** The address in what `krate start` writes once it listens. */
+export function readyUrl(output: string): string | undefined {
+  return /server ready\S* at (http:\/\/[^\s\x1b]+)/.exec(output)?.[1];
 }
 
 async function stop(child: ChildProcess, ended: Promise<string>): Promise<void> {
@@ -54,9 +47,8 @@ async function stop(child: ChildProcess, ended: Promise<string>): Promise<void> 
 }
 
 export async function startApp(dir: string, env: NodeJS.ProcessEnv = {}, timeout = 60_000): Promise<AppServer> {
-  const port = await freePort();
-  const url = `http://127.0.0.1:${port}`;
-  const { child, ended, output } = launch(['start', '--port', String(port), '--host', '127.0.0.1'], dir, env);
+  // Port 0: the server takes a free one itself, so nobody can be faster.
+  const { child, ended, output } = launch(['start', '--port', '0', '--host', '127.0.0.1'], dir, env);
   let failure: string | undefined;
   void ended.then((message) => {
     failure = message || 'krate start exited';
@@ -67,10 +59,10 @@ export async function startApp(dir: string, env: NodeJS.ProcessEnv = {}, timeout
     const left = end - Date.now();
     if (left <= 0) {
       await stop(child, ended);
-      throw new Error(`The app did not answer on ${url} within ${timeout / 1000} seconds\n${output()}`);
+      throw new Error(`The app did not answer within ${timeout / 1000} seconds\n${output()}`);
     }
-    // The server names its address once the port is its own.
-    if (output().includes(url)) {
+    const url = readyUrl(output());
+    if (url) {
       try {
         await (await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(left) })).arrayBuffer();
         return { url, output, stop: () => stop(child, ended) };

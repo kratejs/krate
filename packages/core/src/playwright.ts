@@ -26,7 +26,7 @@ export const test = base.extend<object, { krateOptions: KrateAppOptions; krate: 
       const env = krateOptions.env ?? {};
       if (krateOptions.build !== false) {
         const id = createHash('sha256').update(JSON.stringify([run, dir, env])).digest('hex').slice(0, 16);
-        await runOnce(join(tmpdir(), 'krate-playwright', id), () => buildApp(dir, env));
+        await runOnce(join(tmpdir(), `krate-playwright-${id}`), () => buildApp(dir, env));
       }
       const app = await startApp(dir, env);
       await use({ url: app.url, output: app.output });
