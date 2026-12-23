@@ -531,8 +531,21 @@ fn fixed_positioning() {
             [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
         };
         assert_eq!(px(640, 30), [0x33, 0x66, 0x99], "#bar, scroll {y}");
+        // The sticky box comes later in the tree: where it sticks it is over
+        // the fixed `#deep`, as in Chromium.
+        let covered = st <= 78.0 && st + 40.0 > 78.0;
+        let deep: [u8; 3] = if covered {
+            [0xcc, 0x99, 0x99]
+        } else {
+            [0xff, 0xcc, 0x00]
+        };
+        assert_eq!(px(1240, 78), deep, "#deep, scroll {y}");
+        assert_eq!(
+            hit(&d, 1240.0, 78.0),
+            if covered { "st" } else { "deep" },
+            "scroll {y}"
+        );
         for (x, py, what) in [
-            (1240, 78, "#deep"),
             (1260, 782, "#corner"),
             (555, 218, "#insc"),
         ] {

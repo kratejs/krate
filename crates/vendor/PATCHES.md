@@ -948,6 +948,15 @@ cover it.
 - Repro: `../krate-doc/tests/it/scrollbars.rs`.
 - Upstreamable: the model, as an opt in.
 
+### 61. Layout that differed from Chromium
+
+- What: `blitz-dom` `counters.rs` (new, CSS counters in `content`), `cssom.rs`
+  (`font_face_css`, for `document.fonts`), `layout/inline/strut.rs` (min-content
+  of padded inlines), `layout/table.rs` (a box that is no table part builds its
+  own boxes), `layout/paint_tree.rs` (hoisted boxes in tree order).
+- Repro: `../krate-doc/tests/it/layout_parity.rs`.
+- Upstreamable: yes, all but the min-content quirk is plain CSS.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

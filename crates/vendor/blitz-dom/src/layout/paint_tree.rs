@@ -324,6 +324,7 @@ impl BaseDocument {
             // Krate patch: see `marks::PAINTS_IN_ORDER`.
             const IN_ORDER: u16 = marks::PLAIN | marks::PAINTS_IN_ORDER;
             for (index, &child_id) in children.iter().enumerate() {
+                let listed = self.scratch.keyed_children.len();
                 if !is_flex_or_grid
                     && self.nodes.marks.of(child_id) & (IN_ORDER | marks::TOUCHED) == IN_ORDER
                 {
@@ -384,6 +385,11 @@ impl BaseDocument {
                 {
                     self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
                     next_hoisted += 1;
+                    // Krate patch: a box from further down the child may
+                    // come before positioned boxes listed above, in the tree.
+                    let tail = &mut self.scratch.keyed_children[listed..];
+                    let nodes = &self.nodes;
+                    tail.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| tree_order(nodes, a.1, b.1)));
                 }
             }
             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
@@ -533,6 +539,21 @@ fn float_to_order(pos: Float) -> i32 {
 /// Appendix E step 8); within a level the stable sort preserves
 /// (order-modified) document order.
 #[inline(always)]
+/// Krate patch: which of two nodes comes first in the tree.
+fn tree_order(nodes: &NodeTree, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+    let path = |mut id: NodeId| {
+        let mut path = Vec::new();
+        while let Some(parent) = nodes[id].parent {
+            let at = nodes[parent].children.iter().position(|&c| c == id);
+            path.push(at.map_or(usize::MAX, |at| at + 1));
+            id = parent;
+        }
+        path.reverse();
+        path
+    };
+    path(a).cmp(&path(b))
+}
+
 fn node_to_paint_order(node: &Node, is_flex_or_grid: bool) -> (i32, i32) {
     let Some(style) = node.primary_styles() else {
         return (0, 0);
