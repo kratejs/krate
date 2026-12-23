@@ -5,6 +5,23 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Added
+
+- `@krate/tsconfig` and `@krate/eslint-plugin`: shared TypeScript settings, and rules for common signal mistakes.
+- `create-krate-app --ci` adds a GitHub Actions workflow. Both scaffolders check the Node version first.
+- Components: `EmptyState` and `CopyButton`.
+- `mockRouter` in `@krate/runtime/testing`, for components that use the router.
+- A Playwright fixture in `@krate/core` that builds, serves and stops the app.
+
+### Fixed
+
+- A more specific prerendered page beats a server-rendered catch-all route.
+- `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.
+- A hash link moves focus to its target.
+- `onClose` and `onCancel` are typed on `<dialog>`.
+
 ## 0.7.0-alpha.4 (2026-12-23)
 
 The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
