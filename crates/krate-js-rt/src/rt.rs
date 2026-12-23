@@ -886,17 +886,27 @@ impl<'g> Ctx<'g> {
             .alloc(Obj::new(shape, Slots::default(), kind))
     }
 
+    /// The empty shape of objects with a built-in prototype.
+    #[inline(always)]
+    fn root_at(&'g self, p: P) -> &'g Shape<'g> {
+        match self.roots[p.at() & (PROTOS - 1)].get() {
+            Some(s) => s,
+            None => self.root_first(p),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn root_first(&'g self, p: P) -> &'g Shape<'g> {
+        let s = self.root_of(Some(self.proto(p)));
+        self.roots[p.at() & (PROTOS - 1)].set(Some(s));
+        s
+    }
+
     pub fn alloc(&'g self, p: impl Into<Option<P>>, kind: Kind<'g>) -> &'g Obj<'g> {
         let shape = match p.into() {
             None => self.no_proto(),
-            Some(p) => {
-                let known = self.roots[p.at() & (PROTOS - 1)].get();
-                known.unwrap_or_else(|| {
-                    let s = self.root_of(Some(self.proto(p)));
-                    self.roots[p.at() & (PROTOS - 1)].set(Some(s));
-                    s
-                })
-            }
+            Some(p) => self.root_at(p),
         };
         self.pools
             .objs
@@ -980,7 +990,15 @@ impl<'g> Ctx<'g> {
 
     #[inline(always)]
     pub fn func(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> V<'g> {
-        V::Obj(self.func_with(info, env, self.proto(P::Function)))
+        V::Obj(self.func_object(info, env))
+    }
+
+    fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
+        self.pools.objs.alloc(Obj::new(
+            self.root_at(P::Function),
+            Slots::default(),
+            Kind::Func(Func::new(info, env)),
+        ))
     }
 
     fn func_with(
@@ -989,11 +1007,10 @@ impl<'g> Ctx<'g> {
         env: &[V<'g>],
         proto: &'g Obj<'g>,
     ) -> &'g Obj<'g> {
-        let kind = Kind::Func(Func::new(info, env));
         if std::ptr::eq(proto, self.proto(P::Function)) {
-            self.alloc(P::Function, kind)
+            self.func_object(info, env)
         } else {
-            self.alloc_with(proto, kind)
+            self.alloc_with(proto, Kind::Func(Func::new(info, env)))
         }
     }
 
@@ -1417,10 +1434,14 @@ impl<'g> Ctx<'g> {
         {
             return;
         }
+        let mut renamed = false;
         for (n, l) in info.names.iter().zip(info.lits) {
             let a = intern(n);
             l.0.store(a, Relaxed);
-            self.settle_name(n, Atom(a));
+            renamed |= self.settle_name(n, Atom(a));
+        }
+        if renamed {
+            self.pools.objs.each(|o| o.set_shape(o.shape()));
         }
         let m = Module {
             info,
@@ -1469,13 +1490,14 @@ impl<'g> Ctx<'g> {
 
     /// A name of compiled code that the realm already made while running:
     /// the objects that have it change to the number the code has.
-    fn settle_name(&'g self, name: &str, a: Atom) {
+    fn settle_name(&'g self, name: &str, a: Atom) -> bool {
         let Some(old) = self.dynamic.borrow_mut().remove(name) else {
-            return;
+            return false;
         };
         self.made.borrow_mut().remove(&old);
         self.pools.shapes.each(|s| s.rename(Atom(old), a));
         self.epoch.set(self.epoch.get().wrapping_add(1));
+        true
     }
 
     #[inline]

@@ -49,7 +49,7 @@ impl<'g> Ctx<'g> {
             }
             HostKind::Style(id) | HostKind::Computed(id) => {
                 let n = self.atom_name(a);
-                if self.proto(P::Host(H::Style)).shape.get().find(a).is_some() || n == "constructor"
+                if self.proto(P::Host(H::Style)).shape().find(a).is_some() || n == "constructor"
                 {
                     return Ok(None);
                 }

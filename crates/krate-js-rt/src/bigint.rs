@@ -255,7 +255,6 @@ impl<'g> Ctx<'g> {
     }
 
     /// The value after `++` or `--` of a numeric value.
-    #[inline]
     #[inline(always)]
     pub fn bump(&'g self, v: V<'g>, by: i8) -> R<'g> {
         match v {

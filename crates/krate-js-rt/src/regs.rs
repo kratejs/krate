@@ -12,10 +12,12 @@ use std::mem::{MaybeUninit, transmute};
 
 /// A value as an argument.
 #[derive(Clone, Copy)]
+#[expect(dead_code, reason = "read as a whole")]
 pub struct In<'g>(MaybeUninit<u64>, MaybeUninit<u64>, PhantomData<V<'g>>);
 
 /// A value or an exception as a result.
 #[derive(Clone, Copy)]
+#[expect(dead_code, reason = "read as a whole")]
 pub struct Out<'g>(MaybeUninit<u64>, MaybeUninit<u64>, PhantomData<V<'g>>);
 
 impl<'g> In<'g> {

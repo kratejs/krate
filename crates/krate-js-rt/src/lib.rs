@@ -5,6 +5,7 @@
 //! inline caches (`object`). Async functions and generators are Rust futures
 //! whose variables live in the heap (`co`).
 
+pub mod alloc;
 pub mod bigint;
 pub mod buffer;
 pub mod builtins;
@@ -30,6 +31,7 @@ mod promise_api;
 mod regexp_api;
 pub mod regs;
 pub mod rt;
+pub mod slots;
 pub mod text;
 pub mod value;
 pub mod weak;

@@ -18,7 +18,6 @@ use std::ptr::null_mut;
 /// Sizes go up in steps of this, which is also how blocks are aligned.
 const STEP: usize = 16;
 const CLASSES: usize = 32;
-const LARGEST: usize = STEP * CLASSES;
 /// What is taken from the system at a time.
 const CHUNK: usize = 64 * 1024;
 

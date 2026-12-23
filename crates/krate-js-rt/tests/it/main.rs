@@ -306,3 +306,95 @@ fn endless_direct_recursion_throws() {
         });
     }
 }
+
+fn say<'g>(_: Cx<'g>, _: &[V<'g>], _: V<'g>, _: &[V<'g>]) -> krate_js_rt::R<'g> {
+    Ok(V::Num(1.0))
+}
+
+#[test]
+fn a_function_with_a_prototype_is_not_taken_for_one_without() {
+    static ARROW: FnInfo = FnInfo::new("arrow", say, 0, FnKind::Arrow);
+    static PLAIN: FnInfo = FnInfo::new("plain", say, 0, FnKind::Function);
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let ic = Ic::new();
+        let a = cx.names.prototype;
+        // Both have the shape of functions without properties.
+        for _ in 0..3 {
+            let (arrow, plain) = (cx.func(&ARROW, &[]), cx.func(&PLAIN, &[]));
+            assert!(cx.get(arrow, a, &ic).ok().unwrap().nullish());
+            assert!(cx.get_atom(arrow, a).ok().unwrap().nullish());
+            let p = cx.get(plain, a, &ic).ok().unwrap();
+            assert!(p.obj().is_some());
+            assert!(cx.get_atom(plain, a).ok().unwrap().strict_eq(p));
+        }
+    });
+}
+
+#[test]
+fn one_place_reads_all_kinds_of_values() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let ic = Ic::new();
+        let a = cx.atom("tell");
+        let own = cx.object();
+        cx.define(own, a, V::Num(7.0), 7);
+        let heir = cx.object();
+        cx.set_proto(heir, Some(own));
+        let all = [
+            (V::Obj(own), 7.0),
+            (V::Obj(heir), 7.0),
+            (cx.str("text"), 1.0),
+            (V::Num(3.0), 2.0),
+            (V::Bool(true), 3.0),
+        ];
+        for (name, x) in [("String", 1.0), ("Number", 2.0), ("Boolean", 3.0)] {
+            let class = cx.get_named(V::Obj(cx.global()), name).ok().unwrap();
+            let proto = cx.get_atom(class, cx.names.prototype).ok().unwrap();
+            cx.set_atom(proto, a, V::Num(x)).ok().unwrap();
+        }
+        for _ in 0..3 {
+            for (v, x) in all {
+                let got = cx.get(v, a, &ic).ok().unwrap();
+                assert!(got.strict_eq(V::Num(x)), "{} {x}", cx.show(got));
+            }
+        }
+        // A property that comes in between is seen by the same place.
+        cx.define(heir, a, V::Num(8.0), 7);
+        assert!(cx.get(V::Obj(heir), a, &ic).ok().unwrap().strict_eq(V::Num(8.0)));
+        assert!(cx.get(V::Undef, a, &ic).is_err());
+        let list = cx.array(vec![V::Null; 5]);
+        for v in [list, cx.str("abcde")] {
+            let n = cx.get(v, cx.names.length, &ic).ok().unwrap();
+            assert!(n.strict_eq(V::Num(5.0)));
+        }
+    });
+}
+
+#[test]
+fn objects_follow_the_number_of_their_shape() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let ic = Ic::new();
+        // More properties than objects share a shape for.
+        let o = cx.object();
+        let names: Vec<_> = (0..60).map(|i| cx.atom(&format!("n{i}"))).collect();
+        for (i, n) in names.iter().enumerate() {
+            cx.set(V::Obj(o), *n, V::Num(i as f64), &ic).ok().unwrap();
+        }
+        let ics: Vec<Ic> = names.iter().map(|_| Ic::new()).collect();
+        let read = |skip: usize| {
+            for (i, n) in names.iter().enumerate().filter(|(i, _)| *i != skip) {
+                let v = cx.get(V::Obj(o), *n, &ics[i]).ok().unwrap();
+                assert!(v.strict_eq(V::Num(i as f64)), "n{i} is {}", cx.show(v));
+            }
+        };
+        read(99);
+        read(99);
+        assert!(cx.delete(o, names[4]).ok().unwrap());
+        read(4);
+        assert!(cx.get(V::Obj(o), names[4], &ics[4]).ok().unwrap().nullish());
+        cx.set(V::Obj(o), names[4], V::Num(4.0), &ics[4]).ok().unwrap();
+        read(99);
+    });
+}

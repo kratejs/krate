@@ -44,16 +44,16 @@ struct Slot<T> {
 /// All objects of one type, in chunks that never move.
 pub struct Pool<T> {
     chunks: RefCell<Vec<Box<[Slot<T>]>>>,
-    free: RefCell<Vec<NonNull<Slot<T>>>>,
-    live: Cell<usize>,
+    /// Slots without a value, the next one last. Only `alloc`, `grow` and
+    /// `sweep` look at it, and none of them runs other code meanwhile.
+    free: UnsafeCell<Vec<NonNull<Slot<T>>>>,
 }
 
 impl<T> Default for Pool<T> {
     fn default() -> Self {
         Pool {
             chunks: RefCell::default(),
-            free: RefCell::default(),
-            live: Cell::new(0),
+            free: UnsafeCell::default(),
         }
     }
 }
@@ -61,13 +61,19 @@ impl<T> Default for Pool<T> {
 impl<T> Pool<T> {
     /// Gives `value` to the heap. `'g` is the lifetime of the `enter` that
     /// runs, which `Ctx<'g>` is only reachable in.
+    ///
+    /// Inlined, so that the value is made in its place and not copied there.
+    #[inline(always)]
     pub(crate) fn alloc<'g>(&self, value: T) -> &'g T
     where
         T: 'g,
     {
-        let slot = self.free.borrow_mut().pop();
-        let slot = slot.unwrap_or_else(|| self.grow());
-        self.live.set(self.live.get() + 1);
+        // SAFETY: the pool is not `Sync`, and this reference ends before
+        // anything else runs.
+        let slot = match unsafe { &mut *self.free.get() }.pop() {
+            Some(slot) => slot,
+            None => self.grow(),
+        };
         // SAFETY: slots in `free` are in a chunk of this pool, which lives as
         // long as it, and hold no value, so nothing refers to the inside of
         // this one. After the write it is only freed by `sweep` or `drop`,
@@ -81,6 +87,7 @@ impl<T> Pool<T> {
     }
 
     #[cold]
+    #[inline(never)]
     fn grow(&self) -> NonNull<Slot<T>> {
         let chunk: Box<[Slot<T>]> = (0..CHUNK)
             .map(|_| Slot {
@@ -88,7 +95,8 @@ impl<T> Pool<T> {
                 value: UnsafeCell::new(MaybeUninit::uninit()),
             })
             .collect();
-        let mut free = self.free.borrow_mut();
+        // SAFETY: as in `alloc`.
+        let free = unsafe { &mut *self.free.get() };
         free.extend(chunk.iter().rev().map(NonNull::from));
         self.chunks.borrow_mut().push(chunk);
         match free.pop() {
@@ -97,8 +105,11 @@ impl<T> Pool<T> {
         }
     }
 
+    /// How many values there are.
     pub fn len(&self) -> usize {
-        self.live.get()
+        // SAFETY: as in `alloc`.
+        let free = unsafe { &*self.free.get() }.len();
+        self.chunks.borrow().len() * CHUNK - free
     }
 
     pub fn is_empty(&self) -> bool {
@@ -124,9 +135,10 @@ impl<T> Pool<T> {
     where
         T: Trace<'g>,
     {
-        let mut free = self.free.borrow_mut();
+        // SAFETY: as in `alloc`; the destructors that run below are of heap
+        // types, which do not reach their pool.
+        let free = unsafe { &mut *self.free.get() };
         free.clear();
-        let mut live = 0;
         let mut spare = 0;
         self.chunks.borrow_mut().retain(|c| {
             let before = free.len();
@@ -137,7 +149,6 @@ impl<T> Pool<T> {
                         .mark()
                         .replace(false)
                     {
-                        live += 1;
                         continue;
                     }
                     s.live.set(false);
@@ -158,7 +169,6 @@ impl<T> Pool<T> {
             }
             true
         });
-        self.live.set(live);
     }
 }
 

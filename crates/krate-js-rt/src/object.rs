@@ -5,85 +5,9 @@ use crate::regs::{In, Out};
 use crate::rt::{Cx, FnInfo};
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
 use std::cell::{Cell, OnceCell, RefCell};
-use thin_vec::ThinVec;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-const INLINE: usize = 3;
-
-/// The values of properties. Few objects have more than three, and those
-/// need no borrow to read.
-#[derive(Default)]
-pub struct Slots<'g> {
-    first: [Cell<V<'g>>; INLINE],
-    len: Cell<u32>,
-    more: RefCell<ThinVec<V<'g>>>,
-}
-
-impl<'g> Slots<'g> {
-    pub fn from_slice(values: &[V<'g>]) -> Self {
-        let s = Slots {
-            len: Cell::new(values.len() as u32),
-            ..Slots::default()
-        };
-        for (c, v) in s.first.iter().zip(values) {
-            c.set(*v);
-        }
-        if let Some(rest) = values.get(INLINE..)
-            && !rest.is_empty()
-        {
-            *s.more.borrow_mut() = rest.iter().copied().collect();
-        }
-        s
-    }
-    #[inline]
-    pub fn get(&self, i: usize) -> V<'g> {
-        match self.first.get(i) {
-            Some(c) => c.get(),
-            None => self
-                .more
-                .borrow()
-                .get(i - INLINE)
-                .copied()
-                .unwrap_or_default(),
-        }
-    }
-    #[inline]
-    pub fn set(&self, i: usize, v: V<'g>) {
-        match self.first.get(i) {
-            Some(c) => c.set(v),
-            None => {
-                if let Some(x) = self.more.borrow_mut().get_mut(i - INLINE) {
-                    *x = v;
-                }
-            }
-        }
-    }
-    pub fn push(&self, v: V<'g>) {
-        let n = self.len();
-        self.len.set(n as u32 + 1);
-        match self.first.get(n) {
-            Some(c) => c.set(v),
-            None => self.more.borrow_mut().push(v),
-        }
-    }
-    fn remove(&self, i: usize) {
-        let n = self.len();
-        for k in i + 1..n {
-            self.set(k - 1, self.get(k));
-        }
-        self.set(n - 1, V::Undef);
-        if n > INLINE {
-            self.more.borrow_mut().pop();
-        }
-        self.len.set(n as u32 - 1);
-    }
-    pub fn len(&self) -> usize {
-        self.len.get() as usize
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
+pub use crate::slots::Slots;
 
 pub const W: u8 = 1;
 pub const E: u8 = 2;
@@ -177,7 +101,8 @@ impl<'g> Shape<'g> {
             n.0 = new;
         }
         if changed {
-            // The caches of places know shapes by number.
+            // The caches of places know shapes by number. The objects take it
+            // over in `Ctx::register`.
             self.id.set(next_id());
         }
     }
@@ -461,7 +386,9 @@ pub struct Obj<'g> {
     /// Is the prototype of something: changes to it end the caches.
     pub is_proto: Cell<bool>,
     pub fixed: Cell<bool>,
-    pub shape: Cell<&'g Shape<'g>>,
+    /// The number of the shape, next to what every access looks at.
+    seen_as: Cell<u32>,
+    shape: Cell<&'g Shape<'g>>,
     pub slots: Slots<'g>,
     pub kind: Kind<'g>,
 }
@@ -473,9 +400,7 @@ impl<'g> Trace<'g> for Obj<'g> {
 
     fn trace(&self, t: &mut Tracer<'g>) {
         t.shape(self.shape.get());
-        for i in 0..self.slots.len() {
-            t.value(self.slots.get(i));
-        }
+        self.slots.each(|v| t.value(v));
         match &self.kind {
             Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
             Kind::Typed(v) | Kind::DataView(v) => t.obj(v.buffer),
@@ -534,15 +459,33 @@ impl<'g> Trace<'g> for Obj<'g> {
 }
 
 impl<'g> Obj<'g> {
+    #[inline(always)]
     pub fn new(shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> Self {
         Obj {
             mark: Cell::new(false),
             is_proto: Cell::new(false),
             fixed: Cell::new(false),
+            seen_as: Cell::new(shape.id.get()),
             shape: Cell::new(shape),
             slots,
             kind,
         }
+    }
+
+    #[inline(always)]
+    pub fn shape(&self) -> &'g Shape<'g> {
+        self.shape.get()
+    }
+
+    /// Changes the shape, or takes over its new number.
+    pub(crate) fn set_shape(&self, s: &'g Shape<'g>) {
+        self.shape.set(s);
+        self.seen_as.set(s.id.get());
+    }
+
+    /// Has no properties of its own besides those of its kind.
+    pub fn is_bare(&self) -> bool {
+        self.shape.get().props.borrow().is_empty()
     }
 
     pub fn array(&self) -> Option<&RefCell<Vec<V<'g>>>> {
@@ -598,6 +541,7 @@ impl<'g> Obj<'g> {
         self.shape.get().proto
     }
 
+    #[inline(always)]
     fn slot(&self, i: usize) -> V<'g> {
         self.slots.get(i)
     }
@@ -675,7 +619,7 @@ impl<'g> crate::rt::Ctx<'g> {
     pub fn get_in(&'g self, v: In<'g>, a: Atom, ic: &Ic) -> Out<'g> {
         if let V::Obj(o) = v.v() {
             let key = ic.0.load(Relaxed);
-            if (key >> 32) as u32 == o.shape.get().id.get() {
+            if (key >> 32) as u32 == o.seen_as.get() {
                 let info = key as u32;
                 if info < OWN {
                     return Out::of(Ok(o.slot(info as usize)));
@@ -743,7 +687,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     // A method of strings or numbers.
                     let key = ic.0.load(Relaxed);
                     let info = key as u32;
-                    if (key >> 32) as u32 == o.shape.get().id.get() && info < OWN {
+                    if (key >> 32) as u32 == o.seen_as.get() && info < OWN {
                         return Out::of(Ok(o.slot(info as usize)));
                     }
                     o
@@ -760,7 +704,7 @@ impl<'g> crate::rt::Ctx<'g> {
     /// What the cache all places share knows about a name of this shape.
     #[inline(always)]
     fn seen(&self, o: &'g Obj<'g>, a: Atom) -> Option<u32> {
-        let id = o.shape.get().id.get();
+        let id = o.seen_as.get();
         let (shape, name, info, epoch) = self.shared[Self::shared_at(id, a)].get();
         (shape == id && name == a.0 && epoch == self.epoch.get()).then_some(info)
     }
@@ -839,7 +783,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 let acc = flags & ACC != 0;
                 if plain && depth < 7 && slot < 1 << 24 {
                     let info = slot as u32 | (depth as u32) << DEPTH | if acc { IS_ACC } else { 0 };
-                    self.remember(ic, base.shape.get().id.get(), a, info);
+                    self.remember(ic, base.seen_as.get(), a, info);
                 }
                 return if acc { self.call_getter(x, v) } else { Ok(x) };
             }
@@ -853,7 +797,7 @@ impl<'g> crate::rt::Ctx<'g> {
                         // A string has no shape of its own: its length is
                         // looked at before the cache only in the slow path.
                         if v.obj().is_some() {
-                            self.remember(ic, base.shape.get().id.get(), a, ABSENT);
+                            self.remember(ic, base.seen_as.get(), a, ABSENT);
                         }
                     }
                     return Ok(V::Undef);
@@ -871,7 +815,7 @@ impl<'g> crate::rt::Ctx<'g> {
     pub fn set_in(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
         if let V::Obj(o) = v.v() {
             let key = ic.0.load(Relaxed);
-            if (key >> 32) as u32 == o.shape.get().id.get() {
+            if (key >> 32) as u32 == o.seen_as.get() {
                 let info = key as u32;
                 if info < OWN {
                     o.slots.set(info as usize, x.v());
@@ -938,7 +882,7 @@ impl<'g> crate::rt::Ctx<'g> {
         };
         // A name the object and its prototypes are known not to have: an
         // object that a constructor fills.
-        let id = o.shape.get().id.get();
+        let id = o.seen_as.get();
         let known = self.shared[Self::shared_at(id, a)].get();
         if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed.get() {
             self.add(o, a, x, DEFAULT);
@@ -973,7 +917,7 @@ impl<'g> crate::rt::Ctx<'g> {
             if let Some((slot, flags)) = at.shape.get().find(a) {
                 let cache = |info: u32| {
                     if let (Some(ic), true) = (ic, plain && depth < 7 && slot < 1 << 24) {
-                        ic.put(o.shape.get().id.get(), slot as u32 | info, self.epoch.get());
+                        ic.put(o.seen_as.get(), slot as u32 | info, self.epoch.get());
                     }
                 };
                 if flags & ACC != 0 {
@@ -1025,13 +969,17 @@ impl<'g> crate::rt::Ctx<'g> {
             d.borrow_mut().insert(a, props.len() as u32);
             props.push((a, flags));
             shape.id.set(next_id());
-        } else if shape.props.borrow().len() >= SHARED {
+            o.set_shape(shape);
+            o.slots.push(props.len() - 1, x);
+            return;
+        }
+        let n = shape.props.borrow().len();
+        if n >= SHARED {
             self.own_shape(o, shape.proto);
             return self.add(o, a, x, flags);
-        } else {
-            o.shape.set(self.next_shape(shape, a, flags));
         }
-        o.slots.push(x);
+        o.set_shape(self.next_shape(shape, a, flags));
+        o.slots.push(n, x);
     }
 
     /// The shape after adding `a`.
@@ -1066,7 +1014,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if let Some(p) = proto {
             p.is_proto.set(true);
         }
-        o.shape.set(
+        o.set_shape(
             self.pools
                 .shapes
                 .alloc(Shape::make(None, proto, props, Some(dict))),
@@ -1093,6 +1041,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     let shape = o.shape.get();
                     shape.props.borrow_mut()[slot].1 = flags;
                     shape.id.set(next_id());
+                    o.set_shape(shape);
                 }
                 if o.is_proto.get() {
                     self.epoch.set(self.epoch.get().wrapping_add(1));
@@ -1152,14 +1101,14 @@ impl<'g> crate::rt::Ctx<'g> {
         }
         // A new table without the property; the slots move up.
         let mut props = o.shape.get().props.borrow().clone();
+        o.slots.remove(slot, props.len());
         props.remove(slot);
-        o.slots.remove(slot);
         let dict = props
             .iter()
             .enumerate()
             .map(|(i, p)| (p.0, i as u32))
             .collect();
-        o.shape.set(
+        o.set_shape(
             self.pools
                 .shapes
                 .alloc(Shape::make(None, o.proto(), props, Some(dict))),
@@ -1619,6 +1568,6 @@ mod tests {
             size_of::<crate::co::Co<'_>>(),
             size_of::<crate::promise::Promise<'_>>()
         );
-        assert!(size_of::<Obj<'_>>() <= 144, "{}", size_of::<Obj<'_>>());
+        assert!(size_of::<Obj<'_>>() <= 128, "{}", size_of::<Obj<'_>>());
     }
 }

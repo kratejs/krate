@@ -120,7 +120,7 @@ pub(super) fn make_event<'g>(
     // of the object: `detail`, `key`, `inputType`.
     if let V::Obj(init) = init {
         for a in cx.own_keys(init)? {
-            if cx.proto(P::Host(H::Event)).shape.get().find(a).is_none() {
+            if cx.proto(P::Host(H::Event)).shape().find(a).is_none() {
                 cx.define(o, a, cx.get_atom(V::Obj(init), a)?, E | C);
             }
         }
@@ -138,7 +138,7 @@ pub(super) fn invoke<'g>(cx: Cx<'g>, w: Who, ev: V<'g>, e: &EventData<'g>, phase
             .wrappers
             .borrow()
             .get(&id)
-            .is_some_and(|o| !o.slots.is_empty()),
+            .is_some_and(|o| !o.is_bare()),
     };
     let mut run: SmallVec<[Listener<'g>; 2]> = SmallVec::new();
     if let Some(l) = dm.listeners.borrow().get(&w) {
