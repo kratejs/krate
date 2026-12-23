@@ -657,6 +657,26 @@ export interface NativeConfig {
    */
   rendererWindow?: "cpu" | "gpui";
   /**
+   * How the page scripts run with `renderer: "native"`. With `compile`,
+   * `krate native build` turns them into a library with the Rust toolchain of
+   * the machine.
+   */
+  scripts?: {
+    /**
+     * `"never"` (default) runs them on the script engine. `"auto"` compiles
+     * them, and falls back to the engine when Rust or a linker is missing.
+     * `"always"` makes that an error.
+     */
+    compile?: "never" | "auto" | "always";
+    /**
+     * In KiB (default 256). A larger script that at most one page in ten can
+     * reach stays on the engine, with the pages that use it.
+     */
+    maxSize?: number;
+    /** By script name without its hash, such as `search`. */
+    overrides?: Record<string, "engine" | "compiled">;
+  };
+  /**
    * Memory profile of the webview and host. "balanced" (default) trims what
    * the app does not use; "minimal" trims harder and turns the JS JIT off
    * in the web process (slower); "performance" keeps the engine defaults.

@@ -30,6 +30,7 @@ go_struct! {
         pub memory: String => "memory", omitempty;
         pub renderer: String => "renderer", omitempty;
         pub renderer_window: String => "rendererWindow", omitempty;
+        pub scripts: NativeScripts => "scripts", omitempty;
         pub features: NativeFeatures => "features", omitempty;
         pub media: NativeMedia => "media", omitempty;
         pub view_transitions: String => "viewTransitions", omitempty;
@@ -92,6 +93,18 @@ go_struct! {
     }
 }
 go_struct_impl!(NativeLean);
+
+go_struct! {
+    /// How the page scripts run with `renderer: "native"`.
+    pub struct NativeScripts as "config.NativeScripts" {
+        pub compile: String => "compile", omitempty;
+        /// In KiB.
+        pub max_size: i64 => "maxSize", omitempty;
+        /// By the name of the script without its hash.
+        pub overrides: GoMap<String> => "overrides", omitempty;
+    }
+}
+go_struct_impl!(NativeScripts);
 
 go_struct! {
     pub struct NativeMedia as "config.NativeMedia" {
@@ -375,6 +388,8 @@ const NATIVE_LINUX_FORMATS: &[&str] = &["deb", "rpm", "appimage", "flatpak", "sn
 pub const NATIVE_MEMORY_PROFILES: &[&str] = &["balanced", "minimal", "performance"];
 const NATIVE_RENDERERS: &[&str] = &["webview", "native"];
 const NATIVE_RENDERER_WINDOWS: &[&str] = &["cpu", "gpui"];
+const NATIVE_SCRIPTS_COMPILE: &[&str] = &["never", "auto", "always"];
+const NATIVE_SCRIPTS_ON: &[&str] = &["engine", "compiled"];
 
 /// Checks what draws the pages and in what kind of window. Each value comes
 /// with the name of its source: a key of the config or a flag. An empty value
@@ -517,6 +532,41 @@ fn permission_covered(allow: &[String], p: &str) -> bool {
 
 fn native_err(key: &str, msg: &str, hint: &str) -> String {
     format!("native.{key} {msg}\n  hint: {hint}")
+}
+
+fn validate_scripts(s: &NativeScripts) -> Result<(), String> {
+    if !s.compile.is_empty() && !one_of(&s.compile, NATIVE_SCRIPTS_COMPILE) {
+        return Err(native_err(
+            "scripts.compile",
+            &format!(
+                "must be one of {}, got {}",
+                NATIVE_SCRIPTS_COMPILE.join(", "),
+                go_quote(&s.compile)
+            ),
+            "\"never\" (default) runs page scripts on the script engine, \"auto\" compiles them in a build when Rust is installed, \"always\" makes it an error when it is not",
+        ));
+    }
+    if s.max_size < 0 {
+        return Err(native_err(
+            "scripts.maxSize",
+            "must not be negative",
+            "the size in KiB over which a script that few pages use stays on the engine; 0 is the default of 256",
+        ));
+    }
+    for (name, on) in s.overrides.iter() {
+        if !one_of(on, NATIVE_SCRIPTS_ON) {
+            return Err(native_err(
+                &format!("scripts.overrides.{name}"),
+                &format!(
+                    "must be one of {}, got {}",
+                    NATIVE_SCRIPTS_ON.join(", "),
+                    go_quote(on)
+                ),
+                "name a script of the site without its hash, such as \"search\"",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The byte index of the first control character, and that byte.
@@ -797,6 +847,10 @@ impl Config {
         )?;
         if !n.renderer_window.is_empty() && n.renderer != "native" {
             warnings.push("native.rendererWindow is set but native.renderer is not \"native\"; the webview ignores it".into());
+        }
+        validate_scripts(&n.scripts)?;
+        if n.scripts != NativeScripts::default() && n.renderer != "native" {
+            warnings.push("native.scripts is set but native.renderer is not \"native\"; the webview ignores it".into());
         }
         let m = &n.media;
         for (key, v) in [
