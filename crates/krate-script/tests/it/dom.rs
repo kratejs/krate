@@ -868,3 +868,22 @@ fn children_by_number_do_not_wrap_the_others() {
     let live = "(() => { const u = document.getElementById('u'), a = u.childNodes; a[0].remove(); return [a.length, a[0].nodeType].join() })()";
     assert_eq!(eval(&mut page, live), "\"999,3\"");
 }
+
+#[test]
+fn text_and_bytes() {
+    let root = site("utf8", &[("index.html", &format!("{DOC}</body>"))]);
+    let mut page = open(&root, "index.html");
+    let js = "(() => { const e = new TextEncoder(), d = new TextDecoder(), out = [];
+        const t = 'a\\u0000\\u00e9\\u20ac\\u{1f600}', b = e.encode(t);
+        out.push([...b].join(' '), d.decode(b) === t, d.decode(b.subarray(1, 4).buffer) === t, d.decode(b.subarray(2, 4)));
+        out.push([...e.encode('x\\ud800')].join(' '), d.decode(new Uint8Array([97, 255, 98, 0xe2, 0x82])));
+        out.push(d.decode(new Uint8Array([0xef, 0xbb, 0xbf, 97])).length, new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 97])).length);
+        let s = ''; for (const x of b) s += d.decode(new Uint8Array([x]), { stream: true }); out.push(s + d.decode() === t);
+        for (const x of [[0xe2, 0x82], [255]]) try { out.push(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(x))) } catch (x) { out.push(x.name) }
+        out.push(d.decode(new Uint8Array(0)) === '', e.encode('').length);
+        return out.join('|') })()";
+    assert_eq!(
+        eval(&mut page, &js.replace('\n', " ")),
+        "\"97 0 195 169 226 130 172 240 159 152 128|true|true|\u{e9}|120 239 191 189|a\u{fffd}b\u{fffd}|1|2|true|TypeError|TypeError|true|0\""
+    );
+}

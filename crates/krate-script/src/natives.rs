@@ -1179,6 +1179,47 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             .map(|c| num(*c))
             .collect()
     });
+    // UTF-8 as text, how much of it was read, and whether all was valid. Of a
+    // stream, a sequence that the end cuts off is left for the next part.
+    o.set(
+        "utf8Decode",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             bytes: rquickjs::TypedArray<'js, u8>,
+             stream: bool|
+             -> rquickjs::Result<Array<'js>> {
+                // SAFETY: no script runs until the text is made, so that nothing
+                // writes to the bytes or detaches them.
+                #[allow(unsafe_code)]
+                let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default();
+                let (mut text, mut used, mut valid) = (String::new(), bytes.len(), true);
+                for chunk in bytes.utf8_chunks() {
+                    text.push_str(chunk.valid());
+                    let broken = chunk.invalid();
+                    let cut = std::str::from_utf8(broken)
+                        .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none());
+                    if stream && cut {
+                        used -= broken.len();
+                    } else if !broken.is_empty() {
+                        text.push(char::REPLACEMENT_CHARACTER);
+                        valid = false;
+                    }
+                }
+                let found = Array::new(ctx)?;
+                found.set(0, text)?;
+                found.set(1, used as f64)?;
+                found.set(2, valid)?;
+                Ok(found)
+            },
+        )?,
+    )?;
+    o.set(
+        "utf8Encode",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String| {
+            rquickjs::TypedArray::<u8>::new(ctx, text.into_bytes())
+        })?,
+    )?;
     def!("kid", |s, id: f64, i: f64| -> f64 {
         let doc = s.doc();
         let found = (i >= 0.0).then(|| kids(doc, nid(id)).get(i as usize).copied());

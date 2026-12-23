@@ -2,39 +2,7 @@
 // fetch; the answer comes back as events: head, chunks, end.
 
 function utf8Encode(str) {
-  str = String(str);
-  let out = new Uint8Array(str.length * 3);
-  let at = 0;
-  for (let i = 0; i < str.length; i++) {
-    let c = str.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
-      const d = str.charCodeAt(i + 1);
-      if (d >= 0xdc00 && d <= 0xdfff) {
-        c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
-        i++;
-      } else c = 0xfffd;
-    } else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
-    if (c < 0x80) out[at++] = c;
-    else if (c < 0x800) {
-      out[at++] = 0xc0 | (c >> 6);
-      out[at++] = 0x80 | (c & 63);
-    } else if (c < 0x10000) {
-      out[at++] = 0xe0 | (c >> 12);
-      out[at++] = 0x80 | ((c >> 6) & 63);
-      out[at++] = 0x80 | (c & 63);
-    } else {
-      if (at + 4 > out.length) {
-        const bigger = new Uint8Array(out.length + 64);
-        bigger.set(out);
-        out = bigger;
-      }
-      out[at++] = 0xf0 | (c >> 18);
-      out[at++] = 0x80 | ((c >> 12) & 63);
-      out[at++] = 0x80 | ((c >> 6) & 63);
-      out[at++] = 0x80 | (c & 63);
-    }
-  }
-  return out.slice(0, at);
+  return n.utf8Encode(String(str).toWellFormed());
 }
 
 class TextEncoder {
@@ -88,79 +56,10 @@ class TextDecoder {
       bytes = joined;
       this._rest = null;
     }
-    let out = '';
-    let i = 0;
-    const len = bytes.length;
-    const chunk = [];
-    const bad = () => {
-      if (this._fatal) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
-      chunk.push(0xfffd);
-    };
-    while (i < len) {
-      const b = bytes[i];
-      let need = 0;
-      let c = 0;
-      let min = 0;
-      if (b < 0x80) {
-        chunk.push(b);
-        i++;
-      } else {
-        if (b >= 0xc2 && b <= 0xdf) {
-          need = 1;
-          c = b & 0x1f;
-          min = 0x80;
-        } else if (b >= 0xe0 && b <= 0xef) {
-          need = 2;
-          c = b & 0x0f;
-          min = 0x800;
-        } else if (b >= 0xf0 && b <= 0xf4) {
-          need = 3;
-          c = b & 0x07;
-          min = 0x10000;
-        } else {
-          bad();
-          i++;
-          continue;
-        }
-        if (i + need >= len) {
-          // The sequence runs past the input: keep it for the next chunk
-          // of a stream when what is there is well formed.
-          let valid = true;
-          for (let k = 1; i + k < len; k++) if ((bytes[i + k] & 0xc0) !== 0x80) valid = false;
-          if (stream && valid) {
-            this._rest = bytes.slice(i);
-            break;
-          }
-          bad();
-          i++;
-          continue;
-        }
-        let ok = true;
-        for (let k = 1; k <= need; k++) {
-          const x = bytes[i + k];
-          if ((x & 0xc0) !== 0x80) {
-            ok = false;
-            break;
-          }
-          c = (c << 6) | (x & 0x3f);
-        }
-        if (!ok || c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) {
-          bad();
-          i++;
-          continue;
-        }
-        i += need + 1;
-        if (c >= 0x10000) {
-          c -= 0x10000;
-          chunk.push(0xd800 + (c >> 10), 0xdc00 + (c & 0x3ff));
-        } else chunk.push(c);
-      }
-      if (chunk.length >= 8192) {
-        out += String.fromCharCode.apply(null, chunk);
-        chunk.length = 0;
-      }
-    }
-    if (chunk.length > 0) out += String.fromCharCode.apply(null, chunk);
+    const read = n.utf8Decode(bytes, stream);
+    if (!read[2] && this._fatal) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+    if (read[1] < bytes.length) this._rest = bytes.slice(read[1]);
+    let out = read[0];
     if (!this._started && out.length > 0) {
       this._started = true;
       if (!this._ignoreBOM && out.charCodeAt(0) === 0xfeff) out = out.slice(1);
