@@ -45,7 +45,7 @@ function runtimeConfig(): KrateRuntimeConfig {
 }
 
 /** Strips the base path from a pathname so route comparisons are consistent. */
-function stripBase(pathname: string): string {
+export function stripBase(pathname: string): string {
   const bp = basePath();
   if (bp && (pathname === bp || pathname.startsWith(bp + '/'))) {
     const rest = pathname.slice(bp.length);
@@ -652,7 +652,7 @@ function prefetchPage(url: string): Promise<void> {
 
 // Link helpers
 
-function isLocalLink(a: HTMLAnchorElement): boolean {
+export function isLocalLink(a: HTMLAnchorElement): boolean {
   if (a.hasAttribute('data-krate-external') || a.hasAttribute('download')) return false;
   const href = a.getAttribute('href');
   if (!href || href.startsWith('javascript:')) return false;
@@ -1163,14 +1163,26 @@ function scrollPage(y: number, reason: 'restore' | 'top'): void {
   else window.scrollTo(0, y);
 }
 
-function scrollToHash(hash: string): boolean {
+// Moves the focus to the target of a fragment. One that takes no focus gets a
+// tabindex until the focus leaves it. The method comes from the prototype: a
+// control named "focus" hides that of its form.
+function focusTarget(el: Element): void {
+  const focus = () => (el instanceof HTMLElement ? HTMLElement.prototype : (el as HTMLElement)).focus?.call(el as HTMLElement, { preventScroll: true });
+  focus();
+  if (document.activeElement === el || el.hasAttribute('tabindex')) return;
+  el.setAttribute('tabindex', '-1');
+  el.addEventListener('blur', () => el.removeAttribute('tabindex'), { once: true });
+  focus();
+}
+
+function scrollToHash(hash: string, focus = true): boolean {
   const el = hashTarget(hash);
   if (!el) return false;
   try {
     const s = pageScroller();
     if (s) s.scrollTo(el, 'hash');
     else el.scrollIntoView({ block: 'start' });
-    (el as HTMLElement).focus({ preventScroll: true });
+    if (focus) focusTarget(el);
   } catch {
     /* ignore */
   }
@@ -1188,7 +1200,7 @@ function applyScroll(url: string, req: NavRequest): void {
     }
   }
   const hash = new URL(url, location.href).hash;
-  if (scrollToHash(hash)) return;
+  if (scrollToHash(hash, req.kind !== 'refresh')) return;
   if (req.scroll && req.kind !== 'refresh') scrollPage(0, 'top');
 }
 

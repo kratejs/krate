@@ -697,6 +697,26 @@ describe('back/forward cache', () => {
     expect(document.activeElement!.id).toBe('email');
   });
 
+  it('focuses a hash target that takes no focus until the focus leaves it', async () => {
+    routes['/about'] = { body: page('About', `<h2 id="more">More</h2><form id="form"><input name="focus"></form><input id="email">`) };
+    await krateRouter.push('/about');
+    await krateRouter.push('/about#more');
+    const heading = document.getElementById('more')!;
+    expect(document.activeElement).toBe(heading);
+    document.getElementById('email')!.focus();
+    expect(heading.hasAttribute('tabindex')).toBe(false);
+    await krateRouter.push('/about#form');
+    expect(document.activeElement!.id).toBe('form');
+  });
+
+  it('leaves the focus alone when a page with a hash refreshes', async () => {
+    routes['/about'] = { body: page('About', `<h2 id="more">More</h2><input id="email">`) };
+    await krateRouter.push('/about#more');
+    document.getElementById('email')!.focus();
+    await krateRouter.refresh();
+    expect(document.activeElement!.id).toBe('email');
+  });
+
   it('scrolls through a registered page scroller and natively without one', async () => {
     const calls: string[] = [];
     (globalThis as any).__krate_scroller = {

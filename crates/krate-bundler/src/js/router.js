@@ -24,7 +24,19 @@ const LOADING_DELAY = 100;
 // Head elements that belong to a page and follow it on navigation.
 const PAGE_HEAD = 'meta[name]:not([name=viewport]):not([name=krate-build]), meta[property], link[rel=canonical], link[rel=alternate], link[rel=prev], link[rel=next], script[type="application/ld+json"], style:not([data-krate-boot])';
 
-function restore(url, key) {
+// Moves the focus to the target of a fragment. One that takes no focus gets a
+// tabindex until the focus leaves it. The method comes from the prototype: a
+// control named "focus" hides that of its form.
+function focusTarget(target) {
+  const focus = () => (target instanceof HTMLElement ? HTMLElement.prototype : target).focus?.call(target, { preventScroll: true });
+  focus();
+  if (document.activeElement === target || target.hasAttribute('tabindex')) return;
+  target.setAttribute('tabindex', '-1');
+  target.addEventListener('blur', () => target.removeAttribute('tabindex'), { once: true });
+  focus();
+}
+
+function restore(url, key, refresh) {
   const pos = positions.get(key);
   if (pos) return scrollTo(...pos);
   if (url.hash) {
@@ -33,7 +45,8 @@ function restore(url, key) {
     const target = document.getElementById(name);
     if (target) {
       target.scrollIntoView();
-      return target.focus({ preventScroll: true });
+      if (!refresh) focusTarget(target);
+      return;
     }
   }
   scrollTo(0, 0);
@@ -451,7 +464,7 @@ async function navigate(url, push, key, opts = {}) {
     }, animate);
     if (!focused || !refocus(focused)) restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
-    else restore(url, mounted);
+    else restore(url, mounted, opts.refresh);
     dispatchEvent(new CustomEvent('krate:navigate-end', { detail: { url: location.href, status: 200 } }));
   } catch {
     endLoading();

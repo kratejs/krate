@@ -974,7 +974,7 @@ export default function Page(){const [n,setN]=createSignal(0);return <main><a id
         &root,
         "src/pages/other.tsx",
         r#"import { createSignal } from '@krate/runtime';
-export default function Page(){const [n,setN]=createSignal(0);return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">b</div><p id="end" tabIndex={-1}>end</p></main>}"#,
+export default function Page(){const [n,setN]=createSignal(0);return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">b</div><p id="end">end</p></main>}"#,
     );
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let result = smoke(
