@@ -385,6 +385,10 @@ static NATIVE: &[FnInfo] = methods! {
         host(cx).fetch_abort(cx.to_num(arg(args, 0))? as u32);
         Ok(V::Undef)
     };
+    "dispatchTrusted" 2 |cx, _, args| {
+        let ev = super::events::trust(cx, arg(args, 1))?;
+        super::events::dispatch(cx, arg(args, 0), ev).map(V::Bool)
+    };
     "log" 2 |cx, _, args| {
         cx.log(cx.to_string(arg(args, 1))?);
         Ok(V::Undef)

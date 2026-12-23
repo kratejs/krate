@@ -74,6 +74,11 @@ pub(super) static NODE_PROPS: Props = props! {
         set |cx, this, v| set_data(cx, this, v);
     "data" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, host(cx).data(id))) },
         set |cx, this, v| set_data(cx, this, v);
+    // `CharacterData.length`, in UTF-16 units.
+    "length" |cx, this| {
+        let id = id_of(cx, this)?;
+        Ok(host(cx).data(id).map_or(V::Undef, |d| V::Num(d.encode_utf16().count() as f64)))
+    };
     "textContent" |cx, this| {
         let id = id_of(cx, this)?;
         Ok(cx.str(&host(cx).data(id).unwrap_or_else(|| host(cx).text(id))))
@@ -106,6 +111,28 @@ pub(super) fn before<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], after: bool) -
         insert(cx, parent, n, anchor)?;
     }
     Ok(V::Undef)
+}
+
+fn normalize(cx: Cx<'_>, parent: NodeId) {
+    let mut at = host(cx).first_child(parent, false);
+    while let Some(id) = at {
+        if host(cx).node_type(id) == 3 {
+            while let Some(next) = host(cx).next_sibling(id, false)
+                && host(cx).node_type(next) == 3
+            {
+                let more = host(cx).data(next).unwrap_or_default();
+                replace_data(cx, id, usize::MAX, 0, &more);
+                detach(cx, next);
+            }
+            at = host(cx).next_sibling(id, false);
+            if host(cx).data(id).is_some_and(|d| d.is_empty()) {
+                detach(cx, id);
+            }
+        } else {
+            normalize(cx, id);
+            at = host(cx).next_sibling(id, false);
+        }
+    }
 }
 
 pub(super) static NODE: &[FnInfo] = methods! {
@@ -164,6 +191,11 @@ pub(super) static NODE: &[FnInfo] = methods! {
     "isEqualNode" 1 |cx, this, args| {
         let (a, b) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
         Ok(V::Bool(host(cx).outer_html(a) == host(cx).outer_html(b)))
+    };
+    // Joins text that is beside text and drops what is empty.
+    "normalize" 0 |cx, this, _| {
+        normalize(cx, id_of(cx, this)?);
+        Ok(V::Undef)
     };
     "splitText" 1 |cx, this, args| {
         let id = id_of(cx, this)?;

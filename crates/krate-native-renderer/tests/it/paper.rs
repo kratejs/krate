@@ -640,13 +640,24 @@ pub fn play_in(
     pages: &[(&'static str, &str)],
     test: impl FnOnce(&Stage) + Send + 'static,
 ) {
+    let head = "<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px sans-serif}</style><script>globalThis.el = id => document.getElementById(id)</script>";
+    play_under(head, app_dir, keep_alive, pages, test);
+}
+
+/// The same, with `head` before the text of every page.
+pub fn play_under(
+    head: &str,
+    app_dir: std::path::PathBuf,
+    keep_alive: bool,
+    pages: &[(&'static str, &str)],
+    test: impl FnOnce(&Stage) + Send + 'static,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("a runtime");
     let log = Log::default();
-    let head = "<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px sans-serif}</style><script>globalThis.el = id => document.getElementById(id)</script>";
     let pages = pages.iter().map(|(path, text)| {
         let text = if path.ends_with(".css") || path.ends_with(".js") {
             (*text).to_owned()

@@ -1,4 +1,5 @@
 use super::exotic::{declarations, value_of};
+use super::events::{dispatch, make_event};
 use super::*;
 
 pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
@@ -11,7 +12,9 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     if let Some(on) = checked {
         host(cx).set_checked(id, !on);
     }
-    let go = fire(cx, this, H::UiEvent, "click", true)?;
+    // A click of a script is not trusted.
+    let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, V::Undef)?;
+    let go = dispatch(cx, this, click)?;
     if go && checked.is_none() {
         cx.activate(id);
     }
@@ -342,6 +345,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         let id = id_of(cx, this)?;
         if host(cx).attribute(id, "open").is_some() {
             let cancel = make_event(cx, H::Event, cx.atom("cancel"), false, true, V::Undef)?;
+            let cancel = super::events::trust(cx, cancel)?;
             if dispatch(cx, this, cancel)? {
                 cx.call_named(this, "close", &[])?;
             }

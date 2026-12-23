@@ -33,6 +33,9 @@ impl Page {
     pub fn with<R>(&self, f: impl for<'g> FnOnce(crate::Cx<'g>) -> R) -> R {
         let mut vm = self.vm.borrow_mut();
         let r = self.running.enter(&mut vm, f);
+        // Nothing else reads them, and they are kept until then.
+        #[cfg(feature = "dom")]
+        vm.enter(|cx| crate::dom::forward_console(cx));
         if vm.enter(|cx| cx.wants_collection()) {
             vm.collect();
         }

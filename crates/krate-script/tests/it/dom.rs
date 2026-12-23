@@ -1022,3 +1022,22 @@ fn font_faces_can_be_iterated() {
         "4"
     );
 }
+
+#[test]
+fn popover_says_its_state() {
+    let root = site(
+        "popover_state",
+        &[(
+            "index.html",
+            &format!("{DOC}<div popover></div><div popover=manual></div><div popover=no></div><div></div>"),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    assert_eq!(
+        eval(
+            &mut page,
+            "[...document.querySelectorAll('div')].map((d) => d.popover)"
+        ),
+        r#"["auto","manual","manual",null]"#
+    );
+}

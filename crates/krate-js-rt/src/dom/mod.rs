@@ -118,6 +118,8 @@ pub struct EventData<'g> {
     pub bubbles: Cell<bool>,
     pub cancelable: Cell<bool>,
     pub prevented: Cell<bool>,
+    /// Raised by the page itself or the user, not made by a script.
+    trusted: Cell<bool>,
     stop: Cell<u8>,
     phase: Cell<u8>,
     passive: Cell<bool>,
@@ -327,6 +329,25 @@ fn dom<'g>(cx: Cx<'g>) -> &'g Dom<'g> {
 }
 
 /// The document and what is around it. It never runs scripts.
+/// Gives the lines of the console to the host, with the levels of the engine.
+pub(crate) fn forward_console(cx: Cx<'_>) {
+    let lines = cx.console.take();
+    if lines.is_empty() {
+        return;
+    }
+    let host = host(cx);
+    for line in lines {
+        let (level, text) = match line.split_once(": ") {
+            Some(("debug", text)) => (0, text),
+            Some(("log" | "info", text)) => (1, text),
+            Some(("warn", text)) => (2, text),
+            Some(("error", text)) => (3, text),
+            _ => (3, &*line),
+        };
+        host.log(level, text);
+    }
+}
+
 fn host<'g>(cx: Cx<'g>) -> &'g dyn Host {
     &*dom(cx).host
 }

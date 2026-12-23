@@ -108,6 +108,7 @@ pub(super) fn make_event<'g>(
         bubbles: Cell::new(bubbles),
         cancelable: Cell::new(cancelable),
         prevented: Cell::new(false),
+        trusted: Cell::new(false),
         stop: Cell::new(0),
         phase: Cell::new(0),
         passive: Cell::new(false),
@@ -247,10 +248,16 @@ pub fn dispatch<'g>(cx: Cx<'g>, target: V<'g>, ev: V<'g>) -> R<'g, bool> {
     Ok(!e.prevented.get())
 }
 
+/// Says that the page raised this event, not a script.
+pub(super) fn trust<'g>(cx: Cx<'g>, ev: V<'g>) -> R<'g, V<'g>> {
+    event_of(cx, ev)?.trusted.set(true);
+    Ok(ev)
+}
+
 /// A trusted event of the page itself.
 pub fn fire<'g>(cx: Cx<'g>, target: V<'g>, h: H, name: &str, bubbles: bool) -> R<'g, bool> {
     let ev = make_event(cx, h, cx.atom(name), bubbles, bubbles, V::Undef)?;
-    dispatch(cx, target, ev)
+    dispatch(cx, target, trust(cx, ev)?)
 }
 
 impl<'g> Ctx<'g> {
@@ -324,7 +331,7 @@ impl<'g> Ctx<'g> {
             cancelable,
             V::Obj(init),
         );
-        let r = ev.and_then(|ev| dispatch(self, node(self, target), ev));
+        let r = ev.and_then(|ev| dispatch(self, node(self, target), trust(self, ev)?));
         self.run_jobs();
         // Light dismiss of popovers, which nothing prevents.
         if matches!(kind, "pointerdown" | "pointerup") {
@@ -479,10 +486,14 @@ impl<'g> Ctx<'g> {
 pub(super) static TARGET: &[FnInfo] = methods! {
     "addEventListener" 2 |cx, this, args| listen(cx, this, args, true);
     "removeEventListener" 2 |cx, this, args| listen(cx, this, args, false);
-    "dispatchEvent" 1 |cx, this, args| dispatch(cx, if this.nullish() { V::Obj(cx.global()) } else { this }, arg(args, 0)).map(V::Bool);
+    "dispatchEvent" 1 |cx, this, args| {
+        event_of(cx, arg(args, 0))?.trusted.set(false);
+        dispatch(cx, if this.nullish() { V::Obj(cx.global()) } else { this }, arg(args, 0)).map(V::Bool)
+    };
 };
 
 pub(super) static EVENT_PROPS: Props = props! {
+    "isTrusted" |cx, this| Ok(V::Bool(event_of(cx, this)?.trusted.get()));
     "type" |cx, this| Ok(cx.atom_value(event_of(cx, this)?.kind.get()));
     "target" |cx, this| Ok(event_of(cx, this)?.target.get());
     "srcElement" |cx, this| Ok(event_of(cx, this)?.target.get());

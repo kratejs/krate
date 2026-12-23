@@ -5,6 +5,11 @@
 //   node run.mjs --bin <krate-headless> --out <dir> [--only text] [--fonts map.txt]
 //       [--playwright <index.mjs>] [--record]   (--record writes Chromium's side down,
 //       and later runs compare with that unless --live is given)
+//
+// Compiled pages: `--emit <dir>` writes their scripts down. Build the runner with them,
+//   KRATE_EDITING_SCRIPTS=<dir> cargo build -p krate-native-renderer --example editing \
+//       --features editing-harness
+// and run it with `--compiled --bin <target>/debug/examples/editing`.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,11 +23,11 @@ for (let i = 2; i < process.argv.length; i++) {
   const m = /^--(.+)$/.exec(process.argv[i]);
   if (m) a[m[1]] = process.argv[i + 1] === undefined || process.argv[i + 1].startsWith('--') ? true : process.argv[++i];
 }
-if (!a.out || !(a.bin || a.record)) {
+if (!a.emit && (!a.out || !(a.bin || a.record))) {
   console.error('usage: run.mjs --bin <krate-headless> --out <dir> [--only text] [--fonts map.txt] [--record] [--live]');
   process.exit(2);
 }
-fs.mkdirSync(a.out, { recursive: true });
+if (a.out) fs.mkdirSync(a.out, { recursive: true });
 const RECORDER = path.join(here, 'recorder.js');
 const VIEW = { width: 800, height: 600 };
 const STYLE = 'body{margin:20px;font:16px/24px "Liberation Sans",sans-serif}p{margin:0 0 12px}input,textarea,select{font:16px "Liberation Sans",sans-serif}[contenteditable]{outline:0}';
@@ -116,6 +121,11 @@ class Native {
     return reply.slice(3);
   }
   async eval(source) {
+    if (this.texts) {
+      const n = this.texts.indexOf(source);
+      if (n < 0) throw new Error(`not compiled: ${source.slice(0, 80)}`);
+      return JSON.parse((await this.ok(`eval krate:${n}`)) || 'null');
+    }
     return JSON.parse((await this.ok(`eval (0,eval)(${JSON.stringify(source)})`)) || 'null');
   }
   mouse(kind, x, y, button, mods) {
@@ -147,6 +157,43 @@ class Native {
     this.proc.stdin.end('quit\n');
     setTimeout(() => this.gone || this.proc.kill(), 1500).unref();
   }
+}
+
+const evaled = (text) => `Promise.resolve((() => { ${/^return |;/.test(text) ? text : `return (${text})`} })()).then((v) => v === undefined ? null : v)`;
+const stateOf = (s) => `__state(${JSON.stringify({ html: s.show, values: s.values, quiet: s.quiet, also: s.also })})`;
+
+// The texts that a scenario evaluates, in the order it first does: a compiled
+// page has to have them built in.
+async function textsOf(s) {
+  const texts = [];
+  const fake = {
+    dry: true,
+    set clicked(_) {},
+    async eval(source) {
+      if (!texts.includes(source)) texts.push(source);
+      return source.startsWith('__point') ? [0, 0] : null;
+    },
+    async mouse() {},
+    async key() {},
+    async hold() {},
+    async rest() {},
+  };
+  await play(fake, s);
+  return texts;
+}
+
+// The scripts of a scenario's page and its texts, as one module.
+async function moduleOf(s) {
+  const texts = (await textsOf(s)).map((t) => (s.also && t === stateOf(s) ? `${t.slice(0, -2)}, also: () => (${s.also})})` : t));
+  const record = (s.record || ['edit', 'clip']).map((k) => `'${k}'`);
+  return `for (const e of document.querySelectorAll('[id]')) window[e.id] = e;
+__record(${record});
+${s.script || ''}
+;window.__texts = {
+${texts.map((t, n) => `t${n}: () => __run(() => (${t})),`).join('\n')}
+};
+// ${JSON.stringify(s.html)}
+`;
 }
 
 // One step in one engine. The point of a target is asked of that engine.
@@ -219,6 +266,7 @@ async function act(e, step, at) {
     case 'keyup':
       return e.hold('up', args[0]);
     case 'wait': {
+      if (e.dry) return;
       const until = Date.now() + args[0];
       while (Date.now() < until) {
         await new Promise((r) => setTimeout(r, 40));
@@ -227,7 +275,7 @@ async function act(e, step, at) {
       return;
     }
     case 'eval':
-      return e.eval(`Promise.resolve((() => { ${/^return |;/.test(args[0]) ? args[0] : `return (${args[0]})`} })()).then((v) => v === undefined ? null : v)`);
+      return e.eval(evaled(args[0]));
     default:
       throw new Error(`unknown step ${kind}`);
   }
@@ -242,7 +290,7 @@ async function play(e, s) {
       const value = await act(e, step, at);
       if (step[0] === 'eval') got.value = value ?? null;
       await e.rest();
-      Object.assign(got, await e.eval(`__state(${JSON.stringify({ html: s.show, values: s.values, quiet: s.quiet, also: s.also })})`));
+      Object.assign(got, await e.eval(stateOf(s)));
     } catch (err) {
       got.failed = String(err.message || err).split('\n')[0];
     }
@@ -252,6 +300,32 @@ async function play(e, s) {
   return out;
 }
 
+if (a.emit) {
+  fs.mkdirSync(a.emit, { recursive: true });
+  // Compiled elements have one class, so every element has `value`, which is
+  // undefined where a browser has none.
+  const recorder = fs
+    .readFileSync(RECORDER, 'utf8')
+    .replace('(0, eval)(what.also)', 'what.also()')
+    .replace("'value' in active &&", "'value' in active && active.value !== undefined &&");
+  fs.writeFileSync(
+    path.join(a.emit, 'recorder.js'),
+    `${recorder}
+window.__run = (f) => {
+  const failed = (e) => (window.__answer = '@!' + String((e && e.message) || e));
+  try {
+    Promise.resolve(f()).then((v) => (window.__answer = '@@' + JSON.stringify(v === undefined ? null : v)), failed);
+  } catch (e) {
+    failed(e);
+  }
+};
+`,
+  );
+  for (const [i, s] of all.entries()) fs.writeFileSync(path.join(a.emit, `s${i}.js`), await moduleOf(s));
+  console.log(`${all.length} scenarios written`);
+  process.exit(0);
+}
+
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.homedir(), 'editing-'));
 const known = path.join(here, 'chromium.json');
 const store = fs.existsSync(known) ? JSON.parse(fs.readFileSync(known, 'utf8')) : {};
@@ -259,7 +333,8 @@ const live = a.record || a.live;
 const browser = live ? await Chromium.start() : null;
 const results = [];
 
-async function one(s, i) {
+async function one(s) {
+  const i = all.indexOf(s);
   const file = `s${i}.html`;
   const html = page(s);
   fs.writeFileSync(path.join(root, file), html);
@@ -274,6 +349,7 @@ async function one(s, i) {
   if (!a.bin) return;
   if (!c) return results.push({ id, steps: ['Chromium was not asked: run with --live'] });
   const native = new Native(root, file);
+  if (a.compiled) native.texts = await textsOf(s);
   const k = await play(native, s);
   native.close();
   const steps = [];
@@ -292,11 +368,12 @@ let next = 0;
 await Promise.all(Array.from({ length: width }, async () => {
   while (next < wanted.length) {
     const i = next++;
-    await one(wanted[i], i);
+    await one(wanted[i]);
   }
 }));
 await browser?.close();
-fs.rmSync(root, { recursive: true, force: true });
+if (a.keep) console.log(`pages in ${root}`);
+else fs.rmSync(root, { recursive: true, force: true });
 if (a.record) {
   const sorted = Object.fromEntries(Object.keys(store).filter((k) => names.has(k)).sort().map((k) => [k, store[k]]));
   fs.writeFileSync(known, `{\n${Object.entries(sorted).map(([k, v]) => `${JSON.stringify(k)}: [\n${v.map((x) => '  ' + JSON.stringify(x)).join(',\n')}\n]`).join(',\n')}\n}\n`);

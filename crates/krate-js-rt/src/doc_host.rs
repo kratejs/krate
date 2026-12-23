@@ -38,6 +38,8 @@ pub struct Shared {
     pub frame: Cell<bool>,
     /// Collect after every task of `advance`, to find what is not kept.
     pub stress: Cell<bool>,
+    /// What went to the console of a `Page`.
+    pub logs: RefCell<Vec<(u32, String)>>,
 }
 
 pub struct DocHost {
@@ -659,8 +661,9 @@ impl Host for DocHost {
     fn user_agent(&self) -> String {
         "KrateNative".into()
     }
-    fn log(&self, _: u32, message: &str) {
+    fn log(&self, level: u32, message: &str) {
         eprintln!("{message}");
+        self.shared.logs.borrow_mut().push((level, message.into()));
     }
     fn storage(&self, kind: u32) -> Vec<String> {
         let area = self.stores[(kind & 1) as usize].borrow();

@@ -3482,6 +3482,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http",
  "krate-doc",
+ "krate-js-rt",
  "krate-logic-abi",
  "krate-native-embed",
  "krate-native-platform",

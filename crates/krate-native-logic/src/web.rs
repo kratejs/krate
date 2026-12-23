@@ -57,7 +57,7 @@ const reportError = (e) => n.report(e);
 const domError = (name, message) => new DOMException(message, name);
 const documentTarget = document;
 const windowTarget = globalThis;
-const dispatch = (target, ev) => target.dispatchEvent(ev);
+const dispatch = (target, ev) => (ev._trusted ? n.dispatchTrusted(target, ev) : target.dispatchEvent(ev));
 const queueTask = (fn) => n.queueTask(fn);
 const wrap = (node) => (typeof node === 'number' ? n.nodeOf(node) : node);
 const insertNode = (parent, node, ref) => parent.insertBefore(node, ref);
@@ -375,7 +375,11 @@ fn editing() -> String {
     let select = passage(HTML, "// `select` comes in a task", "class HTMLInputElement");
     let events = passage(HTML, "const later = new Set();", "// An edit moved nodes");
     let index = passage(DOM, "const indexProp = ", "const liveHandler");
-    format!("{EDITING_SHIM}{EVENTS_SHIM}\n{index}\n{transfers}\n{select}\n{events}\n{EVENTS_TAIL}")
+    let selectable = passage(HTML, "const SELECTABLE", "const DATES");
+    let control = passage(HTML, "const TextControl = ", "// A value a script sets moves")
+        .replace("SELECTABLE.has(this.type)", "SELECTABLE.has(kindOf(this))")
+        .replace("n.setValue(this[kId], ", "putValue(this, ");
+    format!("{EDITING_SHIM}{EVENTS_SHIM}\n{index}\n{transfers}\n{select}\n{events}\n{selectable}\n{control}\n{EVENTS_TAIL}")
 }
 
 const EVENTS_SHIM: &str = r#"
@@ -406,6 +410,17 @@ n.onUser((o) => {
   // A transfer is a number here; `userEvent` asks for its object.
   return userEvent(o);
 });
+// The kind of a text control: what has none is text.
+const kindOf = (el) => {
+  if (el.localName === 'textarea') return 'textarea';
+  if (el.localName !== 'input') return '';
+  const type = (el.getAttribute('type') || '').toLowerCase();
+  return ['hidden', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button', 'email', 'number', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range'].includes(type) ? type : 'text';
+};
+n.fieldSel = many('fieldSel');
+n.setSel = one('setSel');
+const putValue = (el, value) => { el.value = value; };
+mixin(Element.prototype, TextControl);
 expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, ClipboardEvent, DragEvent, StaticRange });
 "#;
 
@@ -606,6 +621,10 @@ pub static PARTS: &[Part] = &[
     Part {
         name: "web_editing",
         triggers: &[
+            "setSelectionRange",
+            "setRangeText",
+            "selectionDirection",
+            "select()",
             "clipboardData",
             "dataTransfer",
             "DataTransfer",

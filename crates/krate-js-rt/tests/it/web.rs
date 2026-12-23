@@ -249,3 +249,28 @@ fn what_the_parts_keep_survives_a_collection_after_each_task() {
 fn what_nobody_caught_reaches_the_window() {
     check("errors");
 }
+
+#[test]
+fn what_a_page_logs_reaches_the_host() {
+    use krate_js_rt::page::{Page, Site};
+    use krate_logic_abi::Logic;
+    let (_, _, script) = built::FIXTURES
+        .iter()
+        .find(|f| f.0 == "popover")
+        .expect("a page");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(&dir, "page.html")).expect("the page");
+    let url = format!("{}/page.html", krate_doc::ORIGIN);
+    let host = DocHost::new(doc, &url).expect("an address");
+    let shared = host.shared();
+    let parts = ["web_popover"].map(|n| {
+        let found = krate_js_rt::web_parts::ALL.iter().find(|p| p.0 == n);
+        found.expect("a part").1
+    });
+    let modules: &'static [&'static ModInfo] = Box::leak(Box::new([parts[0], *script]));
+    let pages = Box::leak(Box::new([("page.html", modules)]));
+    let page = Page::new(Box::new(host), Box::leak(Box::new(Site { modules, pages })));
+    assert!(page.open("page.html"));
+    let logs = shared.logs.borrow();
+    assert_eq!(logs.first(), Some(&(1, "auto auto manual null".to_string())));
+}

@@ -38,6 +38,12 @@ pub mod value;
 pub mod weak;
 #[cfg(feature = "web-parts")]
 pub mod web_parts;
+/// For the harness of the editing comparison.
+#[cfg(feature = "web-parts")]
+pub mod editing_scripts {
+    use crate::rt::ModInfo;
+    include!(concat!(env!("OUT_DIR"), "/editing.rs"));
+}
 
 // Generated code names the crate it is built against.
 #[cfg(feature = "web-parts")]

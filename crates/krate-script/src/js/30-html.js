@@ -219,7 +219,7 @@ class HTMLElement extends Element {
     else this.removeAttribute('autofocus');
   }
 }
-for (const [prop, attr] of [['title', 'title'], ['lang', 'lang'], ['dir', 'dir'], ['accessKey', 'accesskey'], ['enterKeyHint', 'enterkeyhint'], ['inputMode', 'inputmode'], ['popover', 'popover']]) {
+for (const [prop, attr] of [['title', 'title'], ['lang', 'lang'], ['dir', 'dir'], ['accessKey', 'accesskey'], ['enterKeyHint', 'enterkeyhint'], ['inputMode', 'inputmode']]) {
   reflect(HTMLElement.prototype, prop, attr);
 }
 defineHandlers(HTMLElement.prototype, HANDLER_NAMES);

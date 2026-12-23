@@ -1,7 +1,7 @@
 //! Selection, commands and transfers of compiled pages: the natives their
 //! part stands on (`Host::editing`), and the events an edit says.
 
-use super::events::{dispatch, make_event};
+use super::events::{dispatch, make_event, trust};
 use super::web::{bytes, bytes_of};
 use super::{H, dom, host, id_of, node};
 use crate::object::{Kind, Obj};
@@ -227,7 +227,7 @@ impl<'g> crate::rt::Ctx<'g> {
             V::Obj(init),
         );
         let target = node(self, Node(n(1).max(0.0) as u64));
-        match ev.and_then(|ev| dispatch(self, target, ev)) {
+        match ev.and_then(|ev| dispatch(self, target, trust(self, ev)?)) {
             Ok(go) => !go,
             Err(_) => {
                 self.report();
