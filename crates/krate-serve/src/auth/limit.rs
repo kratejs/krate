@@ -358,12 +358,9 @@ mod tests {
         for reply in [None, Some("-ERR no scripts\r\n"), Some("+OK\r\n")] {
             let opts = match reply {
                 Some(r) => stub(Arc::default(), r).await,
-                // Nothing listens on a port just given back.
-                None => {
-                    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                    let addr = l.local_addr().unwrap();
-                    crate::rediscache::parse_url(&format!("redis://{addr}")).unwrap()
-                }
+                // Nothing listens there. (A port just given back may be
+                // another test's by now.)
+                None => crate::rediscache::parse_url("redis://127.0.0.1:1").unwrap(),
             };
             let l = Limiter::new(Some((opts, "app:".into())));
             assert!(l.consume("k", 1.0, 60.0).await.allowed);

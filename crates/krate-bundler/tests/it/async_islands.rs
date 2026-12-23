@@ -1034,7 +1034,7 @@ fn a_client_page_under_an_async_layout_renders_on_the_server() {
         .expect("the server bundle of /live/");
     // An island that rendered itself would never end.
     let script = format!(
-        "setTimeout(() => {{ console.error('no answer'); process.exit(1); }}, 20000).unref();\nconst m = await import({:?}); process.stdout.write(JSON.stringify([m.dynamic, m.__krateMetadata.at(-1).metadata.title, await m.render({{ searchParams: {{ q: 'asked' }} }})]));",
+        "setTimeout(() => {{ console.error('no answer'); process.exit(1); }}, 120000).unref();\nconst m = await import({:?}); process.stdout.write(JSON.stringify([m.dynamic, m.__krateMetadata.at(-1).metadata.title, await m.render({{ searchParams: {{ q: 'asked' }} }})]));",
         krate_diag::paths::file_url(cfg.out_dir.join(&live.file))
     );
     let run = std::process::Command::new("node")

@@ -3,6 +3,7 @@
 //   node url_state.mjs <base URL> <chromium|firefox|webkit>
 // Prints what each step left as JSON.
 import { createRequire } from 'node:module';
+import { patient, routed } from '../../../krate-bundler/scripts/live.mjs';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
@@ -11,8 +12,7 @@ const browser = await playwright[engine].launch();
 const context = await browser.newContext();
 
 async function tab(path, run) {
-  const page = await context.newPage();
-  page.setDefaultTimeout(8000);
+  const page = patient(await context.newPage());
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -21,6 +21,7 @@ async function tab(path, run) {
     addEventListener('krate:navigate-end', () => window.__ends++);
   });
   await page.goto(base + path);
+  await routed(page);
   await page.waitForLoadState('networkidle');
   // Typed URLs of this page from here on are the router's requests.
   let requests = 0;

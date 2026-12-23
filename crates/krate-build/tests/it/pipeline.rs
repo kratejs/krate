@@ -821,7 +821,7 @@ fn builds_of_one_project_serialize() {
     );
     held.unlock().unwrap();
     assert!(
-        rx.recv_timeout(std::time::Duration::from_secs(120))
+        rx.recv_timeout(std::time::Duration::from_secs(600))
             .unwrap()
     );
 }
@@ -2346,46 +2346,27 @@ fn a_build_reports_its_phases() {
     let root = project("progress");
     link_runtime(&root);
     let listener = krate_diag::progress::listen();
-    let mut seen = std::collections::BTreeSet::new();
-    let phases = ["pages", "client bundle", "compression", "publishing"];
-    // A phase of this small site may pass between two looks at the table. The
-    // page is another one each time: a build does nothing twice.
-    for round in 0..20 {
-        write(
-            &root,
-            "src/pages/round.tsx",
-            &format!(
-                "import {{ createSignal }} from '@krate/runtime';\nexport default function R() {{ const [n, set] = createSignal({round}); return <button onClick={{() => set(n() + 1)}}>{{n()}} {}</button>; }}\n",
-                "round ".repeat(400 + round)
-            ),
-        );
-        let done = std::sync::atomic::AtomicBool::new(false);
-        seen.extend(std::thread::scope(|s| {
-            let sampler = s.spawn(|| {
-                let mut seen = std::collections::BTreeSet::new();
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    for p in krate_diag::progress::snapshot().children {
-                        assert!(p.done <= p.total, "{p:?}");
-                        seen.insert(p.name);
-                    }
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+        .0
+        .expect("config");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (report, seen) = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for p in krate_diag::progress::snapshot().children {
+                    assert!(p.done <= p.total, "{p:?}");
                 }
-                seen
-            });
-            let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
-                .0
-                .expect("config");
-            let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-            assert!(report.is_ok());
-            sampler.join().unwrap()
-        }));
-        if phases.iter().all(|p| seen.contains(*p)) {
-            break;
-        }
-    }
+            }
+        });
+        let build = || Builder::for_project(&root, cfg).build(&BuildOptions::default());
+        let recorded = krate_diag::progress::recorded(build);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        recorded
+    });
+    assert!(report.is_ok());
     drop(listener);
-    for phase in phases {
-        assert!(seen.contains(phase), "{phase} is not in {seen:?}");
+    for phase in ["pages", "client bundle", "compression", "publishing"] {
+        assert!(seen.iter().any(|p| p == phase), "{phase} is not in {seen:?}");
     }
 }
 

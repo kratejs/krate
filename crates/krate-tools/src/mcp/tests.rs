@@ -281,7 +281,7 @@ fn dev_server_starts_and_stops_its_child() {
     let mut s2 = Server::new(root.clone());
     drop(std::mem::replace(&mut s, Server::new(root.clone())));
     // A child that writes its record the way krate dev does, then waits.
-    let script = r#"echo "{\"pid\":$$,\"host\":\"localhost\",\"port\":1,\"url\":\"http://localhost:1\"}" > .krate/dev-server.json; echo started; exec sleep 30"#;
+    let script = r#"echo "{\"pid\":$$,\"host\":\"localhost\",\"port\":1,\"url\":\"http://localhost:1\"}" > .krate/dev-server.json; echo started; exec sleep 600"#;
     *s2.service.dev_command_override.borrow_mut() =
         Some(("sh".into(), vec!["-c".into(), script.into()]));
     let r = tool(

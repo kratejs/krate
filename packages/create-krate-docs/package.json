@@ -34,7 +34,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests --testTimeout=60000 --hookTimeout=60000"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

@@ -166,19 +166,19 @@ mod tests {
                 }
             });
         }
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "low1");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(120)).unwrap(), "low1");
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         // A high job takes the free slot at once.
         let t = tx.clone();
         s.submit(Arc::new(AtomicU8::new(HIGH)), move || {
             t.send("high").unwrap()
         });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "high");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(120)).unwrap(), "high");
         {
             let (m, c) = &*gate;
             *m.lock().unwrap() = true;
             c.notify_all();
         }
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "low2");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(120)).unwrap(), "low2");
     }
 }

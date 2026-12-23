@@ -358,9 +358,15 @@ export function listenHost(env: Record<string, string | undefined>, machine: str
   return env.HOSTNAME && env.HOSTNAME !== machine ? env.HOSTNAME : "0.0.0.0";
 }
 
+/** The port to listen on: PORT, where 0 is any free one (the server prints which), or the fallback. */
+export function listenPort(env: Record<string, string | undefined>, fallback?: number): number {
+  const port = parseInt(env.PORT || "", 10);
+  return port >= 0 ? port : fallback || 3000;
+}
+
 /** Starts the HTTP server; resolves with the server once it listens. */
 export async function startNodeServer(opts: NodeServerOptions): Promise<http.Server> {
-  const port = parseInt(process.env.PORT || "", 10) || opts.port || 3000;
+  const port = listenPort(process.env, opts.port);
   const host = listenHost(process.env, hostname());
   const server = http.createServer(async (req, res) => {
     try {

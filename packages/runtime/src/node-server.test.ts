@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createNodeStaticLayer, listenHost, nodeRequestListener } from "./node-server.js";
+import { createNodeStaticLayer, listenHost, listenPort, nodeRequestListener } from "./node-server.js";
 import type { KrateHandler } from "./server-handler.js";
 
 let tmp: string;
@@ -46,6 +46,16 @@ afterAll(() => {
 function req(url: string, init: RequestInit = {}): Request {
   return new Request("http://localhost" + url, init);
 }
+
+describe("listenPort", () => {
+  it("takes PORT, 0 for any free port, else the configured one", () => {
+    expect(listenPort({ PORT: "8080" }, 4000)).toBe(8080);
+    expect(listenPort({ PORT: "0" }, 4000)).toBe(0);
+    expect(listenPort({ PORT: "" }, 4000)).toBe(4000);
+    expect(listenPort({ PORT: "x" })).toBe(3000);
+    expect(listenPort({})).toBe(3000);
+  });
+});
 
 describe("createNodeStaticLayer", () => {
   const layer = () => createNodeStaticLayer(dist);

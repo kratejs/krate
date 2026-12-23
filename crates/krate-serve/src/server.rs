@@ -334,7 +334,9 @@ impl Server {
                 ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
                     (cfg.ssr.timeout as u64 / 1000).max(5)
                 } else {
-                    15
+                    // As long as it may take to start: the first visitor of a
+                    // slow machine waits, and gets the page.
+                    crate::sidecar::START_LIMIT.as_secs()
                 }),
             })
         })();
@@ -1508,6 +1510,12 @@ async fn proxy_api(
         Ok(r) => r,
         Err(_) => return body::status(StatusCode::BAD_REQUEST),
     };
+    // The budget is the handler's: a sidecar that still starts, which a slow
+    // machine takes long for, does not use it up.
+    if let Err(e) = sc.port().await {
+        krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
+        return unavailable();
+    }
     // A handler still running at its budget is answered 504; dropping the
     // call closes the sidecar connection, which aborts the handler's signal.
     let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {

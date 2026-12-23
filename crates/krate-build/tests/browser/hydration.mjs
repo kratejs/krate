@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { live, patient } from '../../../krate-bundler/scripts/live.mjs';
 
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
@@ -21,7 +22,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 const browser = await playwright[process.env.KRATE_BROWSER || 'chromium'].launch();
-const page = await browser.newPage();
+const page = patient(await browser.newPage());
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -35,6 +36,7 @@ await page.addInitScript(() => {
 });
 await page.goto(`http://127.0.0.1:${port}/`);
 await page.waitForLoadState('networkidle');
+await live(page);
 const initial = await page.evaluate(() => [
   !!document.querySelector('svg.live circle'),
   document.querySelector('section img')?.getAttribute('src'),

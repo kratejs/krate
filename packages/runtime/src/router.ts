@@ -2645,6 +2645,7 @@ export function destroyRouter(): void {
   bootRan.clear();
   listeners.clear();
   status = 'idle';
+  unloading = false;
   document.documentElement.removeAttribute(NAVIGATING_ATTR);
   endTransition();
   currentChain = [];
