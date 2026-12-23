@@ -99,7 +99,7 @@ fn a_start_that_hangs_counts_as_failed() {
     let f = updated();
     let (state, place) = (&f.config.state, &f.config.place);
     let hangs = starts(state, place, "1.1.0", 5, Duration::from_millis(30));
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(120);
     while state.load().unhealthy.is_empty() {
         assert!(Instant::now() < end, "nobody noticed");
         std::thread::sleep(Duration::from_millis(10));

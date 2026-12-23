@@ -381,7 +381,7 @@ mod tests {
     }
 
     async fn next(values: &mut mpsc::Receiver<Payload>) -> Option<String> {
-        let next = tokio::time::timeout(std::time::Duration::from_secs(5), values.recv());
+        let next = tokio::time::timeout(std::time::Duration::from_secs(120), values.recv());
         Some(next.await.expect("in time")?.json().to_owned())
     }
 

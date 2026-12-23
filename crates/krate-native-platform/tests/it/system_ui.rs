@@ -1,9 +1,6 @@
 //! Dialogs, menus and the clipboard, used with real key presses. Ported from `gui_test.go`, `gui_contextmenu_test.go` and the
 //! clipboard tests of `platform/linux`.
 
-use std::path::PathBuf;
-use std::time::Duration;
-
 use bytes::Bytes;
 use krate_native_platform::clipboard::{self, Entry, FILES, HTML, PNG, TEXT};
 use krate_native_platform::dialog::{Answer, FileDialog, FileFilter, FileMode, MessageDialog};
@@ -11,8 +8,8 @@ use krate_native_platform::menu::{
     ContextMode, ContextOf, ContextPolicy, ItemKind, MenuItem, PageCommand,
 };
 use krate_native_platform::{Desktop, Event, Result, ViewRef, WindowRef};
+use std::path::PathBuf;
 use tokio::sync::oneshot;
-use tokio::time::sleep;
 
 use crate::{Test, input, soon};
 
@@ -284,12 +281,12 @@ impl Test {
             .call(move |d| d.popup_menu(w, items, Some((40, 60))))
             .await;
         shown.expect("running").expect("a menu");
-        sleep(Duration::from_millis(400)).await;
+        input::menu_opens(&self.app).await;
         input::keys(&self.app, &["Down", "Return"]).await;
         self.clicked("one", w, false).await;
         let shown = self.app.call(move |d| d.popup_menu(w, again, None)).await;
         shown.expect("running").expect("a menu at the pointer");
-        sleep(Duration::from_millis(400)).await;
+        input::menu_opens(&self.app).await;
         input::keys(&self.app, &["Down", "Down", "Right", "Return"]).await;
         self.clicked("deep", w, false).await;
         let empty = self.app.call(|d| d.set_app_menu(Vec::new())).await;
@@ -340,28 +337,27 @@ impl Test {
         assert!(click.kinds.contains(&"editable"), "{click:?}");
         // Commands go to the page that was clicked.
         self.copy(vec![Entry::new(TEXT, "pasted")]).await;
-        for command in [
-            PageCommand::SelectAll,
-            PageCommand::Paste,
-            PageCommand::Replace("!".into()),
+        self.eval(view, "t.setSelectionRange(0, 0)").await;
+        for (command, js, want) in [
+            (
+                PageCommand::SelectAll,
+                "t.selectionEnd - t.selectionStart + t.value",
+                "5hello",
+            ),
+            (PageCommand::Paste, "t.value", "pasted"),
+            (PageCommand::Replace("!".into()), "t.value", "pasted!"),
         ] {
             let done = self.app.call(move |d| d.page_command(w, command)).await;
             done.expect("running").expect("done");
-            sleep(Duration::from_millis(150)).await;
+            self.until_page(view, js, want).await;
         }
-        self.eval(
-            view,
-            "fetch('/report', {method: 'POST', body: JSON.stringify(t.value)})",
-        )
-        .await;
-        assert_eq!(self.report(view).await, "pasted!");
 
         // The view's own policy wins, and its items are in WebKit's menu.
         let extra = vec![item("mine", "Mine")];
         self.context_mode(ContextOf::View(view), ContextMode::Extend, extra)
             .await;
         self.right_click(300, 150).await;
-        sleep(Duration::from_millis(500)).await;
+        input::menu_opens(&self.app).await;
         input::keys(&self.app, &["Up", "Return"]).await;
         self.clicked("mine", w, false).await;
         self.close(w).await;

@@ -132,6 +132,12 @@ impl Handler for Site {
                 "/blank" => {
                     Response::full(StatusCode::OK, html, "<!doctype html><title>blank</title>")
                 }
+                // Longer than its window, but not at once.
+                "/grows" => {
+                    let page = "<!doctype html><title>grows</title><body><script>\
+                        setTimeout(() => document.body.style.height = '5000px', 200)</script>";
+                    Response::full(StatusCode::OK, html, page)
+                }
                 "/echo" => {
                     let mut out =
                         Response::full(StatusCode::OK, "application/octet-stream", r.body.clone());
@@ -199,9 +205,13 @@ struct Test {
     aborted: mpsc::UnboundedReceiver<()>,
 }
 
+/// How long anything may take before it counts as broken. Nothing here takes
+/// that long by itself, so a slow machine only makes a test slower.
+pub const PATIENCE: Duration = Duration::from_secs(120);
+
 async fn soon<T>(what: &str, f: impl Future<Output = Option<T>>) -> T {
     note(format!("waiting for {what}"));
-    timeout(Duration::from_secs(20), f)
+    timeout(PATIENCE, f)
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
         .unwrap_or_else(|| panic!("{what}: the sender is gone"))
@@ -319,6 +329,22 @@ impl Test {
         report
     }
 
+    /// Asks a page until an expression has this value.
+    async fn until_page(&mut self, view: ViewRef, js: &str, want: impl Into<Value>) {
+        let want = want.into();
+        let ask = format!("fetch('/report', {{method: 'POST', body: JSON.stringify({js})}})");
+        let end = Instant::now() + PATIENCE;
+        loop {
+            self.eval(view, &ask).await;
+            let is = self.report(view).await;
+            if is == want {
+                return;
+            }
+            assert!(Instant::now() < end, "{js} is {is}, never {want}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
     async fn page(&mut self, started: Instant) {
         let (window, view) = self.open("/").await;
         println!(
@@ -407,11 +433,12 @@ impl Test {
     }
 }
 
-/// The time a scenario has. The runners of macOS in CI have no icon service, so
-/// that each program waits a minute or more for its first alert.
+/// The time a scenario has. On the runners of macOS in CI the icon service takes
+/// more than five minutes at times, and a program waits for it with its first
+/// alert.
 fn limit(scenario: &str) -> Duration {
     let long = cfg!(target_os = "macos") && scenario == "dialogs";
-    Duration::from_secs(if long { 300 } else { 90 })
+    Duration::from_secs(if long { 900 } else { 600 })
 }
 
 const SCENARIOS: &[&str] = &[
@@ -445,7 +472,13 @@ const SCENARIOS: &[&str] = &[
 fn run_all() -> ! {
     let program = std::env::current_exe().expect("this program");
     let mut failed = Vec::new();
-    for name in SCENARIOS.iter().copied() {
+    let mut scenarios = SCENARIOS.to_vec();
+    if cfg!(target_os = "macos") {
+        // The icon service starts while the others run.
+        std::thread::spawn(input::ask_for_icon);
+        scenarios.sort_by_key(|name| *name == "dialogs");
+    }
+    for name in scenarios {
         println!("--- scenario {name}");
         let mut child = std::process::Command::new(&program)
             .arg(name)
@@ -453,7 +486,7 @@ fn run_all() -> ! {
             .expect("the scenario starts");
         // Longer than its own limits: this is for a main thread that hangs
         // before or after the scenario.
-        let end = Instant::now() + limit(name) + Duration::from_secs(40);
+        let end = Instant::now() + limit(name) + Duration::from_secs(150);
         let status = loop {
             match child.try_wait().expect("waited") {
                 Some(status) => break status.to_string(),
@@ -490,6 +523,8 @@ fn main() {
     }
     let permissions = only.iter().any(|o| o == "permissions");
     let own_limit = limit(&only[0]);
+    // SAFETY: there is no second thread yet.
+    unsafe { std::env::set_var("KRATE_NATIVE_SETTLE_MS", "60000") };
     if permissions {
         permissions::made_up_devices();
     }
@@ -596,7 +631,7 @@ fn main() {
         note("quitting".into());
         handle.quit();
         // A loop that does not end, or a webview that does not close.
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(PATIENCE).await;
         println!("the app does not quit");
         std::process::exit(3);
     });

@@ -42,6 +42,8 @@ impl Test {
     }
 
     pub async fn downloads(&mut self) {
+        // Another process may have had this number and not come to its end.
+        let _ = std::fs::remove_dir_all(dir());
         std::fs::create_dir_all(dir()).expect("a directory");
         let (window, view) = self.open("/blank").await;
         let click = |href: &str, name: &str| {

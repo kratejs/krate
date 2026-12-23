@@ -32,13 +32,23 @@ const windows = process.platform === 'win32';
 const env = { ...process.env, NO_COLOR: '1' };
 if (process.argv[3]) env.KRATE_SHELL = resolve(process.argv[3]);
 const failures = [];
+// Far more than anything here takes: it only ends a check that is broken.
+const PATIENCE = 180;
+/** Asks every 50 ms until something is there, `gone` says that it never will be, or the time is over. */
+const waitFor = async (done, gone = () => false, seconds = PATIENCE) => {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(50)) {
+    if (await done()) return true;
+    if (gone()) return Boolean(await done());
+  }
+  return false;
+};
 const check = (ok, what, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
   if (!ok) failures.push(`${what}${detail ? `\n${String(detail).slice(-3000)}` : ''}`);
   return ok;
 };
 const run = (program, args, cwd, more = {}) => {
-  const r = spawnSync(program, args, { cwd, env: { ...env, ...more }, encoding: 'utf8', timeout: 300_000 });
+  const r = spawnSync(program, args, { cwd, env: { ...env, ...more }, encoding: 'utf8', timeout: 1_200_000 });
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ?? ''}` };
 };
 
@@ -75,7 +85,7 @@ function create() {
 import assert from 'node:assert/strict';
 import { launch, type App } from '@krate/app/driver';
 let app: App;
-before(async () => { app = await launch(); });
+before(async () => { app = await launch({ timeout: 60_000 }); });
 after(async () => { await app?.close(); });
 test('a button calls the host', async () => {
   const page = app.page();
@@ -121,10 +131,17 @@ function build() {
 
 /** Reads the news of the build from the shell's frames. */
 async function follow(url, headers, news) {
-  const decoder = new TextDecoder();
+  // The frames have bytes that are no text, and a chunk may end inside a word.
+  let text = '';
   const answer = await fetch(url, { headers });
   for await (const chunk of answer.body) {
-    for (const m of decoder.decode(chunk).matchAll(/"type":"([a-z-]+)"/g)) news.push(m[1]);
+    text += Buffer.from(chunk).toString('latin1');
+    let end = 0;
+    for (const m of text.matchAll(/"type":"([a-z-]+)"/g)) {
+      news.push(m[1]);
+      end = m.index + m[0].length;
+    }
+    text = text.slice(end).slice(-64);
   }
 }
 
@@ -133,17 +150,10 @@ async function develop() {
   let out = '';
   for (const s of [dev.stdout, dev.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
   const exited = new Promise((done) => dev.on('exit', done));
-  const until = async (done, seconds) => {
-    for (let n = 0; n < seconds * 20; n++) {
-      if (await done()) return true;
-      if (dev.exitCode !== null) return false;
-      await sleep(50);
-    }
-    return false;
-  };
+  const until = (done, seconds) => waitFor(done, () => dev.exitCode !== null, seconds);
   try {
     const url = () => /http:\/\/127\.0\.0\.1:\d+\/\S+/.exec(out)?.[0];
-    if (!check(await until(url, 240), 'dev --browser', out)) return;
+    if (!check(await until(url, 600), 'dev --browser', out)) return;
     const first = await fetch(url(), { redirect: 'manual' });
     const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
     const origin = new URL(url()).origin;
@@ -155,19 +165,33 @@ async function develop() {
     if (!check(frames, 'the address of the news', html)) return;
     const news = [];
     const following = follow(origin + frames, headers, news).catch(() => {});
-    check(await until(() => news.includes('connected'), 10), 'the news of the build', news.join(', '));
+    check(await until(() => news.includes('connected')), 'the news of the build', news.join(', '));
     const step = async (what, change, done) => {
       news.length = 0;
       change();
-      check(await until(done, 90), what, `${news.join(', ')}\n${out}`);
+      check(await until(done), what, `${news.join(', ')}\n${out}`);
     };
     const index = 'src/pages/index.tsx';
-    await step('an edit of the page', () => edit(index, '>Greet<', '>Greet me<'), () => news.includes('reload'));
-    check((await page()).includes('Greet me'), 'the page after an edit');
+    // A tab loads the page when it is told to: then the edit has to be there.
+    // The watcher may also tell of files from before the edit.
+    let after = '';
+    await step('an edit of the page', () => edit(index, '>Greet<', '>Greet me<'), async () => {
+      if (!news.includes('reload')) return false;
+      news.length = 0;
+      after = await page();
+      return after.includes('Greet me');
+    });
+    check(after.includes('Greet me'), 'the page after an edit', after);
     await step(
       'an edit of host code',
       () => edit('src/lib/greet.host.ts', 'ran in the host', 'runs in the host'),
-      () => out.includes('host code') && read('.krate/native/dev/app/host/host.js').includes('runs in the host'),
+      () => {
+        try {
+          return out.includes('host code') && read('.krate/native/dev/app/host/host.js').includes('runs in the host');
+        } catch {
+          return false; // It is being replaced.
+        }
+      },
     );
     if (go) {
       out = '';
@@ -181,7 +205,7 @@ async function develop() {
     // Windows has no signal that asks a process to end.
     if (windows) spawnSync('taskkill', ['/pid', String(dev.pid), '/t', '/f']);
     else dev.kill('SIGINT');
-    const code = await Promise.race([exited, sleep(15_000, 'running')]);
+    const code = await Promise.race([exited, sleep(60_000, 'running')]);
     if (!windows) check(code === 0, 'dev ends at Ctrl+C', `${code}\n${out}`);
     if (code === 'running') dev.kill('SIGKILL');
   }
@@ -225,7 +249,7 @@ async function running(program, what, more, use, args = ['--browser']) {
   for (const s of [started.stdout, started.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
   try {
     const url = () => /url (http:\S+)/.exec(out)?.[1];
-    for (let n = 0; n < 600 && !(url() && /^ready$/m.test(out)) && started.exitCode === null; n++) await sleep(50);
+    await waitFor(() => url() && /^ready$/m.test(out), () => started.exitCode !== null);
     if (!check(url(), `${what}: it starts`, out)) return;
     const first = await fetch(url(), { redirect: 'manual' });
     const cookie = first.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
@@ -233,7 +257,7 @@ async function running(program, what, more, use, args = ['--browser']) {
   } finally {
     const ended = started.exitCode !== null || new Promise((done) => started.on('exit', done));
     started.kill('SIGKILL');
-    await Promise.race([ended, sleep(5000)]);
+    await Promise.race([ended, sleep(60_000)]);
   }
 }
 
@@ -460,7 +484,7 @@ async function install() {
     await starts(join(dir, 'My App.exe'), 'the installed app');
     // It runs a copy of itself, which goes on after it has ended.
     run(join(dir, 'Uninstall.exe'), ['/S'], top);
-    for (let n = 0; n < 200 && existsSync(dir); n++) await sleep(100);
+    await waitFor(() => !existsSync(dir));
     check(!existsSync(dir), 'the uninstaller removes it');
   }
 }
@@ -481,11 +505,12 @@ async function measure() {
     let said = '';
     for (const out of child ? [child.stdout, child.stderr] : []) out.on('data', (d) => (said += d));
     const ended = child && new Promise((done) => child.on('exit', done));
-    for (let i = 0; child && i < 1200 && child.exitCode === null && !/http:\/\/127\.0\.0\.1/.test(said); i++) await sleep(100);
     if (child) {
+      // Its host code runs once the app says that it is ready.
+      await waitFor(() => /^ready$/m.test(said), () => child.exitCode !== null, 600);
       await sleep(1500);
       if (child.exitCode === null) process.kill(-child.pid, 'SIGINT');
-      const code = await Promise.race([ended, sleep(30_000)]);
+      const code = await Promise.race([ended, sleep(60_000)]);
       check(code === 0 && existsSync(file('native.pgo')), 'a profile of the Go host', said);
       rmSync(file('native.pgo'), { force: true });
     }

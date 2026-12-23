@@ -9,12 +9,21 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::{AppHandle, Desktop, Options, ViewRef, WindowRef};
 
-/// A page that hangs holds nobody up for longer than this.
-const LIMIT: Duration = Duration::from_secs(1);
+/// A page that hangs holds nobody up for longer than this. Tests of the sizes
+/// give a slow machine more, in milliseconds.
+fn limit() -> Duration {
+    static LIMIT: OnceLock<Duration> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let set = std::env::var("KRATE_NATIVE_SETTLE_MS").ok();
+        let set = set.and_then(|ms| ms.parse().ok());
+        Duration::from_millis(set.unwrap_or(1000))
+    })
+}
 
 const MEASURE: &str = "innerWidth+' '+innerHeight+' '+devicePixelRatio";
 
@@ -104,7 +113,7 @@ pub fn when_settled<P: Pages>(app: &P, window: WindowRef, then: Then) {
         let (handle, options) = app.app();
         let handle = handle.clone();
         options.runtime.spawn(async move {
-            tokio::time::sleep(LIMIT).await;
+            tokio::time::sleep(limit()).await;
             handle.post(move |_| give_up(&*P::current(), window, round));
         });
     }

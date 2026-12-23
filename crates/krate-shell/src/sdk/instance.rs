@@ -375,6 +375,15 @@ mod tests {
         }
     }
 
+    /// Ends a copy and waits until nobody listens for it any more.
+    async fn gone(copy: Instance) {
+        let task = copy.task.abort_handle();
+        drop(copy);
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }
+
     #[tokio::test]
     async fn a_second_copy_hands_its_launch_over() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -393,8 +402,7 @@ mod tests {
         }
         let other = acquire(place(), "dev.krate.two", &launch("d"), nobody.clone()).await;
         assert!(other.expect("no error").is_some(), "another app");
-        drop(first);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        gone(first).await;
         let next = acquire(place(), "dev.krate.one", &launch("e"), on).await;
         assert!(
             next.expect("no error").is_some(),
@@ -440,8 +448,7 @@ mod tests {
             assert!(pass_on(place(), id, &click).await.expect("no error"));
             assert_eq!(rx.recv().await, Some(click.clone()));
         }
-        drop(one);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        gone(one).await;
         assert!(pass_on(place(), id, &click).await.expect("the other one"));
     }
 

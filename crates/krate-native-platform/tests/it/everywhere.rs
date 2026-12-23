@@ -1,7 +1,7 @@
 //! What the app does outside of its windows: the tray icon and shortcuts.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use krate_native_platform::menu::MenuItem;
 use krate_native_platform::shortcut::{Shortcut, Shortcuts};
@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::system_ui::PIXEL;
-use crate::{Test, input};
+use crate::{PATIENCE, Test, input};
 
 impl Test {
     async fn show_tray(&self, icon: Option<TrayIcon>) -> Result<()> {
@@ -85,6 +85,29 @@ impl Test {
         timeout(wait, heard).await.ok().flatten()
     }
 
+    /// Presses keys until this shortcut is told, and gives the others that were
+    /// told before. More than once: a menu that just closed may hold the
+    /// keyboard for a moment.
+    async fn press_until(
+        &mut self,
+        direct: &mut mpsc::UnboundedReceiver<String>,
+        keys: &str,
+        id: &str,
+    ) -> Vec<String> {
+        let mut others = Vec::new();
+        let end = Instant::now() + PATIENCE;
+        while Instant::now() < end {
+            input::keys(&self.app, &[keys]).await;
+            while let Some(heard) = self.pressed(direct, Duration::from_secs(2)).await {
+                if heard == id {
+                    return others;
+                }
+                others.push(heard);
+            }
+        }
+        panic!("{keys} never tells {id}, only {others:?}");
+    }
+
     pub async fn shortcuts(&mut self) {
         let (tx, mut direct) = mpsc::unbounded_channel();
         let all = Shortcuts::new(Arc::new(move |id| drop(tx.send(id))));
@@ -99,29 +122,21 @@ impl Test {
             let e = all.register(app, "other", &keys(taken)).await;
             assert!(matches!(e, Err(Error::Failed(_))), "{why}: {e:?}");
         }
-        // Pressed again if nothing comes: a menu that just closed may hold the
-        // keyboard for a moment.
-        let mut heard = None;
-        for _ in 0..3 {
-            input::keys(&self.app, &["ctrl+shift+k"]).await;
-            heard = self.pressed(&mut direct, Duration::from_secs(2)).await;
-            if heard.is_some() {
-                break;
-            }
-        }
-        assert_eq!(heard.as_deref(), Some("quick"));
-        while self
-            .pressed(&mut direct, Duration::from_millis(500))
+        self.press_until(&mut direct, "ctrl+shift+k", "quick").await;
+        // Presses arrive in their order: with this one, none of those above is
+        // still on its way.
+        all.register(app, "last", &keys("Ctrl+Shift+L"))
             .await
-            .is_some()
-        {}
+            .expect("registered");
+        self.press_until(&mut direct, "ctrl+shift+l", "last").await;
 
         for _ in 0..2 {
             all.unregister(app, "quick").await.expect("given back");
         }
         input::keys(&self.app, &["ctrl+shift+k"]).await;
-        let late = self.pressed(&mut direct, Duration::from_millis(500)).await;
-        assert_eq!(late, None);
+        let before = self.press_until(&mut direct, "ctrl+shift+l", "last").await;
+        assert_eq!(before, [""; 0], "a shortcut that was given back");
+        all.unregister(app, "last").await.expect("given back");
         all.register(app, "again", &keys("Ctrl+Shift+K"))
             .await
             .expect("free again");
@@ -143,8 +158,7 @@ impl Test {
             input::click_at(8, 8, button).await;
             self.wait(&Event::Tray(kind.into())).await;
         }
-        // The menu is open now.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        input::menu_opens(&self.app).await;
         input::keys(&self.app, &["Down", "Down", "Return"]).await;
         self.wait(&Event::Tray(TrayEvent::menu("more"))).await;
     }
