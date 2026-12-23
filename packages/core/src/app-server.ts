@@ -64,15 +64,20 @@ export async function startApp(dir: string, env: NodeJS.ProcessEnv = {}, timeout
   const end = Date.now() + timeout;
   for (;;) {
     if (failure !== undefined) throw new Error(`${failure}\n${output()}`);
-    try {
-      await (await fetch(url, { redirect: 'manual' })).arrayBuffer();
-      return { url, output, stop: () => stop(child, ended) };
-    } catch {
-      if (Date.now() > end) {
-        await stop(child, ended);
-        throw new Error(`The app did not answer on ${url} within ${timeout / 1000} seconds\n${output()}`);
-      }
-      await pause(100);
+    const left = end - Date.now();
+    if (left <= 0) {
+      await stop(child, ended);
+      throw new Error(`The app did not answer on ${url} within ${timeout / 1000} seconds\n${output()}`);
     }
+    // The server names its address once the port is its own.
+    if (output().includes(url)) {
+      try {
+        await (await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(left) })).arrayBuffer();
+        return { url, output, stop: () => stop(child, ended) };
+      } catch {
+        // Not ready yet, or out of time.
+      }
+    }
+    await pause(Math.min(100, left));
   }
 }

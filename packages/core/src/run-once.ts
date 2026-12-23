@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,7 +19,8 @@ export async function runOnce(dir: string, work: () => Promise<void>, timeout = 
     } catch (err) {
       message = (err as Error).message || 'failed';
     }
-    writeFileSync(result, message);
+    writeFileSync(`${result}.tmp`, message);
+    renameSync(`${result}.tmp`, result);
   }
   const end = Date.now() + timeout;
   while (!existsSync(result)) {
