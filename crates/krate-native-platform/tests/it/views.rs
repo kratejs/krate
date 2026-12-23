@@ -382,8 +382,18 @@ impl Test {
         assert!(gone.is_err(), "a released view runs nothing");
         let path = self.on_main(move |d| d.view_path(first)).await;
         assert_eq!(path.as_deref(), Ok("/grows?a=1&__krate_win=w7"));
-        self.control(w, C::Show).await;
+        // What is asked at once reaches the page that comes, and not the empty
+        // one that a new webview starts with.
+        let early = self.on_main(move |d| {
+            d.control(w, C::Show)?;
+            d.eval(
+                first,
+                "fetch('/report', {method: 'POST', body: '\"early\"'})",
+            )
+        });
+        early.await.expect("a live window");
         self.window_event(w, WindowEventKind::Restored).await;
+        assert_eq!(self.report(first).await, "early");
         self.loaded(side, "/blank").await;
         assert_eq!(self.layout(w).await.panes().len(), 2);
         // The page comes back as short as it was served, and the scroll script
