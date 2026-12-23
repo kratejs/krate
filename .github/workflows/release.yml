@@ -17,6 +17,10 @@ on:
   push:
     tags:
       - "v*"
+  # Temporary, for one dry run of this pull request. Remove before merging.
+  pull_request:
+    branches:
+      - rust
   workflow_dispatch:
     inputs:
       version:
