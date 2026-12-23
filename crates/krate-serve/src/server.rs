@@ -334,7 +334,9 @@ impl Server {
                 ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
                     (cfg.ssr.timeout as u64 / 1000).max(5)
                 } else {
-                    15
+                    // As long as it may take to start: the first visitor of a
+                    // slow machine waits, and gets the page.
+                    crate::sidecar::START_LIMIT.as_secs()
                 }),
             })
         })();
