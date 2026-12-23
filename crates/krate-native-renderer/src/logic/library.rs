@@ -1,10 +1,14 @@
 //! The library of compiled pages as a file, checked before it is loaded.
 #![allow(unsafe_code)]
 
+use std::io::Read;
 use std::path::Path;
 
 use krate_logic_abi::{ENTRY, Entry};
 use krate_native_embed::sha256;
+
+/// The tables at the start of a library are within this.
+const HEADERS: u64 = 64 * 1024;
 
 /// Loads the library and gives its function. `hash` is what the program has of
 /// the library it unpacked; a file beside the program has none, and is checked
@@ -13,13 +17,22 @@ use krate_native_embed::sha256;
 /// A library that was cut off is not for the loader of the system: it maps what
 /// the headers name and ends the program when that is not there.
 pub fn load(path: &Path, hash: Option<&str>) -> Result<Entry, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    // The headers say how long the file has to be; only a hash needs the rest.
+    let failed = |e: std::io::Error| e.to_string();
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let length = file.metadata().map_err(failed)?.len();
+    let mut data = Vec::new();
+    let most = if hash.is_some() { length } else { HEADERS };
+    Read::by_ref(&mut file)
+        .take(most)
+        .read_to_end(&mut data)
+        .map_err(failed)?;
     if hash.is_some_and(|h| sha256(&data) != h) {
         return Err("the file is not the one in the program".into());
     }
     match needed(&data) {
-        Some(n) if n <= data.len() as u64 => {}
-        Some(n) => return Err(format!("the file is cut off: {} of {n} bytes", data.len())),
+        Some(n) if n <= length => {}
+        Some(n) => return Err(format!("the file is cut off: {length} of {n} bytes")),
         None => return Err("the file is no library of this system".into()),
     }
     drop(data);
