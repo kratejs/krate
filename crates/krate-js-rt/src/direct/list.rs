@@ -3,14 +3,13 @@
 //! Rows stay the objects the compiled code makes when it adopts the rows of
 //! the server; what a row remembers as `setItem` is the signal itself.
 
-use super::signals::{Cleanup, Effect, end_root, new_signal, write};
-use super::signals::{Body, getter, new_effect};
+use super::signals::{Body, Cleanup, getter, new_effect, new_signal, write};
 use super::{Core, Fun, Var, effect_of, nodes, own_slot};
 use crate::dom::direct::{host_of, node_id, put_in, take_out};
 use crate::dom::node;
 use crate::object::{Kind, Obj};
-use crate::rt::{Cx, FnInfo, FnKind, Module, arg};
-use crate::value::{FastMap, HashKey, JsStr, R, V};
+use crate::rt::{Cx, Module, arg};
+use crate::value::{FastMap, HashKey, R, V};
 use krate_logic_abi::Node;
 use std::cell::RefCell;
 
@@ -184,7 +183,7 @@ fn in_root<'g>(
     let context = c.arr(Var::Context);
     context.borrow_mut().push(V::Obj(root));
     let r = (|| {
-        nodes::tie(c, row.get(c, START), super::signals::ender(cx, root));
+        nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
         // The row is an owner: the components it renders are its children.
         let parent = match c.v(Var::CurrentOwner) {
             V::Obj(o) if own_slot(o, cx.atom("hooks")).is_some() => V::Obj(o),
@@ -262,7 +261,7 @@ fn create<'g>(
     put_in(cx, fragment, start, None)?;
     let depth = c.swap(Var::VnodeDepth, V::Num(0.0));
     let r = in_root(l, row, item, i, |v| {
-        c.call(Fun::AppendChild, &[into, v]).map(drop)
+        nodes::add(c, into, v)
     });
     c.s(Var::VnodeDepth, depth);
     r?;
@@ -285,11 +284,11 @@ fn remove<'g>(c: Core<'g>, row: Row<'g>) -> R<'g, ()> {
             // An animation may keep the element.
             c.call(Fun::RemoveNode, &[node(cx, parent), node(cx, id)])?;
         } else {
-            nodes::end(c, id)?;
+            nodes::end_node(c, id)?;
             take_out(cx, id);
         }
     }
-    nodes::end(c, start)?;
+    nodes::end_node(c, start)?;
     take_out(cx, start);
     if host.parent(end) == Some(parent) {
         take_out(cx, end);
@@ -481,10 +480,7 @@ fn run<'g>(l: &List<'g>, items: &[V<'g>]) -> R<'g, ()> {
             into = None;
             continue;
         }
-        let (id, v) = *into.get_or_insert_with(|| {
-            let v = crate::dom::direct::fragment(cx);
-            (node_id(v).unwrap_or_default(), v)
-        });
+        let (id, v) = *into.get_or_insert_with(|| crate::dom::direct::fragment(cx));
         next[i] = Some(create(l, v, id, keys[i], items[i], i)?);
         if i > 0 && runs[i - 1] == Some(id) {
             runs[i - 1] = None;
@@ -547,8 +543,7 @@ pub fn create_row<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -
     let V::Num(i) = arg(args, 3) else {
         return cx.type_error("a row has a place");
     };
-    let v = crate::dom::direct::fragment(cx);
-    let id = node_id(v).unwrap_or_default();
+    let (id, v) = crate::dom::direct::fragment(cx);
     let row = create(&l, v, id, arg(args, 1), arg(args, 2), i as usize)?;
     cx.set_named(v, "__row", V::Obj(row.0))?;
     Ok(v)

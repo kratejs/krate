@@ -43,12 +43,8 @@ pub(crate) fn node_id(v: V<'_>) -> Option<NodeId> {
     }
 }
 
-/// The object of a node, when a script has met it.
-pub(crate) fn wrapper<'g>(cx: Cx<'g>, id: NodeId) -> Option<&'g Obj<'g>> {
-    dom(cx).wrappers.borrow().get(&id).copied()
-}
 
-/// The same, when it has properties of its own.
+/// The object of a node, when a script has met it and gave it properties.
 pub(crate) fn marked<'g>(cx: Cx<'g>, id: NodeId) -> Option<&'g Obj<'g>> {
     let o = dom(cx).wrappers.borrow().get(&id).copied()?;
     (!o.slots.is_empty()).then_some(o)
@@ -57,4 +53,48 @@ pub(crate) fn marked<'g>(cx: Cx<'g>, id: NodeId) -> Option<&'g Obj<'g>> {
 /// Writes the data of a text node.
 pub(crate) fn put_text(cx: Cx<'_>, id: NodeId, text: &str) {
     put_data(cx, id, text);
+}
+
+/// Puts a node, or what a fragment holds, into the tree.
+pub(crate) fn put_in<'g>(
+    cx: Cx<'g>,
+    parent: NodeId,
+    id: NodeId,
+    before: Option<NodeId>,
+) -> R<'g, ()> {
+    if observed(cx) || host(cx).insert(parent, id, before) != inserted::DONE {
+        // With an observer to tell, or for its error.
+        return insert(cx, parent, node(cx, id), maybe(cx, before)).map(drop);
+    }
+    dom(cx).detached.borrow_mut().remove(&id);
+    Ok(())
+}
+
+/// Takes a node out of its tree.
+pub(crate) fn take_out(cx: Cx<'_>, id: NodeId) {
+    detach(cx, id);
+}
+
+pub(crate) fn fragment<'g>(cx: Cx<'g>) -> (NodeId, V<'g>) {
+    let id = host(cx).create_fragment();
+    (id, new_node(cx, id))
+}
+
+/// What ends with a node.
+pub(crate) fn ties<'g>(cx: Cx<'g>) -> &'g RefCell<FastMap<NodeId, Vec<Cleanup<'g>>>> {
+    &dom(cx).ties
+}
+
+/// The comments around the regions of direct code.
+pub(crate) fn marks<'g>(cx: Cx<'g>) -> &'g RefCell<HashSet<NodeId>> {
+    &dom(cx).marks
+}
+
+pub(crate) fn create_html<'g>(cx: Cx<'g>, name: &str) -> V<'g> {
+    create(cx, HTML, name)
+}
+
+/// Every write of an attribute, so that observers hear it.
+pub(crate) fn write_attribute(cx: Cx<'_>, id: NodeId, name: &str, value: Option<&str>) {
+    put_attribute(cx, id, name, value);
 }

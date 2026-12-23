@@ -8,7 +8,11 @@
 //! and effects are Rust values of their own (`Kind::Direct`).
 
 #[cfg(feature = "dom")]
+pub mod elements;
+#[cfg(feature = "dom")]
 pub mod events;
+#[cfg(feature = "dom")]
+pub mod list;
 #[cfg(feature = "dom")]
 pub mod nodes;
 #[cfg(feature = "dom")]
@@ -88,7 +92,14 @@ names!(Var {
     VnodeDepth "dom#vnodeDepth" zero,
     Suspense "client#SUSPENSE",
     RouteError "client#routeError" null,
-    Disposers "dom#effectsByNode",
+    SvgTags "dom#SVG_TAGS",
+    RefsDepth "refs#batchDepth" zero,
+    ExitHook "dom#exitHook" null,
+    OwnerRoot "effects#root",
+    IdScope "use-id#scope" null,
+    ObjectIds "list#objectIds",
+    NextObjectId "list#nextObjectId" zero,
+    WarnedObjectKey "list#warnedObjectKey" no,
 });
 
 // Compiled functions direct code calls for the rare cases.
@@ -97,7 +108,7 @@ names!(Fun {
     RunAfterFlush "signal#runAfterFlush",
     ChangePlugin "events#changePlugin",
     BeforeInputPlugin "events#beforeInputPlugin",
-    Ranged "client#ranged",
+    SafeInsertAt "client#safeInsertAt",
     InScene "client#inScene",
     MountFields "client#mountFields",
     IsSuspend "client#isSuspend",
@@ -105,7 +116,20 @@ names!(Fun {
     AdoptValue "dom#adoptValue",
     AdoptRange "dom#adoptRange",
     Lookup "effects#krateLookup",
+    NewOwner "effects#newOwner",
+    Unmount "effects#krateUnmount",
+    UseId "use-id#__krate_useId",
+    AppendChild "dom#appendChild",
+    ApplyProps "dom#applyProps",
+    SetAttr "dom#setAttr",
+    On "events#krateOn",
+    RemoveNode "dom#krateRemoveNode",
+    CaptureFocus "list#captureFocus",
+    AdoptRow "list#adoptRow",
 });
+
+/// Shapes of objects that direct code makes, kept by the module.
+pub(crate) const RECORDS: usize = 1;
 
 /// The tables of a chunk, made once when its module is registered.
 pub struct Tables {
@@ -220,6 +244,27 @@ impl<'g> Core<'g> {
         unreachable!("{x:?} is a table")
     }
 
+    /// An object with these members; `kind` numbers those of one shape.
+    pub fn record(self, kind: usize, names: &[&str], values: &[V<'g>]) -> &'g Obj<'g> {
+        let cx = self.cx;
+        let kept = &self.m.shapes[self.m.info.shapes + kind];
+        let shape = kept.get().unwrap_or_else(|| {
+            let mut s = cx.root_of(Some(cx.proto(P::Object)));
+            for n in names {
+                s = cx.next_shape(s, cx.atom(n), crate::object::DEFAULT);
+            }
+            kept.set(Some(s));
+            s
+        });
+        let slots = crate::object::Slots::from_slice(values);
+        cx.pools.objs.alloc(Obj::new(shape, slots, Kind::Plain))
+    }
+
+    pub fn is_record(self, kind: usize, o: &'g Obj<'g>) -> bool {
+        let kept = self.m.shapes[self.m.info.shapes + kind].get();
+        kept.is_some_and(|s| std::ptr::eq(s, o.shape.get()))
+    }
+
     pub fn fun(self, f: Fun) -> Option<Code> {
         self.m.direct.as_ref()?.fns[f as usize]
     }
@@ -250,6 +295,10 @@ pub enum Direct<'g> {
     Memo(signals::Memo<'g>),
     #[cfg(feature = "dom")]
     Region(region::Region<'g>),
+    #[cfg(feature = "dom")]
+    Ranged(region::Ranged<'g>),
+    #[cfg(feature = "dom")]
+    Binding(elements::Binding<'g>),
 }
 
 impl<'g> Direct<'g> {
@@ -260,8 +309,18 @@ impl<'g> Direct<'g> {
             Direct::Memo(m) => m.trace(t),
             #[cfg(feature = "dom")]
             Direct::Region(r) => r.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Ranged(r) => r.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Binding(b) => b.trace(t),
         }
     }
+}
+
+/// An own property of an object that was given it, without a prototype walk.
+pub fn own_slot<'g>(o: &'g Obj<'g>, a: Atom) -> Option<V<'g>> {
+    let (slot, _) = o.shape.get().find(a)?;
+    Some(o.slots.get(slot))
 }
 
 pub fn effect<'g>(v: V<'g>) -> Option<&'g Effect<'g>> {
@@ -296,6 +355,10 @@ pub fn signal_of<'g>(v: V<'g>) -> Option<&'g Signal<'g>> {
 
 /// What compiled code of the runtime reads of an effect.
 pub(crate) fn own<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> Option<Prop<'g>> {
+    #[cfg(feature = "dom")]
+    if let Some(v) = region::member(cx, o, &cx.atom_name(a)) {
+        return Some(Prop::Data(v, crate::object::E));
+    }
     let e = effect_of(o)?;
     let v = match cx.atom_name(a).as_str() {
         n @ ("sources" | "mark") => signals::member(cx, o, e, n),

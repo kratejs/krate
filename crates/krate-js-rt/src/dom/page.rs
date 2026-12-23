@@ -7,6 +7,8 @@ impl<'g> Ctx<'g> {
             host: over,
             wrappers: RefCell::default(),
             listeners: RefCell::default(),
+            ties: RefCell::default(),
+            marks: RefCell::default(),
             targets: RefCell::default(),
             detached: RefCell::default(),
             seen: RefCell::default(),

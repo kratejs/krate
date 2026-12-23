@@ -152,6 +152,9 @@ pub enum Body<'g> {
     /// Renders a region (`region.rs`).
     #[cfg(feature = "dom")]
     Region(&'g Obj<'g>),
+    /// Writes an attribute (`elements.rs`).
+    #[cfg(feature = "dom")]
+    Binding(&'g Obj<'g>),
     /// Brings a memo up to date.
     Memo(&'g Obj<'g>),
     Nothing,
@@ -163,6 +166,19 @@ pub enum Cleanup<'g> {
     /// Disposes an effect made inside.
     Effect(&'g Obj<'g>),
     Memo(&'g Obj<'g>),
+    /// Ends a root.
+    Root(&'g Obj<'g>),
+    /// Unmounts a component.
+    Unmount(V<'g>),
+}
+
+impl<'g> Cleanup<'g> {
+    pub fn trace(&self, t: &mut Tracer<'g>) {
+        match self {
+            Cleanup::Call(f) | Cleanup::Unmount(f) => t.value(*f),
+            Cleanup::Effect(e) | Cleanup::Memo(e) | Cleanup::Root(e) => t.obj(e),
+        }
+    }
 }
 
 pub struct Effect<'g> {
@@ -191,7 +207,7 @@ impl<'g> Effect<'g> {
         match self.body {
             Body::Js(f) => t.value(f),
             #[cfg(feature = "dom")]
-            Body::Region(r) => t.obj(r),
+            Body::Region(r) | Body::Binding(r) => t.obj(r),
             Body::Memo(m) => t.obj(m),
             Body::Nothing => {}
         }
@@ -205,10 +221,7 @@ impl<'g> Effect<'g> {
             .iter()
             .for_each(|v| t.value(*v));
         for c in self.cleanups.borrow().iter() {
-            match c {
-                Cleanup::Call(f) => t.value(*f),
-                Cleanup::Effect(e) | Cleanup::Memo(e) => t.obj(e),
-            }
+            c.trace(t);
         }
         self.sources.borrow().iter().for_each(|s| t.obj(s.0));
     }
@@ -360,6 +373,13 @@ pub fn read<'g>(cx: Cx<'g>, v: V<'g>) -> V<'g> {
     s.value.get()
 }
 
+/// A getter of a signal, for compiled code.
+pub fn getter<'g>(c: Core<'g>, s: V<'g>) -> V<'g> {
+    let get = c.cx.func(&GET, &[s]);
+    remember(c, Var::SignalGetters, get);
+    get
+}
+
 /// What the setter of a signal does.
 pub fn write<'g>(cx: Cx<'g>, v: V<'g>, next: V<'g>) -> R<'g, ()> {
     let (V::Obj(of), Some(s)) = (v, signal_of(v)) else {
@@ -369,8 +389,17 @@ pub fn write<'g>(cx: Cx<'g>, v: V<'g>, next: V<'g>) -> R<'g, ()> {
         V::Obj(o) if o.func().is_some() => cx.call(next, V::Undef, &[s.value.get()])?,
         v => v,
     };
+    put(cx, V::Obj(of), next);
+    Ok(())
+}
+
+/// Gives a signal a value, which may be a function.
+pub fn put<'g>(cx: Cx<'g>, v: V<'g>, next: V<'g>) {
+    let (V::Obj(of), Some(s)) = (v, signal_of(v)) else {
+        return;
+    };
     if next.same_value(s.value.get()) {
-        return Ok(());
+        return;
     }
     s.value.set(next);
     let c = core(cx, s.m);
@@ -379,7 +408,6 @@ pub fn write<'g>(cx: Cx<'g>, v: V<'g>, next: V<'g>) -> R<'g, ()> {
         changed.set(r.cell.get(), r.cell.get());
     }
     notify(c, of, s.react.is_some());
-    Ok(())
 }
 
 fn notify<'g>(c: Core<'g>, of: &'g Obj<'g>, react: bool) {
@@ -418,8 +446,7 @@ pub fn create_signal<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Optio
     }
     let c = core(cx, m);
     let s = new_signal(c, arg(args, 0), react);
-    let get = cx.func(&GET, &[s]);
-    remember(c, Var::SignalGetters, get);
+    let get = getter(c, s);
     Some(Ok(cx.array(vec![get, cx.func(&SET, &[s])])))
 }
 
@@ -566,9 +593,14 @@ pub fn new_effect_state<'g>(
 
 // Disposal.
 
-fn run_cleanup<'g>(c: Core<'g>, f: Cleanup<'g>) -> R<'g, ()> {
+pub(super) fn run_cleanup<'g>(c: Core<'g>, f: Cleanup<'g>) -> R<'g, ()> {
     match f {
         Cleanup::Call(f) => c.cx.call(f, V::Undef, &[]).map(drop),
+        Cleanup::Root(o) => {
+            end_root(c.cx, o);
+            Ok(())
+        }
+        Cleanup::Unmount(o) => c.call(Fun::Unmount, &[o]).map(drop),
         Cleanup::Effect(e) => {
             let r = dispose_effect(c, e);
             c.table(Var::AllEffects).borrow_mut().delete(V::Obj(e));
@@ -775,18 +807,22 @@ pub fn on_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -
 
 /// `routeOwnerError`: whether the owner of the effect took the error.
 fn route<'g>(c: Core<'g>, e: &Effect<'g>, err: V<'g>) -> R<'g, bool> {
+    route_to(c, e.boundary, e.owner, err)
+}
+
+fn route_to<'g>(c: Core<'g>, boundary: V<'g>, owner: V<'g>, err: V<'g>) -> R<'g, bool> {
     let hooks = c.v(Var::OwnerHooks);
     if hooks.nullish() {
         return Ok(false);
     }
-    if e.boundary.truthy() {
-        let r = c.cx.call_named(hooks, "error", &[e.boundary, err])?;
+    if boundary.truthy() {
+        let r = c.cx.call_named(hooks, "error", &[boundary, err])?;
         return Ok(r.truthy());
     }
-    if e.owner.nullish() || !c.cx.get_named(hooks, "route")?.truthy() {
+    if owner.nullish() || !c.cx.get_named(hooks, "route")?.truthy() {
         return Ok(false);
     }
-    let r = c.cx.call_named(hooks, "route", &[e.owner, err])?;
+    let r = c.cx.call_named(hooks, "route", &[owner, err])?;
     Ok(r.truthy())
 }
 
@@ -796,10 +832,11 @@ pub fn route_owner_error<'g>(
     _: V<'g>,
     args: &[V<'g>],
 ) -> R<'g> {
-    match effect(arg(args, 0)) {
-        Some(e) => route(core(cx, m), e, arg(args, 1)).map(V::Bool),
-        None => Ok(V::Bool(false)),
-    }
+    // An effect, or an entry of a ref with the same members.
+    let (c, of) = (core(cx, m), arg(args, 0));
+    let member = |name: &str| cx.get_named(of, name);
+    let to = (member("boundaryOwner")?, member("owner")?);
+    route_to(c, to.0, to.1, arg(args, 1)).map(V::Bool)
 }
 
 pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
@@ -821,6 +858,11 @@ pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
             #[cfg(feature = "dom")]
             Body::Region(r) => {
                 super::region::render(c, r)?;
+                V::Undef
+            }
+            #[cfg(feature = "dom")]
+            Body::Binding(b) => {
+                super::elements::bind(c, b)?;
                 V::Undef
             }
             Body::Memo(m) => {

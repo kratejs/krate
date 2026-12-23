@@ -97,6 +97,7 @@ fn tables_of_constants_are_parsed() {
     }
 }
 
+mod direct;
 mod plan;
 mod language;
 mod web;

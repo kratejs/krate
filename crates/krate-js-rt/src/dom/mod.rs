@@ -9,6 +9,7 @@
 //! the report.
 
 use crate::builtins::{methods, now};
+use crate::direct::signals::Cleanup;
 use crate::heap::Tracer;
 use crate::object::{C, E, IterState, Kind, Obj};
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, ModInfo, P, arg};
@@ -175,6 +176,9 @@ pub struct Dom<'g> {
     pub host: Box<dyn Host>,
     wrappers: RefCell<FastMap<NodeId, &'g Obj<'g>>>,
     listeners: RefCell<FastMap<Who, Vec<Listener<'g>>>>,
+    /// What direct code ends with a node, and the markers it made.
+    ties: RefCell<FastMap<NodeId, Vec<Cleanup<'g>>>>,
+    marks: RefCell<HashSet<NodeId>>,
     /// Objects other than nodes that listen, with their marks.
     targets: RefCell<FastMap<usize, &'g Obj<'g>>>,
     /// Roots of trees outside the document.
@@ -209,6 +213,11 @@ impl<'g> Dom<'g> {
                 list.iter().for_each(|l| t.value(l.f));
             }
         }
+        for (id, list) in self.ties.borrow().iter() {
+            if self.host.is_connected(*id) {
+                list.iter().for_each(|c| c.trace(t));
+            }
+        }
         for x in self.timers.borrow().iter() {
             t.value(x.f);
             x.args.iter().for_each(|v| t.value(*v));
@@ -230,6 +239,7 @@ impl<'g> Dom<'g> {
         let mut any = false;
         let wrappers = self.wrappers.borrow();
         let listeners = self.listeners.borrow();
+        let ties = self.ties.borrow();
         let mut seen = self.seen.borrow_mut();
         for (id, o) in wrappers.iter() {
             if !o.mark.get() || self.host.is_connected(*id) {
@@ -247,6 +257,9 @@ impl<'g> Dom<'g> {
                 }
                 if let Some(l) = listeners.get(&Who::Node(id)) {
                     l.iter().for_each(|l| t.value(l.f));
+                }
+                if let Some(l) = ties.get(&id) {
+                    l.iter().for_each(|c| c.trace(t));
                 }
                 stack.extend(self.host.children(id));
                 stack.extend(self.host.template_contents(id));
@@ -284,6 +297,9 @@ impl<'g> Dom<'g> {
             Who::Node(id) => self.host.node_type(*id) != 0,
             Who::Object(at) => targets.contains_key(at),
         });
+        let there = |id: &NodeId| self.host.node_type(*id) != 0;
+        self.ties.borrow_mut().retain(|id, _| there(id));
+        self.marks.borrow_mut().retain(there);
     }
 
     fn id(&self) -> u32 {

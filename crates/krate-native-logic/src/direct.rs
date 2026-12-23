@@ -62,6 +62,13 @@ const PORTS: &[(&str, &str)] = &[
     ("dom#krateTrackNode", "nodes::track"),
     ("dom#trackEffect", "nodes::track"),
     ("dom#disposeNode", "nodes::dispose"),
+    ("dom#retrack", "nodes::retrack"),
+    ("client#dropStale", "nodes::stale"),
+    ("list#update", "list::update"),
+    ("list#keyOf", "list::key"),
+    ("list#renderInRoot", "list::render_in_root"),
+    ("list#createRow", "list::create_row"),
+    ("list#removeRow", "list::remove_row"),
     ("client#dispatch", "events::handler"),
     ("client#region", "region::region"),
     ("client#dyn", "region::dynamic"),
@@ -70,6 +77,11 @@ const PORTS: &[(&str, &str)] = &[
 /// Ports of the usual case, which leave the others to the function.
 const FIRST: &[(&str, &str)] = &[
     ("signal#createSignal", "signals::create_signal"),
+    ("dom#appendChild", "nodes::append"),
+    ("dom#setAttr", "elements::set_attribute"),
+    ("dom#applyProps", "elements::apply"),
+    ("dom#buildElement", "elements::build"),
+    ("dom#h", "elements::h"),
     ("events#krateSetControl", "events::set_control"),
 ];
 
@@ -101,7 +113,7 @@ pub const FUNS: &[(&str, &str)] = &[
     ("signal#krateCommitSnapshot", ""),
     ("events#changePlugin", "events::on_root"),
     ("events#beforeInputPlugin", "events::on_root"),
-    ("client#ranged", "region::"),
+    ("client#safeInsertAt", "region::"),
     ("client#inScene", "region::"),
     ("client#mountFields", "region::"),
     ("client#isSuspend", "region::"),
@@ -109,6 +121,17 @@ pub const FUNS: &[(&str, &str)] = &[
     ("dom#adoptRange", "region::"),
     ("effects#krateLookup", "region::"),
     ("refs#krateRefsBatch", ""),
+    ("effects#newOwner", "list::"),
+    ("effects#krateUnmount", "list::"),
+    ("dom#appendChild", "list::"),
+    ("dom#appendChild", "elements::"),
+    ("dom#applyProps", "elements::"),
+    ("dom#setAttr", "elements::"),
+    ("events#krateOn", "elements::"),
+    ("dom#krateRemoveNode", "list::"),
+    ("list#captureFocus", "list::"),
+    ("list#adoptRow", "list::"),
+    ("use-id#__krate_useId", ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,6 +187,10 @@ pub fn choose(names: &Names) -> Chosen {
             }
             out.ports.insert(name.clone(), Port::Whole(port));
         } else if let Some(p) = FIRST.iter().find(|p| p.0 == what) {
+            if let Some(m) = missing.iter().find(|m| p.1.starts_with(m.1)) {
+                out.without.insert(format!("{what} needs {}", m.0));
+                continue;
+            }
             out.ports.insert(name.clone(), Port::First(p.1));
         }
     }

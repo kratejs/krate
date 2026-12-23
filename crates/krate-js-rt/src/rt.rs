@@ -1301,7 +1301,11 @@ impl<'g> Ctx<'g> {
                 info.vars + info.direct.map_or(0, |_| crate::direct::Var::ALL.len())
             ]
             .into(),
-            shapes: vec![Cell::new(None); info.shapes].into(),
+            shapes: vec![
+                Cell::new(None);
+                info.shapes + info.direct.map_or(0, |_| crate::direct::RECORDS)
+            ]
+            .into(),
             state: Cell::new(0),
             namespace: Cell::new(None),
             direct: info

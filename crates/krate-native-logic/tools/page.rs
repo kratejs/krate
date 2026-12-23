@@ -75,10 +75,14 @@ fn main() {
         let line = line.unwrap();
         let w: Vec<&str> = line.split_whitespace().collect();
         match w[..] {
-            ["measure" | "mounts", name, n] => {
+            // `call name` waits for what a global function of a script gives.
+            ["measure" | "mounts", ..] | ["call", _] => {
                 vm.enter(|cx| {
-                    let n = V::Num(n.parse().unwrap());
-                    let r = if w[0] == "mounts" {
+                    let name = w[1];
+                    let n = V::Num(w.get(2).map_or(0.0, |n| n.parse().unwrap()));
+                    let r = if w[0] == "call" {
+                        cx.call_named(V::Obj(cx.global()), name, &[])
+                    } else if w[0] == "mounts" {
                         let b = cx.get_named(V::Obj(cx.global()), "krateMounts").ok().unwrap();
                         cx.call_named(b, name, &[n])
                     } else {

@@ -5,20 +5,14 @@
 //! arguments. Handlers stay in the table the compiled code puts on the node.
 
 use super::signals::{during_event, flush_now};
-use super::{Core, Fun, Var};
+use super::{Core, Fun, Var, own_slot as own};
 use crate::dom::direct::{event_data, host_of, marked, node_id};
 use crate::object::{Kind, Obj};
 use crate::rt::{Cx, FnInfo, FnKind, Module, P, arg};
-use crate::value::{Atom, R, Thrown, V};
+use crate::value::{Atom, R, V};
 use krate_logic_abi::Node;
 use smallvec::SmallVec;
 use std::cell::Cell;
-
-/// An own property of an object that was given it, without a prototype walk.
-fn own<'g>(o: &'g Obj<'g>, a: Atom) -> Option<V<'g>> {
-    let (slot, _) = o.shape.get().find(a)?;
-    Some(o.slots.get(slot))
-}
 
 static HANDLER: FnInfo = FnInfo::new(
     "",
@@ -404,5 +398,5 @@ pub fn set_control<'g>(cx: Cx<'g>, _: &'g Module<'g>, args: &[V<'g>]) -> Option<
         return None;
     }
     let r = set_text_value(cx, field, id, arg(args, 2));
-    Some(r.map(|()| V::Undef).map_err(|Thrown| Thrown))
+    Some(r.map(|()| V::Undef))
 }
