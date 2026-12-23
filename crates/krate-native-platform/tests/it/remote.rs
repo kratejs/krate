@@ -133,7 +133,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn serve(stream: &mut (impl Read + Write), hits: &Mutex<Vec<Hit>>) -> std::io::Result<()> {
     let mut reader = BufReader::new(&mut *stream);
     let mut first = String::new();
-    reader.read_line(&mut first)?;
+    if reader.read_line(&mut first)? == 0 {
+        // A browser opens connections that it may never use.
+        return Ok(());
+    }
     let mut headers = String::new();
     while reader.read_line(&mut headers)? > 2 {}
     let headers = headers.to_ascii_lowercase();
