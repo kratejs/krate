@@ -47,6 +47,8 @@ on a page stay at their first value.
 - Icons, client components and installed packages in async pages; links under a base path; state that a new prop
   reset; form actions in `<Form>`.
 - `krate dev` on Windows, also for URLs with characters that Windows has no file names for.
+- `krate dev` could answer the first page that renders per request without its content when a file changed at that
+  moment, most often on macOS right after the start.
 - `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
 - The node server listens on localhost in a container. A request right after a crash of an API host waits for the
   next one.

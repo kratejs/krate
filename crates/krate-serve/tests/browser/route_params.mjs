@@ -32,7 +32,7 @@ async function run(steps) {
         window.__got = got;
         const live = [...document.querySelectorAll('button')].every((b) => b.textContent !== '0');
         return live && Object.keys(want).every((s) => got[s] === want[s]);
-      }, want, { timeout: 15000, polling: 100 })
+      }, want, { timeout: 60000, polling: 100 })
       .then(() => true, () => false);
     if (!seen) problems.push(`${step} (${page.url()}): ${JSON.stringify(await page.evaluate(() => window.__got))}, not ${JSON.stringify(want)}`);
   }

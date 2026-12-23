@@ -338,10 +338,17 @@ fn ctrl_c_leaves_a_clean_terminal() {
     assert!(text.trim_start().starts_with("Building "), "{text}");
 }
 
-/// A free port: another test may be serving the default one.
+/// A port that no other test gets: below those the systems hand out for port
+/// 0, which another test could take between here and the server's start.
 fn free_port() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port().to_string()
+    static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU32> = std::sync::OnceLock::new();
+    let next = NEXT.get_or_init(|| (std::process::id() * 37 % 9000).into());
+    loop {
+        let port = 21000 + next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 9000;
+        if std::net::TcpListener::bind(format!("127.0.0.1:{port}")).is_ok() {
+            return port.to_string();
+        }
+    }
 }
 
 /// One request to the dev server.

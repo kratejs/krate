@@ -141,10 +141,11 @@ pub struct Inner {
     edited: Mutex<HashMap<String, Edited>>,
     /// Keys of the pages whose last build failed, with the errors printed.
     broken: Mutex<HashMap<String, String>>,
-    /// The page record each page rendered per request had when it was last
-    /// built. An edit may drop its entry between a request's build and its
-    /// render: the file in the output is only the page's shell.
-    built_pages: Mutex<HashMap<String, Arc<Page>>>,
+    /// What a request prepared, by its path: the page to render, none for a
+    /// file. An edit, or a new list of the routes, may drop the page's entry
+    /// before the same request renders it, and the file in the output is only
+    /// the page's shell.
+    prepared: Mutex<HashMap<String, Arc<Page>>>,
     pub session: Arc<DevSession>,
     pub hub: Arc<Hub>,
     sched: Scheduler,
@@ -227,7 +228,7 @@ impl DevSite {
             pagefind: Mutex::new(false),
             edited: Mutex::default(),
             broken: Mutex::default(),
-            built_pages: Mutex::default(),
+            prepared: Mutex::default(),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
             started_at: crate::hub::now_ms(),
@@ -398,15 +399,14 @@ impl Inner {
         }
     }
 
-    /// The page record of a build, kept in [`Inner::built_pages`].
-    fn page_record(&self, key: &str, built: &Built) -> Option<Arc<Page>> {
-        let page = request_time_page(&self.out, built);
-        let mut all = self.built_pages.lock().expect("built pages");
-        match &page {
-            Some(p) => all.insert(key.to_owned(), p.clone()),
-            None => all.remove(key),
+    /// Keeps what a request prepared (see [`Inner::prepared`]).
+    fn keep_prepared(&self, path: &str, page: Option<&Arc<Page>>) {
+        let path = krate_build::dev::normalize(path);
+        let mut all = self.prepared.lock().expect("prepared");
+        match page {
+            Some(p) => all.insert(path, p.clone()),
+            None => all.remove(&path),
         };
-        page
     }
 
     /// Runs on a build slot.
@@ -423,7 +423,7 @@ impl Inner {
                     .iter()
                     .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
                     .collect();
-                let page = self.page_record(&target.key, &built);
+                let page = request_time_page(&self.out, &built);
                 Ok(Arc::new(Ready {
                     built,
                     source_before,
@@ -1603,8 +1603,9 @@ impl Inner {
         // A page built for this URL is answered without resolving it again
         // (any edit to it drops its entry).
         if let Some(key) = self.key_for(path)
-            && self.ready(&key).is_some()
+            && let Some(r) = self.ready(&key)
         {
+            self.keep_prepared(path, r.page.as_ref());
             return None;
         }
         let priority = if is_prefetch(req.headers) { LOW } else { HIGH };
@@ -1617,6 +1618,7 @@ impl Inner {
             Resolution::Page(t) => *t,
             Resolution::NotFound | Resolution::None => {
                 self.remember(path, None);
+                self.keep_prepared(path, None);
                 self.drop_page_file(path);
                 self.ensure_status(404, path).await;
                 return None;
@@ -1625,6 +1627,7 @@ impl Inner {
         self.remember(path, Some(target.key.clone()));
         match self.ensure(target.clone(), priority).await {
             Ok(r) => {
+                self.keep_prepared(path, r.page.as_ref());
                 // An async page may not say so: its build finds out.
                 let request_time = target.mode != "ssg" || r.page.is_some();
                 if request_time {
@@ -1871,7 +1874,7 @@ impl Inner {
                             .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                             .collect();
                         self.watch_outside(&built.inputs);
-                        let page = self.page_record(&t.key, &built);
+                        let page = request_time_page(&self.out, &built);
                         State::Ready(Arc::new(Ready {
                             built,
                             source_before: None,
@@ -1952,7 +1955,7 @@ impl Inner {
                         .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                         .collect();
                     self.watch_outside(&built.inputs);
-                    let page = self.page_record(&t.key, &built);
+                    let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,
                         source_before: None,
@@ -2220,19 +2223,21 @@ impl Site for DevSite {
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        if let Some(key) = self.0.key_for(path) {
-            let page = match self.0.ready(&key) {
-                Some(r) => r.page.clone(),
-                None => {
-                    let all = self.0.built_pages.lock().expect("built pages");
-                    all.get(&key).cloned()
-                }
-            };
-            if let Some(page) = page
-                && let Some(params) = page.pattern.matches(path)
-            {
-                return Some((page, params));
-            }
+        if let Some(key) = self.0.key_for(path)
+            && let Some(r) = self.0.ready(&key)
+        {
+            let page = r.page.clone()?;
+            let params = page.pattern.matches(path)?;
+            return Some((page, params));
+        }
+        let prepared = {
+            let all = self.0.prepared.lock().expect("prepared");
+            all.get(&krate_build::dev::normalize(path)).cloned()
+        };
+        if let Some(page) = prepared
+            && let Some(params) = page.pattern.matches(path)
+        {
+            return Some((page, params));
         }
         // Fallback: match any ready request-time template page by pattern
         // (e.g. dynamic routes built by `--eager` before a concrete path was

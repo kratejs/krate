@@ -572,6 +572,12 @@ impl Test {
             let done = self.app.call(move |d| d.control(app_window, command));
             done.await.expect("running").expect("a window");
             self.window_event(app_window, kind).await;
+            // WebView2 writes the cookies of a partition while its last page
+            // closes, and says nothing when it is done. One opened again at
+            // once can miss a cookie of the last moment.
+            if cfg!(windows) && kind == WindowEventKind::Released {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
         }
         self.shows(side, &format!("{home}page")).await;
         assert_eq!(self.run(side, "document.cookie").await, "kept=1");

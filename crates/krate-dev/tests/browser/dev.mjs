@@ -62,6 +62,8 @@ try {
     const initial = await tab.goto(base + '/', { waitUntil: 'commit' });
     out.serverTiming = initial.headers()['server-timing'] || '';
     await tab.getByRole('heading', { name: 'after-edit' }).waitFor({ timeout: 30000 });
+    // The stream of the page that is shown may still be on its way.
+    for (let i = 0; i < 600 && connections < 2; i++) await sleep(50);
     await sleep(500);
     out.held = held;
     out.connections = connections;

@@ -44,7 +44,8 @@ fn fixture() -> &'static Path {
             r#"export const maxDuration = 1;
 let aborted = 0;
 export async function GET(req: Request) {
-  req.signal.addEventListener("abort", () => { aborted++; });
+  if (req.signal.aborted) aborted++;
+  else req.signal.addEventListener("abort", () => { aborted++; });
   await new Promise((r) => setTimeout(r, 3000));
   return Response.json({ late: true });
 }
@@ -166,6 +167,9 @@ async fn api_routes_answer_504_at_their_max_duration() {
         return;
     }
     let srv = Running::start(fixture()).await;
+    // Loads the route first: the limit would count that too.
+    let v = json(&request(Method::POST, &srv.url("/api/slow"), &[], "").await);
+    assert_eq!(v["aborted"], 0, "{v}");
     let start = Instant::now();
     let r = get(&srv.url("/api/slow"), &[]).await;
     let took = start.elapsed();
