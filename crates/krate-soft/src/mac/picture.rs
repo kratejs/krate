@@ -170,6 +170,11 @@ impl Picture {
         }
     }
 
+    /// Frees the tiles that the last picture did not show.
+    pub fn rest(&mut self) {
+        self.painter.rest();
+    }
+
     /// Shows a scene. False when the window server still has all surfaces, and
     /// nothing was drawn.
     pub fn present(&mut self, scene: &Scene, size: (u32, u32)) -> bool {

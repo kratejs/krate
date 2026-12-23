@@ -246,6 +246,12 @@ impl OsWindow for SoftWindow {
         self.view.set_caret(caret);
     }
 
+    fn rest(&self) {
+        if let Ok(mut picture) = self.picture.try_borrow_mut() {
+            picture.rest();
+        }
+    }
+
     fn redraw(&self) {
         self.wants.set(true);
         match self.pace() {
