@@ -6,10 +6,11 @@
 //! so no `RefCell` is borrowed across one.
 
 mod badge;
-mod chrome;
-mod clipboard;
+pub mod chrome;
+pub mod clipboard;
 mod context;
-mod dialogs;
+pub mod desk;
+pub mod dialogs;
 mod downloads;
 mod engine;
 pub mod media;
@@ -21,16 +22,15 @@ mod remote;
 pub mod secrets;
 mod shortcut;
 mod site;
-mod system;
+pub mod system;
 mod tray;
 mod webview;
-mod window;
+pub mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
@@ -38,20 +38,16 @@ pub use chrome::packaged;
 pub use probe::probe;
 pub use system::is_running;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Ole::OleInitialize;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
-};
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, CreateIconFromResourceEx, DestroyWindow, DispatchMessageW,
-    GetMessageW, HICON, LR_DEFAULTCOLOR, MSG, PostMessageW, PostQuitMessage,
-    RegisterWindowMessageW, TranslateMessage,
+    ASFW_ANY, AllowSetForegroundWindow, CreateIconFromResourceEx, DispatchMessageW, GetMessageW,
+    HICON, LR_DEFAULTCOLOR, MSG, PostQuitMessage, TranslateMessage,
 };
-use windows::core::{HSTRING, w};
+use windows::core::HSTRING;
 
+use self::desk::{Desk, Hears};
 use self::webview::Webview;
-use self::window::{Extra, Hwnd, QUEUED};
+use self::window::Hwnd;
 use crate::badge::BadgeChange;
 use crate::chrome::{ChromeChange, ChromeState, Feature, JumpTask, Look, ThumbButton};
 use crate::clipboard::Entry;
@@ -80,8 +76,6 @@ thread_local! {
 }
 
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
-/// The window that receives the wake-ups of the queue.
-static MESSAGES: AtomicIsize = AtomicIsize::new(0);
 
 pub(crate) struct Win {
     /// The one environment of the app, so that all its webviews share one
@@ -90,24 +84,39 @@ pub(crate) struct Win {
     /// The views that wait for it.
     waiting: RefCell<Vec<(Hwnd, ViewRef)>>,
     ending: remote::Ending,
-    extra: RefCell<HashMap<isize, Rc<Extra>>>,
-    app_id: String,
-    /// The message Explorer sends when a window has its taskbar button.
-    taskbar_created: u32,
+    desk: Rc<Desk>,
     /// The engine finds the drag regions of the style by itself.
     regions: Cell<bool>,
     data: PathBuf,
-    tray: tray::Tray,
-    badge: badge::Shown,
-    theme: Cell<Source>,
-    /// The machine is about to sleep, or did.
-    asleep: Cell<bool>,
-    locked: Cell<bool>,
     failed: RefCell<Option<Error>>,
-    shortcuts: shortcut::Keys,
     downloads: downloads::Table,
     watches: engine::Watches,
     running: Cell<bool>,
+}
+
+impl std::ops::Deref for Win {
+    type Target = Desk;
+
+    fn deref(&self) -> &Desk {
+        &self.desk
+    }
+}
+
+struct Ears;
+
+impl Hears for Ears {
+    fn woken(&self) {
+        run_queue();
+    }
+
+    fn event(&self, event: crate::Event) {
+        callback((), |core| {
+            if matches!(event, crate::Event::ThemeChanged) {
+                core.native.repaint_pages();
+            }
+            core.emit(event);
+        });
+    }
 }
 
 /// The app, if it exists: windows get messages before it does.
@@ -167,21 +176,6 @@ fn icon(png: &[u8], size: i32) -> Option<HICON> {
 
 pub struct App(Rc<Core<Win>>);
 
-fn wake() {
-    let window = HWND(MESSAGES.load(Ordering::Acquire) as *mut _);
-    // A full queue refuses messages for a moment. Without the wake-up the
-    // work would wait for the next one, so this tries for a while.
-    for _ in 0..200 {
-        // SAFETY: posting is allowed from any thread, also to a window that
-        // is gone, which fails.
-        if unsafe { PostMessageW(Some(window), QUEUED, WPARAM(0), LPARAM(0)) }.is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    eprintln!("krate: the main thread takes no messages");
-}
-
 fn run_queue() {
     if let Some(queue) = QUEUE.get() {
         queue.run(|job| callback((), |core| job(&**core)));
@@ -200,42 +194,27 @@ impl App {
         if QUEUE.get().is_some() {
             return Err(Error::failed("a process has only one app"));
         }
-        // SAFETY: called once per process, on the thread of the windows.
-        unsafe {
-            // Fails when the manifest of the program has set it already.
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            OleInitialize(None)?;
-        }
-        chrome::name_process(&options.app_id);
-        window::register_classes(options.icon.as_deref())?;
-        MESSAGES.store(window::message_window()?.0.0 as isize, Ordering::Release);
+        let icon = options.icon.as_deref();
+        let procedure = Some(window::on_message as _);
+        let desk = Desk::new(&options.app_id, icon, procedure, Box::new(Ears))?;
         let queue = QUEUE
-            .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
+            .get_or_init(|| Arc::new(Queue::new(Box::new(desk::wake))))
             .clone();
         let native = Win {
             environment: RefCell::default(),
             waiting: RefCell::default(),
             ending: remote::Ending::default(),
-            extra: RefCell::default(),
             data: crate::wv2::data_dir(&local_data(), &options.app_id),
-            app_id: options.app_id.clone(),
-            // SAFETY: the name is a constant.
-            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
+            desk,
             regions: Cell::new(false),
-            tray: tray::Tray::default(),
-            badge: badge::Shown::default(),
-            theme: Cell::new(Source::System),
-            asleep: Cell::new(false),
-            locked: Cell::new(false),
             failed: RefCell::default(),
-            shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
             watches: engine::Watches::default(),
             running: Cell::new(false),
         };
         let core = Core::new(native, options, AppHandle::new(queue));
         CORE.with(|c| c.set(core.clone()).ok());
-        system::watch(HWND(MESSAGES.load(Ordering::Acquire) as *mut _));
+        core.native.listen();
         Ok(Self(core))
     }
 
@@ -273,17 +252,20 @@ impl App {
             queue.stop();
         }
         core.native.environment.take();
-        let _ = core.native.show_tray(None);
-        core.native.drop_all_shortcuts();
-        // SAFETY: the window is this process' own.
-        let _ = unsafe { DestroyWindow(HWND(MESSAGES.load(Ordering::Acquire) as *mut _)) };
+        core.native.end();
         core.native.failed.take().map_or(Ok(()), Err)
     }
 }
 
 impl Win {
-    fn extra(&self, window: Hwnd) -> Option<Rc<Extra>> {
-        self.extra.borrow().get(&window.key()).cloned()
+    /// What is behind the pages follows the theme.
+    fn repaint_pages(&self) {
+        let Some(core) = try_core() else { return };
+        for (w, _) in self.windows() {
+            for webview in w.id().map(|id| core.webviews(id)).unwrap_or_default() {
+                webview.repaint_under();
+            }
+        }
     }
 
     fn data(&self) -> &Path {
@@ -436,7 +418,9 @@ impl Native for Win {
     }
 
     fn popup(&self, id: WindowRef, window: &Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) {
-        menus::popup(id, *window, items, at);
+        if let Some((item, checked)) = menus::popup(*window, items, at) {
+            Self::current().menu_clicked(item, Some(id), checked);
+        }
     }
 
     fn file_dialog(&self, parent: Option<Hwnd>, dialog: &FileDialog, answer: Answer<Chosen>) {
@@ -474,6 +458,7 @@ impl Native for Win {
 
     fn read_chrome(&self, window: &Hwnd, state: &mut ChromeState) {
         self.read_window_chrome(*window, state);
+        state.native_regions = self.regions.get();
     }
 
     fn set_clear(&self, webview: &Rc<Webview>, clear: bool) {
@@ -572,8 +557,8 @@ impl Native for Win {
     }
 
     fn set_theme(&self, source: Source) {
-        self.theme.set(source);
-        self.dress_all();
+        self.follow(source);
+        self.repaint_pages();
     }
 
     fn power(&self) -> Result<Sample> {

@@ -24,13 +24,15 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MONITORINFOF_PRIMARY, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST,
+    MONITORINFOF_PRIMARY, NONCLIENTMETRICSW, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS,
+    SPI_SETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_DISPLAYCHANGE,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use super::{Win, callback, wide};
+use super::desk::{Desk, callback};
+use super::wide;
 use crate::layout::Rect;
 use crate::power::{Awake, PowerEvent, Sample, messages};
 use crate::screen::{Display, primary_first};
@@ -153,6 +155,27 @@ pub fn appearance() -> Appearance {
     }
 }
 
+/// The font of messages, which depends on the language of Windows.
+pub fn ui_font() -> Option<String> {
+    let mut all = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+        ..NONCLIENTMETRICSW::default()
+    };
+    // SAFETY: the structure has the size it says and is written.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            all.cbSize,
+            Some((&raw mut all).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .ok()?;
+    let name = &all.lfMessageFont.lfFaceName;
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..end])).filter(|n| !n.is_empty())
+}
+
 /// Whether a `WM_SETTINGCHANGE` is about colors.
 fn is_about_colors(w: WPARAM, l: LPARAM) -> bool {
     if w.0 == SPI_SETHIGHCONTRAST.0 as usize {
@@ -186,7 +209,7 @@ pub fn watch(window: HWND) {
     }
 }
 
-impl Win {
+impl Desk {
     pub fn read_power(&self) -> Sample {
         let mut status = SYSTEM_POWER_STATUS::default();
         let mut input = LASTINPUTINFO {
@@ -213,28 +236,28 @@ impl Win {
 /// it to Windows.
 pub fn message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match message {
-        WM_DISPLAYCHANGE => callback((), |core| core.emit(Event::DisplaysChanged)),
-        WM_SETTINGCHANGE => callback((), |core| {
+        WM_DISPLAYCHANGE => callback((), |desk| desk.hears.event(Event::DisplaysChanged)),
+        WM_SETTINGCHANGE => callback((), |desk| {
             if is_about_colors(w, l) {
-                core.native.dress_all();
-                core.emit(Event::ThemeChanged);
+                desk.dress_all();
+                desk.hears.event(Event::ThemeChanged);
             }
         }),
         WM_POWERBROADCAST => {
-            callback((), |core| {
-                let asleep = &core.native.asleep;
+            callback((), |desk| {
+                let asleep = &desk.asleep;
                 if let Some(event) = messages::broadcast(w.0, asleep.get()) {
                     asleep.set(event == PowerEvent::Suspend);
-                    core.emit(Event::Power(event));
+                    desk.hears.event(Event::Power(event));
                 }
             });
             // Windows may do what it asks about.
             return Some(LRESULT(1));
         }
-        WM_WTSSESSION_CHANGE => callback((), |core| {
+        WM_WTSSESSION_CHANGE => callback((), |desk| {
             if let Some(event) = messages::session(w.0) {
-                core.native.locked.set(event == PowerEvent::Lock);
-                core.emit(Event::Power(event));
+                desk.locked.set(event == PowerEvent::Lock);
+                desk.hears.event(Event::Power(event));
             }
         }),
         _ => return None,

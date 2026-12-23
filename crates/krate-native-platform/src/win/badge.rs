@@ -13,7 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use super::window::{Extra, Hwnd};
-use super::{Win, wide};
+use super::desk::Desk;
+use super::wide;
 use crate::badge::{BadgeChange, Progress, ProgressState, overlay};
 use crate::{Error, Result};
 
@@ -67,7 +68,7 @@ impl Shown {
     }
 }
 
-impl Win {
+impl Desk {
     pub fn change_taskbar(&self, change: &BadgeChange) -> Result<()> {
         match change {
             BadgeChange::Text(text) => {

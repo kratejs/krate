@@ -20,6 +20,13 @@ pub use crate::linux::{bus, portal};
 #[cfg(target_os = "macos")]
 pub use crate::mac::desk as mac;
 pub use crate::main_only::MainOnly;
+/// What a Win32 app has besides its pages.
+#[cfg(windows)]
+pub mod win32 {
+    pub use crate::win::desk::{Desk, Hears, wake};
+    pub use crate::win::window::{Extra, Hwnd};
+    pub use crate::win::{chrome, dialogs, system};
+}
 pub use crate::origin::{allowed, allowed_in_frame, route};
 pub use crate::queue::{Queue, Wake};
 pub use crate::toolkit::{Client, Core, Evaluated, Found, Native, View, Window};

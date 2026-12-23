@@ -19,7 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::menus::Bar;
-use super::{Win, callback, chrome, run_queue, shortcut, wide};
+use super::desk::{self, Desk};
+use super::{Win, callback, chrome, shortcut, wide};
 use crate::chrome::Look;
 use crate::chrome::frame::thumb_slot;
 use crate::layout::{Axis, Rect};
@@ -98,21 +99,15 @@ fn icons(instance: HINSTANCE, png: Option<&[u8]>) -> [HICON; 2] {
     })
 }
 
-pub fn register_classes(png: Option<&[u8]>) -> Result<()> {
+pub fn register_classes(png: Option<&[u8]>, procedure: WNDPROC) -> Result<()> {
     // SAFETY: the class structures are complete and are copied.
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let [large, small] = icons(instance, png);
-        for (name, procedure) in [
-            (
-                CLASS,
-                on_message as unsafe extern "system" fn(_, _, _, _) -> _,
-            ),
-            (MESSAGE_CLASS, on_queue),
-        ] {
+        for (name, procedure) in [(CLASS, procedure), (MESSAGE_CLASS, Some(on_queue as _))] {
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(procedure),
+                lpfnWndProc: procedure,
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hIcon: large,
@@ -158,8 +153,11 @@ pub fn message_window() -> Result<Hwnd> {
 
 unsafe extern "system" fn on_queue(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
-        QUEUED => run_queue(),
+        QUEUED => desk::callback((), |desk| desk.hears.woken()),
         WM_HOTKEY => shortcut::pressed(w.0),
+        WM_RENDERFORMAT => desk::callback((), |desk| desk.keep_promise(w.0 as u32)),
+        WM_RENDERALLFORMATS => desk::callback((), |desk| desk.keep_promises()),
+        WM_DESTROYCLIPBOARD => desk::callback((), |desk| drop(desk.promised.take())),
         _ => {
             return super::system::message(message, w, l)
                 // SAFETY: these are the arguments of the message.
@@ -282,7 +280,7 @@ impl Hwnd {
 
     /// The size of the window around a client area, in the pixels of the
     /// screen.
-    fn outer(self, custom: bool, width: i32, height: i32) -> (i32, i32) {
+    pub fn outer(self, custom: bool, width: i32, height: i32) -> (i32, i32) {
         // SAFETY: reading a menu handle.
         let menu = !unsafe { GetMenu(self.0) }.is_invalid();
         frame(self.style(), menu, custom, (width, height), self.dpi())
@@ -333,7 +331,7 @@ unsafe fn is_visible(h: HWND) -> windows::core::BOOL {
     unsafe { IsWindowVisible(h) }
 }
 
-impl Win {
+impl Desk {
     pub fn create_window(&self, id: WindowRef, o: &WindowOptions, look: &Look) -> Result<Hwnd> {
         let mut style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
         if !o.resizable {
@@ -612,7 +610,7 @@ fn divider_cursor(core: &crate::toolkit::Core<Win>, w: Hwnd, id: WindowRef) -> b
     true
 }
 
-unsafe extern "system" fn on_message(h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+pub unsafe extern "system" fn on_message(h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let w = Hwnd(h);
     // A window has no number while it is being created.
     let answer = w
@@ -640,7 +638,7 @@ fn handle(
         }
         WM_DESTROY => {
             core.window_gone(id);
-            core.native.extra.borrow_mut().remove(&w.key());
+            core.native.forget(w);
             // SAFETY: nothing after this belongs to the app any more.
             unsafe { SetWindowLongPtrW(w.0, GWLP_USERDATA, 0) };
         }

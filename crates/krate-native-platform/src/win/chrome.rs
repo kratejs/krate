@@ -34,11 +34,12 @@ use windows::core::{Interface, w};
 
 use super::badge::Shown;
 use super::window::{Extra, Hwnd};
-use super::{Win, wide};
+use super::desk::Desk;
+use super::wide;
 use crate::chrome::{
     ChromeState, Edge, Feature, JumpTask, Look, MAX_THUMB_BUTTONS, ThumbButton, TitleBar, frame,
 };
-use crate::theme::Appearance;
+use crate::theme::{Appearance, Source};
 use crate::{Error, Result, winlook};
 
 /// The build number of Windows.
@@ -103,7 +104,7 @@ pub fn styled(style: isize, bar: TitleBar) -> isize {
 }
 
 impl Hwnd {
-    fn attribute<T>(self, name: DWMWINDOWATTRIBUTE, value: &T) -> windows::core::Result<()> {
+    pub fn attribute<T>(self, name: DWMWINDOWATTRIBUTE, value: &T) -> windows::core::Result<()> {
         // SAFETY: the value has the size given.
         unsafe {
             let value: *const T = value;
@@ -176,6 +177,11 @@ impl Hwnd {
             let _ = PostMessageW(Some(self.0), WM_NCLBUTTONDOWN, part, LPARAM(at as isize));
         }
     }
+}
+
+/// The button in the taskbar thumbnail that a `WM_COMMAND` is from.
+pub fn thumb_slot(id: u32) -> Option<usize> {
+    frame::thumb_slot(id)
 }
 
 fn hit_code(edge: Edge) -> u32 {
@@ -321,7 +327,7 @@ impl Drop for Taskbar {
 
 /// `TaskbarButtonCreated`. It comes again when Explorer starts again, which
 /// has forgotten the buttons then.
-pub fn taskbar_ready(w: Hwnd, extra: &Extra, shown: &Shown) {
+pub(super) fn taskbar_ready(w: Hwnd, extra: &Extra, shown: &Shown) {
     let mut bar = extra.taskbar.borrow_mut();
     bar.ready = true;
     bar.added = false;
@@ -335,7 +341,22 @@ pub fn taskbar_ready(w: Hwnd, extra: &Extra, shown: &Shown) {
     }
 }
 
-impl Win {
+impl Desk {
+    /// [`taskbar_ready`] with what the app shows there.
+    pub fn taskbar_ready(&self, w: Hwnd) {
+        if let Some(extra) = self.extra(w) {
+            taskbar_ready(w, &extra, &self.badge);
+        }
+    }
+
+    /// Whether the windows are dark now.
+    pub fn is_dark(&self) -> bool {
+        self.theme.get().is_dark(Appearance {
+            dark: system_is_dark(),
+            high_contrast: false,
+        })
+    }
+
     pub fn chrome_features(&self) -> Vec<Feature> {
         let mut all = vec![
             Feature::TitleBar,
@@ -371,25 +392,23 @@ impl Win {
         Ok(())
     }
 
-    /// Gives every window, and what is behind its pages, the theme again.
+    /// The theme the app chose, for all its windows.
+    pub fn follow(&self, source: Source) {
+        self.theme.set(source);
+        self.dress_all();
+    }
+
+    /// Gives every window the theme again.
     pub fn dress_all(&self) {
         for (w, _) in self.windows() {
             self.follow_theme(w);
-            if let (Some(core), Some(id)) = (super::try_core(), w.id()) {
-                for webview in core.webviews(id) {
-                    webview.repaint_under();
-                }
-            }
         }
     }
 
     /// Follows the theme of the app, or the light or dark apps of the system.
     pub fn follow_theme(&self, w: Hwnd) {
         let Some(extra) = self.extra(w) else { return };
-        let dark = self.theme.get().is_dark(Appearance {
-            dark: system_is_dark(),
-            high_contrast: false,
-        });
+        let dark = self.is_dark();
         extra.dark.set(dark);
         // Older than Windows 10 20H1 it has another number, and no effect.
         let _ = w.attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, &i32::from(dark));
@@ -400,7 +419,6 @@ impl Win {
         let extra = self.extra(w);
         let style = extra.map_or(0, |e| e.style(w));
         state.resizable = style & WS_THICKFRAME.0 as isize != 0;
-        state.native_regions = self.regions.get();
     }
 
     pub fn thumbnail(&self, w: Hwnd, buttons: &[ThumbButton]) -> Result<()> {
