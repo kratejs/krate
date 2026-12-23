@@ -171,6 +171,11 @@ compiler.
 
 The Go compiler's tests no longer run in CI; run them by hand when you change it.
 
+- Rust jobs share compiled crates through one bucket
+  (`.github/actions/rust-cache`, sccache on Cloudflare R2). Pushes to `rust`
+  fill it, pull requests only read it, forks do without, and release builds never
+  use it. Use the action in a new Rust job, with the workflow's debug level:
+  other flags are other crates.
 - Jobs that build apps keep the icons fetched from the Iconify API between
   runs (`.github/actions/icon-cache-restore` and `icon-cache-save`, through
   `KRATE_ICON_CACHE_DIR`), so a rate limited API does not fail them. Add the

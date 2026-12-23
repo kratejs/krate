@@ -1,0 +1,88 @@
+name: Shared Rust cache
+description: >-
+  Compiled crates come from one bucket (sccache on Cloudflare R2) that every
+  job, branch and pull request reads and only pushes to rust write. The keys go
+  to the sccache server alone: no later step, test or package sees them. A pull
+  request from a fork has no keys and keeps a cache of its own. Release builds
+  do not use this action.
+
+inputs:
+  bucket:
+    description: The CI_CACHE_BUCKET secret.
+  endpoint:
+    description: The CI_CACHE_ENDPOINT secret.
+  key-id:
+    description: The id of the key, the one that writes only on pushes to rust.
+  secret:
+    description: Its secret.
+  write:
+    description: Whether compiled crates are stored.
+    default: "false"
+  key:
+    description: Names the cache of a job without the bucket.
+    default: ""
+  workspaces:
+    description: As in Swatinem/rust-cache.
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    # Downloaded crates; compiled ones only without the bucket.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: ${{ inputs.key-id != '' && 'v1-registry' || 'v1-target' }}
+        shared-key: ${{ inputs.key-id != '' && inputs.workspaces || '' }}
+        key: ${{ inputs.key }}
+        workspaces: ${{ inputs.workspaces }}
+        cache-targets: ${{ inputs.key-id == '' }}
+        save-if: ${{ inputs.key-id == '' || inputs.write == 'true' }}
+
+    - name: Start sccache
+      if: inputs.key-id != ''
+      shell: bash
+      env:
+        SCCACHE_BUCKET: ${{ inputs.bucket }}
+        SCCACHE_ENDPOINT: ${{ inputs.endpoint }}
+        SCCACHE_REGION: auto
+        SCCACHE_S3_KEY_PREFIX: ci
+        SCCACHE_S3_RW_MODE: ${{ inputs.write == 'true' && 'READ_WRITE' || 'READ_ONLY' }}
+        SCCACHE_IDLE_TIMEOUT: "0"
+        AWS_ACCESS_KEY_ID: ${{ inputs.key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret }}
+      run: |
+        version=v0.21.0
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-unknown-linux-musl sum=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 ;;
+          Linux-ARM64) target=aarch64-unknown-linux-musl sum=3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918 ;;
+          macOS-X64) target=x86_64-apple-darwin sum=6147262d206bc0ab3ceff0bae4abdcbc22e9e0ff9993aea1f1d56217b84157de ;;
+          macOS-ARM64) target=aarch64-apple-darwin sum=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1 ;;
+          Windows-X64) target=x86_64-pc-windows-msvc sum=70c0123db19dca4599c572908846b974c4e1a24525e34a311ce2c6476504ca22 ;;
+          *) echo "no sccache for $RUNNER_OS-$RUNNER_ARCH, compiling without it"; exit 0 ;;
+        esac
+        dir="$RUNNER_TEMP/sccache-bin"
+        mkdir -p "$dir"
+        cd "$dir"
+        # The cache only saves time: a job goes on without it.
+        name="sccache-$version-$target"
+        if ! curl -fsSL --retry 3 --max-time 120 -o sccache.tar.gz \
+          "https://github.com/mozilla/sccache/releases/download/$version/$name.tar.gz"; then
+          echo "::warning::sccache could not be downloaded, compiling without it"
+          exit 0
+        fi
+        got=$( (sha256sum sccache.tar.gz 2>/dev/null || shasum -a 256 sccache.tar.gz) | cut -d' ' -f1)
+        if [ "$got" != "$sum" ]; then
+          echo "::error::the sccache download has another checksum"
+          exit 1
+        fi
+        tar -xzf sccache.tar.gz --strip-components=1
+        program="$dir/sccache"
+        if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -m "$dir")/sccache.exe"; fi
+        if ! "$program" --start-server; then
+          echo "::warning::sccache did not start, compiling without it"
+          exit 0
+        fi
+        {
+          echo "RUSTC_WRAPPER=$program"
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+        } >> "$GITHUB_ENV"

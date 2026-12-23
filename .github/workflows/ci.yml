@@ -27,6 +27,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Only what landed on rust fills the shared cache of compiled crates.
+  CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/rust' }}
   # The smoke tests pack the compiler and install it: no symbols, small files.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: symbols
@@ -117,8 +119,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-cache
         with:
+          bucket: ${{ secrets.CI_CACHE_BUCKET }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          key-id: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_KEY_ID || secrets.CI_CACHE_READ_KEY_ID }}
+          secret: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_SECRET || secrets.CI_CACHE_READ_SECRET }}
+          write: ${{ env.CACHE_WRITE }}
           key: install-smoke
 
       - name: Enable pnpm
@@ -184,8 +191,13 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-cache
         with:
+          bucket: ${{ secrets.CI_CACHE_BUCKET }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          key-id: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_KEY_ID || secrets.CI_CACHE_READ_KEY_ID }}
+          secret: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_SECRET || secrets.CI_CACHE_READ_SECRET }}
+          write: ${{ env.CACHE_WRITE }}
           key: install-smoke-musl
 
       - name: Enable pnpm
