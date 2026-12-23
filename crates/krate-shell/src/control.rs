@@ -116,6 +116,7 @@ impl Control {
         match name {
             "reload-hostjs" => self.shell.reload_js().await.map(done),
             "restart-gohost" => self.shell.restart_go().await.map(done),
+            "restart-rusthost" => self.shell.restart_rust().await.map(done),
             "eval" => self
                 .eval(self.every_view(), given("JavaScript")?.to_owned())
                 .await

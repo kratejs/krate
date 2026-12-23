@@ -234,6 +234,10 @@ impl Shell {
         self.hosts.restart_go(&self.current_manifest()?).await
     }
 
+    pub async fn restart_rust(&self) -> Result<(), String> {
+        self.hosts.restart_rust(&self.current_manifest()?).await
+    }
+
     fn current_manifest(&self) -> Result<Manifest, String> {
         read_manifest(&self.files, self.windows.permissions().table())
     }
@@ -454,7 +458,8 @@ pub fn run(o: RunOptions) -> Result<(), String> {
         });
         let started = runtime.block_on(async {
             shell.reload_js().await?;
-            shell.restart_go().await
+            shell.restart_go().await?;
+            shell.restart_rust().await
         });
         let ran = started.and_then(|()| {
             reports::guard(shell.crash.reports(), || match (&o.mode, shown) {

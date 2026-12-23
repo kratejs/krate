@@ -178,7 +178,7 @@ order and a command never spans lines (JSON is written without raw newlines).
 
 | Command | Does |
 | --- | --- |
-| `reload-hostjs`, `restart-gohost` | Reload the host bundle; restart the Go host child. |
+| `reload-hostjs`, `restart-gohost`, `restart-rusthost` | Reload the host bundle; restart the Go or the Rust host child. |
 | `eval <js>` | Run JavaScript in every view; no result. |
 | `query <js>` | Run an expression in every view, await a promise, answer `ok <json>` (the first view to answer wins). Page errors answer `error <stack>`. |
 | `views` | `ok [{"id":"main","window":"main","primary":true}, ...]`: every open view of every window, windows in creation order and each window's primary view first. A window's primary view has the window's id. Native windows only. |
@@ -215,6 +215,12 @@ requester's own window only.
 the format. Both sides must decode every vector and re-encode it byte for byte,
 except where a `.flags.json` says one side cannot (Go has no Map/Set encoder; JS
 cannot write `-0`). Forms only one side emits live in that side's own tests.
+
+## Rust host child
+
+The program of an app's Rust host code (the shell of `crates/krate-shell` only)
+is a child like the Go host child: the same variables, `ready`, endpoints and
+ends. `init` may print before the `ready` line.
 
 ## JavaScript host children
 

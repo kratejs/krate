@@ -85,6 +85,8 @@ block! {
         host_js: Option<HostJsSpec> = "is_default",
         #[serde(rename = "gohost")]
         go_host: Option<GoHostSpec> = "is_default",
+        #[serde(rename = "rusthost")]
+        rust_host: Option<GoHostSpec> = "is_default",
         #[serde(rename = "hostchildren")]
         host_children: Vec<HostChildSpec> = "is_default",
         workers: Vec<WorkerSpec> = "is_default",
@@ -195,6 +197,7 @@ block! {
 }
 
 block! {
+    /// The program of the host code in Go or in Rust.
     pub struct GoHostSpec {
         binary: String,
         /// The hash of the program, when it is in the file of the app.
@@ -522,10 +525,16 @@ impl Manifest {
                 local("hostjs.map", &h.map)?;
             }
         }
-        if let Some(g) = &mut self.go_host {
-            local("gohost.binary", &g.binary)?;
-            add_exe(&mut g.binary);
-            no_empty_ids("gohost", [&g.funcs, &g.streams, &g.signals])?;
+        let hosts = [
+            ("gohost", &mut self.go_host),
+            ("rusthost", &mut self.rust_host),
+        ];
+        for (field, host) in hosts {
+            if let Some(h) = host {
+                local(&format!("{field}.binary"), &h.binary)?;
+                add_exe(&mut h.binary);
+                no_empty_ids(field, [&h.funcs, &h.streams, &h.signals])?;
+            }
         }
         let mut entries = HashSet::new();
         for (i, h) in self.host_children.iter_mut().enumerate() {

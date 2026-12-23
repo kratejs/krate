@@ -1,5 +1,5 @@
-//! All host code of an app: the TypeScript bundle in the built-in VM, the Go
-//! host program, and TypeScript hosts on Node, Bun or Deno.
+//! All host code of an app: the TypeScript bundle in the built-in VM, the
+//! programs of Go and Rust, and TypeScript hosts on Node, Bun or Deno.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -25,6 +25,7 @@ use crate::shell::log;
 /// How long one synchronous step of host code may take.
 const WATCHDOG: Duration = Duration::from_secs(600);
 const GO_READY: Duration = Duration::from_secs(30);
+const RUST_READY: Duration = Duration::from_secs(30);
 /// A JavaScript runtime may compile a lot before its host code listens.
 pub(crate) const JS_READY: Duration = Duration::from_secs(60);
 /// Carries the memory profile to a Go host.
@@ -40,6 +41,7 @@ struct Private {
 struct Running {
     js: Option<Arc<JsHost>>,
     go: Option<Arc<Child>>,
+    rust: Option<Arc<Child>>,
     /// By their entry.
     children: HashMap<String, Arc<Child>>,
 }
@@ -282,15 +284,57 @@ impl Hosts {
             .get_or_insert_with(|| Self::child("gohost", false, GO_READY, dir))
             .clone();
         child.start(&start).await?;
+        self.collect_crashes(&child);
+        let exports = child
+            .remote()
+            .exports(&spec.funcs, &spec.streams, &spec.signals);
+        self.register("gohost", exports)
+    }
+
+    /// Reads the last words of a program once it has ended.
+    fn collect_crashes(&self, child: &Arc<Child>) {
         let (ended, crashes) = (child.clone(), self.crashes.clone());
         tokio::spawn(async move {
             ended.exited().await;
             let _ = tokio::task::spawn_blocking(move || crashes.collect()).await;
         });
+    }
+
+    /// Starts the Rust host, or replaces it by the program that is on disk now.
+    pub async fn restart_rust(&self, manifest: &Manifest) -> Result<(), String> {
+        let mut running = self.running.lock().await;
+        let Some(spec) = &manifest.rust_host else {
+            // An edit may have taken the last of it away.
+            if let Some(child) = running.rust.take() {
+                child.stop().await;
+                self.register("rusthost", Vec::new())?;
+            }
+            return Ok(());
+        };
+        let (dir, sdk) = self.private().await?;
+        let unpack = || self.files.program(&spec.binary, &spec.sha256, &self.cache);
+        let start = Start {
+            program: tokio::task::block_in_place(unpack)?,
+            env: self.env(manifest, sdk),
+            ..Start::default()
+        };
+        let child = running
+            .rust
+            // Its `init` may print before it listens.
+            .get_or_insert_with(|| Self::child("rusthost", true, RUST_READY, dir))
+            .clone();
+        child.start(&start).await?;
+        // Nothing in a Rust program can tell of its own end, so this does.
+        let (ended, crashes) = (child.clone(), self.crashes.clone());
+        tokio::spawn(async move {
+            if let Some(death) = ended.died().await {
+                let _ = tokio::task::spawn_blocking(move || crashes.host_died(&death)).await;
+            }
+        });
         let exports = child
             .remote()
             .exports(&spec.funcs, &spec.streams, &spec.signals);
-        self.register("gohost", exports)
+        self.register("rusthost", exports)
     }
 
     /// Starts the children the manifest lists, starts running ones again
@@ -365,6 +409,11 @@ impl Hosts {
         {
             all.push((pid, "gohost".to_owned()));
         }
+        if let Some(rust) = &running.rust
+            && let Some(pid) = rust.pid().await
+        {
+            all.push((pid, "rusthost".to_owned()));
+        }
         for child in running.children.values() {
             if let Some(pid) = child.pid().await {
                 all.push((pid, format!("hostchild:{}", child.name())));
@@ -379,11 +428,17 @@ impl Hosts {
         if let Some(delve) = self.delve.as_ref().filter(|_| running.go.is_some()) {
             delve.end().await;
         }
-        for child in running.go.take().into_iter().chain(
-            std::mem::take(&mut running.children)
-                .into_values()
-                .collect::<Vec<_>>(),
-        ) {
+        for child in running
+            .go
+            .take()
+            .into_iter()
+            .chain(running.rust.take())
+            .chain(
+                std::mem::take(&mut running.children)
+                    .into_values()
+                    .collect::<Vec<_>>(),
+            )
+        {
             child.stop().await;
         }
         if let Some(js) = running.js.take() {
