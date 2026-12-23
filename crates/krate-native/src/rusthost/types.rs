@@ -193,7 +193,7 @@ impl<'s> Types<'s> {
         if let [one] = &names[..]
             && let Some((t, s)) = scope.generics.get(one)
         {
-            return Target::Type(t.clone(), s.clone());
+            return Target::Type(Box::new(t.clone()), s.clone());
         }
         match self.sources.resolve(&scope.module, &names) {
             Found::Outside(names) => Target::Outside(names, arguments(path)),
@@ -218,7 +218,7 @@ impl<'s> Types<'s> {
                     depth: scope.depth + 1,
                 };
                 match &module.items[n] {
-                    Item::Type(t) => Target::Type((*t.ty).clone(), inner),
+                    Item::Type(t) => Target::Type(t.ty.clone(), inner),
                     _ => Target::Item(module, n, inner),
                 }
             }
@@ -235,7 +235,7 @@ impl<'s> Types<'s> {
                 Type::Path(ref p) if p.qself.is_none() => match self.target(&p.path, &scope) {
                     Target::Type(t, s) => {
                         scope = s;
-                        t
+                        *t
                     }
                     _ => break,
                 },
@@ -736,7 +736,7 @@ impl<'s> Types<'s> {
 
 enum Target {
     /// Another type stands for the path.
-    Type(Type, Scope),
+    Type(Box<Type>, Scope),
     /// A struct or an enum of the project.
     Item(Rc<Module>, usize, Scope),
     Outside(Vec<String>, Vec<Type>),

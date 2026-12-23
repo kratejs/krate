@@ -170,7 +170,7 @@ impl<'r, 's> Reader<'r, 's> {
         &mut self,
         module: &Rc<Module>,
         name: &str,
-    ) -> Result<Export, Option<Diagnostic>> {
+    ) -> Result<Export, Option<Box<Diagnostic>>> {
         let found = self.sources.resolve(module, &["self".into(), name.into()]);
         let Found::Item(module, n) = found else {
             return Err(None);
@@ -178,7 +178,13 @@ impl<'r, 's> Reader<'r, 's> {
         let private = |ident: &syn::Ident, what: &str| {
             let message = format!("{what} {name} is private");
             let hint = "write `pub` before it: the page can use what is public";
-            Err(Some(at(&module.file, ident.span(), NAMES, message, hint)))
+            Err(Some(Box::new(at(
+                &module.file,
+                ident.span(),
+                NAMES,
+                message,
+                hint,
+            ))))
         };
         match &module.items[n] {
             Item::Fn(f) if !is_public(&f.vis) => private(&f.sig.ident, "the function"),
@@ -188,13 +194,23 @@ impl<'r, 's> Reader<'r, 's> {
             Item::Const(c) => {
                 let message = format!("{name} is a constant, which the page cannot read");
                 let hint = "write a function that returns the value, or a `pub static` with a Signal if it changes";
-                Err(Some(at(&module.file, c.ident.span(), NAMES, message, hint)))
+                Err(Some(Box::new(at(
+                    &module.file,
+                    c.ident.span(),
+                    NAMES,
+                    message,
+                    hint,
+                ))))
             }
             _ => Err(None),
         }
     }
 
-    fn signal(&mut self, module: &Rc<Module>, s: &syn::ItemStatic) -> Result<Export, Diagnostic> {
+    fn signal(
+        &mut self,
+        module: &Rc<Module>,
+        s: &syn::ItemStatic,
+    ) -> Result<Export, Box<Diagnostic>> {
         let scope = Scope::new(module.clone());
         let mut of = self.types.bare(&s.ty, &scope);
         let mut value = None;
@@ -217,7 +233,13 @@ impl<'r, 's> Reader<'r, 's> {
         let Some((value, scope)) = value else {
             let message = format!("the static {name} is not a Signal, so the page cannot read it");
             let hint = "write a function that returns the value, or make it a `krate::Signal` if it changes";
-            return Err(at(&module.file, s.ident.span(), NAMES, message, hint));
+            return Err(Box::new(at(
+                &module.file,
+                s.ident.span(),
+                NAMES,
+                message,
+                hint,
+            )));
         };
         Ok(Export {
             kind: Kind::Signal,
@@ -239,11 +261,15 @@ impl<'r, 's> Reader<'r, 's> {
         matches!(found, Found::Outside(names) if names == ["krate", "Ctx"])
     }
 
-    fn function(&mut self, module: &Rc<Module>, f: &syn::ItemFn) -> Result<Export, Diagnostic> {
+    fn function(
+        &mut self,
+        module: &Rc<Module>,
+        f: &syn::ItemFn,
+    ) -> Result<Export, Box<Diagnostic>> {
         let name = plain(&f.sig.ident);
         let refuse = |span: proc_macro2::Span, what: &str, hint: &str| {
             let message = format!("the page cannot call {name}: {what}");
-            Err(at(&module.file, span, SIGNATURE, message, hint))
+            Err(Box::new(at(&module.file, span, SIGNATURE, message, hint)))
         };
         let generic = f.sig.generics.params.iter();
         let mut generic = generic.filter(|p| !matches!(p, GenericParam::Lifetime(_)));

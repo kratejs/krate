@@ -308,7 +308,7 @@ impl Made {
             }
             match reader.export(&module, name) {
                 Ok(e) => used.push(e),
-                Err(Some(d)) => self.errors.push(d),
+                Err(Some(d)) => self.errors.push(*d),
                 Err(None) => {
                     let can = reader.names(&module);
                     let can = if can.is_empty() {
