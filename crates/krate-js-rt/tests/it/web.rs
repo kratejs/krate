@@ -99,3 +99,8 @@ fn forms_validate_and_submit() {
 fn boxes_inline_style_classes_and_data() {
     check("layout");
 }
+
+#[test]
+fn the_object_of_an_assignment_comes_first() {
+    check("order");
+}

@@ -2226,6 +2226,21 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 AssignmentTarget::AssignmentTargetIdentifier(i) => i.name.to_string(),
                 _ => String::new(),
             };
+            // An object that assigns has effects the value may read, as in
+            // `(p = q).a = p.b`: it comes first.
+            if let AssignmentTarget::StaticMemberExpression(m) = &a.left
+                && matches!(
+                    m.object.without_parentheses(),
+                    Expression::AssignmentExpression(_) | Expression::SequenceExpression(_)
+                )
+            {
+                let o = self.expr(&m.object).v();
+                let (pre, o) = self.hold("o", &o, pauses(&a.right));
+                let v = self.named(&a.right, &name).v();
+                let (at, ic) = (self.atom(m.property.name.as_str()), self.ic());
+                let s = self.q(&format!("cx.set({o}, {at}, v, {ic})"));
+                return ex(format!("{{ {pre}let v = {v}; {s}; v }}"), Ty::Val);
+            }
             let v = self.named(&a.right, &name);
             let t = v.t;
             let v = v.v();
