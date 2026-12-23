@@ -931,7 +931,13 @@ function inspect(v, depth, seen) {
   if (typeof v === 'symbol') return v.toString();
   if (typeof v === 'bigint') return `${v}n`;
   if (v === null || typeof v !== 'object') return String(v);
-  if (v instanceof Error) return v.stack ? `${v.name}: ${v.message}\n${v.stack}` : `${v.name}: ${v.message}`;
+  if (v instanceof Error) {
+    const head = `${v.name}: ${v.message}`;
+    const stack = String(v.stack || '');
+    // Some engines begin the stack with the head.
+    if (stack.startsWith(head)) return stack;
+    return stack ? `${head}\n${stack}` : head;
+  }
   if (v[kId] !== undefined) {
     if (v.nodeType === 1) return `<${v.localName}${v.id ? `#${v.id}` : ''}>`;
     return v.nodeName;

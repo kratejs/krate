@@ -261,6 +261,20 @@ fn modules_and_import_maps() {
 }
 
 #[test]
+fn a_field_takes_a_selection_and_an_error_logs_its_message_once() {
+    let root = site(
+        "selection",
+        &[("index.html", &format!("{DOC}<textarea id=t>abc</textarea>"))],
+    );
+    let mut page = open(&root, "index.html");
+    // The id of a node is larger than 32 bits.
+    eval(&mut page, "document.getElementById('t').setSelectionRange(1, 2)");
+    eval(&mut page, "console.log(new Error('once'))");
+    let console = ok(&mut page, "console");
+    assert_eq!(console.matches("Error: once").count(), 1, "{console}");
+}
+
+#[test]
 fn errors_reach_the_console() {
     let root = site(
         "errors",
