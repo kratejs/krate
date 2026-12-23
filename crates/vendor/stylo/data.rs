@@ -570,7 +570,7 @@ impl ElementData {
 
         if hint.has_replacements() {
             debug_assert!(
-                !hint.has_animation_hint(),
+                cfg!(feature = "servo") || !hint.has_animation_hint(),
                 "Animation only restyle hint should have already processed"
             );
             return Some(RestyleKind::CascadeWithReplacements(

@@ -407,7 +407,7 @@ pub fn recalc_style_at<E, D, F>(
     // not processing invalidations, in which case don't need to propagate it
     // and must avoid clearing it).
     debug_assert!(
-        flags.for_animation_only() || !data.hint.has_animation_hint(),
+        cfg!(feature = "servo") || flags.for_animation_only() || !data.hint.has_animation_hint(),
         "animation restyle hint should be handled during \
          animation-only restyles"
     );
@@ -495,6 +495,13 @@ where
     if data.has_styles() {
         data.set_restyled();
     }
+
+    // Krate patch: time passed for an animation of the element, and nothing else
+    // is another than when it was styled last.
+    #[cfg(feature = "servo")]
+    let only_time_passed = matches!(kind, CascadeWithReplacements(..))
+        && data.hint.has_animation_hint()
+        && !data.hint.has_non_animation_hint();
 
     let mut important_rules_changed = false;
     let new_styles = match kind {
@@ -612,6 +619,11 @@ where
         },
     };
 
+    #[cfg(feature = "servo")]
+    if only_time_passed {
+        return element.finish_animation_tick(context, data, new_styles);
+    }
+
     element.finish_restyle(context, data, new_styles, important_rules_changed)
 }
 
@@ -676,7 +688,13 @@ fn note_children<E, D, F>(
     let flags = context.shared.traversal_flags;
 
     // Loop over all the traversal children.
-    for child_node in element.traversal_children() {
+    // Krate patch: or over those that can have something to do on their own.
+    let children = if propagated_hint.is_empty() && !is_initial_style {
+        element.children_to_look_at()
+    } else {
+        element.traversal_children()
+    };
+    for child_node in children {
         let Some(child) = child_node.as_element() else {
             continue;
         };

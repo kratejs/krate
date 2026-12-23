@@ -8,6 +8,7 @@
 use crate::FxHashMap;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::CascadeInputs;
+use crate::custom_properties::ComputedCustomProperties;
 use crate::logical_geometry::WritingMode;
 use crate::properties::{ComputedValues, StyleBuilder};
 use crate::rule_tree::{RuleCascadeFlags, StrongRuleNode};
@@ -26,9 +27,20 @@ pub struct RuleCacheConditions {
     line_height: Option<NonNegativeLength>,
     writing_mode: Option<WritingMode>,
     color_scheme: Option<ColorSchemeFlags>,
+    custom_properties: Option<ComputedCustomProperties>,
 }
 
 impl RuleCacheConditions {
+    /// Krate patch: sets the style as depending on the custom properties. Upstream does
+    /// not cache such a style, and in a site whose colours and spaces are all custom
+    /// properties that is every style. Most elements have the very map of their
+    /// parent.
+    pub fn set_custom_properties_dependency(&mut self, custom: &ComputedCustomProperties) {
+        if self.custom_properties.is_none() {
+            self.custom_properties = Some(custom.clone());
+        }
+    }
+
     /// Sets the style as depending in the font-size value.
     pub fn set_font_size_dependency(&mut self, font_size: NonNegativeLength) {
         debug_assert!(self.font_size.is_none_or(|f| f == font_size));
@@ -70,6 +82,7 @@ struct CachedConditions {
     line_height: Option<NonNegativeLength>,
     color_scheme: Option<ColorSchemeFlags>,
     writing_mode: Option<WritingMode>,
+    custom_properties: Option<ComputedCustomProperties>,
 }
 
 impl CachedConditions {
@@ -114,6 +127,15 @@ impl CachedConditions {
 
         if self.writing_mode.is_some_and(|wm| style.writing_mode != wm) {
             return false;
+        }
+
+        if let Some(custom) = &self.custom_properties {
+            let now = style.custom_properties();
+            if !custom.inherited.ptr_eq(&now.inherited)
+                || !custom.non_inherited.ptr_eq(&now.non_inherited)
+            {
+                return false;
+            }
         }
 
         true
@@ -256,11 +278,16 @@ impl RuleCache {
             font_size: conditions.font_size,
             line_height: conditions.line_height,
             color_scheme: conditions.color_scheme,
+            custom_properties: conditions.custom_properties.clone(),
         };
-        self.map
-            .entry(rules)
-            .or_default()
-            .push((cached_conditions, style.clone()));
+        // Krate patch: elements that set custom properties of their own have a map that
+        // no other has. They must not make the list long for the others.
+        const MOST: usize = 8;
+        let known = self.map.entry(rules).or_default();
+        if known.len() == MOST {
+            known.remove(0);
+        }
+        known.push((cached_conditions, style.clone()));
         true
     }
 }

@@ -454,6 +454,12 @@ pub trait TElement:
     /// Get this node's children from the perspective of a restyle traversal.
     fn traversal_children(&self) -> LayoutIterator<Self::TraversalChildrenIterator>;
 
+    /// Krate patch: the children among `traversal_children` that have a snapshot or
+    /// a restyle hint, may have dirty descendants or were not styled yet.
+    fn children_to_look_at(&self) -> LayoutIterator<Self::TraversalChildrenIterator> {
+        self.traversal_children()
+    }
+
     /// Returns the parent element we should inherit from.
     ///
     /// This is pretty much always the parent element itself, except in the case

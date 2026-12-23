@@ -4,7 +4,7 @@ use std::{cell::UnsafeCell, ops::DerefMut};
 use style::data::{ElementDataMut, ElementDataRef, ElementDataWrapper};
 use style::servo_arc::Arc;
 
-use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::damage::NEW_BOX;
 
 /// Interior-mutable wrapper around `Option<ElementDataWrapper>`.
 ///
@@ -101,7 +101,7 @@ impl StyloData {
         if !self.has_data() {
             unsafe { *self.inner.get() = Some(ElementDataWrapper::default()) };
             let mut data_mut = unsafe { self.unsafe_stylo_only_mut() }.unwrap();
-            data_mut.damage = ALL_DAMAGE;
+            data_mut.damage = NEW_BOX;
             data_mut
         } else {
             unsafe { self.unsafe_stylo_only_mut() }.unwrap()

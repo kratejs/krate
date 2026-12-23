@@ -857,7 +857,21 @@ impl<'a> Cascade<'a> {
         };
 
         if !declaration.id.inherited() {
-            context.rule_cache_conditions.borrow_mut().set_uncacheable();
+            // Krate patch: see `set_custom_properties_dependency`. Attributes are of the
+            // element, and the flag below is of the cascade.
+            let is_of_custom_properties = !declaration.value.variable_value.is_attr_tainted()
+                && !matches!(declaration.id, LonghandId::Display | LonghandId::Content)
+                && !context
+                    .builder
+                    .invalid_non_custom_properties
+                    .contains(declaration.id);
+            let mut conditions = context.rule_cache_conditions.borrow_mut();
+            if is_of_custom_properties {
+                conditions.set_custom_properties_dependency(context.builder.custom_properties());
+            } else {
+                conditions.set_uncacheable();
+            }
+            drop(conditions);
 
             // NOTE(emilio): We only really need to add the `display` /
             // `content` flag if the CSS variable has not been specified on our

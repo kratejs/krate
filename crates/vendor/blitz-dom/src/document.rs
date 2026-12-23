@@ -366,7 +366,7 @@ pub struct BaseDocument {
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
     /// Krate patch: see `watch_changes`.
-    changes: Option<Vec<NodeId>>,
+    pub(crate) changes: Option<Vec<NodeId>>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -1660,21 +1660,15 @@ impl BaseDocument {
                 let mut global_font_ctx = self.font_ctx.lock().unwrap();
                 global_font_ctx
                     .collection
-                    .register_fonts(font.clone(), Some(info_override));
+                    .register_fonts(font, Some(info_override));
 
+                drop(global_font_ctx);
+                // Krate patch: a thread that shapes text takes a new copy. Which
+                // threads that will be is not known here.
                 #[cfg(feature = "parallel-construct")]
                 {
-                    rayon::broadcast(|_ctx| {
-                        let mut font_ctx = self
-                            .thread_font_contexts
-                            .get_or(|| RefCell::new(Box::new(global_font_ctx.clone())))
-                            .borrow_mut();
-                        font_ctx
-                            .collection
-                            .register_fonts(font.clone(), Some(info_override));
-                    });
+                    self.thread_font_contexts = ThreadLocal::new();
                 }
-                drop(global_font_ctx);
 
                 // TODO: see if we can only invalidate if resolved fonts may have changed
                 self.invalidate_inline_contexts();

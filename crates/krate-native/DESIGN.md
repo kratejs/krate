@@ -199,6 +199,11 @@ The backend named `native` is in these crates. The webview shell links none of t
   its version is that of the file. Fonts of the system and the style sheets of the engine are made once,
   on another thread while the window opens (`krate_doc::prepare`). Deferred scripts wait for the
   first picture of their document, for at most 100 ms (`View::fresh`).
+- **What a change costs.** A resolve only looks at nodes that are marked, and tests count
+  its work (`krate-doc/tests/it/work.rs`, `incremental.rs`): colours lay out nothing, a width
+  shapes no text, a row of a long list costs a row. Threads help from about 50 elements to
+  style and 32 texts to shape. `KRATE_DOC_VERIFY_RESOLVE=1` does the whole work after
+  each resolve and ends the program if it finds another result.
 - **Type checks.** All of it but the modules of the other systems in `krate-soft` checks for macOS and Windows.
   With the script engine that needs a C compiler for the target.
 

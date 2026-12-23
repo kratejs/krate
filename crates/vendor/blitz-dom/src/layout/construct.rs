@@ -16,6 +16,7 @@ use style::{
 };
 use thin_vec::ThinVec;
 
+use crate::marks::{COMMENT, PLAIN};
 use crate::stylo::BlitzNode;
 
 use crate::{
@@ -281,7 +282,12 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
+    let marks = &node.tree().marks;
     layout_children.extend(node.children.iter().copied().filter(|child_id| {
+        let mark = marks.of(*child_id);
+        if mark & (PLAIN | COMMENT) != 0 {
+            return mark & PLAIN != 0;
+        }
         let child_node = node.with(*child_id);
         !child_node.is_whitespace_node() && child_node.data.kind() != NodeKind::Comment
     }));
@@ -330,6 +336,16 @@ fn classify_flow_children(
     let pseudo_ids = node.before().into_iter().chain(node.after());
     let child_ids = node.children.iter().copied().chain(pseudo_ids);
     for child_id in child_ids {
+        // Krate patch: the mark has the answer to all that is asked below.
+        let mark = doc.nodes.marks.of(child_id);
+        if mark & COMMENT != 0 {
+            continue;
+        }
+        if mark & PLAIN != 0 {
+            classification.all_out_of_flow = false;
+            classification.all_inline = false;
+            continue;
+        }
         let child = &doc.nodes[child_id];
 
         // Comment nodes generate no boxes and must not affect the
@@ -549,6 +565,7 @@ fn collect_layout_children_with_wrap(
                 .copied()
                 .chain(container.before())
                 .chain(container.after())
+                .filter(|id| doc.nodes.marks.of(*id) & (PLAIN | COMMENT) == 0)
                 .map(|child_id| &doc.nodes[child_id])
                 .any(|child| {
                     let display = child.display_style().unwrap_or(Display::inline());

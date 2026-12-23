@@ -7,6 +7,7 @@ use crate::{hooked, Navigation, Shared, Traverse};
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::node::TextInputData;
+use blitz_dom::CopyStyleGetters as _;
 use blitz_dom::{
     local_name, ns, Attribute, BaseDocument, Namespace, NodeData, NodeId, QualName, ScrollBehavior,
 };
@@ -23,6 +24,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
+use style::computed_values::position::T as Position;
+use style::properties::ComputedValues;
+use style::values::computed::Overflow;
 use stylo_dom::ElementState;
 
 type Doc = BaseDocument;
@@ -241,7 +245,8 @@ fn remove_children(s: &Shared, doc: &mut Doc, parent: NodeId) -> Vec<f64> {
         .map(|n| n.children.to_vec())
         .unwrap_or_default();
     let mut runs = Vec::new();
-    for child in children {
+    // From the last one, so that the others stay where they are.
+    for child in children.into_iter().rev() {
         detach(s, doc, child, &mut runs);
     }
     runs
@@ -476,6 +481,18 @@ fn sync_style_attribute(doc: &mut Doc, id: NodeId) {
     }
 }
 
+/// Whether the element itself is `display: none`. Asked for each element that is
+/// observed and all around it with every frame.
+fn is_undisplayed(doc: &Doc, id: NodeId) -> bool {
+    doc.with_computed_style(id, |style| style.clone_display().is_none())
+        .unwrap_or(false)
+}
+
+fn has_position(doc: &Doc, id: NodeId, position: Position) -> bool {
+    doc.with_computed_style(id, |style| style.clone_position() == position)
+        .unwrap_or(false)
+}
+
 /// Whether a script or a click can focus the element now: focusable by
 /// its markup and rendered.
 fn can_focus(doc: &Doc, id: NodeId) -> bool {
@@ -487,7 +504,7 @@ fn can_focus(doc: &Doc, id: NodeId) -> bool {
         if !is_element(doc, node) {
             break;
         }
-        if doc.resolved_style_value(node, "display") == "none" {
+        if is_undisplayed(doc, node) {
             return false;
         }
         at = doc.get_node(node).and_then(|n| n.parent);
@@ -1669,7 +1686,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.flush();
         let doc = s.doc();
         let id = nid(id);
-        if doc.resolved_style_value(id, "display") == "none" || !connected(doc, id) {
+        if is_undisplayed(doc, id) || !connected(doc, id) {
             return vec![0.0, 0.0, 0.0, 0.0, -1.0];
         }
         // The offset parent: the nearest positioned ancestor, else the body.
@@ -1678,13 +1695,13 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let body = doc.find_body_node().map(|n| n.id);
         if Some(id) != body
             && !is_root_element(doc, id)
-            && doc.resolved_style_value(id, "position") != "fixed"
+            && !has_position(doc, id, Position::Fixed)
         {
             while let Some(p) = parent {
                 if !is_element(doc, p) {
                     break;
                 }
-                if Some(p) == body || doc.resolved_style_value(p, "position") != "static" {
+                if Some(p) == body || !has_position(doc, p, Position::Static) {
                     offset_parent = Some(p);
                     break;
                 }
@@ -1940,8 +1957,14 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let root = doc.try_root_element().map(|n| n.id);
         let mut at = doc.get_node(id).and_then(|n| n.parent);
         while let Some(a) = at.filter(|a| Some(*a) != root && is_element(doc, *a)) {
-            let clips = |axis: &str| doc.resolved_style_value(a, axis) != "visible";
-            let (cx, cy) = (clips("overflow-x"), clips("overflow-y"));
+            let clips = |style: &ComputedValues| {
+                let style = style.get_box();
+                (
+                    style.overflow_x != Overflow::Visible,
+                    style.overflow_y != Overflow::Visible,
+                )
+            };
+            let (cx, cy) = doc.with_computed_style(a, clips).unwrap_or_default();
             if cx || cy {
                 if let (Some(node), Some(b)) = (doc.get_node(a), doc.get_client_bounding_rect(a)) {
                     let border = node.final_layout().border;
@@ -1986,21 +2009,20 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         if !connected(doc, id) {
             return 0;
         }
-        let own = doc.resolved_style_value(id, "display");
         let mut at = Some(id);
         while let Some(node) = at {
             if !is_element(doc, node) {
                 break;
             }
-            if doc.resolved_style_value(node, "display") == "none" {
+            if is_undisplayed(doc, node) {
                 return 0;
             }
             at = doc.get_node(node).and_then(|n| n.parent);
         }
-        if own == "contents" {
-            2
-        } else {
-            1
+        let is_contents = |style: &ComputedValues| style.clone_display().is_contents();
+        match doc.with_computed_style(id, is_contents) {
+            Some(true) => 2,
+            _ => 1,
         }
     });
     def!("scheme", |s| if s.dark.get() { "dark" } else { "light" });

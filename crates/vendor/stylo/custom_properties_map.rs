@@ -17,6 +17,13 @@ use std::sync::LazyLock;
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomPropertiesMap(Arc<Inner>);
 
+impl CustomPropertiesMap {
+    /// Krate patch: whether both are one map, and so equal without a look at it.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl Default for CustomPropertiesMap {
     fn default() -> Self {
         Self(EMPTY.clone())

@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 # The crates of the engine are pinned: some of them are forks, see
 # ../vendor/PATCHES.md and [patch.crates-io] of the workspace.
-blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["svg", "woff", "floats", "system-fonts"] }
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["svg", "woff", "floats", "system-fonts", "parallel-construct"] }
 blitz-html = "=0.3.0-beta.6"
 blitz-traits = "=0.3.0-beta.6"
 blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg"] }

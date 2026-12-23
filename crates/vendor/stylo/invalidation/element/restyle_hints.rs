@@ -114,8 +114,9 @@ impl RestyleHint {
             return Self::empty();
         }
 
+        // Krate patch: see `BaseDocument::resolve_stylist`.
         debug_assert!(
-            !self.has_animation_hint(),
+            cfg!(feature = "servo") || !self.has_animation_hint(),
             "There should not be any animation restyle hints \
              during normal traversal"
         );

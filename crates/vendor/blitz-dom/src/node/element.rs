@@ -1003,6 +1003,8 @@ pub struct ListItemLayout {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// Krate patch: the style of the item when the marker was made.
+    pub(crate) style: ServoArc<style::properties::ComputedValues>,
 }
 
 //We seperate chars from strings in order to optimise rendering - ie not needing to

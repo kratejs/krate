@@ -14,6 +14,7 @@ use blitz_traits::node_id::NodeId;
 use taffy::{Layout, Point, RoundTree, ScrollableOverflow, TraversePartialTree as _};
 
 use super::LayoutPassState;
+use crate::marks::{PLAIN, UNROUNDED};
 use crate::{BaseDocument, dom_node_id, taffy_node_id};
 
 /// What the last rounding of a box started from.
@@ -28,9 +29,13 @@ pub(crate) struct Rounding {
 }
 
 impl Rounding {
+    /// It was nowhere, which is another place than any.
     pub(crate) const NEVER: Self = Self {
         parent: Point { x: 0.0, y: 0.0 },
-        own: Point { x: 0.0, y: 0.0 },
+        own: Point {
+            x: f32::NAN,
+            y: f32::NAN,
+        },
         current: false,
     };
 
@@ -90,6 +95,7 @@ impl BaseDocument {
     /// further down: the boxes below have to be rounded again.
     pub(crate) fn mark_unrounded(&mut self, id: NodeId) {
         self.nodes[id].layout_data_mut().rounding.current = false;
+        self.nodes.marks.set(id, UNROUNDED);
     }
 
     /// Rounds a box that moved in its parent, and what is below it.
@@ -158,14 +164,21 @@ impl LayoutPassState<'_> {
         if changed && !is_sticky {
             self.doc.forget_place_in_parent(id);
         }
+        self.doc.nodes.marks.unset(id, UNROUNDED);
         self.doc.clamp_node_scroll_offset(id);
         if last.current && last.own == at {
             return;
         }
 
+        // Where the box is no longer where it was, everything in it moved.
+        let moved = last.own != at;
         let tree_id = taffy_node_id(id);
         for index in 0..self.child_count(tree_id) {
             let child = self.get_child_id(tree_id, index);
+            let mark = self.doc.nodes.marks.of(dom_node_id(child));
+            if !moved && mark & (PLAIN | UNROUNDED) == PLAIN {
+                continue;
+            }
             if !self.is_out_of_flow(child) {
                 self.round_box(dom_node_id(child), at, false);
             }

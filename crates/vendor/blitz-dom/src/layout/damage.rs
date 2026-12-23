@@ -3,6 +3,7 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use stylo_taffy::CopyStyleGetters;
 
+use crate::marks::TOUCHED;
 use crate::net::ResourceHandler;
 use crate::node::NodeFlags;
 use crate::stylo::BlitzNode;
@@ -45,6 +46,17 @@ pub(crate) const CONSTRUCT_DESCENDENT: RestyleDamage =
 pub(crate) const ALL_DAMAGE: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_1110_1111);
 
+/// Krate patch: the box itself changed: there is a new one, or its `display`,
+/// position or font is another. Whoever has it in its list of layout children
+/// lists them anew. Without this bit, damage that asks for construction is about
+/// what is inside of the box, and stops at a box that keeps its contents to
+/// itself (`Node::contains_construction`).
+pub(crate) const BOX_CHANGED: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0001_0000_0000);
+
+/// Krate patch: a box that is new where it is.
+pub(crate) const NEW_BOX: RestyleDamage = ALL_DAMAGE.union(BOX_CHANGED);
+
 impl BaseDocument {
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
     /// node whose subtree needs relayout.
@@ -66,6 +78,13 @@ impl BaseDocument {
         };
         let mut damage = own_damage;
 
+        // Krate patch: a box that is another one now, or none, lists its children anew. Until
+        // then the boxes above may have had them in their lists.
+        if own_damage.contains(BOX_CHANGED) {
+            *self.nodes[node_id].layout_children.get_mut() = None;
+            self.forget_block_runs(node_id);
+        }
+
         // Skip subtrees which contain no damage. Anonymous nodes are never
         // skipped themselves because damage marking walks the DOM parent
         // chain, which bypasses anonymous boxes: a damaged node's flagged
@@ -80,7 +99,9 @@ impl BaseDocument {
         let mut damage_from_children = RestyleDamage::empty();
         let children = std::mem::take(&mut self.nodes[node_id].children);
         for child in children.iter() {
-            damage_from_children |= self.propagate_damage_flags(*child);
+            if !self.nodes.marks.is_clean(*child) {
+                damage_from_children |= self.propagate_damage_flags(*child);
+            }
         }
         if let Some(before_id) = self.nodes[node_id].before() {
             damage_from_children |= self.propagate_damage_flags(before_id);
@@ -100,7 +121,7 @@ impl BaseDocument {
                 self.nodes[node_id].display_constructed_as().inside(),
                 DisplayInside::Flex | DisplayInside::Grid
             );
-        damage_from_children.remove(REORDER_CHILDREN);
+        damage_from_children.remove(REORDER_CHILDREN | BOX_CHANGED);
         damage |= damage_from_children;
 
         // Put children back
@@ -191,6 +212,16 @@ impl BaseDocument {
         //     damage_for_parent.insert(CONSTRUCT_FC);
         //     // }
         // }
+
+        // Krate patch: a changed text deep in the page does not make every
+        // ancestor of it list its children again.
+        if damage_for_parent.intersects(CONSTRUCT_BOX | CONSTRUCT_FC)
+            && !own_damage.contains(BOX_CHANGED)
+            && self.nodes[node_id].contains_construction()
+        {
+            damage_for_parent.remove(CONSTRUCT_BOX | CONSTRUCT_FC);
+            damage_for_parent.insert(CONSTRUCT_DESCENDENT);
+        }
 
         // Propagate damage to parent
         damage_for_parent
@@ -303,6 +334,9 @@ impl BaseDocument {
         let is_anonymous = node.is_anonymous();
         let has_damage = node.damage().is_some_and(|d| !d.is_empty());
         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
+            if !node.waits_for_resolve() {
+                self.nodes.marks.unset(node_id, TOUCHED);
+            }
             return;
         }
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
@@ -318,7 +352,9 @@ impl BaseDocument {
         }
         if !is_anonymous {
             for child in children.iter() {
-                self.clear_damage_and_dirty_flags(*child);
+                if !self.nodes.marks.is_clean(*child) {
+                    self.clear_damage_and_dirty_flags(*child);
+                }
             }
         }
         if let Some(before_id) = before {
@@ -334,6 +370,9 @@ impl BaseDocument {
         node.clear_damage_mut();
         node.unset_damaged_descendants();
         node.unset_dirty_descendants();
+        if !node.waits_for_resolve() {
+            self.nodes.marks.unset(node_id, TOUCHED);
+        }
     }
 }
 
@@ -363,6 +402,34 @@ impl BaseDocument {
 //         DisplayInside::TableRow => false,
 //     }
 // }
+
+/// Whether text of the one style is put together or shaped in another way than
+/// that of the other, apart from the font.
+fn text_is_collected_otherwise(old: &ComputedValues, new: &ComputedValues) -> bool {
+    if old.clone_direction() != new.clone_direction()
+        || old.clone_unicode_bidi() != new.clone_unicode_bidi()
+    {
+        return true;
+    }
+
+    let old_text = old.get_inherited_text();
+    let new_text = new.get_inherited_text();
+    !std::ptr::eq(old_text, new_text)
+        && (old_text.white_space_collapse != new_text.white_space_collapse
+            || old_text.text_transform != new_text.text_transform
+            || old_text.word_break != new_text.word_break
+            || old_text.line_break != new_text.line_break
+            || old_text.overflow_wrap != new_text.overflow_wrap
+            || old_text.letter_spacing != new_text.letter_spacing
+            || old_text.word_spacing != new_text.word_spacing
+            || old_text.text_rendering != new_text.text_rendering)
+}
+
+/// Krate patch: whether a text shaped with the one style is the same with the other.
+pub(crate) fn shapes_alike(old: &ComputedValues, new: &ComputedValues) -> bool {
+    std::ptr::eq(old, new)
+        || (old.get_font() == new.get_font() && !text_is_collected_otherwise(old, new))
+}
 
 pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
     let box_tree_needs_rebuild = || {
@@ -416,25 +483,7 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
         new.is_pseudo_style() && old.get_counters().content != new.get_counters().content
     };
 
-    let text_shaping_needs_recollect = || {
-        if old.clone_direction() != new.clone_direction()
-            || old.clone_unicode_bidi() != new.clone_unicode_bidi()
-        {
-            return true;
-        }
-
-        let old_text = old.get_inherited_text();
-        let new_text = new.get_inherited_text();
-        !std::ptr::eq(old_text, new_text)
-            && (old_text.white_space_collapse != new_text.white_space_collapse
-                || old_text.text_transform != new_text.text_transform
-                || old_text.word_break != new_text.word_break
-                || old_text.line_break != new_text.line_break
-                || old_text.overflow_wrap != new_text.overflow_wrap
-                || old_text.letter_spacing != new_text.letter_spacing
-                || old_text.word_spacing != new_text.word_spacing
-                || old_text.text_rendering != new_text.text_rendering)
-    };
+    let text_shaping_needs_recollect = || text_is_collected_otherwise(old, new);
 
     // Table layout bakes the sizes of the table and its internal boxes into the table
     // context when the table is constructed.
@@ -459,11 +508,12 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
         reason = "these branches will soon be different"
     )]
     if box_tree_needs_rebuild() {
-        ALL_DAMAGE
+        NEW_BOX
     } else if text_shaping_needs_recollect() {
         ALL_DAMAGE
     } else if table_needs_rebuild() {
-        ALL_DAMAGE
+        // The table reads it, not the cell.
+        NEW_BOX
     } else if old.get_position().order != new.get_position().order
         // `position` is unchanged here (else the box tree would be rebuilt), so
         // checking the new style suffices. Out-of-flow children are not flex/grid

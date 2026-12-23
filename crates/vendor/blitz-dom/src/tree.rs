@@ -8,6 +8,7 @@ use blitz_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
 
 use crate::Node;
+use crate::marks::Marks;
 use crate::work::Work;
 
 slotmap::new_key_type! {
@@ -48,6 +49,10 @@ pub struct NodeTree {
     /// Krate patch: nodes that were styled `position: sticky`, for
     /// `BaseDocument::sticky_boxes`. Some may not be any more.
     pub(crate) sticky: Mutex<Vec<NodeId>>,
+    /// Krate patch: see `marks`.
+    pub(crate) marks: Marks,
+    /// Krate patch: see `layout::block_runs`.
+    pub(crate) block_runs: std::collections::HashMap<NodeId, Box<crate::layout::block_runs::Placed>>,
     /// Krate patch: see `Work`.
     pub work: Work,
 }
@@ -60,6 +65,8 @@ impl NodeTree {
             viewport_scroll: crate::Point::ZERO,
             verified: 0,
             sticky: Mutex::default(),
+            marks: Marks::default(),
+            block_runs: Default::default(),
             work: Work::default(),
         }
     }
@@ -69,6 +76,14 @@ impl NodeTree {
     /// verify that nothing does.
     pub fn moves(&self) -> u64 {
         self.geometry_generation() - self.verified
+    }
+
+    /// Krate patch: a box is in the list of layout children of another. In a new
+    /// one it is somewhere else, also when it is as far from its corner.
+    pub(crate) fn set_layout_parent(&self, child: NodeId, parent: NodeId) {
+        if self[child].layout_parent.replace(Some(parent)) != Some(parent) {
+            self.marks.set(child, crate::marks::UNROUNDED);
+        }
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {
@@ -117,11 +132,17 @@ impl NodeTree {
 
     /// Insert a node constructed with knowledge of its own id.
     pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
-        to_id(self.map.insert_with_key(|key| f(to_id(key))))
+        let id = to_id(self.map.insert_with_key(|key| f(to_id(key))));
+        let is_comment = matches!(self[id].data, crate::NodeData::Comment { .. });
+        self.marks.begin(id, is_comment);
+        id
     }
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        if !self.block_runs.is_empty() {
+            self.block_runs.remove(&id);
+        }
         self.map.remove(to_key(id))
     }
 

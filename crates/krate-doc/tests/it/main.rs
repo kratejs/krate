@@ -3,6 +3,7 @@ mod dom;
 mod filters;
 mod find;
 mod fonts;
+mod incremental;
 mod input;
 mod mutation;
 mod ops;

@@ -824,7 +824,15 @@ where
         let mut any_descendant = false;
 
         let mut sibling_invalidations = InvalidationVector::new();
-        for child in parent.dom_children() {
+        // Krate patch: a walk from sibling to sibling looks each time for the place of
+        // the last one in its parent.
+        let of_element = parent.as_element().map(|element| element.traversal_children());
+        let of_document = of_element.is_none().then(|| parent.dom_children());
+        for child in of_element
+            .into_iter()
+            .flatten()
+            .chain(of_document.into_iter().flatten())
+        {
             let child = match child.as_element() {
                 Some(e) => e,
                 None => continue,

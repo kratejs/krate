@@ -68,8 +68,6 @@ impl crate::document::BaseDocument {
                 continue;
             }
 
-            self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
-
             for animation in set.animations.iter_mut() {
                 if animation.state == AnimationState::Pending && animation.started_at <= now {
                     animation.state = AnimationState::Running;
@@ -89,6 +87,20 @@ impl crate::document::BaseDocument {
                     transition.state = AnimationState::Finished;
                 }
             }
+
+            // Krate patch: while an animation or a transition only goes on, the
+            // element needs no matching of selectors, and it does not have to be
+            // found out whether other transitions start: its values are replaced.
+            // The element is styled in full when one ends, which takes it away.
+            let has_ended = |state: &AnimationState| *state == AnimationState::Finished;
+            let goes_on = key.pseudo_element.is_none()
+                && !set.animations.iter().any(|a| has_ended(&a.state))
+                && !set.transitions.iter().any(|t| has_ended(&t.state));
+            self.nodes[node_id].set_restyle_hint(if goes_on {
+                RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS
+            } else {
+                RestyleHint::RESTYLE_SELF
+            });
         }
         drop(sets);
 
@@ -151,8 +163,9 @@ impl crate::document::BaseDocument {
                 self.animations_started |= animation.is_new;
                 animation.is_new = false;
             }
+            // A transition that starts now has its first value already: the element
+            // was styled once more with it.
             for transition in set.transitions.iter_mut() {
-                self.animations_started |= transition.is_new;
                 transition.is_new = false;
             }
         }
@@ -275,6 +288,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
         note_child: F,
     ) {
         if let Some(el) = node.as_element() {
+            el.tree().work.styled.add_shared(1);
             // let mut data = el.mutate_data().unwrap();
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =

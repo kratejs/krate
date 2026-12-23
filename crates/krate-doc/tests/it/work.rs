@@ -5,7 +5,7 @@ use krate_doc::{Doc, NodeId, Options};
 
 const ROWS: usize = 6000;
 
-fn load(html: &str) -> Doc {
+pub(crate) fn load(html: &str) -> Doc {
     let mut opts = Options::new("/nonexistent", "index.html");
     opts.viewport = (700, 500);
     Doc::load(html, &opts)
@@ -59,6 +59,10 @@ fn scroll_and_draw(doc: &mut Doc, y: f64) {
 
 #[test]
 fn a_scroll_step_looks_at_what_is_near() {
+    if krate_doc::verifying() {
+        // It does the whole work each time.
+        return;
+    }
     for head in ["", "<div class=bar>Bar</div>"] {
         let mut doc = list(head);
         doc.pointer_move(100.0, 300.0, 0);
@@ -82,7 +86,7 @@ fn a_scroll_step_looks_at_what_is_near() {
 }
 
 /// Every box after each change, and in a document made of what it left.
-fn same_as_afresh(html: &str, changes: &[&dyn Fn(&mut Doc)]) {
+pub(crate) fn same_as_afresh(html: &str, changes: &[&dyn Fn(&mut Doc)]) {
     let boxes = |doc: &Doc| -> Vec<String> {
         let all = krate_doc::dom::all_elements(doc.inner()).into_iter();
         // What is not displayed keeps the boxes it had.
@@ -90,7 +94,8 @@ fn same_as_afresh(html: &str, changes: &[&dyn Fn(&mut Doc)]) {
             let parent = |id: &NodeId| krate_doc::dom::parent(doc.inner(), *id);
             std::iter::successors(Some(id), parent).any(|id| doc.style(id, "display") == "none")
         };
-        let shown = all.filter(|id| !hidden(*id));
+        // Nor has what gives its place to its contents a box.
+        let shown = all.filter(|id| !hidden(*id) && doc.style(*id, "display") != "contents");
         shown
             .map(|id| {
                 let node = doc.inner().get_node(id).unwrap();
@@ -198,6 +203,10 @@ fn the_base_url_is_that_of_the_first_base_with_one() {
 /// and hit tests and pictures follow.
 #[test]
 fn a_change_in_a_long_list_moves_what_is_hit() {
+    if krate_doc::verifying() {
+        // It does the whole work each time.
+        return;
+    }
     let mut doc = list("<p id=text>text</p>");
     doc.pointer_move(100.0, 300.0, 0);
     scroll_and_draw(&mut doc, 0.0);

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut, Range};
 
-use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::damage::{ALL_DAMAGE, NEW_BOX};
 use crate::net::{ResourceHandler, StylesheetHandler};
 use crate::node::{CanvasData, NodeFlags, SpecialElementData};
 use crate::stylo::DeviceChanges;
@@ -620,14 +620,18 @@ impl DocumentMutator<'_> {
         self.process_removed_subtree(node_id);
 
         let node = &mut self.doc.nodes[node_id];
+        // Krate patch: it knows its place. Searching for it made taking out all
+        // children of a node quadratic.
+        let index = node.child_index().unwrap_or(0);
 
         // Update child_idx values
         if let Some(parent_id) = node.parent.take() {
             self.mutations_occurred |= node_is_in_document;
             let parent = &mut self.doc.nodes[parent_id];
             parent.insert_damage(ALL_DAMAGE);
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
+            if parent.children.get(index) == Some(&node_id) {
+                parent.children.remove(index);
+            }
             if node_is_in_document {
                 self.restyle_for_child_list_change(parent_id, index..index);
                 devtools!(
@@ -655,6 +659,7 @@ impl DocumentMutator<'_> {
             self.invalidate_relative_selectors_for_mutation(node_id, true);
         }
         self.process_removed_subtree(node_id);
+        let index = self.doc.nodes[node_id].child_index();
 
         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
         self.mutations_occurred |= node_is_in_document;
@@ -664,8 +669,10 @@ impl DocumentMutator<'_> {
             let parent = &mut self.doc.nodes[parent_id];
             parent.insert_damage(ALL_DAMAGE);
             let parent_is_in_doc = parent.flags.is_in_document();
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
+            let index = index.unwrap_or(0);
+            if parent.children.get(index) == Some(&node_id) {
+                parent.children.remove(index);
+            }
 
             if parent_is_in_doc {
                 self.restyle_for_child_list_change(parent_id, index..index);
@@ -751,7 +758,9 @@ impl DocumentMutator<'_> {
                 data.hint |= RestyleHint::RESTYLE_DESCENDANTS;
             }
             if read_by_layout {
-                data.damage.insert(ALL_DAMAGE);
+                // Krate patch: the value of a control is inside of it.
+                let inside = *attr == local_name!("value");
+                data.damage.insert(if inside { ALL_DAMAGE } else { NEW_BOX });
             }
         }
         if read_by_layout {
@@ -864,7 +873,8 @@ impl DocumentMutator<'_> {
     pub fn insert_nodes_before(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
         let parent_id = self.doc.nodes[anchor_node_id].parent.unwrap();
         self.add_children_to_parent(parent_id, new_node_ids, &|parent, child_ids| {
-            let node_child_idx = parent.index_of_child(anchor_node_id).unwrap();
+            let anchor = &parent.tree()[anchor_node_id];
+            let node_child_idx = anchor.child_index().unwrap();
             parent
                 .children
                 .splice(node_child_idx..node_child_idx, child_ids.iter().copied());
@@ -932,10 +942,11 @@ impl DocumentMutator<'_> {
             self.restyle_for_child_list_change(parent_id, index..index + child_ids.len());
         }
 
-        for child_id in child_ids.iter().copied() {
+        for (offset, child_id) in child_ids.iter().copied().enumerate() {
             let child = &mut self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
             child.parent = Some(parent_id);
+            child.set_place(index + offset);
             // A moved or re-attached subtree keeps its styles, but everything above it changed.
             if new_parent_is_in_document && child.primary_styles().is_some() {
                 child.set_restyle_hint(RestyleHint::restyle_subtree());
@@ -1306,7 +1317,7 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
-            node.insert_damage(ALL_DAMAGE);
+            node.insert_damage(NEW_BOX);
 
             // If the node has an "id" attribute, store it in the ID map.
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {

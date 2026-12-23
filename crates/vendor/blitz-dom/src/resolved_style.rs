@@ -334,6 +334,23 @@ impl BaseDocument {
         result
     }
 
+    /// Krate patch: what `read` finds in the computed style of an element of the
+    /// document, for questions that need no text of a value.
+    pub fn with_computed_style<R>(
+        &self,
+        node_id: NodeId,
+        read: impl FnOnce(&ComputedValues) -> R,
+    ) -> Option<R> {
+        let node = self.get_node(node_id)?;
+        if !node.flags.is_in_document() {
+            return None;
+        }
+        match node.primary_styles() {
+            Some(style) => Some(read(&style)),
+            None => self.resolve_undisplayed_style(node_id).map(|style| read(&style)),
+        }
+    }
+
     /// Compute the resolved value of a CSS property for the given node, as exposed
     /// by `getComputedStyle()`. Returns an empty string for unknown properties and
     /// for nodes without styles.

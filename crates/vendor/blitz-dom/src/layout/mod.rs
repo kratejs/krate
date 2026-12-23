@@ -5,7 +5,7 @@
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
 use crate::node::{ComputedStyleRef, ImageData, NodeData, SpecialElementData};
-use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
+use crate::{document::BaseDocument, dom_node_id, marks, node::Node, taffy_node_id};
 use blitz_traits::node_id::NodeId as DomNodeId;
 use markup5ever::{LocalName, local_name};
 use std::cell::Ref;
@@ -24,6 +24,7 @@ use taffy::{
     compute_leaf_layout, compute_oof_layout, prelude::*,
 };
 
+pub(crate) mod block_runs;
 pub(crate) mod construct;
 pub(crate) mod damage;
 pub(crate) mod inline;
@@ -223,6 +224,7 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         // Krate patch: this run may place the children of the node anew.
         self.mark_unrounded(dom_node_id(node_id));
+        self.nodes.work.laid_out.add(1);
         #[cfg(feature = "writing-mode")]
         {
             self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
@@ -795,6 +797,7 @@ impl LayoutPassState<'_> {
                 }
 
                 if node.flags.is_inline_root() {
+                    self.forget_block_runs(dom_node_id(node_id));
                     return self.compute_inline_layout(dom_node_id(node_id), inputs, block_ctx);
                 }
 
@@ -804,7 +807,7 @@ impl LayoutPassState<'_> {
                         let is_scroll_container = node.is_scroll_container();
                         let is_flow_root = node.taffy_display() == Display::FlowRoot;
                         let block_ctx = if is_flow_root { None } else { block_ctx };
-                        let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
+                        let mut output = self.layout_block(node_id, inputs, block_ctx);
                         // Krate patch: the scrollable overflow of a scroll
                         // container reaches the end margin of its last
                         // in-flow child plus its own end padding
@@ -929,7 +932,14 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).unrounded_layout_mut() = *layout;
+        // Krate patch: nothing reads the place among the siblings, and with it all
+        // that come after a new one would have another layout.
+        let layout = Layout { order: 0, ..*layout };
+        let unrounded = self.node_from_id_mut(node_id).unrounded_layout_mut();
+        if *unrounded != layout {
+            *unrounded = layout;
+            self.nodes.marks.set(dom_node_id(node_id), marks::UNROUNDED);
+        }
     }
 
     fn resolve_calc_value(&self, calc: CalcHandle, parent_size: f32) -> f32 {

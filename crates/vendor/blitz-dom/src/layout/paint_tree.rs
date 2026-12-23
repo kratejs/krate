@@ -16,7 +16,7 @@ use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::tree::NodeTree;
-use crate::{BaseDocument, Node};
+use crate::{BaseDocument, Node, marks};
 use style::properties::generated::longhands::position::computed_value::T as Position;
 use style::selector_parser::RestyleDamage;
 use style::values::computed::Float;
@@ -321,8 +321,14 @@ impl BaseDocument {
                 stacking_context.is_none() || self.nodes[node_id].is_paint_layer_root();
             let keyed_base = self.scratch.keyed_children.len();
 
+            // Krate patch: see `marks::PAINTS_IN_ORDER`.
+            const IN_ORDER: u16 = marks::PLAIN | marks::PAINTS_IN_ORDER;
             for (index, &child_id) in children.iter().enumerate() {
-                if owned_here(self, child_id) {
+                if !is_flex_or_grid
+                    && self.nodes.marks.of(child_id) & (IN_ORDER | marks::TOUCHED) == IN_ORDER
+                {
+                    self.scratch.keyed_children.push(((0, 0), child_id));
+                } else if owned_here(self, child_id) {
                     let is_sc_root = self.nodes[child_id].is_stacking_context_root(is_flex_or_grid);
                     let first_entry = entries.len();
                     self.build_paint_tree_impl(
@@ -339,6 +345,12 @@ impl BaseDocument {
                     let child = &self.nodes[child_id];
                     let z_index = child.z_index();
                     let paint_order = node_to_paint_order(child, is_flex_or_grid);
+                    let in_order = !is_flex_or_grid
+                        && !is_sc_root
+                        && paint_order == (0, 0)
+                        && entries.len() == first_entry
+                        && child.sc_contribution_cache.borrow().is_empty();
+                    self.nodes.marks.put(child_id, marks::PAINTS_IN_ORDER, in_order);
                     if is_sc_root && z_index != 0 {
                         entries.push(HoistedPaintChild::new(child_id, z_index))
                     } else if !is_layer_root && child.is_in_flow_positioned() {

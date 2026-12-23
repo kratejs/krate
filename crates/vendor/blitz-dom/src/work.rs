@@ -14,6 +14,11 @@ impl Count {
         self.0.store(self.get() + n, Ordering::Relaxed);
     }
 
+    /// From one of several threads that count at once.
+    pub(crate) fn add_shared(&self, n: u64) {
+        self.0.fetch_add(n, Ordering::Relaxed);
+    }
+
     pub fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
@@ -22,6 +27,12 @@ impl Count {
 /// Counts since the document was made.
 #[derive(Debug, Default)]
 pub struct Work {
+    /// Elements whose style was looked at by a traversal.
+    pub styled: Count,
+    /// Runs of the layout algorithm of a box, to measure it or to place what is in it.
+    pub laid_out: Count,
+    /// Inline contexts whose text was shaped.
+    pub shaped: Count,
     /// Boxes whose layout was rounded.
     pub rounded: Count,
     /// Boxes a hit test looked at.
@@ -37,6 +48,21 @@ pub struct Work {
 }
 
 impl Work {
+    /// Every count with its name.
+    pub fn all(&self) -> [(&'static str, u64); 9] {
+        [
+            ("styled", self.styled.get()),
+            ("laid_out", self.laid_out.get()),
+            ("shaped", self.shaped.get()),
+            ("rounded", self.rounded.get()),
+            ("hit_tested", self.hit_tested.get()),
+            ("painted", self.painted.get()),
+            ("indexed", self.indexed.get()),
+            ("sticky", self.sticky.get()),
+            ("siblings", self.siblings.get()),
+        ]
+    }
+
     /// The painter is a crate of its own.
     pub fn count_painted(&self) {
         self.painted.add(1);

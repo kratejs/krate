@@ -139,6 +139,25 @@ trait PrivateMatchMethods: TElement {
                     primary_rules,
                 );
             }
+            // Krate patch: there is one traversal here, which also moves
+            // animations on. See `BaseDocument::resolve_stylist`.
+            #[cfg(feature = "servo")]
+            if replacements.intersects(RestyleHint::for_animations()) {
+                let transitions = self.transition_rule(context.shared);
+                let animations = self.animation_rule(context.shared);
+                for (origin, rule) in [
+                    (CascadeOrigin::Transitions, transitions),
+                    (CascadeOrigin::Animations, animations),
+                ] {
+                    Self::replace_single_rule_node(
+                        context.shared,
+                        CascadeLevel::new(origin),
+                        LayerOrder::root(),
+                        rule.as_ref().map(|rule| rule.borrow_arc()),
+                        primary_rules,
+                    );
+                }
+            }
             return result;
         }
 
@@ -1027,7 +1046,32 @@ pub trait MatchMethods: TElement {
             &mut new_styles,
             important_rules_changed,
         );
+        self.finish_restyle_with(context, data, new_styles)
+    }
 
+    /// Krate patch: `finish_restyle` of an element for which only time passed.
+    /// That starts and stops no animation of the element, and asking whether it
+    /// does costs a second cascade.
+    #[cfg(feature = "servo")]
+    fn finish_animation_tick(
+        &self,
+        context: &mut StyleContext<Self>,
+        data: &mut ElementData,
+        mut new_styles: ResolvedElementStyles,
+    ) -> RestyleHint {
+        for pseudo in [PseudoElement::Before, PseudoElement::After] {
+            self.process_animations_for_pseudo(context, &data.styles, &mut new_styles, pseudo);
+        }
+        self.finish_restyle_with(context, data, new_styles)
+    }
+
+    /// The part of `finish_restyle` after the animations.
+    fn finish_restyle_with(
+        &self,
+        context: &mut StyleContext<Self>,
+        data: &mut ElementData,
+        new_styles: ResolvedElementStyles,
+    ) -> RestyleHint {
         // First of all, update the styles.
         let old_styles = data.set_styles(new_styles);
 

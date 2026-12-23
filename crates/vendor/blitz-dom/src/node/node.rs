@@ -9,7 +9,7 @@ use blitz_traits::shell::ShellProvider;
 use euclid::{Point2D, Rect, Size2D};
 use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
-use markup5ever::{LocalName, local_name};
+use markup5ever::{LocalName, local_name, ns};
 use parley::{BreakReason, Cluster, ClusterSide};
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
@@ -246,10 +246,17 @@ impl Node {
         }
     }
 
+    /// Krate patch: see `marks::TOUCHED`.
+    #[inline]
+    pub(crate) fn touch(&self) {
+        self.tree().marks.set(self.id, crate::marks::TOUCHED);
+    }
+
     /// Clear this node's taffy layout cache without allocating `LayoutData`
     /// for nodes that have never been laid out.
     #[inline]
     pub fn clear_layout_cache(&mut self) {
+        self.tree().marks.set(self.id, crate::marks::RELAYOUT);
         if let Some(layout_data) = self.try_layout_data_mut() {
             layout_data.cache.clear();
         }
@@ -333,6 +340,7 @@ impl Node {
 
     #[inline]
     pub fn try_stylo_element_data_mut(&mut self) -> Option<&mut StyloData> {
+        self.touch();
         match &mut self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
                 Some(&mut data.stylo_element_data)
@@ -391,6 +399,7 @@ impl Node {
 
     #[inline]
     pub fn set_has_snapshot(&mut self, value: bool) {
+        self.touch();
         match &mut self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.has_snapshot = value,
             NodeData::Document(data) => data.has_snapshot = value,
@@ -507,6 +516,33 @@ impl Node {
         )
     }
 
+    /// Krate patch: whether what is in this box, however it changes, makes no
+    /// difference to how the box of its parent is put together: an inline box and
+    /// one with `display: contents` are part of the text or the list of their
+    /// parent, rows are of their table, options of their select and the elements
+    /// of a picture of the picture.
+    pub(crate) fn contains_construction(&self) -> bool {
+        let Some(element) = self.element_data() else {
+            return false;
+        };
+        let name = &element.name;
+        let is_part = (name.ns == ns!(svg) && name.local != local_name!("svg"))
+            || name.local == local_name!("option")
+            || name.local == local_name!("optgroup");
+        let Some(display) = self.display_style().filter(|_| !is_part) else {
+            return false;
+        };
+        match display.inside() {
+            DisplayInside::Flow => display.outside() == DisplayOutside::Block,
+            DisplayInside::FlowRoot
+            | DisplayInside::Flex
+            | DisplayInside::Grid
+            | DisplayInside::Table
+            | DisplayInside::TableCell => true,
+            _ => false,
+        }
+    }
+
     pub fn is_or_contains_block(&self) -> bool {
         let display = self.display_style().unwrap_or(StyloDisplay::inline());
 
@@ -619,6 +655,7 @@ impl Node {
 
     /// Sets the dirty_descendants flag on this node.
     pub fn set_dirty_descendants(&self) {
+        self.touch();
         if let Some(flag) = self.dirty_descendants_flag() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -638,6 +675,7 @@ impl Node {
         let mut current_id = self.parent;
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
+            parent.touch();
             // If this ancestor already has dirty_descendants set, we can stop
             // because all further ancestors must also have it set
             if let Some(flag) = parent.dirty_descendants_flag() {
@@ -669,6 +707,7 @@ impl Node {
     /// processing such as pseudo-element style syncing), then it and all of
     /// its ancestors have `damaged_descendants` set.
     pub fn mark_damaged(&self) {
+        self.touch();
         if let Some(flag) = self.damaged_descendants_flag() {
             if flag.swap(true, Ordering::Relaxed) {
                 return;
@@ -677,6 +716,7 @@ impl Node {
         let mut current_id = self.parent;
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
+            parent.touch();
             // If this ancestor already has damaged_descendants set, we can stop
             // because all further ancestors must also have it set
             if let Some(flag) = parent.damaged_descendants_flag() {
@@ -1078,6 +1118,11 @@ impl Node {
         self.children.iter().position(|id| *id == child_id)
     }
 
+    /// Krate patch: where the node is among its siblings, as far as is known.
+    pub(crate) fn set_place(&self, index: usize) {
+        self.place.store(index as u32, Ordering::Relaxed);
+    }
+
     // Get the index of the current node in the parents child list
     ///
     /// Krate patch: a walk from sibling to sibling asks this at every step, and
@@ -1089,6 +1134,13 @@ impl Node {
         let known = self.place.load(Ordering::Relaxed) as usize;
         if siblings.get(known) == Some(&self.id) {
             return Some(known);
+        }
+        // One that was put in or taken out before it moved it a little.
+        for index in (known.saturating_sub(4)..known + 5).filter(|index| *index != known) {
+            if siblings.get(index) == Some(&self.id) {
+                self.set_place(index);
+                return Some(index);
+            }
         }
         tree.work.siblings.add(siblings.len() as u64);
         let mut found = None;
@@ -1364,6 +1416,49 @@ impl Node {
         }
         self.out_of_flow
             .store(style_is_out_of_flow(style), Ordering::Relaxed);
+
+        // See `marks::PLAIN`.
+        let display = style.clone_display();
+        let is_plain = self.is_element()
+            && display.outside() == DisplayOutside::Block
+            && matches!(
+                display.inside(),
+                DisplayInside::Flow
+                    | DisplayInside::FlowRoot
+                    | DisplayInside::Flex
+                    | DisplayInside::Grid
+                    | DisplayInside::Table
+            )
+            && match style.clone_position() {
+                Position::Static => true,
+                Position::Relative => {
+                    let place = style.get_position();
+                    place.top.is_auto()
+                        && place.right.is_auto()
+                        && place.bottom.is_auto()
+                        && place.left.is_auto()
+                }
+                _ => false,
+            }
+            && !style.clone_float().is_floating();
+        let marks = &self.tree().marks;
+        marks.put(self.id, crate::marks::PLAIN, is_plain);
+        marks.put(self.id, crate::marks::LIST_ITEM, display.is_list_item());
+    }
+
+    /// Krate patch: whether the node itself has a restyle hint, a snapshot or damage,
+    /// is marked for something below it or was never styled.
+    pub(crate) fn waits_for_resolve(&self) -> bool {
+        if !self.is_element() {
+            return self.is_anonymous();
+        }
+        let styled = self.try_stylo_element_data().and_then(|data| data.get());
+        self.has_snapshot()
+            || self.has_dirty_descendants()
+            || self.has_damaged_descendants()
+            || styled.is_none_or(|data| {
+                !data.has_styles() || !data.hint.is_empty() || !data.damage.is_empty()
+            })
     }
 
     /// Krate patch: the labels of the options of a `<select>` and the index

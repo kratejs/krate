@@ -374,6 +374,7 @@ impl Page {
     /// html               the document element's outer HTML, JSON string
     /// select SEL VALUE   chooses an option as a user does
     /// gc | heap          runs the collector; engine memory
+    /// work               counts of what the engine did since the page was loaded
     /// history            entries and position of the session history
     /// ```
     pub fn exec(&mut self, line: &str) -> Reply {
@@ -461,6 +462,11 @@ impl Page {
                 }
                 None => Reply::Err("scripts are off".to_string()),
             },
+            "work" => {
+                let work = &self.doc.inner().tree().work;
+                let counts = work.all().map(|(name, n)| format!("\"{name}\":{n}"));
+                Reply::Ok(format!("{{{}}}", counts.join(",")))
+            }
             "history" => {
                 let index = self.session.history.borrow().index;
                 Reply::Ok(format!("{} {}", self.session.history_len(), index))

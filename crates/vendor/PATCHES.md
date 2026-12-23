@@ -797,6 +797,114 @@ cover it.
 - Repro: test `keys_without_a_focus_go_to_the_body` (`../krate-doc/tests/it/input.rs`).
 - Upstreamable: yes.
 
+### 47. Damage of colours
+
+- What: `stylo` `properties/longhands.toml` (`servo_restyle_damage` of 78 longhands),
+  `blitz-dom` nothing.
+- Border colours and radii, shadows, scroll margins, the parts of `transition` and
+  `animation` and the like had the default, which lays the element out again. A theme
+  that changes the colour of borders laid out the whole page twice.
+- Tables with collapsed borders look colours up when they are painted (patch 4).
+- Repro: `colours_change_without_layout` (`../krate-doc/tests/it/incremental.rs`, as the
+  other tests of the patches from here on).
+- Upstreamable: yes.
+
+### 48. Style threads for large changes
+
+- What: `stylo` `driver.rs` (`traverse_dom_adaptive`), `matching.rs` (animations);
+  `blitz-dom` `stylo/traversal.rs`, `node/shared.rs` (new), `config.rs` is as it was.
+- With `StyleThreading::Parallel` a traversal starts on the calling thread and goes on
+  with the threads of Stylo's pool from the first depth of the tree with 48 elements
+  or more. Upstream wakes a thread for every change of a class.
+- What several threads write to one node (`selector_flags`, the size a container query
+  was answered with) is atomic. It was in a `Cell`.
+- An element without animations does not take the lock of all animations three times.
+- The invalidator goes through the list of the children and not from sibling to
+  sibling (`invalidation/element/invalidator.rs`).
+- Repro: `a_large_change_reaches_every_element`.
+- Upstreamable: yes.
+
+### 49. Animations that only go on
+
+- What: `stylo` `matching.rs` (`finish_animation_tick`, `replace_rules_internal`),
+  `traversal.rs`, `data.rs`, `invalidation/element/restyle_hints.rs`; `blitz-dom`
+  `stylo/traversal.rs`.
+- While no animation of an element begins or ends, a frame replaces its animated
+  values and cascades once. Before, it matched all selectors and cascaded up to three
+  times, to find out whether other transitions start.
+- A transition that was started does not ask for one more resolve: the element was
+  styled with its first value. An animation still does.
+- Repro: `a_transition_goes_on_without_new_ones`.
+- Upstreamable: yes; Gecko has a traversal of its own for this.
+
+### 50. Styles that use custom properties are shared
+
+- What: `stylo` `rule_cache.rs`, `properties/cascade.rs`, `custom_properties_map.rs`,
+  `sharing/mod.rs`.
+- The properties that do not inherit are taken from another element with the same
+  rules also when they use `var()`, as long as both have the very same map of custom
+  properties. Upstream parses and computes them anew for each element. Without styles
+  for visited links, links share their styles like other elements.
+- Upstreamable: yes.
+
+### 51. Marks of the nodes, side by side
+
+- What: `blitz-dom` `marks.rs` (new) and its use in `stylo/dom.rs`, `resolve.rs`,
+  `layout/damage.rs`, `layout/construct.rs`, `layout/list.rs`, `layout/round.rs`,
+  `layout/paint_tree.rs`; `stylo` `dom.rs` and `traversal.rs` (`children_to_look_at`).
+- Every pass of a resolve went through all children of every box above a change and
+  read four places in memory for each. The marks of all nodes are side by side, and
+  the passes only look at nodes whose mark says that something may be there.
+- Upstreamable: as an idea.
+
+### 52. Children that did not change are laid out as one
+
+- What: `blitz-dom` `layout/block_runs.rs` (new), its call in `layout/mod.rs`.
+- For a block container with 128 children or more, runs of children that did not
+  change go to Taffy's block layout as one box of the height they had, and are moved
+  afterwards. The algorithm is Taffy's.
+- `Layout::order` is not kept: nothing read it, and it changed for all children after
+  a new one.
+- Limits: not for flex and grid containers and tables, right-to-left containers, rows
+  that are moved from their place (`top` and so on), nor while the width is measured.
+- Repro: `a_row_costs_a_row`, `lists_are_as_if_made_with_their_changes`.
+- Upstreamable: best in Taffy.
+
+### 53. Construction stops at boxes
+
+- What: `blitz-dom` `layout/damage.rs` (`BOX_CHANGED`), `Node::contains_construction`,
+  `mutator.rs`, `layout/list.rs`.
+- Damage says whether the box itself is another one or only what is in it. Only the
+  former, and the contents of inline boxes, `display: contents`, tables, options and
+  pictures, make the box above list its children again. Before, a changed text made
+  every ancestor do it.
+- List markers are kept while their text and style are the same, and items next to
+  each other share the shaped marker.
+- Repro: `what_a_box_contains_stays_its_own_affair`, `markers_follow_their_items`.
+- Upstreamable: yes.
+
+### 54. Text is shaped by the style threads
+
+- What: `blitz-dom` `resolve.rs` (`Shaper`), `document.rs`; feature `parallel-construct`.
+- From 32 changed texts on they are shaped by the threads of the style traversal and not
+  by a second pool. A new font renews the font contexts of all threads.
+- Upstreamable: yes.
+
+### 55. A computed style without text
+
+- What: `blitz-dom` `resolved_style.rs` (`with_computed_style`).
+- The script engine asks for `display`, `position` and `overflow` of every observed
+  element and all around it with every frame, and compared texts.
+- Upstreamable: yes.
+
+### 56. What a change left out
+
+- What: `blitz-dom` `resolve.rs` (`verify_changed_layout`).
+- With `KRATE_DOC_VERIFY_RESOLVE` the document is constructed and laid out from the
+  start after every resolve of a change, and every box, scroll offset, paint list
+  and style must be as the change alone left them.
+- Upstreamable: as a debug check.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

@@ -457,6 +457,7 @@ impl<'a> TElement for BlitzNode<'a> {
             // dom: self.tree(),
             parent: *self,
             child_index: 0,
+            only_touched: false,
         })
     }
 
@@ -558,12 +559,23 @@ impl<'a> TElement for BlitzNode<'a> {
         unimplemented!()
     }
 
+    // Krate patch: the elements that `marks::TOUCHED` says nothing of need nothing.
+    fn children_to_look_at(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
+        LayoutIterator(Traverser {
+            parent: *self,
+            child_index: 0,
+            only_touched: true,
+        })
+    }
+
     unsafe fn ensure_data(&self) -> ElementDataMut<'_> {
+        self.touch();
         // SAFETY: stylo traversal has exclusive access to nodes
         unsafe { self.stylo_element_data().ensure_init() }
     }
 
     unsafe fn clear_data(&self) {
+        self.touch();
         // SAFETY: stylo traversal has exclusive access to nodes
         unsafe { self.stylo_element_data().clear() }
     }
@@ -577,6 +589,7 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn mutate_data(&self) -> Option<ElementDataMut<'_>> {
+        self.touch();
         unsafe { self.stylo_element_data().unsafe_stylo_only_mut() }
     }
 
@@ -799,12 +812,18 @@ pub(crate) struct Traverser<'a> {
     // dom: &'a Slab<Node>,
     parent: BlitzNode<'a>,
     child_index: usize,
+    only_touched: bool,
 }
 
 impl<'a> Iterator for Traverser<'a> {
     type Item = BlitzNode<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.only_touched {
+            let marks = &self.parent.tree().marks;
+            let rest = self.parent.children.get(self.child_index..)?;
+            self.child_index += rest.iter().position(|id| !marks.is_clean(*id))?;
+        }
         let node_id = self.parent.children.get(self.child_index)?;
         let node = self.parent.0.with(*node_id);
 

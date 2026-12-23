@@ -16,6 +16,7 @@ thread_local! {
     pub(crate) static LAYOUT_CTX: RefCell<Option<Box<LayoutContext<TextBrush>>>> = const { RefCell::new(None) };
 }
 
+use style::selector_parser::RestyleDamage;
 use taffy::AvailableSpace;
 
 use crate::{
@@ -27,9 +28,10 @@ use crate::{
             ConstructionTask, ConstructionTaskData, ConstructionTaskResult,
             ConstructionTaskResultData, LayoutChildren, collect_layout_children,
         },
-        damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
+        damage::{ALL_DAMAGE, BOX_CHANGED, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
         inline::build_inline_layout_into,
     },
+    marks,
     node::TextBrush,
 };
 
@@ -68,6 +70,50 @@ impl std::fmt::Debug for StyleValues {
 pub fn verifying() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KRATE_DOC_VERIFY_RESOLVE").is_some())
+}
+
+/// Krate patch: what several threads need of the document to shape texts of it.
+struct Shaper<'a> {
+    nodes: &'a crate::NodeTree,
+    font_ctx: &'a std::sync::Mutex<parley::FontContext>,
+    #[cfg(feature = "parallel-construct")]
+    thread_font_contexts: &'a thread_local::ThreadLocal<RefCell<Box<parley::FontContext>>>,
+    scale: f32,
+}
+
+impl Shaper<'_> {
+    /// Shapes the text of one inline formatting context. The contexts it takes are
+    /// of the calling thread.
+    fn shape(&self, task: ConstructionTask) -> ConstructionTaskResult {
+        let ConstructionTaskData::InlineLayout(mut layout) = task.data;
+        let mut layout_ctx = LAYOUT_CTX
+            .take()
+            .unwrap_or_else(|| Box::new(LayoutContext::new()));
+
+        #[cfg(feature = "parallel-construct")]
+        let mut font_ctx = self
+            .thread_font_contexts
+            .get_or(|| RefCell::new(Box::new(self.font_ctx.lock().unwrap().clone())))
+            .borrow_mut();
+        #[cfg(not(feature = "parallel-construct"))]
+        let mut font_ctx = self.font_ctx.lock().unwrap();
+
+        layout.content_widths = None;
+        build_inline_layout_into(
+            self.nodes,
+            &mut layout_ctx,
+            &mut font_ctx,
+            &mut layout,
+            self.scale,
+            task.node_id,
+        );
+        LAYOUT_CTX.set(Some(layout_ctx));
+
+        ConstructionTaskResult {
+            node_id: task.node_id,
+            data: ConstructionTaskResultData::InlineLayout(layout),
+        }
+    }
 }
 
 impl BaseDocument {
@@ -141,7 +187,7 @@ impl BaseDocument {
                 return;
             }
             // The whole resolve follows and must change nothing.
-            skipped = Some((self.resolve_digest(), self.nodes.geometry_generation()));
+            skipped = Some((self.resolve_digest(true), self.nodes.geometry_generation()));
         }
 
         self.resolve_scroll_animation();
@@ -233,6 +279,9 @@ impl BaseDocument {
         let doc_node_id = self.root_node().id;
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
+        if verifying() && skipped.is_none() {
+            self.verify_changed_layout();
+        }
 
         // Re-resolve the hover node from the pointer position against the fresh
         // layout. This must run *after* the damage/dirty flags are cleared
@@ -276,7 +325,7 @@ impl BaseDocument {
         self.resolved_time = current_time_for_animations;
         if let Some((before, generation)) = skipped {
             self.nodes.verified += self.nodes.geometry_generation() - generation;
-            let after = self.resolve_digest();
+            let after = self.resolve_digest(true);
             if let Some((a, b)) = before.iter().zip(&after).find(|(a, b)| a != b) {
                 panic!(
                     "KRATE_DOC_VERIFY_RESOLVE: a skipped resolve would have changed the document:\n  {a:?}\n  {b:?}"
@@ -340,9 +389,43 @@ impl BaseDocument {
         element_dirty || element.has_dirty_descendants() || element.has_damaged_descendants()
     }
 
+    /// Krate patch: with `KRATE_DOC_VERIFY_RESOLVE` everything is constructed and laid
+    /// out from the start after the resolve of a change, which must come to what the
+    /// change alone came to: the boxes it did not construct, the children it moved
+    /// without asking them, the lists it kept.
+    fn verify_changed_layout(&mut self) {
+        let generation = self.nodes.geometry_generation();
+        let before = self.resolve_digest(false);
+        let root = self.root_element().id;
+        // It is no change of the document.
+        let changes = self.changes.take();
+        self.mark_all_damaged();
+        self.nodes.block_runs.clear();
+        self.propagate_damage_flags(root);
+        self.resolve_layout_children();
+        self.resolve_deferred_tasks();
+        self.flush_pending_style_images();
+        self.resolve_layout();
+        self.resolve_transforms(root, true);
+        self.update_sticky_positions();
+        self.build_paint_tree(root);
+        let document = self.root_node().id;
+        self.clear_damage_and_dirty_flags(document);
+        self.changes = changes;
+        let after = self.resolve_digest(false);
+        self.nodes.verified += self.nodes.geometry_generation() - generation;
+        assert_eq!(before.len(), after.len(), "KRATE_DOC_VERIFY_RESOLVE: nodes");
+        if let Some((a, b)) = before.iter().zip(&after).find(|(a, b)| a != b) {
+            panic!(
+                "KRATE_DOC_VERIFY_RESOLVE: a change left out what a whole layout changes:\n  {a:?}\n  {b:?}"
+            );
+        }
+    }
+
     /// Krate patch: what a resolve decides about every node in the
-    /// document, for `KRATE_DOC_VERIFY_RESOLVE`: its boxes and its style.
-    fn resolve_digest(&self) -> Vec<(Option<NodeId>, String, Option<StyleValues>)> {
+    /// document, for `KRATE_DOC_VERIFY_RESOLVE`: its boxes and its style. An
+    /// anonymous box is another one after each construction.
+    fn resolve_digest(&self, anonymous: bool) -> Vec<(Option<NodeId>, String, Option<StyleValues>)> {
         let mut out = Vec::new();
         for (id, node) in self.nodes.iter() {
             if !node.flags.is_in_document()
@@ -352,6 +435,7 @@ impl BaseDocument {
                         | crate::NodeData::AnonymousBlock(_)
                         | crate::NodeData::Document(_)
                 )
+                || (node.is_anonymous() && !anonymous)
             {
                 continue;
             }
@@ -405,6 +489,7 @@ impl BaseDocument {
             return transform.transform_rect_bbox(overflow);
         }
 
+        let old_transform = self.nodes[node_id].transform().as_deref().copied();
         let transform = self.nodes[node_id].set_transform(scale as f32);
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
@@ -413,8 +498,16 @@ impl BaseDocument {
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
+        // Krate patch: boxes that nothing changed in and nothing reaches out of are
+        // in what the layout algorithm found the contents to reach.
+        let mut has_skipped = false;
         if let Some(ref children) = layout_children {
             for &child_id in children {
+                const SKIPPED: u16 = marks::PLAIN | marks::INSIDE;
+                if !resolve_all && self.nodes.marks.of(child_id) & (SKIPPED | marks::TOUCHED) == SKIPPED {
+                    has_skipped = true;
+                    continue;
+                }
                 // Out-of-flow children are laid out relative to their containing
                 // block, not their DOM parent: they are visited (and their overflow
                 // accounted for) via the containing block's hoisted list below.
@@ -444,8 +537,29 @@ impl BaseDocument {
             overflow = overflow.union(child_rect_in_self);
         }
 
+        if has_skipped {
+            let layout = self.nodes[node_id].final_layout();
+            let contents = layout.scrollable_overflow_rect.rect();
+            // It starts at the padding box, or after a scrollbar.
+            let left = layout.border.left + layout.scrollbar_size.width;
+            let top = layout.border.top + layout.scrollbar_size.height;
+            overflow = overflow.union(
+                Rect::new(
+                    f64::from(contents.left.min(0.0)),
+                    f64::from(contents.top.min(0.0)),
+                    f64::from(contents.right + left),
+                    f64::from(contents.bottom + top),
+                )
+                .scale_from_origin(scale),
+            );
+        }
+        let is_inside = transform.is_none() && overflow == Rect::new(0.0, 0.0, w, h);
+        self.nodes.marks.put(node_id, marks::INSIDE, is_inside);
+
         // Krate patch: see `layout::paint_index`.
-        self.forget_place_in_parent(node_id);
+        if transform != old_transform || *self.nodes[node_id].scrollable_overflow() != overflow {
+            self.forget_place_in_parent(node_id);
+        }
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
@@ -463,6 +577,12 @@ impl BaseDocument {
 
     /// Ensure that the layout_children field is populated for all nodes
     pub fn resolve_layout_children(&mut self) {
+        /// What a construction settles.
+        const CONSTRUCTED: RestyleDamage = CONSTRUCT_DESCENDENT
+            .union(CONSTRUCT_FC)
+            .union(CONSTRUCT_BOX)
+            .union(BOX_CHANGED);
+
         resolve_layout_children_recursive(self, self.root_node().id);
 
         fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
@@ -503,22 +623,31 @@ impl BaseDocument {
                 doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
 
                 // Recurse into newly collected layout children
+                // Krate patch: but for those that were here before and are as they were.
+                let before = doc.nodes[node_id].layout_children.get_mut().take();
+                let before = before.unwrap_or_default();
+                let mut place = 0;
                 for child_id in layout_children.iter().copied() {
+                    let was_here = (place..place + 2).find(|at| before.get(*at) == Some(&child_id));
+                    place = was_here.map_or(place, |at| at + 1);
+                    if was_here.is_some() && doc.nodes.marks.is_clean(child_id) {
+                        continue;
+                    }
                     resolve_layout_children_recursive(doc, child_id);
-                    doc.nodes[child_id].layout_parent.set(Some(node_id));
+                    doc.nodes.set_layout_parent(child_id, node_id);
                     if let Some(mut data) = doc.nodes[child_id]
                         .try_stylo_element_data_mut()
                         .and_then(|s| s.get_mut())
                     {
                         data.damage
-                            .remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                            .remove(CONSTRUCTED);
                     }
                 }
 
-                *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children.clone());
+                *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
                 // *doc.nodes[node_id].paint_children.borrow_mut() = Some(layout_children);
 
-                damage.remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                damage.remove(CONSTRUCTED);
                 // damage.insert(RestyleDamage::RELAYOUT | RestyleDamage::REPAINT);
             } else {
                 //if damage.contains(CONSTRUCT_DESCENDENT) {
@@ -527,11 +656,12 @@ impl BaseDocument {
                     for child_id in layout_children.iter().copied() {
                         // Anonymous blocks and pseudo-elements can be removed from the
                         // slab between render passes; skip stale IDs.
-                        if !doc.nodes.contains_key(child_id) {
+                        // Krate patch: clean ones are skipped too.
+                        if doc.nodes.marks.is_clean(child_id) || !doc.nodes.contains_key(child_id) {
                             continue;
                         }
                         resolve_layout_children_recursive(doc, child_id);
-                        doc.nodes[child_id].layout_parent.set(Some(node_id));
+                        doc.nodes.set_layout_parent(child_id, node_id);
                     }
 
                     *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
@@ -579,63 +709,47 @@ impl BaseDocument {
         deferred_construction_nodes.sort_unstable_by_key(|task| task.node_id);
         deferred_construction_nodes.dedup_by_key(|task| task.node_id);
 
+        self.nodes
+            .work
+            .shaped
+            .add(deferred_construction_nodes.len() as u64);
+
+        // Krate patch: the threads of the style traversal help with many texts
+        // (upstream: with any, those of rayon's own pool).
         #[cfg(feature = "parallel-construct")]
-        let iter = deferred_construction_nodes.into_par_iter();
-        #[cfg(not(feature = "parallel-construct"))]
-        let iter = deferred_construction_nodes.into_iter();
+        const WORTH_THREADS: usize = 32;
+        #[cfg(feature = "parallel-construct")]
+        if deferred_construction_nodes.len() >= WORTH_THREADS
+            && self.style_threading == crate::StyleThreading::Parallel
+        {
+            let pool = style::global_style_data::STYLE_THREAD_POOL.pool();
+            if let Some(pool) = pool.as_ref() {
+                let shaper = self.shaper();
+                let results: Vec<ConstructionTaskResult> = pool.install(|| {
+                    let tasks = deferred_construction_nodes.into_par_iter().with_min_len(4);
+                    tasks.map(|task| shaper.shape(task)).collect()
+                });
+                return self.keep_shaped(results);
+            }
+        }
 
-        let results: Vec<ConstructionTaskResult> = iter
-            .map(|task: ConstructionTask| match task.data {
-                ConstructionTaskData::InlineLayout(mut layout) => {
-                    #[cfg(feature = "parallel-construct")]
-                    let mut layout_ctx = LAYOUT_CTX
-                        .take()
-                        .unwrap_or_else(|| Box::new(LayoutContext::new()));
-                    #[cfg(feature = "parallel-construct")]
-                    let layout_ctx_mut = &mut layout_ctx;
+        let shaper = self.shaper();
+        let results = deferred_construction_nodes.into_iter();
+        let results = results.map(|task| shaper.shape(task)).collect();
+        self.keep_shaped(results);
+    }
 
-                    #[cfg(feature = "parallel-construct")]
-                    let mut font_ctx = self
-                        .thread_font_contexts
-                        .get_or(|| RefCell::new(Box::new(self.font_ctx.lock().unwrap().clone())))
-                        .borrow_mut();
-                    #[cfg(feature = "parallel-construct")]
-                    let font_ctx_mut = &mut *font_ctx;
+    fn shaper(&self) -> Shaper<'_> {
+        Shaper {
+            nodes: &self.nodes,
+            font_ctx: &self.font_ctx,
+            #[cfg(feature = "parallel-construct")]
+            thread_font_contexts: &self.thread_font_contexts,
+            scale: self.viewport.scale(),
+        }
+    }
 
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let layout_ctx_mut = &mut self.layout_ctx;
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let font_ctx_mut = &mut *self.font_ctx.lock().unwrap();
-
-                    layout.content_widths = None;
-                    build_inline_layout_into(
-                        &self.nodes,
-                        layout_ctx_mut,
-                        font_ctx_mut,
-                        &mut layout,
-                        self.viewport.scale(),
-                        task.node_id,
-                    );
-
-                    #[cfg(feature = "parallel-construct")]
-                    {
-                        LAYOUT_CTX.set(Some(layout_ctx));
-                    }
-
-                    // If layout doesn't contain any inline boxes, then it is safe to populate the content_widths
-                    // cache during this parallelized stage.
-                    // if layout.layout.inline_boxes().is_empty() {
-                    //     layout.content_widths();
-                    // }
-
-                    ConstructionTaskResult {
-                        node_id: task.node_id,
-                        data: ConstructionTaskResultData::InlineLayout(layout),
-                    }
-                }
-            })
-            .collect();
-
+    fn keep_shaped(&mut self, results: Vec<ConstructionTaskResult>) {
         for result in results {
             match result.data {
                 ConstructionTaskResultData::InlineLayout(layout) => {

@@ -462,6 +462,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     TextPaintOptions {
                         scale: self.scale,
                         brush_override: Some(Color::BLACK),
+                        is_of_root: false,
                     },
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
@@ -1126,6 +1127,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    is_of_root: false,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1224,6 +1226,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    is_of_root: false,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1236,6 +1239,7 @@ impl ElementCx<'_, '_> {
             marker,
             position: ListItemLayoutPosition::Outside(layout),
             content_box_subpixel_offset,
+            ..
         }) = self.list_item
         {
             // Right align and pad the bullet when rendering outside
@@ -1283,6 +1287,7 @@ impl ElementCx<'_, '_> {
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
+                    is_of_root: true,
                 },
                 self.node.id,
                 &mut draw_text_context,

@@ -9,6 +9,8 @@ use stylo_taffy::CopyStyleGetters;
 
 use crate::{
     BaseDocument,
+    layout::damage::shapes_alike,
+    marks::{LIST_ITEM, MARKER, NUMBERED, TOUCHED},
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
     stylo_to_parley,
 };
@@ -21,21 +23,47 @@ pub(super) fn collect_list_item_children(
     reversed: bool,
     node_id: NodeId,
 ) {
+    // Krate patch: most boxes have no list items.
+    let is_other = |id: NodeId| doc.nodes.marks.of(id) & (LIST_ITEM | MARKER) == 0;
+    if doc.nodes[node_id].children.iter().all(|id| is_other(*id)) {
+        return;
+    }
     let mut children = doc.nodes[node_id].children.clone();
     if reversed {
         children.reverse();
     }
+    let mut last: Option<ListItemLayout> = None;
     for child in children.into_iter() {
-        if let Some(layout) = node_list_item_child(doc, child, *index) {
-            let node = &mut doc.nodes[child];
-            node.element_data_mut().unwrap().list_item_data = Some(Box::new(layout));
+        let mark = doc.nodes.marks.of(child);
+        if mark & (LIST_ITEM | MARKER) == 0 {
+            continue;
+        }
+        // An item that is as it was keeps its bullet, or has none. Items in it, without
+        // a list of their own, count from the first one again when it is constructed.
+        let is_clean = mark & TOUCHED == 0;
+        if is_clean && mark & NUMBERED == 0 && mark & LIST_ITEM != 0 {
+            *index += usize::from(mark & MARKER != 0);
+            continue;
+        }
+        if let Some(layout) = node_list_item_child(doc, child, *index, last.as_ref()) {
+            if let ListItem::New(layout) = layout {
+                let is_numbered = matches!(layout.marker, Marker::String(_));
+                doc.nodes.marks.put(child, NUMBERED, is_numbered);
+                let node = &mut doc.nodes[child];
+                node.element_data_mut().unwrap().list_item_data = Some(Box::new(layout.clone()));
+                doc.nodes.marks.set(child, MARKER);
+                last = Some(layout);
+            }
             *index += 1;
-            collect_list_item_children(doc, index, reversed, child);
+            if !is_clean {
+                collect_list_item_children(doc, index, reversed, child);
+            }
         } else {
             // Unset marker in case it was previously set
             let node = &mut doc.nodes[child];
             if let Some(element_data) = node.element_data_mut() {
                 element_data.list_item_data = None;
+                doc.nodes.marks.unset(child, MARKER | NUMBERED);
             }
         }
     }
@@ -46,7 +74,8 @@ fn node_list_item_child(
     doc: &mut BaseDocument,
     child_id: NodeId,
     index: usize,
-) -> Option<ListItemLayout> {
+    last: Option<&ListItemLayout>,
+) -> Option<ListItem> {
     let node = &doc.nodes[child_id];
 
     // We only care about elements with display: list-item (li's have this automatically)
@@ -75,6 +104,29 @@ fn node_list_item_child(
     let list_style_type = styles.get_list_style_type();
     let list_style_position = styles.clone_list_style_position();
     let marker = marker_for_style(list_style_type, index)?;
+
+    // Krate patch: the marker it has is shaped with the same style. Every change
+    // among the items of a list comes here for all of them.
+    let scale = doc.viewport.scale();
+    let is_outside = list_style_position == ListStylePosition::Outside;
+    let fits = |layout: &ListItemLayout| {
+        layout.marker == marker
+            && match &layout.position {
+                ListItemLayoutPosition::Inside => !is_outside,
+                ListItemLayoutPosition::Outside(text) => {
+                    is_outside && text.scale() == scale && shapes_alike(&layout.style, &styles)
+                }
+            }
+    };
+    let element = node.element_data().unwrap();
+    if element.list_item_data.as_deref().is_some_and(fits) {
+        return Some(ListItem::AsBefore);
+    }
+    // That of the item before is painted with the colour of the item it is on.
+    if let Some(layout) = last.filter(|layout| fits(layout)) {
+        return Some(ListItem::New(layout.clone()));
+    }
+    let style = (*styles).clone();
 
     let position = match list_style_position {
         ListStylePosition::Inside => ListItemLayoutPosition::Inside,
@@ -114,11 +166,19 @@ fn node_list_item_child(
         }
     };
 
-    Some(ListItemLayout {
+    Some(ListItem::New(ListItemLayout {
         marker,
         position,
         content_box_subpixel_offset: taffy::Point::ZERO,
-    })
+        style,
+    }))
+}
+
+/// What a list item gets for a marker.
+enum ListItem {
+    New(ListItemLayout),
+    /// The one it has.
+    AsBefore,
 }
 
 // Determine the marker to render for a given list style type
