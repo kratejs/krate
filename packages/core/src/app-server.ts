@@ -34,7 +34,7 @@ export async function buildApp(dir: string, env: NodeJS.ProcessEnv = {}): Promis
 
 /** The address in what `krate start` writes once it listens. */
 export function readyUrl(output: string): string | undefined {
-  return /server ready\S* at (http:\/\/[^\s\x1b]+)/.exec(output)?.[1];
+  return /server ready\S* at (http:\/\/[^\s\x1B]+)/.exec(output)?.[1];
 }
 
 async function stop(child: ChildProcess, ended: Promise<string>): Promise<void> {
