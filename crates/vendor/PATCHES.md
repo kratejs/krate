@@ -718,8 +718,9 @@ its examples and tests. Used by `../krate-soft`.
 ### W2. A wheel turned by a program counts once
 
 - What: `platform_impl/linux/x11/event_processor.rs` (`has_scroll_axis`).
-- XTest, which remote desktops and test tools use, sends a press of button 4 or
-  5, and the server adds the motion of the scroll axis. Both were reported, so
-  that each step scrolled twice. The press is left out when the device has the
-  axis.
+- XTest, which remote desktops and test tools use, presses and releases button
+  4 or 5 for a step of the wheel. Both were reported as one, so that each step
+  scrolled twice. The release is left out, and so is the press when the device
+  tells the motion of a scroll axis.
+- Test: `points_and_types` (`../krate-soft/tests/it/x11.rs`).
 - Upstreamable: yes.

@@ -1091,9 +1091,12 @@ impl EventProcessor {
             // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
             // special-case these button presses.
             //
-            // Krate patch: a program that acts as the user (XTest: remote desktops, test tools)
-            // sends the press itself, and the server adds the motion of the axis.
-            4..=7 if self.has_scroll_axis(event.sourceid as xinput::DeviceId, event.detail) => {
+            // Krate patch: a device without such an axis (XTest: remote desktops, test tools)
+            // presses and releases the button for one step, and one with it tells the motion.
+            4..=7
+                if state == ElementState::Released
+                    || self.has_scroll_axis(event.sourceid as xinput::DeviceId, event.detail) =>
+            {
                 return;
             },
             4..=7 => WindowEvent::MouseWheel {

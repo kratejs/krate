@@ -331,7 +331,7 @@ impl User {
         self.fake(BUTTON_RELEASE_EVENT, 5, 0, 0);
         self.hears(
             "the wheel",
-            |h| matches!(h, Heard::Window(WindowEvent::Wheel { dy, .. }) if *dy > 0.0),
+            |h| matches!(h, Heard::Window(WindowEvent::Wheel { dy, .. }) if (*dy - 1.0).abs() < 1e-6),
         );
         // Control and a letter, and a key with a name.
         for (symbols, name, held) in [
@@ -340,6 +340,8 @@ impl User {
         ] {
             self.press(symbols);
             self.hears(name, |h| {
+                let wheel = matches!(h, Heard::Window(WindowEvent::Wheel { .. }));
+                assert!(!wheel, "one step came twice");
                 matches!(h, Heard::Window(WindowEvent::KeyDown { key, mods, repeat: false })
                     if key == name && *mods == held)
             });
