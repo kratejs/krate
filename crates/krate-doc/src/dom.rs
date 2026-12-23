@@ -1305,6 +1305,7 @@ fn esc(s: &str, attr: bool, out: &mut String) {
             // In attributes too, as Chromium writes them.
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
             '"' if attr => out.push_str("&quot;"),
             _ => out.push(c),
         }

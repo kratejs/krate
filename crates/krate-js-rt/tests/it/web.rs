@@ -127,3 +127,8 @@ fn a_page_is_copied_as_the_docs_theme_does_it() {
 fn labels_are_left_from_inside_a_try() {
     check("jumps");
 }
+
+#[test]
+fn numbers_and_text_are_written_as_browsers_do() {
+    check("numbers");
+}

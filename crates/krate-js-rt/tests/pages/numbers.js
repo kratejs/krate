@@ -1,0 +1,11 @@
+console.log(22.7768096923828125, 5.000000476837158, -22.7802276611328125, 0.1 + 0.2, 1 / 3, 123.456, 1e21, 2.5e-7);
+const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+p.style.strokeDasharray = '15.78125 339.5625';
+console.log(p.getAttribute('style'));
+p.style.setProperty('stroke-width', '2');
+p.style.strokeDashoffset = '-3';
+console.log(p.getAttribute('style'));
+const d = document.createElement('div');
+d.textContent = 'a\u00a0<b>';
+d.title = 'x\u00a0<y>';
+console.log(d.outerHTML);

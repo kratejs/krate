@@ -588,7 +588,15 @@ const SVG_NUMBER_LENGTHS: [&str; 10] = [
 /// A number as Blink prints it: six significant digits of the value given.
 fn blink_number<'g>(cx: Cx<'g>, text: &str) -> Option<String> {
     let n: f64 = text.parse().ok()?;
-    let short: f64 = format!("{n:.5e}").parse().ok()?;
+    // `toPrecision(6)`, which rounds a half up, from the exact digits.
+    let exact = format!("{:.40e}", n.abs());
+    let (digits, exp) = exact.split_once('e')?;
+    let digits = digits.replace('.', "");
+    let mut six: u64 = digits.get(..6)?.parse().ok()?;
+    six += u64::from(digits.as_bytes().get(6).is_some_and(|d| *d >= b'5'));
+    let exp: i32 = exp.parse().ok()?;
+    let short: f64 = format!("{six}e{}", exp - 5).parse().ok()?;
+    let short = short.copysign(n);
     cx.to_string(V::Num(short)).ok()
 }
 

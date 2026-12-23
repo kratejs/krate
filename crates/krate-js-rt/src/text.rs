@@ -36,7 +36,17 @@ pub fn number(n: f64) -> String {
         Some(d) => ("-", d),
         None => ("", digits),
     };
-    let digits: String = digits.chars().filter(|c| *c != '.').collect();
+    let mut digits: String = digits.chars().filter(|c| *c != '.').collect();
+    // Of two shortest forms that are as near, the one that ends even, as
+    // browsers print it: 22.776809692382812, not ...813.
+    if digits.ends_with(['1', '3', '5', '7', '9']) {
+        let all = format!("{:.40e}", n.abs());
+        let all: String = all.split('e').next().unwrap_or("").replace('.', "");
+        let (low, rest) = all.split_at(digits.len().min(all.len()));
+        if rest.starts_with('5') && rest[1..].bytes().all(|b| b == b'0') && low != digits {
+            digits = low.to_string();
+        }
+    }
     let k = digits.len() as i32;
     let point = exp + 1;
     let body = if (k..=21).contains(&point) {
