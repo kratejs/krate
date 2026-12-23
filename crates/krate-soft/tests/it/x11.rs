@@ -434,10 +434,12 @@ impl User {
         }
         self.to_proxy(xid, "XdndDrop", [self.window, 0, 0, 0, 0]);
         // The files are read from this program, so it has to answer meanwhile.
-        let end = Instant::now() + Duration::from_millis(400);
+        // As long as the program itself waits for them: a busy machine asks late.
+        let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end {
             if let Some(Event::SelectionRequest(e)) = self.conn.poll_for_event().expect("connected") {
                 self.gives(&e);
+                break;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
