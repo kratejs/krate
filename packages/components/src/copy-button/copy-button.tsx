@@ -27,11 +27,12 @@ export function CopyButton(props: CopyButtonProps) {
   });
 
   async function copy() {
-    if (!(await copyText(props.value))) return;
+    var value = props.value;
+    if (!(await copyText(value))) return;
     clearTimeout(timer);
     setCopied(true);
     timer = setTimeout(function () { setCopied(false); }, 2000);
-    if (props.onCopy) props.onCopy(props.value);
+    if (props.onCopy) props.onCopy(value);
   }
 
   return (
