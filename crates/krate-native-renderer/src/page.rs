@@ -249,6 +249,13 @@ impl Page {
         true
     }
 
+    /// What was asked for with [`Ask::Load`] is no document.
+    pub fn stays(&mut self, number: u64) {
+        if number == self.loading {
+            self.coming = None;
+        }
+    }
+
     /// The document that was asked for with [`Ask::Load`] is here.
     pub fn arrived(&mut self, number: u64, loaded: Option<Loaded>) {
         // Another one was asked for meanwhile.

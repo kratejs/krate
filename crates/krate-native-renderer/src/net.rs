@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 
 use bytes::Bytes;
-use http::header::{ACCEPT, LOCATION};
+use http::header::{ACCEPT, CONTENT_DISPOSITION, LOCATION};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use krate_doc::editing::transfer::Format;
+use krate_native_platform::download::is_attachment;
 use krate_native_platform::{Handler, ORIGIN, Request, ViewRef};
 use krate_native_proto::scripts;
 use tokio::runtime::Handle;
@@ -64,6 +65,8 @@ pub struct Loaded {
     pub body: Vec<u8>,
     /// The address that answered, after redirects.
     pub url: String,
+    /// Set when the answer is a file to keep and no page.
+    pub attachment: Option<HeaderValue>,
 }
 
 impl Server {
@@ -84,7 +87,11 @@ impl Server {
                 .insert(ACCEPT, HeaderValue::from_static(accept));
             let answer = self.handler.clone().handle(request).await;
             if !answer.status.is_redirection() {
+                let named = answer.headers.get(CONTENT_DISPOSITION).filter(|v| {
+                    is_attachment(&String::from_utf8_lossy(v.as_bytes()))
+                });
                 return Some(Loaded {
+                    attachment: named.cloned(),
                     status: answer.status,
                     body: answer.body.collect().await,
                     url,
@@ -363,6 +370,41 @@ mod tests {
     #[test]
     fn compiled_scripts_are_named_by_the_origin_of_pages() {
         assert_eq!(scripts::ORIGIN, krate_doc::ORIGIN);
+    }
+
+    /// Answers `/export` with a file and everything else with a page.
+    struct Exports;
+
+    impl Handler for Exports {
+        fn handle(self: Arc<Self>, r: Request) -> krate_native_platform::ResponseFuture {
+            Box::pin(async move {
+                let answer = krate_native_platform::Response::text(StatusCode::OK, "rows");
+                if r.path() != "/export" {
+                    return answer;
+                }
+                let named = HeaderValue::from_static("attachment; filename=a.csv");
+                answer.header(CONTENT_DISPOSITION, named)
+            })
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_a_file_is_told_apart_from_a_page() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let server = Server {
+            view: ViewRef(1),
+            handler: Arc::new(Exports),
+            runtime: runtime.handle().clone(),
+        };
+        let load = |path: &str| {
+            let url = format!("{}{path}", krate_doc::ORIGIN);
+            runtime.block_on(server.clone().load(url, "text/html"))
+        };
+        let file = load("/export").unwrap().attachment;
+        assert_eq!(file.unwrap(), "attachment; filename=a.csv");
+        assert!(load("/").unwrap().attachment.is_none());
     }
 
     #[test]

@@ -159,8 +159,7 @@ fn sent_name(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Whether a response wants to be a file and not a page.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn is_attachment(disposition: &str) -> bool {
+pub fn is_attachment(disposition: &str) -> bool {
     let kind = disposition.split(';').next().unwrap_or_default();
     kind.trim().eq_ignore_ascii_case("attachment")
 }
@@ -283,7 +282,32 @@ impl Downloads {
 
     /// Saves what a page made itself (a `blob:` or `data:` URL).
     pub fn save(self: &Arc<Self>, view: ViewRef, url: String, name: String, bytes: Vec<u8>) {
+        self.keep(view, url, name, Response::new(StatusCode::OK), bytes);
+    }
+
+    /// Saves an answer to a navigation that is a file and not a page. It is
+    /// here already, so the app is not asked a second time.
+    pub fn attached(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        disposition: header::HeaderValue,
+        bytes: Vec<u8>,
+    ) {
         let mut response = Response::new(StatusCode::OK);
+        let headers = &mut response.headers;
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+        self.keep(view, url, String::new(), response, bytes);
+    }
+
+    fn keep(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        name: String,
+        mut response: Response,
+        bytes: Vec<u8>,
+    ) {
         let length = header::HeaderValue::from(bytes.len());
         response.headers.insert(header::CONTENT_LENGTH, length);
         response.body = Body::Full(bytes.into());
@@ -553,6 +577,15 @@ mod tests {
         );
         assert_eq!(std::fs::read(&last.path).expect("a file"), b"0123456789");
         assert!(!all.cancel(last.id), "it is over");
+
+        let named = HeaderValue::from_static("attachment; filename=\"report.txt\"");
+        let url = format!("{}/export", crate::ORIGIN);
+        all.attached(ViewRef(7), url, named, b"rows".to_vec());
+        assert_eq!(next().await.path, dir.join("report.txt"));
+        assert_eq!(next().await.state, S::Progress);
+        let end = next().await;
+        assert_eq!((end.state, end.received), (S::Completed, 4));
+        std::fs::remove_file(&end.path).expect("removed");
 
         for (target, name, state, error) in [
             ("/missing", "", S::Failed, "404"),

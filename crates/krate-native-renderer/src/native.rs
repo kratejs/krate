@@ -36,7 +36,7 @@ use krate_native_platform::{
 use tokio::runtime::Handle;
 
 use crate::input::Win;
-use crate::net::{PageNet, Server};
+use crate::net::{Loaded, PageNet, Server, outside};
 use crate::page::Page;
 use crate::logic::{self, Scripts};
 use crate::script::LocalStore;
@@ -199,9 +199,24 @@ pub fn load(view: &View, number: u64, url: String) {
         core.native.runtime.spawn(async move {
             let loaded = server.load(url, "text/html,*/*;q=0.8").await;
             handle.post(move |_| {
-                let view = crate::native::core().and_then(|c| c.native.view(id));
-                if let Some(view) = view {
-                    view.with(move |p| p.arrived(number, loaded));
+                let Some(core) = crate::native::core() else {
+                    return;
+                };
+                let Some(view) = core.native.view(id) else {
+                    return;
+                };
+                match loaded {
+                    // The page that asked for it stays.
+                    Some(Loaded {
+                        attachment: Some(named),
+                        url,
+                        body,
+                        ..
+                    }) => {
+                        core.downloads.attached(id, outside(&url), named, body);
+                        view.with(move |p| p.stays(number));
+                    }
+                    loaded => view.with(move |p| p.arrived(number, loaded)),
                 }
             });
         });
