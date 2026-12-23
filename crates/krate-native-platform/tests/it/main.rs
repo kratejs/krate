@@ -408,10 +408,10 @@ impl Test {
 }
 
 /// The time a scenario has. The runners of macOS in CI have no icon service, so
-/// that each program waits a minute or more for its first alert.
+/// that each program waits for its first alert: 20 seconds to over 5 minutes.
 fn limit(scenario: &str) -> Duration {
     let long = cfg!(target_os = "macos") && scenario == "dialogs";
-    Duration::from_secs(if long { 300 } else { 90 })
+    Duration::from_secs(if long { 600 } else { 90 })
 }
 
 const SCENARIOS: &[&str] = &[
