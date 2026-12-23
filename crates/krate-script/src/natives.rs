@@ -486,6 +486,22 @@ fn is_undisplayed(doc: &Doc, id: NodeId) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether neither the element nor one above it is `display: none`. What is
+/// inside one keeps the style and layout it had before.
+fn is_displayed(doc: &Doc, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at {
+        if !is_element(doc, node) {
+            break;
+        }
+        if is_undisplayed(doc, node) {
+            return false;
+        }
+        at = doc.get_node(node).and_then(|n| n.parent);
+    }
+    true
+}
+
 fn has_position(doc: &Doc, id: NodeId, position: Position) -> bool {
     doc.with_computed_style(id, |style| style.clone_position() == position)
         .unwrap_or(false)
@@ -497,15 +513,8 @@ fn can_focus(doc: &Doc, id: NodeId) -> bool {
     if !connected(doc, id) || krate_doc::focusable(doc, id).is_none() {
         return false;
     }
-    let mut at = Some(id);
-    while let Some(node) = at {
-        if !is_element(doc, node) {
-            break;
-        }
-        if is_undisplayed(doc, node) {
-            return false;
-        }
-        at = doc.get_node(node).and_then(|n| n.parent);
+    if !is_displayed(doc, id) {
+        return false;
     }
     doc.resolved_style_value(id, "visibility") != "hidden"
 }
@@ -1617,7 +1626,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.flush();
         let doc = s.doc();
         let id = nid(id);
-        if is_undisplayed(doc, id) || !connected(doc, id) {
+        if !connected(doc, id) || !is_displayed(doc, id) {
             return vec![0.0, 0.0, 0.0, 0.0, -1.0];
         }
         // The offset parent: the nearest positioned ancestor, else the body.

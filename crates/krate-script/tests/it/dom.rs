@@ -976,3 +976,21 @@ fn a_link_with_download_saves_and_blob_urls_answer() {
     );
     assert!(saved[2].0.ends_with("/file.bin"), "{}", saved[2].0);
 }
+
+#[test]
+fn what_an_attribute_hides_from_above_has_no_box() {
+    let root = site(
+        "hidden-above",
+        &[(
+            "index.html",
+            &format!("{DOC}<style>#bar[data-fit='3'] .pills {{ display: none }}</style><div id=bar data-fit=0><div class=pills><button id=b>one</button></div></div>"),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    let seen = "[b.offsetParent === null, b.offsetWidth > 0, b.getBoundingClientRect().width > 0, b.getClientRects().length]";
+    assert_eq!(eval(&mut page, seen), "[false,true,true,1]");
+    eval(&mut page, "bar.dataset.fit = '3', 0");
+    assert_eq!(eval(&mut page, seen), "[true,false,false,0]");
+    eval(&mut page, "bar.dataset.fit = '0', 0");
+    assert_eq!(eval(&mut page, seen), "[false,true,true,1]");
+}
