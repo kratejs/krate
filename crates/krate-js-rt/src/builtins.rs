@@ -2210,7 +2210,7 @@ fn make_table<'g>(cx: Cx<'g>, p: P, args: &[V<'g>]) -> R<'g> {
     let kind = match p {
         P::Map => Kind::Map(RefCell::default()),
         P::Set => Kind::Set(RefCell::default()),
-        _ => Kind::Weak(Box::default()),
+        _ => Kind::Weak(RefCell::default()),
     };
     let o = cx.alloc_new(p, kind)?;
     if !arg(args, 0).nullish() {
@@ -2453,7 +2453,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     );
     cx.add_class(
         ctor!("Promise" 1 |cx, args| {
-            let p = cx.alloc_new(P::Promise, Kind::Promise(Box::default()))?;
+            let p = cx.alloc_new(P::Promise, Kind::Promise(crate::promise::Promise::new()))?;
             let (ok, no) = cx.resolvers(p);
             if cx.call(arg(args, 0), V::Undef, &[ok, no]).is_err() {
                 let e = cx.caught();

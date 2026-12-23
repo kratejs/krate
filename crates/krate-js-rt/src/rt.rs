@@ -899,19 +899,15 @@ impl<'g> Ctx<'g> {
         };
         self.add(f, self.names.prototype, V::Obj(proto), 0);
         self.define(proto, self.names.constructor, V::Obj(f), HIDDEN);
-        if let Some(func) = f.func() {
-            func.extra().home.set(Some(proto));
-        }
         Ok((V::Obj(f), V::Obj(proto)))
     }
 
-    /// A method of a class or literal; `super` in it starts at `home`.
+    /// A method of a class or literal.
     pub fn method(&'g self, home: V<'g>, a: Atom, f: V<'g>, kind: u8) {
         let (V::Obj(home), V::Obj(o)) = (home, f) else {
             return;
         };
         if let Some(func) = o.func() {
-            func.extra().home.set(Some(home));
             if func.info.name.is_empty()
                 && let V::Str(s) = self.atom_value(a)
             {
@@ -931,9 +927,6 @@ impl<'g> Ctx<'g> {
 
     pub fn set_fields(&'g self, class: V<'g>, f: V<'g>) {
         if let (Some(c), Some(f)) = (class.obj().and_then(|c| c.func()), f.obj()) {
-            if let Some(func) = f.func() {
-                func.extra().home.set(c.home());
-            }
             c.extra().fields.set(Some(f));
         }
     }
@@ -1013,7 +1006,6 @@ impl<'g> Ctx<'g> {
     }
 
     /// Calls `f`, which was read as `v.name`.
-    #[inline]
     pub fn invoke(&'g self, f: V<'g>, v: V<'g>, a: Atom, args: &[V<'g>]) -> R<'g> {
         if let V::Obj(Obj {
             kind: Kind::Func(func),

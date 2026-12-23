@@ -24,6 +24,8 @@ doc = ["dom", "dep:krate-doc", "dep:blitz-dom", "dep:url"]
 regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
 # Captured variables inside their function; the style engine has it.
 smallvec = "1"
+# Lists that are one pointer, to keep objects small.
+thin-vec = "0.2"
 # `String.prototype.normalize`.
 unicode-normalization = "0.1"
 # `BigInt`.

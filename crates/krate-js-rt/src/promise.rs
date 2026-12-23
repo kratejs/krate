@@ -5,6 +5,7 @@ use crate::object::{Kind, Obj};
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, Job, P, arg};
 use crate::value::{R, V};
 use std::cell::{Cell, RefCell};
+use thin_vec::ThinVec;
 
 #[derive(Clone, Copy)]
 pub enum State<'g> {
@@ -22,7 +23,7 @@ pub enum Waiter<'g> {
 
 pub struct Promise<'g> {
     pub state: Cell<State<'g>>,
-    waiters: RefCell<Vec<Waiter<'g>>>,
+    waiters: RefCell<ThinVec<Waiter<'g>>>,
     pub handled: Cell<bool>,
 }
 
@@ -83,7 +84,7 @@ fn rejecter<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
 
 impl<'g> Ctx<'g> {
     pub fn promise(&'g self) -> &'g Obj<'g> {
-        self.alloc(P::Promise, Kind::Promise(Box::default()))
+        self.alloc(P::Promise, Kind::Promise(Promise::new()))
     }
 
     pub fn resolvers(&'g self, p: &'g Obj<'g>) -> (V<'g>, V<'g>) {

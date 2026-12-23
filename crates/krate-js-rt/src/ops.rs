@@ -466,7 +466,7 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::Iterator, Kind::Iter(Box::new(RefCell::new(s)))))
+        V::Obj(self.alloc(P::Iterator, Kind::Iter(RefCell::new(s))))
     }
 
     /// Steps an iteration that an async function keeps in the heap.

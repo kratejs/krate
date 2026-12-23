@@ -168,7 +168,7 @@ impl<'g> Ctx<'g> {
             inner: None,
             done: false,
         }));
-        V::Obj(self.alloc(P::Helper, Kind::Iter(Box::new(RefCell::new(state)))))
+        V::Obj(self.alloc(P::Helper, Kind::Iter(RefCell::new(state))))
     }
 
     pub(crate) fn install_iterator(&'g self) {

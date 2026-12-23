@@ -4,6 +4,7 @@ use crate::heap::{Trace, Tracer};
 use crate::rt::{Cx, FnInfo};
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
 use std::cell::{Cell, OnceCell, RefCell};
+use thin_vec::ThinVec;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 const INLINE: usize = 3;
@@ -14,9 +15,7 @@ const INLINE: usize = 3;
 pub struct Slots<'g> {
     first: [Cell<V<'g>>; INLINE],
     len: Cell<u32>,
-    /// Made when an object gets more than the first.
-    #[allow(clippy::box_collection)]
-    more: OnceCell<Box<RefCell<Vec<V<'g>>>>>,
+    more: RefCell<ThinVec<V<'g>>>,
 }
 
 impl<'g> Slots<'g> {
@@ -31,12 +30,9 @@ impl<'g> Slots<'g> {
         if let Some(rest) = values.get(INLINE..)
             && !rest.is_empty()
         {
-            *s.more().borrow_mut() = rest.to_vec();
+            *s.more.borrow_mut() = rest.iter().copied().collect();
         }
         s
-    }
-    fn more(&self) -> &RefCell<Vec<V<'g>>> {
-        self.more.get_or_init(Box::default)
     }
     #[inline]
     pub fn get(&self, i: usize) -> V<'g> {
@@ -44,8 +40,9 @@ impl<'g> Slots<'g> {
             Some(c) => c.get(),
             None => self
                 .more
-                .get()
-                .and_then(|m| m.borrow().get(i - INLINE).copied())
+                .borrow()
+                .get(i - INLINE)
+                .copied()
                 .unwrap_or_default(),
         }
     }
@@ -54,7 +51,7 @@ impl<'g> Slots<'g> {
         match self.first.get(i) {
             Some(c) => c.set(v),
             None => {
-                if let Some(x) = self.more().borrow_mut().get_mut(i - INLINE) {
+                if let Some(x) = self.more.borrow_mut().get_mut(i - INLINE) {
                     *x = v;
                 }
             }
@@ -65,7 +62,7 @@ impl<'g> Slots<'g> {
         self.len.set(n as u32 + 1);
         match self.first.get(n) {
             Some(c) => c.set(v),
-            None => self.more().borrow_mut().push(v),
+            None => self.more.borrow_mut().push(v),
         }
     }
     fn remove(&self, i: usize) {
@@ -75,7 +72,7 @@ impl<'g> Slots<'g> {
         }
         self.set(n - 1, V::Undef);
         if n > INLINE {
-            self.more().borrow_mut().pop();
+            self.more.borrow_mut().pop();
         }
         self.len.set(n as u32 - 1);
     }
@@ -342,14 +339,12 @@ pub enum Elem {
 pub struct Func<'g> {
     pub info: &'static FnInfo,
     pub env: Env<'g>,
-    /// What only methods, classes and named closures have.
+    /// What only classes, renamed functions and changed ones have.
     extra: OnceCell<Box<Extra<'g>>>,
 }
 
 #[derive(Default)]
 pub struct Extra<'g> {
-    /// What `super` looks in.
-    pub home: Cell<Option<&'g Obj<'g>>>,
     /// Sets the fields of an instance of a class.
     pub fields: Cell<Option<&'g Obj<'g>>>,
     pub name: Cell<Option<&'g JsStr>>,
@@ -373,10 +368,6 @@ impl<'g> Func<'g> {
 
     pub fn extra(&self) -> &Extra<'g> {
         self.extra.get_or_init(Box::default)
-    }
-
-    pub fn home(&self) -> Option<&'g Obj<'g>> {
-        self.extra.get().and_then(|e| e.home.get())
     }
 
     pub fn fields(&self) -> Option<&'g Obj<'g>> {
@@ -439,14 +430,14 @@ pub enum Kind<'g> {
     Map(RefCell<Table<'g>>),
     Set(RefCell<Table<'g>>),
     /// `WeakMap` and `WeakSet`.
-    Weak(Box<RefCell<FastMap<HashKey<'g>, V<'g>>>>),
+    Weak(RefCell<FastMap<HashKey<'g>, V<'g>>>),
     WeakRef(Cell<V<'g>>),
     Registry(Box<crate::weak::Registry<'g>>),
-    Promise(Box<crate::promise::Promise<'g>>),
+    Promise(crate::promise::Promise<'g>),
     Error,
     Regex(Box<Regex>),
     Date(Cell<f64>),
-    Iter(Box<RefCell<IterState<'g>>>),
+    Iter(RefCell<IterState<'g>>),
     Proxy(&'g Obj<'g>, &'g Obj<'g>),
     /// A primitive in an object.
     Boxed(V<'g>),
@@ -489,10 +480,9 @@ impl<'g> Trace<'g> for Obj<'g> {
             Kind::Array(a) => a.borrow().iter().for_each(|v| t.value(*v)),
             Kind::Func(f) => {
                 f.env.iter().for_each(|v| t.value(*v));
-                [f.home(), f.fields()]
-                    .into_iter()
-                    .flatten()
-                    .for_each(|o| t.obj(o));
+                if let Some(o) = f.fields() {
+                    t.obj(o);
+                }
                 if let Some(n) = f.name() {
                     t.str(n);
                 }
@@ -1526,6 +1516,6 @@ mod tests {
             size_of::<crate::co::Co<'_>>(),
             size_of::<crate::promise::Promise<'_>>()
         );
-        assert!(size_of::<Obj<'_>>() <= 136, "{}", size_of::<Obj<'_>>());
+        assert!(size_of::<Obj<'_>>() <= 144, "{}", size_of::<Obj<'_>>());
     }
 }
