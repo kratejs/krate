@@ -747,3 +747,20 @@ fn links_resolve_without_a_search_for_base() {
     eval(&mut page, "document.getElementById('b').remove()");
     assert_eq!(eval(&mut page, read), "\"/a/x/y,/a/\"");
 }
+
+#[test]
+fn class_lists_follow_the_attribute() {
+    let root = site("tokens", &[("index.html", &format!("{DOC}<p id=p class='a  b a'></p></body>"))]);
+    let mut page = open(&root, "index.html");
+    let run = "(() => { const p = document.getElementById('p'), l = p.classList, out = [];
+        out.push([...l].join('|'), l.length, l.toggle('b', true), l.toggle('c', false), p.className);
+        p.className = 'x y'; out.push(l.contains('a'), l[1]);
+        const seen = [...l]; l.add('z'); seen.push('own'); out.push(l.value, l.toggle('x'), l.toggle('w'));
+        p.removeAttribute('class'); out.push(l.length, l.item(0));
+        for (const bad of ['', 'a b']) try { l.toggle(bad) } catch (e) { out.push(e.name) }
+        return out.join() })()";
+    assert_eq!(
+        eval(&mut page, &run.replace('\n', " ")),
+        "\"a|b,2,true,false,a  b a,false,y,x y z,false,true,0,,SyntaxError,InvalidCharacterError\""
+    );
+}

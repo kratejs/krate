@@ -767,27 +767,41 @@ class NamedNodeMap {
   }
 }
 
+// The last one that was valid: a loop over elements gives the same to each.
+let lastToken = null;
 class DOMTokenList {
   constructor(owner, attr) {
     this._owner = owner;
     this._attr = attr;
+    this._text = '';
+    this._known = [];
+  }
+  // The tokens, for reading only: pages ask for them far more often than the
+  // attribute changes.
+  _read() {
+    const v = n.attr(this._owner[kId], this._attr) || '';
+    if (v !== this._text) {
+      const out = [];
+      for (const t of v.split(/[\t\n\f\r ]+/)) if (t !== '' && !out.includes(t)) out.push(t);
+      this._text = v;
+      this._known = out;
+    }
+    return this._known;
   }
   _tokens() {
-    const v = n.attr(this._owner[kId], this._attr);
-    if (v === undefined || v === '') return [];
-    const out = [];
-    for (const t of v.split(/[\t\n\f\r ]+/)) if (t !== '' && !out.includes(t)) out.push(t);
-    return out;
+    return this._read().slice();
   }
   _write(tokens) {
     this._owner.setAttribute(this._attr, tokens.join(' '));
   }
   _check(token, method) {
     if (token === '') throw domError('SyntaxError', `Failed to execute '${method}' on 'DOMTokenList': The token provided must not be empty.`);
+    if (token === lastToken) return;
     if (/[\t\n\f\r ]/.test(token)) throw domError('InvalidCharacterError', `Failed to execute '${method}' on 'DOMTokenList': The token provided ('${token}') contains HTML space characters, which are not valid in tokens.`);
+    lastToken = token;
   }
   get length() {
-    return this._tokens().length;
+    return this._read().length;
   }
   get value() {
     return n.attr(this._owner[kId], this._attr) || '';
@@ -796,11 +810,11 @@ class DOMTokenList {
     this._owner.setAttribute(this._attr, String(v));
   }
   item(i) {
-    const t = this._tokens()[i];
+    const t = this._read()[i];
     return t === undefined ? null : t;
   }
   contains(token) {
-    return this._tokens().includes(String(token));
+    return this._read().includes(String(token));
   }
   add(...tokens) {
     const list = this._tokens();
@@ -823,7 +837,7 @@ class DOMTokenList {
   toggle(token, force) {
     token = String(token);
     this._check(token, 'toggle');
-    const list = this._tokens();
+    const list = this._read();
     const has = list.includes(token);
     if (has) {
       if (force === true) return true;
@@ -831,8 +845,7 @@ class DOMTokenList {
       return false;
     }
     if (force === false) return false;
-    list.push(token);
-    this._write(list);
+    this._write([...list, token]);
     return true;
   }
   replace(a, b) {
@@ -873,7 +886,7 @@ class DOMTokenList {
 const tokenListHandler = {
   get(target, p) {
     const i = indexProp(p);
-    if (i >= 0) return target._tokens()[i];
+    if (i >= 0) return target._read()[i];
     const v = Reflect.get(target, p, target);
     return typeof v === 'function' ? v.bind(target) : v;
   },
