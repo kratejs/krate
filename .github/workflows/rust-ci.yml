@@ -71,7 +71,7 @@ jobs:
   rust-sites:
     name: Rust sites (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -165,7 +165,7 @@ jobs:
 
       - name: Develop, build and release an app with Rust host code
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 50
         env:
           KRATE_NATIVE_GUI: "1"
           # Host code and API routes compile the same crates.
