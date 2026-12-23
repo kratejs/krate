@@ -1,0 +1,15 @@
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+path.setAttribute('d', 'M 5 6 L 5 21.78125 C 5 27.78125, 17 27.78125, 17 33.78125 L 17 49.5625');
+svg.appendChild(path);
+document.body.appendChild(svg);
+console.log(path.getTotalLength(), path.getPointAtLength(20).x, path.getPointAtLength(20).y);
+console.log(Math.fround(1.1));
+const img = new Image();
+img.onload = () => console.log('load', img.complete, img.naturalWidth, img.naturalHeight);
+img.onerror = () => console.log('error', img.complete, img.naturalWidth);
+img.src = 'dot.svg';
+console.log(img.complete, img.tagName);
+const none = new window.Image();
+none.addEventListener('error', () => console.log('no picture'));
+none.src = 'missing.png';

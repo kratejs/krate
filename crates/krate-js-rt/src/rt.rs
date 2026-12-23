@@ -1074,10 +1074,22 @@ impl<'g> Ctx<'g> {
         };
         // Modules live as long as the realm.
         let m = self.pools.modules.alloc(m);
-        let id = self.modules.borrow().len();
-        assert!(id < MODULES, "more modules than a page can have");
-        info.id.store(id as u32, Relaxed);
-        self.by_id[id].set(Some(m));
+        // One number for each module in the process: compiled code finds its
+        // module by it in every realm.
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let mut id = info.id.load(Relaxed);
+        if id == 0 {
+            let new = NEXT.fetch_add(1, Relaxed);
+            id = match info.id.compare_exchange(0, new, Relaxed, Relaxed) {
+                Ok(_) => new,
+                Err(taken) => taken,
+            };
+        }
+        assert!(
+            (id as usize) < MODULES,
+            "more modules than the runtime can have"
+        );
+        self.by_id[id as usize].set(Some(m));
         self.modules.borrow_mut().push(m);
         for d in info.deps {
             self.register(d);

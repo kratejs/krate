@@ -365,20 +365,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(g, TARGET);
     cx.add_methods(g, WINDOW);
     add_props(cx, g, WINDOW_PROPS);
-    static IMAGE: FnInfo = FnInfo::new(
-        "Image",
-        |cx, _, _, args| {
-            let id = host(cx).create_element(HTML, "img");
-            for (name, v) in ["width", "height"].iter().zip(args) {
-                let v = cx.to_string(*v)?;
-                host(cx).set_attribute(id, name, &v);
-            }
-            Ok(new_node(cx, id))
-        },
-        2,
-        FnKind::Ctor,
-    );
-    cx.set_global("Image", cx.func(&IMAGE, &[]));
     for n in ["window", "self", "top", "parent"] {
         cx.set_global(n, V::Obj(g));
     }

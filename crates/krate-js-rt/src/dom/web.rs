@@ -154,6 +154,15 @@ static NATIVE: &[FnInfo] = methods! {
         host(cx).navigate(&url, false);
         Ok(V::Undef)
     };
+    "offsets" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(some(cx, host(cx).offsets(id), 4))
+    };
+    "imageInfo" 1 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        let size = host(cx).image_size(&url);
+        Ok(if size.is_empty() { V::Undef } else { numbers(cx, &size) })
+    };
     "report" 1 |cx, _, args| {
         cx.exc.set(arg(args, 0));
         cx.report();

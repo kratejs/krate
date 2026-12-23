@@ -242,6 +242,9 @@ interface! {
         /// a write of `cssText`.
         fn normalize_style(node: Node) -> ();
         fn set_indeterminate(node: Node, on: bool) -> ();
+        /// Width and height of the picture at an address; empty when there is
+        /// none.
+        fn image_size(url: &str) -> Vec<f64>;
     }
 }
 

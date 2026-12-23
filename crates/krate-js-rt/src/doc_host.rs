@@ -711,6 +711,25 @@ impl Host for DocHost {
     fn navigate(&self, url: &str, _: bool) {
         eprintln!("navigate {url}");
     }
+    fn image_size(&self, url: &str) -> Vec<f64> {
+        let page = self.url.borrow();
+        let bytes = url::Url::parse(url)
+            .ok()
+            .filter(|u| u.origin() == page.origin())
+            .and_then(|u| {
+                let path = u.path().trim_start_matches('/').to_string();
+                let ok = !path.split('/').any(|p| p == "..");
+                let root = self.files.as_ref()?;
+                ok.then(|| std::fs::read(root.join(path)).ok()).flatten()
+            });
+        match bytes {
+            Some(b) => {
+                let (w, h) = d::image_size(&b);
+                vec![w.into(), h.into()]
+            }
+            None => Vec::new(),
+        }
+    }
     fn normalize_style(&self, n: Node) {
         self.with(|doc| d::normalize_style(doc, id(n)));
     }

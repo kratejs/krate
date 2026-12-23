@@ -17,6 +17,7 @@ use blitz_traits::events::{
     PointerCoords, PointerDetails,
 };
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
+use krate_doc::dom::image_size;
 use krate_doc::Hooked;
 use rquickjs::function::Opt;
 use rquickjs::{Array, Ctx, Function, IntoJs, Object, Value};
@@ -923,77 +924,6 @@ pub(crate) fn on_event(
         })
         .unwrap_or(0);
     hooked(bits)
-}
-
-/// The pixel size an image file declares, without decoding it. Zero for a
-/// format not known here.
-fn image_size(b: &[u8]) -> (u32, u32) {
-    let be16 = |i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as u32;
-    let le16 = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as u32;
-    let le24 = |i: usize| b[i] as u32 | (b[i + 1] as u32) << 8 | (b[i + 2] as u32) << 16;
-    if b.len() >= 24 && b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return (
-            u32::from_be_bytes([b[16], b[17], b[18], b[19]]),
-            u32::from_be_bytes([b[20], b[21], b[22], b[23]]),
-        );
-    }
-    if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
-        return (le16(6), le16(8));
-    }
-    if b.len() >= 30 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
-        return match &b[12..16] {
-            b"VP8 " => (le16(26) & 0x3fff, le16(28) & 0x3fff),
-            b"VP8L" => {
-                let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
-                ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
-            }
-            b"VP8X" => (le24(24) + 1, le24(27) + 1),
-            _ => (0, 0),
-        };
-    }
-    if b.len() >= 4 && b[0] == 0xff && b[1] == 0xd8 {
-        let mut i = 2;
-        while i + 9 < b.len() {
-            if b[i] != 0xff {
-                i += 1;
-                continue;
-            }
-            let marker = b[i + 1];
-            if (0xc0..=0xcf).contains(&marker) && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
-            {
-                return (be16(i + 7), be16(i + 5));
-            }
-            if marker == 0xff || (0xd0..=0xd9).contains(&marker) {
-                i += 2;
-                continue;
-            }
-            i += 2 + be16(i + 2) as usize;
-        }
-        return (0, 0);
-    }
-    // SVG: the size attributes of the root, else the default object size.
-    let head = String::from_utf8_lossy(&b[..b.len().min(2048)]);
-    if let Some(at) = head.find("<svg") {
-        let tag = &head[at..head[at..].find('>').map(|e| at + e).unwrap_or(head.len())];
-        let attr = |name: &str| -> Option<f32> {
-            let i = tag.find(&format!(" {name}=\""))? + name.len() + 3;
-            let rest = &tag[i..];
-            let value = &rest[..rest.find('"')?];
-            value.trim_end_matches("px").parse().ok()
-        };
-        let view = tag.find(" viewBox=\"").and_then(|i| {
-            let rest = &tag[i + 10..];
-            let parts: Vec<f32> = rest[..rest.find('"')?]
-                .split([' ', ','])
-                .filter_map(|p| p.parse().ok())
-                .collect();
-            (parts.len() == 4).then(|| (parts[2], parts[3]))
-        });
-        let w = attr("width").or(view.map(|v| v.0)).unwrap_or(300.0);
-        let h = attr("height").or(view.map(|v| v.1)).unwrap_or(150.0);
-        return (w.round() as u32, h.round() as u32);
-    }
-    (0, 0)
 }
 
 #[allow(unsafe_code)]

@@ -1285,6 +1285,7 @@ pub fn random() -> f64 {
 }
 static MATH: List = methods! {
     "floor" 1 |cx, _, args| math1(cx, args, f64::floor);
+    "fround" 1 |cx, _, args| math1(cx, args, |n| f64::from(n as f32));
     "ceil" 1 |cx, _, args| math1(cx, args, f64::ceil);
     "round" 1 |cx, _, args| math1(cx, args, |n| if n.fract() == -0.5 { n.ceil() } else { n.round() });
     "trunc" 1 |cx, _, args| math1(cx, args, f64::trunc);

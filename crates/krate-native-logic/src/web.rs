@@ -281,6 +281,34 @@ expose({{ SVGGeometryElement }});
     )
 }
 
+fn image() -> String {
+    let state = passage(DOM, "function stateOf", "class Element extends");
+    let reflect = passage(HTML, "function reflect", "function focusableByDefault");
+    let image = passage(
+        HTML,
+        "// An image a script gives",
+        "class HTMLTemplateElement",
+    );
+    format!(
+        "const define = (name, cls) => n.define(name, cls);
+const kState = Symbol('state');
+{state}\n{reflect}\n{image}
+Object.defineProperty(HTMLImageElement.prototype, 'setAttribute', {{
+  value(name, value) {{ this._setAttr(String(name).toLowerCase(), String(value)); }},
+  writable: true, configurable: true,
+}});
+const Image = function Image(width, height) {{
+  const img = document.createElement('img');
+  if (width !== undefined) img.setAttribute('width', width);
+  if (height !== undefined) img.setAttribute('height', height);
+  return img;
+}};
+Image.prototype = HTMLImageElement.prototype;
+expose({{ Image, HTMLImageElement }});
+"
+    )
+}
+
 /// In the order they have to run.
 pub static PARTS: &[Part] = &[
     Part {
@@ -378,6 +406,17 @@ pub static PARTS: &[Part] = &[
         ],
         needs: &["web_exception", "web_url"],
         body: forms,
+    },
+    Part {
+        name: "web_image",
+        triggers: &[
+            "Image",
+            "naturalWidth",
+            "naturalHeight",
+            "HTMLImageElement",
+        ],
+        needs: &["web_url"],
+        body: image,
     },
     Part {
         name: "web_net",

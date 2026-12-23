@@ -104,3 +104,16 @@ fn boxes_inline_style_classes_and_data() {
 fn the_object_of_an_assignment_comes_first() {
     check("order");
 }
+
+#[test]
+fn paths_are_measured_and_pictures_load() {
+    check("svg");
+}
+
+/// Realms in one program, as windows are, number their modules alike.
+#[test]
+fn pages_with_other_modules_run_side_by_side() {
+    for name in ["net", "forms", "net", "walker", "storage", "forms"] {
+        check(name);
+    }
+}
