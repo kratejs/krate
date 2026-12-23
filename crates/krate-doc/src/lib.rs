@@ -33,7 +33,7 @@ pub use blitz_dom::{
     ScrollBehavior, ScrollLogicalPosition,
 };
 /// The engine's event data, for listeners that need more than `Payload`.
-pub use blitz_traits::events::DomEventData;
+pub use blitz_traits::events::{DomEvent, DomEventData};
 pub use boxes::{json_str, write_json, ElementBox, PROPS};
 pub use edit::{EditCommand, EditState};
 pub use events::{
@@ -233,6 +233,11 @@ impl Doc {
     /// default action. `None` detaches it.
     pub fn set_script_hook(&mut self, hook: Option<ScriptHook>) {
         self.hook = hook;
+    }
+
+    /// The hook that is attached now.
+    pub fn script_hook(&self) -> Option<ScriptHook> {
+        self.hook.clone()
     }
 
     /// What a script engine needs to dispatch events on `inner_mut()`.

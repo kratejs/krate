@@ -80,9 +80,9 @@ what the build rendered shows first, and then the page hydrates.
 ## Compiled page scripts
 
 The renderer can also run page scripts as a library of the app, compiled from
-Rust that `krate native build` writes. It is off unless the config asks for it,
-and no released shell loads such a library yet, so for now it only makes the app
-larger.
+Rust that `krate native build` writes. It is off unless the config asks for it
+and is not ready for apps: compiled pages cannot make requests or call host code
+yet, and many parts of the DOM are missing.
 
 ```ts
 native: {
@@ -101,6 +101,21 @@ on the script engine. With `always` this is the error
 [KR7310](/docs/reference/diagnostics/#kr7310).
 
 `krate native dev` and `test` always use the engine.
+
+### How the renderer uses it
+
+The shell chooses for each document from `app/logic.json`. A page listed as
+compiled runs the code of the library, any other page runs on the script engine,
+and going from one to the other loads a new document. History, `localStorage`,
+`sessionStorage` and cookies are the same for both.
+
+A library that is missing, or that was built for another version of the
+renderer, leaves its pages to the engine, with a line on stderr.
+`KRATE_LOGIC=engine` does the same for every page, to tell a bug of the compiled
+code from any other.
+
+What a test or a tool evaluates in a compiled page (`query`, the test driver)
+runs in an engine that is started for it and runs none of the page's scripts.
 
 ### What it needs
 

@@ -182,10 +182,18 @@ fn a_compiled_page_takes_real_input() {
 
         press(s, w, v, "box");
         text(s, v, "heard", "input:box;change:box;");
+        // And an engine's click, as a test makes it.
+        s.query(v, "document.getElementById('box').click()").expect("a click");
+        text(s, v, "heard", "input:box;change:box;input:box;change:box;");
         press(s, w, v, "text");
         s.key(w, "a", Default::default());
         press(s, w, v, "count");
-        text(s, v, "heard", "input:box;change:box;input:text;change:text;");
+        text(
+            s,
+            v,
+            "heard",
+            "input:box;change:box;input:box;change:box;input:text;change:text;",
+        );
 
         press(s, w, v, "get");
         text(s, v, "out", "7 200 back");

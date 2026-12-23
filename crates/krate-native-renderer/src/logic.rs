@@ -4,14 +4,17 @@
 
 mod host;
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use krate_doc::{BaseDocument, Doc, Event, ListenerId, NodeId, Payload, window_node};
+use krate_doc::{
+    BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook,
+    window_node,
+};
 use krate_logic_abi::{ENTRY, Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
 use krate_native_platform::backend::Renderer;
 use krate_native_proto::route::RouteMatcher;
@@ -452,6 +455,18 @@ impl Scripts {
             if !engine.loaded_only(doc, None, &[]) {
                 return None;
             }
+            // What the user does is for the compiled code and the document alone:
+            // the engine hears only what its own evaluations dispatch.
+            let hook = doc.script_hook().map(|hook| -> ScriptHook {
+                Rc::new(move |event: &DomEvent, doc: &mut BaseDocument, prevented| {
+                    if event.is_trusted() {
+                        Hooked::default()
+                    } else {
+                        hook(event, doc, prevented)
+                    }
+                })
+            });
+            doc.set_script_hook(hook);
             page.idle = Some(engine);
         }
         page.idle.as_mut()
@@ -553,23 +568,18 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
     // What a text control held when it got the focus: it says `change` when it
     // loses it, or at Enter, with another value.
     let held: Rc<RefCell<Option<(NodeId, String)>>> = Rc::default();
-    let busy = Rc::new(Cell::new(false));
     EVENTS
         .iter()
         .map(|name| {
             let (state, logic) = (state.clone(), logic.clone());
-            let (held, busy) = (held.clone(), busy.clone());
+            let held = held.clone();
             doc.listeners().add(
                 window_node(),
                 name,
                 true,
                 move |event: &mut Event<'_>, doc: &mut BaseDocument| {
-                    if busy.replace(true) {
-                        return;
-                    }
                     let (name, target) = (event.name, event.target);
                     if target == window_node() {
-                        busy.set(false);
                         return;
                     }
                     let payload = event.payload();
@@ -590,6 +600,11 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                     if name == "blur" && changed(doc).is_some() {
                         send(doc, "change", false, &data);
                     }
+                    // An engine that clicks a box for a test toggles it before, and
+                    // says `input` and `change` only to itself.
+                    let toggled = name == "click"
+                        && !event.trusted
+                        && matches!(control(doc, target), Some(Control::Toggle));
                     if send(doc, name, event.cancelable, &data) & outcome::PREVENTED != 0 {
                         event.prevent_default();
                     } else if name == "keydown"
@@ -597,6 +612,10 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                         && krate_doc::dom::tag(doc, target) == "input"
                         && changed(doc).is_some()
                     {
+                        send(doc, "change", false, &data);
+                    }
+                    if toggled && !event.default_prevented() {
+                        send(doc, "input", false, &data);
                         send(doc, "change", false, &data);
                     }
                     match name {
@@ -613,7 +632,6 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                         }
                         _ => {}
                     }
-                    busy.set(false);
                 },
             )
         })
