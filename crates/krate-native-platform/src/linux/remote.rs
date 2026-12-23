@@ -25,7 +25,7 @@ use crate::remote::{
     RemoteEvent, Rules, Step, Store, judged,
 };
 use crate::site::SiteData;
-use crate::{Error, Event, Result, ViewEventKind, ViewRef};
+use crate::{Error, Event, Result, ViewRef};
 
 const NAVIGATION: c_int = 0;
 const NEW_WINDOW: c_int = 1;
@@ -660,11 +660,9 @@ unsafe extern "C" fn on_load(widget: Ptr, event: c_int, id: Ptr) {
             return;
         }
         gtk.tell(view.id, RemoteEvent::Loaded { url: url.clone() });
-        gtk.emit(Event::View {
-            view: view.id,
-            kind: ViewEventKind::Navigated,
-            path: url,
-        });
+        if let Ok((w, view)) = gtk.view(view.id) {
+            gtk.navigated(&w, &view);
+        }
     });
 }
 

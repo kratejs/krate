@@ -12,6 +12,7 @@ use krate_native_proto::error::HostResult;
 use krate_native_proto::manifest::{ChromeSpec, OverlaySpec, PointSpec};
 use krate_native_proto::wire::{Payload, write_string};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 use super::desk::{Desk, platform_error};
 use super::{Args, encode, func};
@@ -255,19 +256,33 @@ async fn add_view(desk: Arc<Desk>, ctx: Ctx, mut args: Args) -> HostResult<Paylo
         at,
         remote: None,
     };
-    let added = desk.clone();
-    desk.on_main(move |desktop| {
+    show_view(&desk, claim, window, options).await?;
+    encode(&*id)
+}
+
+/// Opens a view. The app hears of it, and gets its answer, when the pages
+/// beside it have made room.
+pub(super) async fn show_view(
+    desk: &Arc<Desk>,
+    claim: Claim,
+    window: ViewInfo,
+    options: ViewOptions,
+) -> HostResult<()> {
+    let told = desk.clone();
+    desk.ask(move |desktop, answer| {
         let view = desktop.add_view(window.on, options)?;
         claim.open_view(window.window, window.on, view);
-        added.event(&Event::View {
-            view,
-            kind: ViewEventKind::Added,
-            path: desktop.view_path(view)?,
+        let path = desktop.view_path(view).unwrap_or_default();
+        let settled = Box::new(move |()| {
+            told.windows.list(view);
+            let kind = ViewEventKind::Added;
+            told.event(&Event::View { view, kind, path });
+            answer(());
         });
+        desktop.when_settled(window.on, settled);
         Ok(())
     })
-    .await?;
-    encode(&*id)
+    .await
 }
 
 async fn views(desk: Arc<Desk>, _: Ctx, mut args: Args) -> HostResult<Payload> {
@@ -280,7 +295,7 @@ async fn views(desk: Arc<Desk>, _: Ctx, mut args: Args) -> HostResult<Payload> {
     }
     let window: String = args.optional("window")?.unwrap_or_default();
     args.done()?;
-    let mut list = desk.windows.views();
+    let mut list = desk.windows.listed();
     if !window.is_empty() {
         let window = desk.window(&window)?;
         list.retain(|v| v.window == window.id);
@@ -320,9 +335,21 @@ async fn set_layout(desk: Arc<Desk>, _: Ctx, mut args: Args) -> HostResult<Paylo
             .copied()
             .ok_or_else(|| bad(format!("no view {id:?}")))
     })?;
-    let done = desk.app()?.call(move |d| d.set_layout(window.on, layout));
+    let (tx, settled) = oneshot::channel();
+    let done = desk.app()?.call(move |d| {
+        d.set_layout(window.on, layout)?;
+        d.when_settled(
+            window.on,
+            Box::new(move |()| tx.send(()).unwrap_or_default()),
+        );
+        Ok(())
+    });
     match done.await {
-        Ok(Ok(())) => Ok(Payload::null()),
+        Ok(Ok(())) => {
+            // It only fails when the app is quitting.
+            let _ = settled.await;
+            Ok(Payload::null())
+        }
         // What the layout itself has wrong is the caller's.
         Ok(Err(krate_native_platform::Error::Failed(why))) => Err(bad(why)),
         Ok(Err(e)) => Err(platform_error(e)),
@@ -392,7 +419,18 @@ pub fn area(desk: &Arc<Desk>) -> Vec<Registration> {
                 let command = read(&mut args)?;
                 args.done()?;
                 let window = desk.window(&window)?.on;
-                desk.on_main(move |d| d.control(window, command)).await?;
+                // Only these can bring back a layout that changed meanwhile.
+                let shows = matches!(command, WindowCommand::Show | WindowCommand::Focus);
+                desk.ask(move |d, answer| {
+                    d.control(window, command)?;
+                    if shows {
+                        d.when_settled(window, answer);
+                    } else {
+                        answer(());
+                    }
+                    Ok(())
+                })
+                .await?;
                 Ok(Payload::null())
             }
         })
@@ -469,7 +507,12 @@ pub fn area(desk: &Arc<Desk>) -> Vec<Registration> {
                         "view {id:?} is the primary view of its window; close the window instead"
                     )));
                 }
-                desk.on_main(move |d| d.remove_view(view.view)).await?;
+                desk.ask(move |d, answer| {
+                    d.remove_view(view.view)?;
+                    d.when_settled(view.on, answer);
+                    Ok(())
+                })
+                .await?;
                 Ok(Payload::null())
             }
         ),

@@ -21,6 +21,9 @@ pub struct ViewInfo {
     /// It shows a page of the web, which has nothing to ask of the shell.
     #[serde(skip)]
     pub remote: bool,
+    /// The pages beside it have not made room yet, so nobody hears of it.
+    #[serde(skip)]
+    pub coming: bool,
     #[serde(skip)]
     pub view: ViewRef,
     #[serde(skip)]
@@ -102,8 +105,23 @@ impl Windows {
         self.table().views.iter().find(|v| *v.id == *id).cloned()
     }
 
+    /// All views, also those that nobody has heard of.
     pub fn views(&self) -> Vec<ViewInfo> {
         self.table().views.clone()
+    }
+
+    /// The views the app may know.
+    pub fn listed(&self) -> Vec<ViewInfo> {
+        let table = self.table();
+        table.views.iter().filter(|v| !v.coming).cloned().collect()
+    }
+
+    /// The pages have made room for a view.
+    pub fn list(&self, view: ViewRef) {
+        let mut table = self.table();
+        if let Some(v) = table.views.iter_mut().find(|v| v.view == view) {
+            v.coming = false;
+        }
     }
 
     fn remove(&self, gone: impl Fn(&ViewInfo) -> bool) {
@@ -172,7 +190,8 @@ impl Claim {
         self.register(window, on, view, true);
     }
 
-    /// Hands the id to another view of the window `window`.
+    /// Hands the id to another view of the window `window`, which is listed
+    /// after [`Windows::list`].
     pub fn open_view(self, window: Arc<str>, on: WindowRef, view: ViewRef) {
         self.register(window, on, view, false);
     }
@@ -187,6 +206,7 @@ impl Claim {
             window,
             primary,
             remote: self.remote,
+            coming: !primary,
             view,
             on,
         });

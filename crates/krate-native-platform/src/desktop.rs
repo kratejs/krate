@@ -303,6 +303,13 @@ pub trait Desktop {
     fn view_path(&self, view: ViewRef) -> Result<String>;
     /// Rearranges a window. The layout names each of its views once.
     fn set_layout(&self, window: WindowRef, layout: Layout<ViewRef>) -> Result<()>;
+    /// Answers once every page of the app in the window has the size of its
+    /// view, at once when that is so or when the window cannot be seen. A page
+    /// that hangs is left behind after a second. The events of views that come
+    /// and go keep their place among the answers.
+    fn when_settled(&self, _window: WindowRef, answer: Answer<()>) {
+        answer(());
+    }
     /// The layout with the dividers where the user has them.
     fn layout(&self, window: WindowRef) -> Result<Layout<ViewRef>>;
     /// Shows another page. For one of the web `path` is an address that the

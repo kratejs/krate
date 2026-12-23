@@ -213,6 +213,8 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_widget_get_parent(Ptr) -> Ptr;
     fn gtk_widget_get_allocated_width(Ptr) -> c_int;
     fn gtk_widget_get_allocated_height(Ptr) -> c_int;
+    fn gtk_widget_get_preferred_width(Ptr, *mut c_int, *mut c_int);
+    fn gtk_widget_get_preferred_height(Ptr, *mut c_int, *mut c_int);
     fn gtk_widget_grab_focus(Ptr);
     fn gtk_container_remove(Ptr, Ptr);
     fn gtk_container_check_resize(Ptr);

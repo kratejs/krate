@@ -446,6 +446,20 @@ fn pages_manage_windows_and_views() {
             r#""renamed""#,
         ),
         ("await call('krate/window.removeView', 'side')", "null"),
+        // The page has its size as soon as it has the answer.
+        (
+            "await (async () => {
+                const wide = innerWidth, wrong = [];
+                for (let n = 0; n < 20; n++) {
+                    await call('krate/window.addView', '', { id: 'near', size: 0.5 });
+                    if (innerWidth > wide * 0.55) wrong.push(['open', n, innerWidth]);
+                    await call('krate/window.removeView', 'near');
+                    if (innerWidth !== wide) wrong.push(['close', n, innerWidth]);
+                }
+                return wrong;
+            })()",
+            "[]",
+        ),
         (
             "await call('krate/window.close', 'w9')",
             r#""not_found: no window \"w9\"""#,

@@ -151,6 +151,8 @@ pub struct Divider {
     pub path: String,
     pub axis: Axis,
     pub rect: Rect,
+    /// The size of the first half.
+    pub first: i32,
 }
 
 /// A layout in pixels.
@@ -539,6 +541,10 @@ impl<V: Clone + PartialEq + fmt::Display> Layout<V> {
                         path,
                         axis: s.axis,
                         rect,
+                        first: match s.axis {
+                            Axis::Horizontal => first.width,
+                            Axis::Vertical => first.height,
+                        },
                     });
                 }
             }
