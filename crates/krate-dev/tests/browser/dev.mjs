@@ -25,7 +25,14 @@ const pageFile = path.join(root, 'src/pages/index.tsx');
 const page = (name) => `export default function Page() { return <main><h1>${name}</h1></main>; }\n`;
 async function save(file, text) {
   await writeFile(file + '.tmp', text);
-  await rename(file + '.tmp', file);
+  // Windows refuses while the server reads the old file. An editor tries again.
+  for (const end = Date.now() + 60_000; ; await sleep(20)) {
+    try {
+      return await rename(file + '.tmp', file);
+    } catch (e) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || Date.now() > end) throw e;
+    }
+  }
 }
 
 const state = async () => (await fetch(base + '/__krate/state')).json();
