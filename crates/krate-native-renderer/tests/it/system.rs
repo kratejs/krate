@@ -273,3 +273,13 @@ fn a_menu_edits_what_has_the_keyboard() {
         s.hears("ThemeChanged");
     });
 }
+
+/// `--doctor` names the libraries of the window that cannot be loaded.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_library_that_is_not_there_is_named() {
+    let (found, missing) =
+        krate_native_platform::backend::libraries(&["libc.so.6", "libkrate-none.so.9"]);
+    assert_eq!(missing, ["libkrate-none.so.9"]);
+    assert!(found.iter().any(|p| p.contains("libc.so.6")), "{found:?}");
+}

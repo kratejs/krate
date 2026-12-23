@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 use std::io;
 
+use krate_native_proto::libraries;
+
 use super::meta::{Meta, one_line};
 use super::tree::{Entry, Tree, seconds};
 
@@ -25,8 +27,18 @@ fn control(m: &Meta, arch: &str, size: u64) -> String {
     } else {
         format!("Homepage: {homepage}\n")
     };
+    let (depends, recommends) = if m.app.renderer == "native" {
+        let linked = libraries::RENDERER_LINKED.iter().copied();
+        let opened = libraries::RENDERER.iter().map(|l| l.deb);
+        let depends: Vec<&str> = linked.chain(opened).collect();
+        // A file dialog is that of the portal, or of one of the two programs.
+        let dialogs = "Recommends: xdg-desktop-portal | zenity | kdialog\n";
+        (depends.join(", "), dialogs)
+    } else {
+        ("libwebkit2gtk-4.1-0, libgtk-3-0".to_owned(), "")
+    };
     format!(
-        "Package: {}\nVersion: {}\nArchitecture: {arch}\nMaintainer: {}\nInstalled-Size: {}\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0\nSection: utils\nPriority: optional\n{homepage}Description: {}\n{}",
+        "Package: {}\nVersion: {}\nArchitecture: {arch}\nMaintainer: {}\nInstalled-Size: {}\nDepends: {depends}\n{recommends}Section: utils\nPriority: optional\n{homepage}Description: {}\n{}",
         m.slug(),
         m.version.debian(),
         m.maintainer(),

@@ -66,6 +66,22 @@ impl Renderer {
     }
 }
 
+/// What the window opens while it runs has to be there.
+#[cfg(target_os = "linux")]
+fn check_libraries(out: &mut probe::Webview) {
+    use krate_native_proto::libraries::RENDERER;
+    let names: Vec<&str> = RENDERER.iter().map(|l| l.soname).collect();
+    let (found, missing) = krate_native_platform::backend::libraries(&names);
+    out.libraries = found;
+    if !missing.is_empty() {
+        let wanted = RENDERER.iter().filter(|l| missing.iter().any(|m| m == l.soname));
+        let packages: Vec<&str> = wanted.map(|l| l.deb).collect();
+        out.ok = false;
+        out.error = format!("cannot load {}", missing.join(", "));
+        out.hint = format!("on Debian and Ubuntu: apt install {}", packages.join(" "));
+    }
+}
+
 impl Backend for Renderer {
     fn name(&self) -> &'static str {
         NAME
@@ -73,14 +89,17 @@ impl Backend for Renderer {
 
     fn probe(&self) -> probe::Info {
         let display = self.windows.first().map(|w| w.probe());
+        let mut webview = probe::Webview {
+            name: "Krate native renderer".into(),
+            present: true,
+            version: env!("CARGO_PKG_VERSION").into(),
+            ok: true,
+            ..probe::Webview::default()
+        };
+        #[cfg(target_os = "linux")]
+        check_libraries(&mut webview);
         probe::Info {
-            webview: probe::Webview {
-                name: "Krate native renderer".into(),
-                present: true,
-                version: env!("CARGO_PKG_VERSION").into(),
-                ok: true,
-                ..probe::Webview::default()
-            },
+            webview,
             display: display.unwrap_or_default(),
             ..probe::info()
         }

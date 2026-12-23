@@ -15,7 +15,7 @@ use krate_native_proto::manifest::LogicSpec;
 pub use crate::desktop::{Job, Post};
 /// The session bus and the desktop portal, for what a backend has no toolkit for.
 #[cfg(target_os = "linux")]
-pub use crate::linux::{bus, portal};
+pub use crate::linux::{bus, libraries, portal};
 /// Windows, menus, dialogs and the rest of AppKit, for a backend of macOS.
 #[cfg(target_os = "macos")]
 pub use crate::mac::desk as mac;

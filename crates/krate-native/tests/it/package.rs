@@ -33,6 +33,8 @@ pub struct App {
     pub updater: bool,
     /// The app has a Rust host too.
     pub rust: bool,
+    /// The app shows its pages in the native renderer.
+    pub renderer: bool,
     /// A file of the app.
     pub data: Vec<u8>,
 }
@@ -63,6 +65,7 @@ pub fn app() -> App {
         native,
         updater: false,
         rust: false,
+        renderer: false,
         data: Vec::new(),
     }
 }
@@ -77,9 +80,14 @@ impl App {
         let ending = if os == "windows" { ".exe" } else { "" };
         let mut pack = Packer::default();
         let manifest = format!(
-            r#"{{"appId":"com.acme.notes","productName":"Acme & Notes","version":"{}",
+            r#"{{{}"appId":"com.acme.notes","productName":"Acme & Notes","version":"{}",
             "gohost":{{"binary":"gohost/krate-gohost{ending}","sha256":"{}"}},
             "permissions":["notify","net"{}],{}"strictPermissions":true,"media":{{"uses":["camera"]}}}}"#,
+            if self.renderer {
+                r#""renderer":"native","#
+            } else {
+                ""
+            },
             self.native.version,
             sha256(&go(os)),
             if self.updater { ",\"updater\"" } else { "" },
@@ -430,6 +438,47 @@ mod linux {
         check_program(&flat["acme-notes"].1, &flat["host/krate-gohost"].1);
         let update: Vec<_> = done.artifacts.iter().filter(|a| a.update).collect();
         assert_eq!(update.len(), 1);
+    }
+
+    /// What `readelf` and a trace of the loader name, and nothing of WebKit.
+    #[test]
+    fn an_app_of_the_native_renderer_depends_on_what_its_shell_loads() {
+        let mut app = app();
+        app.renderer = true;
+        let (os, arch) = (
+            "linux",
+            std::env::consts::ARCH
+                .replace("x86_64", "amd64")
+                .replace("aarch64", "arm64"),
+        );
+        app.built(os, &arch);
+        let done = app.package(os, &arch, &["deb", "rpm", "flatpak", "snap"]);
+        let data = std::fs::read(made(&done, "deb")).expect("there");
+        let start = data
+            .windows(14)
+            .position(|w| w == b"control.tar.gz")
+            .expect("the control part");
+        let len: usize = std::str::from_utf8(&data[start + 48..start + 58])
+            .expect("a head")
+            .trim()
+            .parse()
+            .expect("a size");
+        let control = text(&untar(&data[start + 60..start + 60 + len]), "control");
+        let depends = "Depends: libc6, libgcc-s1, libfontconfig1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0";
+        assert!(control.lines().any(|l| l == depends), "{control}");
+        assert!(control.contains("Recommends: xdg-desktop-portal | zenity | kdialog\n"));
+        let rpm = std::fs::read(made(&done, "rpm")).expect("there");
+        let has = |name: &str| rpm.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(has("libxkbcommon-x11.so.0()(64bit)\0") && has("libX11.so.6()(64bit)\0"));
+        assert!(!has("webkit2gtk") && !has("gtk3"));
+        let snap = std::fs::read_to_string(made(&done, "snapcraft-yaml")).expect("there");
+        assert!(snap.contains("      - libxkbcommon-x11-0\n"), "{snap}");
+        assert!(!snap.contains("webkit"), "{snap}");
+        let flatpak = std::fs::read_to_string(made(&done, "flatpak-manifest")).expect("there");
+        assert!(flatpak.contains("\"--socket=x11\""), "{flatpak}");
+        for gone in ["wayland", "fallback-x11", "device=dri"] {
+            assert!(!flatpak.contains(gone), "{gone}\n{flatpak}");
+        }
     }
 
     #[cfg(unix)]

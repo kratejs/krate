@@ -45,7 +45,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
-pub use probe::probe;
+pub use probe::{libraries, probe};
 
 use self::ffi::{Api, NULL, Ptr, cstr};
 use self::window::{View, Window};
