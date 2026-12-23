@@ -25,7 +25,8 @@ export function ciWorkflow(pm: PackageManager, options: { test: boolean }): stri
     '',
     'on:',
     '  push:',
-    '    branches: ["**"]',
+    // A pull request runs once, for itself and not for the push to its branch too.
+    '    branches: [main, master]',
     '  pull_request:',
     '',
     'permissions:',

@@ -14,3 +14,8 @@ test('installs from the lockfile and runs the gates in order', () => {
   expect(steps(ciWorkflow('yarn', { test: false }))).toContain('yarn install');
   expect(ciWorkflow('bun', { test: false })).toContain('oven-sh/setup-bun@v2');
 });
+
+test('runs a pull request once', () => {
+  const text = ciWorkflow('npm', { test: false });
+  expect(text).toContain('  push:\n    branches: [main, master]\n  pull_request:\n');
+});
