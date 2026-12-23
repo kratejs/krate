@@ -7,6 +7,7 @@
 
 mod access;
 mod clipboard;
+mod fallback;
 mod files;
 mod inbox;
 mod server;

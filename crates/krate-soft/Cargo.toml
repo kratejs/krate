@@ -140,6 +140,7 @@ krate-native-renderer = { workspace = true, features = ["script"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tempfile = "3"
 x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

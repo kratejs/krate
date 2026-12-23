@@ -1,5 +1,5 @@
-//! The dialog that chooses files: that of the desktop portal. The renderer draws
-//! none of its own.
+//! The dialog that chooses files: that of the desktop portal, and without one
+//! that of `zenity` or `kdialog`. The renderer draws none of its own.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -12,6 +12,8 @@ use krate_native_platform::{Error, Options, Result};
 use tokio::runtime::Handle;
 use zbus::zvariant::Value;
 
+use super::fallback::Program;
+
 const INTERFACE: &str = "org.freedesktop.portal.FileChooser";
 /// The user may take a while.
 const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -20,10 +22,14 @@ pub struct Files {
     runtime: Handle,
     /// Known soon after the start.
     offered: Arc<OnceLock<bool>>,
+    /// Asked when there is no portal, or it fails.
+    other: Option<Program>,
 }
 
 fn missing() -> Error {
-    Error::Unsupported("a file dialog without the desktop portal (xdg-desktop-portal)".into())
+    Error::Unsupported(
+        "a file dialog without the desktop portal (xdg-desktop-portal), zenity or kdialog".into(),
+    )
 }
 
 /// A path as the portal takes it: bytes that end with a zero.
@@ -49,7 +55,7 @@ fn any_case(pattern: &str) -> String {
     out
 }
 
-async fn choose(parent: u64, dialog: FileDialog) -> Result<Chosen> {
+async fn portal_choose(parent: u64, dialog: FileDialog) -> Result<Chosen> {
     let bus = bus::session("a file dialog").await?;
     if !portal::offers(&bus, INTERFACE).await {
         return Err(missing());
@@ -107,6 +113,20 @@ async fn choose(parent: u64, dialog: FileDialog) -> Result<Chosen> {
     Ok(local_paths(&uris.unwrap_or_default().join("\n")))
 }
 
+/// The portal, then the program of a desktop.
+async fn choose(parent: u64, dialog: FileDialog, other: Option<Program>) -> Result<Chosen> {
+    let failed = match portal_choose(parent, dialog.clone()).await {
+        Ok(chosen) => return Ok(chosen),
+        Err(e) => e,
+    };
+    let Some(other) = other else {
+        return Err(failed);
+    };
+    eprintln!("krate: {failed}; asking with {other} instead");
+    let asked = tokio::task::spawn_blocking(move || other.choose(parent, &dialog));
+    asked.await.map_err(|e| Error::failed(e.to_string()))?
+}
+
 impl Files {
     pub fn new(options: &Options) -> Self {
         let offered = Arc::new(OnceLock::new());
@@ -118,25 +138,37 @@ impl Files {
             };
             let _ = known.set(found);
         });
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         Self {
             runtime: options.runtime.clone(),
             offered,
+            other: Program::find(std::env::var_os("PATH"), &desktop),
         }
     }
 
+    /// The error tells the app why it has no file dialog, and the log too.
     pub fn available(&self) -> Result<()> {
         match self.offered.get() {
-            Some(false) => Err(missing()),
+            Some(false) if self.other.is_none() => {
+                let why = missing();
+                eprintln!("krate: {why}");
+                Err(why)
+            }
             _ => Ok(()),
         }
     }
 
     pub fn choose(&self, parent: u64, dialog: FileDialog, answer: Answer<Chosen>) {
+        let other = self.other.clone();
         self.runtime.spawn(async move {
-            match choose(parent, dialog).await {
+            match choose(parent, dialog, other).await {
                 Ok(chosen) => answer(chosen),
-                // Whoever waits hears that there is no answer.
-                Err(e) => eprintln!("krate: {e}"),
+                // Asked before it was known that nothing can ask: whoever waits
+                // hears that nothing was chosen, and the log why.
+                Err(e) => {
+                    eprintln!("krate: {e}");
+                    answer(Chosen::new());
+                }
             }
         });
     }
