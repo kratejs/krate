@@ -96,6 +96,7 @@ Dev flags:
   --port <n>       Port of --browser (default: any free port)
   --debug-host     Start the node, bun and deno host children with --inspect (ports from 9229)
   --debug-go       Run the Go host under Delve (dlv), listening for a debugger
+  --inspector      Read inspector commands from the terminal (type help)
   --debug-addr <a> Where Delve listens (default 127.0.0.1:2345, or a free port when that is taken)
   --debug-config vscode   Write how VS Code attaches to .vscode/launch.json
   --eager, --warm  Build every page at the start, or while idle (default: when a window opens it)

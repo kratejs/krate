@@ -4,6 +4,7 @@
 
 pub mod bundle;
 pub mod debug;
+pub mod inspect;
 pub mod shell;
 
 use std::collections::{BTreeMap, BTreeSet};

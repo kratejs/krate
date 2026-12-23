@@ -13,6 +13,7 @@ use krate_dev::{ConfigSnapshot, DevOptions, Exit};
 use krate_diag::console;
 use krate_native::app::{Build, Develop, Lookup};
 use krate_native::dev::debug::{self, Delve};
+use krate_native::dev::inspect::Inspector;
 use krate_native::dev::shell::{Launch, Shell, Told};
 use krate_native::dev::{Dev, bundle};
 use serde_json::Value;
@@ -57,6 +58,9 @@ pub fn run(cli: &Cli) -> ExitCode {
         Err(e) => return fail("Error", e),
     };
     let session = Arc::new(Session::default());
+    if flags.inspector {
+        inspector(session.clone());
+    }
     let mut first = true;
     let mut logs = None;
     let mut restarted = None;
@@ -165,6 +169,29 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         first = false;
     }
+}
+
+/// Reads the commands of the inspector for as long as the run lasts.
+fn inspector(session: Arc<Session>) {
+    krate_diag::outln!("  {C_GRAY}inspector: type help{C_RESET}");
+    std::thread::spawn(move || {
+        let mut inspector = Inspector::default();
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            // The lock is not held while the page answers.
+            let shell = session
+                .shell
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let said = match shell {
+                Some(shell) => inspector.run(&line, &shell),
+                None => "the app is not running yet".into(),
+            };
+            if !said.is_empty() {
+                krate_diag::outln!("{said}");
+            }
+        }
+    });
 }
 
 /// Builds the app directory and says how the dev server has to run.

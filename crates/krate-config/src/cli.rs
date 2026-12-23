@@ -120,6 +120,8 @@ pub struct NativeFlags {
     pub debug_addr: String,
     pub debug_config: String,
     pub debug_host: bool,
+    /// Commands of the inspector are read from the terminal.
+    pub inspector: bool,
     pub grep: String,
     pub workers: String,
     pub list: bool,
@@ -355,6 +357,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--browser" => flags.native.browser = true,
             "--debug-go" => flags.native.debug_go = true,
             "--debug-host" => flags.native.debug_host = true,
+            "--inspector" => flags.native.inspector = true,
             "--list" => flags.native.list = true,
             "--memory" => flags.native.memory = true,
             "--scriptc" => flags.native.scriptc = true,
