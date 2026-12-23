@@ -8,6 +8,7 @@ change, wired in through `[patch.crates-io]` in the manifest of the workspace.
 | `blitz-dom` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/blitz-dom` | 1c447cb07a60249eeed942f080e6985224ed61ac |
 | `blitz-paint` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/blitz-paint` | 1c447cb07a60249eeed942f080e6985224ed61ac |
 | `stylo_taffy` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/stylo_taffy` | 1c447cb07a60249eeed942f080e6985224ed61ac |
+| `winit` | 0.30.13 | https://github.com/rust-windowing/winit | e9809ef54b18499bb4f2cac945719ecc2a61061b |
 | `stylo` | 0.24.0 | https://github.com/servo/stylo `style` | 32359dc3f17780ee269980cb7a3a7f8597a1dc0e |
 
 The Blitz crates are `MIT OR Apache-2.0` (`stylo_taffy` also offers MPL-2.0; it is used
@@ -660,3 +661,51 @@ cover it.
   for a redraw since the last one. `moves` is the geometry generation without
   the steps of the resolves that `KRATE_DOC_VERIFY_RESOLVE` adds.
 - Upstreamable: no.
+
+### 34. Steps of a wheel are animated
+
+- What: `blitz-dom` `scrolling.rs` (`WheelState`, `scroll_by_wheel`,
+  `resolve_wheel_scroll`), `events/wheel.rs`, `BaseDocument::set_smooth_wheel`.
+- With it on, a turn of a wheel moves the page over a few frames and the next
+  turn moves the end, as in GTK and Chromium. The offset covers the same part of
+  what is left in the same time, on the clock of the frames, not the system's.
+  The first scroller that can go there takes all of a step. Off by default.
+- Repro: test `steps_of_a_wheel_are_animated` (`../krate-doc/tests/it/input.rs`).
+- Upstreamable: yes.
+
+### 35. The rectangle of a scrolled container
+
+- What: `BaseDocument::border_box_geometry`, used by
+  `get_client_bounding_rect` and for the origin of transforms.
+- Why: the walk up the containing blocks started by taking off the scroll
+  offset of the box itself, so `getBoundingClientRect` of a container that was
+  scrolled by 390 pixels was 390 too high.
+- Repro: test `wheel_scrolls_nested_container_then_chains`.
+- Upstreamable: yes.
+
+## winit
+
+`winit` 0.30.13, https://github.com/rust-windowing/winit, commit
+e9809ef54b18499bb4f2cac945719ecc2a61061b, Apache-2.0 (`winit/LICENSE`), without
+its examples and tests. Used by `../krate-soft`.
+
+### W1. The input method is opened late
+
+- What: `platform_impl/linux/x11/ime/mod.rs` (`Ime::later`, `open`), `mod.rs`,
+  `ime/callbacks.rs` (visibility).
+- The event loop starts without an input method, and the first call of
+  `Window::set_ime_allowed`, with either answer, opens it and gives every window
+  its context, by the code that replaces a method that ended. `krate-soft` calls
+  it when a text field gets the focus.
+- Why: opening one took 12 to 14 ms of a start of 81, most of it to read the
+  compose table of the locale. Dead keys come from xkbcommon and work without.
+- Upstreamable: as an option.
+
+### W2. A wheel turned by a program counts once
+
+- What: `platform_impl/linux/x11/event_processor.rs` (`has_scroll_axis`).
+- XTest, which remote desktops and test tools use, sends a press of button 4 or
+  5, and the server adds the motion of the scroll axis. Both were reported, so
+  that each step scrolled twice. The press is left out when the device has the
+  axis.
+- Upstreamable: yes.

@@ -43,6 +43,7 @@ pub enum ImeRequest {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)] // Krate patch: see `Ime::later`
 pub(crate) enum ImeCreationError {
     // Boxed to prevent large error type
     OpenFailure(Box<PotentialInputMethods>),
@@ -54,9 +55,46 @@ pub(crate) struct Ime {
     // The actual meat of this struct is boxed away, since it needs to have a fixed location in
     // memory so we can pass a pointer to it around.
     inner: Box<ImeInner>,
+    // Krate patch: whether the input method was asked for, see `Ime::later`.
+    opened: bool,
+    // Krate patch: the window with the focus, for an input method that is opened under it.
+    focused: Option<ffi::Window>,
 }
 
 impl Ime {
+    /// Krate patch: an input method that is opened by the first window that says whether it takes
+    /// text (`set_ime_allowed`, with either answer). Until then it is as one that was destroyed:
+    /// keys are read without it. Opening one takes over 10 ms, most of it for reading the compose
+    /// table of the locale, and many windows never have a text field.
+    pub fn later(xconn: Arc<XConnection>, event_sender: ImeEventSender) -> Self {
+        let potential_input_methods = PotentialInputMethods::new(&xconn);
+        let mut inner =
+            Box::new(ImeInner::new(Arc::clone(&xconn), potential_input_methods, event_sender));
+        inner.destroy_callback = ffi::XIMCallback {
+            client_data: &mut *inner as *mut ImeInner as _,
+            callback: Some(xim_destroy_callback),
+        };
+        inner.is_destroyed = true;
+        Ime { xconn, inner, opened: false, focused: None }
+    }
+
+    /// Krate patch: opens the input method, and gives every window its context.
+    fn open(&mut self) {
+        self.opened = true;
+        let inner: *mut ImeInner = &mut *self.inner;
+        if let Err(err) = unsafe { replace_im(inner) } {
+            tracing::warn!("Failed to open input method: {err:?}");
+        }
+        // The one the user asked for may start later.
+        if self.inner.is_destroyed || self.inner.is_fallback {
+            let _ = unsafe { set_instantiate_callback(&self.xconn, inner as _) };
+        }
+        if let Some(window) = self.focused {
+            let _ = self.focus(window);
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn new(
         xconn: Arc<XConnection>,
         event_sender: ImeEventSender,
@@ -95,7 +133,7 @@ impl Ime {
                 result?;
             }
             inner.im = Some(input_method);
-            Ok(Ime { xconn, inner })
+            Ok(Ime { xconn, inner, opened: true, focused: None })
         } else {
             Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
         }
@@ -164,6 +202,7 @@ impl Ime {
     }
 
     pub fn focus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        self.focused = Some(window);
         if self.is_destroyed() {
             return Ok(false);
         }
@@ -175,6 +214,7 @@ impl Ime {
     }
 
     pub fn unfocus(&mut self, window: ffi::Window) -> Result<bool, XError> {
+        self.focused = None;
         if self.is_destroyed() {
             return Ok(false);
         }
@@ -195,6 +235,11 @@ impl Ime {
     }
 
     pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool) {
+        // Krate patch
+        if !self.opened {
+            self.open();
+        }
+
         if self.is_destroyed() {
             return;
         }

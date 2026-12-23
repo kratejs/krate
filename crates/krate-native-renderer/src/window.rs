@@ -232,6 +232,9 @@ pub trait OsWindow {
     /// Where the content is on the screen.
     fn origin(&self) -> Option<(i32, i32)>;
     fn set_cursor(&self, icon: CursorIcon);
+    /// A text field of the window got the focus. What only text needs, such as an
+    /// input method, may be made ready now.
+    fn text_input(&self);
     /// Asks for [`WindowEvent::Paint`]. Many of them come to one.
     fn redraw(&self);
     fn present(&self, scene: &Scene);

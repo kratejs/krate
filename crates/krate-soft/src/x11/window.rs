@@ -46,6 +46,7 @@ pub struct SoftWindow {
     lost: Cell<bool>,
     painted: Cell<Option<Instant>>,
     dropped: RefCell<Vec<PathBuf>>,
+    takes_text: Cell<bool>,
 }
 
 /// An image of 8 bits for each color. One of another kind is left out.
@@ -146,6 +147,7 @@ impl SoftWindow {
             lost: Cell::new(true),
             painted: Cell::default(),
             dropped: RefCell::default(),
+            takes_text: Cell::default(),
         })
     }
 
@@ -320,6 +322,14 @@ impl OsWindow for SoftWindow {
 
     fn set_cursor(&self, icon: CursorIcon) {
         self.window.set_cursor(icon);
+    }
+
+    fn text_input(&self) {
+        // The first call opens the input method. What it composes is not shown
+        // yet, so that it is not allowed to: keys come as they are.
+        if !self.takes_text.replace(true) {
+            self.window.set_ime_allowed(false);
+        }
     }
 
     fn redraw(&self) {

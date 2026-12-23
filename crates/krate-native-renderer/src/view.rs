@@ -114,6 +114,11 @@ impl View {
                     w.show_cursor();
                 }
             }
+            Ask::TextInput => {
+                if let Some(w) = window {
+                    w.os.text_input();
+                }
+            }
             Ask::Loaded => core.page_loaded(self.id),
             Ask::Load(number, url) => native::load(self, number, url),
             Ask::Leave(url) => core.navigation_blocked(self.id, url),

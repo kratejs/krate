@@ -78,7 +78,7 @@ pub(crate) unsafe fn set_destroy_callback(
 
 #[derive(Debug)]
 #[allow(clippy::enum_variant_names)]
-enum ReplaceImError {
+pub(crate) enum ReplaceImError {
     // Boxed to prevent large error type
     MethodOpenFailed(#[allow(dead_code)] Box<PotentialInputMethods>),
     ContextCreationFailed(#[allow(dead_code)] ImeContextCreationError),
@@ -88,7 +88,7 @@ enum ReplaceImError {
 // Attempt to replace current IM (which may or may not be presently valid) with a new one. This
 // includes replacing all existing input contexts and free'ing resources as necessary. This only
 // modifies existing state if all operations succeed.
-unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
+pub(crate) unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
     let xconn = unsafe { &(*inner).xconn };
 
     let (new_im, is_fallback) = {

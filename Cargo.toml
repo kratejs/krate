@@ -170,3 +170,4 @@ blitz-dom = { path = "crates/vendor/blitz-dom" }
 blitz-paint = { path = "crates/vendor/blitz-paint" }
 stylo_taffy = { path = "crates/vendor/stylo_taffy" }
 stylo = { path = "crates/vendor/stylo" }
+winit = { path = "crates/vendor/winit" }

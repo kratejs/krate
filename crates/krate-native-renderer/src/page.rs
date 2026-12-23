@@ -35,6 +35,8 @@ pub enum Ask {
     Load(u64, String),
     /// An address outside of the app was asked for.
     Leave(String),
+    /// A text field has the focus.
+    TextInput,
     Close,
     /// The list of a select.
     Select(NodeId),
@@ -496,6 +498,9 @@ impl Page {
             self.ask(Ask::Select(select));
         }
         if let Some((target, x, y)) = effects.context_menu {
+        if effects.ime_enabled == Some(true) {
+            self.ask(Ask::TextInput);
+        }
             self.ask(Ask::Context(target, x, y));
         }
         if let Some(url) = effects.navigate.into_iter().next() {

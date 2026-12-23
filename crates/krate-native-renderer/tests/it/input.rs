@@ -6,7 +6,7 @@ use krate_native_platform::chrome::{ChromeChange, Edge};
 use krate_native_platform::layout::{Layout, Placement};
 use krate_native_renderer::window::WindowEvent;
 
-use crate::paper::play;
+use crate::paper::{Stage, play};
 
 #[test]
 fn a_page_hears_the_pointer_and_the_keys() {
@@ -19,7 +19,10 @@ fn a_page_hears_the_pointer_and_the_keys() {
         s.click(w, button, Button::Main);
         assert_eq!(s.query(v, "el('b').textContent").as_deref(), Ok("\"2\""));
         assert_eq!(s.windows()[0].cursor.get(), CursorIcon::Pointer);
+        let asked = |s: &Stage| s.windows()[0].log.borrow().iter().any(|l| l == "text input");
+        assert!(!asked(s), "no text field had the focus yet");
         s.click(w, s.middle(v, "#i"), Button::Main);
+        assert!(asked(s));
         for key in ["h", "i"] {
             s.key(w, key, 0);
         }

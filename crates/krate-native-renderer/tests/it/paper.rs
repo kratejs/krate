@@ -120,6 +120,9 @@ impl OsWindow for PaperWindow {
     fn set_cursor(&self, icon: CursorIcon) {
         self.cursor.set(icon);
     }
+    fn text_input(&self) {
+        self.log.borrow_mut().push("text input".into());
+    }
     fn redraw(&self) {
         self.redraw.set(true);
     }
