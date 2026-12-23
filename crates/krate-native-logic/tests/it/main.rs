@@ -66,3 +66,5 @@ fn what_is_not_compiled_is_said() {
     let o = rust("export const x = 1n;");
     assert_eq!(o.unsupported.len(), 1);
 }
+
+mod plan;

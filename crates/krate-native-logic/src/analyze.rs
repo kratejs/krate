@@ -61,6 +61,8 @@ pub struct SymData {
     /// The function that is always its value.
     pub direct: Option<Span>,
     pub import: Option<(String, String)>,
+    /// A function declaration, which is made before the module runs.
+    pub hoisted: bool,
     /// Of the module itself, not of a block in it.
     pub root: bool,
 }
@@ -200,6 +202,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 u32::MAX
             };
             self.declare(id.symbol_id(), at);
+            self.sym(id.symbol_id()).hoisted = declared;
             if !declared {
                 // Its own name is a variable made before the closure.
                 self.sym(id.symbol_id()).declared_until = u32::MAX;
@@ -604,7 +607,7 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
     for (id, s) in &a.syms {
         let inner = s.used_in.iter().any(|f| *f != s.owner);
         let store = if s.root {
-            if inner {
+            if inner || s.hoisted {
                 a.vars += 1;
                 Store::Module(a.vars - 1)
             } else {

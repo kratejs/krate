@@ -3,5 +3,7 @@
 
 pub mod analyze;
 pub mod compile;
+pub mod plan;
+pub mod project;
 pub mod site;
 pub mod survey;

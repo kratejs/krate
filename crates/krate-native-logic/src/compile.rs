@@ -1582,6 +1582,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 )
             }
             Expression::ParenthesizedExpression(p) => self.cond(&p.expression),
+            Expression::NumericLiteral(n) => (n.value != 0.0 && !n.value.is_nan()).to_string(),
             _ => {
                 let e = self.expr(e);
                 match e.t {
@@ -1802,6 +1803,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 Argument::SpreadElement(s) => pauses(&s.argument),
                 a => a.as_expression().is_some_and(pauses),
             });
+        // A function called where it is written needs no object.
+        let written = match callee {
+            Expression::FunctionExpression(f) => f.id.is_none(),
+            Expression::ArrowFunctionExpression(_) => true,
+            _ => false,
+        };
+        if written && !c.optional {
+            let f = self.named(callee, "").s;
+            if let Some((f, env)) = f
+                .strip_prefix("cx.func(&F")
+                .and_then(|f| f.strip_suffix(')'))
+                .and_then(|f| f.split_once(", "))
+            {
+                let (f, env) = (f.to_string(), env.to_string());
+                let (pre, a) = self.args(&c.arguments);
+                let q = self.q(&format!("f{f}(cx, {env}, V::Undef, {a})"));
+                return Self::with(pre, ex(q, Ty::Val));
+            }
+        }
         let out = match callee {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {

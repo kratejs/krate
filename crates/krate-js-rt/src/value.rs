@@ -198,6 +198,7 @@ impl Builder {
 }
 
 impl<'g> V<'g> {
+    #[inline]
     pub fn truthy(self) -> bool {
         match self {
             V::Undef | V::Null | V::Empty | V::Cell(_) => false,
@@ -227,6 +228,7 @@ impl<'g> V<'g> {
         }
     }
 
+    #[inline]
     pub fn strict_eq(self, other: V<'g>) -> bool {
         match (self, other) {
             (V::Num(a), V::Num(b)) => a == b,

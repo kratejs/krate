@@ -1,7 +1,7 @@
 //! The realm: names, prototypes, calls, errors and modules.
 
 use crate::heap::{Pools, Tracer};
-use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots, W};
+use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots};
 use crate::value::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
@@ -82,6 +82,9 @@ pub enum P {
     Host(crate::dom::H),
 }
 const BUILTINS: usize = 23;
+/// Powers of two, so that a masked number needs no check.
+const PROTOS: usize = 64;
+const MODULES: usize = 1024;
 
 impl P {
     pub fn at(self) -> usize {
@@ -242,8 +245,9 @@ pub struct Ctx<'g> {
     pub epoch: Cell<u32>,
     /// Shape, name, where, epoch: one cache for all places.
     pub(crate) shared: Box<[Cell<(u32, u32, u32, u32)>]>,
-    protos: RefCell<Vec<&'g Obj<'g>>>,
-    roots: RefCell<Vec<Option<&'g Shape<'g>>>>,
+    /// By `P::at`, which is below `PROTOS`.
+    protos: Box<[Cell<Option<&'g Obj<'g>>>; PROTOS]>,
+    roots: Box<[Cell<Option<&'g Shape<'g>>>; PROTOS]>,
     by_proto: RefCell<FastMap<usize, &'g Shape<'g>>>,
     none: OnceCell<&'g Shape<'g>>,
     atoms: RefCell<Vec<(Option<&'g JsStr>, u32)>>,
@@ -259,6 +263,8 @@ pub struct Ctx<'g> {
     pub exc: Cell<V<'g>>,
     global: Cell<Option<&'g Obj<'g>>>,
     pub modules: RefCell<Vec<&'g Module<'g>>>,
+    /// The same by number, for compiled functions.
+    by_id: Box<[Cell<Option<&'g Module<'g>>>; MODULES]>,
     pub jobs: RefCell<VecDeque<Job<'g>>>,
     pub rejected: RefCell<Vec<&'g Obj<'g>>>,
     pub console: RefCell<Vec<String>>,
@@ -296,8 +302,8 @@ impl<'g> Ctx<'g> {
             },
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
-            protos: RefCell::default(),
-            roots: RefCell::default(),
+            protos: Box::new([const { Cell::new(None) }; PROTOS]),
+            roots: Box::new([const { Cell::new(None) }; PROTOS]),
             by_proto: RefCell::default(),
             none: OnceCell::new(),
             atoms: RefCell::default(),
@@ -320,6 +326,7 @@ impl<'g> Ctx<'g> {
             exc: Cell::default(),
             global: Cell::new(None),
             modules: RefCell::default(),
+            by_id: Box::new([const { Cell::new(None) }; MODULES]),
             jobs: RefCell::default(),
             rejected: RefCell::default(),
             console: RefCell::default(),
@@ -332,21 +339,21 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn init(&'g self) {
-        let object = self
-            .pools
-            .objs
-            .alloc(Obj::new(self.no_proto(), Slots::new(), Kind::Plain));
+        let object =
+            self.pools
+                .objs
+                .alloc(Obj::new(self.no_proto(), Slots::default(), Kind::Plain));
         object.is_proto.set(true);
         #[cfg(feature = "dom")]
         let count = BUILTINS + crate::dom::H::COUNT;
         #[cfg(not(feature = "dom"))]
         let count = BUILTINS;
-        self.protos.borrow_mut().push(object);
-        self.roots.borrow_mut().resize(count, None);
-        for _ in 1..count {
+        assert!(count <= PROTOS);
+        self.protos[0].set(Some(object));
+        for slot in &self.protos[1..count] {
             let p = self.alloc_with(object, Kind::Plain);
             p.is_proto.set(true);
-            self.protos.borrow_mut().push(p);
+            slot.set(Some(p));
         }
         let global = self.object();
         self.global.set(Some(global));
@@ -362,11 +369,13 @@ impl<'g> Ctx<'g> {
     // Roots and collection.
 
     pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
-        self.protos.borrow().iter().for_each(|o| t.obj(o));
-        self.roots
-            .borrow()
+        self.protos
             .iter()
-            .flatten()
+            .filter_map(Cell::get)
+            .for_each(|o| t.obj(o));
+        self.roots
+            .iter()
+            .filter_map(Cell::get)
             .for_each(|s| t.shape(s));
         if let Some(s) = self.none.get() {
             t.shape(s);
@@ -615,28 +624,33 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn proto(&self, p: P) -> &'g Obj<'g> {
-        self.protos.borrow()[p.at()]
+        match self.protos[p.at() & (PROTOS - 1)].get() {
+            Some(o) => o,
+            None => unreachable!("prototypes are made first"),
+        }
     }
 
     pub fn alloc(&'g self, p: impl Into<Option<P>>, kind: Kind<'g>) -> &'g Obj<'g> {
         let shape = match p.into() {
             None => self.no_proto(),
             Some(p) => {
-                let known = self.roots.borrow()[p.at()];
+                let known = self.roots[p.at() & (PROTOS - 1)].get();
                 known.unwrap_or_else(|| {
                     let s = self.root_of(Some(self.proto(p)));
-                    self.roots.borrow_mut()[p.at()] = Some(s);
+                    self.roots[p.at() & (PROTOS - 1)].set(Some(s));
                     s
                 })
             }
         };
-        self.pools.objs.alloc(Obj::new(shape, Slots::new(), kind))
+        self.pools
+            .objs
+            .alloc(Obj::new(shape, Slots::default(), kind))
     }
 
     pub fn alloc_with(&'g self, proto: &'g Obj<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
         self.pools
             .objs
-            .alloc(Obj::new(self.root_of(Some(proto)), Slots::new(), kind))
+            .alloc(Obj::new(self.root_of(Some(proto)), Slots::default(), kind))
     }
 
     /// The object a constructor makes: of `new.target` when a class extends it.
@@ -1051,7 +1065,10 @@ impl<'g> Ctx<'g> {
         };
         // Modules live as long as the realm.
         let m = self.pools.modules.alloc(m);
-        info.id.store(self.modules.borrow().len() as u32, Relaxed);
+        let id = self.modules.borrow().len();
+        assert!(id < MODULES, "more modules than a page can have");
+        info.id.store(id as u32, Relaxed);
+        self.by_id[id].set(Some(m));
         self.modules.borrow_mut().push(m);
         for d in info.deps {
             self.register(d);
@@ -1060,7 +1077,10 @@ impl<'g> Ctx<'g> {
 
     #[inline]
     pub fn module(&self, info: &'static ModInfo) -> &'g Module<'g> {
-        self.modules.borrow()[info.id.load(Relaxed) as usize]
+        match self.by_id[info.id.load(Relaxed) as usize & (MODULES - 1)].get() {
+            Some(m) => m,
+            None => unregistered(),
+        }
     }
 
     /// Runs a module after those it imports, once.
@@ -1117,10 +1137,30 @@ pub fn cell<'g>(v: V<'g>) -> &'g VarCell<'g> {
     }
 }
 #[cold]
+fn unregistered() -> ! {
+    // `run_module` registers a module before anything in it runs.
+    unreachable!("module not registered")
+}
+
+#[cold]
 fn not_a_cell() -> ! {
     // The generator pairs captures with uses.
     unreachable!("captured value without a cell")
 }
 
-#[allow(unused)]
-const FLAGS: u8 = W;
+/// Without a document there is nothing to load from.
+#[cfg(not(feature = "dom"))]
+impl<'g> Ctx<'g> {
+    pub fn import(&'g self, _: V<'g>) -> R<'g> {
+        let p = self.promise();
+        let e = self.error(P::TypeError, "Failed to fetch dynamically imported module");
+        self.settle(p, crate::promise::State::Failed(e));
+        Ok(V::Obj(p))
+    }
+
+    pub fn import_meta(&'g self, url: &Lit) -> V<'g> {
+        let o = self.object();
+        self.define(o, self.atom("url"), self.lit(url), DEFAULT);
+        V::Obj(o)
+    }
+}

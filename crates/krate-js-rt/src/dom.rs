@@ -1,4 +1,4 @@
-//! DOM objects in Rust over a `krate-doc` document.
+//! DOM objects in Rust over the document of a [`Host`].
 //!
 //! A node has one object at a time, made when a script first meets it. It
 //! stays while the node is in the document or anything refers to a node of
@@ -13,8 +13,7 @@ use crate::heap::Tracer;
 use crate::object::{C, E, IterState, Kind, Obj};
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, ModInfo, P, arg};
 use crate::value::*;
-use blitz_dom::{BaseDocument, NodeData, NodeId};
-use krate_doc::{Doc, dom as d};
+use krate_logic_abi::{Host, Node as NodeId, inserted};
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -58,7 +57,8 @@ pub enum HostKind<'g> {
     Style(NodeId),
     ClassList(NodeId),
     Event(Box<EventData<'g>>),
-    Url(RefCell<url::Url>),
+    /// The parts of an address, as `Host::parse_url` gives them.
+    Url(RefCell<Vec<String>>),
     Params(RefCell<Vec<(String, String)>>),
     /// Aborted, and why.
     Signal(Cell<bool>, Cell<V<'g>>),
@@ -125,7 +125,7 @@ struct Timer<'g> {
 }
 
 pub struct Dom<'g> {
-    pub doc: RefCell<Doc>,
+    pub host: Box<dyn Host>,
     wrappers: RefCell<FastMap<NodeId, &'g Obj<'g>>>,
     listeners: RefCell<FastMap<Who, Vec<Listener<'g>>>>,
     /// Objects other than nodes that listen, with their marks.
@@ -139,9 +139,7 @@ pub struct Dom<'g> {
     tasks: RefCell<std::collections::VecDeque<(V<'g>, V<'g>, Vec<V<'g>>)>>,
     next: Cell<u32>,
     event: Cell<V<'g>>,
-    started: std::time::Instant,
     pub known: RefCell<Vec<&'static ModInfo>>,
-    pub url: RefCell<url::Url>,
     state: Cell<V<'g>>,
     ready: Cell<&'static str>,
     /// The names of the handler properties of events.
@@ -151,14 +149,13 @@ pub struct Dom<'g> {
 impl<'g> Dom<'g> {
     pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
         self.seen.borrow_mut().clear();
-        let doc = self.doc.borrow();
         for (id, o) in self.wrappers.borrow().iter() {
-            if d::connected(doc.inner(), *id) {
+            if self.host.is_connected(*id) {
                 t.obj(o);
             }
         }
         for (who, list) in self.listeners.borrow().iter() {
-            if matches!(who, Who::Node(id) if d::connected(doc.inner(), *id)) {
+            if matches!(who, Who::Node(id) if self.host.is_connected(*id)) {
                 list.iter().for_each(|l| t.value(l.f));
             }
         }
@@ -182,17 +179,12 @@ impl<'g> Dom<'g> {
         let mut any = false;
         let wrappers = self.wrappers.borrow();
         let listeners = self.listeners.borrow();
-        let doc = self.doc.borrow();
-        let doc = doc.inner();
         let mut seen = self.seen.borrow_mut();
         for (id, o) in wrappers.iter() {
-            if !o.mark.get() || d::connected(doc, *id) {
+            if !o.mark.get() || self.host.is_connected(*id) {
                 continue;
             }
-            let mut root = *id;
-            while let Some(p) = d::parent(doc, root) {
-                root = p;
-            }
+            let root = self.host.ancestors(*id).last().copied().unwrap_or(*id);
             if !seen.insert(root) {
                 continue;
             }
@@ -205,10 +197,8 @@ impl<'g> Dom<'g> {
                 if let Some(l) = listeners.get(&Who::Node(id)) {
                     l.iter().for_each(|l| t.value(l.f));
                 }
-                if let Some(n) = doc.get_node(id) {
-                    stack.extend(n.children.iter().copied());
-                    stack.extend(d::template_contents(doc, id));
-                }
+                stack.extend(self.host.children(id));
+                stack.extend(self.host.template_contents(id));
             }
         }
         for (at, o) in self.targets.borrow().iter() {
@@ -226,23 +216,21 @@ impl<'g> Dom<'g> {
 
     pub(crate) fn sweep(&self) {
         let seen = self.seen.borrow();
-        let mut doc = self.doc.borrow_mut();
         self.detached.borrow_mut().retain(|id| {
-            let doc = doc.inner_mut();
-            if doc.get_node(*id).is_none() || d::parent(doc, *id).is_some() {
+            if self.host.node_type(*id) == 0 || self.host.parent(*id).is_some() {
                 return false;
             }
             if seen.contains(id) {
                 return true;
             }
-            doc.mutate().remove_and_drop_node(*id);
+            self.host.drop_tree(*id);
             false
         });
         self.wrappers.borrow_mut().retain(|_, o| o.mark.get());
         self.targets.borrow_mut().retain(|_, o| o.mark.get());
         let targets = self.targets.borrow();
         self.listeners.borrow_mut().retain(|w, _| match w {
-            Who::Node(id) => doc.inner().get_node(*id).is_some(),
+            Who::Node(id) => self.host.node_type(*id) != 0,
             Who::Object(at) => targets.contains_key(at),
         });
     }
@@ -253,7 +241,7 @@ impl<'g> Dom<'g> {
     }
 
     pub fn time(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.host.now()
     }
 }
 
@@ -265,28 +253,28 @@ fn dom<'g>(cx: Cx<'g>) -> &'g Dom<'g> {
     }
 }
 
-/// Runs `f` with the document. Scripts never run inside.
-fn with<R>(cx: Cx<'_>, f: impl FnOnce(&mut BaseDocument) -> R) -> R {
-    f(dom(cx).doc.borrow_mut().inner_mut())
+/// The document and what is around it. It never runs scripts.
+fn host<'g>(cx: Cx<'g>) -> &'g dyn Host {
+    &*dom(cx).host
 }
+
+const HTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
 
 pub fn node<'g>(cx: Cx<'g>, id: NodeId) -> V<'g> {
     let dm = dom(cx);
     if let Some(o) = dm.wrappers.borrow().get(&id) {
         return V::Obj(o);
     }
-    let h = with(cx, |doc| match doc.get_node(id).map(|n| &n.data) {
-        Some(NodeData::Text(_)) => H::Text,
-        Some(NodeData::Comment { .. }) => H::Comment,
-        Some(NodeData::Document(_)) => H::Document,
-        Some(NodeData::Element(e) | NodeData::AnonymousBlock(e)) => match &*e.name.local {
-            krate_doc::parse::FRAGMENT => H::Fragment,
-            krate_doc::parse::DOCUMENT => H::Document,
-            _ if &*e.name.ns == "http://www.w3.org/2000/svg" => H::SvgElement,
-            _ => H::HtmlElement,
-        },
-        None => H::Node,
-    });
+    let h = match host(cx).node_type(id) {
+        1 if host(cx).namespace(id) == SVG => H::SvgElement,
+        1 => H::HtmlElement,
+        3 => H::Text,
+        8 => H::Comment,
+        9 => H::Document,
+        11 => H::Fragment,
+        _ => H::Node,
+    };
     let o = cx.alloc(P::Host(h), Kind::Host(HostKind::Node(id)));
     dm.wrappers.borrow_mut().insert(id, o);
     V::Obj(o)
@@ -311,70 +299,6 @@ fn list<'g>(cx: Cx<'g>, ids: Vec<NodeId>) -> V<'g> {
     V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::List(l))))
 }
 
-/// The engine keeps the label of an input as a child; scripts see none.
-fn kids(doc: &BaseDocument, id: NodeId) -> &[NodeId] {
-    match doc.get_node(id) {
-        Some(n) if n.element_data().is_some_and(|e| &*e.name.local == "input") => &[],
-        Some(n) => &n.children,
-        None => &[],
-    }
-}
-
-fn sibling(doc: &BaseDocument, id: NodeId, by: isize, elements: bool) -> Option<NodeId> {
-    let list = kids(doc, d::parent(doc, id)?);
-    let mut i = list.iter().position(|c| *c == id)? as isize + by;
-    loop {
-        let c = *list.get(usize::try_from(i).ok()?)?;
-        if !elements || d::is_element(doc, c) {
-            return Some(c);
-        }
-        i += by;
-    }
-}
-
-fn text_of(doc: &BaseDocument, id: NodeId, out: &mut String) {
-    for c in kids(doc, id) {
-        match doc.get_node(*c).map(|n| &n.data) {
-            Some(NodeData::Text(t)) => out.push_str(&t.content),
-            Some(NodeData::Element(_)) => text_of(doc, *c, out),
-            _ => {}
-        }
-    }
-}
-
-fn data(doc: &BaseDocument, id: NodeId) -> Option<String> {
-    match doc.get_node(id).map(|n| &n.data)? {
-        NodeData::Text(t) => Some(t.content.to_string()),
-        NodeData::Comment { contents } => Some(contents.to_string()),
-        _ => None,
-    }
-}
-
-fn node_type(doc: &BaseDocument, id: NodeId) -> f64 {
-    match doc.get_node(id).map(|n| &n.data) {
-        Some(NodeData::Text(_)) => 3.0,
-        Some(NodeData::Comment { .. }) => 8.0,
-        Some(NodeData::Document(_)) => 9.0,
-        Some(NodeData::Element(e) | NodeData::AnonymousBlock(e)) => match &*e.name.local {
-            krate_doc::parse::FRAGMENT => 11.0,
-            krate_doc::parse::DOCUMENT => 9.0,
-            _ => 1.0,
-        },
-        None => 0.0,
-    }
-}
-
-fn contains(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
-    let mut at = Some(b);
-    while let Some(id) = at {
-        if id == a {
-            return true;
-        }
-        at = d::parent(doc, id);
-    }
-    false
-}
-
 fn error<'g, T>(cx: Cx<'g>, name: &str, message: &str) -> R<'g, T> {
     let e = cx.error(P::Error, message);
     if let V::Obj(o) = e {
@@ -385,61 +309,30 @@ fn error<'g, T>(cx: Cx<'g>, name: &str, message: &str) -> R<'g, T> {
 
 /// Takes a node out of its tree. The tree it was may be garbage then.
 fn detach(cx: Cx<'_>, id: NodeId) {
-    if with(cx, |doc| {
-        let has = d::parent(doc, id).is_some();
-        if has {
-            doc.mutate().remove_node(id);
-        }
-        has
-    }) {
+    if host(cx).remove(id) {
         dom(cx).detached.borrow_mut().insert(id);
     }
 }
 
 fn insert<'g>(cx: Cx<'g>, parent: NodeId, v: V<'g>, before: V<'g>) -> R<'g> {
     let id = id_of(cx, v)?;
-    let mut anchor = if before.nullish() {
+    let anchor = if before.nullish() {
         None
     } else {
         Some(id_of(cx, before)?)
     };
-    let done = with(cx, |doc| {
-        if contains(doc, id, parent) {
-            return Err("The new child element contains the parent.");
-        }
-        if anchor.is_some_and(|a| d::parent(doc, a) != Some(parent)) {
-            return Err(
-                "The node before which the new node is to be inserted is not a child of this node.",
-            );
-        }
-        if anchor == Some(id) {
-            anchor = sibling(doc, id, 1, false);
-        }
-        let nodes: Vec<NodeId> = if node_type(doc, id) == 11.0 {
-            // Taken at once: one by one, each looks for its place.
-            doc.get_node_mut(id)
-                .map(|n| n.children.drain(..).collect())
-                .unwrap_or_default()
-        } else {
-            vec![id]
-        };
-        if nodes.is_empty() {
-            return Ok(());
-        }
-        let mut m = doc.mutate();
-        match anchor {
-            Some(a) => m.insert_nodes_before(a, &nodes),
-            None => m.append_children(parent, &nodes),
-        }
-        Ok(())
-    });
-    match done {
-        Ok(()) => {
+    let why = match host(cx).insert(parent, id, anchor) {
+        inserted::DONE => {
             dom(cx).detached.borrow_mut().remove(&id);
-            Ok(v)
+            return Ok(v);
         }
-        Err(e) => error(cx, "HierarchyRequestError", e),
-    }
+        inserted::CYCLE => "The new child element contains the parent.",
+        inserted::NO_CHILD => {
+            "The node before which the new node is to be inserted is not a child of this node."
+        }
+        _ => "This node type does not support this method.",
+    };
+    error(cx, "HierarchyRequestError", why)
 }
 
 /// `append`, `before` and the like take text as well as nodes.
@@ -458,12 +351,11 @@ fn new_node<'g>(cx: Cx<'g>, id: NodeId) -> V<'g> {
 }
 
 fn new_text<'g>(cx: Cx<'g>, s: &str) -> V<'g> {
-    let id = with(cx, |doc| doc.mutate().create_text_node(s));
-    new_node(cx, id)
+    new_node(cx, host(cx).create_text(s))
 }
 
 fn remove_kids(cx: Cx<'_>, id: NodeId) {
-    for c in with(cx, |doc| kids(doc, id).to_vec()) {
+    for c in host(cx).children(id) {
         detach(cx, c);
     }
 }
@@ -474,29 +366,12 @@ fn set_text<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g> {
     } else {
         cx.to_string(v)?
     };
-    let done = with(cx, |doc| {
-        if data(doc, id).is_some() {
-            doc.mutate().set_node_text(id, &s);
-            return true;
-        }
-        // One text child is the common case.
-        if let [only] = *kids(doc, id) {
-            if d::is_text(doc, only) && !s.is_empty() {
-                doc.mutate().set_node_text(only, &s);
-                return true;
-            }
-        }
-        false
-    });
-    if !done {
+    let host = host(cx);
+    if matches!(host.node_type(id), 3 | 8) {
+        host.set_data(id, &s);
+    } else if !host.set_text(id, &s) {
         remove_kids(cx, id);
-        if !s.is_empty() {
-            with(cx, |doc| {
-                let mut m = doc.mutate();
-                let t = m.create_text_node(&s);
-                m.append_children(id, &[t]);
-            });
-        }
+        host.set_text(id, &s);
     }
     Ok(V::Undef)
 }
@@ -507,23 +382,7 @@ fn str_or_null<'g>(cx: Cx<'g>, s: Option<String>) -> V<'g> {
 
 fn selected<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
     let (id, s) = (id_of(cx, this)?, cx.to_string(arg(args, 0))?);
-    let found = with(cx, |doc| {
-        let whole = matches!(
-            doc.get_node(id).map(|n| &n.data),
-            Some(NodeData::Document(_))
-        );
-        let scope = if whole { doc.root_node().id } else { id };
-        if all {
-            doc.query_selector_all_in(scope, &s)
-                .ok()
-                .map(|l| l.into_vec())
-        } else {
-            doc.query_selector_in(scope, &s)
-                .ok()
-                .map(|l| l.into_iter().collect())
-        }
-    });
-    match found {
+    match host(cx).query(id, &s, u32::from(!all)) {
         None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
         Some(l) if all => Ok(list(cx, l)),
         Some(l) => Ok(maybe(cx, l.first().copied())),
@@ -531,7 +390,7 @@ fn selected<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
 }
 
 fn flush(cx: Cx<'_>) {
-    dom(cx).doc.borrow_mut().resolve();
+    host(cx).flush();
 }
 
 // Events.
@@ -670,7 +529,7 @@ fn invoke<'g>(cx: Cx<'g>, w: Who, ev: V<'g>, e: &EventData<'g>, phase: u8) {
             .wrappers
             .borrow()
             .get(&id)
-            .is_some_and(|o| !o.slots.borrow().is_empty()),
+            .is_some_and(|o| !o.slots.is_empty()),
     };
     let mut run: SmallVec<[Listener<'g>; 2]> = SmallVec::new();
     if let Some(l) = dm.listeners.borrow().get(&w) {
@@ -748,16 +607,12 @@ pub fn dispatch<'g>(cx: Cx<'g>, target: V<'g>, ev: V<'g>) -> R<'g, bool> {
     let mut path: SmallVec<[Who; 16]> = SmallVec::new();
     path.push(who(cx, target));
     if let Who::Node(id) = path[0] {
-        with(cx, |doc| {
-            let mut at = id;
-            while let Some(p) = d::parent(doc, at) {
-                path.push(Who::Node(p));
-                at = p;
-            }
-            if at == doc.root_node().id && e.kind.get() != cx.atom("load") {
-                path.push(Who::Object(std::ptr::from_ref(cx.global()) as usize));
-            }
-        });
+        let up = host(cx).ancestors(id);
+        let whole = up.last().copied().unwrap_or(id) == host(cx).document();
+        path.extend(up.into_iter().map(Who::Node));
+        if whole && e.kind.get() != cx.atom("load") {
+            path.push(Who::Object(std::ptr::from_ref(cx.global()) as usize));
+        }
     }
     e.target.set(target);
     e.stop.set(0);
@@ -787,19 +642,96 @@ pub fn fire<'g>(cx: Cx<'g>, target: V<'g>, h: H, name: &str, bubbles: bool) -> R
     dispatch(cx, target, ev)
 }
 
+impl<'g> Ctx<'g> {
+    /// An event of the user, as `Logic::event` gets it. Answers with the bits
+    /// of `krate_logic_abi::outcome`.
+    pub fn user_event(
+        &'g self,
+        kind: &str,
+        target: NodeId,
+        cancelable: bool,
+        data: &[f64],
+        text: &str,
+    ) -> u32 {
+        let init = self.object();
+        let set = |n: &str, v: V<'g>| self.define(init, self.atom(n), v, 7);
+        for (n, v) in [
+            "clientX",
+            "clientY",
+            "button",
+            "buttons",
+            "krateMods",
+            "detail",
+            "deltaX",
+            "deltaY",
+        ]
+        .iter()
+        .zip(data)
+        {
+            set(n, V::Num(*v));
+        }
+        let mods = data.get(4).copied().unwrap_or(0.0) as u32;
+        for (i, n) in ["altKey", "ctrlKey", "shiftKey", "metaKey"]
+            .iter()
+            .enumerate()
+        {
+            set(n, V::Bool(mods >> i & 1 != 0));
+        }
+        if !text.is_empty() {
+            set(
+                if kind.starts_with("key") {
+                    "key"
+                } else {
+                    "data"
+                },
+                self.str(text),
+            );
+        }
+        let still = matches!(
+            kind,
+            "focus"
+                | "blur"
+                | "mouseenter"
+                | "mouseleave"
+                | "pointerenter"
+                | "pointerleave"
+                | "load"
+                | "scroll"
+        );
+        let ev = make_event(
+            self,
+            H::UiEvent,
+            self.atom(kind),
+            !still,
+            cancelable,
+            V::Obj(init),
+        );
+        let r = ev.and_then(|ev| dispatch(self, node(self, target), ev));
+        self.run_jobs();
+        match r {
+            Ok(true) => 0,
+            Ok(false) => krate_logic_abi::outcome::PREVENTED,
+            Err(_) => {
+                self.report();
+                0
+            }
+        }
+    }
+
+    pub fn wants_frame(&'g self) -> bool {
+        !dom(self).frames.borrow().is_empty()
+    }
+}
+
 fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
-    let (off, checked) = with(cx, |doc| {
-        (
-            d::attribute(doc, id, "disabled").is_some(),
-            d::checked(doc, id),
-        )
-    });
+    let off = host(cx).attribute(id, "disabled").is_some();
+    let checked = host(cx).checked(id);
     if off {
         return Ok(V::Undef);
     }
     if let Some(on) = checked {
-        with(cx, |doc| d::set_checked(doc, id, !on));
+        host(cx).set_checked(id, !on);
     }
     let go = fire(cx, this, H::UiEvent, "click", true)?;
     if let Some(on) = checked {
@@ -807,7 +739,7 @@ fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
             fire(cx, this, H::UiEvent, "input", true)?;
             fire(cx, this, H::Event, "change", true)?;
         } else {
-            with(cx, |doc| d::set_checked(doc, id, on));
+            host(cx).set_checked(id, on);
         }
     }
     Ok(V::Undef)
@@ -816,18 +748,8 @@ fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
 fn focus<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
     flush(cx);
-    let old = with(cx, |doc| {
-        let old = doc.get_focussed_node_id();
-        let can =
-            d::connected(doc, id) && krate_doc::focusable(doc, id).is_some() && old != Some(id);
-        can.then(|| {
-            doc.set_focus_to(id);
-            // The events are sent from here.
-            while doc.pop_pending_event().is_some() {}
-            old
-        })
-    });
-    if let Some(old) = old {
+    let old = host(cx).active();
+    if host(cx).focus(id) == 1 {
         if let Some(old) = old {
             let old = node(cx, old);
             fire(cx, old, H::UiEvent, "blur", false)?;
@@ -862,31 +784,41 @@ fn add_props<'g>(cx: Cx<'g>, o: &'g Obj<'g>, list: Props) {
     }
 }
 
+/// The name of an attribute as an element of HTML keeps it.
+fn attr_name<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g, String> {
+    let s = cx.to_js(v)?;
+    let upper = s
+        .ascii()
+        .is_none_or(|s| s.bytes().any(|b| b.is_ascii_uppercase()));
+    let html = || host(cx).node_type(id) == 1 && host(cx).namespace(id) == HTML;
+    Ok(if upper && html() {
+        s.utf8().to_ascii_lowercase()
+    } else {
+        s.utf8().into_owned()
+    })
+}
+
 fn attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
     let id = id_of(cx, this)?;
-    let v = with(cx, |doc| d::attribute(doc, id, name));
+    let v = host(cx).attribute(id, name);
     Ok(cx.str(&v.unwrap_or_default()))
 }
 fn set_attr<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
     let (id, s) = (id_of(cx, this)?, cx.to_js(v)?);
-    with(cx, |doc| d::set_attribute(doc, id, name, &s.utf8()));
+    host(cx).set_attribute(id, name, &s.utf8());
     Ok(V::Undef)
 }
 fn flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
     let id = id_of(cx, this)?;
-    Ok(V::Bool(with(cx, |doc| {
-        d::attribute(doc, id, name).is_some()
-    })))
+    Ok(V::Bool(host(cx).attribute(id, name).is_some()))
 }
 fn set_flag<'g>(cx: Cx<'g>, this: V<'g>, name: &str, v: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
-    with(cx, |doc| {
-        if v.truthy() {
-            d::set_attribute(doc, id, name, "");
-        } else {
-            d::remove_attribute(doc, id, name);
-        }
-    });
+    if v.truthy() {
+        host(cx).set_attribute(id, name, "");
+    } else {
+        host(cx).remove_attribute(id, name);
+    }
     Ok(V::Undef)
 }
 macro_rules! reflect {
@@ -898,57 +830,66 @@ macro_rules! reflect {
     };
 }
 static REFLECTED: Props = reflect! {
-    "id" = "id" "className" = "class" "title" = "title" "name" = "name" "type" = "type" "href" = "href" "src" = "src"
+    "id" = "id" "className" = "class" "title" = "title" "name" = "name" "type" = "type"
     "rel" = "rel" "lang" = "lang" "defaultValue" = "value" "htmlFor" = "for" "placeholder" = "placeholder";
     "disabled" = "disabled" "hidden" = "hidden" "multiple" = "multiple" "open" = "open" "defaultChecked" = "checked"
     "defaultSelected" = "selected" "required" = "required" "readOnly" = "readonly"
 };
 
 macro_rules! tree {
-    ($cx:ident, $this:ident, |$doc:ident, $id:ident| $e:expr) => {{
-        let $id = id_of($cx, $this)?;
-        let r: Option<NodeId> = with($cx, |$doc| $e);
-        Ok(maybe($cx, r))
+    ($cx:ident, $this:ident, |$host:ident, $id:ident| $e:expr) => {{
+        let ($host, $id) = (host($cx), id_of($cx, $this)?);
+        Ok(maybe($cx, $e))
     }};
 }
 
+/// The address in an attribute, whole.
+fn address<'g>(cx: Cx<'g>, this: V<'g>, name: &str) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let Some(v) = host(cx).attribute(id, name) else {
+        return Ok(cx.str(""));
+    };
+    let whole = host(cx).parse_url(&v, Some(&host(cx).url()));
+    Ok(cx.str(whole.first().unwrap_or(&v)))
+}
+static LINK_PROPS: Props = props! {
+    "href" |cx, this| address(cx, this, "href"), set |cx, this, v| set_attr(cx, this, "href", v);
+    "src" |cx, this| address(cx, this, "src"), set |cx, this, v| set_attr(cx, this, "src", v);
+};
+
 static NODE_PROPS: Props = props! {
-    "nodeType" |cx, this| { let id = id_of(cx, this)?; Ok(V::Num(with(cx, |doc| node_type(doc, id)))) };
-    "parentNode" |cx, this| tree!(cx, this, |doc, id| d::parent(doc, id));
-    "parentElement" |cx, this| tree!(cx, this, |doc, id| d::parent(doc, id).filter(|p| node_type(doc, *p) == 1.0));
-    "firstChild" |cx, this| tree!(cx, this, |doc, id| kids(doc, id).first().copied());
-    "lastChild" |cx, this| tree!(cx, this, |doc, id| kids(doc, id).last().copied());
-    "nextSibling" |cx, this| tree!(cx, this, |doc, id| sibling(doc, id, 1, false));
-    "previousSibling" |cx, this| tree!(cx, this, |doc, id| sibling(doc, id, -1, false));
-    "nextElementSibling" |cx, this| tree!(cx, this, |doc, id| sibling(doc, id, 1, true));
-    "previousElementSibling" |cx, this| tree!(cx, this, |doc, id| sibling(doc, id, -1, true));
-    "firstElementChild" |cx, this| tree!(cx, this, |doc, id| kids(doc, id).iter().copied().find(|c| d::is_element(doc, *c)));
-    "lastElementChild" |cx, this| tree!(cx, this, |doc, id| kids(doc, id).iter().rev().copied().find(|c| d::is_element(doc, *c)));
+    "nodeType" |cx, this| { let id = id_of(cx, this)?; Ok(V::Num(host(cx).node_type(id) as f64)) };
+    "parentNode" |cx, this| tree!(cx, this, |h, id| h.parent(id));
+    "parentElement" |cx, this| tree!(cx, this, |h, id| h.parent(id).filter(|p| h.node_type(*p) == 1));
+    "firstChild" |cx, this| tree!(cx, this, |h, id| h.first_child(id, false));
+    "lastChild" |cx, this| tree!(cx, this, |h, id| h.last_child(id, false));
+    "nextSibling" |cx, this| tree!(cx, this, |h, id| h.next_sibling(id, false));
+    "previousSibling" |cx, this| tree!(cx, this, |h, id| h.previous_sibling(id, false));
+    "nextElementSibling" |cx, this| tree!(cx, this, |h, id| h.next_sibling(id, true));
+    "previousElementSibling" |cx, this| tree!(cx, this, |h, id| h.previous_sibling(id, true));
+    "firstElementChild" |cx, this| tree!(cx, this, |h, id| h.first_child(id, true));
+    "lastElementChild" |cx, this| tree!(cx, this, |h, id| h.last_child(id, true));
     "childNodes" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, false)))));
     "children" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, true)))));
-    "ownerDocument" |cx, _this| { let id = with(cx, |doc| doc.root_node().id); Ok(node(cx, id)) };
-    "isConnected" |cx, this| { let id = id_of(cx, this)?; Ok(V::Bool(with(cx, |doc| d::connected(doc, id)))) };
+    "ownerDocument" |cx, _this| Ok(node(cx, host(cx).document()));
+    "isConnected" |cx, this| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).is_connected(id))) };
     "nodeName" |cx, this| {
         let id = id_of(cx, this)?;
-        Ok(cx.str(&with(cx, |doc| match node_type(doc, id) as u8 {
+        Ok(cx.str(&match host(cx).node_type(id) {
             3 => "#text".into(),
             8 => "#comment".into(),
             9 => "#document".into(),
             11 => "#document-fragment".into(),
-            _ => d::tag(doc, id).to_uppercase(),
-        })))
+            _ => host(cx).local_name(id).to_uppercase(),
+        }))
     };
-    "nodeValue" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, with(cx, |doc| data(doc, id)))) },
+    "nodeValue" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, host(cx).data(id))) },
         set |cx, this, v| set_data(cx, this, v);
-    "data" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, with(cx, |doc| data(doc, id)))) },
+    "data" |cx, this| { let id = id_of(cx, this)?; Ok(str_or_null(cx, host(cx).data(id))) },
         set |cx, this, v| set_data(cx, this, v);
     "textContent" |cx, this| {
         let id = id_of(cx, this)?;
-        Ok(cx.str(&with(cx, |doc| data(doc, id).unwrap_or_else(|| {
-            let mut s = String::new();
-            text_of(doc, id, &mut s);
-            s
-        }))))
+        Ok(cx.str(&host(cx).data(id).unwrap_or_else(|| host(cx).text(id))))
     }, set |cx, this, v| set_text(cx, id_of(cx, this)?, v);
 };
 
@@ -956,21 +897,19 @@ fn set_data<'g>(cx: Cx<'g>, this: V<'g>, v: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
     let s = if matches!(v, V::Null) { cx.str("") } else { v };
     let s = cx.to_js(s)?;
-    with(cx, |doc| {
-        if data(doc, id).is_some() {
-            doc.mutate().set_node_text(id, &s.utf8());
-        }
-    });
+    if matches!(host(cx).node_type(id), 3 | 8) {
+        host(cx).set_data(id, &s.utf8());
+    }
     Ok(V::Undef)
 }
 
 fn before<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], after: bool) -> R<'g> {
     let id = id_of(cx, this)?;
-    let Some(parent) = with(cx, |doc| d::parent(doc, id)) else {
+    let Some(parent) = host(cx).parent(id) else {
         return Ok(V::Undef);
     };
     let anchor = if after {
-        with(cx, |doc| sibling(doc, id, 1, false))
+        host(cx).next_sibling(id, false)
     } else {
         Some(id)
     };
@@ -987,7 +926,7 @@ static NODE: &[FnInfo] = methods! {
     "insertBefore" 2 |cx, this, args| insert(cx, id_of(cx, this)?, arg(args, 0), arg(args, 1));
     "removeChild" 1 |cx, this, args| {
         let (p, c) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
-        if with(cx, |doc| d::parent(doc, c)) != Some(p) {
+        if host(cx).parent(c) != Some(p) {
             return error(cx, "NotFoundError", "The node to be removed is not a child of this node.");
         }
         detach(cx, c);
@@ -1012,7 +951,7 @@ static NODE: &[FnInfo] = methods! {
     };
     "prepend" 0 |cx, this, args| {
         let id = id_of(cx, this)?;
-        let first = maybe(cx, with(cx, |doc| kids(doc, id).first().copied()));
+        let first = maybe(cx, host(cx).first_child(id, false));
         for a in args {
             let n = as_node(cx, *a)?;
             insert(cx, id, n, first)?;
@@ -1026,36 +965,25 @@ static NODE: &[FnInfo] = methods! {
     "contains" 1 |cx, this, args| {
         if arg(args, 0).nullish() { return Ok(V::Bool(false)); }
         let (a, b) = (id_of(cx, this)?, id_of(cx, args[0])?);
-        Ok(V::Bool(with(cx, |doc| contains(doc, a, b))))
+        Ok(V::Bool(host(cx).contains(a, b)))
     };
-    "hasChildNodes" 0 |cx, this, _| { let id = id_of(cx, this)?; Ok(V::Bool(with(cx, |doc| !kids(doc, id).is_empty()))) };
+    "hasChildNodes" 0 |cx, this, _| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).child_count(id, false) > 0)) };
     "cloneNode" 1 |cx, this, args| {
         let id = id_of(cx, this)?;
         let deep = arg(args, 0).truthy();
-        let new = with(cx, |doc| {
-            let new = doc.deep_clone_node(id);
-            if !deep {
-                for c in kids(doc, new).to_vec() {
-                    doc.mutate().remove_and_drop_node(c);
-                }
-            }
-            new
-        });
+        let new = host(cx).clone_node(id, deep);
         Ok(new_node(cx, new))
     };
     "isEqualNode" 1 |cx, this, args| {
         let (a, b) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
-        Ok(V::Bool(with(cx, |doc| {
-            let html = |id| { let mut s = String::new(); d::outer_html(doc, id, &mut s); s };
-            html(a) == html(b)
-        })))
+        Ok(V::Bool(host(cx).outer_html(a) == host(cx).outer_html(b)))
     };
     "splitText" 1 |cx, this, args| {
         let id = id_of(cx, this)?;
         let at = cx.to_num(arg(args, 0))? as usize;
-        let text: Vec<u16> = with(cx, |doc| data(doc, id)).unwrap_or_default().encode_utf16().collect();
+        let text: Vec<u16> = host(cx).data(id).unwrap_or_default().encode_utf16().collect();
         let (a, b) = text.split_at(at.min(text.len()));
-        with(cx, |doc| doc.mutate().set_node_text(id, &String::from_utf16_lossy(a)));
+        host(cx).set_data(id, &String::from_utf16_lossy(a));
         let rest = new_text(cx, &String::from_utf16_lossy(b));
         before(cx, this, &[rest], true)?;
         Ok(rest)
@@ -1065,58 +993,49 @@ static NODE: &[FnInfo] = methods! {
 };
 
 static ELEMENT_PROPS: Props = props! {
-    "localName" |cx, this| { let id = id_of(cx, this)?; Ok(cx.atom_value(cx.atom(&with(cx, |doc| d::tag(doc, id))))) };
+    "localName" |cx, this| { let id = id_of(cx, this)?; Ok(cx.atom_value(cx.atom(&host(cx).local_name(id)))) };
     "tagName" |cx, this| {
         let id = id_of(cx, this)?;
-        let tag = with(cx, |doc| d::tag(doc, id));
+        let tag = host(cx).local_name(id);
         Ok(cx.atom_value(cx.atom(&tag.to_uppercase())))
     };
     "namespaceURI" |cx, this| {
         let id = id_of(cx, this)?;
-        let ns = with(cx, |doc| doc.get_node(id).and_then(|n| n.element_data()).map(|e| e.name.ns.to_string()));
+        let ns = Some(host(cx).namespace(id)).filter(|n| !n.is_empty());
         Ok(str_or_null(cx, ns))
     };
     "attributes" |cx, this| {
         let id = id_of(cx, this)?;
-        let all = with(cx, |doc| -> Vec<(String, String)> {
-            let e = doc.get_node(id).and_then(|n| n.element_data());
-            e.map(|e| e.attrs().iter().map(|a| (d::attr_label(&a.name), a.value.to_string())).collect()).unwrap_or_default()
-        });
-        Ok(cx.array(all.into_iter().map(|(n, v)| {
+        let all = host(cx).attributes(id);
+        Ok(cx.array(all.chunks_exact(2).map(|a| {
             let o = cx.object();
-            cx.define(o, cx.names.name, cx.str(&n), 7);
-            cx.define(o, cx.names.value, cx.str(&v), 7);
+            cx.define(o, cx.names.name, cx.str(&a[0]), 7);
+            cx.define(o, cx.names.value, cx.str(&a[1]), 7);
             V::Obj(o)
         }).collect()))
     };
     "innerHTML" |cx, this| {
         let id = id_of(cx, this)?;
-        let mut s = String::new();
-        with(cx, |doc| d::inner_html(doc, d::template_contents(doc, id).unwrap_or(id), &mut s));
-        Ok(cx.str(&s))
+        Ok(cx.str(&host(cx).inner_html(host(cx).template_contents(id).unwrap_or(id))))
     }, set |cx, this, v| {
         let id = id_of(cx, this)?;
         let html = if v.nullish() { String::new() } else { cx.to_string(v)? };
-        let to = with(cx, |doc| if d::tag(doc, id) == "template" { doc.mutate().template_contents(id) } else { id });
+        let to = host(cx).template_contents(id).unwrap_or(id);
         remove_kids(cx, to);
-        with(cx, |doc| {
-            let f = krate_doc::parse::fragment(doc, Some(id), &html);
-            let mut m = doc.mutate();
-            m.reparent_children(f, to);
-            m.remove_and_drop_node(f);
-        });
+        if !html.is_empty() {
+            let f = host(cx).parse_fragment(Some(id), &html);
+            host(cx).insert(to, f, None);
+            host(cx).drop_tree(f);
+        }
         Ok(V::Undef)
     };
     "outerHTML" |cx, this| {
         let id = id_of(cx, this)?;
-        let mut s = String::new();
-        with(cx, |doc| d::outer_html(doc, id, &mut s));
-        Ok(cx.str(&s))
+        Ok(cx.str(&host(cx).outer_html(id)))
     };
     "content" |cx, this| {
         let id = id_of(cx, this)?;
-        if with(cx, |doc| d::tag(doc, id)) == "template" {
-            let c = with(cx, |doc| doc.mutate().template_contents(id));
+        if let Some(c) = host(cx).template_contents(id) {
             return Ok(node(cx, c));
         }
         attr(cx, this, "content")
@@ -1127,30 +1046,34 @@ static ELEMENT_PROPS: Props = props! {
     "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?)))));
     "value" |cx, this| {
         let id = id_of(cx, this)?;
-        Ok(with(cx, |doc| d::value(doc, id)).map_or(V::Undef, |v| cx.str(&v)))
+        Ok(host(cx).value(id).map_or(V::Undef, |v| cx.str(&v)))
     }, set |cx, this, v| {
         let (id, s) = (id_of(cx, this)?, if v.nullish() { cx.str("") } else { v });
         let s = cx.to_js(s)?;
-        with(cx, |doc| d::set_value(doc, id, &s.utf8()));
+        host(cx).set_value(id, &s.utf8());
         Ok(V::Undef)
     };
     "checked" |cx, this| {
         let id = id_of(cx, this)?;
-        let on = with(cx, |doc| d::checked(doc, id).unwrap_or_else(|| d::attribute(doc, id, "checked").is_some()));
+        let on = host(cx).checked(id).unwrap_or_else(|| host(cx).attribute(id, "checked").is_some());
         Ok(V::Bool(on))
-    }, set |cx, this, v| { let id = id_of(cx, this)?; with(cx, |doc| d::set_checked(doc, id, v.truthy())); Ok(V::Undef) };
+    }, set |cx, this, v| { let id = id_of(cx, this)?; host(cx).set_checked(id, v.truthy()); Ok(V::Undef) };
     "selected" |cx, this| {
         let id = id_of(cx, this)?;
-        Ok(V::Bool(with(cx, |doc| krate_doc::select::option_state(doc, id)).unwrap_or(false)))
+        Ok(V::Bool(host(cx).option_selected(id).unwrap_or(false)))
     }, set |cx, this, v| {
         let id = id_of(cx, this)?;
-        with(cx, |doc| krate_doc::select::set_option_selected(doc, id, v.truthy()));
+        host(cx).set_option_selected(id, v.truthy());
         Ok(V::Undef)
+    };
+    "elements" |cx, this| {
+        let controls = cx.str("button, fieldset, input, object, output, select, textarea");
+        selected(cx, this, &[controls], true)
     };
     "form" |cx, this| cx.call_named(this, "closest", &[cx.str("form")]);
     "tabIndex" |cx, this| {
         let id = id_of(cx, this)?;
-        Ok(V::Num(with(cx, |doc| krate_doc::focusable(doc, id)).unwrap_or(-1) as f64))
+        Ok(V::Num(host(cx).tab_index(id).unwrap_or(-1) as f64))
     }, set |cx, this, v| set_attr(cx, this, "tabindex", v);
     "selectionStart" |cx, this| selection(cx, this, 0);
     "selectionEnd" |cx, this| selection(cx, this, 1);
@@ -1161,32 +1084,31 @@ static ELEMENT_PROPS: Props = props! {
 
 fn selection<'g>(cx: Cx<'g>, this: V<'g>, end: usize) -> R<'g> {
     let id = id_of(cx, this)?;
-    let r = with(cx, |doc| {
-        let e = doc.get_node(id)?.element_data()?.text_input_data()?;
-        let r = e.editor.raw_selection().text_range();
-        let at = if end == 0 { r.start } else { r.end };
-        Some(e.editor.raw_text().get(..at)?.encode_utf16().count())
-    });
-    Ok(r.map_or(V::Null, |n| V::Num(n as f64)))
+    Ok(host(cx)
+        .selection(id)
+        .get(end)
+        .map_or(V::Null, |n| V::Num(*n)))
 }
 
 fn rect<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, [f64; 4]> {
     let id = id_of(cx, this)?;
-    flush(cx);
-    Ok(dom(cx).doc.borrow().rect(id).unwrap_or_default())
+    let r = host(cx).rect(id);
+    Ok(<[f64; 4]>::try_from(r).unwrap_or_default())
 }
 
 static ELEMENT: &[FnInfo] = methods! {
     "getAttribute" 1 |cx, this, args| {
-        let (id, n) = (id_of(cx, this)?, cx.to_js(arg(args, 0))?);
-        Ok(str_or_null(cx, with(cx, |doc| d::attribute(doc, id, &n.utf8()))))
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        Ok(str_or_null(cx, host(cx).attribute(id, &n)))
     };
     "hasAttribute" 1 |cx, this, args| {
-        let (id, n) = (id_of(cx, this)?, cx.to_js(arg(args, 0))?);
-        Ok(V::Bool(with(cx, |doc| d::attribute(doc, id, &n.utf8()).is_some())))
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        Ok(V::Bool(host(cx).attribute(id, &n).is_some()))
     };
     "setAttribute" 2 |cx, this, args| {
-        let n = cx.to_string(arg(args, 0))?;
+        let n = attr_name(cx, id_of(cx, this)?, arg(args, 0))?;
         set_attr(cx, this, &n, arg(args, 1))
     };
     "setAttributeNS" 3 |cx, this, args| {
@@ -1194,13 +1116,15 @@ static ELEMENT: &[FnInfo] = methods! {
         set_attr(cx, this, &n, arg(args, 2))
     };
     "removeAttribute" 1 |cx, this, args| {
-        let (id, n) = (id_of(cx, this)?, cx.to_js(arg(args, 0))?);
-        with(cx, |doc| d::remove_attribute(doc, id, &n.utf8()));
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        host(cx).remove_attribute(id, &n);
         Ok(V::Undef)
     };
     "toggleAttribute" 1 |cx, this, args| {
-        let (id, n) = (id_of(cx, this)?, cx.to_string(arg(args, 0))?);
-        let has = with(cx, |doc| d::attribute(doc, id, &n).is_some());
+        let id = id_of(cx, this)?;
+        let n = attr_name(cx, id, arg(args, 0))?;
+        let has = host(cx).attribute(id, &n).is_some();
         let on = args.get(1).map_or(!has, |v| v.truthy());
         set_flag(cx, this, &n, V::Bool(on))?;
         Ok(V::Bool(on))
@@ -1211,8 +1135,8 @@ static ELEMENT: &[FnInfo] = methods! {
     };
     "closest" 1 |cx, this, args| {
         let (id, s) = (id_of(cx, this)?, cx.to_string(arg(args, 0))?);
-        match with(cx, |doc| doc.closest(id, &s).ok()) {
-            Some(found) => Ok(maybe(cx, found)),
+        match host(cx).closest(id, &s) {
+            Some(found) => Ok(maybe(cx, found.first().copied())),
             None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
         }
     };
@@ -1220,14 +1144,10 @@ static ELEMENT: &[FnInfo] = methods! {
     "focus" 0 |cx, this, _| focus(cx, this);
     "blur" 0 |cx, this, _| {
         let id = id_of(cx, this)?;
-        let had = with(cx, |doc| {
-            let had = doc.get_focussed_node_id() == Some(id);
-            if had {
-                doc.clear_focus();
-                while doc.pop_pending_event().is_some() {}
-            }
-            had
-        });
+        let had = host(cx).active() == Some(id);
+        if had {
+            host(cx).blur();
+        }
         if had {
             fire(cx, this, H::UiEvent, "blur", false)?;
             fire(cx, this, H::UiEvent, "focusout", true)?;
@@ -1237,8 +1157,7 @@ static ELEMENT: &[FnInfo] = methods! {
     "setSelectionRange" 2 |_cx, _, _| Ok(V::Undef);
     "scrollIntoView" 0 |cx, this, _| {
         let id = id_of(cx, this)?;
-        flush(cx);
-        dom(cx).doc.borrow_mut().scroll_into_view(id);
+        host(cx).scroll_into_view(id, "start", "nearest");
         Ok(V::Undef)
     };
     "getBoundingClientRect" 0 |cx, this, _| {
@@ -1250,27 +1169,28 @@ static ELEMENT: &[FnInfo] = methods! {
         }
         Ok(V::Obj(o))
     };
+    "getClientRects" 0 |cx, this, _| {
+        let r = cx.call_named(this, "getBoundingClientRect", &[])?;
+        Ok(cx.array(vec![r]))
+    };
     "showModal" 0 |cx, this, _| {
         let id = id_of(cx, this)?;
-        if with(cx, |doc| d::attribute(doc, id, "open").is_some()) {
+        if host(cx).attribute(id, "open").is_some() {
             return error(cx, "InvalidStateError", "The element already has an 'open' attribute.");
         }
-        let target = with(cx, |doc| {
-            let previous = doc.get_focussed_node_id();
-            d::set_attribute(doc, id, "open", "");
-            krate_doc::toplayer::set_modal(doc, id, true);
-            krate_doc::toplayer::set_previous_focus(doc, id, previous);
-            krate_doc::toplayer::dialog_focus_target(doc, id)
-        });
+        let previous = host(cx).active();
+        host(cx).set_attribute(id, "open", "");
+        host(cx).set_modal(id, true);
+        host(cx).set_previous_focus(id, previous);
+        let target = host(cx).dialog_focus(id);
         focus(cx, node(cx, target))
     };
     "close" 0 |cx, this, _| {
         let id = id_of(cx, this)?;
-        let previous = with(cx, |doc| {
-            d::attribute(doc, id, "open")?;
-            d::remove_attribute(doc, id, "open");
-            krate_doc::toplayer::set_modal(doc, id, false);
-            Some(krate_doc::toplayer::take_previous_focus(doc, id))
+        let previous = host(cx).attribute(id, "open").map(|_| {
+            host(cx).remove_attribute(id, "open");
+            host(cx).set_modal(id, false);
+            host(cx).take_previous_focus(id)
         });
         if let Some(p) = previous {
             if let Some(p) = p {
@@ -1290,9 +1210,10 @@ static CLOSED: FnInfo = FnInfo::new(
 );
 
 fn matches<'g>(cx: Cx<'g>, id: NodeId, s: &str) -> R<'g, bool> {
-    match with(cx, |doc| doc.matches_selector(id, s).ok()) {
-        Some(b) => Ok(b),
-        None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
+    match host(cx).matches(id, s) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
     }
 }
 
@@ -1303,15 +1224,14 @@ static TARGET: &[FnInfo] = methods! {
 };
 
 fn first_tag<'g>(cx: Cx<'g>, tag: &str) -> R<'g> {
-    let id = with(cx, |doc| {
-        let root = doc.try_root_element()?.id;
+    let host = host(cx);
+    let id = host.root_element().and_then(|root| {
         if tag == "html" {
             return Some(root);
         }
-        kids(doc, root)
-            .iter()
-            .copied()
-            .find(|c| d::tag(doc, *c) == tag)
+        host.children(root)
+            .into_iter()
+            .find(|c| host.local_name(*c) == tag)
     });
     Ok(maybe(cx, id))
 }
@@ -1323,11 +1243,7 @@ static DOCUMENT_PROPS: Props = props! {
     "readyState" |cx, _this| Ok(cx.str(dom(cx).ready.get()));
     "visibilityState" |cx, _this| Ok(cx.str("visible"));
     "activeElement" |cx, _this| {
-        let id = with(cx, |doc| {
-            let root = doc.try_root_element().map(|n| n.id);
-            doc.get_focussed_node_id().filter(|i| Some(*i) != root)
-        });
-        match id { Some(id) => Ok(node(cx, id)), None => first_tag(cx, "body") }
+        match host(cx).active() { Some(id) => Ok(node(cx, id)), None => first_tag(cx, "body") }
     };
     "title" |cx, this| {
         let t = cx.call_named(this, "querySelector", &[cx.str("title")])?;
@@ -1340,15 +1256,13 @@ static DOCUMENT_PROPS: Props = props! {
 };
 
 fn create<'g>(cx: Cx<'g>, ns: &str, name: &str) -> V<'g> {
-    let name = blitz_dom::QualName::new(None, ns.into(), name.into());
-    let id = with(cx, |doc| doc.mutate().create_element(name, Vec::new()));
-    new_node(cx, id)
+    new_node(cx, host(cx).create_element(ns, name))
 }
 
 static DOCUMENT: &[FnInfo] = methods! {
     "getElementById" 1 |cx, _, args| {
         let s = cx.to_string(arg(args, 0))?;
-        let id = with(cx, |doc| doc.get_element_by_id(&s));
+        let id = host(cx).element_by_id(&s);
         Ok(maybe(cx, id))
     };
     "createElement" 1 |cx, _, args| {
@@ -1362,11 +1276,11 @@ static DOCUMENT: &[FnInfo] = methods! {
     "createTextNode" 1 |cx, _, args| Ok(new_text(cx, &cx.to_string(arg(args, 0))?));
     "createComment" 1 |cx, _, args| {
         let s = cx.to_string(arg(args, 0))?;
-        let id = with(cx, |doc| doc.mutate().create_comment_node(&s));
+        let id = host(cx).create_comment(&s);
         Ok(new_node(cx, id))
     };
     "createDocumentFragment" 0 |cx, _, _| {
-        let id = with(cx, |doc| krate_doc::parse::holder(&mut doc.mutate(), krate_doc::parse::FRAGMENT));
+        let id = host(cx).create_fragment();
         Ok(new_node(cx, id))
     };
     "importNode" 2 |cx, _, args| cx.call_named(arg(args, 0), "cloneNode", args.get(1..).unwrap_or(&[]));
@@ -1421,16 +1335,17 @@ fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (NodeId, Vec<String>)> {
     else {
         return cx.type_error("not a DOMTokenList");
     };
-    let c = with(cx, |doc| d::attribute(doc, *id, "class")).unwrap_or_default();
+    let c = host(cx).attribute(*id, "class").unwrap_or_default();
     Ok((
         *id,
         c.split_ascii_whitespace().map(str::to_string).collect(),
     ))
 }
 fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
-    with(cx, |doc| {
-        d::set_attribute(doc, id, "class", &names.join(" "))
-    });
+    // Removing from nothing leaves no empty attribute.
+    if !names.is_empty() || host(cx).attribute(id, "class").is_some() {
+        host(cx).set_attribute(id, "class", &names.join(" "));
+    }
     Ok(V::Undef)
 }
 static CLASS_LIST: &[FnInfo] = methods! {
@@ -1477,17 +1392,17 @@ fn style_id<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, NodeId> {
 static STYLE: &[FnInfo] = methods! {
     "setProperty" 2 |cx, this, args| {
         let (id, n, v) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?, cx.to_string(arg(args, 1))?);
-        with(cx, |doc| d::set_style(doc, id, &n, &v));
+        host(cx).set_style(id, &n, &v);
         Ok(V::Undef)
     };
     "removeProperty" 1 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
-        with(cx, |doc| d::set_style(doc, id, &n, ""));
+        host(cx).set_style(id, &n, "");
         Ok(cx.str(""))
     };
     "getPropertyValue" 1 |cx, this, args| {
         let (id, n) = (style_id(cx, this)?, cx.to_string(arg(args, 0))?);
-        Ok(cx.str(&with(cx, |doc| doc.resolved_style_value(id, &n))))
+        Ok(cx.str(&host(cx).style(id, &n)))
     };
 };
 
@@ -1505,47 +1420,68 @@ static LIST: &[FnInfo] = methods! {
     };
 };
 
-fn url_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, url::Url> {
+/// The parts of the address an object stands for.
+fn url_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<String>> {
+    let page = || host(cx).parse_url(&host(cx).url(), None);
     match v {
         V::Obj(Obj {
             kind: Kind::Host(HostKind::Url(u)),
             ..
         }) => Ok(u.borrow().clone()),
+        V::Obj(Obj {
+            kind: Kind::Host(HostKind::Node(id)),
+            ..
+        }) => {
+            let v = host(cx).attribute(*id, "href").unwrap_or_default();
+            let u = host(cx).parse_url(&v, Some(&host(cx).url()));
+            Ok(if u.is_empty() { page() } else { u })
+        }
         // `location` is the address of the page.
-        _ => Ok(dom(cx).url.borrow().clone()),
+        _ => Ok(page()),
     }
 }
+fn url_part<'g>(cx: Cx<'g>, this: V<'g>, part: usize) -> R<'g> {
+    Ok(cx.str(url_of(cx, this)?.get(part).map_or("", String::as_str)))
+}
 static URL_PROPS: Props = props! {
-    "href" |cx, this| Ok(cx.str(url_of(cx, this)?.as_str()));
-    "protocol" |cx, this| Ok(cx.str(&format!("{}:", url_of(cx, this)?.scheme())));
-    "host" |cx, this| { let u = url_of(cx, this)?; Ok(cx.str(u.host_str().unwrap_or(""))) };
-    "hostname" |cx, this| { let u = url_of(cx, this)?; Ok(cx.str(u.host_str().unwrap_or(""))) };
-    "origin" |cx, this| Ok(cx.str(&url_of(cx, this)?.origin().ascii_serialization()));
-    "pathname" |cx, this| Ok(cx.str(url_of(cx, this)?.path()));
-    "search" |cx, this| Ok(cx.str(&url_of(cx, this)?.query().filter(|q| !q.is_empty()).map_or(String::new(), |q| format!("?{q}"))));
-    "hash" |cx, this| Ok(cx.str(&url_of(cx, this)?.fragment().filter(|q| !q.is_empty()).map_or(String::new(), |q| format!("#{q}"))));
+    "href" |cx, this| url_part(cx, this, 0);
+    "protocol" |cx, this| url_part(cx, this, 1);
+    "host" |cx, this| url_part(cx, this, 2);
+    "hostname" |cx, this| url_part(cx, this, 3);
+    "port" |cx, this| url_part(cx, this, 4);
+    "pathname" |cx, this| url_part(cx, this, 5);
+    "search" |cx, this| url_part(cx, this, 6);
+    "hash" |cx, this| url_part(cx, this, 7);
+    "origin" |cx, this| url_part(cx, this, 8);
 };
 static URL_METHODS: &[FnInfo] = methods! {
-    "toString" 0 |cx, this, _| Ok(cx.str(url_of(cx, this)?.as_str()));
+    "toString" 0 |cx, this, _| url_part(cx, this, 0);
 };
 
 static HISTORY: &[FnInfo] = methods! {
-    "pushState" 3 |cx, _, args| go(cx, args);
-    "replaceState" 3 |cx, _, args| go(cx, args);
-    "back" 0 |_cx, _, _| Ok(V::Undef);
-    "forward" 0 |_cx, _, _| Ok(V::Undef);
+    "pushState" 3 |cx, _, args| go(cx, args, false);
+    "replaceState" 3 |cx, _, args| go(cx, args, true);
+    "back" 0 |cx, _, _| { host(cx).history_go(-1); Ok(V::Undef) };
+    "forward" 0 |cx, _, _| { host(cx).history_go(1); Ok(V::Undef) };
 };
 static HISTORY_PROPS: Props = props! {
     "state" |cx, _this| Ok(match dom(cx).state.get() { V::Undef => V::Null, v => v });
 };
-fn go<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
+fn go<'g>(cx: Cx<'g>, args: &[V<'g>], replace: bool) -> R<'g> {
     dom(cx).state.set(arg(args, 0));
-    if !arg(args, 2).nullish() {
-        let to = cx.to_string(args[2])?;
-        let next = dom(cx).url.borrow().join(&to);
-        if let Ok(u) = next {
-            *dom(cx).url.borrow_mut() = u;
-        }
+    let to = if arg(args, 2).nullish() {
+        host(cx).url()
+    } else {
+        cx.to_string(args[2])?
+    };
+    let to = host(cx).parse_url(&to, Some(&host(cx).url()));
+    // What `popstate` gives after a reload; not every state is JSON.
+    let state = match crate::builtins::json_text(cx, &[arg(args, 0)])? {
+        V::Str(s) => s.utf8().into_owned(),
+        _ => "null".into(),
+    };
+    if let Some(to) = to.first() {
+        host(cx).push_state(to, &state, replace);
     }
     Ok(V::Undef)
 }
@@ -1613,7 +1549,7 @@ static WINDOW: &[FnInfo] = methods! {
         };
         let n = |v| cx.to_num(v).map(|n| if n.is_nan() { 0.0 } else { n });
         let (x, y) = (n(x)?, n(y)?);
-        dom(cx).doc.borrow_mut().scroll_viewport_to(x, y);
+        host(cx).scroll_to(x, y);
         Ok(V::Undef)
     };
     "matchMedia" 1 |cx, _, args| {
@@ -1632,11 +1568,55 @@ static WINDOW: &[FnInfo] = methods! {
 };
 static WINDOW_PROPS: Props = props! {
     "event" |cx, _this| Ok(dom(cx).event.get());
-    "innerWidth" |cx, _this| Ok(V::Num(dom(cx).doc.borrow().viewport().0 as f64));
-    "innerHeight" |cx, _this| Ok(V::Num(dom(cx).doc.borrow().viewport().1 as f64));
-    "scrollX" |cx, _this| Ok(V::Num(dom(cx).doc.borrow().viewport_scroll().0));
-    "scrollY" |cx, _this| Ok(V::Num(dom(cx).doc.borrow().viewport_scroll().1));
+    "innerWidth" |cx, _this| Ok(V::Num(host(cx).viewport().get(0).copied().unwrap_or(0.0)));
+    "innerHeight" |cx, _this| Ok(V::Num(host(cx).viewport().get(1).copied().unwrap_or(0.0)));
+    "scrollX" |cx, _this| Ok(V::Num(host(cx).viewport().get(2).copied().unwrap_or(0.0)));
+    "scrollY" |cx, _this| Ok(V::Num(host(cx).viewport().get(3).copied().unwrap_or(0.0)));
 };
+/// Observers that never have anything to say in this trial.
+static OBSERVER: &[FnInfo] = methods! {
+    "observe" 1 |_cx, _, _| Ok(V::Undef);
+    "unobserve" 1 |_cx, _, _| Ok(V::Undef);
+    "disconnect" 0 |_cx, _, _| Ok(V::Undef);
+    "takeRecords" 0 |cx, _, _| Ok(cx.array(Vec::new()));
+};
+
+/// A store of this page alone.
+static STORAGE: &[FnInfo] = methods! {
+    "getItem" 1 |cx, this, args| {
+        let k = V::Str(cx.to_js(arg(args, 0))?);
+        let v = cx.call_named(cx.get_named(this, "krateItems")?, "get", &[k])?;
+        Ok(if v.nullish() { V::Null } else { v })
+    };
+    "setItem" 2 |cx, this, args| {
+        let (k, v) = (V::Str(cx.to_js(arg(args, 0))?), V::Str(cx.to_js(arg(args, 1))?));
+        cx.call_named(cx.get_named(this, "krateItems")?, "set", &[k, v])?;
+        Ok(V::Undef)
+    };
+    "removeItem" 1 |cx, this, args| {
+        let k = V::Str(cx.to_js(arg(args, 0))?);
+        cx.call_named(cx.get_named(this, "krateItems")?, "delete", &[k])?;
+        Ok(V::Undef)
+    };
+};
+static CSS: &[FnInfo] = methods! {
+    "escape" 1 |cx, _, args| {
+        let mut out = String::new();
+        for (i, c) in cx.to_string(arg(args, 0))?.chars().enumerate() {
+            if c.is_ascii_digit() && i == 0 {
+                out.push_str(&format!("\\{:x} ", c as u32));
+            } else {
+                if c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-' && c != '_' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        }
+        Ok(cx.str(&out))
+    };
+    "supports" 1 |_cx, _, _| Ok(V::Bool(false));
+};
+
 static PERFORMANCE: &[FnInfo] = methods! {
     "now" 0 |cx, _, _| Ok(V::Num(dom(cx).time()));
 };
@@ -1679,9 +1659,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     class!(cx, "Comment", H::Comment, |cx, _a| no(cx));
     class!(cx, "Document", H::Document, |cx, _a| no(cx));
     class!(cx, "DocumentFragment", H::Fragment, |cx, _a| {
-        let id = with(cx, |doc| {
-            krate_doc::parse::holder(&mut doc.mutate(), krate_doc::parse::FRAGMENT)
-        });
+        let id = host(cx).create_fragment();
         Ok(new_node(cx, id))
     });
     class!(cx, "EventTarget", H::EventTarget, |cx, _a| Ok(V::Obj(
@@ -1722,16 +1700,16 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     class!(cx, "URL", H::Url, |cx, a| {
         let s = cx.to_string(arg(a, 0))?;
         let base = if a.len() > 1 {
-            url::Url::parse(&cx.to_string(a[1])?).ok()
+            Some(cx.to_string(a[1])?)
         } else {
             None
         };
-        match url::Url::options().base_url(base.as_ref()).parse(&s) {
-            Ok(u) => Ok(V::Obj(
-                cx.alloc(P::Host(H::Url), Kind::Host(HostKind::Url(RefCell::new(u)))),
-            )),
-            Err(_) => cx.type_error("Failed to construct 'URL': Invalid URL"),
+        let u = host(cx).parse_url(&s, base.as_deref());
+        if u.is_empty() {
+            return cx.type_error("Failed to construct 'URL': Invalid URL");
         }
+        let kind = Kind::Host(HostKind::Url(RefCell::new(u)));
+        Ok(V::Obj(cx.alloc(P::Host(H::Url), kind)))
     });
     class!(cx, "AbortSignal", H::Signal, |cx, _a| no(cx));
     class!(cx, "AbortController", H::Controller, |cx, _a| {
@@ -1752,6 +1730,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         add_props(cx, p(h), ELEMENT_PROPS);
         add_props(cx, p(h), REFLECTED);
     }
+    // The parts of a link; `href` of an element is not the address of the page.
+    add_props(cx, p(H::Element), &URL_PROPS[1..]);
+    add_props(cx, p(H::Element), LINK_PROPS);
     cx.add_methods(p(H::Document), DOCUMENT);
     add_props(cx, p(H::Document), DOCUMENT_PROPS);
     cx.add_methods(p(H::Event), EVENT);
@@ -1779,6 +1760,29 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     add_props(cx, history, HISTORY_PROPS);
     cx.define(history, cx.atom("scrollRestoration"), cx.str("auto"), 7);
     cx.set_global("history", V::Obj(history));
+    for name in ["MutationObserver", "ResizeObserver", "IntersectionObserver"] {
+        static F: FnInfo = FnInfo::new(
+            "Observer",
+            |cx, _, _, _| {
+                let o = cx.object();
+                cx.add_methods(o, OBSERVER);
+                Ok(V::Obj(o))
+            },
+            1,
+            FnKind::Ctor,
+        );
+        cx.set_global(name, cx.func(&F, &[]));
+    }
+    for name in ["localStorage", "sessionStorage"] {
+        let o = cx.object();
+        cx.add_methods(o, STORAGE);
+        let items = cx.alloc(P::Map, Kind::Map(RefCell::default()));
+        cx.define(o, cx.atom("krateItems"), V::Obj(items), 0);
+        cx.set_global(name, V::Obj(o));
+    }
+    let css = cx.object();
+    cx.add_methods(css, CSS);
+    cx.set_global("CSS", V::Obj(css));
     let performance = cx.object();
     cx.add_methods(performance, PERFORMANCE);
     cx.define(performance, cx.atom("timeOrigin"), V::Num(now()), 7);
@@ -1801,14 +1805,7 @@ impl<'g> Ctx<'g> {
         match h {
             HostKind::List(l) => l.get(i).copied(),
             HostKind::Children(id, elements) => {
-                let c = with(self, |doc| {
-                    let mut k = kids(doc, *id).iter().copied();
-                    if *elements {
-                        k.filter(|c| d::is_element(doc, *c)).nth(i)
-                    } else {
-                        k.nth(i)
-                    }
-                });
+                let c = host(self).child_at(*id, i as u32, *elements);
                 c.map(|c| node(self, c))
             }
             _ => None,
@@ -1829,14 +1826,9 @@ impl<'g> Ctx<'g> {
                 if a == self.names.length {
                     let n = match h {
                         HostKind::List(l) => l.len(),
-                        HostKind::Children(id, elements) => with(self, |doc| {
-                            let k = kids(doc, *id);
-                            if *elements {
-                                k.iter().filter(|c| d::is_element(doc, **c)).count()
-                            } else {
-                                k.len()
-                            }
-                        }),
+                        HostKind::Children(id, elements) => {
+                            host(self).child_count(*id, *elements) as usize
+                        }
                         _ => 0,
                     };
                     return Ok(Some(V::Num(n as f64)));
@@ -1846,7 +1838,7 @@ impl<'g> Ctx<'g> {
             }
             HostKind::Dataset(id) => {
                 let n = data_name(&self.atom_name(a));
-                with(self, |doc| d::attribute(doc, *id, &n)).map(|s| self.str(&s))
+                host(self).attribute(*id, &n).map(|s| self.str(&s))
             }
             HostKind::Style(id) => {
                 let n = self.atom_name(a);
@@ -1855,13 +1847,11 @@ impl<'g> Ctx<'g> {
                     return Ok(None);
                 }
                 if n == "cssText" {
-                    return Ok(Some(self.str(
-                        &with(self, |doc| d::attribute(doc, *id, "style")).unwrap_or_default(),
-                    )));
+                    return Ok(Some(
+                        self.str(&host(self).attribute(*id, "style").unwrap_or_default()),
+                    ));
                 }
-                Some(self.str(&with(self, |doc| {
-                    doc.resolved_style_value(*id, &css_name(&n))
-                })))
+                Some(self.str(&host(self).style(*id, &css_name(&n))))
             }
             _ => None,
         })
@@ -1880,7 +1870,7 @@ impl<'g> Ctx<'g> {
         match h {
             HostKind::Dataset(id) => {
                 let (n, v) = (data_name(&self.atom_name(a)), self.to_js(x)?);
-                with(self, |doc| d::set_attribute(doc, *id, &n, &v.utf8()));
+                host(self).set_attribute(*id, &n, &v.utf8());
                 Ok(true)
             }
             HostKind::Style(id) => {
@@ -1892,13 +1882,11 @@ impl<'g> Ctx<'g> {
                         self.to_string(x)?
                     },
                 );
-                with(self, |doc| {
-                    if n == "cssText" {
-                        d::set_attribute(doc, *id, "style", &v)
-                    } else {
-                        d::set_style(doc, *id, &css_name(&n), &v)
-                    }
-                });
+                if n == "cssText" {
+                    host(self).set_attribute(*id, "style", &v);
+                } else {
+                    host(self).set_style(*id, &css_name(&n), &v);
+                }
                 Ok(true)
             }
             _ => Ok(false),
@@ -1913,7 +1901,7 @@ impl<'g> Ctx<'g> {
     ) -> R<'g, Option<bool>> {
         if let HostKind::Dataset(id) = h {
             let n = data_name(&self.atom_name(a));
-            with(self, |doc| d::remove_attribute(doc, *id, &n));
+            host(self).remove_attribute(*id, &n);
             return Ok(Some(true));
         }
         Ok(None)
@@ -1927,9 +1915,9 @@ impl<'g> Ctx<'g> {
     }
 
     /// Opens the document the realm's scripts work on.
-    pub fn open(&'g self, doc: Doc, url: &str, modules: &[&'static ModInfo]) {
+    pub fn open(&'g self, over: Box<dyn Host>, modules: &[&'static ModInfo]) {
         let _ = self.dom.set(Box::new(Dom {
-            doc: RefCell::new(doc),
+            host: over,
             wrappers: RefCell::default(),
             listeners: RefCell::default(),
             targets: RefCell::default(),
@@ -1940,29 +1928,22 @@ impl<'g> Ctx<'g> {
             tasks: RefCell::default(),
             next: Cell::new(0),
             event: Cell::default(),
-            started: std::time::Instant::now(),
             known: RefCell::new(modules.to_vec()),
-            url: RefCell::new(url::Url::parse(url).unwrap_or_else(|_| {
-                #[allow(clippy::unwrap_used)]
-                url::Url::parse("http://localhost/").unwrap()
-            })),
             state: Cell::default(),
             ready: Cell::new("loading"),
             on: RefCell::default(),
         }));
-        let id = with(self, |doc| doc.root_node().id);
-        self.set_global("document", node(self, id));
+        self.set_global("document", node(self, host(self).document()));
     }
 
     /// `import(...)` of a module that was compiled in.
     pub fn import(&'g self, v: V<'g>) -> R<'g> {
         let p = self.promise();
         let s = self.to_string(v)?;
-        let path = dom(self)
-            .url
-            .borrow()
-            .join(&s)
-            .map(|u| u.path().to_string())
+        let path = host(self)
+            .parse_url(&s, Some(&host(self).url()))
+            .into_iter()
+            .nth(5)
             .unwrap_or(s);
         let m = dom(self)
             .known
@@ -1992,11 +1973,10 @@ impl<'g> Ctx<'g> {
     pub fn import_meta(&'g self, url: &crate::rt::Lit) -> V<'g> {
         let o = self.object();
         let u = self.atom_name(url.a());
-        let u = dom(self)
-            .url
-            .borrow()
-            .join(&u)
-            .map(|u| u.to_string())
+        let u = host(self)
+            .parse_url(&u, Some(&host(self).url()))
+            .into_iter()
+            .next()
             .unwrap_or(u);
         self.define(o, self.atom("url"), self.str(&u), 7);
         V::Obj(o)
@@ -2015,9 +1995,10 @@ impl<'g> Ctx<'g> {
         self.run_jobs();
     }
 
-    /// Runs one task that is due. Returns how long until the next one, in
-    /// milliseconds, 0 after a task, and nothing when none is left.
-    pub fn turn(&'g self) -> Option<f64> {
+    /// Runs one task that is due, or the animation callbacks when `frame` is
+    /// set. Returns how long until the next task, in milliseconds, 0 after
+    /// one, and nothing when none is left.
+    pub fn turn(&'g self, frame: bool) -> Option<f64> {
         let dm = dom(self);
         self.run_jobs();
         let task = dm.tasks.borrow_mut().pop_front();
@@ -2059,7 +2040,7 @@ impl<'g> Ctx<'g> {
                 return Some(0.0);
             }
         }
-        if !dm.frames.borrow().is_empty() {
+        if frame && !dm.frames.borrow().is_empty() {
             for (_, f) in dm.frames.take() {
                 if self.call(f, V::Undef, &[V::Num(now)]).is_err() {
                     self.report();
@@ -2074,13 +2055,9 @@ impl<'g> Ctx<'g> {
 
     /// The whole document as HTML.
     pub fn html(&'g self) -> String {
-        with(self, |doc| {
-            let mut s = String::new();
-            if let Some(root) = doc.try_root_element().map(|n| n.id) {
-                d::outer_html(doc, root, &mut s);
-            }
-            s
-        })
+        host(self)
+            .root_element()
+            .map_or(String::new(), |r| host(self).outer_html(r))
     }
 
     pub fn node_count(&'g self) -> (usize, usize, usize) {

@@ -21,6 +21,8 @@ pub trait Trace<'g> {
 }
 
 const CHUNK: usize = 256;
+/// Free chunks a pool keeps for the next task.
+const SPARE: usize = 48;
 
 struct Slot<T> {
     live: Cell<bool>,
@@ -138,7 +140,7 @@ impl<T> Pool<T> {
                 return true;
             }
             spare += 1;
-            if spare > 4 {
+            if spare > SPARE {
                 free.truncate(before);
                 return false;
             }

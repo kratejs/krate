@@ -1558,6 +1558,14 @@ macro_rules! console {
 static CONSOLE: List = console! { "log" "info" "warn" "error" "debug" };
 
 static DATE: List = methods! {
+    "getFullYear" 0 |cx, this, _| date_part(cx, this, 0);
+    "getMonth" 0 |cx, this, _| date_part(cx, this, 1);
+    "getDate" 0 |cx, this, _| date_part(cx, this, 2);
+    "getHours" 0 |cx, this, _| date_part(cx, this, 3);
+    "getMinutes" 0 |cx, this, _| date_part(cx, this, 4);
+    "getSeconds" 0 |cx, this, _| date_part(cx, this, 5);
+    "getMilliseconds" 0 |cx, this, _| date_part(cx, this, 6);
+
     "getTime" 0 |cx, this, _| date(cx, this);
     "valueOf" 0 |cx, this, _| date(cx, this);
     "toISOString" 0 |cx, this, _| {
@@ -1574,6 +1582,17 @@ fn date<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g> {
         }) => num(t.get()),
         _ => cx.type_error("this is not a Date object."),
     }
+}
+/// A part of the date in UTC: the trial has no time zones.
+fn date_part<'g>(cx: Cx<'g>, this: V<'g>, part: usize) -> R<'g> {
+    let s = iso_date(cx.to_num(date(cx, this)?)?);
+    let n = s
+        .trim_end_matches('Z')
+        .split(['-', 'T', ':', '.'])
+        .nth(part)
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(f64::NAN);
+    num(if part == 1 { n - 1.0 } else { n })
 }
 fn iso_date(t: f64) -> String {
     let days = (t / 86_400_000.0).floor();
@@ -2248,7 +2267,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         }
         cx.define(cx.proto(p), f, cx.str(name), HIDDEN);
     }
-    let _ = error;
+    // Kinds of errors nothing here throws.
+    cx.set_global("EvalError", V::Obj(error));
+    cx.set_global("URIError", V::Obj(error));
     cx.add_class(
         ctor!("Map" 0 |cx, args| make_table(cx, P::Map, args)),
         P::Map,
@@ -2317,7 +2338,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             let shape = cx.pools.shapes.alloc(crate::object::Shape::root(None));
             Ok(V::Obj(cx.pools.objs.alloc(Obj::new(
                 shape,
-                crate::object::Slots::new(),
+                crate::object::Slots::default(),
                 Kind::Proxy(t, h),
             ))))
         },

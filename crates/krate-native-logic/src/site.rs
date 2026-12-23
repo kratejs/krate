@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 pub struct PageScripts {
     /// Files (relative to the root) and inline scripts (`page#n`).
     pub scripts: BTreeSet<String>,
+    /// The same in the order they run; page modules, which the start script
+    /// imports, are not in it.
+    pub order: Vec<String>,
     /// Scripts of another origin.
     pub remote: BTreeSet<String>,
 }
@@ -104,6 +107,7 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
         let mut page = PageScripts::default();
         let mut rest = html.as_str();
         let mut n = 0;
+        let (mut now, mut later) = (Vec::new(), Vec::new());
         while let Some(i) = rest.find("<script") {
             rest = &rest[i + 7..];
             let Some(end) = rest.find('>') else { break };
@@ -111,6 +115,7 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
             rest = &rest[end + 1..];
             let body = rest.find("</script").map_or("", |e| &rest[..e]);
             let kind = attr(tag, "type").unwrap_or_default();
+            let late = kind == "module" || attr(tag, "defer").is_some();
             if !matches!(kind.as_str(), "" | "module" | "text/javascript") {
                 continue;
             }
@@ -120,6 +125,9 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
                     Some(url) => match resolve(&name, &url) {
                         Some(file) => {
                             page.scripts.insert(file.clone());
+                            if a == "src" {
+                                (if late { &mut later } else { &mut now }).push(file.clone());
+                            }
                             if let Ok(source) = std::fs::read_to_string(root.join(&file)) {
                                 site.scripts.entry(file).or_insert(Script {
                                     source,
@@ -144,6 +152,7 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
                 let key = known.unwrap_or_else(|| format!("{name}#{n}"));
                 n += 1;
                 page.scripts.insert(key.clone());
+                (if late { &mut later } else { &mut now }).push(key.clone());
                 site.scripts.entry(key).or_insert(Script {
                     source: body.to_string(),
                     module: kind == "module",
@@ -151,6 +160,8 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
                 });
             }
         }
+        now.append(&mut later);
+        page.order = now;
         site.pages.insert(name, page);
     }
     Ok(site)

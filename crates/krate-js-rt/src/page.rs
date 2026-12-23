@@ -1,0 +1,129 @@
+//! A page on compiled scripts, as the renderer drives it: `Logic` over a `Vm`.
+
+use crate::heap::Vm;
+use crate::rt::ModInfo;
+use krate_logic_abi::{Host, Logic, Node};
+use std::cell::RefCell;
+
+/// What the build writes about an app: all modules, and the scripts of each
+/// page in the order they run.
+pub struct Site {
+    pub modules: &'static [&'static ModInfo],
+    pub pages: &'static [(&'static str, &'static [&'static ModInfo])],
+}
+
+pub struct Page {
+    vm: RefCell<Vm>,
+    site: &'static Site,
+}
+
+impl Page {
+    pub fn new(host: Box<dyn Host>, site: &'static Site) -> Self {
+        let mut vm = Vm::new();
+        vm.enter(|cx| cx.open(host, site.modules));
+        Page {
+            vm: RefCell::new(vm),
+            site,
+        }
+    }
+
+    /// Runs `f` in the realm, then collects when it is worth it.
+    pub fn with<R>(&self, f: impl for<'g> FnOnce(crate::Cx<'g>) -> R) -> R {
+        let mut vm = self.vm.borrow_mut();
+        let r = vm.enter(f);
+        if vm.enter(|cx| cx.wants_collection()) {
+            vm.collect();
+        }
+        r
+    }
+
+    fn start(&self, m: &'static ModInfo) {
+        self.with(|cx| {
+            if cx.run_module(m).is_err() {
+                cx.report();
+            }
+            cx.run_jobs();
+        });
+    }
+}
+
+impl Logic for Page {
+    fn open(&self, page: &str) -> bool {
+        let Some((_, scripts)) = self.site.pages.iter().find(|p| p.0 == page) else {
+            return false;
+        };
+        scripts.iter().for_each(|m| self.start(m));
+        self.with(|cx| cx.loaded());
+        true
+    }
+
+    fn run(&self, url: &str) -> bool {
+        let m = self.site.modules.iter().find(|m| m.url == url);
+        m.is_some_and(|m| {
+            self.start(m);
+            true
+        })
+    }
+
+    fn event(&self, kind: &str, target: Node, cancelable: bool, data: &[f64], text: &str) -> u32 {
+        self.with(|cx| cx.user_event(kind, target, cancelable, data, text))
+    }
+
+    /// Everything that is due, but no more than a hundred tasks: a page that
+    /// starts new ones forever must not stop the window.
+    fn pump(&self) -> f64 {
+        for _ in 0..100 {
+            match self.with(|cx| cx.turn(false)) {
+                Some(ms) if ms <= 0.0 => {}
+                Some(ms) => return ms,
+                None => return -1.0,
+            }
+        }
+        0.0
+    }
+
+    fn frame(&self) -> bool {
+        self.with(|cx| cx.wants_frame() && cx.turn(true).is_some())
+    }
+
+    fn unload(&self) {
+        self.with(|cx| {
+            let window = crate::V::Obj(cx.global());
+            let _ = crate::dom::fire(cx, window, crate::dom::H::Event, "pagehide", false);
+        });
+    }
+
+    fn collect(&self) {
+        self.vm.borrow_mut().collect();
+    }
+
+    fn heap(&self) -> Vec<f64> {
+        self.with(|cx| {
+            let (wrappers, detached, _) = cx.node_count();
+            [cx.pools.objs.len(), cx.pools.strs.len(), wrappers, detached]
+                .map(|n| n as f64)
+                .to_vec()
+        })
+    }
+}
+
+/// Exports the logic of an app from its library, for `krate_logic_abi::ENTRY`.
+#[macro_export]
+macro_rules! logic_library {
+    ($site:expr) => {
+        /// # Safety
+        /// `host` is a table of the renderer, which lives as long as the page.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn krate_logic_entry(
+            version: u32,
+            host: *const $crate::abi::Table,
+        ) -> *const $crate::abi::Table {
+            if version != $crate::abi::VERSION {
+                return std::ptr::null();
+            }
+            // SAFETY: as the caller says, and the versions are the same.
+            let host = unsafe { $crate::abi::RemoteHost::new(host) };
+            $crate::abi::serve_logic(Box::new($crate::page::Page::new(Box::new(host), &$site)))
+        }
+    };
+}

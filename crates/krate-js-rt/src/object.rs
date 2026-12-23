@@ -7,8 +7,82 @@ use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-/// The values of properties. Few objects have more than three.
-pub type Slots<'g> = SmallVec<[V<'g>; 3]>;
+const INLINE: usize = 3;
+
+/// The values of properties. Few objects have more than three, and those
+/// need no borrow to read.
+#[derive(Default)]
+pub struct Slots<'g> {
+    first: [Cell<V<'g>>; INLINE],
+    len: Cell<u32>,
+    more: RefCell<Vec<V<'g>>>,
+}
+
+impl<'g> Slots<'g> {
+    pub fn from_slice(values: &[V<'g>]) -> Self {
+        let s = Slots {
+            len: Cell::new(values.len() as u32),
+            ..Slots::default()
+        };
+        for (c, v) in s.first.iter().zip(values) {
+            c.set(*v);
+        }
+        if let Some(rest) = values.get(INLINE..) {
+            if !rest.is_empty() {
+                *s.more.borrow_mut() = rest.to_vec();
+            }
+        }
+        s
+    }
+    #[inline]
+    pub fn get(&self, i: usize) -> V<'g> {
+        match self.first.get(i) {
+            Some(c) => c.get(),
+            None => self
+                .more
+                .borrow()
+                .get(i - INLINE)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+    #[inline]
+    pub fn set(&self, i: usize, v: V<'g>) {
+        match self.first.get(i) {
+            Some(c) => c.set(v),
+            None => {
+                if let Some(x) = self.more.borrow_mut().get_mut(i - INLINE) {
+                    *x = v;
+                }
+            }
+        }
+    }
+    pub fn push(&self, v: V<'g>) {
+        let n = self.len() as usize;
+        self.len.set(n as u32 + 1);
+        match self.first.get(n) {
+            Some(c) => c.set(v),
+            None => self.more.borrow_mut().push(v),
+        }
+    }
+    fn remove(&self, i: usize) {
+        let n = self.len();
+        for k in i + 1..n {
+            self.set(k - 1, self.get(k));
+        }
+        self.set(n - 1, V::Undef);
+        if n > INLINE {
+            self.more.borrow_mut().pop();
+        }
+        self.len.set(n as u32 - 1);
+    }
+    pub fn len(&self) -> usize {
+        self.len.get() as usize
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 
 pub const W: u8 = 1;
 pub const E: u8 = 2;
@@ -259,7 +333,7 @@ pub struct Obj<'g> {
     pub is_proto: Cell<bool>,
     pub fixed: Cell<bool>,
     pub shape: Cell<&'g Shape<'g>>,
-    pub slots: RefCell<Slots<'g>>,
+    pub slots: Slots<'g>,
     pub kind: Kind<'g>,
 }
 
@@ -270,8 +344,8 @@ impl<'g> Trace<'g> for Obj<'g> {
 
     fn trace(&self, t: &mut Tracer<'g>) {
         t.shape(self.shape.get());
-        for v in self.slots.borrow().iter() {
-            t.value(*v);
+        for i in 0..self.slots.len() {
+            t.value(self.slots.get(i));
         }
         match &self.kind {
             Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Typed(..) => {}
@@ -333,7 +407,7 @@ impl<'g> Obj<'g> {
             is_proto: Cell::new(false),
             fixed: Cell::new(false),
             shape: Cell::new(shape),
-            slots: RefCell::new(slots),
+            slots,
             kind,
         }
     }
@@ -383,7 +457,7 @@ impl<'g> Obj<'g> {
     }
 
     fn slot(&self, i: usize) -> V<'g> {
-        self.slots.borrow().get(i).copied().unwrap_or_default()
+        self.slots.get(i)
     }
 }
 
@@ -601,7 +675,7 @@ impl<'g> crate::rt::Ctx<'g> {
             if (key >> 32) as u32 == o.shape.get().id.get() {
                 let info = key as u32;
                 if info & (FAR | IS_ACC) == 0 {
-                    o.slots.borrow_mut()[(info & 0xff_ffff) as usize] = x;
+                    o.slots.set((info & 0xff_ffff) as usize, x);
                     return Ok(());
                 }
                 // A setter of the prototype, as every property of a node is.
@@ -701,7 +775,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 }
                 if depth == 0 {
                     cache(0);
-                    o.slots.borrow_mut()[slot] = x;
+                    o.slots.set(slot, x);
                     return Ok(());
                 }
                 break;
@@ -744,7 +818,7 @@ impl<'g> crate::rt::Ctx<'g> {
         } else {
             o.shape.set(self.next_shape(shape, a, flags));
         }
-        o.slots.borrow_mut().push(x);
+        o.slots.push(x);
     }
 
     /// The shape after adding `a`.
@@ -810,7 +884,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 if o.is_proto.get() {
                     self.epoch.set(self.epoch.get().wrapping_add(1));
                 }
-                o.slots.borrow_mut()[slot] = x;
+                o.slots.set(slot, x);
             }
         }
     }
@@ -867,7 +941,7 @@ impl<'g> crate::rt::Ctx<'g> {
         // A new table without the property; the slots move up.
         let mut props = o.shape.get().props.borrow().clone();
         props.remove(slot);
-        o.slots.borrow_mut().remove(slot);
+        o.slots.remove(slot);
         let dict = props
             .iter()
             .enumerate()
@@ -1269,6 +1343,6 @@ mod tests {
             size_of::<crate::co::Co<'_>>(),
             size_of::<crate::promise::Promise<'_>>()
         );
-        assert!(size_of::<Obj<'_>>() <= 168, "{}", size_of::<Obj<'_>>());
+        assert!(size_of::<Obj<'_>>() <= 184, "{}", size_of::<Obj<'_>>());
     }
 }

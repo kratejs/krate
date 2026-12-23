@@ -1,0 +1,200 @@
+//! The crates of an app's logic: what the build step of `krate-native` calls.
+//!
+//! One crate for each script, named after its file, whose name has the hash of
+//! its content: cargo compiles again only what the bundler wrote again. One
+//! library crate, `krate_app_logic`, names the scripts of each page.
+
+use crate::compile::{Exports, compile, exports};
+use crate::plan::{Plan, Runs};
+use crate::{site, survey};
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
+use std::path::Path;
+
+/// How the generated crates find the runtime.
+#[derive(Clone, Debug)]
+pub enum Runtime<'p> {
+    /// The crate in a checkout.
+    Path(&'p Path),
+    /// A version from the registry.
+    Version(&'p str),
+}
+
+#[derive(Debug, Default)]
+pub struct Written {
+    /// Places that throw when they run, by script.
+    pub unsupported: Vec<String>,
+    pub crates: Vec<String>,
+    pub functions: usize,
+    pub javascript: usize,
+}
+
+/// The name of the crate of a script.
+pub fn crate_name(url: &str) -> String {
+    let base = url.rsplit('/').next().unwrap_or(url);
+    let base = base.strip_suffix(".js").unwrap_or(base);
+    let mut out = String::from("js_");
+    out.extend(
+        base.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }),
+    );
+    if url.contains('#') {
+        // An inline script: its page is part of the name.
+        let _ = write!(
+            out,
+            "_{:08x}",
+            url.bytes()
+                .fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32)
+        );
+    }
+    out
+}
+
+/// Writes a file only when it changes, so that cargo leaves the rest alone.
+fn write_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// Writes the workspace of an app's logic into `out`. The library is
+/// `libkrate_app_logic` of the `release` profile of a cargo build there.
+/// `out` needs a target directory of its own: cargo tells crates of the same
+/// name and place in two workspaces apart by time only.
+pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<Written> {
+    let allocator = Allocator::default();
+    // Scripts of the pages that run compiled, with what they import.
+    let mut wanted = BTreeSet::new();
+    let mut queue: Vec<&String> = plan
+        .pages
+        .values()
+        .filter(|p| !matches!(p.runs, Runs::Engine(_)))
+        .flat_map(|p| &p.loads)
+        .collect();
+    let mut deps: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    while let Some(k) = queue.pop() {
+        let Some((k, source)) = plan.scripts.get_key_value(k) else {
+            continue;
+        };
+        if !wanted.insert(k) {
+            continue;
+        }
+        let u = survey::survey(source, true);
+        let of = |l: &BTreeSet<String>| -> Vec<String> {
+            l.iter().filter_map(|i| site::resolve(k, i)).collect()
+        };
+        let (now, later) = (of(&u.imports), of(&u.dynamic));
+        queue.extend(
+            now.iter()
+                .chain(&later)
+                .filter_map(|d| plan.scripts.get_key_value(d))
+                .map(|d| d.0),
+        );
+        deps.insert(k, now);
+    }
+    let parsed: Vec<_> = wanted
+        .iter()
+        .map(|k| {
+            let program = Parser::new(&allocator, &plan.scripts[*k], SourceType::mjs())
+                .parse()
+                .program;
+            (*k, program)
+        })
+        .collect();
+    let scoping: Vec<_> = parsed
+        .iter()
+        .map(|p| SemanticBuilder::new().build(&p.1).semantic.into_scoping())
+        .collect();
+    let links: HashMap<String, Exports> = parsed
+        .iter()
+        .zip(&scoping)
+        .map(|((k, p), s)| (k.to_string(), exports(p, s, crate_name(k))))
+        .collect();
+    let rt = match runtime {
+        Runtime::Path(p) => format!(
+            "krate-js-rt = {{ path = {:?}, features = [\"dom\"] }}\n",
+            p.display().to_string()
+        ),
+        Runtime::Version(v) => {
+            format!("krate-js-rt = {{ version = \"={v}\", features = [\"dom\"] }}\n")
+        }
+    };
+    let head = |name: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib.rs\"\n"
+        )
+    };
+    let mut written = Written::default();
+    for ((k, program), s) in parsed.iter().zip(&scoping) {
+        let source = &plan.scripts[*k];
+        let o = compile(program, s, source, k, &links);
+        let name = crate_name(k);
+        let mut toml = format!("{}\n[dependencies]\n{rt}", head(&name));
+        for d in deps
+            .get(k.as_str())
+            .into_iter()
+            .flatten()
+            .map(|d| crate_name(d))
+        {
+            let _ = writeln!(toml, "{d} = {{ path = \"../{d}\" }}");
+        }
+        write_changed(&out.join(&name).join("Cargo.toml"), &toml)?;
+        let code = format!("#![allow(warnings)]\n#![forbid(unsafe_code)]\n{}", o.code);
+        write_changed(&out.join(&name).join("lib.rs"), &code)?;
+        written
+            .unsupported
+            .extend(o.unsupported.iter().map(|u| format!("{k}: {u}")));
+        written.functions += o.functions;
+        written.javascript += source.len();
+        written.crates.push(name);
+    }
+    let mut toml = format!(
+        "{}crate-type = [\"cdylib\"]\n\n[dependencies]\n{rt}",
+        head("krate_app_logic")
+    );
+    let mut code = String::from(
+        "//! Written by `krate native build`.\nuse krate_js_rt::page::Site;\nuse krate_js_rt::rt::ModInfo;\n\nstatic MODULES: &[&ModInfo] = &[\n",
+    );
+    for c in &written.crates {
+        let _ = writeln!(toml, "{c} = {{ path = \"../{c}\" }}");
+        let _ = writeln!(code, "    &{c}::MOD,");
+    }
+    code.push_str("];\nstatic SITE: Site = Site {\n    modules: MODULES,\n    pages: &[\n");
+    for (page, p) in &plan.pages {
+        if matches!(p.runs, Runs::Engine(_)) {
+            continue;
+        }
+        let list: Vec<String> = p
+            .order
+            .iter()
+            .map(|k| format!("&{}::MOD", crate_name(k)))
+            .collect();
+        let _ = writeln!(code, "        ({page:?}, &[{}]),", list.join(", "));
+    }
+    code.push_str("    ],\n};\nkrate_js_rt::logic_library!(SITE);\n");
+    write_changed(&out.join("krate_app_logic/Cargo.toml"), &toml)?;
+    write_changed(&out.join("krate_app_logic/lib.rs"), &code)?;
+    let members: Vec<String> = written
+        .crates
+        .iter()
+        .map(String::as_str)
+        .chain(["krate_app_logic"])
+        .map(|c| format!("{c:?}"))
+        .collect();
+    write_changed(
+        &out.join("Cargo.toml"),
+        &format!(
+            "[workspace]\nresolver = \"3\"\nmembers = [{}]\n\n[profile.release]\nlto = \"thin\"\nstrip = \"symbols\"\npanic = \"abort\"\n",
+            members.join(", ")
+        ),
+    )?;
+    Ok(written)
+}

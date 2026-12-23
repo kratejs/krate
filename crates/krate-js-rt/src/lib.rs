@@ -7,15 +7,23 @@
 
 pub mod builtins;
 pub mod co;
+#[cfg(feature = "doc")]
+pub mod doc_host;
 #[cfg(feature = "dom")]
 pub mod dom;
 pub mod heap;
 pub mod object;
 pub mod ops;
+#[cfg(feature = "dom")]
+pub mod page;
 pub mod promise;
 pub mod rt;
 pub mod text;
 pub mod value;
+
+/// The border to the renderer.
+#[cfg(feature = "dom")]
+pub use krate_logic_abi as abi;
 
 pub use heap::Vm;
 pub use rt::{Ctx, Cx};
