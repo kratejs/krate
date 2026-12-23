@@ -1,5 +1,5 @@
 //! The window layer alone on a real display, with another program as the user:
-//! an X client on Linux, events of the system on macOS.
+//! an X client on Linux, events of the system on macOS and Windows.
 //!
 //! It needs a display with a window manager and nobody else on it, so it runs
 //! only with `KRATE_NATIVE_GUI=1`.
@@ -7,6 +7,10 @@
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod mac;
+#[cfg(any(windows, target_os = "linux"))]
+mod stage;
+#[cfg(windows)]
+mod win32;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -21,6 +25,8 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     x11::run();
+    #[cfg(windows)]
+    win32::run();
     #[cfg(target_os = "macos")]
     mac::run();
 }

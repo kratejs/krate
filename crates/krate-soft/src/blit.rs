@@ -1,5 +1,5 @@
 //! Copies the tiles of a scene into the pixels of a window.
-#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::rc::Rc;

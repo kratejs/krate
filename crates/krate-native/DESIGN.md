@@ -160,7 +160,7 @@ The backend named `native` is in these crates. The webview shell links none of t
 | `krate-doc` | a document: styles, layout, input, find, drawing into tiles (Stylo and Blitz) |
 | `krate-script` | QuickJS with a DOM over it, for the scripts of pages |
 | `krate-native-renderer` | the `Backend`: `Native` over pages, input, menus, dialogs, pictures |
-| `krate-soft` | the window named `cpu`. X11: `winit`, `softbuffer`, and what X11 adds. macOS: AppKit |
+| `krate-soft` | the window named `cpu`: `winit`, `softbuffer` and what X11 adds on Linux, AppKit on macOS, Win32 on Windows |
 | `krate-native-shell` | the program `krate-shell-native`: the shell with the backend linked in |
 | `vendor` | forks of four crates of the engine, see `crates/vendor/PATCHES.md` |
 
@@ -242,6 +242,57 @@ CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
 - **A shell for Macs** is in the platform packages for macOS (`krate-shell-native`). The
   bundle, the universal program, the signature and the hardened runtime are those of the
   webview shell. It needs no entitlement for compiled code: QuickJS interprets.
+
+#### The windows on Windows
+
+Written and type-checked for x86_64 and ARM64, and never run so far: no Windows machine is at
+hand, and CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
+
+- **Win32 without `winit`.** The layer of the webview has the window already, with
+  its frame, title bars, taskbar, full screen, dialogs, clipboard, tray and shortcuts. What
+  of it knows no webview is `Desk` (`krate-native-platform/src/win/desk.rs`, public as
+  `backend::win32`), and both kinds of app use it, so both look and behave the same. `winit`
+  would bring a second window of its own, whose procedure would have to be replaced for the
+  title bars, whose keys come without the characters of dead keys and AltGr in one event,
+  and whose loop stops the app while the user holds the title bar. What was left to write
+  is the loop, the input and the pixels (`krate-soft/src/win32`).
+- **GDI and no swap chain.** The pictures come from the CPU. A flip-model swap chain
+  with DirectComposition would copy them into an upload buffer, from there into one of two
+  or three buffers of the window, and each of these needs what changed since it was
+  shown last. It takes a D3D device, with its memory and its time at the start, and on a
+  machine without a GPU that draws with the CPU as well. `BitBlt` from a DIB section copies
+  the changed parts once into the surface the compositor has of the window. None of this was
+  measured on Windows yet. `softbuffer` uses GDI too, but makes a new bitmap for every size,
+  forgets the pixels with it and shows each rectangle by itself. Here the memory is
+  a section that outlives the size, and all parts of a picture are copied by one call with a
+  region. If pictures ever come from a GPU this choice has to be made again.
+- **In step with the display.** A thread waits in `DwmFlush` while a window wants
+  its next picture, and only then. A window that changes its size is drawn before Windows
+  goes on, and what is new of it has the color of its edge until then, so that no
+  white shows.
+- **Who may call the renderer.** Windows calls back in the middle of calls. The window
+  procedures write down what happened, and `Hub::go` tells the renderer when nothing of it is
+  running: after the messages that waited, or from inside a loop of the system (moving,
+  sizing, the menus of the window and of the tray), where a timer calls it. File and
+  message dialogs run on a thread of their own, so their loops stop nothing.
+- **Menus are drawn by the renderer, dialogs are those of the system.** Win32 menus
+  have no public way to be dark, do not follow the scale of a second display in a window
+  bar, and their loop holds the main thread. The tray keeps its Win32 menu. `alert`, `confirm` and
+  `prompt` of a page are drawn, because the page waits for them on the main thread.
+- **Input methods** go through IMM (`ime.rs`). Those made for TSF work through it by a layer of
+  the system. TSF itself wants to read the text around the caret, which the window is not told.
+- **Accessibility** is UI Automation through the adapter of AccessKit (`access.rs`). The first
+  question makes the renderer send its tree.
+- **Fonts.** `fontique` asks DirectWrite, with a fallback for each script and Segoe UI Emoji.
+  `system-ui` is the font of messages, which depends on the language of Windows. Symbols count as
+  letters of the script around them, so the fonts that have them are named for Latin, Greek
+  and Cyrillic (`krate-doc/src/fonts.rs`).
+- **Smoothing** is in shades of gray, as on the other systems. Tiles are drawn before it is known
+  what is under them, which ClearType would need.
+- **The clipboard.** The bitmap of a copied image is promised and made when somebody pastes it.
+  An image that another program copied as a bitmap reads as a PNG too.
+- **Packages** are those of the webview shell without its WebView2 runtime. The shell is
+  in the platform packages for Windows.
 
 Open: the checks KR7320 to KR7264, the dependencies of packages, a release of the shell for Linux in
 the npm packages, and what `native/renderer.md` lists as not built.

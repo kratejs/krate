@@ -52,6 +52,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "accesskit_windows"
+version = "0.35.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cf48dbd04039df6029473f97881c7302010896ff48fa1d967422f312f44a12c"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "hashbrown 0.17.2",
+ "static_assertions",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3423,6 +3437,7 @@ version = "0.6.0"
 dependencies = [
  "accesskit",
  "accesskit_macos",
+ "accesskit_windows",
  "block2 0.6.2",
  "bytes",
  "http",
@@ -3443,6 +3458,8 @@ dependencies = [
  "serde_json",
  "softbuffer",
  "tokio",
+ "windows",
+ "windows-core",
  "winit",
  "x11rb",
  "zbus",
