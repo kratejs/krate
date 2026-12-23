@@ -3282,6 +3282,7 @@ dependencies = [
  "atomic_refcell",
  "blitz-dom",
  "blitz-traits",
+ "getrandom 0.4.4",
  "html5ever",
  "keyboard-types",
  "krate-doc",

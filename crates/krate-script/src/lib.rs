@@ -211,13 +211,9 @@ impl Shared {
 
     pub(crate) fn random(&self, len: usize) -> Vec<u8> {
         let mut out = vec![0u8; len];
-        if self.options.virtual_time.is_none() {
-            use std::io::Read;
-            if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-                if f.read_exact(&mut out).is_ok() {
-                    return out;
-                }
-            }
+        // A page with a virtual clock is the same in every run.
+        if self.options.virtual_time.is_none() && getrandom::fill(&mut out).is_ok() {
+            return out;
         }
         let mut x = self.rng.get();
         for b in &mut out {
