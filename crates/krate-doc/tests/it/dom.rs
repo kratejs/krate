@@ -160,3 +160,34 @@ fn selectors_are_kept_by_their_text() {
     }
     assert!(blitz_dom::BaseDocument::kept_selectors() <= 128);
 }
+
+/// The quick answers are those of the computed style as text, also for what is
+/// inside something hidden and for what left the document.
+#[test]
+fn display_and_overflow_are_what_the_computed_style_says() {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (800, 600);
+    let page = r#"<style>.c{overflow:clip} .h{overflow:hidden} .x{overflow-x:auto}</style>
+<div class=c><p class=h>a<b hidden>b<i class=x>c</i></b></p></div><div style="display:contents"><u>d</u></div>
+<details><summary>s</summary><p class=x id=in>t</p></details><input><textarea class=h></textarea><table class=c><tr><td>1</table>"#;
+    let mut doc = Doc::load(page, &opts);
+    let check = |doc: &Doc| {
+        let doc = doc.inner();
+        let all = doc.query_selector_all("*").expect("elements");
+        assert!(all.len() > 15);
+        for id in all {
+            let text = |name| doc.resolved_style_value(id, name);
+            assert_eq!(dom::undisplayed(doc, id), text("display") == "none");
+            let clips = (text("overflow-x") != "visible", text("overflow-y") != "visible");
+            assert_eq!(dom::clips(doc, id), clips, "{}", dom::tag(doc, id));
+        }
+    };
+    doc.resolve();
+    check(&doc);
+    let shown = doc.select("b").expect("b");
+    dom::set_attribute(doc.inner_mut(), shown, "style", "display:block");
+    let hidden = doc.select("div").expect("div");
+    dom::set_attribute(doc.inner_mut(), hidden, "style", "display:none");
+    doc.resolve();
+    check(&doc);
+}

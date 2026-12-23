@@ -1029,8 +1029,7 @@ impl Host for DocHost {
             let root = doc.try_root_element().map(|n| n.id);
             let mut at = d::parent(doc, id);
             while let Some(a) = at.filter(|a| Some(*a) != root && d::is_element(doc, *a)) {
-                let clips = |axis: &str| doc.resolved_style_value(a, axis) != "visible";
-                let (cx, cy) = (clips("overflow-x"), clips("overflow-y"));
+                let (cx, cy) = d::clips(doc, a);
                 if (cx || cy)
                     && let (Some(node), Some(b)) =
                         (doc.get_node(a), doc.get_client_bounding_rect(a))
@@ -1060,7 +1059,7 @@ impl Host for DocHost {
             let own = doc.resolved_style_value(id, "display");
             let mut at = d::parent(doc, id);
             while let Some(a) = at.filter(|a| d::is_element(doc, *a)) {
-                if doc.resolved_style_value(a, "display") == "none" {
+                if d::undisplayed(doc, a) {
                     return 0;
                 }
                 at = d::parent(doc, a);

@@ -7,8 +7,10 @@
 //! its nodes.
 
 use blitz_dom::node::{SpecialElementData, TextInputData};
-use blitz_dom::{BaseDocument, NodeData, NodeId, QualName, local_name, ns};
+use blitz_dom::{BaseDocument, CopyStyleGetters, NodeData, NodeId, QualName, local_name, ns};
 use std::collections::HashMap;
+use style::properties::ComputedValues;
+use style::values::computed::Overflow;
 use stylo_dom::ElementState;
 
 fn attr_qual(name: &str) -> QualName {
@@ -54,12 +56,31 @@ pub fn connected(doc: &BaseDocument, id: NodeId) -> bool {
 pub fn displayed(doc: &BaseDocument, id: NodeId) -> bool {
     let mut at = Some(id);
     while let Some(node) = at.filter(|n| is_element(doc, *n)) {
-        if doc.resolved_style_value(node, "display") == "none" {
+        if undisplayed(doc, node) {
             return false;
         }
         at = parent(doc, node);
     }
     true
+}
+
+/// Whether an element itself is `display: none`. Asked of every ancestor of a
+/// node, so without writing the style as text.
+pub fn undisplayed(doc: &BaseDocument, id: NodeId) -> bool {
+    doc.with_computed_style(id, |s| s.clone_display().is_none())
+        .unwrap_or(false)
+}
+
+/// Whether an element clips what is in it, across and down.
+pub fn clips(doc: &BaseDocument, id: NodeId) -> (bool, bool) {
+    let clips = |s: &ComputedValues| {
+        let style = s.get_box();
+        (
+            style.overflow_x != Overflow::Visible,
+            style.overflow_y != Overflow::Visible,
+        )
+    };
+    doc.with_computed_style(id, clips).unwrap_or_default()
 }
 
 pub fn comment(doc: &BaseDocument, id: NodeId) -> Option<&str> {
