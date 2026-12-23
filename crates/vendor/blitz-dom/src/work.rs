@@ -27,6 +27,8 @@ impl Count {
 /// Counts since the document was made.
 #[derive(Debug, Default)]
 pub struct Work {
+    /// Times the document was resolved.
+    pub resolved: Count,
     /// Elements whose style was looked at by a traversal.
     pub styled: Count,
     /// Runs of the layout algorithm of a box, to measure it or to place what is in it.

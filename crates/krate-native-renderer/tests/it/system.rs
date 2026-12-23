@@ -61,10 +61,11 @@ fn the_system_shows_the_menus() {
         s.until("the context menu", || s.kit.picked.borrow().is_some());
         let shown = said(s);
         assert!(
-            shown.contains("Cu&t,&Copy,&Paste,&Delete,,Select &All"),
+            shown.contains("-&Undo,-&Redo,,Cu&t,&Copy,&Paste,&Delete,,Select &All")
+                || shown.contains("&Undo,&Redo,,Cu&t,&Copy,&Paste,&Delete,,Select &All"),
             "{shown}"
         );
-        s.kit.pick(2);
+        s.kit.pick(4);
         let value = s.query(v, "el('i').value").expect("a value");
         assert!(value.contains("new") && value.len() > 5, "{value}");
 

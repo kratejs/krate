@@ -472,6 +472,13 @@ const windowProps = {
   TreeWalker,
   NodeIterator,
   Range,
+  StaticRange,
+  Selection,
+  DataTransfer,
+  DataTransferItem,
+  DataTransferItemList,
+  ClipboardItem,
+  FileList,
   DOMParser,
   XMLSerializer,
   DOMImplementation,
@@ -543,9 +550,7 @@ Object.defineProperty(globalThis, Symbol.for('krate.user'), {
       let ev;
       if (type === 'beforeinput' || type === 'input') {
         if (type === 'input') {
-          const state = stateOf(el);
-          state.dirty = true;
-          state.selStart = state.selEnd = undefined;
+          stateOf(el).dirty = true;
         }
         const inputType = composing ? 'insertCompositionText' : 'insertText';
         const cancelable = type === 'beforeinput' && !composing;
@@ -610,6 +615,7 @@ function onerrorListener(ev) {
 
 return {
   ev: nativeEvent,
+  user: userEvent,
   pump,
   frame,
   pending,

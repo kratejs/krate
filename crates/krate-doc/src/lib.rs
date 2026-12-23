@@ -10,6 +10,7 @@ pub mod classify;
 pub mod control;
 pub mod dom;
 mod edit;
+pub mod editing;
 mod events;
 mod filter;
 mod find;
@@ -36,7 +37,7 @@ pub use boxes::{json_str, write_json, ElementBox, PROPS};
 pub use edit::{EditCommand, EditState};
 pub use events::{
     dispatch_synthetic, event_name, window_node, Dispatcher, Event, Hooked, ListenerId, Listeners,
-    Payload, Phase, ScriptHook, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
+    Change, Payload, Phase, ScriptHook, UserEvent, UserHook, UserKind, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
 };
 pub use find::{occurrences, FindOptions, Found};
 pub use fonts::{FontConfig, Generic};
@@ -124,6 +125,7 @@ pub struct Doc {
     listeners: Listeners,
     outcome: events::Outcome,
     hook: Option<ScriptHook>,
+    user: Option<UserHook>,
     markers: Markers,
     /// Pointer buttons held, as DOM `buttons` bits.
     buttons: u8,
@@ -183,6 +185,7 @@ impl Doc {
         doc.resolve(0.0);
         let layout_ms = ms(t2);
 
+        doc.set_own_selection(true);
         let markers = Markers::build(&doc);
         let mut this = Self {
             doc,
@@ -203,6 +206,7 @@ impl Doc {
             listeners: Listeners::default(),
             outcome: events::Outcome::default(),
             hook: None,
+            user: None,
             markers,
             buttons: 0,
             pointer: None,
@@ -228,7 +232,13 @@ impl Doc {
             listeners: self.listeners.clone(),
             outcome: self.outcome.clone(),
             hook: self.hook.clone(),
+            user: self.user.clone(),
         }
+    }
+
+    /// The same for the events of editing, the clipboard and dragging.
+    pub fn set_user_hook(&mut self, hook: Option<UserHook>) {
+        self.user = hook;
     }
 
     /// The loader of the site directory.
@@ -274,6 +284,7 @@ impl Doc {
                 break;
             }
         }
+        editing::paint(&mut self.doc);
     }
 
     /// Moves the animation clock far ahead so finite animations and
@@ -474,6 +485,35 @@ impl Doc {
             (self.size.1 as f64 * s).round() as u32,
             s,
         )
+    }
+
+    /// What is seen of an element now, as something that goes with the pointer: a little
+    /// transparent, and no larger than it is useful.
+    pub fn picture_of(&mut self, node: NodeId) -> Option<Image> {
+        const MOST: u32 = 400;
+        let r = self.doc.get_client_bounding_rect(node)?;
+        let whole = self.render_viewport();
+        let s = f64::from(self.scale);
+        let at = |v: f64, most: u32| (v * s).round().clamp(0.0, f64::from(most)) as u32;
+        let (x0, x1) = (at(r.x, whole.width), at(r.x + r.width, whole.width));
+        let (y0, y1) = (at(r.y, whole.height), at(r.y + r.height, whole.height));
+        let (width, height) = ((x1 - x0).min(MOST), (y1 - y0).min(MOST));
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in y0..y0 + height {
+            let from = ((y * whole.width + x0) * 4) as usize;
+            for pixel in whole.rgba[from..from + (width * 4) as usize].chunks_exact(4) {
+                rgba.extend([pixel[0], pixel[1], pixel[2], (u16::from(pixel[3]) * 7 / 10) as u8]);
+            }
+        }
+        Some(Image {
+            width,
+            height,
+            rgba,
+            truncated: false,
+        })
     }
 
     /// The viewport in one raster, without tiles; for tests of the tiles.

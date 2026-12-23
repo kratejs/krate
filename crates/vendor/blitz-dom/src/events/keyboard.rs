@@ -106,6 +106,16 @@ impl BaseDocument {
         self.key_commands = commands;
     }
 
+    /// Krate patch: the commands that were set, which are forgotten.
+    pub fn take_key_commands(&mut self) -> Option<Vec<SmolStr>> {
+        self.key_commands.take()
+    }
+
+    /// Krate patch: Enter in a field of a form.
+    pub fn submit_implicitly(&mut self, node_id: NodeId) {
+        implicit_form_submission(self, node_id);
+    }
+
     /// Krate patch: whether the wheel events that come scroll, as they do at first.
     pub fn set_wheel_scrolls(&mut self, scrolls: bool) {
         self.wheel_rests = !scrolls;

@@ -281,7 +281,8 @@ impl LayoutPassState<'_> {
         let control_metrics = {
             let node = &self.nodes[dom_node_id(node_id)];
             let el = node.data.downcast_element();
-            let is_select = el.is_some_and(|el| *el.name.local == *"select");
+            let is_select =
+                el.is_some_and(|el| *el.name.local == *"select" && !el.is_list_box());
             let is_text_control = el.is_some_and(|el| {
                 *el.name.local == *"textarea"
                     || (*el.name.local == *"input"
@@ -436,7 +437,7 @@ impl LayoutPassState<'_> {
                 // widest option plus, with a native appearance, the inset of
                 // the label and the arrow; it is one line tall whatever the
                 // line height. Upstream gave it no size.
-                if *element_data.name.local == *"select" {
+                if *element_data.name.local == *"select" && !element_data.is_list_box() {
                     if let Some(metrics) = control_metrics {
                         let native = node.primary_styles().is_some_and(|style| {
                             style.get_box().appearance != style::values::computed::Appearance::None

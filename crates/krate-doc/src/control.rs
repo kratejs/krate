@@ -8,6 +8,8 @@
 //! move X Y | move SELECTOR        pointer move
 //! down X Y | up X Y               press, release
 //! type TEXT                       the rest of the line, key by key
+//! mouse down|up|move X Y BUTTON MODS   one event, numbers as in the DOM
+//! keydown KEY | keyup KEY
 //! key [shift+][ctrl+][alt+]NAME   DOM key name: Tab, Enter, ArrowLeft, a
 //! scroll DX DY [X Y | SELECTOR]   wheel, CSS pixels, at a point
 //! scrollto X Y                    viewport scroll offset
@@ -222,6 +224,35 @@ fn run(doc: &mut Doc, command: &str, raw: &str) -> Result<Option<String>, String
                     doc.pointer_down(x, y, Button::Main, 0)
                 }
                 _ => doc.pointer_up(x, y, Button::Main, 0),
+            }
+            doc.resolve();
+            ok
+        }
+        // mouse down|up|move X Y BUTTON MODS, as DOM numbers and `MOD_` bits
+        "mouse" => {
+            let [kind, x, y, button, mods] = &args[..] else {
+                return Err("expected down|up|move X Y BUTTON MODS".to_string());
+            };
+            let (x, y, mods) = (num(x)?, num(y)?, num(mods)?);
+            let button = match num::<u8>(button)? {
+                0 => Button::Main,
+                1 => Button::Auxiliary,
+                _ => Button::Secondary,
+            };
+            match kind.as_str() {
+                "move" => doc.pointer_move(x, y, mods),
+                "down" => doc.pointer_down(x, y, button, mods),
+                _ => doc.pointer_up(x, y, button, mods),
+            }
+            doc.resolve();
+            ok
+        }
+        "keydown" | "keyup" => {
+            let (mods, key) = parse_key(args.first().ok_or("expected a key name")?);
+            if command == "keydown" {
+                doc.key_down(&key, mods, false);
+            } else {
+                doc.key_up(&key, mods);
             }
             doc.resolve();
             ok

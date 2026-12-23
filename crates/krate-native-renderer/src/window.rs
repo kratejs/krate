@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeUpdate};
 use bytes::Bytes;
+use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::tiles::Frame;
 use krate_doc::{Button, CursorIcon, Image, KeyPress, Swipe};
 use krate_native_platform::badge::BadgeChange;
@@ -156,6 +157,28 @@ pub enum WindowEvent {
         paths: Vec<PathBuf>,
         at: Option<(f64, f64)>,
     },
+    /// Another program drags something over the window, or this app does, on a system
+    /// that tells of its own drags like that. The window answers it with what
+    /// [`OsWindow::drag_answer`] was told.
+    DragOver {
+        x: f64,
+        y: f64,
+        mods: Mods,
+        /// The formats there are, by their MIME names.
+        types: Vec<String>,
+        allowed: Allowed,
+    },
+    /// It left the window, or was given up.
+    DragLeave,
+    /// It was dropped, where the last [`WindowEvent::DragOver`] was.
+    DragDrop {
+        x: f64,
+        y: f64,
+        mods: Mods,
+        data: Vec<Entry>,
+    },
+    /// The drag that [`OsWindow::start_drag`] took has ended elsewhere with this.
+    DragDone(Effect),
     /// What an input method does to the text field that has the focus. The window
     /// tells nothing of the kind while [`OsWindow::text_input`] said there is none.
     Ime(Ime),
@@ -203,6 +226,17 @@ pub struct Access {
     /// parts are in the tree of the window. The adapter is told this instead of
     /// the focus the system reports.
     pub focused: bool,
+}
+
+/// What a page drags, for other programs.
+#[derive(Debug, Clone)]
+pub struct DragSource {
+    pub entries: Vec<Entry>,
+    pub allowed: Allowed,
+    /// What goes with the pointer, and where in it the pointer is, in pixels of the
+    /// device.
+    pub image: Option<Image>,
+    pub hot: (i32, i32),
 }
 
 /// How a new window is.
@@ -415,6 +449,17 @@ pub trait OsWindow {
     /// Hands the pointer, whose button is down, to the system to move the window,
     /// or to resize it at an edge.
     fn drag(&self, edge: Option<Edge>) -> Result<()>;
+
+    /// A page has begun to drag something with the button that is down. The window goes on
+    /// telling where the pointer is, and takes what is dragged to other programs; when it
+    /// is dropped there, [`WindowEvent::DragDone`] says so. False when it cannot.
+    fn start_drag(&self, _: DragSource) -> bool {
+        false
+    }
+    /// The drag that began here is over: it was dropped in a page, or given up.
+    fn stop_drag(&self) {}
+    /// What a drop would do where the last [`WindowEvent::DragOver`] was.
+    fn drag_answer(&self, _: Effect) {}
 
     // Chrome of the system. The methods are those of `Native`.
 

@@ -3,10 +3,12 @@
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use krate_native_platform::clipboard::TEXT;
 use krate_native_platform::layout::Placement;
 use krate_native_platform::menu::PageCommand;
 use krate_native_platform::page::FindOptions;
 use krate_native_platform::theme::Source;
+use krate_doc::Button;
 use krate_native_platform::{ViewOptions, WindowCommand};
 use krate_native_renderer::window::WindowEvent;
 
@@ -287,8 +289,15 @@ fn a_page_does_what_a_menu_asks() {
         ask(PageCommand::Paste).expect("pasted");
         ask(PageCommand::Paste).expect("pasted");
         assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"wordword\""));
-        let undo = ask(PageCommand::Undo).expect_err("no history");
-        assert!(undo.to_string().contains("not supported"), "{undo}");
+        ask(PageCommand::Undo).expect("undone");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"word\""));
+        ask(PageCommand::Undo).expect("undone");
+        ask(PageCommand::Undo).expect("undone");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"word\""));
+        ask(PageCommand::Redo).expect("done again");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"\""));
+        let inspect = ask(PageCommand::Inspect).expect_err("no inspector");
+        assert!(inspect.to_string().contains("not supported"), "{inspect}");
         s.send(w, WindowEvent::CloseRequested);
         s.hears("Closed w1");
     });
@@ -363,5 +372,58 @@ fn only_what_changes_is_drawn() {
             s.until(change, || window.pictures.get() > before);
             ran("frames", 5);
         }
+    });
+}
+
+/// The "Copy page" button of the docs theme: a form whose submit fetches the text and
+/// hands the clipboard an item that is still to come.
+#[test]
+fn a_page_is_copied_as_the_docs_theme_does_it() {
+    let page = r#"<style>body{margin:0} form{margin:0;height:40px} button{width:200px;height:40px}</style>
+        <form action="/page.md"><button id=now>Copy page</button></form>
+        <form action="/late.md"><button id=late>Copy page</button></form>
+        <form action="/none.md"><button id=none>Copy page</button></form>
+        <p id=out role=status></p>
+        <script>
+        for (const form of document.forms) form.addEventListener('submit', async (e) => {
+            const clipboard = navigator.clipboard;
+            if (!clipboard) return;
+            e.preventDefault();
+            const text = fetch(form.action).then((r) => {
+                if (!r.ok) throw new Error(String(r.status));
+                return r.text();
+            });
+            let next = 'Page copied as Markdown';
+            try {
+                const item = new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) });
+                await clipboard.write([item]).catch(async () => clipboard.writeText(await text));
+            } catch {
+                next = 'The page could not be copied';
+            }
+            el('out').textContent = next;
+        });
+        </script>"#;
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let copy = |button: &str, said: &str, held: &str| {
+            s.query(v, "el('out').textContent = ''").expect("cleared");
+            let at = s.middle(v, button);
+            s.click(w, at, Button::Main);
+            let want = format!("\"{said}\"");
+            s.until(said, || {
+                s.query(v, "el('out').textContent").as_deref() == Ok(&want)
+            });
+            let (tx, rx) = channel();
+            s.desktop(move |d| {
+                d.read_clipboard(TEXT, Box::new(move |found| drop(tx.send(found))))
+            })
+            .expect("asked");
+            let found = rx.recv_timeout(Duration::from_secs(5)).expect("an answer");
+            assert_eq!(found.as_deref(), Some(held.as_bytes()), "{button}");
+        };
+        copy("#now", "Page copied as Markdown", "# Copied page");
+        copy("#late", "Page copied as Markdown", "# Late");
+        // What cannot be fetched leaves the clipboard as it was.
+        copy("#none", "The page could not be copied", "# Late");
     });
 }

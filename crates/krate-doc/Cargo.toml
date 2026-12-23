@@ -2,7 +2,7 @@
 name = "krate-doc"
 description = "The document of the native renderer: HTML and CSS in, styled boxes and pixels out"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -30,6 +30,8 @@ anyrender_vello_cpu = "=0.19.0"
 # The parser of detached documents and fragments.
 html5ever = "0.40.1"
 atomic_refcell = "0.1"
+# The names of colors.
+cssparser = "0.38"
 cursor-icon = "1"
 # Only to load the font configuration of Linux at run time instead of linking it.
 fontique = { version = "0.13", default-features = false, features = ["fontconfig-dlopen"] }
@@ -41,3 +43,7 @@ parley = "0.13"
 peniko = "0.6"
 png = "0.18"
 rayon = "1"
+# Characters and words for the caret and the selection.
+unicode-segmentation = "1"
+# Addresses of files that are copied and dragged.
+url = "2"

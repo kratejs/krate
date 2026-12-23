@@ -218,6 +218,7 @@ pub(crate) fn handle_pointermove(
     if buttons != MouseEventButtons::None
         && doc.drag_mode == DragMode::None
         && doc.pointer_capture_target(event.id).is_none()
+        && !(doc.own_selection && !event.is_finger())
     {
         let dx = x - doc.mousedown_position.x;
         let dy = y - doc.mousedown_position.y;
@@ -333,7 +334,7 @@ pub(crate) fn handle_pointermove(
 
     let final_layout = el.layout_data().final_layout;
     if let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data {
-        if buttons == MouseEventButtons::None {
+        if buttons == MouseEventButtons::None || doc.own_selection {
             return changed;
         }
 
@@ -383,24 +384,10 @@ pub(crate) fn handle_pointermove(
 /// a scroll that is under way. Runs for every `pointerdown`, including one whose default
 /// action was prevented.
 pub(crate) fn record_pointerdown(doc: &mut BaseDocument, x: f32, y: f32) {
-    // Compute click count using the previous mousedown position (before updating)
-    // This handles both double-click detection and text input word/line selection
-    // TODO: For text inputs, only increment click count if click maps to the same/similar caret position
-    doc.click_count = if doc
-        .last_mousedown_time
-        .map(|t| t.elapsed() < Duration::from_millis(500))
-        .unwrap_or(false)
-        && (doc.mousedown_position.x - x).abs() <= 2.0
-        && (doc.mousedown_position.y - y).abs() <= 2.0
-    {
-        doc.click_count + 1
-    } else {
-        1
-    };
-
-    // Update mousedown tracking for next click and selection drag detection
-    doc.last_mousedown_time = Some(Instant::now());
-    doc.mousedown_position = taffy::Point { x, y };
+    // Krate patch: whoever selects counts before the event, which tells the count.
+    if !doc.own_selection {
+        doc.count_press(x, y);
+    }
     doc.drag_mode = DragMode::None;
     doc.scroll_animation = ScrollAnimationState::None;
 }
@@ -501,6 +488,11 @@ pub(crate) fn handle_pointerdown(
 
     match click_target {
         ClickTarget::Disabled => (),
+        // Krate patch: see `set_own_selection`.
+        ClickTarget::SelectableText if doc.own_selection => {}
+        ClickTarget::TextInput { .. } if doc.own_selection => {
+            doc.set_focus_to(hit.node_id);
+        }
         ClickTarget::SelectableText => {
             // Handle text selection for non-input elements
             if let Some((inline_root_id, byte_offset)) = doc.find_text_position(x, y) {
@@ -601,6 +593,25 @@ pub(crate) fn handle_pointerup(
         }
     }
 
+    // Krate patch: a press in one element and a release in another click what both are in.
+    let mut target = target;
+    if doc.own_selection {
+        let Some(pressed) = doc.mousedown_node_id else {
+            return;
+        };
+        let mut at = Some(target);
+        while let Some(id) = at {
+            if doc.is_inside(pressed, id) && doc.nodes[id].is_element() {
+                break;
+            }
+            at = doc.nodes[id].parent;
+        }
+        match at {
+            Some(id) => target = id,
+            None => return,
+        }
+    }
+
     // Dispatch a click event
     if do_click && event.button == MouseEventButton::Main {
         doc.queue_ua_event(target, DomEventData::Click(event.clone()));
@@ -609,6 +620,48 @@ pub(crate) fn handle_pointerup(
     // Dispatch a context menu event
     if do_click && event.button == MouseEventButton::Secondary {
         doc.queue_ua_event(target, DomEventData::ContextMenu(event.clone()));
+    }
+}
+
+impl BaseDocument {
+    /// Krate patch: counts a press at a place of the page.
+    pub fn count_press(&mut self, x: f32, y: f32) {
+        let doc = self;
+        // Compute click count using the previous mousedown position (before updating)
+        // This handles both double-click detection and text input word/line selection
+        // TODO: For text inputs, only increment click count if click maps to the same/similar caret position
+        doc.click_count = if doc
+            .last_mousedown_time
+            .map(|t| t.elapsed() < Duration::from_millis(500))
+            .unwrap_or(false)
+            && (doc.mousedown_position.x - x).abs() <= 2.0
+            && (doc.mousedown_position.y - y).abs() <= 2.0
+        {
+            doc.click_count + 1
+        } else {
+            1
+        };
+
+        // Update mousedown tracking for next click and selection drag detection
+        doc.last_mousedown_time = Some(Instant::now());
+        doc.mousedown_position = taffy::Point { x, y };
+    }
+
+    /// Krate patch: how many times in a row the pointer was pressed at one place.
+    pub fn click_count(&self) -> u16 {
+        self.click_count
+    }
+
+    /// Krate patch: a drag or the like took the press: no click comes of it.
+    pub fn forget_press(&mut self) {
+        self.click_count = 0;
+        self.mousedown_node_id = None;
+        self.unactive_node();
+    }
+
+    /// Krate patch: whether the pointer holds the thumb of a scrollbar.
+    pub fn holds_scrollbar(&self) -> bool {
+        matches!(self.drag_mode, DragMode::ScrollbarDrag(_))
     }
 }
 
@@ -786,7 +839,7 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
     // If nothing is matched then clear focus
     // Krate patch: unless the click is inside a focusable element, which keeps
     // the focus the press gave it
-    if !matched {
+    if !matched && !doc.own_selection {
         let mut inside_focusable = false;
         let mut maybe_node_id = Some(target);
         while let Some(node_id) = maybe_node_id {

@@ -33,11 +33,11 @@ type Doc = BaseDocument;
 
 /// A node id as the number scripts hold: slot and version in one value
 /// (exact in a double while the version stays under 2^21).
-fn num(id: NodeId) -> f64 {
+pub(crate) fn num(id: NodeId) -> f64 {
     id.as_u64() as f64
 }
 
-fn nid(value: f64) -> NodeId {
+pub(crate) fn nid(value: f64) -> NodeId {
     // A negative number stands for "no node": the null id never resolves.
     NodeId::from_u64(if value < 0.0 { 0 } else { value as u64 })
 }
@@ -137,7 +137,7 @@ fn template_contents(doc: &Doc, id: NodeId) -> Option<NodeId> {
 }
 
 /// The ids in the subtree of `root` that have a live wrapper.
-fn live_in(doc: &Doc, live: &HashSet<NodeId>, root: NodeId, into: &mut Vec<f64>) {
+pub(crate) fn live_in(doc: &Doc, live: &HashSet<NodeId>, root: NodeId, into: &mut Vec<f64>) {
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         if live.contains(&id) {
@@ -206,7 +206,8 @@ pub(crate) fn drop_if_unreachable(s: &Shared, doc: &mut Doc, id: NodeId) {
             return;
         }
     }
-    if any_live(doc, &s.live.borrow(), id) {
+    // An edit that can be undone may bring it back.
+    if any_live(doc, &s.live.borrow(), id) || krate_doc::editing::holds(doc, id) {
         return;
     }
     drop_tree(s, doc, id);
@@ -232,7 +233,7 @@ fn detach(s: &Shared, doc: &mut Doc, id: NodeId, runs: &mut Vec<f64>) {
     live_in(doc, &live, id, runs);
     if runs.len() == at + 1 {
         runs.pop();
-        if !any_live(doc, &live, id) {
+        if !any_live(doc, &live, id) && !krate_doc::editing::holds(doc, id) {
             drop(live);
             drop_tree(s, doc, id);
         }
@@ -410,11 +411,7 @@ fn set_value(s: &Shared, id: NodeId, text: &str) {
     if text_input(doc, id).is_some_and(|d| d.editor.raw_text() == text) {
         return;
     }
-    doc.with_text_input(id, |mut driver| {
-        driver.editor.set_text(text);
-        driver.move_to_text_end();
-        driver.refresh_layout();
-    });
+    doc.set_text_input_later(id, text);
     s.dispatcher.borrow().flush(doc);
     krate_redraw(s);
 }
@@ -993,7 +990,7 @@ fn image_size(b: &[u8]) -> (u32, u32) {
 }
 
 #[allow(unsafe_code)]
-fn bytes_of(value: &Value<'_>) -> Option<Vec<u8>> {
+pub(crate) fn bytes_of(value: &Value<'_>) -> Option<Vec<u8>> {
     if let Some(s) = value.as_string() {
         return s.to_string().ok().map(String::into_bytes);
     }
@@ -1377,6 +1374,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         if !can_have_children(doc, id) {
             return Out::Code(0.0);
         }
+        doc.places_empty(id);
         // One text child is the common case: no node is made.
         if let [only] = *kids(doc, id) {
             if doc.get_node(only).is_some_and(|n| n.is_text_node()) && !text.is_empty() {
@@ -1585,7 +1583,6 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.redraw();
         krate_doc::select::set_option_selected(s.doc(), nid(id), on != 0)
     });
-    def!("setSel", |_s, _id: i32, _start: i32, _end: i32| {});
 
     // Focus.
     def!("focus", |s, id: f64| {
@@ -1600,6 +1597,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         }
         doc.set_focus_to(id);
         s.dispatcher.borrow().clone().flush(doc);
+        if krate_doc::editing::edit_attribute(doc, id) == Some(true) {
+            s.edit(|ed| ed.caret_into(id));
+        }
         1
     });
     def!("focusable", |s, id: f64| {
@@ -2447,23 +2447,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.redraw();
         krate_doc::dom::select_all(s.doc(), nid(id))
     });
-    // `execCommand('copy')`: the selection of the focused text control.
-    def!("copySelection", |s| {
-        let doc = s.doc();
-        match doc
-            .get_focussed_node_id()
-            .and_then(|f| krate_doc::dom::selected_text(doc, f))
-        {
-            Some(text) => {
-                s.host.clipboard_write(&text);
-                1
-            }
-            None => 0,
-        }
-    });
     def!("clipRead", |s| -> Option<String> {
         s.host.clipboard_read()
     });
+    crate::editing::install(ctx, sh, &o)?;
 
     Ok(o)
 }

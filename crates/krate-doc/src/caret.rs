@@ -1,14 +1,17 @@
 //! Text fields and input methods: where the caret is, and the text that is
 //! composed and not entered yet.
 
-use crate::Doc;
+use crate::{editing, Doc};
 use blitz_dom::{local_name, NodeId};
 
 impl Doc {
     /// Where the caret of the text field that has the focus is in the viewport: x,
     /// y, width and height. `None` when typed text goes nowhere, and for passwords,
     /// which no input method may read.
-    pub fn caret(&self) -> Option<[f32; 4]> {
+    pub fn caret(&mut self) -> Option<[f32; 4]> {
+        if editing::sel::typing_host(&self.doc).is_some() {
+            return editing::sel::caret(&mut self.doc).map(|r| r.map(|v| v as f32));
+        }
         let field = self.focused().filter(|id| self.is_text_field(*id))?;
         let node = self.doc.get_node(field)?;
         let el = node.element_data()?;
@@ -38,21 +41,18 @@ impl Doc {
 
     /// Enters the result of a composition in its place, without an `input` event.
     pub fn commit(&mut self, text: &str) {
-        let Some(field) = self.focused().filter(|id| self.is_text_field(*id)) else {
-            return;
-        };
-        self.doc.with_text_input(field, |mut driver| {
-            driver.clear_compose();
-            driver.insert_or_replace_selection(text);
-        });
-        self.field_edited(field);
+        self.edit(|ed| ed.end_composing(Some(text)));
     }
 
     /// Makes what a field is composing its text.
-    pub fn finish_composing(&mut self, field: NodeId) {
-        self.doc
-            .with_text_input(field, |mut driver| driver.finish_compose());
-        self.field_edited(field);
+    pub fn finish_composing(&mut self, _field: NodeId) {
+        self.edit(|ed| ed.end_composing(None));
+    }
+
+    /// The text an input method is composing, in the place of what it composed before;
+    /// `cursor` is a byte range in it. An empty text ends the composition.
+    pub fn compose(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        self.edit(|ed| ed.compose(text, cursor));
     }
 
     /// Runs the Rust listeners of an event about a composition. The text is that of
@@ -64,12 +64,5 @@ impl Doc {
         let stoppable = event != "input";
         let dispatcher = self.dispatcher();
         dispatcher.fire(&mut self.doc, field, event, true, stoppable, text)
-    }
-
-    fn field_edited(&mut self, field: NodeId) {
-        if let Some(node) = self.doc.get_node_mut(field) {
-            node.mark_ancestors_dirty();
-        }
-        self.request_redraw();
     }
 }

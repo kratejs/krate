@@ -13,6 +13,8 @@ let documentTarget = null;
 
 // Node id to WeakRef of its wrapper. A wrapper is kept alive by the group of
 // its tree (see wrap), so the entry of a node in the document never dies.
+// What some work is only done for when somebody listens.
+const watched = { selection: false };
 const table = new Map();
 const registry = new FinalizationRegistry((id) => {
   const r = table.get(id);
@@ -307,7 +309,11 @@ initFields(KeyboardEvent, {
   isComposing: false,
 });
 
-class InputEvent extends UIEvent {}
+class InputEvent extends UIEvent {
+  getTargetRanges() {
+    return this._ranges === undefined ? [] : this._ranges;
+  }
+}
 initFields(InputEvent, { data: null, inputType: '', isComposing: false, dataTransfer: null });
 
 class CompositionEvent extends UIEvent {}
@@ -466,6 +472,7 @@ class EventTarget {
     const self = this === undefined || this === null ? globalThis : this;
     if (callback === null || callback === undefined) return;
     type = String(type);
+    if (type === 'selectionchange') watched.selection = true;
     const capture = flatten(options);
     const o = options !== null && typeof options === 'object' ? options : null;
     let map = self[kL];

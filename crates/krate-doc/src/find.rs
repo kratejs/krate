@@ -149,6 +149,7 @@ impl Doc {
         match active.checked_sub(1).and_then(|i| matches.get(i)) {
             Some(&(node, start, end)) => {
                 self.doc.set_text_selection(node, start, node, end);
+                self.show_match(true);
                 // The box the text is in: an anonymous block has none of
                 // its own to scroll to.
                 let shown = self
@@ -157,7 +158,10 @@ impl Doc {
                     .unwrap_or(node);
                 self.scroll_into_view(shown);
             }
-            None => self.doc.clear_text_selection(),
+            None => {
+                self.doc.clear_text_selection();
+                self.show_match(false);
+            }
         }
         self.request_redraw();
         Found {
@@ -166,10 +170,16 @@ impl Doc {
         }
     }
 
+    /// The match is painted in the place of the selection, or that again.
+    fn show_match(&mut self, on: bool) {
+        crate::editing::sel::step_aside(&mut self.doc, on);
+    }
+
     /// Ends the search: nothing is highlighted any more.
     pub fn stop_find(&mut self) {
         if self.find.active > 0 {
             self.doc.clear_text_selection();
+            self.show_match(false);
             self.request_redraw();
         }
         self.find = FindState::default();

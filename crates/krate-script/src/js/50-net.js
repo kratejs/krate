@@ -222,6 +222,201 @@ class File extends Blob {
   }
 }
 
+// A file of the user, whose bytes are read when a script asks for them.
+class UserFile extends File {
+  constructor(handle, facts) {
+    super([], facts[0], { type: facts[1], lastModified: facts[3] || Date.now() });
+    this._handle = handle;
+    this._size = facts[2];
+    this._read = null;
+    transferRegistry.register(this, handle);
+  }
+  get _bytes() {
+    if (this._handle === undefined) return this._none || new Uint8Array(0);
+    if (this._read === null) this._read = n.dtFileBytes(this._handle) || new Uint8Array(0);
+    return this._read;
+  }
+  set _bytes(v) {
+    this._none = v;
+  }
+  get size() {
+    return this._size;
+  }
+}
+Object.defineProperty(UserFile, 'name', { value: 'File' });
+
+class FileList {
+  item(i) {
+    return this[i] || null;
+  }
+  [Symbol.iterator]() {
+    return Array.prototype[Symbol.iterator].call(this);
+  }
+}
+function fileList(files) {
+  const list = Object.create(FileList.prototype);
+  files.forEach((f, i) => (list[i] = f));
+  Object.defineProperty(list, 'length', { value: files.length });
+  return list;
+}
+
+const transferRegistry = new FinalizationRegistry((handle) => n.dtFree(handle));
+const transferObjects = new Map();
+// The files scripts put into transfers, which come out as the same objects.
+const givenFiles = [];
+
+function transferOf(handle) {
+  const known = transferObjects.get(handle);
+  const old = known === undefined ? undefined : known.deref();
+  if (old !== undefined) return old;
+  const d = Object.create(DataTransfer.prototype);
+  d._open(handle);
+  return d;
+}
+
+class DataTransferItem {
+  constructor(transfer, kind, type, at) {
+    this._t = transfer;
+    this.kind = kind;
+    this.type = type;
+    this._at = at;
+  }
+  getAsString(callback) {
+    if (this.kind !== 'string' || typeof callback !== 'function') return;
+    const text = n.dtGet(this._t._handle, this.type);
+    queueTask(() => callback(text));
+  }
+  getAsFile() {
+    return this.kind === 'file' ? this._t._file(this._at) : null;
+  }
+  webkitGetAsEntry() {
+    return null;
+  }
+}
+
+class DataTransferItemList {
+  constructor(transfer) {
+    this._t = transfer;
+  }
+  _all() {
+    const flat = n.dtItems(this._t._handle);
+    const out = [];
+    for (let i = 0; i < flat.length; i += 2) out.push(new DataTransferItem(this._t, flat[i], flat[i + 1], i / 2));
+    return out;
+  }
+  get length() {
+    return n.dtItems(this._t._handle).length / 2;
+  }
+  add(data, type) {
+    if (data instanceof File) {
+      givenFiles.push(data);
+      n.dtAddFile(this._t._handle, data.name, data.type, data._bytes, givenFiles.length);
+    } else {
+      type = String(type).toLowerCase();
+      if (n.dtItems(this._t._handle).some((v, i, all) => i % 2 === 1 && v === type && all[i - 1] === 'string')) throw domError('NotSupportedError', `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${type}'.`);
+      n.dtSet(this._t._handle, type, String(data));
+    }
+    return this._all().pop() || null;
+  }
+  remove(i) {
+    n.dtRemove(this._t._handle, i);
+  }
+  clear() {
+    for (let i = this.length; i > 0; i--) n.dtRemove(this._t._handle, i - 1);
+  }
+  [Symbol.iterator]() {
+    return this._all().values();
+  }
+}
+
+class DataTransfer {
+  constructor() {
+    this._open(n.dtNew());
+  }
+  _open(handle) {
+    Object.defineProperty(this, '_handle', { value: handle });
+    transferObjects.set(handle, new WeakRef(this));
+    transferRegistry.register(this, handle);
+  }
+  get dropEffect() {
+    return n.dtEffects(this._handle)[0] || 'none';
+  }
+  set dropEffect(v) {
+    if (this._dragged) n.dtSetEffect(this._handle, 0, String(v));
+  }
+  get effectAllowed() {
+    const v = n.dtEffects(this._handle)[1] || 'none';
+    // One that a script made is not that of a drag.
+    return v === 'uninitialized' && !this._dragged ? 'none' : v;
+  }
+  set effectAllowed(v) {
+    if (this._dragged) n.dtSetEffect(this._handle, 1, String(v));
+  }
+  get items() {
+    if (this._items === undefined) {
+      const list = new DataTransferItemList(this);
+      Object.defineProperty(this, '_items', {
+        value: new Proxy(list, {
+          get(target, p) {
+            const i = indexProp(p);
+            return i >= 0 ? target._all()[i] : Reflect.get(target, p, target);
+          },
+        }),
+      });
+    }
+    return this._items;
+  }
+  get types() {
+    return Object.freeze(n.dtTypes(this._handle));
+  }
+  _file(at) {
+    const facts = n.dtFile(this._handle, at);
+    if (facts.length === 0) return null;
+    const given = facts[4] > 0 && facts[4] <= givenFiles.length ? givenFiles[facts[4] - 1] : undefined;
+    return given !== undefined ? given : new UserFile(n.dtFileKeep(this._handle, at), facts);
+  }
+  get files() {
+    const flat = n.dtItems(this._handle);
+    const out = [];
+    for (let i = 0; i < flat.length; i += 2) {
+      const f = flat[i] === 'file' ? this._file(i / 2) : null;
+      if (f !== null) out.push(f);
+    }
+    return fileList(out);
+  }
+  getData(format) {
+    return n.dtGet(this._handle, String(format));
+  }
+  setData(format, data) {
+    n.dtSet(this._handle, String(format), String(data));
+  }
+  clearData(format) {
+    if (format === undefined) n.dtClear(this._handle);
+    else n.dtClear(this._handle, String(format));
+  }
+  setDragImage(el, x, y) {
+    if (el !== null && el !== undefined && el[kId] !== undefined) n.dtImage(this._handle, el[kId], Number(x) || 0, Number(y) || 0);
+  }
+}
+
+class ClipboardItem {
+  constructor(items, options) {
+    const types = Object.keys(items || {});
+    if (types.length === 0) throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument");
+    this._items = items;
+    this.types = Object.freeze(types);
+    this.presentationStyle = (options && options.presentationStyle) || 'unspecified';
+  }
+  async getType(type) {
+    if (!Object.prototype.hasOwnProperty.call(this._items, type)) throw domError('NotFoundError', "Failed to execute 'getType' on 'ClipboardItem': The type was not found");
+    const v = await this._items[type];
+    return v instanceof Blob ? v : new Blob([v], { type });
+  }
+  static supports(type) {
+    return type === 'text/plain' || type === 'text/html' || type === 'image/png' || type === 'image/svg+xml' || type.startsWith('web ');
+  }
+}
+
 class FormData {
   constructor(form, submitter) {
     this._list = [];

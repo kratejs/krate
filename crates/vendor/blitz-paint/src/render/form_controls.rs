@@ -10,13 +10,14 @@ impl ElementCx<'_, '_> {
     /// Krate patch: whether this is a select drawn by the engine.
     pub(super) fn is_native_select(&self) -> bool {
         self.element.name.local == local_name!("select")
+            && !self.element.is_list_box()
             && self.style.get_box().appearance != style::values::computed::Appearance::None
     }
 
     /// Krate patch: whether the text editor of this element holds the
     /// label of a select.
     pub(crate) fn is_native_select_label(&self) -> bool {
-        self.element.name.local == local_name!("select")
+        self.element.name.local == local_name!("select") && !self.element.is_list_box()
     }
 
     /// Krate patch: the arrow of a closed select with a native appearance.
@@ -97,8 +98,10 @@ impl ElementCx<'_, '_> {
     fn draw_range(&self, scene: &mut impl PaintScene) {
         let min = self.number_attr(local_name!("min")).unwrap_or(0.0);
         let max = self.number_attr(local_name!("max")).unwrap_or(100.0).max(min);
-        let value = self
-            .number_attr(local_name!("value"))
+        // Once the user or a script has moved it, its value is in its editor.
+        let moved = self.text_input.and_then(|i| i.editor.raw_text().parse::<f64>().ok());
+        let value = moved
+            .or_else(|| self.number_attr(local_name!("value")))
             .unwrap_or((min + max) / 2.0)
             .clamp(min, max);
         let fraction = if max > min { (value - min) / (max - min) } else { 0.0 };

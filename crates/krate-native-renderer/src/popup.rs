@@ -1494,8 +1494,11 @@ fn default_items(clicked: &Clicked) -> Vec<Item> {
             .collect();
     }
     let selected = state.field_selection;
-    let can_paste = crate::native::read_text().is_some_and(|t| !t.is_empty());
+    let can_paste = !crate::native::formats().is_empty();
     vec![
+        Item::command(PageCommand::Undo, "&Undo", state.undo),
+        Item::command(PageCommand::Redo, "&Redo", state.redo),
+        Item::separator(),
         Item::command(PageCommand::Cut, "Cu&t", selected),
         Item::command(PageCommand::Copy, "&Copy", selected),
         Item::command(PageCommand::Paste, "&Paste", can_paste),
@@ -1509,7 +1512,7 @@ fn default_items(clicked: &Clicked) -> Vec<Item> {
 pub fn open_context(view: &Rc<View>, target: NodeId, x: f32, y: f32) {
     let weak = Rc::downgrade(view);
     view.with(move |page| {
-        let Some(doc) = page.doc.as_ref() else { return };
+        let Some(doc) = page.doc.as_mut() else { return };
         let clicked = Clicked {
             state: doc.edit_state_at(target),
             link: doc.link_of(target).unwrap_or_default(),

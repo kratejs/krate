@@ -1,6 +1,7 @@
 //! What a script engine asks of its embedder, and the state that outlives
 //! one document: the session history, the storage areas and the cookies.
 
+use krate_doc::editing::transfer::{Format, TEXT};
 use krate_doc::DirProvider;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -113,6 +114,23 @@ pub trait Host {
     fn clipboard_read(&self) -> Option<String> {
         None
     }
+    /// The same with every format, by MIME type.
+    fn clipboard_write_formats(&self, formats: Vec<Format>) {
+        if let Some(text) = formats.iter().find(|f| f.name == TEXT) {
+            self.clipboard_write(&text.text());
+        }
+    }
+    /// Whether a script may write to it without a press or a key.
+    fn clipboard_may_write(&self) -> bool {
+        true
+    }
+    /// What is on the clipboard; `None` when the page may not know.
+    fn clipboard_formats(&self) -> Option<Vec<String>> {
+        self.clipboard_read().map(|_| vec![TEXT.to_string()])
+    }
+    fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>> {
+        (format == TEXT).then(|| self.clipboard_read().map(String::into_bytes)).flatten()
+    }
     /// A link that leaves the site, or `window.open`.
     fn open_external(&self, _url: &str) {}
     /// `window.close()`.
@@ -161,11 +179,17 @@ pub struct DirHost {
     net: Arc<DirProvider>,
     /// Bytes per chunk of a body; zero sends it whole.
     pub chunk: usize,
+    /// A clipboard of its own, for a page without a window.
+    clipboard: std::cell::RefCell<Vec<Format>>,
 }
 
 impl DirHost {
     pub fn new(net: Arc<DirProvider>) -> Self {
-        Self { net, chunk: 0 }
+        Self {
+            net,
+            chunk: 0,
+            clipboard: std::cell::RefCell::default(),
+        }
     }
 
     /// Serves one request from the directory.
@@ -218,6 +242,28 @@ impl DirHost {
 }
 
 impl Host for DirHost {
+    fn clipboard_write(&self, text: &str) {
+        self.clipboard_write_formats(vec![Format::new(TEXT, text)]);
+    }
+
+    fn clipboard_read(&self) -> Option<String> {
+        let all = self.clipboard.borrow();
+        all.iter().find(|f| f.name == TEXT).map(Format::text)
+    }
+
+    fn clipboard_write_formats(&self, formats: Vec<Format>) {
+        self.clipboard.replace(formats);
+    }
+
+    fn clipboard_formats(&self) -> Option<Vec<String>> {
+        Some(self.clipboard.borrow().iter().map(|f| f.name.clone()).collect())
+    }
+
+    fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>> {
+        let all = self.clipboard.borrow();
+        all.iter().find(|f| f.name == format).map(|f| f.data.clone())
+    }
+
     fn fetch(&self, request: FetchRequest, sink: FetchSink) {
         Self::serve(&self.net, self.chunk, &request, &sink);
     }

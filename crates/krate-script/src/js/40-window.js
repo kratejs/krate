@@ -1124,14 +1124,42 @@ const crypto = {
   },
 };
 
+const refused = (what) => Promise.reject(domError('NotAllowedError', `Failed to execute '${what}' on 'Clipboard': ${what.startsWith('read') ? 'Read' : 'Write'} permission denied.`));
 const clipboard = {
   writeText(text) {
+    if (!n.clipMayWrite()) return refused('writeText');
     n.clipWrite(String(text));
     return Promise.resolve();
   },
   readText() {
     const t = n.clipRead();
-    return t === undefined ? Promise.reject(domError('NotAllowedError', 'Read permission denied.')) : Promise.resolve(t);
+    if (t !== undefined) return Promise.resolve(t);
+    return n.clipFormats() === undefined ? refused('readText') : Promise.resolve('');
+  },
+  async write(items) {
+    if (!n.clipMayWrite()) return refused('write');
+    const list = [...items];
+    if (list.length !== 1) throw domError('NotAllowedError', "Failed to execute 'write' on 'Clipboard': Support for multiple ClipboardItems is not implemented.");
+    const names = [];
+    const data = [];
+    for (const type of list[0].types) {
+      if (!ClipboardItem.supports(type)) throw domError('NotAllowedError', `Failed to execute 'write' on 'Clipboard': Type ${type} not supported on write.`);
+      const blob = await list[0].getType(type);
+      if (blob.type !== '' && blob.type !== type) throw domError('NotAllowedError', `Failed to execute 'write' on 'Clipboard': Type ${type} does not match the blob's type ${blob.type}`);
+      names.push(type);
+      data.push(blob._bytes);
+    }
+    n.clipWriteFormats(names, data);
+  },
+  read() {
+    const formats = n.clipFormats();
+    if (formats === undefined) return refused('read');
+    const order = ['text/plain', 'text/html', 'image/svg+xml', 'image/png'];
+    const known = order.filter((f) => formats.includes(f)).concat(formats.filter((f) => f.startsWith('web ')));
+    if (known.length === 0) return Promise.resolve([]);
+    const items = {};
+    for (const type of known) items[type] = new Blob([n.clipReadFormat(type) || new Uint8Array(0)], { type });
+    return Promise.resolve([new ClipboardItem(items)]);
   },
 };
 Object.setPrototypeOf(clipboard, EventTarget.prototype);

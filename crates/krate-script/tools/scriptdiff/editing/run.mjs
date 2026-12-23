@@ -1,0 +1,318 @@
+// Editing, selection, clipboard and dragging: the same page and the same input in
+// Chromium and in the native document. After each step the events, the text, the
+// value and the selection are compared.
+//
+//   node run.mjs --bin <krate-headless> --out <dir> [--only text] [--fonts map.txt]
+//       [--playwright <index.mjs>] [--record]   (--record writes Chromium's side down,
+//       and later runs compare with that unless --live is given)
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const a = {};
+for (let i = 2; i < process.argv.length; i++) {
+  const m = /^--(.+)$/.exec(process.argv[i]);
+  if (m) a[m[1]] = process.argv[i + 1] === undefined || process.argv[i + 1].startsWith('--') ? true : process.argv[++i];
+}
+if (!a.out || !(a.bin || a.record)) {
+  console.error('usage: run.mjs --bin <krate-headless> --out <dir> [--only text] [--fonts map.txt] [--record] [--live]');
+  process.exit(2);
+}
+fs.mkdirSync(a.out, { recursive: true });
+const RECORDER = path.join(here, 'recorder.js');
+const VIEW = { width: 800, height: 600 };
+const STYLE = 'body{margin:20px;font:16px/24px "Liberation Sans",sans-serif}p{margin:0 0 12px}input,textarea,select{font:16px "Liberation Sans",sans-serif}[contenteditable]{outline:0}';
+
+const all = [];
+for (const file of fs.readdirSync(path.join(here, 'scenarios')).sort()) {
+  const { default: list } = await import(pathToFileURL(path.join(here, 'scenarios', file)).href);
+  for (const s of list) all.push({ area: file.replace(/^\d+-|\.mjs$/g, ''), ...s });
+}
+const wanted = all.filter((s) => !a.only || a.only.split(',').some((w) => `${s.area} ${s.name}`.includes(w)));
+const names = new Set();
+for (const s of all) {
+  const n = `${s.area} ${s.name}`;
+  if (names.has(n)) throw new Error(`two scenarios are called ${n}`);
+  names.add(n);
+}
+
+const page = (s) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>${STYLE}${s.css || ''}</style></head><body>${s.html}${s.script || s.record !== undefined || true ? `<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;__record(${(s.record || ['edit', 'clip']).map((k) => `'${k}'`)});${s.script || ''}</script>` : ''}</body></html>`;
+
+const MODS = { Shift: 1, Control: 2, Alt: 4, Meta: 8 };
+
+class Chromium {
+  static async start() {
+    const from = a.playwright || 'playwright';
+    const { chromium } = await import(from.startsWith('/') ? pathToFileURL(from).href : from);
+    const args = ['--font-render-hinting=none', '--disable-lcd-text', '--allow-file-access-from-files'];
+    return chromium.launch({ args });
+  }
+  static async open(browser, url) {
+    const context = await browser.newContext({ viewport: VIEW, timezoneId: 'UTC', locale: 'en-US' });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const c = new Chromium();
+    c.context = context;
+    c.page = await context.newPage();
+    c.errors = [];
+    c.page.on('pageerror', (e) => c.errors.push(e.message));
+    await c.page.addInitScript({ path: RECORDER });
+    await c.page.goto(url);
+    return c;
+  }
+  eval(source) {
+    return this.page.evaluate(source);
+  }
+  async mouse(kind, x, y, button, mods, count) {
+    const m = this.page.mouse;
+    const keys = Object.keys(MODS).filter((k) => mods & MODS[k]);
+    for (const k of keys) await this.page.keyboard.down(k);
+    const o = { button: ['left', 'middle', 'right'][button], clickCount: count };
+    if (kind === 'move') await m.move(x, y);
+    else await m[kind](o);
+    for (const k of keys) await this.page.keyboard.up(k);
+  }
+  async key(spec) {
+    await this.page.keyboard.press(spec);
+  }
+  async hold(kind, key) {
+    await this.page.keyboard[kind](key);
+  }
+  async rest() {
+    // A frame and the tasks after it.
+    await this.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30))));
+  }
+  async close() {
+    await this.context.close();
+  }
+}
+
+class Native {
+  constructor(root, file) {
+    const args = ['--root', root, '--page', file, '--viewport', `${VIEW.width}x${VIEW.height}`, '--init', RECORDER];
+    if (a.fonts) args.push('--fonts', a.fonts);
+    this.proc = spawn(a.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } });
+    this.err = '';
+    this.gone = false;
+    this.proc.stderr.on('data', (d) => (this.err += d));
+    this.waiting = [];
+    readline.createInterface({ input: this.proc.stdout }).on('line', (l) => this.waiting.shift()?.resolve(l));
+    this.proc.on('exit', (c, sig) => {
+      this.gone = true;
+      for (const w of this.waiting.splice(0)) w.reject(new Error(`native exited (${sig || c}): ${this.err.slice(-600)}`));
+    });
+    this.proc.stdin.on('error', () => {});
+  }
+  async ok(line) {
+    if (this.gone) throw new Error(`native exited: ${this.err.slice(-600)}`);
+    const reply = await new Promise((resolve, reject) => {
+      this.waiting.push({ resolve, reject });
+      this.proc.stdin.write(line.replace(/\n/g, ' ') + '\n');
+    });
+    if (!reply.startsWith('ok')) throw new Error(`native: ${line.slice(0, 80)}: ${reply.slice(0, 300)}`);
+    return reply.slice(3);
+  }
+  async eval(source) {
+    return JSON.parse((await this.ok(`eval (0,eval)(${JSON.stringify(source)})`)) || 'null');
+  }
+  mouse(kind, x, y, button, mods) {
+    return this.ok(`mouse ${kind} ${x} ${y} ${button} ${mods}`);
+  }
+  async key(spec) {
+    // A key with modifiers is several, as hands press them.
+    const mods = Object.keys(MODS).filter((m) => spec.startsWith(m + '+') || spec.includes('+' + m + '+'));
+    const text = this.spec(spec);
+    let held = '';
+    for (const m of mods) {
+      await this.ok(`keydown ${held}${m}`);
+      held += `${{ Shift: 'shift', Control: 'ctrl', Alt: 'alt', Meta: 'meta' }[m]}+`;
+    }
+    await this.ok(`keydown ${text}`);
+    await this.ok(`keyup ${text}`);
+    for (const m of mods.reverse()) await this.ok(`keyup ${m}`);
+  }
+  spec(spec) {
+    return (`${spec.replace(/Control\+/g, 'ctrl+').replace(/Shift\+/g, 'shift+').replace(/Alt\+/g, 'alt+').replace(/Meta\+/g, 'meta+').replace(/\+ $/, '+Space').replace(/^ $/, 'Space')}`);
+  }
+  hold(kind, key) {
+    return this.ok(`key${kind} ${key}`);
+  }
+  rest() {
+    return this.ok('idle');
+  }
+  close() {
+    this.proc.stdin.end('quit\n');
+    setTimeout(() => this.gone || this.proc.kill(), 1500).unref();
+  }
+}
+
+// One step in one engine. The point of a target is asked of that engine.
+async function act(e, step, at) {
+  const [kind, ...args] = step;
+  const point = async (t) => {
+    if (typeof t[0] === 'number') return t;
+    const [sel, offset] = typeof t === 'string' ? [t] : t;
+    const p = await e.eval(`__point(${JSON.stringify(sel)}${offset === undefined ? '' : `, ${offset}`})`);
+    if (!p) throw new Error(`no place for ${JSON.stringify(t)}`);
+    return p;
+  };
+  const click = async (t, count, mods = 0, button = 0) => {
+    // A click of its own, not one more of the last ones.
+    const since = Date.now() - (e.clicked || 0);
+    if (since < 700) await new Promise((r) => setTimeout(r, 700 - since));
+    e.clicked = Date.now();
+    const [x, y] = await point(t);
+    at.x = x;
+    at.y = y;
+    await e.mouse('move', x, y, 0, mods, 1);
+    for (let i = 1; i <= count; i++) {
+      await e.mouse('down', x, y, button, mods, i);
+      await e.mouse('up', x, y, button, mods, i);
+    }
+  };
+  switch (kind) {
+    case 'click':
+      return click(args[0], 1, args[1], args[2]);
+    case 'double':
+      return click(args[0], 2, args[1]);
+    case 'triple':
+      return click(args[0], 3, args[1]);
+    case 'press': {
+      // A press with a click count, which stays down.
+      const [x, y] = await point(args[0]);
+      at.x = x;
+      at.y = y;
+      const count = args[1] || 1;
+      const since = Date.now() - (e.clicked || 0);
+      if (since < 700) await new Promise((r) => setTimeout(r, 700 - since));
+      e.clicked = Date.now();
+      await e.mouse('move', x, y, 0, 0, 1);
+      for (let i = 1; i <= count; i++) {
+        await e.mouse('down', x, y, 0, args[2] || 0, i);
+        if (i < count) await e.mouse('up', x, y, 0, args[2] || 0, i);
+      }
+      return;
+    }
+    case 'move': {
+      // In steps, as a hand does.
+      const [x, y] = await point(args[0]);
+      const steps = args[1] || 5;
+      const from = { ...at };
+      for (let i = 1; i <= steps; i++) await e.mouse('move', from.x + ((x - from.x) * i) / steps, from.y + ((y - from.y) * i) / steps, 0, args[2] || 0, 1);
+      at.x = x;
+      at.y = y;
+      return;
+    }
+    case 'release':
+      return e.mouse('up', at.x, at.y, 0, args[0] || 0, args[1] || 1);
+    case 'type':
+      for (const c of args[0]) await e.key(c);
+      return;
+    case 'key':
+      for (const k of args) await e.key(k);
+      return;
+    case 'keydown':
+      return e.hold('down', args[0]);
+    case 'keyup':
+      return e.hold('up', args[0]);
+    case 'wait': {
+      const until = Date.now() + args[0];
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 40));
+        await e.rest();
+      }
+      return;
+    }
+    case 'eval':
+      return e.eval(`Promise.resolve((() => { ${/^return |;/.test(args[0]) ? args[0] : `return (${args[0]})`} })()).then((v) => v === undefined ? null : v)`);
+    default:
+      throw new Error(`unknown step ${kind}`);
+  }
+}
+
+async function play(e, s) {
+  const out = [];
+  const at = { x: 0, y: 0 };
+  for (const step of s.steps) {
+    const got = {};
+    try {
+      const value = await act(e, step, at);
+      if (step[0] === 'eval') got.value = value ?? null;
+      await e.rest();
+      Object.assign(got, await e.eval(`__state(${JSON.stringify({ html: s.show, values: s.values, quiet: s.quiet, also: s.also })})`));
+    } catch (err) {
+      got.failed = String(err.message || err).split('\n')[0];
+    }
+    out.push(got);
+    if (got.failed) break;
+  }
+  return out;
+}
+
+const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.homedir(), 'editing-'));
+const known = path.join(here, 'chromium.json');
+const store = fs.existsSync(known) ? JSON.parse(fs.readFileSync(known, 'utf8')) : {};
+const live = a.record || a.live;
+const browser = live ? await Chromium.start() : null;
+const results = [];
+
+async function one(s, i) {
+  const file = `s${i}.html`;
+  const html = page(s);
+  fs.writeFileSync(path.join(root, file), html);
+  const id = `${s.area} ${s.name}`;
+  let c = store[id];
+  if (live) {
+    const chromium = await Chromium.open(browser, pathToFileURL(path.join(root, file)).href);
+    c = await play(chromium, s);
+    await chromium.close();
+    store[id] = c;
+  }
+  if (!a.bin) return;
+  if (!c) return results.push({ id, steps: ['Chromium was not asked: run with --live'] });
+  const native = new Native(root, file);
+  const k = await play(native, s);
+  native.close();
+  const steps = [];
+  for (let j = 0; j < s.steps.length; j++) {
+    const [x, y] = [c[j] || {}, k[j] || {}];
+    for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+      if (JSON.stringify(x[key]) !== JSON.stringify(y[key])) steps.push({ step: j, did: JSON.stringify(s.steps[j]).slice(0, 100), what: key, chromium: x[key], native: y[key] });
+    }
+  }
+  results.push({ id, area: s.area, known: s.known, steps });
+}
+
+// The clipboard of the browser is one for all its pages, so those take turns.
+const width = live ? 1 : Number(a.jobs || 4);
+let next = 0;
+await Promise.all(Array.from({ length: width }, async () => {
+  while (next < wanted.length) {
+    const i = next++;
+    await one(wanted[i], i);
+  }
+}));
+await browser?.close();
+fs.rmSync(root, { recursive: true, force: true });
+if (a.record) {
+  const sorted = Object.fromEntries(Object.keys(store).filter((k) => names.has(k)).sort().map((k) => [k, store[k]]));
+  fs.writeFileSync(known, `{\n${Object.entries(sorted).map(([k, v]) => `${JSON.stringify(k)}: [\n${v.map((x) => '  ' + JSON.stringify(x)).join(',\n')}\n]`).join(',\n')}\n}\n`);
+}
+if (a.bin) {
+  results.sort((x, y) => (x.id < y.id ? -1 : 1));
+  const areas = {};
+  for (const r of results) {
+    const t = (areas[r.area] ||= [0, 0]);
+    t[1]++;
+    if (r.steps.length === 0) t[0]++;
+    else {
+      console.log(`DIFF ${r.id}${r.known ? ` (known: ${r.known})` : ''}`);
+      if (!a.short) for (const d of r.steps.slice(0, a.all ? 99 : 4)) console.log(typeof d === 'string' ? `  ${d}` : `  ${d.step} ${d.did} ${d.what}\n    c ${JSON.stringify(d.chromium)}\n    n ${JSON.stringify(d.native)}`);
+    }
+  }
+  for (const [k, [same, n]] of Object.entries(areas)) console.log(`${k}: ${same} of ${n} the same`);
+  fs.writeFileSync(path.join(a.out, 'editing.json'), JSON.stringify(results, null, 1));
+}

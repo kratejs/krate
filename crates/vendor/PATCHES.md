@@ -905,6 +905,28 @@ cover it.
   and style must be as the change alone left them.
 - Upstreamable: as a debug check.
 
+### 57. What editing needs of the document
+
+- What: `blitz-dom` `live.rs` (new: places that follow changes of the tree, and what
+  is painted of a selection), `document.rs` (`set_own_selection`, `hold_clicks`,
+  `set_text_input_later`, `pressed_node`), `mutator.rs`, `events/`, `node/`,
+  `resolve.rs` (`Work::resolved`); `blitz-paint` `render.rs` (selection, caret, lists).
+- Why: `krate-doc` keeps the selection, undo and dragging itself, as a browser does:
+  the engine's own selection by the pointer is off, and a field takes a value from a
+  script without being laid out each time.
+- Repro: `../krate-doc/tests/it/editing.rs` and
+  `../krate-script/tools/scriptdiff/editing`.
+- Upstreamable: in parts.
+
+### 58. A point in what a box cuts off
+
+- What: `Node::hit_inner` finds nothing outside a box whose `overflow` is not
+  `visible`.
+- Why: what is scrolled out of a box was still hit below it, wherever nothing else
+  was: a click or a dragged selection reached text that is not seen.
+- Repro: test `nothing_is_hit_in_what_is_cut_off` (`../krate-doc/tests/it/editing.rs`).
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

@@ -100,6 +100,9 @@ pub struct TextInputData {
     pub editor: Box<parley::PlainEditor<TextBrush>>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
+    /// Krate patch: the caret belongs at the end, but the text is not laid out yet. See
+    /// `BaseDocument::set_text_input_later`.
+    pub caret_waits: bool,
     /// The scroll offset of the text content within the input, in CSS (unscaled) pixels.
     ///
     /// For single-line inputs this is a horizontal offset; for multi-line inputs it is a
@@ -136,6 +139,7 @@ impl TextInputData {
         Self {
             editor,
             is_multiline,
+            caret_waits: false,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
         }

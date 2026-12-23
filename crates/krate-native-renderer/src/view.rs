@@ -147,6 +147,16 @@ impl View {
             Ask::Close => core.page_closed(self.id),
             Ask::Select(select) => popup::open_select(self, select),
             Ask::Context(target, x, y) => popup::open_context(self, target, x, y),
+            Ask::Drag(dragged) => {
+                if let Some(w) = window {
+                    w.start_drag(self.id, *dragged);
+                }
+            }
+            Ask::DragOver => {
+                if let Some(w) = window {
+                    w.stop_drag();
+                }
+            }
             Ask::Zoom(key) => core.zoom_key(self.window, key, |_, v| v.id == self.id),
         }
     }

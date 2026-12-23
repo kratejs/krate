@@ -456,7 +456,7 @@ fn collect_layout_children_with_wrap(
         let tag_name = el.name.local.as_ref();
         // Krate patch: a select shows the label of its selected option, held
         // in a (read-only) text editor like the value of a text field.
-        if tag_name == "select" {
+        if tag_name == "select" && !el.is_list_box() {
             let (labels, selected) = doc.nodes[container_node_id].select_options();
             let label = labels.into_iter().nth(selected).unwrap_or_default();
             create_text_editor_with(doc, container_node_id, false, Some(label));

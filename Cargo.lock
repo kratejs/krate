@@ -3212,6 +3212,7 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "cssparser 0.38.0",
  "cursor-icon",
  "fearless_simd",
  "fontique",
@@ -3226,6 +3227,8 @@ dependencies = [
  "stylo",
  "stylo_dom",
  "stylo_static_prefs",
+ "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

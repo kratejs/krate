@@ -10,6 +10,7 @@ use std::io::Write;
 pub const MAX_SIDE: u32 = 32_000;
 
 /// Opaque RGBA8 pixels.
+#[derive(Clone, PartialEq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -57,5 +58,11 @@ impl Image {
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
         enc.write_header()?.write_image_data(&self.rgba)
+    }
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image({} by {})", self.width, self.height)
     }
 }

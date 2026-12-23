@@ -151,7 +151,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
-    pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// Krate patch: several, because parts of a paragraph can be left out.
+    pub(crate) selection_ranges: HashMap<NodeId, Vec<(usize, usize)>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -168,11 +169,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         initial_y: f64,
         custom_widget_scenes: &'a CustomWidgetSceneMap,
     ) -> Self {
-        let selection_ranges: HashMap<NodeId, (usize, usize)> = dom
-            .get_text_selection_ranges()
-            .into_iter()
-            .map(|(node_id, start, end)| (node_id, (start, end)))
-            .collect();
+        let mut selection_ranges: HashMap<NodeId, Vec<(usize, usize)>> = HashMap::new();
+        for (node_id, start, end) in dom.get_text_selection_ranges() {
+            selection_ranges.entry(node_id).or_default().push((start, end));
+        }
 
         let layer_manager = LayerManager::default();
         let root_element_id = dom.try_root_element().map(|el| el.id);
@@ -1107,7 +1107,13 @@ impl ElementCx<'_, '_> {
             );
 
             // Render text selection highlight (if any) using cached selection ranges
-            if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
+            for &(sel_start, sel_end) in self
+                .context
+                .selection_ranges
+                .get(&self.node.id)
+                .into_iter()
+                .flatten()
+            {
                 crate::text::draw_text_selection(
                     scene,
                     &text_layout.layout,
@@ -1132,7 +1138,43 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
             );
+            drop(draw_text_context);
+            self.draw_page_caret(scene, transform);
         }
+    }
+
+    /// Krate patch: the caret of an element that is edited in place.
+    fn draw_page_caret(&self, scene: &mut impl PaintScene, transform: Affine) {
+        let painted = self.context.dom.living().and_then(|l| l.painted.as_ref());
+        let Some((root, index, before)) = painted.and_then(|p| p.caret) else {
+            return;
+        };
+        if root != self.node.id {
+            return;
+        }
+        let Some(inline) = self.element.inline_layout_data.as_ref() else {
+            return;
+        };
+        let affinity = if before {
+            parley::Affinity::Upstream
+        } else {
+            parley::Affinity::Downstream
+        };
+        let cursor = parley::Cursor::from_byte_index(&inline.layout, index, affinity);
+        let rect = cursor.geometry(&inline.layout, 1.5 * self.scale as f32);
+        let color = self.style.get_inherited_text().color;
+        let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
+            ColorOrAuto::Auto => color,
+            ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
+        };
+        scene.fill(
+            Fill::NonZero,
+            transform,
+            caret_color.as_srgb_color(),
+            None,
+            &convert_rect(&rect),
+            AntiAliasing::Enabled,
+        );
     }
 
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {

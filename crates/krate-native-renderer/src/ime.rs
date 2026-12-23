@@ -28,7 +28,7 @@ pub type Tell<'a> = &'a mut dyn FnMut(&mut Doc, NodeId, &'static str, &str) -> b
 pub struct Composer(Option<Composing>);
 
 /// The field that takes what is typed now.
-fn field(doc: &Doc) -> Option<NodeId> {
+fn field(doc: &mut Doc) -> Option<NodeId> {
     doc.focused().filter(|_| doc.caret().is_some())
 }
 

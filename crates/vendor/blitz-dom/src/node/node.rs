@@ -927,7 +927,10 @@ impl Node {
         {
             if !input_data.is_multiline {
                 let content_box_height = self.final_layout().content_box_height();
-                let input_height = input_data.editor.try_layout().unwrap().height() / scale as f32;
+                let input_height = input_data
+                    .editor
+                    .try_layout()
+                    .map_or(0.0, |l| l.height() / scale as f32);
                 let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
 
                 return y_offset as f64;
@@ -1659,6 +1662,22 @@ impl Node {
         self.hit_inner(x, y, scale, &mut None)
     }
 
+    /// Krate patch: whether a point of the border box is in what `overflow` hides.
+    fn cuts_off(&self, x: f32, y: f32) -> bool {
+        use style::values::computed::Overflow;
+        // The overflow of the root and the body is that of the viewport.
+        let tag = self.element_data().map(|e| &*e.name.local);
+        if matches!(tag, None | Some("html" | "body")) {
+            return false;
+        }
+        let Some(style) = self.primary_styles() else {
+            return false;
+        };
+        let size = self.final_layout().size;
+        (style.clone_overflow_x() != Overflow::Visible && !(0.0..=size.width).contains(&x))
+            || (style.clone_overflow_y() != Overflow::Visible && !(0.0..=size.height).contains(&y))
+    }
+
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
     /// thumb under the point into `scrollbar` during the same descent (so
     /// thumb hit-testing shares the exact coordinate handling — transforms
@@ -1760,6 +1779,13 @@ impl Node {
             && y <= (overflow.y1 / scale) as f32;
 
         if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
+            return None;
+        }
+
+        // Krate patch: what a box cuts off is not there for the pointer either.
+        if !matches_hoisted_content
+            && self.cuts_off(x - self.scroll_offset().x as f32, y - self.scroll_offset().y as f32)
+        {
             return None;
         }
 

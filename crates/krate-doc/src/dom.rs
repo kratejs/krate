@@ -454,11 +454,7 @@ pub fn set_value(doc: &mut BaseDocument, id: NodeId, text: &str) {
     if value(doc, id).as_deref() == Some(text) {
         return;
     }
-    doc.with_text_input(id, |mut driver| {
-        driver.editor.set_text(text);
-        driver.move_to_text_end();
-        driver.refresh_layout();
-    });
+    doc.set_text_input_later(id, text);
 }
 
 pub fn checked(doc: &BaseDocument, id: NodeId) -> Option<bool> {

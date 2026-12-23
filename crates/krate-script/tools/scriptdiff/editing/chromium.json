@@ -1,0 +1,1566 @@
+{
+"clipboard DataTransfer items": [
+  {"value":[1,"n.txt",["text/plain","Files"],2],"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":[["text/uri-list"],"none","none","https://a.test/"],"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard HTML of another program": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #p [text/plain text/html]","beforeinput #p insertFromPaste null [text/plain text/html]","input #e insertFromPaste null [text/plain text/html]"],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"<p id=\"p\">editx <b>y</b></p><p>w</p>","values":["field",""]}
+],
+"clipboard a copy event made by a script": [
+  {"value":true,"log":["paste document [] script"],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":[["text/x-own","text/plain"],"c",2,"string","text/plain","none","none",""],"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a copy event without a selection": [
+  {"log":["beforecopy body []","copy body []"],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"mine","log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a copy with other data": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"mine","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"<i>mine</i>","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a copy with other data that is not prevented": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"Some bold text","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a paste with line breaks into a field": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #f [text/plain]","beforeinput #f insertFromPaste \"a\\nb\\r\\nc\"","input #f insertFromPaste \"a b c\""],"told":true,"focus":"#f","field":"\"fielda b c\" 10-10 forward","html":"<p id=\"p\">edit</p>","values":["fielda b c",""]},
+  {"log":["change #f"],"told":true,"focus":"#t","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["fielda b c",""]},
+  {"log":["paste #t [text/plain]","beforeinput #t insertFromPaste \"a\\nb\\r\\nc\"","input #t insertFromPaste \"a\\nb\\nc\""],"told":true,"focus":"#t","field":"\"a\\nb\\nc\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["fielda b c","a\nb\nc"]}
+],
+"clipboard a paste with nothing focused": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste body [text/plain]"],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a prevented copy": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"before","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a prevented cut": [
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["select #f","beforecut #f []","cut #f []"],"told":true,"focus":"#f","field":"\"field\" 0-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"cut by hand","log":[],"told":false,"focus":"#f","field":"\"field\" 0-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard a prevented paste": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #f [text/plain]"],"told":false,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard an image": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":[["image/png"]],"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#t","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #t [Files]","file image/png","image.png image/png true","beforeinput #t insertFromPaste null","input #t insertFromPaste null"],"told":false,"focus":"#t","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard beforeinput of a paste": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #f [text/plain]","beforeinput #f insertFromPaste \"no\""],"told":false,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #p [text/plain]","beforeinput #p insertFromPaste null [text/plain]","no"],"told":false,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard blocks as text": [
+  {"value":"Title\none\ntwo\n\na\nb\n1\t2\n3\t4\nx\n  y","log":[],"told":true,"focus":"body","selection":"body:0 body:6 \"Title\\none\\ntwo\\n\\na\\nb\\n1\\t2\\n3\\t4\\nx\\n  y\""},
+  {"log":["beforecopy body/0 []","copy body/0 []"],"told":false,"focus":"body","selection":"body:0 body:6 \"Title\\none\\ntwo\\n\\na\\nb\\n1\\t2\\n3\\t4\\nx\\n  y\""},
+  {"value":"Title\none\ntwo\n\na\nb\n1\t2\n3\t4\nx\n  y","log":[],"told":false,"focus":"body","selection":"body:0 body:6 \"Title\\none\\ntwo\\n\\na\\nb\\n1\\t2\\n3\\t4\\nx\\n  y\""}
+],
+"clipboard copying a selection": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #b/0:3 \"me bol\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a/0:2 #b/0:3 \"me bol\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"me bol","log":[],"told":false,"focus":"body","selection":"#a/0:2 #b/0:3 \"me bol\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#t","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #t [text/plain text/html]","beforeinput #t insertFromPaste \"me bol\"","input #t insertFromPaste \"me bol\""],"told":true,"focus":"#t","field":"\"me bol\" 6-6 forward","html":"<p id=\"p\">edit</p>","values":["field","me bol"]}
+],
+"clipboard copying in a field": [
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["select #f","beforecopy #f []","copy #f []"],"told":true,"focus":"#f","field":"\"field\" 0-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"field","log":[],"told":false,"focus":"#f","field":"\"field\" 0-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecut #f []","cut #f []","beforeinput #f deleteByCut null","input #f deleteByCut null"],"told":true,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["",""]},
+  {"value":"field","log":[],"told":false,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["",""]}
+],
+"clipboard copying nothing": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"before","log":[],"told":false,"focus":"body","selection":"#a/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard cutting from the page": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecut #a []","cut #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"before","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"Some <b id=\"b\">bold</b> text","log":[],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard cutting nothing": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecut #f []","cut #f []"],"told":false,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"before","log":[],"told":false,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard execCommand copy": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#b:0 #b:1 \"bold\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":true,"log":["beforecopy #b []","copy #b []"],"told":false,"focus":"body","selection":"#b:0 #b:1 \"bold\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"bold","log":[],"told":false,"focus":"body","selection":"#b:0 #b:1 \"bold\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":true,"log":["beforecut #f []","cut #f []","input #f deleteByCut null","select #f"],"told":true,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["",""]},
+  {"value":"field","log":[],"told":false,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">edit</p>","values":["",""]}
+],
+"clipboard paste over a selection": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["select #f","select #f","paste #f [text/plain]","beforeinput #f insertFromPaste \"X\"","input #f insertFromPaste \"X\""],"told":true,"focus":"#f","field":"\"Xeld\" 1-1 forward","html":"<p id=\"p\">edit</p>","values":["Xeld",""]},
+  {"log":["beforeinput #f historyUndo null","input #f historyUndo null"],"told":true,"focus":"#f","field":"\"field\" 0-2 forward","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard rich to plain": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #p [text/plain]","beforeinput #p insertFromPaste null [text/plain]","input #e insertFromPaste null"],"told":true,"focus":"#e","selection":"#p/0:16","html":"<p id=\"p\">edSome bold textit</p>","values":["field",""]}
+],
+"clipboard rich to rich": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["beforecopy #a []","copy #a []"],"told":false,"focus":"body","selection":"#a:0 #a:3 \"Some bold text\"","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #p [text/plain text/html]","beforeinput #p insertFromPaste null [text/plain text/html]","input #e insertFromPaste null [text/plain text/html]"],"told":true,"focus":"#e","selection":"#p/2:5","html":"<p id=\"p\">edSome <b id=\"b\">bold</b> textit</p>","values":["field",""]},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"clipboard text of several lines to rich": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #p [text/plain]","beforeinput #p insertFromPaste null [text/plain]","input #e insertFromPaste null [text/plain]"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">edone</p><p id=\"p\">twoit</p>","values":["field",""]}
+],
+"clipboard the data of a paste": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"field\" 5-5 forward","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"log":["paste #f [text/plain]","from outside","from outside","1","0","from outside","beforeinput #f insertFromPaste \"from outside\"","input #f insertFromPaste \"from outside\""],"told":true,"focus":"#f","field":"\"fieldfrom outside\" 17-17 forward","html":"<p id=\"p\">edit</p>","values":["fieldfrom outside",""]}
+],
+"clipboard write and read items": [
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":[["text/plain","text/html"]],"log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]},
+  {"value":"t","log":[],"told":false,"focus":"body","selection":"none","html":"<p id=\"p\">edit</p>","values":["field",""]}
+],
+"controls Enter submits": [
+  {"log":["click #n 1"],"told":true,"focus":"#n","field":"\"\" 0-0 forward","values":["",""]},
+  {"log":["keydown #n a","keypress #n a","beforeinput #n insertText \"a\"","input #n insertText \"a\"","keyup #n a"],"told":true,"focus":"#n","field":"\"a\" 1-1 forward","values":["a",""]},
+  {"log":["keydown #n Enter","keypress #n Enter","beforeinput #n insertLineBreak null","change #n","click #b 0","submit #m","keyup #n Enter"],"told":false,"focus":"#n","field":"\"a\" 1-1 forward","values":["a",""]}
+],
+"controls a disabled list": [
+  {"log":[],"told":false,"focus":"body","selection":"none","values":[""]}
+],
+"controls change comes when the field is left": [
+  {"log":["focus #n","focusin #n"],"told":true,"focus":"#n","field":"\"\" 0-0 forward","values":["",""]},
+  {"log":["beforeinput #n insertText \"a\"","input #n insertText \"a\""],"told":true,"focus":"#n","field":"\"a\" 1-1 forward","values":["a",""]},
+  {"log":["beforeinput #n deleteContentBackward null","input #n deleteContentBackward null"],"told":true,"focus":"#n","field":"\"\" 0-0 forward","values":["",""]},
+  {"log":["blur #n","focusout #n","focus #k","focusin #k"],"told":true,"focus":"#k","field":"\"\" 0-0 forward","values":["",""]},
+  {"log":["blur #k","focusout #k","focus #n","focusin #n"],"told":true,"focus":"#n","field":"\"\" 0-0 forward","values":["",""]},
+  {"log":["beforeinput #n insertText \"b\"","input #n insertText \"b\""],"told":true,"focus":"#n","field":"\"b\" 1-1 forward","values":["b",""]},
+  {"log":["change #n","blur #n","focusout #n","focus #k","focusin #k"],"told":true,"focus":"#k","field":"\"\" 0-0 forward","values":["b",""]}
+],
+"controls checkbox with several states": [
+  {"value":true,"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":["pointerdown #n","mousedown #n 1","pointerup #n","mouseup #n 1","click #n 1","input #n","change #n"],"told":false,"focus":"#n","field":"\"on\"","selection":"none"},
+  {"value":[true,false],"log":[],"told":false,"focus":"#n","field":"\"on\"","selection":"none"},
+  {"log":["pointerdown #l","mousedown #l 1","selectstart #l/0","pointerup #l","mouseup #l 1","click #l 1","click #n 1","input #n","change #n"],"told":true,"focus":"#n","field":"\"on\"","selection":"#l/0:3"},
+  {"log":["click #n 0","input #n","change #n"],"told":false,"focus":"#n","field":"\"on\"","selection":"#l/0:3"}
+],
+"controls datalist": [
+  {"value":[true,2,"none"],"log":[],"told":false,"focus":"body","selection":"none","values":[""]},
+  {"log":[],"told":true,"focus":"#n","field":"\"\" 0-0 forward","values":[""]},
+  {"log":["beforeinput #n insertText \"o\"","input #n insertText \"o\""],"told":true,"focus":"#n","field":"\"o\" 1-1 forward","values":["o"]}
+],
+"controls date by key": [
+  {"log":[],"told":true,"focus":"#n","field":"\"2026-03-05\"","selection":"body:0","values":["2026-03-05"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"2026-04-05\"","selection":"body:0","values":["2026-04-05"]},
+  {"log":[],"told":true,"focus":"#n","field":"\"2026-04-05\"","selection":"body:0","values":["2026-04-05"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"2026-04-06\"","selection":"body:0","values":["2026-04-06"]},
+  {"log":[],"told":true,"focus":"#n","field":"\"2026-04-06\"","selection":"body:0","values":["2026-04-06"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"2025-04-06\"","selection":"body:0","values":["2025-04-06"]},
+  {"log":["input #n","change #n","input #n","change #n","input #n","change #n","input #n","change #n"],"told":false,"focus":"#n","field":"\"1999-04-06\"","selection":"body:0","values":["1999-04-06"]}
+],
+"controls date values": [
+  {"value":["2026-03-05",1772668800000,"2026-03-05T00:00:00.000Z",37200000],"log":[],"told":false,"focus":"body","selection":"none","values":["2026-03-05","10:20","#000000"]},
+  {"value":["","","#ff0000"],"log":[],"told":false,"focus":"body","selection":"none","values":["","","#ff0000"]},
+  {"value":"2026-03-01","log":[],"told":false,"focus":"body","selection":"none","values":["2026-03-01","","#ff0000"]},
+  {"value":"1970-01-01","log":[],"told":false,"focus":"body","selection":"none","values":["1970-01-01","","#ff0000"]},
+  {"value":"#abcdef","log":[],"told":false,"focus":"body","selection":"none","values":["1970-01-01","","#abcdef"]},
+  {"value":"10:25","log":[],"told":false,"focus":"body","selection":"none","values":["1970-01-01","10:25","#abcdef"]}
+],
+"controls disabled options": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0,1,3,4,5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,3,4"]}
+],
+"controls dragging": [
+  {"log":[],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,2,3,4"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,2,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,2,3"]}
+],
+"controls dragging in one of a list": [
+  {"log":[],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]}
+],
+"controls events of the pointer": [
+  {"log":["pointerdown #o1","mousedown #o1 1","focus #s","focusin #s","pointerup #o1","mouseup #o1 1","input #s","change #s","click #o1 1"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["pointerdown #o2","mousedown #o2 1","pointerup #o2","mouseup #o2 1","input #s","change #s","click #o2 1","pointerdown #o2","mousedown #o2 2","pointerup #o2","mouseup #o2 2","click #o2 2","dblclick #o2 2"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2"]}
+],
+"controls files": [
+  {"value":[0,true,""],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":[1,"a.txt","C:\\fakepath\\a.txt"],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":0,"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"InvalidStateError","log":[],"told":false,"focus":"body","selection":"none"}
+],
+"controls groups": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"b\"","selection":"none","values":["b"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"c\"","selection":"none","values":["c"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"b\"","selection":"none","values":["b"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"a\"","selection":"none","values":["a"]}
+],
+"controls keys with several": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3,4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3,5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0,1,2,3,4,5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4,5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0,1,2,3,4"]}
+],
+"controls maxlength": [
+  {"log":[],"told":true,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab",""]},
+  {"log":[],"told":false,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab",""]},
+  {"log":["beforeinput #n insertText \"c\"","input #n insertText \"c\"","beforeinput #n insertText \"d\"","input #n insertText \"d\"","beforeinput #n insertText \"e\"","beforeinput #n insertText \"f\""],"told":true,"focus":"#n","field":"\"abcd\" 4-4 forward","values":["abcd",""]},
+  {"value":null,"log":[],"told":false,"focus":"#n","field":"\"abcd\" 4-4 forward","values":["abcd",""]},
+  {"log":["select #n","beforeinput #n insertFromPaste \"123456\"","input #n insertFromPaste \"1234\""],"told":true,"focus":"#n","field":"\"1234\" 4-4 forward","values":["1234",""]},
+  {"log":["change #n"],"told":true,"focus":"#t","field":"\"\" 0-0 forward","values":["1234",""]},
+  {"log":["beforeinput #t insertFromPaste \"123456\"","input #t insertFromPaste \"123\""],"told":true,"focus":"#t","field":"\"123\" 3-3 forward","values":["1234","123"]},
+  {"value":"abcdefgh","log":[],"told":true,"focus":"#t","field":"\"123\" 3-3 forward","values":["abcdefgh","123"]}
+],
+"controls members": [
+  {"value":["select-multiple",6,true,-1,0,6,""],"log":[],"told":false,"focus":"body","selection":"none","values":[""]},
+  {"value":[2,"2",["2","4"]],"log":[],"told":false,"focus":"body","selection":"none","values":["2,4"]},
+  {"value":["3"],"log":[],"told":false,"focus":"body","selection":"none","values":["3"]},
+  {"value":0,"log":[],"told":false,"focus":"body","selection":"none","values":[""]},
+  {"value":["select-one",""],"log":[],"told":false,"focus":"body","selection":"none","values":[""]}
+],
+"controls mousedown prevented": [
+  {"log":[],"told":false,"focus":"body","selection":"none","values":[""]}
+],
+"controls number by key": [
+  {"log":[],"told":true,"focus":"#n","field":"\"5\"","selection":"body:0","values":["5"]},
+  {"log":["beforeinput #n insertText \"7\"","input #n","change #n"],"told":true,"focus":"#n","field":"\"7\"","selection":"body:0","values":["7"]},
+  {"log":["beforeinput #n insertText \"9\"","input #n","change #n","beforeinput #n insertText \"9\"","beforeinput #n insertText \"9\""],"told":true,"focus":"#n","field":"\"9\"","selection":"body:0","values":["9"]},
+  {"log":["beforeinput #n insertText \"7\"","input #n","change #n"],"told":true,"focus":"#n","field":"\"7\"","selection":"body:0","values":["7"]},
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"body:0","values":["7"]}
+],
+"controls number stepUp": [
+  {"value":"5.3","log":[],"told":true,"focus":"body","selection":"none","values":["5.3"]},
+  {"value":"6","log":[],"told":true,"focus":"body","selection":"none","values":["6"]},
+  {"value":"5.9","log":[],"told":true,"focus":"body","selection":"none","values":["5.9"]},
+  {"value":"","log":[],"told":true,"focus":"body","selection":"none","values":[""]},
+  {"value":"2.5","log":[],"told":true,"focus":"body","selection":"none","values":["2.5"]},
+  {"value":[true,false],"log":["invalid #n"],"told":true,"focus":"body","selection":"none","values":["99"]}
+],
+"controls number takes no letters": [
+  {"log":[],"told":true,"focus":"#n","field":"\"\"","selection":"body:0","values":[""]},
+  {"log":["beforeinput #n insertText \"a\"","beforeinput #n insertText \"1\"","input #n insertText \"1\"","beforeinput #n insertText \"b\"","beforeinput #n insertText \"2\"","input #n insertText \"2\""],"told":true,"focus":"#n","field":"\"12\"","selection":"body:0","values":["12"]},
+  {"log":["beforeinput #n insertText \".\"","input #n insertText \".\"","beforeinput #n insertText \"5\"","input #n insertText \"5\"","beforeinput #n insertText \"e\"","input #n insertText \"e\""],"told":true,"focus":"#n","field":"\"\"","selection":"body:0","values":[""]},
+  {"value":["",true],"log":[],"told":false,"focus":"#n","field":"\"\"","selection":"body:0","values":[""]},
+  {"log":["beforeinput #n deleteContentBackward null","input #n deleteContentBackward null"],"told":true,"focus":"#n","field":"\"12.5\"","selection":"body:0","values":["12.5"]},
+  {"value":["12.5",12.5],"log":[],"told":false,"focus":"#n","field":"\"12.5\"","selection":"body:0","values":["12.5"]}
+],
+"controls one of a list": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":["input #s","change #s","input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"5\"","selection":"none","values":["5"]}
+],
+"controls range by key": [
+  {"log":[],"told":false,"focus":"#n","field":"\"20\"","selection":"none","values":["20"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"25\"","selection":"none","values":["25"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"30\"","selection":"none","values":["30"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"25\"","selection":"none","values":["25"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"20\"","selection":"none","values":["20"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"25\"","selection":"none","values":["25"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"20\"","selection":"none","values":["20"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"50\"","selection":"none","values":["50"]},
+  {"log":["input #n","change #n"],"told":false,"focus":"#n","field":"\"0\"","selection":"none","values":["0"]},
+  {"log":[],"told":false,"focus":"#n","field":"\"0\"","selection":"none","values":["0"]}
+],
+"controls range by pointer": [
+  {"log":[],"told":false,"focus":"#n","field":"\"50\"","selection":"none"},
+  {"log":[],"told":false,"focus":"#n","field":"\"77\"","selection":"none"},
+  {"log":["change #n"],"told":false,"focus":"#n","field":"\"77\"","selection":"none"},
+  {"value":true,"log":[],"told":false,"focus":"#n","field":"\"77\"","selection":"none"}
+],
+"controls range values": [
+  {"value":"15","log":[],"told":false,"focus":"body","selection":"none","values":["15"]},
+  {"value":"20","log":[],"told":false,"focus":"body","selection":"none","values":["20"]},
+  {"value":"15","log":[],"told":false,"focus":"body","selection":"none","values":["15"]},
+  {"value":"14","log":[],"told":false,"focus":"body","selection":"none","values":["14"]}
+],
+"controls readonly": [
+  {"log":[],"told":true,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab"]},
+  {"log":["beforeinput #n insertText \"x\""],"told":false,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab"]},
+  {"log":[],"told":false,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab"]},
+  {"log":["select #n","beforecopy #n []","copy #n []"],"told":true,"focus":"#n","field":"\"ab\" 0-2 forward","values":["ab"]},
+  {"log":["beforecut #n []","cut #n []"],"told":false,"focus":"#n","field":"\"ab\" 0-2 forward","values":["ab"]},
+  {"log":["paste #n [text/plain]"],"told":false,"focus":"#n","field":"\"ab\" 0-2 forward","values":["ab"]}
+],
+"controls reset": [
+  {"log":[],"told":true,"focus":"#n","field":"\"a\" 1-1 forward","values":["a","on","2"]},
+  {"log":[],"told":false,"focus":"#n","field":"\"a\" 1-1 forward","values":["a","on","2"]},
+  {"log":["beforeinput #n insertText \"b\"","input #n insertText \"b\""],"told":true,"focus":"#n","field":"\"ab\" 2-2 forward","values":["ab","on","2"]},
+  {"log":["change #n","input #k","change #k"],"told":false,"focus":"#k","field":"\"on\"","selection":"#m:0","values":["ab","on","2"]},
+  {"value":0,"log":[],"told":false,"focus":"#k","field":"\"on\"","selection":"#m:0","values":["ab","on","1"]},
+  {"log":["reset #m"],"told":true,"focus":"#r","field":"\"\"","selection":"#m:0","values":["a","on","2"]},
+  {"value":["a",true,"2"],"log":[],"told":false,"focus":"#r","field":"\"\"","selection":"#m:0","values":["a","on","2"]}
+],
+"controls scrolling": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0"]},
+  {"log":["input #s","change #s","input #s","change #s","input #s","change #s","input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"value":[true,true],"log":[],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]}
+],
+"controls several": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2,3"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0"]}
+],
+"controls several with Shift": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,2,3,4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1,2"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0,1"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0,1,5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3,4,5"]}
+],
+"controls the first focus": [
+  {"log":[],"told":false,"focus":"#s","field":"\"\"","selection":"none","values":[""]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"1\"","selection":"none","values":["1"]}
+],
+"controls the first focus with a choice": [
+  {"log":[],"told":false,"focus":"#s","field":"\"2\"","selection":"none","values":["2"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]}
+],
+"controls the sizes": [
+  {"value":[83,20.1875,true],"log":[],"told":false,"focus":"body","selection":"none","values":[""]}
+],
+"controls typing": [
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"0\"","selection":"none","values":["0"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"4\"","selection":"none","values":["4"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"5\"","selection":"none","values":["5"]},
+  {"log":[],"told":false,"focus":"#s","field":"\"5\"","selection":"none","values":["5"]},
+  {"log":["input #s","change #s"],"told":false,"focus":"#s","field":"\"3\"","selection":"none","values":["3"]}
+],
+"drag a drop that is taken": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","drop #x [text/plain] all copy","data","dragend #s [text/plain] uninitialized copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag a drop that nobody takes": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy","dragenter html [text/plain] all copy from #x","dragleave #x [text/plain] all none from html","dragenter #y [text/plain] all copy from html","dragleave html [text/plain] all none from #y","dragover #y [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #y [text/plain] all copy","dragleave #y [text/plain] all none","dragend #s [text/plain] uninitialized none"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag a link": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"#s","selection":"none"},
+  {"log":["dragstart #s [text/uri-list text/plain text/html] uninitialized none","pointercancel #s","dragenter #s [text/plain text/uri-list text/html] all copy","dragover #s [text/plain text/uri-list text/html] all copy","dragenter #x [text/plain text/uri-list text/html] all copy from #s","dragleave #s [text/plain text/uri-list text/html] all none from #x","dragover #x [text/plain text/uri-list text/html] all copy"],"drag":"drag #s [text/uri-list text/plain text/html] uninitialized none","focus":"#s","selection":"none"},
+  {"log":["dragover #x [text/plain text/uri-list text/html] all copy","drop #x [text/plain text/uri-list text/html] all copy","https://a.test/page","dragend #s [text/uri-list text/plain text/html] uninitialized copy"],"drag":"drag #s [text/uri-list text/plain text/html] uninitialized none","focus":"#s","selection":"none"}
+],
+"drag a link that is not draggable": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"#s","selection":"none"},
+  {"log":[],"focus":"#s","selection":"none"},
+  {"log":["pointerup #x","mouseup #x 1","click body 1"],"focus":"#s","selection":"none"}
+],
+"drag a selection with something draggable in it": [
+  {"value":null,"log":[],"focus":"body","selection":"body:0 body:4 \"xy\""},
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"body:0 body:4 \"xy\""},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [] all copy","dragover #s [] all copy","dragenter html [] all copy from #s","dragleave #s [] all none from html","dragenter #x [] all copy from html","dragleave html [] all none from #x","dragover #x [] all copy"],"drag":"drag #s [] uninitialized none","focus":"body","selection":"body:0 body:4 \"xy\""},
+  {"log":["dragover #x [] all copy","drop #x [] all copy","","dragend #s [] uninitialized copy"],"drag":"drag #s [] uninitialized none","focus":"body","selection":"body:0 body:4 \"xy\""}
+],
+"drag a small move is a click": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #s [text/plain] all copy","dragleave #s [text/plain] all none","dragend #s [text/plain] uninitialized none"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag an editor with Control": [
+  {"value":null,"log":[],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":[],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["dragstart #p/0 [text/html text/plain] uninitialized none","dragenter #p [text/plain text/html] all copy","dragover #p [text/plain text/html] all copy","dragenter #e [text/plain text/html] all copy from #p","dragleave #p [text/plain text/html] all none from #e","dragover #e [text/plain text/html] all copy","dragenter #q [text/plain text/html] all copy from #e","dragleave #e [text/plain text/html] all none from #q","dragover #q [text/plain text/html] all copy"],"drag":"drag #p/0 [text/html text/plain] uninitialized none","focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":[],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["dragover #q [text/plain text/html] all copy","drop #q [text/plain text/html] all copy","beforeinput #q insertFromDrop null [text/plain text/html]","input #e insertFromDrop null [text/plain text/html]","dragend #p/0 [text/html text/plain] uninitialized copy"],"drag":"drag #p/0 [text/html text/plain] uninitialized none","focus":"#e","selection":"#q/0:7 #q/0:9 \" e\"","html":"<p id=\"p\">one two</p><p id=\"q\">t&nbsp;hrone&nbsp;ee</p>"},
+  {"log":[],"focus":"#e","selection":"#q/0:7 #q/0:9 \" e\"","html":"<p id=\"p\">one two</p><p id=\"q\">t&nbsp;hrone&nbsp;ee</p>"}
+],
+"drag an effect that is not allowed": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] copy copy","dragover #s [text/plain] copy copy","dragenter html [text/plain] copy copy from #s","dragleave #s [text/plain] copy none from html","dragenter #x [text/plain] copy copy from html","dragleave html [text/plain] copy none from #x","dragover #x [text/plain] copy copy"],"drag":"drag #s [text/plain] copy none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] copy copy","dragleave #x [text/plain] copy none","dragend #s [text/plain] copy none"],"drag":"drag #s [text/plain] copy none","focus":"body","selection":"none"}
+],
+"drag an element inside": [
+  {"log":["pointerdown #i","mousedown #i 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #i","dragenter #i [text/plain] all copy","dragenter #s [text/plain] all copy from #i","dragleave #i [text/plain] all none from #s","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","drop #x [text/plain] all copy","data","dragend #s [text/plain] uninitialized copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag an image": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [text/uri-list text/html Files] uninitialized none","pointercancel #s","dragenter #s [text/uri-list text/html] all copy","dragover #s [text/uri-list text/html] all copy","dragenter body [text/uri-list text/html] all copy from #s","dragleave #s [text/uri-list text/html] all none from body","dragenter #x [text/uri-list text/html] all copy from body","dragleave body [text/uri-list text/html] all none from #x","dragover #x [text/uri-list text/html] all copy"],"drag":"drag #s [text/uri-list text/html Files] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/uri-list text/html] all copy","drop #x [text/uri-list text/html] all copy","","dragend #s [text/uri-list text/html Files] uninitialized copy"],"drag":"drag #s [text/uri-list text/html Files] uninitialized none","focus":"body","selection":"none"}
+],
+"drag data is protected until the drop": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","drop #x [text/plain] all copy","[\"\",1,1]","dragend #s [text/plain] uninitialized copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag dragenter alone takes it": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","dragleave #x [text/plain] all none","dragend #s [text/plain] uninitialized none"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag effects": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] move move","dragover #s [text/plain] move move","dragenter html [text/plain] move move from #s","dragleave #s [text/plain] move none from html","dragenter #x [text/plain] move move from html","dragleave html [text/plain] move none from #x","dragover #x [text/plain] move move"],"drag":"drag #s [text/plain] move none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] move move","drop #x [text/plain] move move","dragend #s [text/plain] move move"],"drag":"drag #s [text/plain] move none","focus":"body","selection":"none"}
+],
+"drag prevented at the start": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none"],"focus":"body","selection":"none"},
+  {"log":["pointerup #x","mouseup #x 1","click body 1"],"focus":"body","selection":"none"}
+],
+"drag selected text": [
+  {"value":null,"log":[],"focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":["dragstart #s/0 [text/html text/plain] uninitialized none","pointercancel #s","dragenter #s [text/plain text/html] all copy","dragenter html [text/plain text/html] all copy from #s","dragleave #s [text/plain text/html] all none from html","dragover html [text/plain text/html] all copy","dragenter #x [text/plain text/html] all copy from html","dragleave html [text/plain text/html] all none from #x","dragover #x [text/plain text/html] all copy"],"drag":"drag #s/0 [text/html text/plain] uninitialized none","focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":["dragover #x [text/plain text/html] all copy","drop #x [text/plain text/html] all copy","some words","dragend #s/0 [text/html text/plain] uninitialized copy"],"drag":"drag #s/0 [text/html text/plain] uninitialized none","focus":"body","selection":"#s:0 #s:1 \"some words\""}
+],
+"drag selected text into a field": [
+  {"value":null,"log":[],"focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":[],"focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":["dragstart #s/0 [text/html text/plain] uninitialized none","dragenter #s [text/plain text/html] all copy","dragover #s [text/plain text/html] all copy","dragenter body [text/plain text/html] all copy from #s","dragleave #s [text/plain text/html] all none from body","dragover body [text/plain text/html] all copy","dragenter #f [text/plain text/html] all copy from body","dragleave body [text/plain text/html] all none from #f","dragover #f [text/plain text/html] all copy"],"drag":"drag #s/0 [text/html text/plain] uninitialized none","focus":"body","selection":"#s:0 #s:1 \"some words\""},
+  {"log":["dragover #f [text/plain text/html] all copy","drop #f [text/plain text/html] all copy","beforeinput #f insertFromDrop \"some words\"","input #f insertFromDrop \"some words\"","dragend #s/0 [text/html text/plain] uninitialized copy"],"drag":"drag #s/0 [text/html text/plain] uninitialized none","focus":"#f","field":"\"absome words\" 2-12 forward"},
+  {"log":["input #f historyUndo null"],"focus":"#f","field":"\"ab\" 0-0 forward"}
+],
+"drag setDragImage": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","drop #x [text/plain] all copy","d","dragend #s [text/plain] uninitialized copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag text inside a field": [
+  {"log":[],"focus":"#f","field":"\"one two three\" 13-13 forward"},
+  {"log":["select #f","select #f","select #f"],"focus":"#f","field":"\"one two three\" 0-3 forward"},
+  {"log":[],"focus":"#f","field":"\"one two three\" 0-3 forward"},
+  {"log":["dragstart #f [text/plain] uninitialized none","dragenter #f [text/plain] all copy","dragover #f [text/plain] all copy"],"drag":"drag #f [text/plain] uninitialized none","focus":"#f","field":"\"one two three\" 0-3 forward"},
+  {"log":["dragover #f [text/plain] all copy","drop #f [text/plain] all move","beforeinput #f deleteByDrag null","input #f deleteByDrag null","beforeinput #f insertFromDrop \"one\"","input #f insertFromDrop \"one\"","dragend #f [text/plain] uninitialized move"],"drag":"drag #f [text/plain] uninitialized none","focus":"#f","field":"\" twoneo three\" 3-6 forward"},
+  {"log":["beforeinput #f historyUndo null","input #f historyUndo null"],"focus":"#f","field":"\"one two three\" 0-3 forward"}
+],
+"drag text inside an editor": [
+  {"value":null,"log":[],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":[],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["dragstart #p/0 [text/html text/plain] uninitialized none","dragenter #p [text/plain text/html] all copy","dragover #p [text/plain text/html] all copy","dragenter #e [text/plain text/html] all copy from #p","dragleave #p [text/plain text/html] all none from #e","dragover #e [text/plain text/html] all copy","dragenter #q [text/plain text/html] all copy from #e","dragleave #e [text/plain text/html] all none from #q","dragover #q [text/plain text/html] all copy"],"drag":"drag #p/0 [text/html text/plain] uninitialized none","focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["dragover #q [text/plain text/html] all copy","drop #q [text/plain text/html] all move","beforeinput #p deleteByDrag null","input #e deleteByDrag null","beforeinput #q insertFromDrop null [text/plain text/html]","input #e insertFromDrop null [text/plain text/html]","dragend #p/0 [text/html text/plain] uninitialized move"],"drag":"drag #p/0 [text/html text/plain] uninitialized none","focus":"#e","selection":"#q/0:7 #q/0:9 \"ee\"","html":"<p id=\"p\">two</p><p id=\"q\">throne&nbsp;ee</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"focus":"#e","selection":"#p/0:0 #p/0:4 \"one \"","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"}
+],
+"drag the source is removed": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","drop #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag through one to another": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [text/plain] all copy","dragenter html [text/plain] all copy from #x","dragleave #x [text/plain] all none from html","dragenter #y [text/plain] all copy from html","dragleave html [text/plain] all none from #y","dragover #y [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #y [text/plain] all copy","drop #y [text/plain] all copy","data","dragend #s [text/plain] uninitialized copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"}
+],
+"drag with Escape": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [text/plain] all copy","dragover #s [text/plain] all copy","dragenter html [text/plain] all copy from #s","dragleave #s [text/plain] all none from html","dragenter #x [text/plain] all copy from html","dragleave html [text/plain] all none from #x","dragover #x [text/plain] all copy"],"drag":"drag #s [text/plain] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragend #s [text/plain] uninitialized none"],"focus":"body","selection":"none"},
+  {"log":["pointerup #x","mouseup #x 0"],"focus":"body","selection":"none"}
+],
+"drag without data": [
+  {"log":["pointerdown #s","mousedown #s 1"],"focus":"body","selection":"none"},
+  {"log":["dragstart #s [] uninitialized none","pointercancel #s","dragenter #s [] all copy","dragover #s [] all copy","dragenter html [] all copy from #s","dragleave #s [] all none from html","dragenter #x [] all copy from html","dragleave html [] all none from #x","dragover #x [] all copy"],"drag":"drag #s [] uninitialized none","focus":"body","selection":"none"},
+  {"log":["dragover #x [] all copy","drop #x [] all copy","","dragend #s [] uninitialized copy"],"drag":"drag #s [] uninitialized none","focus":"body","selection":"none"}
+],
+"rich Backspace all": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">ab</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null","beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\"><br></p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#e:0","html":""},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#e/0:1","html":"x"}
+],
+"rich Backspace by characters of several units": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:13","html":"<p id=\"p\">a😀é👨‍👩‍👧</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\">a😀é</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">a😀e</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">a😀</p>"}
+],
+"rich Backspace in a list": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"q\">two</li></ul>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<ul id=\"u\"><li id=\"p\">onetwo</li></ul>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<ul id=\"u\"><li id=\"p\">onetwo</li></ul>"},
+  {"log":["beforeinput #e deleteContentBackward null"],"told":false,"focus":"#e","selection":"#p/0:0","html":"<ul id=\"u\"><li id=\"p\">onetwo</li></ul>"}
+],
+"rich Backspace in a word": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">helo</p>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":false,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">heo</p>"}
+],
+"rich Backspace in an empty paragraph": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q:0","html":"<p id=\"p\">one</p><p id=\"q\"><br></p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">onex</p>"}
+],
+"rich Backspace joins a heading": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one</p><h2 id=\"q\">two</h2>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onetwo</p>"}
+],
+"rich Backspace joins paragraphs": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onetwo</p>"}
+],
+"rich Backspace joins with elements": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one</p><p id=\"q\">t<b>w</b>o</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onet<b>w</b>o</p>"}
+],
+"rich Backspace over a break": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">a<br>c</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">ac</p>"}
+],
+"rich Backspace over an element": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">a<b id=\"b\">b</b>c</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">ac</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">c</p>"}
+],
+"rich Backspace over an image": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">a<img id=\"i\" width=\"10\" height=\"10\">c</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">ac</p>"}
+],
+"rich Delete joins paragraphs": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onetwo</p>"}
+],
+"rich Enter at the end": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\">hello</p><p id=\"p\"><br></p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">hello</p><p id=\"p\">x</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null","beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\">hello</p><p id=\"p\">x</p><p id=\"p\"><br></p><p id=\"p\"><br></p>"}
+],
+"rich Enter at the start": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":false,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\"><br></p><p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\"><br></p><p id=\"p\">xhello</p>"}
+],
+"rich Enter in a div": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<div id=\"p\">hello</div>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<div id=\"p\">hel</div><div id=\"p\">lo</div>"}
+],
+"rich Enter in a heading": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:5","html":"<h2 id=\"p\">hello</h2>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#e/1:0","html":"<h2 id=\"p\">hello</h2><div><br></div>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"<h2 id=\"p\">hello</h2><div>x</div>"}
+],
+"rich Enter in a list": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<ul id=\"u\"><li id=\"p\">one</li><li>two</li></ul>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"p\"><br></li><li>two</li></ul>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"p\">x</li><li>two</li></ul>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"p\">x</li><li id=\"p\"><br></li><li>two</li></ul>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#e/1:0","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"p\">x</li></ul><div><br></div><ul><li>two</li></ul>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"<ul id=\"u\"><li id=\"p\">one</li><li id=\"p\">x</li></ul><div>y</div><ul><li>two</li></ul>"}
+],
+"rich Enter in a quote": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<blockquote><p id=\"p\">one</p></blockquote>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<blockquote><p id=\"p\">one</p><p id=\"p\"><br></p></blockquote>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:0","html":"<blockquote><p id=\"p\">one</p><p id=\"p\"><br></p><p id=\"p\"><br></p></blockquote>"}
+],
+"rich Enter in bold": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#b/0:2","html":"<p id=\"p\">a<b id=\"b\">bold</b>c</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0/0:0","html":"<p id=\"p\">a<b id=\"b\">bo</b></p><p id=\"p\"><b>ld</b>c</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0/0:1","html":"<p id=\"p\">a<b id=\"b\">bo</b></p><p id=\"p\"><b>xld</b>c</p>"}
+],
+"rich Enter in pre": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<pre id=\"p\">hello</pre>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/2:0","html":"<pre id=\"p\">he<br>llo</pre>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p:4","html":"<pre id=\"p\">he<br>llo<br><br></pre>"}
+],
+"rich Enter in the middle": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">he</p><p id=\"p\">llo</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">he</p><p id=\"p\">xllo</p>"}
+],
+"rich Enter in the middle of a heading": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<h2 id=\"p\">hello</h2>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<h2 id=\"p\">he</h2><h2 id=\"p\">llo</h2>"}
+],
+"rich Enter over a selection": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #p/0:4 \"ell\"","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">h</p><p id=\"p\">o</p>"}
+],
+"rich Enter without a block": [
+  {"log":[],"told":true,"focus":"#e","selection":"#e/0:2","html":"hello"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#e/1:0","html":"hello<div><br></div>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"hello<div>x</div>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#e/2:0","html":"hello<div>x</div><div><br></div>"}
+],
+"rich Shift and Enter": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertLineBreak null","input #e insertLineBreak null"],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">he<br>llo</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/2:1","html":"<p id=\"p\">he<br>xllo</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">he<br>xllo</p>"},
+  {"log":["beforeinput #e insertLineBreak null","input #e insertLineBreak null"],"told":true,"focus":"#e","selection":"#p:4","html":"<p id=\"p\">he<br>xllo<br><br></p>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#p/4:1","html":"<p id=\"p\">he<br>xllo<br>y</p>"}
+],
+"rich a read-only place": [
+  {"log":[],"told":true,"focus":"body","selection":"#o/0:1","html":"<p id=\"p\">one</p>"},
+  {"log":[],"told":false,"focus":"body","selection":"#o/0:1","html":"<p id=\"p\">one</p>"},
+  {"log":[],"told":false,"focus":"body","selection":"#o/0:1","html":"<p id=\"p\">one</p>"}
+],
+"rich beforeinput prevented": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertText \"x\""],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertParagraph null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e deleteContentBackward null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertLineBreak null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e deleteWordBackward null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"}
+],
+"rich bold and italic by key": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one two</p>"},
+  {"log":["beforeinput #e formatBold null","input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/0/0:0 #p/0/0:3 \"one\"","html":"<p id=\"p\"><b>one</b> two</p>"},
+  {"log":["beforeinput #e formatItalic null","input #e formatItalic null"],"told":true,"focus":"#e","selection":"#p/0/0/0:0 #p/0/0/0:3 \"one\"","html":"<p id=\"p\"><b><i>one</i></b> two</p>"},
+  {"log":["beforeinput #e formatBold null","input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/0/0:0 #p/0/0:3 \"one\"","html":"<p id=\"p\"><i style=\"\">one</i> two</p>"},
+  {"log":["beforeinput #e formatUnderline null","input #e formatUnderline null"],"told":true,"focus":"#e","selection":"#p/0/0/0:0 #p/0/0/0:3 \"one\"","html":"<p id=\"p\"><i style=\"\"><u>one</u></i> two</p>"}
+],
+"rich bold for what is typed next": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e formatBold null"],"told":false,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/1/0:1","html":"<p id=\"p\">one<b>x</b></p>"},
+  {"log":["beforeinput #e formatBold null"],"told":false,"focus":"#e","selection":"#p/1/0:1","html":"<p id=\"p\">one<b>x</b></p>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#p/2:1","html":"<p id=\"p\">one<b>x</b>y</p>"}
+],
+"rich clicking in what cannot be edited": [
+  {"log":[],"told":true,"focus":"#e","selection":"#n/0:2","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">noes</span>b</p>"},
+  {"log":[],"told":false,"focus":"#e","selection":"#n/0:2","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">noes</span>b</p>"}
+],
+"rich delete across blocks": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #r/0:2 \"ne\\n\\ntwo\\nth\"","html":"<p id=\"p\">one</p><h2 id=\"q\">two</h2><p id=\"r\">three</p>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">oree</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">oxree</p>"}
+],
+"rich delete across bold": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2 #b/0:4 \"e two \"","html":"<p id=\"p\">one <b id=\"b\">two three</b> four</p>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">on<b id=\"b\">three</b> four</p>"}
+],
+"rich delete everything": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#e:0","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #q/0:3 \"one\\n\\ntwo\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\"><br></p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">x</p>"}
+],
+"rich delete list items": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #q/0:2 \"ne\\ntwo\\nth\"","html":"<ul id=\"u\"><li id=\"p\">one</li><li>two</li><li id=\"q\">three</li></ul>"},
+  {"log":["beforeinput #e deleteContentForward null","input #e deleteContentForward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<ul id=\"u\"><li id=\"p\">oree</li></ul>"}
+],
+"rich execCommand bold across": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #q/0:2 \"ne\\n\\ntw\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"value":true,"log":["input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/1/0:0 #q/0/0:2 \"ne\\n\\ntw\"","html":"<p id=\"p\">o<b>ne</b></p><p id=\"q\"><b>tw</b>o</p>"},
+  {"value":true,"log":["input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/1:0 #q/0:2 \"ne\\n\\ntw\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"}
+],
+"rich execCommand bold twice": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:4 #p/0:7 \"two\"","html":"<p id=\"p\">one two three</p>"},
+  {"value":true,"log":["input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/1/0:0 #p/1/0:3 \"two\"","html":"<p id=\"p\">one <b>two</b> three</p>"},
+  {"value":[true,false],"log":[],"told":false,"focus":"#e","selection":"#p/1/0:0 #p/1/0:3 \"two\"","html":"<p id=\"p\">one <b>two</b> three</p>"},
+  {"value":true,"log":["input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/1:0 #p/1:3 \"two\"","html":"<p id=\"p\">one two three</p>"}
+],
+"rich execCommand createLink": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one two</p>"},
+  {"value":true,"log":["input #e insertLink \"https://a.test/\""],"told":true,"focus":"#e","selection":"#p/0/0:0 #p/0/0:3 \"one\"","html":"<p id=\"p\"><a href=\"https://a.test/\">one</a> two</p>"},
+  {"value":true,"log":["input #e  null"],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one two</p>"}
+],
+"rich execCommand formatBlock": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one</p>"},
+  {"value":true,"log":["input #e  null"],"told":true,"focus":"#e","selection":"#e/0/0:1","html":"<h1>one</h1>"},
+  {"value":true,"log":["input #e  null"],"told":true,"focus":"#e","selection":"#e/0/0:1","html":"<p>one</p>"}
+],
+"rich execCommand insertHTML": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one two</p>"},
+  {"value":true,"log":["input #e  null"],"told":true,"focus":"#e","selection":"#p/1/0:1","html":"<p id=\"p\">one<b>x</b>&nbsp;two</p>"},
+  {"value":true,"log":["input #e  null"],"told":true,"focus":"#e","selection":"#p/2:1","html":"<p id=\"p\">one<b>x</b>y&nbsp;two</p>"}
+],
+"rich execCommand insertParagraph and insertLineBreak": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one two</p>"},
+  {"value":true,"log":["input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">one</p><p id=\"p\">&nbsp;two</p>"},
+  {"value":true,"log":["input #e insertLineBreak null"],"told":true,"focus":"#e","selection":"#p/1:0","html":"<p id=\"p\">one</p><p id=\"p\"><br>&nbsp;two</p>"}
+],
+"rich execCommand insertText": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3 #p/0:7 \" two\"","html":"<p id=\"p\">one two</p>"},
+  {"value":true,"log":["input #e insertText \"x y\""],"told":true,"focus":"#e","selection":"#p/0:6","html":"<p id=\"p\">onex y</p>"}
+],
+"rich execCommand lists": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #q/0:2 \"ne\\n\\ntw\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"value":true,"log":["input #e insertUnorderedList null"],"told":true,"focus":"#e","selection":"#p/0/0/0:1 #p/0/1/0:2 \"ne\\ntw\"","html":"<p id=\"p\"><ul><li>one</li><li>two</li></ul></p>"},
+  {"value":true,"log":["input #e insertOrderedList null"],"told":true,"focus":"#e","selection":"#p/0/0/0:1 #p/1/0/0:2 \"ne\\ntw\"","html":"<p id=\"p\"><ol><li>one</li></ol><ol><li>two</li></ol></p>"},
+  {"value":true,"log":["input #e insertOrderedList null"],"told":true,"focus":"#e","selection":"#p/0:1 #p/2:2 \"ne\\ntw\"","html":"<p id=\"p\">one<br>two</p>"}
+],
+"rich execCommand outside": [
+  {"value":[false,false,false,true],"log":[],"told":true,"focus":"body","selection":"#o/0:7","html":"<p id=\"p\">one</p>"}
+],
+"rich execCommand removeFormat": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/2:1 \"abcd\"","html":"<p id=\"p\">a<b id=\"b\">b<i>c</i></b>d</p>"},
+  {"value":true,"log":["input #e formatRemove null"],"told":false,"focus":"#e","selection":"#p/0:0 #p/3:1 \"abcd\"","html":"<p id=\"p\">abcd</p>"}
+],
+"rich execCommand selectAll and delete": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one</p>"},
+  {"value":true,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one</p>"},
+  {"value":true,"log":["input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\"><br></p>"}
+],
+"rich moving in right to left text": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:6","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:8","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:13","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:2 \"של\"","html":"<p id=\"p\" dir=\"rtl\">שלום abc עולם</p>"}
+],
+"rich moving over what cannot be edited": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">no</span>b</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">no</span>b</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">no</span>b</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/2:0","html":"<p id=\"p\">a<span contenteditable=\"false\" id=\"n\">no</span>b</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">ab</p>"}
+],
+"rich moving the caret": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:7","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:7","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/1/0:2","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:7","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/1/0:4","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/1/0:4","html":"<p id=\"p\">one two</p><p id=\"q\">three <b>four</b></p>"}
+],
+"rich moving through elements": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#b/0:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/2/0:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/3:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/2/0:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#b/0:1","html":"<p id=\"p\">a<b id=\"b\">b</b><i>c</i>d</p>"}
+],
+"rich mutation records": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\"","characterData #text + - one"],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">onex</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null","characterData #text + - onex"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null","childList DIV +P - null","childList P +BR - null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\">one</p><p id=\"p\"><br></p>"}
+],
+"rich not editable inside": [
+  {"value":[true,false,true,"false","inherit","true"],"log":[],"told":false,"focus":"body","selection":"none","html":"<div id=\"i\">a</div><div id=\"n\" contenteditable=\"false\">b</div>"}
+],
+"rich plaintext-only": [
+  {"log":[],"told":true,"focus":"#e","selection":"#e/0:1","html":"one"},
+  {"log":["beforeinput #e insertLineBreak null","input #e insertLineBreak null"],"told":true,"focus":"#e","selection":"#e/2:0","html":"one\n\n"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#e/2:1","html":"one\nx"},
+  {"log":[],"told":false,"focus":"#e","selection":"#e/2:1","html":"one\nx"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#e/2:2","html":"one\nxy"}
+],
+"rich spaces": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">ab</p>"},
+  {"log":["beforeinput #e insertText \" \"","input #e insertText \" \""],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">ab&nbsp;</p>"},
+  {"log":["beforeinput #e insertText \" \"","input #e insertText \" \""],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">ab&nbsp;&nbsp;</p>"},
+  {"log":["beforeinput #e insertText \"c\"","input #e insertText \"c\""],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\">ab&nbsp; c</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">ab&nbsp; c</p>"},
+  {"log":["beforeinput #e insertText \" \"","input #e insertText \" \""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">&nbsp;ab&nbsp; c</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">&nbsp;xab&nbsp; c</p>"}
+],
+"rich spaces in pre-wrap": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">ab</p>"},
+  {"log":["beforeinput #e insertText \" \"","input #e insertText \" \"","beforeinput #e insertText \" \"","input #e insertText \" \"","beforeinput #e insertText \"c\"","input #e insertText \"c\"","beforeinput #e insertText \" \"","input #e insertText \" \""],"told":true,"focus":"#e","selection":"#p/0:6","html":"<p id=\"p\">ab  c </p>"}
+],
+"rich target ranges": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:7","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["beforeinput #e insertText \"x\" {#p/0:7-#p/0:7}","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:8","html":"<p id=\"p\">one twox</p><p id=\"q\">three</p>"},
+  {"log":["beforeinput #e deleteContentBackward null {#p/0:7-#p/0:8}","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:7","html":"<p id=\"p\">one two</p><p id=\"q\">three</p>"},
+  {"log":["beforeinput #e deleteWordBackward null {#p/0:4-#p/0:7}","input #e deleteWordBackward null"],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">one&nbsp;</p><p id=\"q\">three</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one&nbsp;</p><p id=\"q\">three</p>"},
+  {"log":["beforeinput #e deleteContentBackward null {#p/0:4-#q:0}","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">one three</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:2 \"on\"","html":"<p id=\"p\">one three</p>"},
+  {"log":["beforeinput #e insertText \"y\" {#p/0:0-#p/0:2}","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">ye three</p>"},
+  {"log":["beforeinput #e insertParagraph null {#p/0:1-#p/0:1}","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#p/0:0","html":"<p id=\"p\">y</p><p id=\"p\">e three</p>"}
+],
+"rich typing after a link": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#b/0:4","html":"<p id=\"p\">a<a id=\"b\" href=\"#\">link</a></p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/2:1","html":"<p id=\"p\">a<a id=\"b\" href=\"#\">link</a>x</p>"}
+],
+"rich typing after bold": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#b/0:4","html":"<p id=\"p\">a<b id=\"b\">bold</b></p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#b/0:5","html":"<p id=\"p\">a<b id=\"b\">boldx</b></p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p:2","html":"<p id=\"p\">a<b id=\"b\">boldx</b></p>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#b/0:6","html":"<p id=\"p\">a<b id=\"b\">boldxy</b></p>"}
+],
+"rich typing at the start of bold": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#b/0:0","html":"<p id=\"p\">a<b id=\"b\">bold</b>c</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">ax<b id=\"b\">bold</b>c</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#b/0:4","html":"<p id=\"p\">ax<b id=\"b\">bold</b>c</p>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#b/0:5","html":"<p id=\"p\">ax<b id=\"b\">boldy</b>c</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/2:1","html":"<p id=\"p\">ax<b id=\"b\">boldy</b>c</p>"},
+  {"log":["beforeinput #e insertText \"z\"","input #e insertText \"z\""],"told":true,"focus":"#e","selection":"#p/2:2","html":"<p id=\"p\">ax<b id=\"b\">boldy</b>cz</p>"}
+],
+"rich typing in a paragraph": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:5","html":"<p id=\"p\">hello</p>"},
+  {"log":["keydown #e  ","keypress #e  ","beforeinput #e insertText \" \"","input #e insertText \" \"","keyup #e  ","keydown #e y","keypress #e y","beforeinput #e insertText \"y\"","input #e insertText \"y\"","keyup #e y","keydown #e o","keypress #e o","beforeinput #e insertText \"o\"","input #e insertText \"o\"","keyup #e o","keydown #e u","keypress #e u","beforeinput #e insertText \"u\"","input #e insertText \"u\"","keyup #e u"],"told":true,"focus":"#e","selection":"#p/0:9","html":"<p id=\"p\">hello you</p>"}
+],
+"rich typing in an empty editor": [
+  {"log":[],"told":true,"focus":"#e","selection":"#e:0","html":""},
+  {"log":["beforeinput #e insertText \"a\"","input #e insertText \"a\"","beforeinput #e insertText \"b\"","input #e insertText \"b\""],"told":true,"focus":"#e","selection":"#e/0:2","html":"ab"}
+],
+"rich typing in an empty paragraph": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\"><br></p>"},
+  {"log":["beforeinput #e insertText \"a\"","input #e insertText \"a\"","beforeinput #e insertText \"b\"","input #e insertText \"b\""],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">ab</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null","beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p:0","html":"<p id=\"p\"><br></p>"}
+],
+"rich typing in the middle": [
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">hello</p>"},
+  {"log":["beforeinput #e insertText \"X\"","input #e insertText \"X\""],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">heXllo</p>"}
+],
+"rich typing over a selection": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:5 \"hello\"","html":"<p id=\"p\">hello world</p>"},
+  {"log":["beforeinput #e insertText \"X\"","input #e insertText \"X\""],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">X world</p>"}
+],
+"rich typing over blocks": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #q/0:2 \"ne\\n\\ntw\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e insertText \"X\"","input #e insertText \"X\""],"told":true,"focus":"#e","selection":"#p/0:2","html":"<p id=\"p\">oXo</p>"}
+],
+"rich words": [
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:14","html":"<p id=\"p\">one two  three four</p>"},
+  {"log":["beforeinput #e deleteWordBackward null","input #e deleteWordBackward null"],"told":true,"focus":"#e","selection":"#p/0:8","html":"<p id=\"p\">one two&nbsp; four</p>"},
+  {"log":["beforeinput #e deleteWordBackward null","input #e deleteWordBackward null"],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">one&nbsp; four</p>"},
+  {"log":["beforeinput #e deleteWordForward null","input #e deleteWordForward null"],"told":false,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">one&nbsp;</p>"}
+],
+"selection Control, Shift and Home and End": [
+  {"log":[],"told":true,"focus":"body","selection":"#c/0:5"},
+  {"log":[],"told":false,"focus":"body","selection":"#c/0:5"},
+  {"log":[],"told":false,"focus":"body","selection":"#c/0:5"}
+],
+"selection Shift and arrows": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4"}
+],
+"selection Shift and arrows with a selection": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:10 \"quick \""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:8 \"quic\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #c/0:1 \"quick brown fox jumps over the lazy dog.\\n\\nSecond b\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:44 \"quick brown fox jumps over the lazy dog.\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:0 \"The \""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:0 \"The \""}
+],
+"selection Shift and up and down": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:14"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:14"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:14"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:14"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:14"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:14"}
+],
+"selection a button": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #k/0:2 \" text here\\n\\nand pr\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #k/0:2 \" text here\\n\\nand pr\""},
+  {"log":[],"told":false,"focus":"#k","field":"\"\"","selection":"#a/0:4 #k/0:2 \" text here\\n\\nand pr\""}
+],
+"selection a click in the selection": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection a click takes the selection away": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#d/0:1"}
+],
+"selection a click with Shift": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #d/0:2 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:1 \"he \""}
+],
+"selection a click with Shift after a word": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:19 \"quick brown fox\""}
+],
+"selection a field keeps its own": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":true,"focus":"#f","field":"\"a field\" 7-7 forward"},
+  {"log":[],"told":true,"focus":"#f","field":"\"a field\" 0-7 forward"},
+  {"value":["Range",1,true,"forward",1,1,"a field"],"log":[],"told":false,"focus":"#f","field":"\"a field\" 0-7 forward"},
+  {"value":null,"log":[],"told":true,"focus":"#f","field":"\"a field\" 1-3 backward"},
+  {"log":[],"told":true,"focus":"#f","field":"\"a field\" 0-3 backward"},
+  {"log":[],"told":true,"focus":"#f","field":"\"a field\" 7-7 forward"}
+],
+"selection a line break": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1 #a/2:2 \"ne\\ntw\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:1 #a/2:2 \"ne\\ntw\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #a:2 \"one\\n\""}
+],
+"selection a list": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b/0:3 \"one\\ntwo\\nthr\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:0 #b/0:3 \"one\\ntwo\\nthr\""}
+],
+"selection a table": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b/0:2 \"one\\ttwo\\nthree\\tfo\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:0 #b/0:2 \"one\\ttwo\\nthree\\tfo\""},
+  {"log":[],"told":true,"focus":"body","selection":"body:0 body:1 \"one\\ttwo\\nthree\\tfour\""}
+],
+"selection an image between": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1 #a/2:4 \"ne  two\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:1 #a/2:4 \"ne  two\""}
+],
+"selection both directions": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:1 #b/0:10 \"bc שלום d\""},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:1 #b/0:10 \"bc שלום d\""},
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:4 #b/0:8 \"שלום\""}
+],
+"selection both directions with the keyboard": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2"}
+],
+"selection caretRangeFromPoint": [
+  {"value":[7,true,7,true],"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection changes of the document move it": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:4 #c/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold \""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:6 #c/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold \""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:1 #c/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold \""},
+  {"value":"ref: <Node>","log":[],"told":false,"focus":"body","selection":"#a/0:1 #c/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold \""},
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"#a/0:1 #b:2 \"quick brown fox jumps over the lazy dog.\\n\\nSecond \""},
+  {"value":"new","log":[],"told":false,"focus":"body","selection":"#a:0 #b:2 \"new\\n\\nSecond \""},
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"body:0 #b:2 \"Second \""}
+],
+"selection collapse and extend": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:3"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:3 #a/0:9 \" quick\""},
+  {"value":["Range",1,false,"forward",3,9," quick"],"log":[],"told":false,"focus":"body","selection":"#a/0:3 #a/0:9 \" quick\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:3 #a/0:1 \"he\""},
+  {"value":["Range",1,false,"backward",3,1,"he"],"log":[],"told":false,"focus":"body","selection":"#a/0:3 #a/0:1 \"he\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection deleteFromDocument": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:4 #c/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold \""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"body:1"},
+  {"value":"<p id=\"a\">The </p><p id=\"b\"><b id=\"c\">words</b> of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.</","log":[],"told":false,"focus":"body","selection":"body:1"}
+],
+"selection double click": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""}
+],
+"selection double click on a space": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:9 #a/0:10 \" \""}
+],
+"selection double click on the last word": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:40 #a/0:43 \"dog\""}
+],
+"selection double click over elements": [
+  {"log":[],"told":true,"focus":"body","selection":"#c/0:0 #c/0:4 \"bold\""}
+],
+"selection dragging across blocks": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:10"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:10 #d/0:2 \"brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:10 #d/0:2 \"brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""}
+],
+"selection dragging back into the block": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:10"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:10 #d/0:2 \"brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:10 #a/0:20 \"brown fox \""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:10 #a/0:20 \"brown fox \""}
+],
+"selection dragging backwards": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:15"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:15 #a/0:4 \"quick brown\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:15 #a/0:4 \"quick brown\""},
+  {"value":["Range",1,false,"backward",15,4,"quick brown"],"log":[],"told":false,"focus":"body","selection":"#a/0:15 #a/0:4 \"quick brown\""}
+],
+"selection dragging below the text": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #d/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #d/0:5 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""}
+],
+"selection dragging in a line": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"value":["Range",1,false,"forward",4,15,"quick brown"],"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""}
+],
+"selection dragging into the margin": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/2:3"},
+  {"log":[],"told":true,"focus":"body","selection":"#b/2:3 #b/0:0 \"Second bold words of\""},
+  {"log":[],"told":false,"focus":"body","selection":"#b/2:3 #b/0:0 \"Second bold words of\""}
+],
+"selection dragging over an element": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:2 #c/0:5 \"cond bold \""},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2 #c/0:5 \"cond bold \""}
+],
+"selection dragging paragraphs": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b:0 \"The quick brown fox jumps over the lazy dog.\\n\\n\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #d:0 \"The quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\n\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:0 #d:0 \"The quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\n\""}
+],
+"selection dragging words": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:19 \"quick brown fox\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:19 \"quick brown fox\""}
+],
+"selection dragging words backwards": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:16 #a/0:19 \"fox\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:19 #a/0:0 \"The quick brown fox\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:19 #a/0:0 \"The quick brown fox\""}
+],
+"selection errors": [
+  {"value":"IndexSizeError","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"IndexSizeError","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"IndexSizeError","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"InvalidStateError","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"InvalidStateError","log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection from a margin": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #a/0:8 \"The quic\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:0 #a/0:8 \"The quic\""}
+],
+"selection hidden parts": [
+  {"log":[],"told":true,"focus":"body","selection":"body/0/0:0 body/2/0:5 \"one two\\n\\n\\nthree\""}
+],
+"selection modify": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:6"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:7"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:7 #a/0:9 \"ck\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:7 #a/0:4 \"qui\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:0"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:0 #a/0:44 \"The quick brown fox jumps over the lazy dog.\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#b/2:25"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#b/2:25 #d/0:5 \"es on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""},
+  {"value":null,"log":[],"told":false,"focus":"body","selection":"#b/2:25 #d/0:5 \"es on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:0"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:0 #a/0:44 \"The quick brown fox jumps over the lazy dog.\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b:0 \"The quick brown fox jumps over the lazy dog.\\n\\n\""}
+],
+"selection mousedown prevented": [
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection nothing at first": [
+  {"value":["None",0,true,"none",0,0,""],"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection preformatted text": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1 #a/0:9 \"ne\\n  two\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:1 #a/0:9 \"ne\\n  two\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #a/0:12 \"one\\n  two\\n\\nx\""}
+],
+"selection range members": [
+  {"value":["quick brown fox jumps over the lazy dog.Second ",false,"BODY"],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"<p id=\"a\">quick brown fox jumps over the lazy dog.</p><p id=\"b\">Second <b id=\"c\">bold</b></p>","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":["<p id=\"a\">quick brown fox jumps over the lazy dog.</p><p id=\"b\">Second <b id=\"c\">bold</b></p>","<p id=\"a\">The </p><p id=\"b\"><b id=\"c\"> words</b> of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.</p><p id=\"d\">Last.</p><script>for (const","BODY",1],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":["La<i></i>st.","#text in d",2,"d",2],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":"La<i></i><u>st.</u>","log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":[-1,-1,1,true,false,true],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":[true,"d"],"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection range rectangles": [
+  {"value":[52,23,37,17,1],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":[[40,59,39],[79,59,85],[79,59,85],[164,59,577],[20,83,48]],"log":[],"told":false,"focus":"body","selection":"none"},
+  {"value":[52,23,0,1],"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection ranges": [
+  {"value":true,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #c/0:4 \"e quick brown fox jumps over the lazy dog.\\n\\nSecond bold\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #d/0:1 \"e quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nL\""},
+  {"value":1,"log":[],"told":false,"focus":"body","selection":"#a/0:2 #d/0:1 \"e quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nL\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection right to left": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1 #a/0:7 \"לום עו\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:1 #a/0:7 \"לום עו\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:9 \"עולם\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b:0 \"שלום עולם יפה\\n\\n\""}
+],
+"selection right to left with a selection and keys": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:9 \"עולם\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:10 \"עולם \""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:11 \"עולם י\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:10 \"עולם \""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:13 \"עולם יפה\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:5 #a/0:13 \"עולם יפה\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #a/0:0 \"שלום \""}
+],
+"selection right to left with the keyboard": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:3"}
+],
+"selection scrolls a box while dragging": [
+  {"log":[],"focus":"body","selection":"#a/0:1"},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:5 \"tart\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nafter\""},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:5 \"tart\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nafter\""},
+  {"value":true,"log":[],"focus":"body","selection":"#a/0:1 body/1/0:5 \"tart\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nafter\""},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:5 \"tart\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nline\\n\\nafter\""}
+],
+"selection scrolls while dragging": [
+  {"log":[],"focus":"body","selection":"#a/0:1"},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:4 \"tart\\n\\ntall\""},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:4 \"tart\\n\\ntall\""},
+  {"value":true,"log":[],"focus":"body","selection":"#a/0:1 body/1/0:4 \"tart\\n\\ntall\""},
+  {"log":[],"focus":"body","selection":"#a/0:1 body/1/0:4 \"tart\\n\\ntall\""}
+],
+"selection select all": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #d/0:5 \"The quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""},
+  {"value":["Range",1,false,"forward",0,5,"The quick brown fox jumps over the lazy dog.\n\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\n\nLast."],"log":[],"told":false,"focus":"body","selection":"#a/0:0 #d/0:5 \"The quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""},
+  {"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection select all after a click": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:3"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #d/0:5 \"The quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLast.\""}
+],
+"selection select events of a field": [
+  {"log":[],"told":true,"focus":"#f","field":"\"word\" 4-4 forward"},
+  {"log":["select #f"],"told":true,"focus":"#f","field":"\"word\" 0-4 forward"},
+  {"value":null,"log":["select #f"],"told":true,"focus":"#f","field":"\"word\" 1-3 forward"},
+  {"log":["select #f"],"told":true,"focus":"#f","field":"\"word\" 1-4 forward"},
+  {"value":null,"log":["select #f"],"told":true,"focus":"#f","field":"\"word\" 0-4 forward"},
+  {"log":[],"told":true,"focus":"#f","field":"\"word\" 0-0 forward"},
+  {"log":["select #f"],"told":true,"focus":"#f","field":"\"word\" 0-4 forward"}
+],
+"selection selectAllChildren": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#b:0 #b:3 \"Second bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\""},
+  {"value":true,"log":[],"told":false,"focus":"body","selection":"#b:0 #b:3 \"Second bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\""},
+  {"value":false,"log":[],"told":false,"focus":"body","selection":"#b:0 #b:3 \"Second bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\""},
+  {"value":true,"log":[],"told":false,"focus":"body","selection":"#b:0 #b:3 \"Second bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection selection in a field with the pointer": [
+  {"log":[],"told":true,"focus":"#f","field":"\"one two three\" 4-7 forward"},
+  {"log":[],"told":true,"focus":"#f","field":"\"one two three\" 0-13 forward"},
+  {"log":[],"told":true,"focus":"#g","field":"\"line one\\nline two\" 17-17 forward"},
+  {"log":[],"told":false,"focus":"body","selection":"body:1"},
+  {"log":[],"told":false,"focus":"#g","field":"\"line one\\nline two\" 17-17 forward"}
+],
+"selection selectstart": [
+  {"log":["selectstart #a/0"],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #a/0:15 \"quick brown\""},
+  {"log":["selectstart #a/0"],"told":true,"focus":"body","selection":"#a/0:4 #a/0:9 \"quick\""}
+],
+"selection selectstart prevented": [
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection setBaseAndExtent": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#d/0:2 #a/0:4 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""},
+  {"value":["Range",1,false,"backward",2,4,"quick brown fox jumps over the lazy dog.\n\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\n\nLa"],"log":[],"told":false,"focus":"body","selection":"#d/0:2 #a/0:4 \"quick brown fox jumps over the lazy dog.\\n\\nSecond bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\nLa\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#d/0:2"},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a:0 #a:1 \"The quick brown fox jumps over the lazy dog.\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"none"}
+],
+"selection setRangeText modes": [
+  {"value":["aXYZdef",1,4],"log":[],"told":true,"focus":"#f","field":"\"aXYZdef\" 1-4 forward"},
+  {"value":["aXYZdef",1,1],"log":[],"told":true,"focus":"#f","field":"\"aXYZdef\" 1-1 forward"},
+  {"value":["aXYZdef",4,4],"log":[],"told":true,"focus":"#f","field":"\"aXYZdef\" 4-4 forward"},
+  {"value":["aXYZdef",1,5],"log":[],"told":true,"focus":"#f","field":"\"aXYZdef\" 1-5 forward"}
+],
+"selection spaces of the source": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #b/0:6 \"one two three\\n\\nf\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:5 #b/0:6 \"one two three\\n\\nf\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:5 #b/0:9 \"one two three\\n\\nfour\""}
+],
+"selection splitText and normalize": [
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #a/0:12 \"e quick br\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #a/1:6 \"e quick br\""},
+  {"value":null,"log":[],"told":true,"focus":"body","selection":"#a/0:2 #a/0:12 \"e quick br\""}
+],
+"selection triple click": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:0 #b:0 \"The quick brown fox jumps over the lazy dog.\\n\\n\""}
+],
+"selection triple click in the last block": [
+  {"log":[],"told":true,"focus":"body","selection":"#d/0:0 #d/0:5 \"Last.\""}
+],
+"selection triple click with elements": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:0 #d:0 \"Second bold words of a paragraph, which goes on for more than one line of the page so that it has to wrap around somewhere here.\\n\\n\""}
+],
+"selection upper case": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:1 #a/0:7 \"NE TWO\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:1 #a/0:7 \"NE TWO\""}
+],
+"selection user-select all": [
+  {"log":[],"told":true,"focus":"body","selection":"#c/0:0 #c/0:10 \"bold words\""},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:3"}
+],
+"selection user-select none": [
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"},
+  {"log":[],"told":false,"focus":"body","selection":"none"}
+],
+"selection user-select none inside": [
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4"},
+  {"log":[],"told":true,"focus":"body","selection":"#a/0:4 #d/0:3 \"quick brown fox jumps over the lazy dog.\\n\\n\\nLas\""},
+  {"log":[],"told":false,"focus":"body","selection":"#a/0:4 #d/0:3 \"quick brown fox jumps over the lazy dog.\\n\\n\\nLas\""},
+  {"value":"quick brown fox jumps over the lazy dog.\n\n\nLas","log":[],"told":false,"focus":"body","selection":"#a/0:4 #d/0:3 \"quick brown fox jumps over the lazy dog.\\n\\n\\nLas\""}
+],
+"selection user-select none on a word": [
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:2"},
+  {"log":[],"told":true,"focus":"body","selection":"#b/0:2 #b/2:7 \"cond  of a p\""},
+  {"log":[],"told":false,"focus":"body","selection":"#b/0:2 #b/2:7 \"cond  of a p\""}
+],
+"selection user-select text in none": [
+  {"log":[],"told":true,"focus":"body","selection":"#c/0:1"},
+  {"log":[],"told":true,"focus":"body","selection":"#c/0:1 #c/0:6 \"old w\""},
+  {"log":[],"told":false,"focus":"body","selection":"#c/0:1 #c/0:6 \"old w\""}
+],
+"undo Backspace after typing": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\"","beforeinput #b insertText \"c\"","input #b insertText \"c\""],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]},
+  {"log":["beforeinput #b deleteContentBackward null","input #b deleteContentBackward null","beforeinput #b deleteContentBackward null","input #b deleteContentBackward null"],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]}
+],
+"undo Backspace then Delete": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 2-2 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteContentBackward null","input #a deleteContentBackward null"],"told":true,"focus":"#a","field":"\"oe two\" 1-1 forward","values":["oe two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteContentForward null","input #a deleteContentForward null"],"told":false,"focus":"#a","field":"\"o two\" 1-1 forward","values":["o two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 2-2 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 2-2 forward","values":["one two","x","first\nsecond"]}
+],
+"undo Control and Backspace": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteWordBackward null","input #a deleteWordBackward null"],"told":true,"focus":"#a","field":"\"one \" 4-4 forward","values":["one ","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteWordBackward null","input #a deleteWordBackward null"],"told":true,"focus":"#a","field":"\"\" 0-0 forward","values":["","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one \" 4-4 forward","values":["one ","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]}
+],
+"undo Delete several times": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 0-0 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteContentForward null","input #a deleteContentForward null","beforeinput #a deleteContentForward null","input #a deleteContentForward null","beforeinput #a deleteContentForward null","input #a deleteContentForward null"],"told":false,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":false,"focus":"#a","field":"\"one two\" 0-0 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":false,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]}
+],
+"undo Enter in a textarea": [
+  {"log":[],"told":true,"focus":"#t","field":"\"first\\nsecond\" 12-12 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#t","field":"\"first\\nsecond\" 12-12 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #t insertText \"a\"","input #t insertText \"a\"","beforeinput #t insertText \"b\"","input #t insertText \"b\""],"told":true,"focus":"#t","field":"\"first\\nsecondab\" 14-14 forward","values":["one two","x","first\nsecondab"]},
+  {"log":["beforeinput #t insertLineBreak null","input #t insertLineBreak null"],"told":true,"focus":"#t","field":"\"first\\nsecondab\\n\" 15-15 forward","values":["one two","x","first\nsecondab\n"]},
+  {"log":["beforeinput #t insertText \"c\"","input #t insertText \"c\"","beforeinput #t insertText \"d\"","input #t insertText \"d\""],"told":true,"focus":"#t","field":"\"first\\nsecondab\\ncd\" 17-17 forward","values":["one two","x","first\nsecondab\ncd"]},
+  {"log":["beforeinput #t historyUndo null","input #t historyUndo null"],"told":true,"focus":"#t","field":"\"first\\nsecondab\\nc\" 16-16 forward","values":["one two","x","first\nsecondab\nc"]},
+  {"log":["beforeinput #t historyRedo null","input #t historyRedo null"],"told":true,"focus":"#t","field":"\"first\\nsecondab\\ncd\" 17-17 forward","values":["one two","x","first\nsecondab\ncd"]}
+],
+"undo a removed field": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"value":null,"log":["change #b"],"told":false,"focus":"body","selection":"body:1","values":["one two","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","first\nsecond"]}
+],
+"undo a value set by a script": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"value":"script","log":[],"told":true,"focus":"#b","field":"\"script\" 6-6 forward","values":["one two","script","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":false,"focus":"#b","field":"\"script\" 6-6 forward","values":["one two","script","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"c\"","input #b insertText \"c\""],"told":true,"focus":"#b","field":"\"scriptc\" 7-7 forward","values":["one two","scriptc","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"script\" 6-6 forward","values":["one two","script","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"script\" 6-6 forward","values":["one two","script","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"scriptc\" 7-7 forward","values":["one two","scriptc","first\nsecond"]}
+],
+"undo a value set in the input event": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"XAB\" 3-3 forward","values":["one two","XAB","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":false,"focus":"#b","field":"\"XAB\" 3-3 forward","values":["one two","XAB","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":false,"focus":"#b","field":"\"XAB\" 3-3 forward","values":["one two","XAB","first\nsecond"]}
+],
+"undo after losing and getting the focus": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\""],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"value":null,"log":["change #b"],"told":false,"focus":"body","selection":"body:1","values":["one two","xa","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"body","selection":"body:1","values":["one two","x","first\nsecond"]}
+],
+"undo beforeinput prevents an undo": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"value":true,"log":[],"told":false,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null"],"told":false,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"value":false,"log":[],"told":false,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo cut and paste": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["select #a","beforecut #a []","cut #a []","beforeinput #a deleteByCut null","input #a deleteByCut null"],"told":true,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\" two\" 4-4 forward","values":[" two","x","first\nsecond"]},
+  {"log":["paste #a [text/plain]","beforeinput #a insertFromPaste \"one\"","input #a insertFromPaste \"one\""],"told":true,"focus":"#a","field":"\" twoone\" 7-7 forward","values":[" twoone","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\" two\" 4-4 forward","values":[" two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\" twoone\" 7-7 forward","values":[" twoone","x","first\nsecond"]}
+],
+"undo deleting a selection": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["select #a"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteContentForward null","input #a deleteContentForward null"],"told":true,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\" two\" 0-0 forward","values":[" two","x","first\nsecond"]}
+],
+"undo execCommand delete and forwardDelete": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"value":true,"log":["input #a deleteContentBackward null"],"told":true,"focus":"#a","field":"\"one tw\" 6-6 forward","values":["one tw","x","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\"one tw\" 0-0 forward","values":["one tw","x","first\nsecond"]},
+  {"value":true,"log":["input #a deleteContentForward null"],"told":false,"focus":"#a","field":"\"ne tw\" 0-0 forward","values":["ne tw","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":false,"focus":"#a","field":"\"one tw\" 0-0 forward","values":["one tw","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]}
+],
+"undo execCommand insertText": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["select #a"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"value":true,"log":["input #a insertText \"by hand \""],"told":true,"focus":"#a","field":"\"by hand  two\" 8-8 forward","values":["by hand  two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]},
+  {"value":true,"log":["input #a historyRedo null"],"told":true,"focus":"#a","field":"\"by hand  two\" 8-8 forward","values":["by hand  two","x","first\nsecond"]},
+  {"value":true,"log":["input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 0-3 forward","values":["one two","x","first\nsecond"]}
+],
+"undo execCommand undo without a history": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"value":[false,false,true],"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]}
+],
+"undo keydown prevents an undo": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]}
+],
+"undo nothing to undo": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["keydown #b Control","keydown #b z","keyup #b z","keyup #b Control"],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["keydown #b Control","keydown #b y","keyup #b y","keyup #b Control"],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo queryCommandEnabled": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\""],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"value":[true,false,false,false,false,true,true,true],"log":["beforecopy #b []","beforecut #b []"],"told":false,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"value":[false,true],"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo redo is forgotten by typing": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"c\"","input #b insertText \"c\""],"told":true,"focus":"#b","field":"\"xc\" 2-2 forward","values":["one two","xc","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"xc\" 2-2 forward","values":["one two","xc","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo rich Backspace joins": [
+  {"log":[],"told":true,"focus":"#e","selection":"#q/0:1","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onetwo</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#q/0:0","html":"<p id=\"p\">one</p><p id=\"q\">two</p>"},
+  {"log":["beforeinput #e historyRedo null","input #e historyRedo null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">onetwo</p>"}
+],
+"undo rich Enter": [
+  {"log":[],"told":true,"focus":"#e","selection":"#e/0/0:5","html":"<p>hello world</p>"},
+  {"log":[],"told":true,"focus":"#e","selection":"#e/0/0:2","html":"<p>hello world</p>"},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#e/0/0:3","html":"<p>hexllo world</p>"},
+  {"log":["beforeinput #e insertParagraph null","input #e insertParagraph null"],"told":true,"focus":"#e","selection":"#e/1/0:0","html":"<p>hex</p><p>llo world</p>"},
+  {"log":["beforeinput #e insertText \"y\"","input #e insertText \"y\""],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"<p>hex</p><p>yllo world</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#e/1/0:0","html":"<p>hex</p><p>llo world</p>"},
+  {"log":["beforeinput #e historyRedo null","input #e historyRedo null"],"told":true,"focus":"#e","selection":"#e/1/0:1","html":"<p>hex</p><p>yllo world</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#e/1/0:0","html":"<p>hex</p><p>llo world</p>"}
+],
+"undo rich and a field": [
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one</p>","values":[""]},
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>","values":[""]},
+  {"log":["beforeinput #e insertText \"x\"","input #e insertText \"x\""],"told":true,"focus":"#e","selection":"#p/0:4","html":"<p id=\"p\">onex</p>","values":[""]},
+  {"log":[],"told":true,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">onex</p>","values":[""]},
+  {"log":["beforeinput #f insertText \"y\"","input #f insertText \"y\""],"told":true,"focus":"#f","field":"\"y\" 1-1 forward","html":"<p id=\"p\">onex</p>","values":["y"]},
+  {"log":["beforeinput #f historyUndo null","input #f historyUndo null"],"told":true,"focus":"#f","field":"\"\" 0-0 forward","html":"<p id=\"p\">onex</p>","values":[""]},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#p/0:3","html":"<p id=\"p\">one</p>","values":[""]}
+],
+"undo rich bold": [
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one two</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one two</p>"},
+  {"value":true,"log":["input #e formatBold null"],"told":true,"focus":"#e","selection":"#p/0/0:0 #p/0/0:3 \"one\"","html":"<p id=\"p\"><b>one</b> two</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#p/0:0 #p/0:3 \"one\"","html":"<p id=\"p\">one two</p>"},
+  {"log":["beforeinput #e historyRedo null","input #e historyRedo null"],"told":true,"focus":"#e","selection":"#p/0/0:0 #p/0/0:3 \"one\"","html":"<p id=\"p\"><b>one</b> two</p>"}
+],
+"undo rich delete across blocks": [
+  {"log":[],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">one</p><p id=\"q\">two</p><p id=\"r\">three</p>"},
+  {"value":null,"log":[],"told":true,"focus":"#e","selection":"#p/0:1 #r/0:2 \"ne\\n\\ntwo\\n\\nth\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p><p id=\"r\">three</p>"},
+  {"log":["beforeinput #e deleteContentBackward null","input #e deleteContentBackward null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">oree</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#p/0:1 #r/0:2 \"ne\\n\\ntwo\\n\\nth\"","html":"<p id=\"p\">one</p><p id=\"q\">two</p><p id=\"r\">three</p>"},
+  {"log":["beforeinput #e historyRedo null","input #e historyRedo null"],"told":true,"focus":"#e","selection":"#p/0:1","html":"<p id=\"p\">oree</p>"}
+],
+"undo rich typing": [
+  {"log":[],"told":true,"focus":"#e","selection":"#e/0/0:5","html":"<p>hello</p>"},
+  {"log":[],"told":false,"focus":"#e","selection":"#e/0/0:5","html":"<p>hello</p>"},
+  {"log":["beforeinput #e insertText \" \"","input #e insertText \" \"","beforeinput #e insertText \"y\"","input #e insertText \"y\"","beforeinput #e insertText \"o\"","input #e insertText \"o\"","beforeinput #e insertText \"u\"","input #e insertText \"u\""],"told":true,"focus":"#e","selection":"#e/0/0:9","html":"<p>hello you</p>"},
+  {"log":["beforeinput #e historyUndo null","input #e historyUndo null"],"told":true,"focus":"#e","selection":"#e/0/0:5","html":"<p>hello</p>"},
+  {"log":["beforeinput #e historyRedo null","input #e historyRedo null"],"told":true,"focus":"#e","selection":"#e/0/0:9","html":"<p>hello you</p>"}
+],
+"undo setRangeText": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"value":null,"log":["select #a"],"told":true,"focus":"#a","field":"\"ZZ two\" 2-2 forward","values":["ZZ two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"ZZ two\" 2-2 forward","values":["ZZ two","x","first\nsecond"]}
+],
+"undo the same value set by a script": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"value":"xab","log":[],"told":false,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo two fields share one history": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["change #b"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","xab","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #a insertText \"c\"","input #a insertText \"c\"","beforeinput #a insertText \"d\"","input #a insertText \"d\""],"told":true,"focus":"#a","field":"\"one twocd\" 9-9 forward","values":["one twocd","xab","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\"one twocd\" 9-9 forward","values":["one twocd","xab","first\nsecond"]}
+],
+"undo typing after Backspace": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a deleteContentBackward null","input #a deleteContentBackward null","beforeinput #a deleteContentBackward null","input #a deleteContentBackward null"],"told":true,"focus":"#a","field":"\"one t\" 5-5 forward","values":["one t","x","first\nsecond"]},
+  {"log":["beforeinput #a insertText \"x\"","input #a insertText \"x\"","beforeinput #a insertText \"y\"","input #a insertText \"y\""],"told":true,"focus":"#a","field":"\"one txy\" 7-7 forward","values":["one txy","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\"one txy\" 7-7 forward","values":["one txy","x","first\nsecond"]}
+],
+"undo typing after a paste": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["select #a","beforecopy #a []","copy #a []"],"told":true,"focus":"#a","field":"\"one two\" 0-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a insertText \"1\"","input #a insertText \"1\""],"told":true,"focus":"#a","field":"\"one two1\" 8-8 forward","values":["one two1","x","first\nsecond"]},
+  {"log":["paste #a [text/plain]","beforeinput #a insertFromPaste \"one two\"","input #a insertFromPaste \"one two\""],"told":true,"focus":"#a","field":"\"one two1one two\" 15-15 forward","values":["one two1one two","x","first\nsecond"]},
+  {"log":["beforeinput #a insertText \"2\"","input #a insertText \"2\""],"told":true,"focus":"#a","field":"\"one two1one two2\" 16-16 forward","values":["one two1one two2","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two1one two\" 15-15 forward","values":["one two1one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two1\" 8-8 forward","values":["one two1","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]}
+],
+"undo typing after moving the caret is another": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":[],"told":true,"focus":"#b","field":"\"xab\" 2-2 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"c\"","input #b insertText \"c\"","beforeinput #b insertText \"d\"","input #b insertText \"d\""],"told":true,"focus":"#b","field":"\"xacdb\" 4-4 forward","values":["one two","xacdb","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"xab\" 2-2 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xacdb\" 4-4 forward","values":["one two","xacdb","first\nsecond"]}
+],
+"undo typing goes on after a blur": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\""],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"value":null,"log":["change #b"],"told":false,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"xa\" 2-2 forward","values":["one two","xa","first\nsecond"]}
+],
+"undo typing is one step": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\"","beforeinput #b insertText \"c\"","input #b insertText \"c\""],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b historyRedo null","input #b historyRedo null"],"told":true,"focus":"#b","field":"\"xabc\" 4-4 forward","values":["one two","xabc","first\nsecond"]}
+],
+"undo typing over a selection": [
+  {"log":[],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["select #a"],"told":true,"focus":"#a","field":"\"one two\" 0-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a insertText \"n\"","input #a insertText \"n\"","beforeinput #a insertText \"e\"","input #a insertText \"e\"","beforeinput #a insertText \"w\"","input #a insertText \"w\""],"told":true,"focus":"#a","field":"\"new\" 3-3 forward","values":["new","x","first\nsecond"]},
+  {"log":["beforeinput #a historyUndo null","input #a historyUndo null"],"told":true,"focus":"#a","field":"\"one two\" 0-7 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #a historyRedo null","input #a historyRedo null"],"told":true,"focus":"#a","field":"\"new\" 3-3 forward","values":["new","x","first\nsecond"]}
+],
+"undo undo reaches the other field": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \"b\"","input #b insertText \"b\""],"told":true,"focus":"#b","field":"\"xab\" 3-3 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["change #b"],"told":true,"focus":"#a","field":"\"one two\" 7-7 forward","values":["one two","xab","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+],
+"undo words are not steps of their own": [
+  {"log":[],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":[],"told":false,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]},
+  {"log":["beforeinput #b insertText \"a\"","input #b insertText \"a\"","beforeinput #b insertText \" \"","input #b insertText \" \"","beforeinput #b insertText \"b\"","input #b insertText \"b\"","beforeinput #b insertText \" \"","input #b insertText \" \"","beforeinput #b insertText \"c\"","input #b insertText \"c\""],"told":true,"focus":"#b","field":"\"xa b c\" 6-6 forward","values":["one two","xa b c","first\nsecond"]},
+  {"log":["beforeinput #b historyUndo null","input #b historyUndo null"],"told":true,"focus":"#b","field":"\"x\" 1-1 forward","values":["one two","x","first\nsecond"]}
+]
+}

@@ -9,17 +9,19 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use krate_doc::editing::transfer::Format;
 use krate_doc::{KeyPress, Scheme};
 use krate_native_platform::backend::{Client, Core, Evaluated, Found, Native, Queue};
 use krate_native_platform::badge::BadgeChange;
 use krate_native_platform::chrome::{
     ActivationPolicy, ChromeChange, ChromeState, Feature, JumpTask, Look, ShareItems, ThumbButton,
 };
-use krate_native_platform::clipboard::{Entry, TEXT, decode_text};
+use krate_native_platform::clipboard::{Entry, FILES, HTML, PNG, TEXT, decode_text};
 use krate_native_platform::dialog::{Answer, Chosen, FileDialog, MessageDialog, Pressed};
 use krate_native_platform::layout::Rect;
 use krate_native_platform::menu::{MenuItem, PageCommand};
 use krate_native_platform::page::FindOptions;
+use krate_native_platform::permission::{Kind, decide};
 use krate_native_platform::power::{Awake, Sample};
 use krate_native_platform::remote::Page as RemotePage;
 use krate_native_platform::screen::Display;
@@ -27,7 +29,7 @@ use krate_native_platform::shortcut::Shortcut;
 use krate_native_platform::theme::{Appearance, Source};
 use krate_native_platform::tray::TrayIcon;
 use krate_native_platform::{
-    AppHandle, Error, Event, Handler, Options, Queried, Result, ViewRef, WindowCommand,
+    AppHandle, Error, Event, Handler, ORIGIN, Options, Queried, Result, ViewRef, WindowCommand,
     WindowOptions, WindowRef, WindowState,
 };
 use tokio::runtime::Handle;
@@ -232,6 +234,68 @@ pub fn write_text(text: &str) {
             .write_clipboard(vec![Entry::new(TEXT, text.to_owned())])
     {
         eprintln!("krate: the clipboard: {e}");
+    }
+}
+
+/// The formats on the clipboard that a page can do something with.
+pub fn formats() -> Vec<String> {
+    let all = core().and_then(|c| c.native.toolkit.clipboard_formats().ok());
+    let mut all = all.unwrap_or_default();
+    all.retain(|f| f.contains('/') && !f.contains(';'));
+    all
+}
+
+pub fn read_format(name: &str) -> Option<Format> {
+    let data = core()?.native.toolkit.read_clipboard(name).ok()??;
+    let data = if name.starts_with("text/") {
+        decode_text(&data).into_bytes()
+    } else {
+        data.into()
+    };
+    Some(Format::new(name, data))
+}
+
+/// What the user pastes. Pictures come only where there is nothing to read, because
+/// reading them all takes time.
+pub fn read_all() -> Vec<Format> {
+    let mut names = formats();
+    let words = names.iter().any(|n| n == TEXT || n == HTML);
+    names.retain(|n| {
+        let picture = n.starts_with("image/");
+        n == TEXT || n == HTML || n == FILES || n.starts_with("web ") || n == PNG && !words || !picture && n.starts_with("application/x-")
+    });
+    names.iter().filter_map(|n| read_format(n)).collect()
+}
+
+pub fn write_formats(formats: Vec<Format>) {
+    let entry = |f: Format| Entry::new(f.name, f.data);
+    if let Some(core) = core()
+        && let Err(e) = core.native.toolkit.write_clipboard(formats.into_iter().map(entry).collect())
+    {
+        eprintln!("krate: the clipboard: {e}");
+    }
+}
+
+/// Whether the scripts of a page may read the clipboard without the user pasting: what
+/// the app says to `clipboardRead`. The page waits for the answer, and the app goes on.
+pub fn may_read(view: ViewRef) -> bool {
+    let Some(core) = core() else { return false };
+    let (tell, answer) = std::sync::mpsc::channel();
+    let kinds = vec![Kind::ClipboardRead];
+    decide(&core.options, view, ORIGIN.into(), kinds, move |may| {
+        let _ = tell.send(may);
+    });
+    loop {
+        match answer.recv_timeout(Duration::ZERO) {
+            Ok(may) => return may,
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if core.native.ended.get() {
+            return false;
+        }
+        core.native.toolkit.wait(&Events, STEP);
+        run_jobs(&core);
     }
 }
 

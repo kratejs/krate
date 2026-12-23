@@ -5,6 +5,7 @@
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::shell::{ClipboardError, ShellProvider};
 pub use cursor_icon::CursorIcon;
+use crate::editing::transfer::Format;
 use std::sync::Mutex;
 
 /// Requests the document made since they were last taken.
@@ -16,9 +17,15 @@ pub struct Effects {
     pub cursor: Option<CursorIcon>,
     /// Text to put on the clipboard (copy or cut).
     pub clipboard_write: Option<String>,
+    /// The same with every format there is.
+    pub clipboard_formats: Option<Vec<Format>>,
     /// The focused field wants the clipboard text (paste); answer with
-    /// `Doc::paste`.
+    /// `Doc::paste`, or with every format by `Doc::paste_formats`.
     pub clipboard_read: bool,
+    /// Only its text is wanted.
+    pub clipboard_plain: bool,
+    /// A drag has started that other programs can take.
+    pub drag: bool,
     /// Whether a text field has the focus, when that changed.
     pub ime_enabled: Option<bool>,
     /// The caret rectangle in viewport coordinates: x, y, width, height.
@@ -42,6 +49,10 @@ pub(crate) struct Shell {
 impl Shell {
     pub(crate) fn take(&self) -> Effects {
         std::mem::take(&mut *self.lock())
+    }
+
+    pub(crate) fn drag_started(&self) {
+        self.lock().drag = true;
     }
 
     pub(crate) fn mark_redraw(&self) {

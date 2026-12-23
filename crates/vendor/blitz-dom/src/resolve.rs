@@ -133,6 +133,7 @@ impl BaseDocument {
     }
 
     fn resolve_and(&mut self, current_time_for_animations: f64, hover: bool) {
+        self.settle_text_inputs();
         if self.root_node().first_element_child().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving");
@@ -246,6 +247,7 @@ impl BaseDocument {
 
             // Next we resolve layout with the data resolved by stlist
             self.resolve_layout();
+            self.nodes.work.resolved.add(1);
             // Geometry exists from here on (a query container answers
             // "unknown" before the first layout).
             self.nodes.bump_geometry_generation();
@@ -353,6 +355,7 @@ impl BaseDocument {
     /// resolve brought to that time need nothing more.
     pub fn needs_resolve_at(&self, now: f64) -> bool {
         if self.resolved_geometry.is_none()
+            || !self.late_inputs.is_empty()
             || !self.incremental_layout
             || !self.pending_device_changes.is_empty()
             || self.stylist.stylesheets_have_changed()

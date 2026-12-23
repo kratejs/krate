@@ -11,6 +11,7 @@ use std::sync::mpsc::sync_channel;
 use bytes::Bytes;
 use http::header::{ACCEPT, LOCATION};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
+use krate_doc::editing::transfer::Format;
 use krate_native_platform::{Handler, ORIGIN, Request, ViewRef};
 use krate_native_proto::scripts;
 use tokio::runtime::Handle;
@@ -260,7 +261,20 @@ impl Host for PageNet {
     }
 
     fn clipboard_read(&self) -> Option<String> {
-        crate::native::read_text()
+        let may = crate::native::may_read(self.server.view);
+        may.then(crate::native::read_text).flatten()
+    }
+
+    fn clipboard_write_formats(&self, formats: Vec<Format>) {
+        crate::native::write_formats(formats);
+    }
+
+    fn clipboard_formats(&self) -> Option<Vec<String>> {
+        crate::native::may_read(self.server.view).then(crate::native::formats)
+    }
+
+    fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>> {
+        crate::native::read_format(format).map(|f| f.data)
     }
 
     fn open_external(&self, url: &str) {

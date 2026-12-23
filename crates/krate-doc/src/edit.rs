@@ -1,10 +1,9 @@
 //! Editing commands without a key: what a context menu or a menu item
 //! does to the focused text field or the selection of the page.
 
-use crate::Doc;
+use crate::editing::field::{self, Over};
+use crate::{editing, Doc};
 use blitz_dom::{local_name, NodeId};
-use blitz_traits::events::{BlitzInputEvent, DomEventData};
-use blitz_traits::shell::ShellProvider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditCommand {
@@ -14,6 +13,10 @@ pub enum EditCommand {
     SelectAll,
     Delete,
     InsertText,
+    /// The text of the clipboard, without its look.
+    PastePlain,
+    Undo,
+    Redo,
 }
 
 /// What the editing commands could do now.
@@ -27,61 +30,69 @@ pub struct EditState {
     pub field_text: bool,
     /// The text selected in the page or in the field.
     pub selection: String,
+    pub undo: bool,
+    pub redo: bool,
 }
 
 impl Doc {
-    fn focused_field(&self) -> Option<NodeId> {
-        self.focused().filter(|id| self.is_text_field(*id))
-    }
-
-    fn field_selection(&self, field: NodeId) -> Option<String> {
-        self.doc
-            .get_node(field)?
-            .element_data()?
-            .text_input_data()?
-            .editor
-            .selected_text()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-    }
-
     /// The state for a context menu at `target`: the field counts only
     /// when the menu was asked for inside it.
-    pub fn edit_state_at(&self, target: NodeId) -> EditState {
-        let inside = self.focused_field().is_some_and(|field| {
-            let mut at = Some(target);
-            while let Some(id) = at {
-                if id == field {
-                    return true;
-                }
-                at = self.doc.get_node(id).and_then(|n| n.parent);
-            }
-            false
-        });
-        if inside {
-            self.edit_state()
-        } else {
-            EditState {
-                selection: self.doc.get_selected_text().unwrap_or_default(),
-                ..EditState::default()
-            }
+    pub fn edit_state_at(&mut self, target: NodeId) -> EditState {
+        let doc = &self.doc;
+        let taker = editing::focused_field(doc).or_else(|| editing::sel::typing_host(doc));
+        if taker.is_some_and(|t| doc.is_inside(target, t)) {
+            return self.edit_state();
+        }
+        EditState {
+            selection: self.selected_text(),
+            ..EditState::default()
         }
     }
 
-    pub fn edit_state(&self) -> EditState {
-        let Some(field) = self.focused_field() else {
+    /// The text that is selected in the page.
+    pub fn selected_text(&mut self) -> String {
+        if editing::state(&self.doc).is_none() {
+            return self.doc.get_selected_text().unwrap_or_default();
+        }
+        editing::sel::text(&mut self.doc)
+    }
+
+    pub fn edit_state(&mut self) -> EditState {
+        let (undo, redo) = self.can_undo();
+        let field = editing::focused_field(&self.doc);
+        let host = editing::sel::typing_host(&self.doc);
+        let selection = match field {
+            Some(f) => {
+                let range = field::selection(&self.doc, f).map(|s| s.range());
+                let text = range.and_then(|r| field::text(&self.doc, f).get(r));
+                text.unwrap_or_default().to_owned()
+            }
+            None => self.selected_text(),
+        };
+        if field.is_none() && host.is_none() {
             return EditState {
-                selection: self.doc.get_selected_text().unwrap_or_default(),
+                selection,
                 ..EditState::default()
             };
-        };
-        let selection = self.field_selection(field).unwrap_or_default();
-        EditState {
-            editable: true,
-            field_selection: !selection.is_empty(),
-            field_text: self.value(field).is_some_and(|v| !v.is_empty()),
-            selection,
         }
+        let text = match (field, host) {
+            (Some(f), _) => !field::text(&self.doc, f).is_empty(),
+            (None, Some(h)) => !self.text_content(h).trim().is_empty(),
+            _ => false,
+        };
+        EditState {
+            editable: field.is_none_or(|f| field::writable(&self.doc, f)),
+            field_selection: !selection.is_empty(),
+            field_text: text,
+            selection,
+            undo,
+            redo,
+        }
+    }
+
+    /// Whether there is something to undo and to redo.
+    pub fn can_undo(&self) -> (bool, bool) {
+        editing::state(&self.doc).map_or((false, false), |s| (s.undo.can_undo(), s.undo.can_redo()))
     }
 
     /// The link an element is in, as an absolute URL.
@@ -123,62 +134,19 @@ impl Doc {
 
     /// Runs a command. False when it does not apply (nothing is selected,
     /// no field has the focus). `Paste` only asks for the clipboard
-    /// (`Effects::clipboard_read`); the answer is `Doc::paste`.
+    /// (`Effects::clipboard_read`); the answer is `Doc::paste_formats`.
     pub fn edit_command(&mut self, command: EditCommand, argument: &str) -> bool {
-        let field = self.focused_field();
-        match (command, field) {
-            (EditCommand::Copy, Some(field)) => {
-                let Some(text) = self.field_selection(field) else {
-                    return false;
-                };
-                let _ = self.shell.set_clipboard_text(text);
-                true
-            }
-            (EditCommand::Copy, None) => {
-                let Some(text) = self.doc.get_selected_text() else {
-                    return false;
-                };
-                let _ = self.shell.set_clipboard_text(text);
-                true
-            }
-            (EditCommand::Cut | EditCommand::Delete, Some(field)) => {
-                let Some(text) = self.field_selection(field) else {
-                    return false;
-                };
-                if command == EditCommand::Cut {
-                    let _ = self.shell.set_clipboard_text(text);
-                }
-                self.doc.with_text_input(field, |mut driver| {
-                    driver.delete_selection();
-                });
-                self.field_changed(field);
-                true
-            }
-            (EditCommand::Paste, Some(_)) => {
-                let _ = self.shell.request_clipboard_text();
-                true
-            }
-            (EditCommand::SelectAll, Some(field)) => {
-                self.doc
-                    .with_text_input(field, |mut driver| driver.select_all());
-                self.shell.request_redraw();
-                true
-            }
-            (EditCommand::InsertText, Some(_)) => {
-                self.insert_text(argument);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The `input` event of a field whose text a command changed.
-    fn field_changed(&mut self, field: NodeId) {
-        let value = self.value(field).unwrap_or_default();
-        if let Some(node) = self.doc.get_node_mut(field) {
-            node.mark_ancestors_dirty();
-        }
-        self.dispatch(field, DomEventData::Input(BlitzInputEvent { value }));
-        self.shell.request_redraw();
+        let takes = self.focus_takes_text();
+        self.edit(|ed| match command {
+            EditCommand::Copy => ed.copy(false),
+            EditCommand::Cut => takes && ed.copy(true),
+            EditCommand::Paste => takes && ed.ask_paste(false),
+            EditCommand::PastePlain => takes && ed.ask_paste(true),
+            EditCommand::SelectAll => ed.select_all(),
+            EditCommand::Delete => takes && !ed.selected().is_empty() && ed.delete(true, Over::Character),
+            EditCommand::InsertText => takes && ed.put_text(argument, "insertReplacementText", None, false),
+            EditCommand::Undo => ed.undo(),
+            EditCommand::Redo => ed.redo(),
+        })
     }
 }

@@ -4,17 +4,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use krate_doc::editing::transfer::{Allowed, Effect, Format};
 use krate_doc::{Button, CursorIcon, KeyPress};
 use krate_native_platform::backend::Client;
+use krate_native_platform::clipboard::{Entry, FILES, decode_text, local_paths, uri_list};
 use krate_native_platform::layout::{Axis, Rect};
 use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
 
 use crate::access::Speaker;
 use crate::dialog;
 use crate::native::core;
+use crate::page::Dragged;
 use crate::popup::{self, Bar};
 use crate::view::View;
-use crate::window::{Mods, OsWindow, Part, Scene, WindowEvent};
+use crate::window::{DragSource, Mods, OsWindow, Part, Scene, WindowEvent};
 
 /// A press is too old to move a window after this time.
 const FRESH: Duration = Duration::from_secs(3);
@@ -46,6 +49,9 @@ pub struct Win {
     caret: Cell<Option<[f64; 4]>>,
     /// It has the focus of the system.
     pub active: Cell<bool>,
+    /// The view that drags something, and the one that something is dragged over.
+    drags: Cell<Option<ViewRef>>,
+    over: Cell<Option<ViewRef>>,
     /// While an assistive technology listens.
     pub speaker: RefCell<Option<Speaker>>,
 }
@@ -77,6 +83,8 @@ impl Win {
             title: RefCell::default(),
             caret: Cell::default(),
             active: Cell::new(false),
+            drags: Cell::default(),
+            over: Cell::default(),
             speaker: RefCell::default(),
         })
     }
@@ -281,16 +289,61 @@ impl Win {
         Ok(Some(()))
     }
 
+    /// Files of another program were dropped, by a system that tells no more than that.
     fn dropped(&self, paths: Vec<std::path::PathBuf>, at: Option<(f64, f64)>) {
         let (x, y) = at.unwrap_or(self.pointer.get());
-        let (view, x, y) = match self.target(x, y) {
-            Target::View(view, x, y) => (view, x, y),
-            _ => match self.views.borrow().first() {
-                Some(view) => (view.clone(), 0.0, 0.0),
-                None => return,
-            },
+        let list = Entry::new(FILES, uri_list(&paths));
+        self.drag_drop((x, y), 0, vec![list]);
+    }
+
+    /// The page at a point of a drag, with the place in it.
+    fn drag_target(&self, (x, y): (f64, f64)) -> Option<(Rc<View>, f32, f32)> {
+        match self.target(x, y) {
+            Target::View(view, x, y) => Some((view, x, y)),
+            _ => {
+                let first = self.views.borrow().first().cloned()?;
+                Some((first, 0.0, 0.0))
+            }
+        }
+    }
+
+    fn drag_over(&self, at: (f64, f64), mods: Mods, types: Vec<String>, allowed: Allowed) {
+        // A press is not held here while something of another program is over it.
+        if self.drags.get().is_none() {
+            self.held.set(None);
+        }
+        let found = self.drag_target(at);
+        let now = found.as_ref().map(|(v, ..)| v.id);
+        let old = self.over.replace(now);
+        if old != now
+            && let Some(old) = old.and_then(|v| self.view(v))
+        {
+            old.with(|p| p.drag_leave());
+        }
+        let Some((view, x, y)) = found else {
+            self.os.drag_answer(Effect::None);
+            return;
         };
+        let os = self.os.clone();
+        view.with(move |p| os.drag_answer(p.drag_over(x, y, mods, &types, allowed)));
+    }
+
+    fn drag_leave(&self) {
+        if let Some(over) = self.over.take().and_then(|v| self.view(v)) {
+            over.with(|p| p.drag_leave());
+        }
+    }
+
+    fn drag_drop(&self, at: (f64, f64), mods: Mods, data: Vec<Entry>) {
+        self.over.set(None);
+        let Some((view, x, y)) = self.drag_target(at) else { return };
+        let list = data.iter().find(|e| e.format == FILES);
+        let paths = list.map(|e| local_paths(&decode_text(&e.data))).unwrap_or_default();
         let paths: Vec<_> = paths.into_iter().filter(|p| p.is_absolute()).collect();
+        let formats = data.into_iter().map(|e| Format::new(&e.format, Vec::from(e.data)));
+        let (formats, os) = (formats.collect(), self.os.clone());
+        view.with(move |p| os.drag_answer(p.drag_drop(x, y, mods, formats)));
+        // The app hears of files as well, on every system.
         if let Some(core) = core().filter(|_| !paths.is_empty()) {
             let zoom = view.zoom.get() as f32;
             core.emit(Event::FilesDropped {
@@ -299,6 +352,25 @@ impl Win {
                 x: (x / zoom).round() as i32,
                 y: (y / zoom).round() as i32,
             });
+        }
+    }
+
+    /// A page began to drag something with the button that is down.
+    pub fn start_drag(&self, view: ViewRef, dragged: Dragged) {
+        self.drags.set(Some(view));
+        let entry = |f: Format| Entry::new(f.name, f.data);
+        self.os.start_drag(DragSource {
+            entries: dragged.formats.into_iter().map(entry).collect(),
+            allowed: dragged.allowed,
+            image: dragged.image,
+            hot: dragged.hot,
+        });
+    }
+
+    /// What it dragged was dropped here, or given up.
+    pub fn stop_drag(&self) {
+        if self.drags.take().is_some() {
+            self.os.stop_drag();
         }
     }
 
@@ -362,6 +434,13 @@ impl Win {
                 }
             }
             WindowEvent::PressLost => self.press_lost(),
+            WindowEvent::DragLeave => self.drag_leave(),
+            WindowEvent::DragDone(effect) => {
+                self.held.set(None);
+                if let Some(view) = self.drags.take().and_then(|v| self.view(v)) {
+                    view.with(move |p| p.drag_done(effect));
+                }
+            }
             WindowEvent::Thumb(slot) => core.thumb_clicked(self.id, slot),
             WindowEvent::SheetEnded => core.sheet_ended(self.id),
             WindowEvent::NewTab => core.new_tab(self.id),
@@ -446,6 +525,8 @@ impl Win {
                 core.zoom_key(self.id, key, |_, v| Some(v.id) == focus);
             }
             WindowEvent::Drop { paths, at } => self.dropped(paths, at),
+            WindowEvent::DragOver { x, y, mods, types, allowed } => self.drag_over((x, y), mods, types, allowed),
+            WindowEvent::DragDrop { x, y, mods, data } => self.drag_drop((x, y), mods, data),
             WindowEvent::Ime(ime) => {
                 if let Some(view) = self.focused() {
                     view.with(move |p| p.ime(&ime));

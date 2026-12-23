@@ -131,6 +131,7 @@ pub(crate) fn handle_dom_event(
     event: &mut DomEvent,
     default_prevented: bool,
 ) {
+    doc.settle_text_inputs();
     // `dragleave` can't be cancelled
     let default_prevented = default_prevented && !matches!(event.data, DomEventData::DragLeave(_));
 

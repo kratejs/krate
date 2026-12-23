@@ -243,7 +243,10 @@ fn editing_commands() {
     // Nothing applies without a focused field or a selection.
     assert!(!doc.edit_command(EditCommand::Copy, ""));
     assert!(!doc.edit_command(EditCommand::Cut, ""));
-    assert!(!doc.edit_command(EditCommand::SelectAll, ""));
+    // Everything in the page can be selected and copied.
+    assert!(doc.edit_command(EditCommand::SelectAll, ""));
+    assert!(doc.edit_command(EditCommand::Copy, ""));
+    assert!(doc.take_effects().clipboard_write.is_some_and(|t| !t.is_empty()));
     press(&mut doc, "#field", Button::Main);
     doc.take_effects();
     assert!(!doc.edit_command(EditCommand::Copy, ""), "no selection yet");

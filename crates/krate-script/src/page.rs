@@ -4,6 +4,7 @@
 
 use crate::{ConsoleEntry, DirHost, Host, Level, Navigation, Options, Pending, Script, Session};
 use krate_doc::control::{self, Reply};
+use krate_doc::editing::transfer::Format;
 use krate_doc::{json_str, Doc};
 use std::rc::Rc;
 
@@ -203,8 +204,26 @@ impl Page {
         last
     }
 
+    /// Does what the document asks of the clipboard.
+    fn clipboard(&mut self) {
+        let effects = self.doc.take_effects();
+        let Some(host) = self.script.as_ref().map(Script::host) else {
+            return;
+        };
+        if let Some(formats) = effects.clipboard_formats {
+            host.clipboard_write_formats(formats);
+        }
+        if effects.clipboard_read {
+            let names = host.clipboard_formats().unwrap_or_default();
+            let read = |name: String| Some(Format::new(&name, host.clipboard_read_format(&name)?));
+            let formats = names.into_iter().filter_map(read).collect();
+            self.doc.paste_formats(formats, effects.clipboard_plain);
+        }
+    }
+
     /// One frame: animation callbacks and layout observers.
     pub fn frame(&mut self) -> bool {
+        self.doc.scroll_on();
         let ran = match self.script.as_mut() {
             Some(script) => script.frame(&mut self.doc),
             None => false,
@@ -473,6 +492,7 @@ impl Page {
             }
             _ => {
                 let reply = control::exec(&mut self.doc, line);
+                self.clipboard();
                 // What the input set off runs before the next command.
                 if self.script.is_some() {
                     self.pump();

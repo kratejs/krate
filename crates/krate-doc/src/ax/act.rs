@@ -294,20 +294,22 @@ impl Doc {
             self.request_redraw();
             return true;
         }
+        let scope = crate::editing::sel::scope_of(self.inner(), field);
+        let Some(scope) = scope else { return false };
+        let flow = crate::editing::sel::flow(self.inner_mut(), scope);
         let layouts = Layouts::default();
-        let find = |(id, at): (Id, usize)| {
+        let find = |(id, at): (Id, usize), before: bool| {
             let placed = layouts.place(self.inner(), id.node())?;
-            Some((placed.root, layout_offset(&placed, at)))
+            let at = flow.from_layout(placed.root, layout_offset(&placed, at))?;
+            flow.place(self.inner(), at, before)
         };
-        let (Some(a), Some(b)) = (find(from), find(to)) else {
+        let (Some(a), Some(b)) = (find(from, from == to), find(to, true)) else {
             return false;
         };
-        if a == b {
-            self.inner_mut().clear_text_selection();
-        } else {
-            self.inner_mut().set_text_selection(a.0, a.1, b.0, b.1);
-        }
-        self.request_redraw();
+        self.resolve();
+        self.edit(|ed| ed.select(a, b));
+        // What is selected is read from what is painted: bring that up to date.
+        self.resolve();
         true
     }
 

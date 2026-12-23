@@ -302,9 +302,7 @@ impl Doc {
 
     /// Sets the text of a text field, as assigning `value` does.
     pub fn set_value(&mut self, node: NodeId, text: &str) {
-        if self.is_text_field(node) {
-            self.set_attribute(node, "value", text);
-        }
+        crate::dom::set_value(&mut self.doc, node, text);
     }
 
     pub fn checked(&self, node: NodeId) -> Option<bool> {
@@ -342,6 +340,9 @@ impl Doc {
         let changed = self.doc.set_focus_to(node);
         if changed {
             self.flush_events();
+        }
+        if crate::editing::edit_attribute(&self.doc, node) == Some(true) {
+            self.edit(|ed| ed.caret_into(node));
         }
         changed
     }

@@ -102,17 +102,24 @@ class HTMLElement extends Element {
     this.setAttribute('tabindex', String(Math.trunc(Number(v)) || 0));
   }
   get draggable() {
-    return n.attr(this[kId], 'draggable') === 'true';
+    const v = n.attr(this[kId], 'draggable');
+    if (v === 'true' || v === 'false') return v === 'true';
+    return this[kLocal] === 'img' || (this[kLocal] === 'a' && n.attr(this[kId], 'href') !== undefined);
   }
   set draggable(v) {
     this.setAttribute('draggable', v ? 'true' : 'false');
   }
   get contentEditable() {
     const v = n.attr(this[kId], 'contenteditable');
-    return v === undefined ? 'inherit' : v === '' ? 'true' : v;
+    if (v === undefined) return 'inherit';
+    const l = v.toLowerCase();
+    return l === '' ? 'true' : l === 'true' || l === 'false' || l === 'plaintext-only' ? l : 'inherit';
   }
   set contentEditable(v) {
-    this.setAttribute('contenteditable', String(v));
+    const l = String(v).toLowerCase();
+    if (l === 'inherit') this.removeAttribute('contenteditable');
+    else if (l === 'true' || l === 'false' || l === 'plaintext-only') this.setAttribute('contenteditable', l);
+    else throw domError('SyntaxError', `Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('${v}') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.`);
   }
   get isContentEditable() {
     for (let el = this; el !== null && el.nodeType === 1; el = el.parentNode) {
@@ -587,7 +594,13 @@ plain('HTMLTimeElement', 'time', ['dateTime']);
 plain('HTMLDataElement', 'data', ['value']);
 plain('HTMLLegendElement', 'legend');
 plain('HTMLOptGroupElement', 'optgroup', ['label'], ['disabled']);
-plain('HTMLDataListElement', 'datalist');
+class HTMLDataListElement extends HTMLElement {
+  get options() {
+    return liveList(HTMLCollection.prototype, () => [...this.querySelectorAll('option')]);
+  }
+}
+define('datalist', HTMLDataListElement);
+globalThis.HTMLDataListElement = HTMLDataListElement;
 plain('HTMLMapElement', 'map', ['name']);
 plain('HTMLTrackElement', 'track', ['kind', 'srclang', 'label'], ['default'], ['src']);
 plain('HTMLSlotElement', 'slot', ['name']);
@@ -986,18 +999,19 @@ const validity = (el) => {
     if (s.dirty && !Number.isNaN(max) && v.length > max) tooLong = true;
   }
   const customError = custom !== '';
+  const [rangeUnderflow, rangeOverflow, stepMismatch, badInput] = el[kLocal] === 'input' && TEXT_TYPES.has(el.type) && !PLAIN_TYPES.has(el.type) ? n.numberValidity(el[kId], el.type, v) : [false, false, false, false];
   return {
     valueMissing,
     typeMismatch,
     patternMismatch,
     tooLong,
     tooShort,
-    rangeUnderflow: false,
-    rangeOverflow: false,
-    stepMismatch: false,
-    badInput: false,
+    rangeUnderflow,
+    rangeOverflow,
+    stepMismatch,
+    badInput,
     customError,
-    valid: !(valueMissing || typeMismatch || patternMismatch || tooShort || tooLong || customError),
+    valid: !(valueMissing || typeMismatch || patternMismatch || tooShort || tooLong || rangeUnderflow || rangeOverflow || stepMismatch || badInput || customError),
   };
 };
 
@@ -1022,6 +1036,10 @@ function validationMessage(el, v) {
   const units = value.length;
   if (v.tooShort) return `Please lengthen this text to ${n.attr(el[kId], 'minlength')} characters or more (you are currently using ${units} characters).`;
   if (v.tooLong) return `Please shorten this text to ${n.attr(el[kId], 'maxlength')} characters or less (you are currently using ${units} characters).`;
+  if (v.badInput) return DATES.has(type) ? 'Please enter a valid value. The field is incomplete or has an invalid date.' : 'Please enter a number.';
+  if (v.rangeUnderflow) return `Value must be greater than or equal to ${n.attr(el[kId], 'min')}.`;
+  if (v.rangeOverflow) return `Value must be less than or equal to ${n.attr(el[kId], 'max')}.`;
+  if (v.stepMismatch) return 'Please enter a valid value.';
   return 'Please match the requested format.';
 }
 
@@ -1058,7 +1076,9 @@ const FormControl = {
   },
   checkValidity() {
     if (isDisabled(this) || validity(this).valid) return true;
-    dispatch(this, new Event('invalid', { cancelable: true }), false);
+    const ev = new Event('invalid', { cancelable: true });
+    ev._trusted = true;
+    dispatch(this, ev, false);
     return false;
   },
   reportValidity() {
@@ -1070,48 +1090,99 @@ const FormControl = {
 };
 
 const TEXT_TYPES = new Set(['text', 'search', 'tel', 'url', 'email', 'password', 'number', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range']);
+// Those whose value is any line of text.
+const PLAIN_TYPES = new Set(['text', 'search', 'tel', 'url', 'email', 'password']);
 const INPUT_TYPES = new Set([...TEXT_TYPES, 'hidden', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button']);
 
-// The caret and selection of a text control, kept on the wrapper: the
-// engine's editor does not expose its own to scripts.
+const SELECTABLE = new Set(['text', 'search', 'tel', 'url', 'password', 'textarea']);
+const DATES = new Set(['date', 'month', 'week', 'time', 'datetime-local']);
+
+// The caret and selection of a text control. The document has them (`editing::field`).
 const TextControl = {
+  _sel() {
+    if (!SELECTABLE.has(this.type)) return null;
+    const s = n.fieldSel(this[kId]);
+    if (s.length > 0) return s;
+    // It was never laid out.
+    const at = this.value.length;
+    return [at, at, 0];
+  },
+  _select(start, end, back) {
+    if (this._sel() === null) throw domError('InvalidStateError', `Failed to execute 'setSelectionRange' on 'HTMLInputElement': The input element's type ('${this.type}') does not support selection.`);
+    if (n.setSel(this[kId], start, Math.max(start, end), back ? 1 : 0)) queueSelect(this);
+  },
   get selectionStart() {
-    const s = stateOf(this);
-    return s.selStart === undefined ? this.value.length : Math.min(s.selStart, this.value.length);
+    const s = this._sel();
+    return s === null ? null : s[0];
   },
   set selectionStart(v) {
-    this.setSelectionRange(v, Math.max(v, this.selectionEnd));
+    this._select(Number(v) >>> 0, Math.max(Number(v) >>> 0, this.selectionEnd), this.selectionDirection === 'backward');
   },
   get selectionEnd() {
-    const s = stateOf(this);
-    return s.selEnd === undefined ? this.value.length : Math.min(s.selEnd, this.value.length);
+    const s = this._sel();
+    return s === null ? null : s[1];
   },
   set selectionEnd(v) {
-    this.setSelectionRange(Math.min(this.selectionStart, v), v);
+    this._select(Math.min(this.selectionStart, Number(v) >>> 0), Number(v) >>> 0, this.selectionDirection === 'backward');
   },
   get selectionDirection() {
-    return stateOf(this).selDir || 'none';
+    const s = this._sel();
+    return s === null ? null : s[2] === 1 ? 'backward' : 'forward';
+  },
+  set selectionDirection(v) {
+    this._select(this.selectionStart, this.selectionEnd, v === 'backward');
   },
   setSelectionRange(start, end, direction) {
-    const s = stateOf(this);
-    const len = this.value.length;
-    s.selStart = Math.max(0, Math.min(Number(start) || 0, len));
-    s.selEnd = Math.max(s.selStart, Math.min(Number(end) || 0, len));
-    s.selDir = direction || 'none';
-    n.setSel(this[kId], s.selStart, s.selEnd);
+    this._select(Number(start) >>> 0, Number(end) >>> 0, direction === 'backward');
   },
   select() {
-    this.setSelectionRange(0, this.value.length);
-    n.selectAll(this[kId]);
-    queueTask(() => dispatch(this, new Event('select', { bubbles: true }), true));
+    if (this._sel() === null) return;
+    if (n.setSel(this[kId], 0, this.value.length, 0) || this.value.length > 0) queueSelect(this);
+    this.focus();
   },
-  setRangeText(text, start, end) {
+  setRangeText(text, start, end, mode = 'preserve') {
+    if (this._sel() === null) throw domError('InvalidStateError', "Failed to execute 'setRangeText' on 'HTMLInputElement': The input element's type does not support selection.");
+    text = String(text);
     const v = this.value;
-    const a = start === undefined ? this.selectionStart : start;
-    const b = end === undefined ? this.selectionEnd : end;
-    this.value = v.slice(0, a) + text + v.slice(b);
+    let from = this.selectionStart;
+    let to = this.selectionEnd;
+    const a = Math.min(start === undefined ? from : start, v.length);
+    const b = Math.min(end === undefined ? to : end, v.length);
+    if (a > b) throw domError('IndexSizeError', "Failed to execute 'setRangeText' on 'HTMLInputElement': The provided start value is larger than the provided end value.");
+    stateOf(this).dirty = true;
+    n.setValue(this[kId], v.slice(0, a) + text + v.slice(b));
+    const stop = a + text.length;
+    const by = text.length - (b - a);
+    if (mode === 'select') [from, to] = [a, stop];
+    else if (mode === 'start') from = to = a;
+    else if (mode === 'end') from = to = stop;
+    else {
+      from = from > b ? from + by : from > a ? a : from;
+      to = to > b ? to + by : to > a ? stop : to;
+    }
+    n.setSel(this[kId], from, to, 0);
+    queueSelect(this);
   },
 };
+
+// A value a script sets moves the caret, which somebody may listen for.
+function caretMoved(el) {
+  if (!watched.selection || DATES.has(el.type) || el.type === 'range' || el.type === 'color') return;
+  userEvent({ kind: 1, type: 'selectionchange', target: el[kId], bubbles: true });
+}
+
+// `select` comes in a task of its own, once however often the selection changed.
+const selecting = new Set();
+function queueSelect(el) {
+  if (selecting.has(el)) return;
+  selecting.add(el);
+  queueTask(() => {
+    selecting.delete(el);
+    const ev = new Event('select', { bubbles: true });
+    ev._trusted = true;
+    dispatch(el, ev, true);
+  });
+}
 
 class HTMLInputElement extends HTMLElement {
   get type() {
@@ -1129,24 +1200,28 @@ class HTMLInputElement extends HTMLElement {
       return a === undefined ? 'on' : a;
     }
     if (!TEXT_TYPES.has(t)) {
-      if (t === 'file') return '';
+      if (t === 'file') return this.files.length === 0 ? '' : `C:\\fakepath\\${this.files[0].name}`;
       return n.attr(id, 'value') || '';
     }
     const v = n.value(id);
-    if (v !== undefined) return v;
-    return n.attr(id, 'value') || '';
+    const text = v !== undefined ? v : n.attr(id, 'value') || '';
+    return PLAIN_TYPES.has(t) ? text : n.sanitize(id, t, text);
   }
   set value(v) {
     v = v === null || v === undefined ? '' : String(v);
     const t = this.type;
     if (!TEXT_TYPES.has(t)) {
       if (t !== 'file') this.setAttribute('value', v);
+      else if (v !== '') throw domError('InvalidStateError', "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+      else stateOf(this).files = undefined;
       return;
     }
-    const s = stateOf(this);
-    s.dirty = true;
-    s.selStart = s.selEnd = undefined;
-    n.setValue(this[kId], v.replace(/[\r\n]/g, ''));
+    stateOf(this).dirty = true;
+    v = v.replace(/[\r\n]/g, '');
+    if (t === 'email' || t === 'url') v = v.trim();
+    const old = watched.selection ? this.value : '';
+    n.setValue(this[kId], PLAIN_TYPES.has(t) ? v : n.sanitize(this[kId], t, v));
+    if (watched.selection && old !== this.value) caretMoved(this);
   }
   get defaultValue() {
     return n.attr(this[kId], 'value') || '';
@@ -1206,28 +1281,47 @@ class HTMLInputElement extends HTMLElement {
   }
   get valueAsNumber() {
     const t = this.type;
-    if (t === 'number' || t === 'range') {
-      const v = parseFloat(this.value);
-      return v;
-    }
-    return NaN;
+    if (t === 'number' || t === 'range') return parseFloat(this.value);
+    return DATES.has(t) ? n.dateNumber(t, this.value) : NaN;
   }
   set valueAsNumber(v) {
-    this.value = Number.isNaN(v) ? '' : String(v);
+    const t = this.type;
+    if (t === 'number' || t === 'range') this.value = Number.isNaN(v) ? '' : String(v);
+    else if (DATES.has(t)) this.value = Number.isNaN(v) ? '' : n.dateText(t, Number(v));
+    else throw domError('InvalidStateError', "Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.");
   }
   get valueAsDate() {
-    return null;
+    const t = this.type;
+    if (!DATES.has(t) || t === 'datetime-local') return null;
+    const v = this.valueAsNumber;
+    if (Number.isNaN(v)) return null;
+    return new Date(t === 'month' ? Date.UTC(1970, v) : v);
+  }
+  set valueAsDate(v) {
+    const t = this.type;
+    if (!DATES.has(t) || t === 'datetime-local') throw domError('InvalidStateError', "Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.");
+    if (v === null || Number.isNaN(v.getTime())) this.value = '';
+    else this.value = n.dateText(t, t === 'month' ? (v.getUTCFullYear() - 1970) * 12 + v.getUTCMonth() : v.getTime());
   }
   get files() {
-    return this.type === 'file' ? [] : null;
+    if (this.type !== 'file') return null;
+    const s = stateOf(this);
+    if (s.files === undefined) s.files = fileList([]);
+    return s.files;
+  }
+  set files(v) {
+    if (this.type === 'file' && v instanceof FileList) stateOf(this).files = v;
   }
   get list() {
     const id = n.attr(this[kId], 'list');
-    return id === undefined ? null : documentTarget.getElementById(id);
+    const el = id === undefined ? null : documentTarget.getElementById(id);
+    return el !== null && el[kLocal] === 'datalist' ? el : null;
   }
   stepUp(k = 1) {
-    const step = parseFloat(n.attr(this[kId], 'step')) || 1;
-    this.value = String((parseFloat(this.value) || 0) + step * k);
+    const t = this.type;
+    if (t !== 'number' && t !== 'range' && !DATES.has(t)) throw domError('InvalidStateError', "Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+    const v = n.stepped(this[kId], this.value, Number(k));
+    if (v !== undefined) this.value = v;
   }
   stepDown(k = 1) {
     this.stepUp(-k);
@@ -1254,8 +1348,7 @@ class HTMLTextAreaElement extends HTMLElement {
   set value(v) {
     const s = stateOf(this);
     s.dirty = true;
-    s.selStart = s.selEnd = undefined;
-    n.setValue(this[kId], v === null || v === undefined ? '' : String(v));
+    n.setValue(this[kId], v === null || v === undefined ? '' : String(v).replace(/\r\n?/g, '\n'));
   }
   get defaultValue() {
     return this.textContent;
@@ -1488,7 +1581,11 @@ function formEntries(form, submitter) {
     if (tag === 'input') {
       const t = el.type;
       if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
-      if (t === 'file') continue;
+      if (t === 'file') {
+        if (el.files.length === 0) entries.push([name, new File([], '', { type: 'application/octet-stream' })]);
+        for (const f of el.files) entries.push([name, f]);
+        continue;
+      }
       entries.push([name, el.value]);
     } else if (tag === 'select') {
       for (const o of selectedOptions(el)) if (!o.disabled) entries.push([name, o.value]);
@@ -1530,7 +1627,9 @@ class HTMLFormElement extends HTMLElement {
     requestSubmit(this, submitter || null);
   }
   reset() {
-    if (!dispatch(this, new Event('reset', { bubbles: true, cancelable: true }), false)) return;
+    const ev = new Event('reset', { bubbles: true, cancelable: true });
+    ev._trusted = true;
+    if (!dispatch(this, ev, false)) return;
     for (const el of formControls(this)) resetControl(el);
   }
   checkValidity() {
@@ -1571,7 +1670,9 @@ function resetControl(el) {
     s.dirtyChecked = false;
     const t = el.type;
     if (t === 'checkbox' || t === 'radio') n.setChecked(el[kId], n.attr(el[kId], 'checked') !== undefined ? 1 : 0);
-    else if (TEXT_TYPES.has(t)) n.setValue(el[kId], n.attr(el[kId], 'value') || '');
+    else if (t === 'file') s.files = undefined;
+    else if (TEXT_TYPES.has(t)) n.setValue(el[kId], PLAIN_TYPES.has(t) ? n.attr(el[kId], 'value') || '' : n.sanitize(el[kId], t, n.attr(el[kId], 'value') || ''));
+    if (TEXT_TYPES.has(t)) caretMoved(el);
   } else if (tag === 'textarea') {
     s.dirty = false;
     n.setValue(el[kId], el.textContent);
@@ -1733,7 +1834,7 @@ function fireClick(target, ev, checkpoint) {
         if (inner === null || inner === act) {
           const click = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: windowTarget, detail: ev.detail });
           click._trusted = ev._trusted;
-          if (control[kLocal] !== 'input' || (control.type !== 'checkbox' && control.type !== 'radio')) control.focus();
+          control.focus();
           fireClick(control, click, checkpoint);
         }
       }
@@ -1957,9 +2058,6 @@ function runEvent(target, ev, checkpoint) {
   return dispatch(target, ev, checkpoint);
 }
 
-// The key that is down, for the input events it causes.
-let keyDown = null;
-
 // The field an input method composes text in.
 let composition = null;
 
@@ -2000,7 +2098,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         cancelable,
         composed: true,
         view: windowTarget,
-        detail: type === 'click' || type === 'mousedown' || type === 'mouseup' ? 1 : type === 'dblclick' ? 2 : 0,
+        detail: type === 'click' || type === 'mousedown' || type === 'mouseup' || type === 'dblclick' ? n.clicks() : 0,
         clientX: x,
         clientY: y,
         screenX: x,
@@ -2022,8 +2120,6 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
       ev = new WheelEvent(type, { bubbles, cancelable, composed: true, view: windowTarget, clientX: x, clientY: y, deltaX: dx, deltaY: dy, shiftKey: (mods & 1) !== 0, ctrlKey: (mods & 2) !== 0, altKey: (mods & 4) !== 0, metaKey: (mods & 8) !== 0 });
       break;
     case KEY_KIND:
-      if (type === 'keydown') keyDown = { key: text, target, ctrl: (mods & 10) !== 0 };
-      else if (type === 'keyup') keyDown = null;
       ev = new KeyboardEvent(type, {
         bubbles,
         cancelable,
@@ -2035,6 +2131,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         isComposing: composition !== null,
         // What the input method took for itself is not that key.
         ...(type === 'keydown' && composition !== null ? { keyCode: 229 } : undefined),
+        ...(type === 'keypress' ? { keyCode: text === 'Enter' ? 13 : text.codePointAt(0), charCode: text === 'Enter' ? 13 : text.codePointAt(0) } : undefined),
         repeat: (flags & 4) !== 0,
         shiftKey: (mods & 1) !== 0,
         ctrlKey: (mods & 2) !== 0,
@@ -2043,22 +2140,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
       });
       break;
     case INPUT_KIND: {
-      const state = stateOf(target);
-      state.dirty = true;
-      state.selStart = state.selEnd = undefined;
-      // The engine reports that the text changed; what kind of edit it
-      // was follows from the key that is down.
-      let inputType = 'insertText';
-      let data = null;
-      const key = keyDown !== null && keyDown.target === target ? keyDown : null;
-      if (key === null) data = text === '' ? null : text.slice(-1);
-      else if (key.key === 'Backspace') inputType = key.ctrl ? 'deleteWordBackward' : 'deleteContentBackward';
-      else if (key.key === 'Delete') inputType = key.ctrl ? 'deleteWordForward' : 'deleteContentForward';
-      else if (key.key === 'Enter') inputType = 'insertLineBreak';
-      else if (key.ctrl && (key.key === 'v' || key.key === 'V')) inputType = 'insertFromPaste';
-      else if (key.ctrl && (key.key === 'x' || key.key === 'X')) inputType = 'deleteByCut';
-      else if (key.ctrl && (key.key === 'z' || key.key === 'Z')) inputType = 'historyUndo';
-      else if (key.key.length === 1) data = key.key;
+      const [inputType, data] = ['', null];
       ev = new InputEvent(type, { bubbles: true, cancelable: false, composed: true, view: windowTarget, inputType, data });
       break;
     }
@@ -2074,12 +2156,12 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
     // `change` fires when a text control loses the focus with another
     // value than it had when it got it.
     const s = stateOf(target);
-    if (type === 'focus') s.focusValue = target.value;
-    else if (type === 'blur' && s.focusValue !== undefined && s.focusValue !== target.value) {
-      s.focusValue = undefined;
-      const change = new Event('change', { bubbles: true });
-      change._trusted = true;
-      dispatch(target, change, checkpoint);
+    if (type === 'focus') {
+      s.focusValue = target.value;
+      changing = target;
+    } else if (type === 'blur') {
+      changing = null;
+      tellChange(target);
     }
   }
 
@@ -2091,27 +2173,146 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
   }
 
   const ok = dispatch(target, ev, checkpoint);
-  let handled = 0;
+  const handled = 0;
   if (type === 'pointerdown' || type === 'pointerup') lightDismiss(type, target);
   if (ok && type === 'keydown' && text === 'Escape') closeWatcher();
-  if (ok && type === 'keydown' && text === 'Enter' && target[kLocal] === 'input' && TEXT_TYPES.has(target.type)) {
-    // Implicit submission, with the change the field has pending.
-    const s = stateOf(target);
-    if (s.focusValue !== undefined && s.focusValue !== target.value) {
-      s.focusValue = target.value;
-      const change = new Event('change', { bubbles: true });
-      change._trusted = true;
-      dispatch(target, change, checkpoint);
-    }
-    const form = formOwner(target);
-    if (form !== null) {
-      const submit = formControls(form).find((el) => (el[kLocal] === 'button' || el[kLocal] === 'input') && el.type === 'submit' && !isDisabled(el));
-      if (submit !== undefined) submit.click();
-      else if (formControls(form).filter((el) => el[kLocal] === 'input' && TEXT_TYPES.has(el.type)).length === 1) requestSubmit(form, null);
-    }
-    handled = 2;
-  }
   return (ok ? 0 : 1) | handled;
+}
+
+// `change` of a text control with another value than it had when it got the focus.
+function tellChange(target) {
+  const s = stateOf(target);
+  const old = s.focusValue;
+  s.focusValue = undefined;
+  changing = null;
+  if (old === undefined || old === target.value) return;
+  const change = new Event('change', { bubbles: true });
+  change._trusted = true;
+  dispatch(target, change, true);
+}
+
+// Enter in a field: the change it has pending, then its form is submitted.
+function submitImplicitly(target) {
+  const s = stateOf(target);
+  if (s.focusValue !== undefined && s.focusValue !== target.value) {
+    s.focusValue = target.value;
+    const change = new Event('change', { bubbles: true });
+    change._trusted = true;
+    dispatch(target, change, true);
+  }
+  const form = formOwner(target);
+  if (form === null) return;
+  const submit = formControls(form).find((el) => (el[kLocal] === 'button' || el[kLocal] === 'input') && (el.type === 'submit' || el.type === 'image'));
+  if (submit !== undefined) {
+    if (!isDisabled(submit)) {
+      const click = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: windowTarget, detail: 0 });
+      click._trusted = true;
+      fireClick(submit, click, true);
+    }
+  } else if (formControls(form).filter((el) => el[kLocal] === 'input' && TEXT_TYPES.has(el.type) && el.type !== 'range' && el.type !== 'color').length === 1) requestSubmit(form, null);
+}
+
+// An event of editing, the clipboard, dragging or the selection, from
+// `krate_doc::Dispatcher::tell`. True when a listener prevented what comes next.
+const later = new Set();
+function userEvent(o) {
+  if (o.kind === 5) {
+    editedNodes(o.groups);
+    editRecords(o.changes);
+    return false;
+  }
+  const target = nodeOf(o.target);
+  if (target === null) return false;
+  if (o.kind === 6) {
+    submitImplicitly(target);
+    return false;
+  }
+  if (o.kind === 1) {
+    // Several that wait are one.
+    if (o.type === 'select') {
+      queueSelect(target);
+      return false;
+    }
+    const key = `${o.type} ${o.target}`;
+    if (later.has(key)) return false;
+    later.add(key);
+    queueTask(() => {
+      later.delete(key);
+      const ev = new Event(o.type, { bubbles: o.bubbles });
+      ev._trusted = true;
+      dispatch(target, ev, true);
+    });
+    return false;
+  }
+  const { bubbles, cancelable } = o;
+  let ev;
+  let transfer = null;
+  if (o.transfer !== undefined && o.transfer !== null) transfer = transferOf(o.transfer);
+  if (o.kind === 2) {
+    if (o.type === 'input' && isTextControl(target)) stateOf(target).dirty = true;
+    ev = new InputEvent(o.type, { bubbles, cancelable, composed: true, view: windowTarget, inputType: o.inputType, data: o.data === undefined ? null : o.data, dataTransfer: transfer, isComposing: o.composing });
+    if (o.ranges.length > 0) {
+      ev._ranges = [];
+      for (let i = 0; i < o.ranges.length; i += 4) {
+        const [a, ao, b, bo] = o.ranges.slice(i, i + 4);
+        ev._ranges.push(new StaticRange({ startContainer: nodeOf(a), startOffset: ao, endContainer: nodeOf(b), endOffset: bo }));
+      }
+    }
+  } else if (o.kind === 3) ev = new ClipboardEvent(o.type, { bubbles, cancelable, composed: true, clipboardData: transfer });
+  else if (o.kind === 4) {
+    transfer._dragged = true;
+    ev = new DragEvent(o.type, {
+      bubbles,
+      cancelable,
+      composed: true,
+      view: windowTarget,
+      clientX: o.x,
+      clientY: o.y,
+      screenX: o.x,
+      screenY: o.y,
+      buttons: o.buttons,
+      shiftKey: (o.mods & 1) !== 0,
+      ctrlKey: (o.mods & 2) !== 0,
+      altKey: (o.mods & 4) !== 0,
+      metaKey: (o.mods & 8) !== 0,
+      relatedTarget: nodeOf(o.related),
+      dataTransfer: transfer,
+    });
+  } else {
+    if ((o.type === 'input' || o.type === 'change') && target[kLocal] === 'input') stateOf(target).dirty = true;
+    ev = new Event(o.type, { bubbles, cancelable, composed: o.type === 'input' });
+    // It is not told again when the focus goes.
+    if (o.type === 'change' && stateOf(target).focusValue !== undefined) stateOf(target).focusValue = target.value;
+  }
+  ev._trusted = true;
+  return !dispatch(target, ev, o.top);
+}
+
+// An edit moved nodes: their wrappers go to the groups of the trees they are in now.
+function editedNodes(groups) {
+  let group = docGroup;
+  for (const id of groups) {
+    if (id === 0) group = docGroup;
+    else if (id === -1) group = new Set();
+    else regroup([id], group);
+  }
+}
+
+function editRecords(changes) {
+  if (moCount === 0) return;
+  for (const [kind, id, a, b, c] of changes) {
+    if (kind < 2) {
+      const parent = wrap(a);
+      if (parent === null) continue;
+      const nodes = kind === 0 ? { addedNodes: [wrap(id)] } : { removedNodes: [wrap(id)] };
+      moQueue(parent, moRecord('childList', parent, { ...nodes, previousSibling: wrap(b), nextSibling: wrap(c) }));
+    } else {
+      const node = wrap(id);
+      if (node === null) continue;
+      if (kind === 2) moQueue(node, moRecord('characterData', node, { oldValue: a }));
+      else moQueue(node, moRecord('attributes', node, { attributeName: a, oldValue: b === undefined ? null : b }));
+    }
+  }
 }
 
 function isTextControl(el) {

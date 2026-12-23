@@ -1,5 +1,6 @@
 mod ax;
 mod dom;
+mod editing;
 mod filters;
 mod find;
 mod fonts;

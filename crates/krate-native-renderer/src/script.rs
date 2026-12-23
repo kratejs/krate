@@ -49,6 +49,9 @@ pub trait Host {
     fn console(&self, entry: &ConsoleEntry);
     fn clipboard_write(&self, text: &str);
     fn clipboard_read(&self) -> Option<String>;
+    fn clipboard_write_formats(&self, formats: Vec<krate_doc::editing::transfer::Format>);
+    fn clipboard_formats(&self) -> Option<Vec<String>>;
+    fn clipboard_read_format(&self, format: &str) -> Option<Vec<u8>>;
     fn open_external(&self, url: &str);
     fn close(&self);
     fn wake(&self);

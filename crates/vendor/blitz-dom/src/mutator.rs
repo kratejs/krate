@@ -245,8 +245,13 @@ impl DocumentMutator<'_> {
             let NodeData::Text(ref mut text) = node.data else {
                 return;
             };
+            let old = self.doc.living.is_some().then(|| text.content.encode_utf16().count());
             text.content.clear();
             text.content.push_str(value);
+            if let Some(old) = old {
+                self.doc.places_replace(node_id, 0, old, 0);
+            }
+            let node = &mut self.doc.nodes[node_id];
             node.insert_damage(ALL_DAMAGE);
             if node_is_in_document {
                 devtools!(
@@ -268,6 +273,31 @@ impl DocumentMutator<'_> {
 
             self.maybe_record_node(parent_id);
         }
+    }
+
+    /// Krate patch: replaces `count` UTF-16 units of a text at `offset`. The places in
+    /// it stay where they are, as `replaceData` says.
+    pub fn replace_text(&mut self, node_id: NodeId, offset: usize, count: usize, new: &str) {
+        let Some(old) = self.doc.nodes[node_id].text_data().map(|t| t.content.clone()) else {
+            return;
+        };
+        let byte = |units: usize| {
+            let mut left = units;
+            for (at, c) in old.char_indices() {
+                if left == 0 {
+                    return at;
+                }
+                left = left.saturating_sub(c.len_utf16());
+            }
+            old.len()
+        };
+        let (from, to) = (byte(offset), byte(offset + count));
+        let text = format!("{}{new}{}", &old[..from], &old[to..]);
+        let living = self.doc.living.take();
+        self.set_node_text(node_id, &text);
+        self.doc.living = living;
+        self.doc
+            .places_replace(node_id, offset, count, new.encode_utf16().count());
     }
 
     pub fn append_text_to_node(
@@ -375,6 +405,7 @@ impl DocumentMutator<'_> {
         if name.local == local_name!("tabindex")
             || name.local == local_name!("href")
             || name.local == local_name!("disabled")
+            || &*name.local == "contenteditable"
         {
             element.flush_is_focussable();
         }
@@ -399,13 +430,9 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("value") {
-            if let Some(input_data) = element.text_input_data_mut() {
-                // Update text input value
-                input_data.set_text(
-                    &mut self.doc.font_ctx.lock().unwrap(),
-                    &mut self.doc.layout_ctx,
-                    value,
-                );
+            // Krate patch: laid out later, see `set_text_input_later`.
+            if element.text_input_data().is_some_and(|i| i.editor.raw_text() != value) {
+                self.doc.set_text_input_later(node_id, value);
             }
             return;
         }
@@ -524,6 +551,7 @@ impl DocumentMutator<'_> {
         if name.local == local_name!("tabindex")
             || name.local == local_name!("href")
             || name.local == local_name!("disabled")
+            || &*name.local == "contenteditable"
         {
             element.flush_is_focussable();
         }
@@ -610,6 +638,7 @@ impl DocumentMutator<'_> {
 
     /// Remove the node from it's parent but don't drop it
     pub fn remove_node(&mut self, node_id: NodeId) {
+        self.doc.places_leave(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.invalidate_relative_selectors_for_mutation(node_id, true);
@@ -654,6 +683,7 @@ impl DocumentMutator<'_> {
         node_id: NodeId,
         on_drop: &mut dyn FnMut(NodeId),
     ) -> Option<Node> {
+        self.doc.places_leave(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.invalidate_relative_selectors_for_mutation(node_id, true);
@@ -689,6 +719,11 @@ impl DocumentMutator<'_> {
     }
 
     pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
+        if self.doc.living.is_some() {
+            for child in self.child_ids(node_id).into_iter().rev() {
+                self.doc.places_leave(child);
+            }
+        }
         let parent = &mut self.doc.nodes[node_id];
         let parent_is_in_doc = parent.flags.is_in_document();
         let children = mem::take(&mut parent.children);
@@ -903,6 +938,7 @@ impl DocumentMutator<'_> {
         // parent's child list, and anchor indices would be computed against a
         // child list that still contains the moved nodes.
         for child_id in child_ids.iter().copied() {
+            self.doc.places_leave(child_id);
             let child = &self.doc.nodes[child_id];
             if child.contains_focus() {
                 focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
@@ -937,6 +973,7 @@ impl DocumentMutator<'_> {
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
         let index = insert_children_fn(new_parent, child_ids);
+        self.doc.places_come(parent_id, index, child_ids.len());
 
         if new_parent_is_in_document {
             self.restyle_for_child_list_change(parent_id, index..index + child_ids.len());

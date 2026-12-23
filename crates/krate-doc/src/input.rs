@@ -3,12 +3,15 @@
 //! (`events.rs`) and then run their default actions: hover and active
 //! state, focus, text editing, checkboxes, labels, links, scrolling.
 
+use crate::editing::drag::DragOut;
+use crate::editing::transfer::{Allowed, Effect, Format, TEXT};
+use crate::editing::{self, Editor};
 use crate::events::{Handler, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::Doc;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::{local_name, CopyStyleGetters, EventDriver, NodeId};
 use blitz_traits::events::{
-    BlitzImeEvent, BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta,
+    BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta,
     BlitzWheelEvent, BlitzWheelPhase, BlitzWheelSource, DomEvent, DomEventData,
     EventDispatchSource, KeyState, MouseEventButton, MouseEventButtons, Point, PointerCoords,
     PointerDetails, UiEvent,
@@ -192,9 +195,22 @@ pub fn focusable(doc: &blitz_dom::BaseDocument, id: NodeId) -> Option<i32> {
 impl Doc {
     /// Feeds one input event through the listeners and the default actions.
     pub fn ui_event(&mut self, event: UiEvent) {
+        self.ui_event_with(event, |_| {});
+    }
+
+    /// The same with something that comes between the release of a button and the click.
+    fn ui_event_with(&mut self, event: UiEvent, between: impl FnOnce(&mut Self)) {
         let focus_before = self.doc.get_focussed_node_id();
         let from_pointer = matches!(event, UiEvent::PointerDown(_) | UiEvent::PointerUp(_));
-        self.driver().handle_ui_event(event);
+        if matches!(event, UiEvent::PointerUp(_)) {
+            self.doc.hold_clicks(true);
+            self.driver().handle_ui_event(event);
+            self.doc.hold_clicks(false);
+            between(self);
+            self.flush_events();
+        } else {
+            self.driver().handle_ui_event(event);
+        }
         let focus = self.doc.get_focussed_node_id();
         if from_pointer && focus != focus_before {
             if let Some(id) = focus {
@@ -253,13 +269,117 @@ impl Doc {
     /// The pointer moved to a point of the viewport, in CSS pixels.
     pub fn pointer_move(&mut self, x: f32, y: f32, mods: u32) {
         self.pointer = Some((x, y));
+        if self.dragging() {
+            self.edit(|ed| {
+                ed.drag_over(x, y, mods);
+            });
+            return;
+        }
         let event = self.pointer(x, y, Button::Main, mods);
         self.ui_event(UiEvent::PointerMove(event));
+        if self.buttons & Button::Main.bit() != 0 && editing::state(&self.doc).is_some() {
+            let starts = self.edit(|ed| ed.drag_to(x, y, mods));
+            if starts {
+                self.start_drag(mods);
+            }
+        }
+    }
+
+    /// Whether something is dragged, from here or from another program.
+    pub fn dragging(&self) -> bool {
+        editing::state(&self.doc).is_some_and(|s| s.drag.is_some())
+    }
+
+    /// Whether what is dragged is from this page.
+    pub fn drags_own(&self) -> bool {
+        editing::state(&self.doc).and_then(|s| s.drag.as_ref()).is_some_and(|d| d.source.is_some())
+    }
+
+    /// A press on something that can be dragged went far enough.
+    fn start_drag(&mut self, mods: u32) {
+        let pressed = self.doc.pressed_node();
+        if !self.edit(|ed| ed.start_drag(mods)) {
+            return;
+        }
+        // The press goes no further as one.
+        if let (Some(node), Some((x, y))) = (pressed, self.pointer) {
+            let event = self.pointer(x, y, Button::Main, mods);
+            self.dispatch(node, DomEventData::PointerCancel(event));
+        }
+        self.shell.drag_started();
+        self.edit(|ed| ed.drag_begins());
+    }
+
+    /// What a window takes to other programs of the drag that has just started.
+    pub fn drag_out(&mut self) -> Option<DragOut> {
+        self.edit(|ed| ed.drag_out())
+    }
+
+    /// Another program drags something over the page, of which only the types are known.
+    /// The result is what a drop would do there.
+    pub fn drag_enter(&mut self, types: &[String], allowed: Allowed) {
+        self.edit(|ed| ed.drag_enters(types, allowed));
+    }
+
+    pub fn drag_over(&mut self, x: f32, y: f32, mods: u32) -> Effect {
+        self.pointer = Some((x, y));
+        self.edit(|ed| ed.drag_over(x, y, mods))
+    }
+
+    /// It was dropped, with `data` when it is that of another program.
+    pub fn drag_drop(&mut self, x: f32, y: f32, mods: u32, data: Option<Vec<Format>>) -> Effect {
+        self.pointer = Some((x, y));
+        self.edit(|ed| ed.drop_here(x, y, mods, data))
+    }
+
+    pub fn drag_leave(&mut self) {
+        if self.dragging() {
+            self.edit(|ed| ed.drag_leaves());
+        }
+    }
+
+    /// The drag that began here is over elsewhere: another program took it, or none.
+    pub fn drag_end(&mut self, effect: Effect) {
+        if self.dragging() {
+            self.buttons &= !Button::Main.bit();
+            self.edit(|ed| ed.end_drag(effect));
+        }
+    }
+
+    /// Whether the pointer holds something that scrolls by itself: a selection that is
+    /// dragged out of what is in view. [`Self::scroll_on`] does a step of that.
+    pub fn scrolls_on(&self) -> bool {
+        let pressed = editing::state(&self.doc).is_some_and(|s| s.press.what != editing::pointer::Held::Nothing);
+        pressed && self.buttons & Button::Main.bit() != 0 || self.dragging()
+    }
+
+    /// True when something moved, and more may.
+    pub fn scroll_on(&mut self) -> bool {
+        self.scrolls_on() && self.edit(|ed| ed.scroll_on())
+    }
+
+    /// Does something with the selection and the text, and tells what became of the
+    /// selection.
+    pub(crate) fn edit<R>(&mut self, what: impl FnOnce(&mut Editor<'_>) -> R) -> R {
+        let out = self.dispatcher();
+        let mut editor = Editor::new(&mut self.doc, &out, self.now);
+        let nested = out.set_editing(true);
+        let done = what(&mut editor);
+        out.set_editing(nested);
+        if !nested {
+            editor.note_selection();
+        }
+        if !self.doc.needs_resolve_at(self.now) {
+            editing::paint(&mut self.doc);
+        }
+        done
     }
 
     pub fn pointer_down(&mut self, x: f32, y: f32, button: Button, mods: u32) {
         self.pointer = Some((x, y));
         self.buttons |= button.bit();
+        let scroll = self.doc.viewport_scroll();
+        self.doc.count_press(x + scroll.x as f32, y + scroll.y as f32);
         let event = self.pointer(x, y, button, mods);
         let focus_before = self.doc.get_focussed_node_id();
         self.outcome.press_prevented.set(false);
@@ -270,17 +390,30 @@ impl Doc {
         if matches!(button, Button::Main | Button::Secondary)
             && !self.outcome.press_prevented.get()
             && self.doc.get_focussed_node_id() == focus_before
+            && !self.doc.holds_scrollbar()
         {
             let target = self
                 .doc
                 .get_hover_node_id()
                 .and_then(|id| self.focusable_ancestor(id));
-            if let Some(id) = target.filter(|id| Some(*id) != focus_before) {
-                if self.doc.set_focus_to(id) {
-                    self.drop_focus_ring(id);
+            match target {
+                Some(id) if Some(id) != focus_before => {
+                    if self.doc.set_focus_to(id) {
+                        self.drop_focus_ring(id);
+                        self.flush_events();
+                    }
+                }
+                Some(_) => {}
+                // Outside of everything that takes it the page has the focus.
+                None if self.focused().is_some() => {
+                    self.doc.clear_focus();
                     self.flush_events();
                 }
+                None => {}
             }
+        }
+        if button == Button::Main && !self.outcome.press_prevented.get() {
+            self.edit(|ed| ed.press(x, y, mods));
         }
         // A press on a closed select opens its list.
         if button == Button::Main && !self.outcome.press_prevented.get() {
@@ -385,9 +518,20 @@ impl Doc {
     pub fn pointer_up(&mut self, x: f32, y: f32, button: Button, mods: u32) {
         self.pointer = Some((x, y));
         self.buttons &= !button.bit();
+        if button == Button::Main && self.dragging() {
+            self.edit(|ed| {
+                ed.drop_here(x, y, mods, None);
+            });
+            return;
+        }
+        // A drag that ended without the button leaves no click.
         let event = self.pointer(x, y, button, mods);
         self.outcome.context_menu.set(None);
-        self.ui_event(UiEvent::PointerUp(event));
+        self.ui_event_with(UiEvent::PointerUp(event), |doc| {
+            if button == Button::Main && editing::state(&doc.doc).is_some() {
+                doc.edit(|ed| ed.release());
+            }
+        });
         if let Some((target, x, y)) = self.outcome.context_menu.take() {
             self.shell.context_menu(target, x, y);
         }
@@ -398,6 +542,12 @@ impl Doc {
     /// which `pointercancel` tells.
     pub fn pointer_cancel(&mut self) {
         let held = std::mem::take(&mut self.buttons) != 0;
+        if held && editing::state(&self.doc).is_some() {
+            editing::state_mut(&mut self.doc).press = Default::default();
+            if self.dragging() {
+                self.edit(|ed| ed.cancel_drag());
+            }
+        }
         if let Some((x, y)) = self.pointer.filter(|_| held) {
             let event = self.pointer(x, y, Button::Main, 0);
             self.ui_event(UiEvent::PointerCancel(event));
@@ -408,7 +558,7 @@ impl Doc {
     /// element is under it now, the hover follows, with the events a move
     /// to that point would cause. Browsers do this after layout.
     pub fn refresh_pointer(&mut self) {
-        let Some((x, y)) = self.pointer else {
+        let Some((x, y)) = self.pointer.filter(|_| !self.dragging()) else {
             return;
         };
         let scroll = self.doc.viewport_scroll();
@@ -557,7 +707,9 @@ impl Doc {
     /// Does what a command of the key bindings of macOS says in the text field
     /// with the focus.
     pub fn key_command(&mut self, command: &str) {
-        self.ui_event(UiEvent::AppleStandardKeybinding(command.into()));
+        self.edit(|ed| {
+            ed.mac_command(command);
+        });
     }
 
     fn press(&mut self, event: BlitzKeyEvent, key: &str, mods: u32) -> bool {
@@ -566,45 +718,101 @@ impl Doc {
             Key::Named(named) => Some(*named),
             Key::Character(_) => None,
         };
+        let commands = self.doc.take_key_commands();
+        if named == Some(NamedKey::Escape) && self.dragging() {
+            // The button is still down, and its release is no click.
+            self.edit(|ed| ed.cancel_drag());
+            return true;
+        }
         let space = key == " ";
+        let typed = event.clone();
         self.ui_event(UiEvent::KeyDown(event));
         let prevented = self.outcome.keydown_prevented.get();
         if prevented {
             return true;
         }
-        let select = self.focused().filter(|id| {
-            self.doc
-                .get_node(*id)
-                .and_then(|n| n.element_data())
-                .is_some_and(|el| el.name.local == local_name!("select"))
-        });
-        if let Some(select) = select {
-            if !matches!(named, Some(NamedKey::Tab)) && self.select_key(select, key, mods) {
+        if named == Some(NamedKey::Tab) && mods & (MOD_CTRL | MOD_ALT | MOD_META) == 0 {
+            self.focus_step(mods & MOD_SHIFT != 0);
+            return false;
+        }
+        if self.control_key(key, mods) {
+            return false;
+        }
+        if let Some(commands) = commands.filter(|_| self.focus_takes_text()) {
+            // The system has told what the key does.
+            for command in &commands {
+                self.key_command(command);
+            }
+            if !commands.is_empty() || mods & MOD_META == 0 {
                 return false;
             }
         }
+        if self.edit(|ed| ed.key(key, mods)) {
+            return false;
+        }
+        // What the key types is told on its own.
         let plain = mods & (MOD_CTRL | MOD_ALT | MOD_META) == 0;
-        if plain {
-            let forward = match named {
-                Some(NamedKey::ArrowDown | NamedKey::ArrowRight) => Some(true),
-                Some(NamedKey::ArrowUp | NamedKey::ArrowLeft) => Some(false),
-                _ => None,
-            };
-            if let Some(forward) = forward {
-                if self.radio_step(forward) {
+        let enter = named == Some(NamedKey::Enter);
+        if enter && mods & MOD_ALT == 0 || plain && named.is_none() {
+            if let Some(target) = self.key_target() {
+                self.outcome.keydown_prevented.set(false);
+                self.dispatch(target, DomEventData::KeyPress(typed));
+                if self.outcome.keydown_prevented.get() {
+                    return true;
+                }
+            }
+            if enter {
+                let shift = mods & MOD_SHIFT != 0;
+                if self.edit(|ed| ed.enter(shift)) {
                     return false;
                 }
+            } else if self.edit(|ed| ed.type_text(key)) {
+                return false;
             }
         }
         match named {
-            Some(NamedKey::Tab) if plain => {
-                self.focus_step(mods & MOD_SHIFT != 0);
-            }
             Some(NamedKey::Enter) => self.activate_focused(false),
             _ if space => self.activate_focused(true),
             _ => {}
         }
         false
+    }
+
+    /// Where the events of keys go.
+    fn key_target(&self) -> Option<NodeId> {
+        self.focused()
+            .or_else(|| self.doc.find_body_node().map(|b| b.id))
+            .or_else(|| self.doc.try_root_element().map(|n| n.id))
+    }
+
+    /// The keys of a select, a slider, a number and a group of radio buttons.
+    fn control_key(&mut self, key: &str, mods: u32) -> bool {
+        let Some(focused) = self.focused() else {
+            return false;
+        };
+        let Some(el) = self.doc.get_node(focused).and_then(|n| n.element_data()) else {
+            return false;
+        };
+        if el.name.local == local_name!("select") {
+            return self.edit(|ed| ed.list_key(focused, key, mods))
+                || self.select_key(focused, key, mods);
+        }
+        if el.name.local != local_name!("input") {
+            return false;
+        }
+        let kind = el.attr(local_name!("type")).unwrap_or_default();
+        if matches!(kind, "range" | "number") {
+            return self.edit(|ed| ed.number_key(focused, key, mods));
+        }
+        if mods & (MOD_CTRL | MOD_ALT | MOD_META) != 0 {
+            return false;
+        }
+        let forward = match key {
+            "ArrowDown" | "ArrowRight" => true,
+            "ArrowUp" | "ArrowLeft" => false,
+            _ => return false,
+        };
+        self.radio_step(forward)
     }
 
     pub fn key_up(&mut self, key: &str, mods: u32) {
@@ -619,21 +827,17 @@ impl Doc {
     /// Text from the keyboard or an input method, inserted into the
     /// focused text field.
     pub fn insert_text(&mut self, text: &str) {
-        self.ui_event(UiEvent::Ime(BlitzImeEvent::Commit(text.to_string())));
-    }
-
-    /// The text an input method is composing; `cursor` is a byte range in
-    /// it. An empty text ends the composition.
-    pub fn compose(&mut self, text: &str, cursor: Option<(usize, usize)>) {
-        self.ui_event(UiEvent::Ime(BlitzImeEvent::Preedit(
-            text.to_string(),
-            cursor,
-        )));
+        self.edit(|ed| ed.type_text(text));
     }
 
     /// Answers a clipboard read (`Effects::clipboard_read`).
     pub fn paste(&mut self, text: &str) {
-        self.ui_event(UiEvent::Paste(text.to_string()));
+        self.paste_formats(vec![Format::new(TEXT, text)], false);
+    }
+
+    /// The same with every format there is on it, or with its text alone.
+    pub fn paste_formats(&mut self, formats: Vec<Format>, plain: bool) {
+        self.edit(|ed| ed.paste(formats, plain));
     }
 
     /// The focused element. `None` while the page itself has the focus
@@ -649,18 +853,15 @@ impl Doc {
         self.doc.get_hover_node_id()
     }
 
-    /// Whether the focused element is a text field, so that typed text and
+    /// Whether the focused element is a text field or an editor, so that typed text and
     /// input methods go to it.
     pub fn focus_takes_text(&self) -> bool {
         self.focused().is_some_and(|id| self.is_text_field(id))
+            || editing::sel::typing_host(&self.doc).is_some()
     }
 
     pub(crate) fn is_text_field(&self, id: NodeId) -> bool {
-        // A select keeps its label in an editor, but takes no text.
-        self.doc
-            .get_node(id)
-            .and_then(|n| n.element_data())
-            .is_some_and(|e| e.text_input_data().is_some() && e.name.local != local_name!("select"))
+        editing::is_field(&self.doc, id)
     }
 
     fn focusable_ancestor(&self, mut id: NodeId) -> Option<NodeId> {
@@ -778,6 +979,7 @@ impl Doc {
             }
             self.scroll_into_view(id);
             self.flush_events();
+            self.edit(|ed| ed.focused_by_key(id));
         }
         Some(id)
     }
@@ -897,6 +1099,7 @@ impl Doc {
                 )
             })
             .unwrap_or((0.0, 0.0));
+        self.doc.forget_press();
         let mut event = self.pointer(x, y, Button::Main, 0);
         event.buttons = MouseEventButtons::None;
         self.dispatch(id, DomEventData::Click(event));
@@ -904,7 +1107,17 @@ impl Doc {
 
     /// Requests made by the document since the last call.
     pub fn take_effects(&mut self) -> crate::Effects {
-        self.shell.take()
+        let mut effects = self.shell.take();
+        if let Some(formats) = editing::take_outbox(&mut self.doc) {
+            let text = formats.iter().find(|f| f.name == TEXT);
+            effects.clipboard_write = Some(text.map(Format::text).unwrap_or_default());
+            effects.clipboard_formats = Some(formats);
+        }
+        if let Some(plain) = editing::take_paste_asked(&mut self.doc) {
+            effects.clipboard_read = true;
+            effects.clipboard_plain = plain;
+        }
+        effects
     }
 
     /// Notes that something visible changed outside event handling.

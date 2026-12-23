@@ -52,6 +52,7 @@ mod iframe;
 /// Integration of taffy and the DOM.
 mod layout;
 mod marks;
+pub mod live;
 mod mutator;
 mod query_selector;
 mod resolve;

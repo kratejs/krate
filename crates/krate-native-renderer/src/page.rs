@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use krate_doc::ax::{Action, Target};
+use krate_doc::editing::transfer::{Allowed, Effect, Format};
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::Frame;
 use krate_doc::{
@@ -51,7 +52,21 @@ pub enum Ask {
     Select(NodeId),
     /// A context menu for an element, at a place in the view.
     Context(NodeId, f32, f32),
+    /// The page has begun to drag something that other programs can take.
+    Drag(Box<Dragged>),
+    /// It was dropped here, or given up.
+    DragOver,
     Zoom(ZoomKey),
+}
+
+/// What a page drags out of the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dragged {
+    pub formats: Vec<Format>,
+    pub allowed: Allowed,
+    pub image: Option<krate_doc::Image>,
+    /// Where in the image the pointer is, in its pixels.
+    pub hot: (i32, i32),
 }
 
 enum Asked {
@@ -461,6 +476,11 @@ impl Page {
     /// What to draw next, or nothing when what was drawn last still stands.
     pub fn frame(&mut self) -> Option<Frame> {
         self.animate();
+        if let Some(doc) = &mut self.doc
+            && doc.scroll_on()
+        {
+            self.redraw();
+        }
         self.answer_queries();
         if !self.outdated() {
             self.verify_skipped();
@@ -506,6 +526,10 @@ impl Page {
             }
         }
         self.note_changes();
+        if self.doc.as_ref().is_some_and(Doc::scrolls_on) {
+            // The pointer may be where a box scrolls by itself.
+            self.ask(Ask::Redraw);
+        }
         // The scripts have work now, and it is not done under the event.
         self.net.wake();
     }
@@ -514,14 +538,29 @@ impl Page {
     fn take_effects(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         let effects = doc.take_effects();
-        if let Some(text) = effects.clipboard_write {
+        if let Some(formats) = effects.clipboard_formats {
+            crate::native::write_formats(formats);
+        } else if let Some(text) = effects.clipboard_write {
             crate::native::write_text(&text);
         }
-        if effects.clipboard_read
-            && let Some(text) = crate::native::read_text()
-        {
-            doc.paste(&text);
+        if effects.clipboard_read {
+            doc.paste_formats(crate::native::read_all(), effects.clipboard_plain);
             self.redraw();
+            // It may have copied, or asked for more.
+            return self.take_effects();
+        }
+        if effects.drag
+            && let Some(out) = doc.drag_out()
+        {
+            let image = out.image.and_then(|n| doc.picture_of(n));
+            let scale = doc.scale();
+            let hot = |v: f32| (v * scale).round() as i32;
+            self.asks.push(Ask::Drag(Box::new(Dragged {
+                formats: out.formats,
+                allowed: out.allowed,
+                image,
+                hot: (hot(out.hot.0), hot(out.hot.1)),
+            })));
         }
         if effects.redraw {
             self.redraw();
@@ -571,13 +610,61 @@ impl Page {
     pub fn pointer_up(&mut self, x: f32, y: f32, button: Button, mods: u32) {
         let (x, y) = (self.css(x), self.css(y));
         if let Some(doc) = &mut self.doc {
+            let dragging = doc.dragging();
             doc.pointer_up(x, y, button, mods);
+            if dragging && !doc.dragging() {
+                self.asks.push(Ask::DragOver);
+            }
+        }
+        self.after_input();
+    }
+
+    // Dragging. What comes over the page may be its own.
+
+    pub fn drag_over(&mut self, x: f32, y: f32, mods: u32, types: &[String], allowed: Allowed) -> Effect {
+        let (x, y) = (self.css(x), self.css(y));
+        let Some(doc) = &mut self.doc else { return Effect::None };
+        if !doc.dragging() {
+            doc.drag_enter(types, allowed);
+        }
+        let effect = doc.drag_over(x, y, mods);
+        self.after_input();
+        effect
+    }
+
+    pub fn drag_leave(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            doc.drag_leave();
+        }
+        self.after_input();
+    }
+
+    pub fn drag_drop(&mut self, x: f32, y: f32, mods: u32, data: Vec<Format>) -> Effect {
+        let (x, y) = (self.css(x), self.css(y));
+        let Some(doc) = &mut self.doc else { return Effect::None };
+        if !doc.dragging() {
+            let types: Vec<String> = data.iter().map(|f| f.name.clone()).collect();
+            doc.drag_enter(&types, Allowed::default());
+            doc.drag_over(x, y, mods);
+        }
+        let own = doc.drags_own();
+        let effect = doc.drag_drop(x, y, mods, (!own).then_some(data));
+        self.after_input();
+        effect
+    }
+
+    /// What was dragged from here has been dropped in another program, or nowhere.
+    pub fn drag_done(&mut self, effect: Effect) {
+        if let Some(doc) = &mut self.doc {
+            doc.drag_end(effect);
         }
         self.after_input();
     }
 
     pub fn pointer_leave(&mut self) {
-        if let Some(doc) = &mut self.doc {
+        if let Some(doc) = &mut self.doc
+            && !doc.dragging()
+        {
             doc.pointer_leave();
         }
         self.after_input();
@@ -647,6 +734,9 @@ impl Page {
             return;
         }
         let Some(doc) = &mut self.doc else { return };
+        if doc.dragging() && press.key == "Escape" {
+            self.asks.push(Ask::DragOver);
+        }
         if !doc.key_press(press) {
             if !doc.focus_takes_text() {
                 for command in press.commands.iter().flatten() {
@@ -765,11 +855,9 @@ impl Page {
         self.after_input();
     }
 
-    /// The text fields keep no history, and there is no inspector and no spelling
-    /// checker.
+    /// There is no inspector and no spelling checker.
     pub fn can_do(command: &PageCommand) -> Result<()> {
         let missing = match command {
-            PageCommand::Undo | PageCommand::Redo => "undoing in a text field",
             PageCommand::Inspect => "the inspector",
             PageCommand::Learn => "the spelling checker",
             _ => return Ok(()),
@@ -779,6 +867,8 @@ impl Page {
 
     pub fn command(&mut self, command: &PageCommand) {
         let (what, text) = match command {
+            PageCommand::Undo => (EditCommand::Undo, ""),
+            PageCommand::Redo => (EditCommand::Redo, ""),
             PageCommand::Cut => (EditCommand::Cut, ""),
             PageCommand::Copy => (EditCommand::Copy, ""),
             PageCommand::Paste => (EditCommand::Paste, ""),
@@ -797,8 +887,8 @@ impl Page {
 
     /// Where the caret is for an input method, in pixels of the window from the
     /// corner of the view.
-    pub fn caret(&self) -> Option<[f32; 4]> {
-        let at = self.doc.as_ref()?.caret()?;
+    pub fn caret(&mut self) -> Option<[f32; 4]> {
+        let at = self.doc.as_mut()?.caret()?;
         Some(at.map(|v| v * self.zoom))
     }
 

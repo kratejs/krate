@@ -706,10 +706,37 @@ impl ElementData {
         }
     }
 
+    /// Krate patch: whether this is a `select` that shows its options in the page: with
+    /// `multiple`, or a `size` over one.
+    pub fn is_list_box(&self) -> bool {
+        self.name.local == local_name!("select") && self.list_box_rows().is_some()
+    }
+
+    /// Krate patch: how many options it shows at once.
+    pub(crate) fn list_box_rows(&self) -> Option<u32> {
+        let size = self.attr(local_name!("size"));
+        let size = size.and_then(|s| s.trim().parse::<u32>().ok()).filter(|s| *s > 0);
+        match (size, self.has_attr(local_name!("multiple"))) {
+            (Some(size), true) => Some(size),
+            (Some(size), false) => (size > 1).then_some(size),
+            (None, multiple) => multiple.then_some(4),
+        }
+    }
+
     pub fn flush_is_focussable(&mut self) {
         let disabled: bool = self.attr_parsed(local_name!("disabled")).unwrap_or(false);
         let tabindex: Option<i32> = self.attr_parsed(local_name!("tabindex"));
         let contains_sub_document: bool = self.sub_doc_data().is_some();
+
+        // Krate patch: what is edited in place takes the keyboard.
+        let edited = self.attrs.iter().any(|a| {
+            &*a.name.local == "contenteditable"
+                && matches!(&*a.value.to_ascii_lowercase(), "" | "true" | "plaintext-only")
+        });
+        if edited && tabindex.is_none() {
+            self.is_focussable = true;
+            return;
+        }
 
         self.is_focussable = contains_sub_document
             || (!disabled

@@ -12,6 +12,7 @@ mod sampler;
 mod embed;
 mod host;
 mod loader;
+mod editing;
 mod natives;
 pub mod page;
 mod parse;
@@ -104,6 +105,7 @@ pub struct HeapStats {
 
 struct Entries {
     ev: Persistent<Function<'static>>,
+    user: Persistent<Function<'static>>,
     pump: Persistent<Function<'static>>,
     frame: Persistent<Function<'static>>,
     pending: Persistent<Function<'static>>,
@@ -170,6 +172,8 @@ pub(crate) struct Shared {
     rng: Cell<u64>,
     waker: Arc<AtomicBool>,
     last_scroll: Cell<(f64, f64)>,
+    pub transfers: editing::Transfers,
+    pub jobs_wait: Cell<bool>,
 }
 
 impl Shared {
@@ -184,6 +188,10 @@ impl Shared {
         // SAFETY: `enter` set the pointer from an exclusive borrow that
         // outlives the call, and natives run one at a time on this thread.
         unsafe { &mut *ptr }
+    }
+
+    pub(crate) fn has_doc(&self) -> bool {
+        !self.doc.get().is_null()
     }
 
     /// A script changes something that shows and that neither style, layout
@@ -261,12 +269,16 @@ impl Shared {
         let previous = self.doc.replace(doc as *mut BaseDocument);
         let depth = self.depth.get();
         self.depth.set(depth + 1);
+        let in_edit = self.dispatcher.borrow().is_editing();
         let result = if depth == 0 {
             let context = self.context.borrow().clone();
             context.map(|context| {
                 context.with(|ctx| {
                     let r = f(&ctx);
-                    self.checkpoint(&ctx);
+                    // What observes an edit runs after its `input` event.
+                    if !self.jobs_wait.replace(false) {
+                        self.checkpoint(&ctx);
+                    }
                     r
                 })
             })
@@ -282,6 +294,11 @@ impl Shared {
         self.depth.set(depth);
         self.doc.set(previous);
         if depth == 0 {
+            // An edit that goes on tells of the selection itself.
+            if krate_doc::editing::watched(doc) && !in_edit {
+                let dispatcher = self.dispatcher.borrow().clone();
+                krate_doc::editing::note_selection(doc, &dispatcher, true);
+            }
             self.collect(doc);
         }
         result
@@ -473,6 +490,11 @@ fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
 const FIRST_COLLECTION: usize = 3 << 20;
 
 impl Script {
+    /// Who the page asks for what it cannot do itself.
+    pub fn host(&self) -> Rc<dyn Host> {
+        self.sh.host.clone()
+    }
+
     /// Creates the engine for `doc` and installs the platform layer. The
     /// document's own scripts start with `run`.
     ///
@@ -540,6 +562,8 @@ impl Script {
             rng: Cell::new(0x9e37_79b9_7f4a_7c15),
             waker,
             last_scroll: Cell::new((0.0, 0.0)),
+            transfers: editing::Transfers::default(),
+            jobs_wait: Cell::new(false),
         });
         runtime.set_loader(
             loader::Resolver {
@@ -584,6 +608,11 @@ impl Script {
             )
         };
         doc.set_script_hook(Some(hook));
+        let user: krate_doc::UserHook = {
+            let sh = sh.clone();
+            Rc::new(move |event, doc| editing::on_user(&sh, event, doc))
+        };
+        doc.set_user_hook(Some(user));
         *sh.dispatcher.borrow_mut() = doc.dispatcher();
 
         let mut script = Script {
@@ -612,6 +641,7 @@ impl Script {
             };
             *sh.entries.borrow_mut() = Some(Entries {
                 ev: get("ev")?,
+                user: get("user")?,
                 pump: get("pump")?,
                 frame: get("frame")?,
                 pending: get("pending")?,

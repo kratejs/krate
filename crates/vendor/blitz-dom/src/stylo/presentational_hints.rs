@@ -639,6 +639,14 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         }
     }
 
+    // Krate patch: a list box is as high as the options it shows.
+    if *tag == local_name!("select")
+        && let Some(rows) = elem.list_box_rows()
+    {
+        let height = format!("calc({rows} * (1.2em + 1px) + 2px)");
+        hints.extend(parse_declaration("height", &height));
+    }
+
     if let Some(lang) = lang {
         hints.push(PropertyDeclaration::XLang(XLang(Atom::from(lang))));
     }

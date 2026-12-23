@@ -8,6 +8,8 @@
 //! listener can change the page; a script engine will sit behind this
 //! interface.
 
+use crate::editing::transfer::Transfer;
+use blitz_dom::live::Place;
 use blitz_dom::{BaseDocument, Document, EventHandler, NodeId};
 use blitz_traits::events::{DomEvent, DomEventData, EventState};
 use keyboard_types::{Key, Modifiers};
@@ -338,6 +340,82 @@ pub struct Hooked {
 /// (capture, target, bubble) itself.
 pub type ScriptHook = Rc<dyn Fn(&DomEvent, &mut BaseDocument, bool) -> Hooked>;
 
+/// An event of editing, the clipboard, dragging or a selection. The engine knows none
+/// of them; [`Dispatcher::tell`] takes them to the listeners.
+pub struct UserEvent<'e> {
+    pub target: NodeId,
+    pub name: &'static str,
+    pub bubbles: bool,
+    pub cancelable: bool,
+    pub kind: UserKind<'e>,
+}
+
+#[derive(Clone, Copy)]
+pub enum UserKind<'e> {
+    Plain,
+    /// It is told in a task of its own, and several that wait are one.
+    Later,
+    Input {
+        input_type: &'static str,
+        data: Option<&'e str>,
+        transfer: Option<&'e Transfer>,
+        composing: bool,
+        ranges: &'e [(Place, Place)],
+    },
+    Clipboard(&'e Transfer),
+    Drag {
+        x: f32,
+        y: f32,
+        buttons: u8,
+        mods: u32,
+        /// Where the pointer came from or goes to.
+        related: Option<NodeId>,
+        transfer: &'e Transfer,
+    },
+    /// Not an event: what an edit did to the document, for `MutationObserver` and for
+    /// whoever keeps handles of nodes.
+    Changes(&'e [Change]),
+    /// Not an event: Enter in a field asks its form to be submitted.
+    Submit,
+}
+
+/// One change of the document by an edit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    /// A node came into another, between two of its children.
+    Insert {
+        node: NodeId,
+        parent: NodeId,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    },
+    Remove {
+        node: NodeId,
+        parent: NodeId,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    },
+    /// Units of a text were replaced.
+    Text {
+        node: NodeId,
+        offset: usize,
+        old: String,
+        new: String,
+        /// All of it, as it was.
+        whole: String,
+    },
+    Attribute {
+        node: NodeId,
+        name: String,
+        old: Option<String>,
+        new: Option<String>,
+    },
+}
+
+/// The script engine's entry for a [`UserEvent`]. True when a listener prevented what
+/// comes next.
+pub type UserHook = Rc<dyn Fn(&UserEvent<'_>, &mut BaseDocument) -> bool>;
+
 /// Everything one dispatch needs, apart from the document: the listener
 /// table, the script hook and the outcome cell. A script engine keeps a
 /// copy to dispatch from inside a listener, where the `Doc` is borrowed.
@@ -346,9 +424,62 @@ pub struct Dispatcher {
     pub(crate) listeners: Listeners,
     pub(crate) outcome: Outcome,
     pub(crate) hook: Option<ScriptHook>,
+    pub(crate) user: Option<UserHook>,
 }
 
 impl Dispatcher {
+    /// Notes that an edit goes on, or that it does not. The result is what was so before.
+    pub fn set_editing(&self, on: bool) -> bool {
+        self.outcome.editing.replace(on)
+    }
+
+    /// Whether an edit goes on, which tells of the selection when it is done.
+    pub fn is_editing(&self) -> bool {
+        self.outcome.editing.get()
+    }
+
+    /// Whether scripts listen too.
+    pub fn scripted(&self) -> bool {
+        self.user.is_some()
+    }
+
+    /// Tells a [`UserEvent`]: the Rust listeners first, then the scripts. True when one
+    /// of them prevented what comes next.
+    pub fn tell(&self, doc: &mut BaseDocument, event: &UserEvent<'_>) -> bool {
+        if doc.get_node(event.target).is_none() {
+            return false;
+        }
+        let mut prevented = false;
+        let told = !matches!(event.kind, UserKind::Changes(_) | UserKind::Submit);
+        if told && !self.listeners.is_empty() {
+            let text = match event.kind {
+                UserKind::Input { .. } if event.name == "input" => crate::dom::value(doc, event.target),
+                UserKind::Input { data, .. } => data.map(str::to_owned),
+                _ => None,
+            };
+            let data = DomEventData::Input(blitz_traits::events::BlitzInputEvent {
+                value: text.unwrap_or_default(),
+            });
+            prevented = run_path(
+                &self.listeners,
+                doc,
+                event.target,
+                event.name,
+                event.bubbles,
+                event.cancelable,
+                true,
+                0,
+                &data,
+            );
+        }
+        if let Some(user) = &self.user
+            && doc.get_node(event.target).is_some()
+        {
+            prevented |= user(event, doc);
+        }
+        prevented && event.cancelable
+    }
+
     fn driver<'a>(&self, doc: &'a mut BaseDocument) -> blitz_dom::EventDriver<'a, Handler> {
         blitz_dom::EventDriver::new(
             doc,
@@ -518,6 +649,7 @@ pub(crate) struct Outcome {
     /// A `contextmenu` event went through without being prevented: its
     /// target and the point in the viewport.
     pub context_menu: Rc<Cell<Option<(NodeId, f32, f32)>>>,
+    pub editing: Rc<Cell<bool>>,
 }
 
 /// The engine calls this once per DOM event, before the default action.
@@ -554,7 +686,13 @@ impl EventHandler for Handler {
             prevented |= out.prevented;
             handled = out.handled;
         }
-        if matches!(event.data, DomEventData::KeyDown(_)) {
+        if matches!(event.data, DomEventData::Blur(_)) {
+            let mut guard = doc.inner_mut();
+            if crate::editing::state(&guard).is_some() {
+                crate::editing::state_mut(&mut guard).undo.close();
+            }
+        }
+        if matches!(event.data, DomEventData::KeyDown(_) | DomEventData::KeyPress(_)) {
             self.outcome.keydown_prevented.set(prevented);
         }
         if prevented
@@ -574,11 +712,10 @@ impl EventHandler for Handler {
                 )));
             }
         }
-        // A select is not edited: the document changes its choice itself.
-        let own_select = matches!(
-            event.data,
-            DomEventData::KeyDown(_) | DomEventData::KeyPress(_) | DomEventData::Ime(_)
-        ) && {
+        // What keys do is up to the document (`editing`).
+        let own_key = matches!(event.data, DomEventData::KeyDown(_) | DomEventData::KeyPress(_));
+        // A select takes no text.
+        let own_select = matches!(event.data, DomEventData::Ime(_)) && {
             let guard = doc.inner();
             guard
                 .get_node(event.target)
@@ -592,7 +729,7 @@ impl EventHandler for Handler {
             DomEventData::PointerDown(e) | DomEventData::MouseDown(e)
                 if e.button == blitz_traits::events::MouseEventButton::Secondary
         );
-        if prevented || handled || is_tab || own_select || secondary {
+        if prevented || handled || is_tab || own_key || own_select || secondary {
             state.prevent_default();
         }
     }

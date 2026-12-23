@@ -47,6 +47,12 @@ impl Handler for Pages {
                     http::header::LOCATION,
                     http::HeaderValue::from_static("/two"),
                 ),
+                "/page.md" => Response::full(StatusCode::OK, "text/markdown", "# Copied page"),
+                // Comes well after whatever asked for it.
+                "/late.md" => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Response::full(StatusCode::OK, "text/markdown", "# Late")
+                }
                 // A stream that never ends by itself.
                 "/ticks" => {
                     let (tx, rx) = tokio::sync::mpsc::channel(1);

@@ -147,3 +147,69 @@ dialog:popover-open {
 :popover-open {
   z-index: 2147483647;
 }
+
+/* A list box: Chromium's sheet. The engine gives it the height of its rows. */
+select[multiple],
+select[size]:not([size="0"], [size="1"], [size=""]) {
+    overflow: hidden auto;
+    white-space: nowrap;
+    border-radius: 0;
+    cursor: default;
+}
+
+select[multiple] option,
+select[size]:not([size="0"], [size="1"], [size=""]) option {
+    display: block;
+    min-height: 1.2em;
+    padding: 0 2px 1px;
+    white-space: nowrap;
+    user-select: none;
+}
+
+select[multiple] optgroup,
+select[size]:not([size="0"], [size="1"], [size=""]) optgroup {
+    display: block;
+    font-weight: bolder;
+}
+
+select[multiple] optgroup::before,
+select[size]:not([size="0"], [size="1"], [size=""]) optgroup::before {
+    content: attr(label);
+    display: block;
+    min-height: 1.2em;
+    padding: 0 2px 1px;
+    white-space: nowrap;
+}
+
+select[multiple] optgroup option,
+select[size]:not([size="0"], [size="1"], [size=""]) optgroup option {
+    font-weight: normal;
+    padding-inline-start: 20px;
+}
+
+select[multiple] option:checked,
+select[size]:not([size="0"], [size="1"], [size=""]) option:checked {
+    background-color: light-dark(#cecece, #545454);
+    color: light-dark(#101010, #ffffff);
+}
+
+select[multiple]:focus option:checked,
+select[size]:not([size="0"], [size="1"], [size=""]):focus option:checked {
+    background-color: light-dark(#1967d2, #99c8ff);
+    color: light-dark(#ffffff, #3b3b3b);
+}
+
+select:disabled option,
+select option:disabled,
+select optgroup:disabled option {
+    color: GrayText !important;
+}
+
+/* What can be dragged is not selected by the press that drags it. */
+[draggable="true"] {
+    user-select: none;
+}
+
+[contenteditable="plaintext-only"] {
+    white-space: pre-wrap;
+}
