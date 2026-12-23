@@ -147,3 +147,18 @@ fn host_code_tests_and_the_config() {
     assert!(!all[0].is_warning());
     assert!(webless::wanted(&config) && !webless::wanted(&NativeConfig::default()));
 }
+
+/// For a use that is handled where this cannot see it, such as by the `catch` of
+/// a helper.
+#[test]
+fn a_listed_code_stops_no_build() {
+    let f = files(&[(
+        "src/pages/a.tsx",
+        "export function f(c) { c.getContext('2d') }\nexport function g() { window.print() }",
+    )]);
+    let mut config = native();
+    config.lean.ignore = vec!["kr7320".into(), "KR7321".into()];
+    let all = check(&f, &config);
+    assert_eq!(places(&all), ["KR7320 src/pages/a.tsx:2"]);
+    assert!(all[0].is_warning());
+}

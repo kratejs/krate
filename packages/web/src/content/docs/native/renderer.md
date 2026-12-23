@@ -181,7 +181,8 @@ A use that the code checks for first is not reported: `"serviceWorker" in
 navigator`, `typeof RTCPeerConnection`, `supports()`, `?.` or an early return.
 Where the check is elsewhere, such as in a constant tested later or a `try`
 around the call, an error becomes a warning. A `catch` that a helper function
-adds is not seen.
+adds is not seen. For such a use, `native: { lean: { ignore: ["KR7320"] } }`
+turns the errors into warnings; a listed `KR7321` is not reported.
 
 What is read is the source below `src`, the pages and `public`. Code of packages
 and HTML files are not read, and a call written so that the names do not stand in

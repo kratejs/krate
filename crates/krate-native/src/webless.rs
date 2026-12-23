@@ -59,11 +59,26 @@ pub fn check(
         .collect();
     let mut out = config(project, native);
     out.extend(found.into_iter().flatten());
+    ignore(&mut out, &native.lean.ignore);
     out.sort_by(|a, b| {
         let key = |d: &Diagnostic| (d.severity != Severity::Error, d.file.clone(), d.line);
         key(a).cmp(&key(b))
     });
     out
+}
+
+/// `native.lean.ignore` has the last word, for a use that the app handles in a
+/// way this cannot see: errors of a listed code are warnings, and its warnings
+/// are not told.
+fn ignore(out: &mut Vec<Diagnostic>, codes: &[String]) {
+    let listed = |d: &Diagnostic| {
+        let code = d.code.as_str();
+        codes.iter().any(|c| c.trim().eq_ignore_ascii_case(code))
+    };
+    out.retain(|d| !(d.is_warning() && listed(d)));
+    for d in out.iter_mut().filter(|d| listed(d)) {
+        d.severity = Severity::Warning;
+    }
 }
 
 fn is_test(rel: &str) -> bool {
