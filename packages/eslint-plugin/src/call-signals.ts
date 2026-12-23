@@ -30,7 +30,7 @@ function usedAsValue(node: any, resource: boolean): boolean {
       return parent.right === child;
     case 'MemberExpression': {
       if (parent.object !== child) return parent.computed;
-      const name = parent.computed ? null : parent.property.name;
+      const name = parent.computed ? (parent.property.type === 'Literal' ? String(parent.property.value) : null) : parent.property.name;
       return name === null || !(resource ? RESOURCE_MEMBERS : FUNCTION_MEMBERS).has(name);
     }
     default:

@@ -31,13 +31,13 @@ export function resolve(scope: Scope.Scope | null, name: string): Scope.Variable
   return null;
 }
 
-export function kindOf(variable: Scope.Variable | null, scope: Scope.Scope): Kind | null {
+export function kindOf(context: Rule.RuleContext, variable: Scope.Variable | null): Kind | null {
   const def = variable?.defs[0];
   if (def?.type !== 'Variable') return null;
   const declarator = def.node as any;
   const init = unwrap(declarator.init);
   if (init?.type !== 'CallExpression') return null;
-  const creator = importedName(scope, init.callee);
+  const creator = importedName(context.sourceCode.getScope(init.callee), init.callee);
   if (!creator) return null;
   if (creator === 'createMemo') return declarator.id.type === 'Identifier' ? 'getter' : null;
   if (declarator.id.type !== 'ArrayPattern') return null;
@@ -49,8 +49,7 @@ export function kindOf(variable: Scope.Variable | null, scope: Scope.Scope): Kin
 
 export function identifierKind(context: Rule.RuleContext, node: any): Kind | null {
   if (node?.type !== 'Identifier') return null;
-  const scope = context.sourceCode.getScope(node as Node);
-  return kindOf(resolve(scope, node.name), scope);
+  return kindOf(context, resolve(context.sourceCode.getScope(node as Node), node.name));
 }
 
 export function readCall(context: Rule.RuleContext, node: any): string | null {
