@@ -204,10 +204,15 @@ pub(crate) struct Pressed {
 impl Pressed {
     /// Reads keys from now on; false where the terminal has none.
     pub fn listen(this: &Arc<Self>) -> bool {
+        if !term::caps().keys {
+            return false;
+        }
+        // First: Ctrl+Z before it would leave the shell a terminal that does
+        // not show what is typed.
+        crate::display::guard_terminal();
         let Some(mut keys) = term::keys() else {
             return false;
         };
-        crate::display::guard_terminal();
         let this = this.clone();
         std::thread::Builder::new()
             .name("krate-keys".into())
