@@ -284,6 +284,8 @@ impl<'g> V<'g> {
             V::Bool(b) => b,
             V::Obj(_) => true,
             V::Undef => false,
+            // Neither zero nor NaN.
+            V::Num(n) => n.abs() > 0.0,
             v => v.truthy_other(),
         }
     }

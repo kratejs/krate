@@ -6,7 +6,7 @@
 use crate::builtins::{regex_exec, sub};
 use crate::object::{C, HIDDEN, IterState, Kind, Obj, W};
 use crate::rt::{Cx, FnInfo, FnKind, P, arg};
-use crate::value::{Atom, Builder, JsStr, R, Text, V};
+use crate::value::{Atom, Builder, JsStr, R, V, View};
 
 /// In `IterState::Matches`: what the iteration of `matchAll` does next.
 pub const GLOBAL: u8 = 1;
@@ -102,12 +102,12 @@ fn length<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, usize> {
 }
 
 fn last_index<'g>(cx: Cx<'g>, r: V<'g>) -> R<'g, usize> {
-    let v = cx.get_named(r, "lastIndex")?;
+    let v = cx.get_atom(r, cx.names.last_index)?;
     length(cx, v)
 }
 
 fn set_last_index<'g>(cx: Cx<'g>, r: V<'g>, at: usize) -> R<'g, ()> {
-    cx.set_named(r, "lastIndex", V::Num(at as f64))
+    cx.set_atom(r, cx.names.last_index, V::Num(at as f64))
 }
 
 /// `AdvanceStringIndex`.
@@ -309,14 +309,14 @@ fn replace_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R
 fn search_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {
     object(cx, this)?;
     let s = cx.to_js(arg(args, 0))?;
-    let before = cx.get_named(this, "lastIndex")?;
+    let before = cx.get_atom(this, cx.names.last_index)?;
     if !matches!(before, V::Num(n) if n == 0.0 && n.is_sign_positive()) {
         set_last_index(cx, this, 0)?;
     }
     let m = exec_any(cx, this, s)?;
-    let after = cx.get_named(this, "lastIndex")?;
+    let after = cx.get_atom(this, cx.names.last_index)?;
     if !after.strict_eq(before) {
-        cx.set_named(this, "lastIndex", before)?;
+        cx.set_atom(this, cx.names.last_index, before)?;
     }
     if m.nullish() {
         return Ok(V::Num(-1.0));
@@ -457,9 +457,9 @@ fn test_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g
         && !r.flags.contains(['g', 'y'])
         && is(cx.get_named(this, "exec")?, &EXEC)
     {
-        let found = match &s.text {
-            Text::Ascii(t) => r.re.find_from_ascii(t, 0).next(),
-            Text::Wide(t) => r.re.find_from_utf16(t, 0).next(),
+        let found = match s.view() {
+            View::Ascii(t) => r.re.find_from_ascii(t, 0).next(),
+            View::Wide(t) => r.re.find_from_utf16(t, 0).next(),
         };
         return Ok(V::Bool(found.is_some()));
     }

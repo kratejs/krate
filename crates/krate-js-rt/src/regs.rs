@@ -48,6 +48,22 @@ impl<'g> Out<'g> {
     }
 }
 
+/// The whole part of a number, or anything when that does not fit.
+#[inline(always)]
+pub fn cut(n: f64) -> i32 {
+    // A cast looks at the range first, in several instructions.
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{_mm_cvttsd_si32, _mm_set_sd};
+        // SAFETY: SSE2 is a part of x86-64.
+        unsafe { _mm_cvttsd_si32(_mm_set_sd(n)) }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        n as i32
+    }
+}
+
 /// Where the stack is, about.
 #[inline(always)]
 pub fn stack() -> usize {

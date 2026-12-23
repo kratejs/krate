@@ -5,6 +5,7 @@ use crate::regs::{In, Out};
 use crate::rt::{Cx, FnInfo};
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 pub use crate::slots::Slots;
@@ -40,6 +41,8 @@ pub struct Shape<'g> {
     next: RefCell<Vec<(Atom, u8, &'g Shape<'g>)>>,
     /// Whether a copy of an object may have this shape; found out when asked.
     copied: OnceCell<bool>,
+    /// What `Object.keys` gives, when that is the order of the properties.
+    listed: RefCell<Option<Option<Rc<[Atom]>>>>,
 }
 
 /// What is known about adding a property: shape and name, the epoch, and the
@@ -73,6 +76,7 @@ impl<'g> Shape<'g> {
             dict: dict.map(RefCell::new),
             next: RefCell::default(),
             copied: OnceCell::new(),
+            listed: RefCell::default(),
         }
     }
 
@@ -107,6 +111,7 @@ impl<'g> Shape<'g> {
         for p in self.props.borrow_mut().iter_mut().filter(|p| p.0 == old) {
             p.0 = new;
             changed = true;
+            self.listed.take();
         }
         if let Some(d) = &self.dict {
             let mut d = d.borrow_mut();
@@ -346,7 +351,7 @@ impl<'g> std::ops::Deref for Env<'g> {
 }
 
 pub struct Regex {
-    pub re: std::rc::Rc<regress::Regex>,
+    pub re: regress::Regex,
     pub source: String,
     pub flags: String,
 }
@@ -378,7 +383,8 @@ pub enum Kind<'g> {
     Registry(Box<crate::weak::Registry<'g>>),
     Promise(crate::promise::Promise<'g>),
     Error,
-    Regex(Box<Regex>),
+    /// Objects of one literal share it.
+    Regex(Rc<Regex>),
     Date(Cell<f64>),
     Iter(RefCell<IterState<'g>>),
     /// The target and the handler, which revoking replaces.
@@ -569,6 +575,7 @@ impl Ic {
     pub const fn new() -> Self {
         Ic(AtomicU64::new(0), AtomicU32::new(0))
     }
+    #[inline(always)]
     fn put(&self, shape: u32, info: u32, epoch: u32) {
         self.1.store(epoch, Relaxed);
         self.0.store((shape as u64) << 32 | info as u64, Relaxed);
@@ -669,7 +676,12 @@ impl<'g> crate::rt::Ctx<'g> {
     /// The method a place calls, when its cache knows it as a value.
     #[inline(always)]
     pub(crate) fn known_method(&'g self, v: In<'g>, ic: &Ic) -> Option<V<'g>> {
-        let V::Obj(o) = v.v() else { return None };
+        let o = match v.v() {
+            V::Obj(o) => o,
+            // No name of a method is one of a text's own.
+            V::Str(_) => self.proto(crate::rt::P::String),
+            _ => return None,
+        };
         let key = ic.0.load(Relaxed);
         let info = key as u32;
         if (key >> 32) as u32 != o.seen_as.get()
@@ -701,6 +713,9 @@ impl<'g> crate::rt::Ctx<'g> {
         if let V::Obj(o) = v.v()
             && let Some(info) = self.seen(o, a)
         {
+            // The place has it at hand from now on: as a rule it saw nothing
+            // yet, and another place was here before.
+            ic.put(o.seen_as.get(), info, self.epoch.get());
             return self.follow(v, o, info);
         }
         self.get_first(v, a, ic)
@@ -719,7 +734,10 @@ impl<'g> crate::rt::Ctx<'g> {
                     if (key >> 32) as u32 == o.seen_as.get() && info < OWN {
                         return Out::of(Ok(o.slot(info as usize)));
                     }
-                    if let Some(info) = self.seen(o, a) {
+                    if !self.is_of_text(x, a)
+                        && let Some(info) = self.seen(o, a)
+                    {
+                        ic.put(o.seen_as.get(), info, self.epoch.get());
                         return self.follow(v, o, info);
                     }
                     o
@@ -728,6 +746,13 @@ impl<'g> crate::rt::Ctx<'g> {
             },
         };
         Out::of(self.get_slow(v.v(), o, a, Some(ic)))
+    }
+
+    /// The length or a place of a text, which its prototype, where the caches
+    /// look, knows nothing of.
+    #[inline(always)]
+    fn is_of_text(&'g self, v: V<'g>, a: Atom) -> bool {
+        matches!(v, V::Str(_)) && (a == self.names.length || self.atom_index(a).is_some())
     }
 
     /// What the cache all places share knows about a name of this shape.
@@ -752,7 +777,9 @@ impl<'g> crate::rt::Ctx<'g> {
     /// `v.name` of a name that is only known now.
     pub fn get_atom(&'g self, v: V<'g>, a: Atom) -> R<'g> {
         let o = self.base(v, || self.atom_name(a))?;
-        if let Some(info) = self.seen(o, a) {
+        if !self.is_of_text(v, a)
+            && let Some(info) = self.seen(o, a)
+        {
             return self.follow(In::of(v), o, info).r();
         }
         self.get_slow(v, o, a, None)
@@ -880,23 +907,44 @@ impl<'g> crate::rt::Ctx<'g> {
 
     #[inline(never)]
     fn set_miss(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
-        if let V::Obj(o) = v.v() {
-            let id = o.seen_as.get();
-            // A constructor at work: a property its objects get at this point.
-            if let Some((shape, name, epoch, next)) = self.grown[Self::shared_at(id, a) & 255].get()
-                && shape == id
-                && name == a.0
-                && epoch == self.epoch.get()
-                && !o.fixed.get()
-                && !o.is_proto.get()
-            {
-                let n = next.props.borrow().len() - 1;
-                o.set_shape(next);
-                o.slots.push(n, x.v());
-                return Ok(());
-            }
+        if let V::Obj(o) = v.v()
+            && self.add_known(o, a, x.v())
+        {
+            return Ok(());
         }
         self.set_slow(v.v(), a, x.v(), Some(ic))
+    }
+
+    /// Adds a property that objects of this shape got before at this point,
+    /// as those of a constructor do.
+    #[inline(always)]
+    fn add_known(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
+        let id = o.seen_as.get();
+        if let Some((shape, name, epoch, next)) = self.grown[Self::shared_at(id, a) & 255].get()
+            && shape == id
+            && name == a.0
+            && epoch == self.epoch.get()
+            && !o.fixed.get()
+            && !o.is_proto.get()
+        {
+            let n = next.props.borrow().len() - 1;
+            o.set_shape(next);
+            o.slots.push(n, x);
+            return true;
+        }
+        false
+    }
+
+    /// Writes a property when what is remembered of the shape is enough.
+    fn set_known(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
+        if let Some(info) = self.seen(o, a)
+            && info < OWN
+            && o.shape.get().props.borrow()[info as usize].1 & W != 0
+        {
+            o.slots.set(info as usize, x);
+            return true;
+        }
+        self.add_known(o, a, x)
     }
 
     /// `add` of a property that no prototype has a say in, for `set_miss` to
@@ -1288,8 +1336,43 @@ impl<'g> crate::rt::Ctx<'g> {
         Ok(keys)
     }
 
+    /// The names `Object.keys` gives, when all objects of the shape have the
+    /// same in the order of their properties.
+    pub(crate) fn listed(&'g self, o: &'g Obj<'g>) -> Option<Rc<[Atom]>> {
+        let shape = o.shape.get();
+        if o.is_exotic() || shape.dict.is_some() {
+            return None;
+        }
+        let mut listed = shape.listed.borrow_mut();
+        let known = listed.get_or_insert_with(|| {
+            let props = shape.props.borrow();
+            let number = |p: &(Atom, u8)| !p.0.is_symbol() && self.atom_index(p.0).is_some();
+            let shown = |p: &&(Atom, u8)| p.1 & E != 0 && !p.0.is_symbol();
+            (!props.iter().any(number)).then(|| props.iter().filter(shown).map(|p| p.0).collect())
+        });
+        known.clone()
+    }
+
+    /// Whether the object itself has the property.
+    pub fn has_own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
+        if let Some(info) = self.seen(o, a) {
+            return Ok(info & (ABSENT | 7 << DEPTH) == 0);
+        }
+        if !o.is_exotic()
+            && let Some((slot, flags)) = o.shape.get().find(a)
+        {
+            let info = slot as u32 | if flags & ACC != 0 { IS_ACC } else { 0 };
+            self.remember(None, o.seen_as.get(), a, info);
+            return Ok(true);
+        }
+        Ok(self.own(o, a)?.is_some())
+    }
+
     /// The names `Object.keys` gives.
     pub fn enum_keys(&'g self, o: &'g Obj<'g>) -> R<'g, Vec<Atom>> {
+        if let Some(names) = self.listed(o) {
+            return Ok(names.to_vec());
+        }
         let mut out = Vec::new();
         for a in self.own_keys(o)? {
             if !a.is_symbol() && self.own(o, a)?.is_some_and(|p| p.flags() & E != 0) {
@@ -1563,6 +1646,23 @@ impl<'g> crate::rt::Ctx<'g> {
 
     #[inline(never)]
     fn index_other(&'g self, v: In<'g>, k: In<'g>) -> Out<'g> {
+        // A name that this shape was asked for before.
+        if let (V::Obj(o), V::Str(s)) = (v.v(), k.v()) {
+            let a = s.atom.get();
+            if a != 0
+                && a & Atom::DYNAMIC == 0
+                && let Some(info) = self.seen(o, Atom(a))
+            {
+                return self.follow(v, o, info);
+            }
+        }
+        if let (V::Str(s), V::Num(n)) = (v.v(), k.v())
+            && let i = n as usize
+            && i as f64 == n
+            && let Some(u) = s.unit(i)
+        {
+            return Out::of(Ok(self.unit_str(u)));
+        }
         Out::of(self.index_slow(v.v(), k.v()))
     }
 
@@ -1603,6 +1703,13 @@ impl<'g> crate::rt::Ctx<'g> {
 
     fn set_index_in(&'g self, v: In<'g>, k: In<'g>, x: In<'g>) -> R<'g, ()> {
         let (v, k, x) = (v.v(), k.v(), x.v());
+        // A name of an object that is used as a table.
+        if let (V::Obj(o), V::Str(s)) = (v, k) {
+            let a = s.atom.get();
+            if a != 0 && a & Atom::DYNAMIC == 0 && self.set_known(o, Atom(a), x) {
+                return Ok(());
+            }
+        }
         if let (V::Obj(o), V::Num(n)) = (v, k) {
             if let Kind::Array(_) = &o.kind
                 && n >= 0.0

@@ -197,6 +197,10 @@ pub struct Names {
     pub search: Atom,
     pub split: Atom,
     pub unscopables: Atom,
+    pub last_index: Atom,
+    pub index: Atom,
+    pub input: Atom,
+    pub groups: Atom,
 }
 
 struct Interner {
@@ -350,9 +354,9 @@ pub struct Ctx<'g> {
     units: RefCell<Vec<Option<&'g JsStr>>>,
     /// Atoms by text, without the lock of the table.
     known: RefCell<FastMap<&'static str, u32>>,
-    /// Compiled patterns by flags and source; a literal in a function makes
+    /// Compiled patterns by source, one for each set of flags; a literal in a function makes
     /// an object each time it runs.
-    pub(crate) patterns: RefCell<FastMap<String, std::rc::Rc<regress::Regex>>>,
+    pub(crate) patterns: RefCell<FastMap<String, Vec<std::rc::Rc<crate::object::Regex>>>>,
     pub exc: Cell<V<'g>>,
     /// Arrays that are being joined.
     pub(crate) joining: RefCell<Vec<&'g Obj<'g>>>,
@@ -406,6 +410,10 @@ impl<'g> Ctx<'g> {
                 search: Atom(Atom::SYMBOL | 9),
                 split: Atom(Atom::SYMBOL | 10),
                 unscopables: Atom(Atom::SYMBOL | 11),
+                last_index: a("lastIndex"),
+                index: a("index"),
+                input: a("input"),
+                groups: a("groups"),
             },
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
@@ -820,6 +828,15 @@ impl<'g> Ctx<'g> {
             return V::Str(self.unit_text(s.as_bytes()[0]));
         }
         self.text(crate::text::text(s))
+    }
+
+    /// A string of ASCII.
+    pub(crate) fn ascii(&'g self, s: &str) -> V<'g> {
+        debug_assert!(s.is_ascii());
+        match s.as_bytes() {
+            [one] => V::Str(self.unit_text(*one)),
+            _ => self.text(Text::Ascii(s.into())),
+        }
     }
 
     /// A string of code units, which need not be whole characters.

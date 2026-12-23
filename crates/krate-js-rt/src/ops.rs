@@ -2,12 +2,32 @@
 
 use crate::object::{Func, IterState, Kind, Obj, Prop};
 use crate::rt::{Ctx, Cx, P};
-use crate::regs::{In, Out};
+use crate::regs::{In, Out, cut};
 use crate::value::*;
 use std::cell::RefCell;
 
+/// `a % b`. The one of the system's library takes a hundred instructions, and
+/// most are of whole numbers.
 #[inline]
+pub fn rem(a: f64, b: f64) -> f64 {
+    let (x, y) = (cut(a), cut(b));
+    if x > 0 && y > 0 && f64::from(x) == a && f64::from(y) == b {
+        return f64::from(x as u32 % y as u32);
+    }
+    a % b
+}
+
+#[inline(always)]
 pub fn to_int32(n: f64) -> i32 {
+    let i = cut(n);
+    if f64::from(i) == n {
+        return i;
+    }
+    to_int32_slow(n)
+}
+
+#[inline(never)]
+fn to_int32_slow(n: f64) -> i32 {
     if n.abs() < 2_147_483_648.0 {
         return n as i32;
     }
@@ -15,6 +35,15 @@ pub fn to_int32(n: f64) -> i32 {
         return 0;
     }
     (n.trunc() % 4_294_967_296.0) as i64 as i32
+}
+
+fn sorted_as(o: std::cmp::Ordering, op: u8) -> bool {
+    match op {
+        0 => o.is_lt(),
+        1 => o.is_le(),
+        2 => o.is_gt(),
+        _ => o.is_ge(),
+    }
 }
 
 #[inline(always)]
@@ -340,23 +369,15 @@ impl<'g> Ctx<'g> {
     #[inline(never)]
     fn compare_slow(&'g self, a: In<'g>, b: In<'g>, op: u8) -> R<'g, bool> {
         let (a, b) = (a.v(), b.v());
+        if let (V::Str(a), V::Str(b)) = (a, b) {
+            return Ok(sorted_as(a.order(b), op));
+        }
         let num = |a: f64, b: f64| ordered(a, b, op);
         let (a, b) = (self.to_prim(a, "number")?, self.to_prim(b, "number")?);
         if let (V::Str(a), V::Str(b)) = (a, b) {
-            let o = a.order(b);
-            return Ok(match op {
-                0 => o.is_lt(),
-                1 => o.is_le(),
-                2 => o.is_gt(),
-                _ => o.is_ge(),
-            });
+            return Ok(sorted_as(a.order(b), op));
         }
-        let test = |o: std::cmp::Ordering| match op {
-            0 => o.is_lt(),
-            1 => o.is_le(),
-            2 => o.is_gt(),
-            _ => o.is_ge(),
-        };
+        let test = |o| sorted_as(o, op);
         let big = |s: &JsStr| crate::bigint::parse(&s.utf8());
         let order = match (a, b) {
             (V::Big(a), V::Big(b)) => Some(a.n.cmp(&b.n)),
@@ -454,10 +475,19 @@ impl<'g> Ctx<'g> {
 
     // Iteration.
 
+    #[inline(always)]
     pub fn iter(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
         match v {
+            V::Obj(o) if matches!(o.kind, Kind::Array(_)) => Ok(IterState::Array(o, 0, 1)),
+            v => self.iter_other(In::of(v)),
+        }
+    }
+
+    #[inline(never)]
+    fn iter_other(&'g self, v: In<'g>) -> R<'g, IterState<'g>> {
+        let v = v.v();
+        match v {
             V::Obj(o) => match &o.kind {
-                Kind::Array(_) => return Ok(IterState::Array(o, 0, 1)),
                 Kind::Map(_) => return Ok(IterState::Table(o, 0, 0, 2)),
                 Kind::Set(_) => return Ok(IterState::Table(o, 0, 0, 0)),
                 Kind::Iter(_) => return Ok(IterState::Js(o, V::Undef)),
@@ -494,11 +524,22 @@ impl<'g> Ctx<'g> {
 
     /// The next value, `Empty` at the end.
     fn step_in(&'g self, it: &mut IterState<'g>) -> Out<'g> {
+        if let IterState::Array(o, i, 1) = it
+            && let Kind::Array(a) = &o.kind
+        {
+            let at = *i;
+            *i += 1;
+            return Out::of(Ok(match a.borrow().get(at) {
+                Some(x) => x.solid(),
+                None => V::Empty,
+            }));
+        }
+        self.step_table(it)
+    }
+
+    #[inline(never)]
+    fn step_table(&'g self, it: &mut IterState<'g>) -> Out<'g> {
         let next = match it {
-            IterState::Array(o, i, 1) if let Kind::Array(a) = &o.kind => {
-                *i += 1;
-                a.borrow().get(*i - 1).map(|x| x.solid())
-            }
             IterState::Table(o, pos, last, what @ (0 | 1))
                 if let Kind::Map(m) | Kind::Set(m) = &o.kind =>
             {
@@ -581,7 +622,16 @@ impl<'g> Ctx<'g> {
     }
 
     /// Tells an iterator that nobody asks for more.
+    #[inline(always)]
     pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
+        match it {
+            IterState::Helper(_) | IterState::Js(..) => self.close_other(it),
+            _ => Ok(()),
+        }
+    }
+
+    #[inline(never)]
+    fn close_other(&'g self, it: &IterState<'g>) -> R<'g, ()> {
         match it {
             IterState::Helper(h) => return self.helper_close(h),
             IterState::Js(o, _) if let Kind::Iter(inner) = &o.kind => {
@@ -712,10 +762,16 @@ impl<'g> Ctx<'g> {
             _ => None,
         };
         while let Some(o) = at {
-            for a in self.enum_keys(o)? {
-                if !out.contains(&a) {
+            // No name is twice in one object.
+            let first = out.is_empty();
+            let mut add = |a: Atom| {
+                if first || !out.contains(&a) {
                     out.push(a);
                 }
+            };
+            match self.listed(o) {
+                Some(names) => names.iter().for_each(|a| add(*a)),
+                None => self.enum_keys(o)?.into_iter().for_each(add),
             }
             at = o.proto();
         }

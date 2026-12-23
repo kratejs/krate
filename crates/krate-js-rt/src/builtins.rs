@@ -10,6 +10,7 @@ use crate::object::{
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, Job, P, arg};
 use crate::text;
 use crate::value::*;
+use std::rc::Rc;
 use std::cell::{Cell, RefCell};
 
 pub(crate) type List = &'static [FnInfo];
@@ -638,12 +639,23 @@ pub(crate) fn sub<'g>(cx: Cx<'g>, s: &'g JsStr, from: usize, to: usize) -> V<'g>
         return V::Str(s);
     }
     match s.view() {
-        View::Ascii(t) => cx.str(&t[from..to]),
+        View::Ascii(t) => cx.ascii(&t[from..to]),
         View::Wide(t) => {
             let mut b = Builder::default();
             b.units(&t[from..to]);
             cx.text(b.finish())
         }
+    }
+}
+
+/// Whether `x` stands in `s` at `from`.
+fn stands_at(s: &JsStr, x: &JsStr, from: usize) -> bool {
+    match (s.view(), x.view()) {
+        (View::Ascii(s), View::Ascii(x)) => {
+            s.as_bytes().get(from..).is_some_and(|s| s.starts_with(x.as_bytes()))
+        }
+        (View::Wide(s), View::Wide(x)) => s.get(from..).is_some_and(|s| s.starts_with(x)),
+        _ => (0..x.len()).all(|i| s.unit(from + i).is_some_and(|u| x.unit(i) == Some(u))),
     }
 }
 
@@ -739,7 +751,7 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
     if let Some(re) = is_regex(arg(args, 0)) {
         let global = regex_flag(re, 'g');
         if global {
-            cx.set_named(V::Obj(re), "lastIndex", V::Num(0.0))?;
+            cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
         }
         while let V::Obj(m) = regex_exec(cx, re, s)? {
             let groups = cx.list(V::Obj(m))?;
@@ -770,9 +782,9 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
 }
 
 pub fn regex_advance<'g>(cx: Cx<'g>, re: &'g Obj<'g>) -> R<'g, ()> {
-    let at = cx.get_named(V::Obj(re), "lastIndex")?;
+    let at = cx.get_atom(V::Obj(re), cx.names.last_index)?;
     let at = cx.to_num(at)?;
-    cx.set_named(V::Obj(re), "lastIndex", V::Num(at + 1.0))
+    cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(at + 1.0))
 }
 
 pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
@@ -782,7 +794,7 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     let sticky = r.flags.contains('y');
     let keeps = r.flags.contains('g') || sticky;
     let from = if keeps {
-        let v = cx.get_named(V::Obj(re), "lastIndex")?;
+        let v = cx.get_atom(V::Obj(re), cx.names.last_index)?;
         cx.to_num(v)? as usize
     } else {
         0
@@ -798,20 +810,25 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     let m = m.filter(|m| !sticky || m.start() == from);
     let Some(m) = m else {
         if keeps {
-            cx.set_named(V::Obj(re), "lastIndex", V::Num(0.0))?;
+            cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
         }
         return Ok(V::Null);
     };
     if keeps {
-        cx.set_named(V::Obj(re), "lastIndex", V::Num(m.end() as f64))?;
+        cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(m.end() as f64))?;
     }
     let list = m
         .groups()
         .map(|g| g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end)))
         .collect();
     let out = cx.array(list);
-    cx.set_named(out, "index", V::Num(m.start() as f64))?;
-    cx.set_named(out, "input", V::Str(s))?;
+    let add = |a, v| {
+        if let V::Obj(out) = out {
+            cx.add(out, a, v, DEFAULT);
+        }
+    };
+    add(cx.names.index, V::Num(m.start() as f64));
+    add(cx.names.input, V::Str(s));
     let mut groups = V::Undef;
     for (name, g) in m.named_groups() {
         if groups.nullish() {
@@ -823,7 +840,7 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
             g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end)),
         )?;
     }
-    cx.set_named(out, "groups", groups)?;
+    add(cx.names.groups, groups);
     if r.flags.contains('d') {
         let pair = |g: Option<std::ops::Range<usize>>| {
             g.map_or(V::Undef, |g| {
@@ -846,27 +863,32 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
 
 impl<'g> Ctx<'g> {
     pub fn regex(&'g self, source: &str, flags: &str) -> R<'g> {
-        let key = format!("{flags}/{source}");
-        let known = self.patterns.borrow().get(&key).cloned();
-        let re = match known {
-            Some(re) => Ok(re),
-            None => regress::Regex::with_flags(source, flags)
-                .map(std::rc::Rc::new)
-                .inspect(|re| {
-                    self.patterns.borrow_mut().insert(key, re.clone());
-                }),
+        let same = |r: &&Rc<Regex>| r.flags == flags;
+        let known = {
+            let all = self.patterns.borrow();
+            all.get(source).and_then(|all| all.iter().find(same).cloned())
         };
-        match re {
-            Ok(re) => {
-                let o = self.alloc(
-                    P::RegExp,
-                    Kind::Regex(Box::new(Regex {
-                        re,
-                        source: source.into(),
-                        flags: flags.into(),
-                    })),
-                );
-                self.define(o, self.atom("lastIndex"), V::Num(0.0), W);
+        let made = match known {
+            Some(r) => Ok(r),
+            None => regress::Regex::with_flags(source, flags).map(|re| {
+                let r = Rc::new(Regex {
+                    re,
+                    source: source.into(),
+                    flags: flags.into(),
+                });
+                let mut all = self.patterns.borrow_mut();
+                // Patterns that are made from data end here.
+                if all.len() >= 512 {
+                    all.clear();
+                }
+                all.entry(source.into()).or_default().push(r.clone());
+                r
+            }),
+        };
+        match made {
+            Ok(r) => {
+                let o = self.alloc(P::RegExp, Kind::Regex(r));
+                self.define(o, self.names.last_index, V::Num(0.0), W);
                 Ok(V::Obj(o))
             }
             Err(e) => {
@@ -967,19 +989,17 @@ static STRING: List = methods! {
         boolean(search(s, x, from).is_some())
     };
     "startsWith" 1 |cx, this, args| {
-        let s = units(cx, this)?.units();
-        let x = needle(cx, arg(args, 0))?.units();
+        let (s, x) = (units(cx, this)?, needle(cx, arg(args, 0))?);
         let from = position(cx, arg(args, 1))?.unwrap_or(0);
-        boolean(s.get(from.min(s.len())..).is_some_and(|s| s.starts_with(&x)))
+        boolean(stands_at(s, x, from.min(s.len())))
     };
     "endsWith" 1 |cx, this, args| {
-        let s = units(cx, this)?.units();
-        let x = needle(cx, arg(args, 0))?.units();
+        let (s, x) = (units(cx, this)?, needle(cx, arg(args, 0))?);
         let to = match arg(args, 1) {
             V::Undef => s.len(),
             v => position(cx, v)?.unwrap_or(0).min(s.len()),
         };
-        boolean(s[..to].ends_with(&x))
+        boolean(to >= x.len() && stands_at(s, x, to - x.len()))
     };
     "slice" 2 |cx, this, args| {
         let s = units(cx, this)?;
@@ -1084,7 +1104,7 @@ static STRING: List = methods! {
         if !regex_flag(re, 'g') {
             return regex_exec(cx, re, s);
         }
-        cx.set_named(V::Obj(re), "lastIndex", V::Num(0.0))?;
+        cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
         let mut it = IterState::Matches(re, s, regexp_api::GLOBAL);
         let mut out = Vec::new();
         while let Some(m) = cx.step(&mut it)? {
@@ -1246,7 +1266,7 @@ static OBJECT: List = methods! {
     "hasOwnProperty" 1 |cx, this, args| {
         let a = cx.to_key(arg(args, 0))?;
         let o = to_object(cx, this)?;
-        boolean(cx.own(o, a)?.is_some())
+        boolean(cx.has_own(o, a)?)
     };
     "isPrototypeOf" 1 |cx, this, args| {
         let Some(v) = arg(args, 0).obj() else { return boolean(false) };
@@ -1389,7 +1409,7 @@ static OBJECT_STATIC: List = methods! {
     "hasOwn" 2 |cx, _, args| {
         let o = to_object(cx, arg(args, 0))?;
         let a = cx.to_key(arg(args, 1))?;
-        boolean(cx.own(o, a)?.is_some())
+        boolean(cx.has_own(o, a)?)
     };
     "fromEntries" 1 |cx, _, args| {
         let out = cx.object();

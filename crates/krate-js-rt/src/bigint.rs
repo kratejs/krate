@@ -39,13 +39,15 @@ pub const SHR: u8 = 9;
 pub const USHR: u8 = 10;
 pub const ADD: u8 = 11;
 
+/// Inlined where `op` is known, which leaves the one operation.
+#[inline(always)]
 fn numbers(op: u8, a: f64, b: f64) -> f64 {
     use crate::ops::{to_int32 as i, to_u32 as u};
     match op {
         SUB => a - b,
         MUL => a * b,
         DIV => a / b,
-        REM => a % b,
+        REM => crate::ops::rem(a, b),
         EXP => pow(a, b),
         OR => f64::from(i(a) | i(b)),
         XOR => f64::from(i(a) ^ i(b)),

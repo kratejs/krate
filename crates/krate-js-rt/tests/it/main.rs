@@ -405,20 +405,22 @@ fn copies_and_constructors_keep_objects_apart() {
     for _ in 0..3 {
         vm.enter(|cx| {
             let names: Vec<_> = (0..6).map(|i| cx.atom(&format!("p{i}"))).collect();
-            let ic = Ic::new();
+            // A place has one name.
+            let places: Vec<_> = names.iter().map(|_| Ic::new()).collect();
+            let ic = &places[0];
             let made: Vec<_> = (0..3)
                 .map(|k| {
                     let o = V::Obj(cx.object());
                     for (i, n) in names.iter().enumerate() {
-                        cx.set(o, *n, V::Num((k * 10 + i) as f64), &ic).ok().unwrap();
+                        cx.set(o, *n, V::Num((k * 10 + i) as f64), &places[i]).ok().unwrap();
                     }
                     o
                 })
                 .collect();
             let copy = V::Obj(cx.object());
             cx.copy_props(copy, made[1], &[]).ok().unwrap();
-            cx.set(copy, names[5], V::Num(-1.0), &ic).ok().unwrap();
-            cx.set(made[1], names[4], V::Num(-2.0), &ic).ok().unwrap();
+            cx.set_atom(copy, names[5], V::Num(-1.0)).ok().unwrap();
+            cx.set_atom(made[1], names[4], V::Num(-2.0)).ok().unwrap();
             let read = |o| -> Vec<f64> {
                 let one = |n: &_| cx.to_num(cx.get_atom(o, *n).ok().unwrap()).ok().unwrap();
                 names.iter().map(one).collect()
@@ -429,7 +431,7 @@ fn copies_and_constructors_keep_objects_apart() {
             // A closed object takes nothing new, whatever is known of its shape.
             let closed = cx.object();
             closed.fixed.set(true);
-            assert!(cx.set(V::Obj(closed), names[0], V::Null, &ic).is_err());
+            assert!(cx.set(V::Obj(closed), names[0], V::Null, ic).is_err());
             // A setter further up is asked, also when others got a property.
             static SET: FnInfo = FnInfo::new("p0", |cx, _, this, args| {
                 cx.set_named(this, "seen", args[0])?;
@@ -441,10 +443,10 @@ fn copies_and_constructors_keep_objects_apart() {
                 cx.set_proto(o, Some(proto));
                 o
             };
-            cx.set(V::Obj(child()), names[0], V::Num(1.0), &ic).ok().unwrap();
+            cx.set(V::Obj(child()), names[0], V::Num(1.0), ic).ok().unwrap();
             cx.define_acc(proto, names[0], None, Some(cx.func(&SET, &[])), 7);
             let o = child();
-            cx.set(V::Obj(o), names[0], V::Num(3.0), &ic).ok().unwrap();
+            cx.set(V::Obj(o), names[0], V::Num(3.0), ic).ok().unwrap();
             let seen = cx.get_named(V::Obj(o), "seen").ok().unwrap();
             assert!(seen.strict_eq(V::Num(3.0)));
         });
@@ -480,4 +482,100 @@ fn texts_that_grow_are_texts_like_others() {
         assert_eq!(cx.show(twice), want.repeat(2));
     });
     vm.collect();
+}
+
+#[test]
+fn text_methods_look_at_the_edges() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        fn ask<'g>(cx: Cx<'g>, s: &str, f: &str, args: &[V<'g>]) -> String {
+            cx.show(cx.call_named(cx.str(s), f, args).ok().unwrap())
+        }
+        let n = |x: f64| V::Num(x);
+        assert_eq!(ask(cx, "abc", "charCodeAt", &[n(-1.0)]), "NaN");
+        assert_eq!(ask(cx, "abc", "charCodeAt", &[n(-0.5)]), "97");
+        assert_eq!(ask(cx, "abc", "charCodeAt", &[n(f64::NAN)]), "97");
+        assert_eq!(ask(cx, "abc", "charCodeAt", &[n(3.0)]), "NaN");
+        assert_eq!(ask(cx, "abc", "charAt", &[n(-1.0)]), "");
+        assert_eq!(ask(cx, "abc", "charAt", &[n(2.9)]), "c");
+        for (s, x, at, want) in [
+            ("abc", "b", 1.0, "true"),
+            ("abc", "", 9.0, "true"),
+            ("abc", "c", 9.0, "false"),
+            ("abc", "abcd", 0.0, "false"),
+            ("\u{e9}t\u{e9}", "t", 1.0, "true"),
+            ("\u{e9}t\u{e9}", "t\u{e9}", 1.0, "true"),
+            ("abc", "\u{e9}", 0.0, "false"),
+        ] {
+            assert_eq!(ask(cx, s, "startsWith", &[cx.str(x), n(at)]), want, "{s} {x} {at}");
+        }
+        for (s, x, want) in [("abc", "bc", "true"), ("abc", "xabc", "false"), ("\u{e9}a", "a", "true"), ("a", "", "true")] {
+            assert_eq!(ask(cx, s, "endsWith", &[cx.str(x)]), want, "{s} {x}");
+        }
+    });
+}
+
+#[test]
+fn remainders_are_those_of_the_language() {
+    use krate_js_rt::ops::{rem, to_int32};
+    for (a, b, want) in [(7.0, 3.0, 1.0), (-7.0, 3.0, -1.0), (7.0, -3.0, 1.0), (7.5, 2.0, 1.5), (3e10, 7.0, 3e10 % 7.0), (5.0, 5.0, 0.0)] {
+        assert_eq!(rem(a, b), want);
+    }
+    assert!(rem(-4.0, 2.0).is_sign_negative() && rem(-0.0, 2.0).is_sign_negative());
+    assert!(rem(0.0, 2.0) == 0.0 && !rem(0.0, 2.0).is_sign_negative());
+    assert!(rem(1.0, 0.0).is_nan() && rem(f64::NAN, 1.0).is_nan());
+    assert_eq!(rem(1.0, f64::INFINITY), 1.0);
+    for (n, want) in [(1.9, 1), (-1.9, -1), (2147483648.0, i32::MIN), (4294967297.0, 1), (-2147483649.0, i32::MAX), (f64::NAN, 0), (f64::INFINITY, 0), (-0.0, 0), (1e300, 0)] {
+        assert_eq!(to_int32(n), want, "{n}");
+    }
+}
+
+#[test]
+fn writes_by_a_name_that_is_a_value() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        // The names of objects used as tables, which are read in between.
+        let keys: Vec<_> = (0..5).map(|i| cx.atom_value(cx.atom(&format!("k{i}")))).collect();
+        for round in 0..4 {
+            let o = V::Obj(cx.object());
+            for (i, k) in keys.iter().enumerate() {
+                cx.set_index(o, *k, V::Num(i as f64)).ok().unwrap();
+                assert!(cx.index(o, *k).ok().unwrap().strict_eq(V::Num(i as f64)));
+                cx.set_index(o, *k, V::Num((i + round) as f64)).ok().unwrap();
+            }
+            for (i, k) in keys.iter().enumerate() {
+                assert!(cx.index(o, *k).ok().unwrap().strict_eq(V::Num((i + round) as f64)));
+            }
+        }
+        // One that may not be written stays, and says so.
+        let o = cx.object();
+        let a = cx.atom("k0");
+        cx.define(o, a, V::Num(1.0), 2);
+        for _ in 0..3 {
+            assert!(cx.index(V::Obj(o), keys[0]).ok().unwrap().strict_eq(V::Num(1.0)));
+            assert!(cx.set_index(V::Obj(o), keys[0], V::Num(2.0)).is_err());
+        }
+    });
+}
+
+#[test]
+fn a_text_has_its_own_length_and_places() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let class = cx.get_named(V::Obj(cx.global()), "String").ok().unwrap();
+        let proto = cx.get_atom(class, cx.names.prototype).ok().unwrap();
+        let key = |name: &str| cx.atom_value(cx.atom(name));
+        let text = cx.str("abc");
+        for _ in 0..3 {
+            // What the prototype answers is remembered for it, not for texts.
+            for name in ["length", "0", "7"] {
+                cx.index(proto, key(name)).ok().unwrap();
+            }
+            for (name, want) in [("length", "3"), ("0", "a"), ("7", "undefined")] {
+                assert_eq!(cx.show(cx.index(text, key(name)).ok().unwrap()), want, "{name}");
+                let got = cx.get(text, cx.atom(name), &Ic::new()).ok().unwrap();
+                assert_eq!(cx.show(got), want, "{name}");
+            }
+        }
+    });
 }

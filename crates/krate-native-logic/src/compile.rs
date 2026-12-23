@@ -2502,7 +2502,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             B::Subtraction => format!("({x} - {y})"),
             B::Multiplication => format!("({x} * {y})"),
             B::Division => format!("({x} / {y})"),
-            B::Remainder => format!("({x} % {y})"),
+            B::Remainder => format!("krate_js_rt::ops::rem({x}, {y})"),
             B::Exponential => format!("krate_js_rt::bigint::pow({x}, {y})"),
             B::BitwiseOR => int("|"),
             B::BitwiseXOR => int("^"),
