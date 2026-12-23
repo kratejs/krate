@@ -77,6 +77,20 @@ pub(crate) fn own_component(path: &str, source: &str, tiers: &TierAnalyzer) -> O
     ))
 }
 
+/// Where a `.ts` page names a component of another module as its own, if it
+/// does: [`own_component`] cannot write TSX there.
+pub fn borrowed_component(source: &str) -> Option<usize> {
+    if !names_default(source) {
+        return None;
+    }
+    krate_frontend::with_allocator(|alloc| {
+        let ret = oxc_parser::Parser::new(alloc, source, oxc_span::SourceType::ts()).parse();
+        (!ret.diagnostics.has_errors())
+            .then(|| find(&ret.program.body, source))?
+            .map(|found| found.span.0)
+    })
+}
+
 /// Whether the text may export as default something it does not declare.
 fn names_default(source: &str) -> bool {
     source.contains("default") && (source.contains("import") || source.contains("from"))

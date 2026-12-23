@@ -501,6 +501,7 @@ impl<'a> Evaluator<'a, '_> {
             return Ok(Value::Unknown);
         }
         self.lazy.insert((self.cur, sym), None);
+        let pending = self.pending_reads;
         let result = self.eval_lazy_declarator(decl, init, sym);
         match result {
             Ok(v) => {
@@ -528,6 +529,9 @@ impl<'a> Evaluator<'a, '_> {
                 // A declaration that throws or declines resolves to unknown:
                 // the read itself must not throw on its behalf.
                 let _ = e;
+                if self.pending_reads != pending {
+                    self.pending_bindings.insert((self.cur, sym));
+                }
                 self.lazy.insert((self.cur, sym), Some(Value::Unknown));
                 Ok(Value::Unknown)
             }

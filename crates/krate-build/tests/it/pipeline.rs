@@ -1262,6 +1262,82 @@ fn async_layouts_build() {
     assert!(root.join("dist/a/b/page/index.html").is_file());
 }
 
+/// The browser gets the pictures of the icons its own code renders: not
+/// those of an async page's server components, also from a module that has
+/// both, and no icon code when it renders none.
+#[test]
+fn the_browser_gets_only_the_icons_it_renders() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("browser-icons");
+    link_runtime(&root);
+    for name in ["star", "moon", "gear", "sun", "dot", "ring", "leaf"] {
+        write(
+            &root,
+            &format!("icons/{name}.svg"),
+            &format!("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1{name}\"/></svg>"),
+        );
+    }
+    write(
+        &root,
+        "src/ui/Nav.tsx",
+        "export function Nav() { return <nav><Icon name=\"gear\" /></nav>; }\n",
+    );
+    let toggle = |icons: &str| {
+        format!(
+            "'use client';\nimport {{ useState }} from 'react';\nconst KINDS: any = {{ a: 'ring', b: 'leaf' }};\nexport function Toggle() {{ const [on, setOn] = useState(false); return <button onClick={{() => setOn(!on)}}>t{icons}</button>; }}\n"
+        )
+    };
+    write(
+        &root,
+        "src/ui/index.ts",
+        "export * from './Nav';\nexport * from './Toggle';\n",
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "import { Nav } from '../ui';\nconst icon = (name: string) => <Icon name={name} />;\nexport default async function L({ children }: any) { return <div><Icon name=\"star\" />{icon('moon')}<Nav />{children}</div>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Toggle } from '../ui';\nexport default async function P() { return <Toggle />; }\n",
+    );
+    let client = |toggle: &str| {
+        write(&root, "src/ui/Toggle.tsx", toggle);
+        let mut cfg = config(&root);
+        cfg.minify = false;
+        Builder::for_project(&root, cfg)
+            .build(&BuildOptions::default())
+            .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+        let html = read(&root, "dist/index.html");
+        for name in ["star", "moon", "gear"] {
+            assert!(html.contains(&format!("M1 1{name}")), "{name}: {html}");
+        }
+        snapshot(&root.join("dist"))
+            .into_iter()
+            .filter(|(path, _)| path.ends_with(".js"))
+            .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+            .collect::<String>()
+    };
+    let shipped = |js: &str| -> Vec<&str> {
+        ["star", "moon", "gear", "sun", "dot", "ring", "leaf"]
+            .into_iter()
+            .filter(|n| js.contains(&format!("M1 1{n}")))
+            .collect()
+    };
+    let js = client(&toggle("<Icon name={on ? 'sun' : 'dot'} />"));
+    assert_eq!(shipped(&js), ["sun", "dot"]);
+    assert!(!js.contains("iconAssets"), "{js}");
+    let js = client(&toggle("<Icon name={KINDS[on ? 'a' : 'b']} />"));
+    assert_eq!(shipped(&js), ["ring", "leaf"]);
+    let js = client(&toggle(""));
+    assert!(shipped(&js).is_empty());
+    assert!(js.contains("setOn") && !js.contains("iconTag"), "{js}");
+}
+
 /// `<Icon>` in pages a server bundle renders: per request, and async ones at
 /// build time. Their bundle has the icons the code can name, the static
 /// render's markup, and an icon that does not exist fails the build.
@@ -2269,29 +2345,37 @@ fn a_build_reports_its_phases() {
     }
     let root = project("progress");
     link_runtime(&root);
-    let done = std::sync::atomic::AtomicBool::new(false);
     let listener = krate_diag::progress::listen();
-    let seen = std::thread::scope(|s| {
-        let sampler = s.spawn(|| {
-            let mut seen = std::collections::BTreeSet::new();
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                for p in krate_diag::progress::snapshot().children {
-                    assert!(p.done <= p.total, "{p:?}");
-                    seen.insert(p.name);
+    let mut seen = std::collections::BTreeSet::new();
+    let phases = ["pages", "client bundle", "compression", "publishing"];
+    // A phase of this small site may pass between two looks at the table.
+    for _ in 0..10 {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        seen.extend(std::thread::scope(|s| {
+            let sampler = s.spawn(|| {
+                let mut seen = std::collections::BTreeSet::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for p in krate_diag::progress::snapshot().children {
+                        assert!(p.done <= p.total, "{p:?}");
+                        seen.insert(p.name);
+                    }
                 }
-            }
-            seen
-        });
-        let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
-            .0
-            .expect("config");
-        let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(report.is_ok());
-        sampler.join().unwrap()
-    });
+                seen
+            });
+            let cfg = krate_config::load_with(&root.to_string_lossy(), &Default::default())
+                .0
+                .expect("config");
+            let report = Builder::for_project(&root, cfg).build(&BuildOptions::default());
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(report.is_ok());
+            sampler.join().unwrap()
+        }));
+        if phases.iter().all(|p| seen.contains(*p)) {
+            break;
+        }
+    }
     drop(listener);
-    for phase in ["pages", "client bundle", "compression", "publishing"] {
+    for phase in phases {
         assert!(seen.contains(phase), "{phase} is not in {seen:?}");
     }
 }

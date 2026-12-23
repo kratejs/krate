@@ -582,13 +582,16 @@ async fn streams_budgets_and_restarts() {
     let r = request(Method::POST, &srv.url("/api/slow"), &[], "").await;
     assert_eq!(r.text(), "1", "the handler was not dropped");
 
-    // A host that exits is started again, with new state.
-    let pid = json(&get(&srv.url("/api/hits"), &[]).await)[1].clone();
-    let r = request(Method::DELETE, &srv.url("/api/hits"), &[], "").await;
-    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
-    let r = get(&srv.url("/api/hits"), &[]).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    assert_eq!(json(&r)[0], 1);
-    assert_ne!(json(&r)[1], pid);
+    // A host that exits is started again, with new state. The next request
+    // waits for it, also when the server has not noticed the exit yet.
+    for _ in 0..4 {
+        let pid = json(&get(&srv.url("/api/hits"), &[]).await)[1].clone();
+        let r = request(Method::DELETE, &srv.url("/api/hits"), &[], "").await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+        let r = get(&srv.url("/api/hits"), &[]).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert_eq!(json(&r)[0], 1);
+        assert_ne!(json(&r)[1], pid);
+    }
     srv.stop().await;
 }

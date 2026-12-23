@@ -52,6 +52,60 @@ pub const CLIENT_SPECIFIER: &str = "krate:client";
 /// The client helpers module: prelude.js, then the useId helpers of
 /// ids.js.
 pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.js"));
+/// Starts the string that stands for an icon in a compiled module (see
+/// [`ClientModule::icon_names`]).
+const ICON_MARKER: &str = "krate:icon/";
+
+/// Whether a string can name an icon (krate-build's icons checks it again).
+fn is_icon_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+fn icon_marker(name: &str) -> String {
+    format!("{ICON_MARKER}{name}")
+}
+
+/// `code` with a value in place of each icon it names: `value` gives its
+/// JavaScript, or None for the name itself.
+pub fn replace_icons<'c>(
+    code: &'c str,
+    mut value: impl FnMut(&str) -> Option<String>,
+) -> std::borrow::Cow<'c, str> {
+    let quoted = format!("\"{ICON_MARKER}");
+    let mut out = String::new();
+    let mut pos = 0;
+    for (start, _) in code.match_indices(&quoted) {
+        let from = start + quoted.len();
+        let Some(end) = code[from..].find('"').map(|i| from + i) else {
+            break;
+        };
+        let name = &code[from..end];
+        if !is_icon_name(name) {
+            continue;
+        }
+        out.push_str(&code[pos..start]);
+        out.push_str(&value(name).unwrap_or_else(|| format!("\"{name}\"")));
+        pos = end + 1;
+    }
+    if pos == 0 {
+        return code.into();
+    }
+    out.push_str(&code[pos..]);
+    out.into()
+}
+
+/// The helpers module with the pictures `<Icon name={computed}>` can show:
+/// `table` is a JavaScript object, by name.
+pub fn with_icon_table(prelude: &str, table: &str) -> String {
+    const EMPTY: &str = "const iconAssets = new Map();";
+    debug_assert!(prelude.contains(EMPTY));
+    let filled = format!("const iconAssets = /* @__PURE__ */ new Map(Object.entries({table}));");
+    prelude.replacen(EMPTY, &filled, 1)
+}
+
 /// The id prefix of the virtual modules that hold static inner HTML.
 pub const LAZY_HTML_PREFIX: &str = "krate:html-";
 
@@ -64,6 +118,8 @@ pub fn lazy_html_module(html: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientModule {
     pub code: String,
+    /// The icons written on an `<Icon>`: `code` has a marker for each, which
+    /// the bundler replaces ([`replace_icons`]).
     pub icon_names: BTreeSet<String>,
     /// Static inner HTML moved out of the module: the virtual module id
     /// the module imports lazily ([`LAZY_HTML_PREFIX`]) to the HTML.
@@ -740,5 +796,47 @@ export function Demo() {
             "expected bare runtime API side-effect import to be stripped, got:\n{}",
             out.code
         );
+    }
+
+    #[test]
+    fn icons_are_markers_and_only_computed_names_use_the_table() {
+        let compile = |tag: &str| {
+            let src = format!(
+                "import {{ Icon, createSignal }} from '@krate/runtime';\nexport function A(p: any) {{ const [on] = createSignal(false); return <div onClick={{p.go}}>{tag}</div>; }}"
+            );
+            super::compile_module("a.tsx", &src).expect("compile")
+        };
+        for (tag, names) in [
+            (r#"<Icon name="lucide:a" size={20} />"#, "lucide:a"),
+            (r#"<Icon name={(on() ? "b" : "c") as string} />"#, "b c"),
+            (r#"<Icon name={on() && "b"} />"#, "b"),
+            (r#"{on() ? <Icon name="b" class="x" /> : <Icon name="c" />}"#, "b c"),
+        ] {
+            let m = compile(tag);
+            let found: Vec<&str> = m.icon_names.iter().map(String::as_str).collect();
+            assert_eq!(found.join(" "), names, "{tag}");
+            assert!(m.client.contains("icon") && !m.client.contains("iconNamed"), "{tag}");
+            let filled = super::replace_icons(&m.code, |n| (n != "c").then(|| format!("[{n:?}]")));
+            assert!(!filled.contains(super::ICON_MARKER), "{filled}");
+            for name in names.split(' ') {
+                let shown = if name == "c" { "\"c\"".into() } else { format!("[{name:?}]") };
+                assert!(filled.contains(&shown), "{filled}");
+            }
+        }
+        for (tag, names) in [
+            ("<Icon name={p.icon} />", ""),
+            (r#"<Icon name="b" {...p} />"#, "b"),
+            (r#"<Icon name={p.icon || "b"} />"#, "b"),
+            (r#"{on() ? <Icon name="b" /> : <Icon name={p.icon} />}"#, "b"),
+        ] {
+            let m = compile(tag);
+            let found: Vec<&str> = m.icon_names.iter().map(String::as_str).collect();
+            assert_eq!(found.join(" "), names, "{tag}");
+            assert!(m.client.contains("iconNamed") && !m.client.contains("icon"), "{tag}");
+        }
+        let names = ["iconNamed".to_owned()].into();
+        let (prelude, _) = crate::runtime::trimmed_prelude(&names);
+        let filled = super::with_icon_table(&prelude, "{ a: 1 }");
+        assert!(filled.contains("Object.entries({ a: 1 })"));
     }
 }

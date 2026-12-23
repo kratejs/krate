@@ -10,6 +10,7 @@ pub(crate) mod array;
 pub(crate) mod collections;
 pub(crate) mod date;
 pub(crate) mod global;
+mod intl;
 pub(crate) mod json;
 pub(crate) mod math;
 pub(crate) mod object;
@@ -59,6 +60,7 @@ pub(crate) enum Category {
     RegExp,
     Function,
     Iterator,
+    Intl,
 }
 
 macro_rules! natives {
@@ -218,6 +220,11 @@ natives! {
     NumToExponential => Number, "toExponential", 1;
     NumToPrecision => Number, "toPrecision", 1;
     NumValueOf => Number, "valueOf", 0;
+    NumToLocaleString => Intl, "toLocaleString", 0;
+
+    NumberFormatCtor => Intl, "NumberFormat", 0;
+    NumberFormatGet => Intl, "get format", 0;
+    NumberFormatFormat => Intl, "", 1;
 
     MathAbs => Math, "abs", 1;
     MathCeil => Math, "ceil", 1;
@@ -345,6 +352,7 @@ impl Native {
                 | Native::MapCtor
                 | Native::SetCtor
                 | Native::RegExpCtor
+                | Native::NumberFormatCtor
                 | Native::ErrorCtor
                 | Native::TypeErrorCtor
                 | Native::RangeErrorCtor
@@ -386,6 +394,8 @@ pub(crate) fn error_ctor(kind: ErrorKind) -> Native {
 pub enum Intrinsic {
     Math,
     Json,
+    Intl,
+    NumberFormatPrototype,
     ObjectPrototype,
     ArrayPrototype,
     StringPrototype,
@@ -826,7 +836,7 @@ pub(crate) fn intrinsic_own<'a>(i: Intrinsic, key: &str) -> Lookup<'a> {
             "toExponential" => f(N::NumToExponential),
             "toPrecision" => f(N::NumToPrecision),
             "valueOf" => f(N::NumValueOf),
-            "toLocaleString" => Lookup::Decline,
+            "toLocaleString" => f(N::NumToLocaleString),
             _ => Lookup::NotOwn,
         },
         Intrinsic::BooleanPrototype => match key {
@@ -941,6 +951,15 @@ pub(crate) fn intrinsic_own<'a>(i: Intrinsic, key: &str) -> Lookup<'a> {
             "compile" => Lookup::Decline,
             _ => Lookup::NotOwn,
         },
+        Intrinsic::Intl => match key {
+            "NumberFormat" => f(N::NumberFormatCtor),
+            _ => Lookup::Decline,
+        },
+        Intrinsic::NumberFormatPrototype => match key {
+            "constructor" => f(N::NumberFormatCtor),
+            "format" => Lookup::Getter(N::NumberFormatGet),
+            _ => Lookup::Decline,
+        },
         Intrinsic::ErrorPrototype(kind) => match key {
             "constructor" => f(error_ctor(kind)),
             "name" => Lookup::Value(Value::str(kind.name())),
@@ -1020,6 +1039,7 @@ pub(crate) fn global<'a>(name: &str) -> Option<Value<'a>> {
         "Infinity" => Value::Number(f64::INFINITY),
         "Math" => Value::Intrinsic(Intrinsic::Math),
         "JSON" => Value::Intrinsic(Intrinsic::Json),
+        "Intl" => Value::Intrinsic(Intrinsic::Intl),
         "Object" => Value::Native(N::ObjectCtor),
         "Array" => Value::Native(N::ArrayCtor),
         "String" => Value::Native(N::StringCtor),
@@ -1064,7 +1084,11 @@ pub(crate) fn call<'a>(
             Native::ArrayIncludes | Native::ArrayIndexOf | Native::ArrayLastIndexOf
         ),
         Category::String => n != Native::StrConcat,
-        Category::Number | Category::Date | Category::Collection | Category::RegExp => true,
+        Category::Number
+        | Category::Date
+        | Category::Collection
+        | Category::RegExp
+        | Category::Intl => true,
         _ => false,
     };
     if examines {
@@ -1083,6 +1107,7 @@ pub(crate) fn call<'a>(
         Category::RegExp => regexp::call(ev, n, this, args),
         Category::Function => object::call_function_proto(ev, n, this, args),
         Category::Iterator => array::call_iterator(ev, n, this, args),
+        Category::Intl => intl::call(ev, n, this, args),
     }
 }
 
@@ -1093,6 +1118,7 @@ pub(crate) fn construct<'a>(ev: &mut Evaluator<'a, '_>, n: Native, args: &[Value
         Native::DateCtor => date::construct(ev, args),
         Native::MapCtor | Native::SetCtor => collections::construct(ev, n, args),
         Native::RegExpCtor => regexp::construct(ev, args),
+        Native::NumberFormatCtor => call(ev, n, &Value::Undefined, args),
         Native::ArrayCtor | Native::ObjectCtor => call(ev, n, &Value::Undefined, args),
         n if n.error_kind().is_some() => global::construct_error(ev, n, args),
         // Primitive wrapper objects are not modelled.

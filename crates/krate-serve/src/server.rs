@@ -1584,54 +1584,66 @@ async fn rust_api(
     if declares_too_much(app, ctx) {
         return too_large();
     }
-    let (host, route, params) = match app.rust.live(&ctx.path).await {
-        Ok(l) => l,
-        Err(e) if app.dev => {
-            return body::json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &serde_json::json!({ "error": e }),
-            );
+    let mut body = Body::limited(incoming, app.max_body);
+    // A host that exited a moment ago is started again: a request it has not
+    // seen goes to the next one.
+    let mut again = true;
+    loop {
+        let (host, route, params) = match app.rust.live(&ctx.path).await {
+            Ok(l) => l,
+            Err(e) if app.dev => {
+                return body::json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &serde_json::json!({ "error": e }),
+                );
+            }
+            Err(e) => {
+                krate_diag::errln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
+                return unavailable();
+            }
+        };
+        let mut b = Request::builder()
+            .method(ctx.method.clone())
+            .uri(crate::url::request_target(&ctx.path, &ctx.query));
+        for (k, v) in &ctx.headers {
+            if forwardable(k) && !crate::auth::is_internal_header(k.as_str()) {
+                b = b.header(k, v);
+            }
         }
-        Err(e) => {
-            krate_diag::errln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
-            return unavailable();
-        }
-    };
-    let mut b = Request::builder()
-        .method(ctx.method.clone())
-        .uri(crate::url::request_target(&ctx.path, &ctx.query));
-    for (k, v) in &ctx.headers {
-        if forwardable(k) && !crate::auth::is_internal_header(k.as_str()) {
-            b = b.header(k, v);
-        }
-    }
-    b = b
-        .header(SECRET_HEADER, app.rust.secret())
-        .header(ROUTE_HEADER, route.id)
-        .header(PARAMS_HEADER, params_header(&params));
-    let Ok(req) = b.body(Body::limited(incoming, app.max_body)) else {
-        return body::status(StatusCode::BAD_REQUEST);
-    };
-    // Dropping the call closes the connection, which drops the handler.
-    let budget = route
-        .spec
-        .max_duration
-        .map_or_else(api_timeout, Duration::from_secs);
-    match tokio::time::timeout(budget, host.send(req)).await {
-        Err(_) => over_budget(ctx, budget),
-        Ok(Ok(res)) => {
-            let (parts, b) = res.into_parts();
-            hyper::Response::from_parts(parts, Body::incoming(b))
-        }
-        Ok(Err(SendError::TooLarge)) => too_large(),
-        Ok(Err(SendError::Failed(e))) => {
-            krate_diag::errln!(
-                "  [krate] {} {}: the Rust API host failed: {e}",
-                ctx.method,
-                ctx.path
-            );
-            unavailable()
-        }
+        b = b
+            .header(SECRET_HEADER, app.rust.secret())
+            .header(ROUTE_HEADER, route.id)
+            .header(PARAMS_HEADER, params_header(&params));
+        let Ok(req) = b.body(body) else {
+            return body::status(StatusCode::BAD_REQUEST);
+        };
+        // Dropping the call closes the connection, which drops the handler.
+        let budget = route
+            .spec
+            .max_duration
+            .map_or_else(api_timeout, Duration::from_secs);
+        let e = match tokio::time::timeout(budget, host.send(req)).await {
+            Err(_) => return over_budget(ctx, budget),
+            Ok(Ok(res)) => {
+                let (parts, b) = res.into_parts();
+                return hyper::Response::from_parts(parts, Body::incoming(b));
+            }
+            Ok(Err(SendError::TooLarge)) => return too_large(),
+            Ok(Err(SendError::Unsent(req, e))) => {
+                if std::mem::take(&mut again) && app.rust.gone(&host).await {
+                    body = req.into_body();
+                    continue;
+                }
+                e
+            }
+            Ok(Err(SendError::Failed(e))) => e,
+        };
+        krate_diag::errln!(
+            "  [krate] {} {}: the Rust API host failed: {e}",
+            ctx.method,
+            ctx.path
+        );
+        return unavailable();
     }
 }
 

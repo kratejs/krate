@@ -152,8 +152,13 @@ impl<'a> Lower<'a, '_> {
         // A list row's root: its key is the row's key (the list's), not a
         // remount trigger. Only this element sees the flag.
         let row_root = std::mem::take(&mut self.list_row_root);
-        let tag = self.tag(&el.opening_element.name);
-        let attrs = el.opening_element.attributes.take_in(&self.g);
+        let mut attrs = el.opening_element.attributes.take_in(&self.g);
+        let tag = if self.is_icon(&el.opening_element.name) {
+            let written = self.mark_icon_attrs(&mut attrs);
+            Tag::Component(self.icon_helper(written))
+        } else {
+            self.tag(&el.opening_element.name)
+        };
         let children = el.children.take_in(&self.g);
         let mut key = None;
         let out = match tag {
@@ -210,16 +215,6 @@ impl<'a> Lower<'a, '_> {
                     }
                     _ => None,
                 };
-                if matches!(api, Some(super::api::ImportKind::Api(Api::Icon))) {
-                    for attr in &attrs {
-                        if let JSXAttributeItem::Attribute(a) = attr
-                            && Self::attr_name(&a.name) == "name"
-                            && let Some(expr) = self.attr_expr(a.value.as_ref())
-                        {
-                            self.collect_icons(&expr);
-                        }
-                    }
-                }
                 let code = matches!(api, Some(super::api::ImportKind::Api(Api::SyntaxHighlight)));
                 let renderer = match &el.opening_element.name {
                     JSXElementName::IdentifierReference(id) => {
@@ -891,23 +886,68 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    fn collect_icons(&mut self, expr: &Expression<'a>) {
-        match expr.without_parentheses() {
-            Expression::StringLiteral(s) => {
-                if let Some(name) = s.value.as_str() {
-                    self.icon_names.insert(name.to_owned());
-                }
+    /// Whether a tag is `Icon` from @krate/runtime.
+    fn is_icon(&self, name: &JSXElementName<'a>) -> bool {
+        matches!(name, JSXElementName::IdentifierReference(id) if matches!(
+            self.symbol_of(id).and_then(|sym| self.imports.kind(sym)),
+            Some(super::api::ImportKind::Api(Api::Icon))
+        ))
+    }
+
+    /// The helper of an `<Icon>`: the one with the table of names, unless
+    /// every name it can have is written on it.
+    fn icon_helper(&mut self, written: bool) -> Expression<'a> {
+        self.cl(if written { "icon" } else { "iconNamed" })
+    }
+
+    /// Marks the icon names in an expression for the bundler, which puts
+    /// the pictures there ([`super::icon_marker`]). Returns whether the
+    /// expression has no other name.
+    fn mark_icons(&mut self, expr: &mut Expression<'a>) -> bool {
+        let expr = expr.get_inner_expression_mut();
+        if let Expression::StringLiteral(s) = expr {
+            let name = s.value.as_str().filter(|n| super::is_icon_name(n));
+            if let Some(name) = name.map(str::to_owned) {
+                *expr = self.g.str(&super::icon_marker(&name));
+                self.icon_names.insert(name);
             }
+            return true;
+        }
+        match expr {
             Expression::ConditionalExpression(c) => {
-                self.collect_icons(&c.consequent);
-                self.collect_icons(&c.alternate);
+                let a = self.mark_icons(&mut c.consequent);
+                self.mark_icons(&mut c.alternate) && a
             }
             Expression::LogicalExpression(l) => {
-                self.collect_icons(&l.left);
-                self.collect_icons(&l.right);
+                // What `a && b` gives for a falsy `a` names no icon.
+                let a = self.mark_icons(&mut l.left) || l.operator.is_and();
+                self.mark_icons(&mut l.right) && a
             }
-            _ => {}
+            Expression::NullLiteral(_) | Expression::BooleanLiteral(_) => true,
+            Expression::Identifier(id) => id.name == "undefined",
+            _ => false,
         }
+    }
+
+    /// [`Self::mark_icons`] for the attributes of an `<Icon>`.
+    fn mark_icon_attrs(&mut self, attrs: &mut [JSXAttributeItem<'a>]) -> bool {
+        let mut written = true;
+        for item in attrs {
+            match item {
+                JSXAttributeItem::SpreadAttribute(_) => written = false,
+                JSXAttributeItem::Attribute(a) if Self::attr_name(&a.name) == "name" => {
+                    let Some(mut name) = self.attr_expr(a.value.as_ref()) else {
+                        continue;
+                    };
+                    written &= self.mark_icons(&mut name);
+                    a.value = Some(JSXAttributeValue::ExpressionContainer(
+                        self.g.boxed(JSXExpressionContainer::new(SPAN, name.into(), &self.g)),
+                    ));
+                }
+                JSXAttributeItem::Attribute(_) => {}
+            }
+        }
+        written
     }
 
     /// Props of a component element; returns them and the `key`.
@@ -1701,17 +1741,12 @@ impl<'a> Lower<'a, '_> {
                 }
             }
         }
-        let is_icon = match &els[0].opening_element.name {
-            JSXElementName::IdentifierReference(id) => matches!(
-                self.symbol_of(id).and_then(|sym| self.imports.kind(sym)),
-                Some(super::api::ImportKind::Api(Api::Icon))
-            ),
-            _ => false,
-        };
+        let is_icon = self.is_icon(&els[0].opening_element.name);
+        let mut written = true;
         let tests: Vec<Expression<'a>> = tests.iter().map(|t| self.clone_expr(t)).collect();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
         for name in &names {
-            let values: Vec<Expression<'a>> = els
+            let mut values: Vec<Expression<'a>> = els
                 .iter()
                 .map(|e| {
                     for a in &e.opening_element.attributes {
@@ -1754,8 +1789,8 @@ impl<'a> Lower<'a, '_> {
                 })
                 .collect();
             if is_icon && name == "name" {
-                for v in &values {
-                    self.collect_icons(v);
+                for v in &mut values {
+                    written &= self.mark_icons(v);
                 }
             }
             let v = self.pick(&tests, values);
@@ -1794,6 +1829,7 @@ impl<'a> Lower<'a, '_> {
             props.push(self.g.getter("children", acc));
         }
         let callee = match &els[0].opening_element.name {
+            _ if is_icon => self.icon_helper(written),
             JSXElementName::IdentifierReference(r) => {
                 let e = Expression::Identifier(
                     self.g

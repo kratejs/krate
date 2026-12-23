@@ -19,7 +19,7 @@ fn require_object<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, Obj<'a
 }
 
 /// Own enumerable string keys of ToObject(v).
-fn enumerable_keys<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, Vec<JsStr<'a>>> {
+pub(super) fn enumerable_keys<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, Vec<JsStr<'a>>> {
     match v {
         Value::Object(o) => ev.own_keys(o, true),
         Value::String(s) => Ok((0..utf16_len(s)).map(|i| ev.alloc_usize(i)).collect()),
@@ -110,6 +110,7 @@ pub(crate) fn to_string_tag<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<
             ObjectKind::Error => "Error",
             ObjectKind::Date(_) => "Date",
             ObjectKind::RegExp(_) => "RegExp",
+            ObjectKind::NumberFormat(_) => "Intl.NumberFormat",
             ObjectKind::Map(_) => "Map",
             ObjectKind::Set(_) => "Set",
             ObjectKind::Iterator(s) => match s {

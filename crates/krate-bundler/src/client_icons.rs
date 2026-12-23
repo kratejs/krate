@@ -1,0 +1,199 @@
+//! `<Icon>` in the browser's code. The pages have their icons in the HTML;
+//! the browser needs the pictures only of the tags it can render itself.
+//!
+//! A name written on a tag is compiled to a marker, which [`ClientIcons::apply`]
+//! replaces with the picture: it is in the module that shows it, and is
+//! left out of the bundle with it. Any other tag looks its name up in a
+//! table ([`ClientIcons::table`]) of the icons the browser's modules can
+//! name: those the pages rendered with their tags, and the strings they
+//! write where a name is read from.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::app::{CompiledPage, PageHooks, ships_entry};
+use crate::client::{ClientCompiler, CompiledModule};
+use crate::tiers::TierAnalyzer;
+
+/// The helper of a tag whose name is computed.
+const NAMED: &str = "iconNamed";
+
+#[derive(Debug, Default)]
+pub(crate) struct ClientIcons {
+    /// The pictures written on tags, as JavaScript.
+    written: BTreeMap<String, String>,
+    /// The pictures of computed names, as a JavaScript object.
+    pub table: Option<String>,
+}
+
+impl ClientIcons {
+    pub fn collect(
+        compiled: &[CompiledPage],
+        modules: &BTreeMap<String, Arc<CompiledModule>>,
+        tiers: &TierAnalyzer,
+        compiler: &ClientCompiler,
+        hooks: &dyn PageHooks,
+    ) -> Self {
+        let js = |name: &str| hooks.client_icon(name).map(|icon| icon.to_string());
+        let written = modules
+            .values()
+            .flat_map(|m| &m.client.icon_names)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|name| Some((name.clone(), js(name)?)))
+            .collect();
+        let named = |m: &CompiledModule| m.client.client.contains(NAMED);
+        let mut table = None;
+        if modules.values().any(|m| named(m)) {
+            let reached = reached(compiled, tiers, compiler);
+            if reached
+                .iter()
+                .any(|p| modules.get(p).is_some_and(|m| named(m)))
+            {
+                let sources: Vec<(String, String)> = reached
+                    .iter()
+                    .filter_map(|p| Some((p.clone(), source_of(compiled, p, compiler)?)))
+                    .collect();
+                let mut names = crate::server_icons::possible_names(&sources);
+                names.extend(
+                    compiled
+                        .iter()
+                        .flat_map(|c| &c.rendered_icons)
+                        // Another module's tags have their pictures.
+                        .filter(|(module, _)| {
+                            reached.contains(module)
+                                && modules.get(module).is_some_and(|m| named(m))
+                        })
+                        .map(|(_, name)| name.clone()),
+                );
+                let entries: Vec<String> = names
+                    .iter()
+                    .filter_map(|n| Some(format!("{}: {}", serde_json::json!(n), js(n)?)))
+                    .collect();
+                table = (!entries.is_empty()).then(|| format!("{{ {} }}", entries.join(", ")));
+            }
+        }
+        ClientIcons { written, table }
+    }
+
+    /// The code of a client module with the pictures of its tags. One that
+    /// several tags show is a constant, on the first line so that the others
+    /// keep their numbers.
+    pub fn apply<'c>(&self, code: &'c str) -> Cow<'c, str> {
+        let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+        krate_renderer::client::replace_icons(code, |name| {
+            *uses.entry(name.to_owned()).or_default() += 1;
+            None
+        });
+        if uses.is_empty() {
+            return Cow::Borrowed(code);
+        }
+        let mut shared = String::new();
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        for (name, _) in uses.iter().filter(|(_, n)| **n > 1) {
+            if let Some(js) = self.written.get(name) {
+                let id = format!("$krateIcon{}", names.len());
+                shared.push_str(&format!("const {id} = {js}; "));
+                names.insert(name.clone(), id);
+            }
+        }
+        let out = krate_renderer::client::replace_icons(code, |name| {
+            names.get(name).or_else(|| self.written.get(name)).cloned()
+        });
+        Cow::Owned(shared + &out)
+    }
+
+    /// The pictures, for cache keys of what is built with them.
+    pub fn key(&self) -> String {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        for (name, js) in &self.written {
+            h.update(format!("{name}\0{js}\0"));
+        }
+        format!("{:x}", h.finalize())
+    }
+}
+
+/// The modules the entries of the pages import: of an async page, its Krate
+/// islands and not its server components.
+fn reached(
+    compiled: &[CompiledPage],
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+) -> BTreeSet<String> {
+    let mut queue: Vec<String> = Vec::new();
+    for c in compiled.iter().filter(|c| ships_entry(c)) {
+        if c.server_only {
+            for island in c.server_islands.iter().flat_map(|a| &a.islands) {
+                let path = crate::server_islands::island_module_path(island);
+                for specifier in imports_of(&path, &island.source) {
+                    // The component itself is imported by its path.
+                    if std::path::Path::new(&specifier).is_absolute() {
+                        queue.push(specifier);
+                    } else {
+                        queue.extend(tiers.resolve(&island.module, &specifier));
+                    }
+                }
+                queue.push(path);
+            }
+        } else {
+            let entry = c.page.layouts.iter().chain([&c.page.source]);
+            queue.extend(entry.map(|p| p.to_string_lossy().into_owned()));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(path) = queue.pop() {
+        if crate::server_icons::is_scanned(&path, compiler) && seen.insert(path.clone()) {
+            queue.extend(tiers.import_targets(&path));
+        }
+    }
+    seen
+}
+
+/// What an island's module imports.
+fn imports_of(path: &str, source: &str) -> Vec<String> {
+    krate_frontend::with_allocator(|alloc| {
+        let st = crate::islands::source_type(path);
+        let program = oxc_parser::Parser::new(alloc, source, st).parse().program;
+        krate_frontend::graph::module_info(&program, source, path)
+            .imports
+            .into_iter()
+            .filter(|r| !r.type_only && !r.elided)
+            .map(|r| r.specifier)
+            .collect()
+    })
+}
+
+/// The source of a module, also of an island's, which is no file.
+fn source_of(compiled: &[CompiledPage], path: &str, compiler: &ClientCompiler) -> Option<String> {
+    if !path.contains("__krate_island__") {
+        return compiler.read(path).ok();
+    }
+    compiled
+        .iter()
+        .flat_map(|c| c.server_islands.iter().flat_map(|a| &a.islands))
+        .find(|i| crate::server_islands::island_module_path(i) == path)
+        .map(|i| i.source.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_icon_of_several_tags_is_one_constant() {
+        let icons = ClientIcons {
+            written: [("a", "[1]"), ("b", "[2]")]
+                .map(|(n, js)| (n.to_owned(), js.to_owned()))
+                .into(),
+            table: None,
+        };
+        let code = r#"f("krate:icon/a", "krate:icon/b", "krate:icon/a", "krate:icon/gone");"#;
+        assert_eq!(
+            icons.apply(code),
+            r#"const $krateIcon0 = [1]; f($krateIcon0, [2], $krateIcon0, "gone");"#
+        );
+        assert!(matches!(icons.apply("f()"), Cow::Borrowed(_)));
+    }
+}

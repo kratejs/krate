@@ -129,6 +129,10 @@ pub struct Evaluator<'a, 's> {
     pub(crate) env_reads: std::collections::BTreeSet<(ModuleId, u32)>,
     /// `process.env.X` and `import.meta.env.X` are undefined.
     pub(crate) no_env: bool,
+    /// How often code read data that is still loading ([`Self::read_pending`]).
+    pub(crate) pending_reads: u32,
+    /// Bindings that are unknown only because such data is.
+    pub(crate) pending_bindings: FxHashSet<(ModuleId, SymbolId)>,
 }
 
 /// One module of the realm.
@@ -173,6 +177,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             pure_callees: FxHashSet::default(),
             env_reads: Default::default(),
             no_env: false,
+            pending_reads: 0,
+            pending_bindings: FxHashSet::default(),
         };
         ev.add_module(semantic);
         ev
@@ -603,6 +609,18 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// module, and the offset in it.
     pub fn env_reads(&self) -> impl Iterator<Item = (ModuleId, u32)> + '_ {
         self.env_reads.iter().copied()
+    }
+
+    /// A host function gave `undefined` for data that is still loading. A
+    /// declaration that throws on it is unknown, and does not end the render:
+    /// compiled code reads it only where it is shown.
+    pub fn read_pending(&mut self) {
+        self.pending_reads += 1;
+    }
+
+    /// Whether a binding is unknown only because its data is still loading.
+    pub fn is_pending(&self, module: ModuleId, symbol: SymbolId) -> bool {
+        self.pending_bindings.contains(&(module, symbol))
     }
 
     pub(crate) fn decline(&self, reason: &'static str) -> Abort<'a> {

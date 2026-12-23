@@ -212,7 +212,7 @@ fn ser_object<'a>(
             let message = get(ev, v, "message").map_or_else(poison, |x| ser(ev, &x, stack));
             json!({ "t": "error", "name": name, "message": message })
         }
-        ObjectClass::Iterator => {
+        ObjectClass::Iterator | ObjectClass::NumberFormat => {
             match ev.call_value(&Value::Native(Native::ObjProtoToString), v.clone(), &[]) {
                 Outcome::Value(Value::String(s)) => json!({ "t": "other", "tag": s.as_str() }),
                 _ => poison(),

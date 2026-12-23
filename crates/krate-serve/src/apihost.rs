@@ -174,6 +174,17 @@ impl<T: Send + Sync + 'static> Process<T> {
         }
     }
 
+    /// Waits for the end of a host that takes no connections any more: it
+    /// exited a moment ago, which its supervisor may not know yet. False
+    /// when it is still the one that should answer.
+    pub async fn gone(&self, host: &Arc<Endpoint<T>>) -> bool {
+        let mut rx = self.0.shared.subscribe();
+        let other = rx.wait_for(|s| !matches!(&s.state, State::Ready(e) if Arc::ptr_eq(e, host)));
+        tokio::time::timeout(Duration::from_secs(3), other)
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+
     /// Starts a host and lets it take over from the one that runs, which
     /// keeps serving when the new one does not start.
     pub async fn swap(&self, prepare: Prepare<T>) -> Result<Arc<Endpoint<T>>, String> {
@@ -576,7 +587,10 @@ impl<T: Send + Sync + 'static> Endpoint<T> {
             let (mut conn, kept) = match idle {
                 Some(c) if c.is_ready() => (c, true),
                 Some(_) => continue,
-                None => (connect(&self.addr).await.map_err(SendError::Failed)?, false),
+                None => match connect(&self.addr).await {
+                    Ok(c) => (c, false),
+                    Err(e) => return Err(SendError::Unsent(Box::new(req), e)),
+                },
             };
             match conn.try_send_request(req).await {
                 Ok(res) => {
@@ -601,10 +615,11 @@ impl<T: Send + Sync + 'static> Endpoint<T> {
     }
 }
 
-#[derive(Debug)]
 pub(crate) enum SendError {
     /// The client sent more than `server.maxBodySize`.
     TooLarge,
+    /// The host takes no connections. It has seen nothing of the request.
+    Unsent(Box<Request<Body>>, String),
     Failed(String),
 }
 

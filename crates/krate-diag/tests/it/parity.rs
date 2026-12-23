@@ -34,8 +34,8 @@ fn b64(s: &str) -> Vec<u8> {
 }
 
 /// Codes with the meaning they had and a longer explanation. KR8011 is also
-/// reported for attributes.
-const REWORDED: &[&str] = &["KR8011"];
+/// reported for attributes, and KR8358 no longer for en-US numbers.
+const REWORDED: &[&str] = &["KR8011", "KR8358"];
 
 #[test]
 fn registry_matches_go() {

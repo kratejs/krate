@@ -2429,6 +2429,7 @@ pub struct KrateTransform {
     pub compiler: Arc<ClientCompiler>,
     /// The app's short scope class names.
     pub(crate) names: Arc<crate::scope_names::ScopeNames>,
+    pub(crate) icons: Arc<crate::client_icons::ClientIcons>,
 }
 
 impl SourceTransform for KrateTransform {
@@ -2479,7 +2480,8 @@ impl SourceTransform for KrateTransform {
                 .cloned()
                 .collect()));
         }
-        Some(Ok(self.names.apply(&m.client.code).into_owned()))
+        let code = self.names.apply(&m.client.code);
+        Some(Ok(self.icons.apply(&code).into_owned()))
     }
 }
 

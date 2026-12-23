@@ -13,7 +13,7 @@ use std::time::Duration;
 use hyper::header::{self, HeaderValue};
 use hyper::{Request, StatusCode};
 
-use crate::apihost::{Addr, Launch, Process, Ready, free_port, hop_by_hop};
+use crate::apihost::{Addr, Launch, Process, Ready, SendError, free_port, hop_by_hop};
 use crate::body::{self, Body, Response};
 use crate::site::HostOutput;
 
@@ -229,28 +229,39 @@ impl GoHost {
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             r
         };
-        let host = match self.process.wait().await {
-            Ok(h) => h,
-            Err(e) => return fail(e),
-        };
-        let mut b = Request::builder()
-            .method(method.clone())
-            .uri(path_and_query);
-        for (k, v) in headers {
-            if !hop_by_hop(k.as_str()) && !crate::auth::is_internal_header(k.as_str()) {
-                b = b.header(k, v);
+        let (mut body, mut again) = (body, true);
+        loop {
+            let host = match self.process.wait().await {
+                Ok(h) => h,
+                Err(e) => return fail(e),
+            };
+            let mut b = Request::builder()
+                .method(method.clone())
+                .uri(path_and_query);
+            for (k, v) in headers {
+                if !hop_by_hop(k.as_str()) && !crate::auth::is_internal_header(k.as_str()) {
+                    b = b.header(k, v);
+                }
             }
-        }
-        let req = match b.body(body) {
-            Ok(r) => r,
-            Err(e) => return fail(e.to_string()),
-        };
-        match host.send(req).await {
-            Ok(res) => {
-                let (parts, b) = res.into_parts();
-                hyper::Response::from_parts(parts, Body::incoming(b))
+            let req = match b.body(body) {
+                Ok(r) => r,
+                Err(e) => return fail(e.to_string()),
+            };
+            match host.send(req).await {
+                Ok(res) => {
+                    let (parts, b) = res.into_parts();
+                    return hyper::Response::from_parts(parts, Body::incoming(b));
+                }
+                // It exited a moment ago and has not seen the request.
+                Err(SendError::Unsent(req, e)) => {
+                    if !std::mem::take(&mut again) || !self.process.gone(&host).await {
+                        return fail(e);
+                    }
+                    body = req.into_body();
+                }
+                Err(SendError::TooLarge) => return fail("the body is too large".into()),
+                Err(SendError::Failed(e)) => return fail(e),
             }
-            Err(e) => fail(format!("{e:?}")),
         }
     }
 }

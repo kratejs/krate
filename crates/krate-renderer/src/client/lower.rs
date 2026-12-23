@@ -2068,7 +2068,7 @@ impl<'a> Lower<'a, '_> {
             Api::Image => self.cl("image"),
             Api::CssScope => self.cl("cssScope"),
             Api::Slot => self.cl("Slot"),
-            Api::Icon => self.cl("icon"),
+            Api::Icon => self.cl("iconNamed"),
             Api::SyntaxHighlight => self.cl("syntaxHighlight"),
             Api::Children => self.cl("Children"),
             Api::CloneElement => self.cl("cloneElement"),
