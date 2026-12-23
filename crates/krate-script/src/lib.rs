@@ -463,6 +463,10 @@ fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
     ctx.eval_with_options(prelude_source(), options)
 }
 
+/// How large the heap is when the engine collects garbage first. The platform
+/// layer takes 1.3 MB of it. Later collections come at 1.5 times what is left.
+const FIRST_COLLECTION: usize = 3 << 20;
+
 impl Script {
     /// Creates the engine for `doc` and installs the platform layer. The
     /// document's own scripts start with `run`.
@@ -479,6 +483,8 @@ impl Script {
         traverse: Option<usize>,
     ) -> Result<Script, String> {
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        // Nothing of the platform layer is garbage: no collection while it starts.
+        runtime.set_gc_threshold(usize::MAX);
         runtime.set_max_stack_size(4 * 1024 * 1024);
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
         let url = doc.inner().base_url().to_string();
@@ -626,6 +632,9 @@ impl Script {
             Some(Ok(())) => {}
             Some(Err(e)) => return Err(e),
             None => return Err("no script context".to_string()),
+        }
+        if let Some(runtime) = &script.runtime {
+            runtime.set_gc_threshold(FIRST_COLLECTION);
         }
         if let Some((x, y)) = restore {
             if !script.sh.scroll_manual.get() {

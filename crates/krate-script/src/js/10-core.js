@@ -651,9 +651,12 @@ class AbortController {
 
 // Event handler attributes: `el.onclick = fn`.
 const kOn = Symbol('on');
-function defineHandlers(proto, names) {
-  for (const name of names) {
-    Object.defineProperty(proto, `on${name}`, {
+// The window, the document and the elements share the accessors of a name.
+const handlerProps = new Map();
+function handlerProp(name) {
+  let prop = handlerProps.get(name);
+  if (prop === undefined) {
+    prop = {
       get() {
         const on = this[kOn];
         const fn = on !== undefined ? on[name] : undefined;
@@ -668,8 +671,13 @@ function defineHandlers(proto, names) {
       },
       enumerable: true,
       configurable: true,
-    });
+    };
+    handlerProps.set(name, prop);
   }
+  return prop;
+}
+function defineHandlers(proto, names) {
+  for (const name of names) Object.defineProperty(proto, `on${name}`, handlerProp(name));
 }
 const HANDLER_NAMES = (
   'abort blur cancel change click close contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop ' +
