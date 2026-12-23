@@ -129,6 +129,23 @@ import krate from "@krate/eslint-plugin";
 export default [krate.configs.recommended];
 ```
 
+ESLint reads only JavaScript files by itself. For TypeScript, add
+[typescript-eslint](https://typescript-eslint.io) (`npm install -D typescript-eslint`):
+
+```js
+// eslint.config.js
+import krate from "@krate/eslint-plugin";
+import tseslint from "typescript-eslint";
+
+export default [
+  {
+    files: ["**/*.{ts,tsx}"],
+    languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true } } },
+  },
+  krate.configs.recommended,
+];
+```
+
 | Rule | Reports |
 |---|---|
 | `@krate/call-signals` | `count + 1` where `count` is a signal, memo or resource. `--fix` writes `count()` |
@@ -158,7 +175,7 @@ test("shows the title", async ({ page }) => {
 
 Run it with `npx playwright test`. `baseURL` is set, so `page.goto("/")` opens the
 app. It is built once per run, and each worker gets its own server. In
-`--ui` mode the app is built once per session, so restart it after a change.
+`--ui` mode each worker builds the app itself, so a run has your last change.
 
 Set options in `playwright.config.ts`:
 
@@ -177,6 +194,9 @@ export default defineConfig<object, { krateOptions: KrateAppOptions }>({
 | `dir` | The app's folder (default: where Playwright runs) |
 | `build` | `false` serves the existing `dist` |
 | `env` | Extra environment variables for the build and the server |
+
+Projects that need a different `env` at build time need a `dir` of their own: two
+builds of one folder replace each other.
 
 The `krate` fixture has the server's `url`, and `output()` returns what it logged.
 
