@@ -61,6 +61,9 @@ pub fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+/// How long to wait for what has to happen. Only a broken server takes it.
+pub const WAIT: Duration = Duration::from_secs(120);
+
 pub struct Dev {
     pub addr: SocketAddr,
     pub root: PathBuf,
@@ -93,7 +96,7 @@ impl Dev {
         let task = tokio::spawn(krate_dev::run(opts, async move {
             let _ = stop_rx.await;
         }));
-        let (addr, site) = tokio::time::timeout(Duration::from_secs(120), ready_rx)
+        let (addr, site) = tokio::time::timeout(WAIT * 3, ready_rx)
             .await
             .expect("the dev server started")
             .expect("the dev server started");
@@ -123,12 +126,86 @@ impl Dev {
         self.state().await["builds"].as_u64().unwrap()
     }
 
+    /// Waits until no page builds, or will because of an edit.
+    pub async fn idle(&self) -> serde_json::Value {
+        let mut st = self.state().await;
+        assert!(
+            eventually(WAIT, async || {
+                st = self.state().await;
+                st["busy"] == 0
+            })
+            .await,
+            "pages still build: {st}"
+        );
+        st
+    }
+
+    /// Waits until the server has handled every change made so far, and
+    /// built what they ask for. The watcher tells of changes in their order:
+    /// once it tells of a file written now, no earlier one is outstanding,
+    /// which on macOS include the files written before the server started.
+    pub async fn settle(&self) -> serde_json::Value {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = format!("src/settle-{n}.txt");
+        std::fs::write(self.root.join(&file), "").unwrap();
+        assert!(
+            eventually(WAIT, async || {
+                let changed = self.state().await["changed"].clone();
+                changed.as_array().unwrap().iter().any(|f| *f == *file)
+            })
+            .await,
+            "the watcher did not tell of {file}"
+        );
+        self.idle().await
+    }
+
+    /// How often the log says that this page was built.
+    pub async fn built(&self, path: &str) -> usize {
+        // The log leaves the last slash out.
+        let page = match path.trim_end_matches('/') {
+            "" => "/",
+            p => p,
+        };
+        self.logged(&format!("\"built {page} (")).await
+    }
+
+    /// How often the dev server's log has this.
+    pub async fn logged(&self, text: &str) -> usize {
+        let logs = self.get("/__krate/dev/logs?since=0").await.body;
+        logs.matches(text).count()
+    }
+
+    /// The events a tab got until now: the server sends it one more, which
+    /// comes after them.
+    pub async fn events(&self, tab: &mut Stream) -> Vec<Event> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let last = serde_json::json!({ "end": n });
+        let hub = &self.site.inner().hub;
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            // A tab with too many events waiting is not sent this one.
+            hub.send(krate_dev::hub::Kind::BuildStart, last.clone(), |_| true);
+            while let Some(e) = tab.next(Duration::from_secs(1)).await {
+                if e.data == last {
+                    return seen;
+                }
+                if e.data.get("end").is_none() {
+                    seen.push(e);
+                }
+            }
+        }
+        panic!("the last event did not come: {seen:?}");
+    }
+
     pub async fn stop(mut self) -> krate_dev::Exit {
         if let Some(s) = self.stop.take() {
             let _ = s.send(());
         }
         let t = self.task.take().unwrap();
-        tokio::time::timeout(Duration::from_secs(30), t)
+        tokio::time::timeout(WAIT, t)
             .await
             .expect("the dev server stopped")
             .unwrap()
@@ -268,6 +345,10 @@ pub struct Event {
 /// An open event stream, as a tab showing `page` holds it.
 pub struct Stream {
     lines: tokio::io::Lines<BufReader<TcpStream>>,
+    /// The part of the next event that is here.
+    id: Option<String>,
+    name: String,
+    data: String,
 }
 
 impl Stream {
@@ -290,15 +371,17 @@ impl Stream {
                 break;
             }
         }
-        Stream { lines }
+        Stream {
+            lines,
+            id: None,
+            name: String::new(),
+            data: String::new(),
+        }
     }
 
     /// The next event, within `wait`.
     pub async fn next(&mut self, wait: Duration) -> Option<Event> {
         let deadline = Instant::now() + wait;
-        let mut id = None;
-        let mut name = String::new();
-        let mut data = String::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let line = tokio::time::timeout(left, self.lines.next_line())
@@ -308,21 +391,22 @@ impl Stream {
             // Chunk-size lines of the chunked encoding.
             if !line.is_empty()
                 && line.chars().all(|c| c.is_ascii_hexdigit())
-                && name.is_empty()
-                && data.is_empty()
+                && self.name.is_empty()
+                && self.data.is_empty()
             {
                 continue;
             }
             if let Some(v) = line.strip_prefix("id: ") {
-                id = Some(v.to_owned());
+                self.id = Some(v.to_owned());
             } else if let Some(v) = line.strip_prefix("event: ") {
-                name = v.to_owned();
+                self.name = v.to_owned();
             } else if let Some(v) = line.strip_prefix("data: ") {
-                data = v.to_owned();
-            } else if line.is_empty() && !name.is_empty() {
+                self.data = v.to_owned();
+            } else if line.is_empty() && !self.name.is_empty() {
+                let data = std::mem::take(&mut self.data);
                 return Some(Event {
-                    id,
-                    name,
+                    id: self.id.take(),
+                    name: std::mem::take(&mut self.name),
                     data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
                 });
             }
@@ -346,10 +430,7 @@ impl Stream {
 }
 
 /// Waits for `f` to hold.
-pub async fn eventually<F: std::future::Future<Output = bool>>(
-    wait: Duration,
-    mut f: impl FnMut() -> F,
-) -> bool {
+pub async fn eventually(wait: Duration, mut f: impl AsyncFnMut() -> bool) -> bool {
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         if f().await {

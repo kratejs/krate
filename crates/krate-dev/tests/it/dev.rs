@@ -8,6 +8,12 @@ use std::time::Duration;
 
 use crate::common::*;
 
+/// The longest wait for a compiler.
+const LONG: Duration = Duration::from_secs(600);
+
+/// A debounce of the watcher that no test lives to see end.
+const NEVER: Duration = Duration::from_secs(24 * 3600);
+
 const SHARED: &str = "export function Shared() { return <p class=\"shared\">shared-v1</p>; }\n";
 const OTHER: &str = "export function Other() { return <p>other-v1</p>; }\n";
 
@@ -34,8 +40,6 @@ fn site() -> tempfile::TempDir {
     ])
 }
 
-const WAIT: Duration = Duration::from_secs(60);
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     if !prerequisites() {
@@ -43,9 +47,9 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     }
     let dir = site();
     let dev = Dev::start(dir.path(), false).await;
-    // Include the watcher's startup window in the zero-build check so
-    // delayed fixture events cannot race the first request to a page.
-    assert_eq!(settled_builds(&dev).await, 0);
+    // No event of the files written above is outstanding, which could build
+    // a page again.
+    assert_eq!(dev.settle().await["builds"], 0);
     // Eight concurrent first requests share one build.
     let reqs = (0..8).map(|_| {
         let addr = dev.addr;
@@ -77,8 +81,16 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     let mut tab = Stream::open(dev.addr, "/about/", &about.revision()).await;
     let (c, _) = tab.until("connected", WAIT).await.unwrap();
     assert_eq!(c.data["resume"], true);
-    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["subscribers"] == 1 }).await);
 
+    // One save may reach the server as two changes, which may build a page
+    // twice: what counts is which pages.
+    let blog = ["/blog/a/", "/blog/zzz/"];
+    let mut posts = Vec::new();
+    for page in blog {
+        posts.push(dev.built(page).await);
+    }
+    let (home, open) = (dev.built("/").await, dev.built("/about/").await);
     write(
         &dev.root,
         "src/components/Shared.tsx",
@@ -94,8 +106,11 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     // The open page was built again before the reload; the page that
     // read the file but is not open builds in the background after it;
     // the blog pages kept their build.
-    assert!(eventually(WAIT, || async { dev.builds().await == 6 }).await);
-    let st = dev.state().await;
+    let st = dev.settle().await;
+    assert!(dev.built("/").await > home && dev.built("/about/").await > open);
+    for (page, before) in blog.iter().zip(&posts) {
+        assert_eq!(dev.built(page).await, *before, "{page}");
+    }
     let states: Vec<(String, String)> = st["pages"]
         .as_array()
         .unwrap()
@@ -119,19 +134,20 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
         states.contains(&("index.html".into(), "ready".into())),
         "{states:?}"
     );
-    // The reload event names the new revision, and the page is fresh.
+    // The last reload event names the new revision, and the page is fresh.
+    let mut reloads = dev.events(&mut tab).await;
+    reloads.retain(|e| e.name == "reload");
+    let last = reloads.pop().unwrap_or(reload);
     let again = dev.get("/about/").await;
     assert!(again.body.contains("shared-v2"));
-    assert_eq!(Some(again.revision()), reload.id);
+    assert_eq!(Some(again.revision()), last.id);
     // The page that was not open is fresh without another build.
     assert!(dev.get("/").await.body.contains("shared-v2"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(dev.builds().await, 6);
+    assert_eq!(dev.idle().await["builds"], st["builds"]);
 
     // An edit no page read changes nothing.
     write(&dev.root, "src/unused.ts", "export const x = 1;\n");
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(dev.builds().await, 6);
+    assert_eq!(dev.settle().await["builds"], st["builds"]);
 
     // Unknown URLs get the 404 page.
     let missing = dev.get("/nope/").await;
@@ -147,6 +163,7 @@ async fn a_tab_that_missed_a_rebuild_before_subscribing_reloads_once() {
     }
     let dir = site();
     let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
     let first = dev.get("/").await;
     let r1 = first.revision();
     assert!(!r1.is_empty());
@@ -158,11 +175,13 @@ async fn a_tab_that_missed_a_rebuild_before_subscribing_reloads_once() {
         &SHARED.replace("v1", "late"),
     );
     assert!(
-        eventually(WAIT, || async {
-            dev.state().await["reloads"].as_u64() == Some(1)
+        eventually(WAIT, async || {
+            dev.state().await["reloads"].as_u64() >= Some(1)
         })
         .await
     );
+    // Also when the save came as two changes.
+    dev.settle().await;
     let mut tab = Stream::open(dev.addr, "/", &r1).await;
     let (c, _) = tab.until("connected", WAIT).await.unwrap();
     assert!(c.id.is_none(), "a missed revision is not acknowledged");
@@ -175,7 +194,8 @@ async fn a_tab_that_missed_a_rebuild_before_subscribing_reloads_once() {
     let mut tab2 = Stream::open(dev.addr, "/", &reloaded.revision()).await;
     let (c, _) = tab2.until("connected", WAIT).await.unwrap();
     assert_eq!(c.id.as_deref(), Some(reloaded.revision().as_str()));
-    assert!(tab2.next(Duration::from_millis(300)).await.is_none());
+    let more = dev.events(&mut tab2).await;
+    assert!(more.is_empty(), "{more:?}");
     dev.stop().await;
 }
 
@@ -191,6 +211,7 @@ async fn a_failed_page_shows_its_errors_and_recovers() {
         "export default function About() { return <main><h1>about</h1></main>;\n",
     );
     let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
     let r = dev.get("/about/").await;
     assert_eq!(r.status, 500);
     assert!(r.body.contains("Build failed"), "{}", r.body);
@@ -269,20 +290,20 @@ async fn a_failed_page_without_a_tab_recovers_with_the_edit() {
         |body: &str| format!("export default function P() {{ return <main>{body}</main>; }}\n");
     let dir = project(&[("src/pages/index.tsx", &page("<h1>x</h2>"))]);
     let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
     assert_eq!(dev.get("/").await.status, 500);
+    dev.idle().await;
     // What the page's builds were, by the log.
-    let logged = |want: usize, text: &'static str| {
-        let dev = &dev;
-        eventually(WAIT, move || async move {
-            let logs = dev.get("/__krate/dev/logs?since=0").await.body;
-            logs.matches(text).count() == want
-        })
-    };
-    assert!(logged(1, "\"failed / (").await);
+    const FAILED: &str = "\"failed / (";
+    let failed = dev.logged(FAILED).await;
+    assert!(failed > 0);
     write(&dev.root, "src/pages/index.tsx", &page("<h1>y</h2>"));
-    assert!(logged(2, "\"failed / (").await);
+    dev.settle().await;
+    assert!(dev.logged(FAILED).await > failed);
+    assert_eq!(dev.built("/").await, 0);
     write(&dev.root, "src/pages/index.tsx", &page("<h1>works</h1>"));
-    assert!(logged(1, "\"built / (").await);
+    dev.settle().await;
+    assert!(dev.built("/").await > 0);
     assert!(dev.get("/").await.body.contains("works"));
     dev.stop().await;
 }
@@ -307,6 +328,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
         ),
     ]);
     let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
     let a = dev.get("/now/7/").await;
     assert_eq!(a.status, 200, "{}", a.body);
     assert!(a.body.contains("ssr 7 v1"), "{}", a.body);
@@ -332,7 +354,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
     // sidecar loads the new code.
     let mut tab = Stream::open(dev.addr, "/now/7/", &a.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
-    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["subscribers"] == 1 }).await);
     write(
         &dev.root,
         "src/pages/now/[id].tsx",
@@ -346,7 +368,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
         "export function GET() { console.log('sidecar says hi'); return Response.json({ hello: 'v2' }); }\n",
     );
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             get(dev.addr, "/api/hello", &[])
                 .await
                 .body
@@ -356,7 +378,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
     );
     // The sidecar's console reaches the log panel as `ssr` (Go's source).
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             let r = get(dev.addr, "/__krate/dev/logs", &[]).await;
             let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
             v["lines"]
@@ -403,8 +425,9 @@ async fn eager_builds_every_page_before_serving() {
             .all(|p| p["state"] == "ready")
     );
     // Served without another build.
+    let builds = dev.settle().await["builds"].clone();
     assert!(dev.get("/blog/b/").await.body.contains("post b"));
-    assert_eq!(dev.builds().await, 0);
+    assert_eq!(dev.idle().await["builds"], builds);
     dev.stop().await;
 }
 
@@ -420,7 +443,7 @@ async fn repeated_saves_end_fresh() {
     let doc = dev.get("/about/").await;
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
-    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["subscribers"] == 1 }).await);
     let saves = 24;
     for i in 0..saves {
         write(
@@ -433,7 +456,7 @@ async fn repeated_saves_end_fresh() {
     let last = format!("save{}", saves - 1);
     let t0 = std::time::Instant::now();
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/about/").await.body.contains(&last)
         })
         .await
@@ -445,14 +468,11 @@ async fn repeated_saves_end_fresh() {
     }
     // Once the saves settle, the tab's last reload names the revision a
     // read carries.
-    let mut last_reload = None;
-    while let Some(e) = tab.next(Duration::from_millis(800)).await {
-        if e.name == "reload" {
-            last_reload = e.id;
-        }
-    }
+    dev.settle().await;
+    let mut events = dev.events(&mut tab).await;
+    events.retain(|e| e.name == "reload");
     let rev = dev.get("/about/").await.revision();
-    assert_eq!(last_reload.as_deref(), Some(rev.as_str()));
+    assert_eq!(events.pop().unwrap().id.as_deref(), Some(rev.as_str()));
     eprintln!("freshness: last of {saves} saves readable after {fresh:?}");
     dev.stop().await;
 }
@@ -470,15 +490,15 @@ async fn ready_pages_stay_within_the_lru_limits() {
         }
     })
     .await;
-    // Let delayed fixture-creation events drain before the LRU sequence.
-    // An unrelated watcher rebuild would count as a second cache miss.
-    settled_builds(&dev).await;
+    // An event of the files written above would count as a second miss.
+    dev.settle().await;
     dev.get("/").await;
     dev.get("/about/").await;
     // "/" was used last: /about is the least recently used.
     dev.get("/").await;
     dev.get("/blog/a/").await;
-    let st = dev.state().await;
+    // The page is answered before the one it replaces is dropped.
+    let st = dev.idle().await;
     assert_eq!(st["evictions"], 1, "{st}");
     let keys: Vec<&str> = st["pages"]
         .as_array()
@@ -506,7 +526,7 @@ async fn the_idle_warm_up_builds_unvisited_pages() {
     let dev = Dev::start_with(dir.path(), |o| o.warm = true).await;
     // Nothing asked for a page: the warm-up builds all five.
     assert!(
-        eventually(Duration::from_secs(90), || async {
+        eventually(WAIT, async || {
             let st = dev.state().await;
             st["pages"].as_array().unwrap().len() == 5
                 && st["pages"]
@@ -559,7 +579,7 @@ async fn site_files_are_written_on_request() {
         "export default function Contact() { return <main><h1>contact</h1></main>; }\n",
     );
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             get(dev.addr, "/sitemap.xml", &[])
                 .await
                 .body
@@ -577,13 +597,13 @@ async fn a_rescan_finds_edits_whose_events_were_lost() {
         return;
     }
     let dir = site();
-    // A debounce long enough that the watcher's own batch comes too late.
-    let dev = Dev::start_with(dir.path(), |o| o.debounce = Duration::from_secs(20)).await;
+    // The watcher's own batch never comes.
+    let dev = Dev::start_with(dir.path(), |o| o.debounce = NEVER).await;
     let doc = dev.get("/about/").await;
     dev.get("/blog/a/").await;
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
-    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["subscribers"] == 1 }).await);
     write(
         &dev.root,
         "src/components/Shared.tsx",
@@ -591,7 +611,7 @@ async fn a_rescan_finds_edits_whose_events_were_lost() {
     );
     dev.site.inner().changed(Default::default(), true).await;
     let (reload, _) = tab
-        .until("reload", Duration::from_secs(10))
+        .until("reload", WAIT)
         .await
         .expect("a reload");
     assert!(
@@ -675,7 +695,7 @@ async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
         &about.replace("mt-7", "mt-7 mb-9"),
     );
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             let doc = dev.get("/about/").await;
             sheets(&dev, &doc.body).await.contains(".mb-9{")
         })
@@ -685,7 +705,7 @@ async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
     // A theme edit: the page that imports the sheet builds with it.
     write(&dev.root, "src/app.css", &css.replace("#ff6600", "#0066ff"));
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             let doc = dev.get("/").await;
             sheets(&dev, &doc.body)
                 .await
@@ -707,7 +727,7 @@ async fn mixed_notifications_preserve_css_swaps_only_for_unchanged_scripts() {
         ("src/pages/about.tsx", page),
     ]);
     // Supply the exact notification batches directly.
-    let dev = Dev::start_with(dir.path(), |opts| opts.debounce = Duration::from_secs(60)).await;
+    let dev = Dev::start_with(dir.path(), |opts| opts.debounce = NEVER).await;
     let doc = dev.get("/about/").await;
     assert_eq!(doc.status, 200);
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
@@ -770,11 +790,12 @@ async fn css_and_text_edits_reach_open_tabs_without_a_reload() {
         ("src/pages/about.tsx", page),
     ]);
     let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
     let doc = dev.get("/about/").await;
     assert_eq!(doc.status, 200, "{}", doc.body);
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
-    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["subscribers"] == 1 }).await);
 
     write(&dev.root, "src/pages/page.css", "h1 { color: blue; }\n");
     let (reload, before) = tab.until("reload", WAIT).await.expect("a reload");
@@ -789,6 +810,9 @@ async fn css_and_text_edits_reach_open_tabs_without_a_reload() {
             .await
             .contains("color:blue")
     );
+    // A second reload for the same save is not the next one's.
+    dev.settle().await;
+    dev.events(&mut tab).await;
 
     write(
         &dev.root,
@@ -811,6 +835,8 @@ async fn css_and_text_edits_reach_open_tabs_without_a_reload() {
     assert_eq!(edits[1]["after"], "words");
 
     // A structural edit reloads without patches.
+    dev.settle().await;
+    dev.events(&mut tab).await;
     write(
         &dev.root,
         "src/pages/about.tsx",
@@ -902,7 +928,8 @@ async fn the_overlay_api_answers_like_go() {
             .any(|l| l["src"] == "krate" && l["text"].as_str().unwrap().contains("built /about")),
         "{logs}"
     );
-    let seq = logs["seq"].as_u64().unwrap();
+    dev.settle().await;
+    let seq = api("logs?since=0").await.1["seq"].as_u64().unwrap();
     assert_eq!(
         api(&format!("logs?since={seq}")).await.1["lines"],
         serde_json::json!([])
@@ -1001,7 +1028,8 @@ async fn the_overlay_api_answers_like_go() {
     assert_eq!(r.status, 409);
 
     // rebuild-page builds the page again.
-    let before = dev.builds().await;
+    dev.settle().await;
+    let before = dev.built("/about/").await;
     let r = post(
         dev.addr,
         "/__krate/dev/action",
@@ -1012,9 +1040,9 @@ async fn the_overlay_api_answers_like_go() {
     assert_eq!(r.status, 202, "{}", r.body);
     // The action answers before the build starts.
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/about/").await.body.contains("<h1>about</h1>")
-                && dev.builds().await == before + 1
+                && dev.built("/about/").await == before + 1
         })
         .await
     );
@@ -1028,30 +1056,6 @@ async fn the_overlay_api_answers_like_go() {
     .await;
     assert_eq!(r.status, 403);
     dev.stop().await;
-}
-
-/// Wait for background builds triggered by delayed filesystem events,
-/// including notifications of fixture creation during the first requests.
-async fn settled_builds(dev: &Dev) -> u64 {
-    tokio::time::timeout(WAIT, async {
-        let mut last = dev.builds().await;
-        loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let st = dev.state().await;
-            let n = st["builds"].as_u64().unwrap();
-            let idle = st["pages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|p| p["state"] == "ready");
-            if n == last && idle {
-                return n;
-            }
-            last = n;
-        }
-    })
-    .await
-    .expect("background page builds did not settle")
 }
 
 /// A collection entry edit drops only the pages that read what changed
@@ -1098,7 +1102,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
     assert!(dev.get("/posts/a/").await.body.contains("alpha body"));
     assert!(dev.get("/posts/b/").await.body.contains("beta body"));
     assert!(dev.get("/about/").await.body.contains("about"));
-    let ready = || async {
+    let ready = async || {
         let st = dev.state().await;
         let mut keys: Vec<String> = st["pages"]
             .as_array()
@@ -1110,19 +1114,34 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         keys.sort();
         keys
     };
-    let b0 = settled_builds(&dev).await;
+    dev.settle().await;
     assert_eq!(ready().await.len(), 4);
+    // How often each page was built: only those named may be again.
+    const PAGES: [&str; 4] = ["/", "/posts/a/", "/posts/b/", "/about/"];
+    let counts = async || {
+        let mut n = [0; 4];
+        for (n, page) in n.iter_mut().zip(PAGES) {
+            *n = dev.built(page).await;
+        }
+        n
+    };
+    let again = |before: [usize; 4], after: [usize; 4]| -> Vec<&str> {
+        let pages = PAGES.iter().zip(before.iter().zip(after));
+        pages.filter(|(_, (b, a))| *b < a).map(|(p, _)| *p).collect()
+    };
 
     // One entry's body: only that post's page builds again.
+    let before = counts().await;
     write(
         &dev.root,
         "src/content/posts/a.md",
         &post("Alpha", "alpha edited"),
     );
-    assert!(eventually(WAIT, || async { dev.builds().await > b0 }).await);
-    assert_eq!(settled_builds(&dev).await, b0 + 1);
+    let builds = dev.settle().await["builds"].clone();
+    let after = counts().await;
+    assert_eq!(again(before, after), ["/posts/a/"]);
     assert!(dev.get("/posts/a/").await.body.contains("alpha edited"));
-    assert_eq!(dev.builds().await, b0 + 1);
+    assert_eq!(dev.idle().await["builds"], builds);
 
     // A title: the list reads it; the post pages read bodies only.
     write(
@@ -1130,8 +1149,8 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         "src/content/posts/b.md",
         &post("Beta two", "beta body"),
     );
-    assert!(eventually(WAIT, || async { dev.builds().await > b0 + 1 }).await);
-    assert_eq!(settled_builds(&dev).await, b0 + 2);
+    dev.settle().await;
+    assert_eq!(again(after, counts().await), ["/"]);
     assert!(dev.get("/").await.body.contains("Beta two"));
 
     // A new entry: the list and the params change; it renders.
@@ -1140,7 +1159,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         "src/content/posts/c.md",
         &post("Gamma", "gamma body"),
     );
-    assert!(eventually(WAIT, || async { dev.get("/").await.body.contains("Gamma") }).await);
+    assert!(eventually(WAIT, async || { dev.get("/").await.body.contains("Gamma") }).await);
     assert!(dev.get("/posts/c/").await.body.contains("gamma body"));
     assert!(ready().await.contains(&"about/index.html".to_owned()));
     dev.stop().await;
@@ -1215,7 +1234,7 @@ async fn new_action_files_are_served_without_a_restart() {
     );
     let id = krate_bundler::actions::action_id("src/actions/notes.ts", "addNote");
     let host = dev.addr.to_string();
-    let call = || async {
+    let call = async || {
         post(
             dev.addr,
             &format!("/__krate/action/{id}"),
@@ -1230,7 +1249,7 @@ async fn new_action_files_are_served_without_a_restart() {
         .await
     };
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             call().await.body.contains("\"saved\":\"hi\"")
         })
         .await,
@@ -1330,7 +1349,7 @@ async fn a_first_action_starts_the_renderer_without_restarting() {
         "src/actions/notes.ts",
         "\"use server\";\nexport async function addNote() { return 1; }\n",
     );
-    assert!(eventually(WAIT, || async { dev.state().await["sidecar"] == true }).await);
+    assert!(eventually(WAIT, async || { dev.state().await["sidecar"] == true }).await);
     assert!(!dev.task.as_ref().unwrap().is_finished());
     dev.stop().await;
 }
@@ -1482,7 +1501,7 @@ async fn a_page_turning_request_time_needs_no_restart() {
         "export const config = { ssr: true };\nexport default function Home() { return <main><h1>per request</h1></main>; }\n",
     );
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/").await.body.contains("<h1>per request</h1>")
         })
         .await
@@ -1679,30 +1698,26 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
             .map(|p| p["key"].as_str().unwrap().to_owned())
             .collect()
     };
-    let builds = settled_builds(&dev).await;
-    assert_eq!(ready(dev.state().await).len(), 3);
+    assert_eq!(ready(dev.settle().await).len(), 3);
+    let (home, other) = (dev.built("/").await, dev.built("/docs/b/").await);
+    let edited = dev.built("/docs/a/").await;
     // A body edit changes one docs page: the others stay built.
     write(
         &dev.root,
         "src/content/docs/a.md",
         "---\ntitle: Alpha\n---\n\nalpha body v2\n",
     );
-    assert!(
-        eventually(WAIT, || async {
-            // An open page can finish rebuilding between polls. Check the
-            // fresh body and exact build count below in either case.
-            let state = dev.state().await;
-            state["builds"].as_u64().unwrap() > builds
-                || !ready(state).iter().any(|k| k.starts_with("docs/a"))
-        })
-        .await,
-        "the edited page is invalidated or rebuilt"
+    let st = dev.settle().await;
+    assert!(dev.built("/docs/a/").await > edited);
+    assert_eq!(
+        (dev.built("/").await, dev.built("/docs/b/").await),
+        (home, other)
     );
-    let keys = ready(dev.state().await);
+    let keys = ready(st.clone());
     assert!(keys.iter().any(|k| k.starts_with("docs/b")), "{keys:?}");
     assert!(keys.iter().any(|k| k == "index.html"), "{keys:?}");
     assert!(dev.get("/docs/a/").await.body.contains("alpha body v2"));
-    assert_eq!(dev.builds().await, builds + 1);
+    assert_eq!(dev.idle().await["builds"], st["builds"]);
     dev.stop().await;
 }
 
@@ -1743,7 +1758,7 @@ async fn docs_pages_have_their_markdown() {
     edit("---\ntitle: Alpha\n---\n\nalpha v2\n");
     let shows = |status: u16, text: &'static str| {
         let dev = &dev;
-        eventually(WAIT, move || async move {
+        eventually(WAIT, async move || {
             let r = dev.get("/docs/a/index.md").await;
             r.status == status && r.body.contains(text)
         })
@@ -1809,7 +1824,7 @@ async fn go_api_routes_run_in_a_go_host() {
     // An edit compiles the host again and restarts it in place.
     write(&dev.root, "src/api/hello.go", &route("v2"));
     assert!(
-        eventually(Duration::from_secs(120), || async {
+        eventually(LONG, async || {
             try_get(dev.addr, "/api/hello").await.body.contains("v2")
         })
         .await
@@ -1821,7 +1836,7 @@ async fn go_api_routes_run_in_a_go_host() {
         "package api\n\nfunc GET( {\n",
     );
     assert!(
-        eventually(Duration::from_secs(120), || async {
+        eventually(LONG, async || {
             dev.state().await["serverErrors"]
                 .as_array()
                 .is_some_and(|e| !e.is_empty())
@@ -1839,7 +1854,7 @@ async fn go_api_routes_run_in_a_go_host() {
     .await;
     assert_eq!(r.status, 202, "{}", r.body);
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             get(dev.addr, "/api/users/7", &[]).await.body == "GET 7"
         })
         .await
@@ -1859,7 +1874,6 @@ async fn rust_api_routes_compile_beside_the_server() {
         eprintln!("skipped: {e}");
         return;
     }
-    const LONG: Duration = Duration::from_secs(300);
     let route = |msg: &str| {
         format!(
             "use krate::prelude::*;\n\npub async fn GET() -> Json<serde_json::Value> {{\n    Json(json!({{ \"msg\": \"{msg}\" }}))\n}}\n"
@@ -1882,7 +1896,7 @@ async fn rust_api_routes_compile_beside_the_server() {
     // answer meanwhile, and requests for the route wait for it.
     write(&dev.root, "src/api/hello.rs", &route("v1"));
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/__krate/dev/routes")
                 .await
                 .body
@@ -1906,7 +1920,7 @@ async fn rust_api_routes_compile_beside_the_server() {
     write(&dev.root, "src/api/hello.rs", &route("v2"));
     tokio::time::sleep(Duration::from_millis(300)).await;
     write(&dev.root, "src/api/hello.rs", &route("v3"));
-    assert!(eventually(LONG, || async { text("/api/hello").await.contains("v3") }).await);
+    assert!(eventually(LONG, async || { text("/api/hello").await.contains("v3") }).await);
 
     // A compile error names the file and line, and v3 keeps serving. A route
     // that never compiled answers with the error.
@@ -1921,7 +1935,7 @@ async fn rust_api_routes_compile_beside_the_server() {
         "pub async fn ANY(r: krate::Request) -> krate::Result<String> {\n    Ok(format!(\"{} {}\", r.method(), r.param::<u32>(\"id\")?))\n}\n",
     );
     assert!(
-        eventually(LONG, || async {
+        eventually(LONG, async || {
             dev.state().await["serverErrors"]
                 .to_string()
                 .contains("mismatched types")
@@ -1942,7 +1956,7 @@ async fn rust_api_routes_compile_beside_the_server() {
 
     // The next save recovers.
     write(&dev.root, "src/api/hello.rs", &route("v5"));
-    assert!(eventually(LONG, || async { text("/api/hello").await.contains("v5") }).await);
+    assert!(eventually(LONG, async || { text("/api/hello").await.contains("v5") }).await);
     assert_eq!(
         dev.state().await["serverErrors"].as_array().map(Vec::len),
         Some(0)
@@ -1958,9 +1972,9 @@ async fn rust_api_routes_compile_beside_the_server() {
         "src/api/note.rs",
         "pub fn GET() -> &'static str { include_str!(\"../../notes/note.txt\") }\n",
     );
-    assert!(eventually(LONG, || async { text("/api/note").await == "one" }).await);
+    assert!(eventually(LONG, async || { text("/api/note").await == "one" }).await);
     write(&dev.root, "notes/note.txt", "two");
-    assert!(eventually(LONG, || async { text("/api/note").await == "two" }).await);
+    assert!(eventually(LONG, async || { text("/api/note").await == "two" }).await);
 
     let r = post(
         dev.addr,
@@ -1979,12 +1993,12 @@ async fn rust_api_routes_compile_beside_the_server() {
         "pub fn GET() -> &'static str {\n    if true { std::process::exit(3) }\n    \"\"\n}\n",
     );
     assert!(
-        eventually(LONG, || async {
+        eventually(LONG, async || {
             get(dev.addr, "/api/exit", &[]).await.status != 404
         })
         .await
     );
-    let log = || async {
+    let log = async || {
         let logs = dev.get("/__krate/dev/logs?since=0").await.body;
         let logs: serde_json::Value = serde_json::from_str(&logs).unwrap();
         let lines = logs["lines"].as_array().unwrap().iter();
@@ -1994,7 +2008,7 @@ async fn rust_api_routes_compile_beside_the_server() {
         lines.join("\n")
     };
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             log().await.contains("Rust API host restarted\n")
                 || log().await.ends_with("Rust API host restarted")
         })
@@ -2019,7 +2033,7 @@ async fn rust_api_routes_compile_beside_the_server() {
     // host.
     write(&dev.root, "src/api/note/index.rs", "pub fn GET() {}\n");
     assert!(
-        eventually(LONG, || async {
+        eventually(LONG, async || {
             dev.state().await["serverErrors"]
                 .to_string()
                 .contains("both serve /api/note")
@@ -2036,7 +2050,7 @@ async fn rust_api_routes_compile_beside_the_server() {
         std::fs::remove_file(dev.root.join("src/api").join(f)).unwrap();
     }
     assert!(
-        eventually(LONG, || async {
+        eventually(LONG, async || {
             get(dev.addr, "/api/hello", &[]).await.status == 404
         })
         .await
@@ -2098,7 +2112,7 @@ async fn workspace_code_removed_pages_env_files_and_any_letter() {
         "export const name = 'second';\n",
     );
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/").await.body.contains("second")
         })
         .await,
@@ -2107,7 +2121,7 @@ async fn workspace_code_removed_pages_env_files_and_any_letter() {
     assert!(dev.get("/old/").await.body.contains("old page"));
     std::fs::remove_file(root.join("src/pages/old.tsx")).unwrap();
     assert!(
-        eventually(WAIT, || async { dev.get("/old/").await.status == 404 }).await,
+        eventually(WAIT, async || { dev.get("/old/").await.status == 404 }).await,
         "a deleted page is gone"
     );
     dev.stop().await;
@@ -2139,7 +2153,7 @@ async fn a_page_calls_an_action_and_follows_its_edits() {
     write(&dev.root, "src/actions/notes.ts", &list("new"));
     for at in ["/", "/fixed/"] {
         assert!(
-            eventually(WAIT, || async {
+            eventually(WAIT, async || {
                 dev.get(at).await.body.contains("new-two")
             })
             .await,
@@ -2180,17 +2194,41 @@ async fn edits_of_raw_and_url_imports_rebuild_the_page() {
     let _tab = Stream::open(dev.addr, "/", &first.revision()).await;
     std::fs::write(dir.path().join("src/lib/note.txt"), "note-v2").unwrap();
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             dev.get("/").await.body.contains("note-v2")
         })
         .await
     );
     std::fs::write(dir.path().join("src/lib/doc.md"), "doc-v2").unwrap();
     assert!(
-        eventually(WAIT, || async {
+        eventually(WAIT, async || {
             let now = url_of(&dev.get("/").await.body);
             now != url && dev.get(&now).await.body == "doc-v2"
         })
         .await
     );
+}
+
+/// An edit of the config that lands after the server read it and before it
+/// watches is checked as a later one is: a broken one does not restart it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_config_from_the_start_is_not_loaded() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let root = dir.path().to_path_buf();
+    let dev = Dev::start_with(dir.path(), move |o| {
+        // What it was is known by now.
+        write(&root, "krate.config.ts", "export default {\n");
+        o.check_config = Some(std::sync::Arc::new(|| Err("it does not load".into())));
+    })
+    .await;
+    dev.settle().await;
+    assert_eq!(dev.logged("the previous settings stay").await, 1);
+    assert!(dev.get("/").await.body.contains("shared-v1"));
+    // Undone: nothing to restart for.
+    std::fs::remove_file(dev.root.join("krate.config.ts")).unwrap();
+    assert!(eventually(WAIT, async || dev.logged("krate.config.ts loads again").await == 1).await);
+    assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
 }

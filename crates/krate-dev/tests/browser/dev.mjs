@@ -13,6 +13,7 @@
 // 4. In place: with a page open, a stylesheet edit swaps the sheet and a
 //    text edit patches the heading, both without a reload (as Go does).
 import { createRequire } from 'node:module';
+import { LIMIT, patient } from '../../../krate-bundler/scripts/live.mjs';
 import { writeFile, rename } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
@@ -27,6 +28,22 @@ async function save(file, text) {
   await rename(file + '.tmp', file);
 }
 
+const state = async () => (await fetch(base + '/__krate/state')).json();
+/** Waits until the server has handled every change made so far: its watcher
+ * tells of them in their order, so of a file written now as the last. */
+let files = 0;
+async function settled() {
+  const file = `src/settle-driver-${files++}.txt`;
+  await writeFile(path.join(root, file), '');
+  for (const end = Date.now() + LIMIT; ; await sleep(20)) {
+    const s = await state();
+    if (s.changed.includes(file)) break;
+    if (Date.now() > end) throw new Error(`the watcher did not tell of ${file}`);
+  }
+  for (const end = Date.now() + LIMIT; (await state()).busy; await sleep(20)) if (Date.now() > end) throw new Error('pages still build');
+}
+/** The dev client of the page that is shown is there and connected. */
+const connected = (tab) => tab.waitForFunction(() => window.__krate_dev_overlay?.conn === 'open');
 const browser = await playwright[engine].launch();
 const out = { engine, errors: [], stormErrors: [] };
 let phase = 'delayed';
@@ -39,7 +56,7 @@ const onError = (e) =>
 try {
   // 1. Delayed subscription.
   {
-    const tab = await browser.newPage();
+    const tab = patient(await browser.newPage());
     tab.on('pageerror', onError);
     let held = false;
     let connections = 0;
@@ -51,7 +68,7 @@ try {
       held = true;
       const script = await route.fetch();
       await save(pageFile, page('after-edit'));
-      for (let i = 0; i < 400; i++) {
+      for (const end = Date.now() + LIMIT; Date.now() < end; ) {
         if ((await (await fetch(base + '/')).text()).includes('after-edit')) {
           return route.fulfill({ response: script });
         }
@@ -61,10 +78,11 @@ try {
     });
     const initial = await tab.goto(base + '/', { waitUntil: 'commit' });
     out.serverTiming = initial.headers()['server-timing'] || '';
-    await tab.getByRole('heading', { name: 'after-edit' }).waitFor({ timeout: 30000 });
+    await tab.getByRole('heading', { name: 'after-edit' }).waitFor({ timeout: LIMIT });
     // The stream of the page that is shown may still be on its way.
-    for (let i = 0; i < 600 && connections < 2; i++) await sleep(50);
-    await sleep(500);
+    for (const end = Date.now() + LIMIT; connections < 2 && Date.now() < end; ) await sleep(50);
+    await settled();
+    await connected(tab);
     out.held = held;
     out.connections = connections;
     await tab.close();
@@ -72,13 +90,13 @@ try {
 
   // 2. Freshness with the tab open.
   {
-    const tab = await browser.newPage();
+    const tab = patient(await browser.newPage());
     tab.on('pageerror', onError);
     await save(pageFile, page('fresh-start'));
-    await sleep(300);
+    await settled();
     await tab.goto(base + '/');
-    await tab.getByRole('heading', { name: 'fresh-start' }).waitFor({ timeout: 30000 });
-    await tab.waitForFunction(() => window.__krate_dev_overlay && window.__krate_dev_overlay.conn === 'open', null, { timeout: 30000 });
+    await tab.getByRole('heading', { name: 'fresh-start' }).waitFor({ timeout: LIMIT });
+    await tab.waitForFunction(() => window.__krate_dev_overlay && window.__krate_dev_overlay.conn === 'open', null, { timeout: LIMIT });
     const saves = 24;
     // Reloads interrupt each other here; an import a reload cuts off may
     // report an error, which is kept apart.
@@ -88,19 +106,21 @@ try {
       await sleep(i % 2 ? 60 : 15);
     }
     const t0 = Date.now();
-    await tab.getByRole('heading', { name: `fresh-${saves - 1}` }).waitFor({ timeout: 30000 });
+    await tab.getByRole('heading', { name: `fresh-${saves - 1}` }).waitFor({ timeout: LIMIT });
     out.freshMs = Date.now() - t0;
-    await tab.waitForLoadState('load');
-    await sleep(300);
+    await settled();
+    await connected(tab);
     phase = 'single';
     // Edit-to-reload latency for a single save.
     const lat = [];
     for (let i = 0; i < 5; i++) {
-      await sleep(300);
       const t = Date.now();
       await save(pageFile, page(`single-${i}`));
-      await tab.getByRole('heading', { name: `single-${i}` }).waitFor({ timeout: 30000 });
+      await tab.getByRole('heading', { name: `single-${i}` }).waitFor({ timeout: LIMIT });
       lat.push(Date.now() - t);
+      // No reload is outstanding that would cut off this page's scripts.
+      await settled();
+      await connected(tab);
     }
     out.editToReloadMs = lat;
 
@@ -110,12 +130,12 @@ try {
     await tab.waitForFunction(
       () => (window.__krate_dev_overlay?.issues || []).some((i) => i.kind === 'build'),
       null,
-      { timeout: 30000 },
+      { timeout: LIMIT },
     );
     out.overlayShown = true;
     out.stillOldHeading = await tab.getByRole('heading', { name: 'single-4' }).isVisible();
     await save(pageFile, page('fixed'));
-    await tab.getByRole('heading', { name: 'fixed' }).waitFor({ timeout: 30000 });
+    await tab.getByRole('heading', { name: 'fixed' }).waitFor({ timeout: LIMIT });
     out.recovered = true;
     await tab.close();
   }
@@ -129,27 +149,24 @@ try {
     const tsxFile = path.join(root, 'src/pages/styled.tsx');
     await save(cssFile, 'h1 { color: rgb(255, 0, 0); }\n');
     await save(tsxFile, styled('styled-one'));
-    const tab = await browser.newPage();
+    const tab = patient(await browser.newPage());
     tab.on('pageerror', onError);
-    for (let i = 0; i < 100; i++) {
-      if ((await fetch(base + '/styled/')).status === 200) break;
-      await sleep(100);
-    }
+    await settled();
     await tab.goto(base + '/styled/');
-    await tab.getByRole('heading', { name: 'styled-one' }).waitFor({ timeout: 30000 });
-    await tab.waitForFunction(() => window.__krate_dev_overlay && window.__krate_dev_overlay.conn === 'open', null, { timeout: 30000 });
+    await tab.getByRole('heading', { name: 'styled-one' }).waitFor({ timeout: LIMIT });
+    await tab.waitForFunction(() => window.__krate_dev_overlay && window.__krate_dev_overlay.conn === 'open', null, { timeout: LIMIT });
     await tab.evaluate(() => { window.__mark = 'kept'; });
     const color = () => tab.evaluate(() => getComputedStyle(document.querySelector('h1')).color);
     let t = Date.now();
     await save(cssFile, 'h1 { color: rgb(0, 0, 255); }\n');
-    await tab.waitForFunction(() => getComputedStyle(document.querySelector('h1')).color === 'rgb(0, 0, 255)', null, { timeout: 30000 });
+    await tab.waitForFunction(() => getComputedStyle(document.querySelector('h1')).color === 'rgb(0, 0, 255)', null, { timeout: LIMIT });
     out.cssMs = Date.now() - t;
     out.cssColor = await color();
     out.cssKeptPage = (await tab.evaluate(() => window.__mark)) === 'kept';
-    await sleep(200);
+    await settled();
     t = Date.now();
     await save(tsxFile, styled('styled-two'));
-    await tab.getByRole('heading', { name: 'styled-two' }).waitFor({ timeout: 30000 });
+    await tab.getByRole('heading', { name: 'styled-two' }).waitFor({ timeout: LIMIT });
     out.textMs = Date.now() - t;
     out.textKeptPage = (await tab.evaluate(() => window.__mark)) === 'kept';
     await tab.close();
