@@ -1284,7 +1284,7 @@ A component without state (no `"use client"`, no signals or handlers) is rendere
 
 **Locale formatting cannot run at build time**
 
-A component without state is rendered at build time, but the build has no `Intl` and models only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's `toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
+A component without state is rendered at build time, but the build models only the en-US locale: dates in the UTC time zone (`toLocaleDateString`, `toLocaleTimeString`, `toLocaleString`) and numbers (`toLocaleString("en-US")` and `Intl.NumberFormat("en-US")`, see Dates and times at build time). This value uses another locale or time zone, a number format without a locale or with other options, `localeCompare`, or another part of `Intl` (`Intl.DateTimeFormat`, ...), so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
 
 ### KR8359
 

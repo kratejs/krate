@@ -275,6 +275,11 @@ impl RustHost {
         .map(|(r, _)| r)
     }
 
+    /// See [`Process::gone`].
+    pub(crate) async fn gone(&self, host: &Arc<Endpoint<Routes>>) -> bool {
+        self.process.gone(host).await
+    }
+
     /// The host that serves this path, once there is one.
     pub(crate) async fn live(&self, path: &str) -> Result<Live, String> {
         let mut newer = self.newer.subscribe();
