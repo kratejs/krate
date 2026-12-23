@@ -320,6 +320,9 @@ async function main(): Promise<void> {
 
   process.stdout.write(`\n${failure ? '' : `${c.bold}${c.green}Success!${c.reset} `}Created ${cdDir}\n\n`);
   if (gitNote) process.stdout.write(`${c.yellow}Git:${c.reset} ${gitNote}\n\n`);
+  if (parsed.ci && !existsSync(join(targetDir, '.git')) && findUp(targetDir, '.git')) {
+    process.stdout.write(`${c.yellow}CI:${c.reset} GitHub runs workflows from the root of a repository only. Move .github/workflows/ci.yml there, and set \`defaults.run.working-directory\` and \`cache-dependency-path\` to this folder.\n\n`);
+  }
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
   if (!here) process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
