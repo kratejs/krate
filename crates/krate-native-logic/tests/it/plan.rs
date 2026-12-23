@@ -1,6 +1,6 @@
 //! Which pages are compiled, and what the build writes for them.
 
-use krate_native_logic::plan::{Runs, plan};
+use krate_native_logic::plan::{Budget, Keep, Runs, budget, plan, script_name};
 use krate_native_logic::project::{Runtime, write};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -91,4 +91,88 @@ fn pages_say_why_they_stay_on_the_engine() {
     let before = time("js_b/lib.rs");
     write(&p, &out, &Runtime::Version("0.6.0")).unwrap();
     assert_eq!(time("js_b/lib.rs"), before);
+}
+
+/// Twelve pages that share a small script; one of them also loads a large one.
+fn large_site(name: &str, large_on: usize) -> krate_native_logic::plan::Plan {
+    let large = format!("export const t = '{}';", "x".repeat(4000));
+    let lazy = "import('./globe-entry-BvEfOuZQ.js')";
+    let pages: Vec<(String, String)> = (0..12)
+        .map(|i| {
+            let other = if i < large_on {
+                r#"<script type="module" src="/why.js"></script>"#
+            } else {
+                ""
+            };
+            (
+                format!("p{i}.html"),
+                format!(r#"<script type="module" src="/a.js"></script>{other}"#),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
+    files.extend([
+        ("a.js", "document.title = 'a'"),
+        ("why.js", lazy),
+        ("globe-entry-BvEfOuZQ.js", &*large),
+    ]);
+    let root = site(name, &files);
+    plan(&root.join("dist"), &PLATFORM.iter().copied().collect()).unwrap()
+}
+
+fn rules(max_script: usize, overrides: &[(&str, Keep)]) -> Budget {
+    Budget {
+        max_script,
+        overrides: overrides.iter().map(|(n, k)| (n.to_string(), *k)).collect(),
+    }
+}
+
+#[test]
+fn large_and_rare_scripts_stay_on_the_engine() {
+    let mut p = large_site("rare", 1);
+    let judged = budget(&mut p, &rules(1000, &[]));
+    assert_eq!(judged.len(), 1);
+    assert_eq!(
+        (judged[0].pages, judged[0].of, judged[0].engine),
+        (1, 12, true)
+    );
+    assert_eq!(
+        p.pages["p0.html"].runs,
+        Runs::Engine(vec!["globe-entry-BvEfOuZQ.js stays on the engine".into()])
+    );
+    assert_eq!(p.pages["p1.html"].runs, Runs::Compiled);
+    // No crate for what no compiled page reaches.
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rare/logic");
+    std::fs::create_dir_all(out.join("js_gone")).unwrap();
+    let w = write(&p, &out, &Runtime::Version("0.6.0")).unwrap();
+    assert_eq!(w.crates, ["js_a"]);
+    assert!(!out.join("js_gone").exists());
+}
+
+#[test]
+fn a_large_script_that_pages_share_is_compiled_and_said() {
+    let mut p = large_site("shared", 3);
+    let judged = budget(&mut p, &rules(1000, &[]));
+    assert!(!judged[0].engine && judged[0].pages == 3);
+    assert_eq!(p.pages["p0.html"].runs, Runs::Compiled);
+}
+
+#[test]
+fn the_config_overrides_the_budget_for_each_script() {
+    let mut p = large_site("asked", 1);
+    let judged = budget(&mut p, &rules(1000, &[("globe-entry", Keep::Compiled)]));
+    assert!(!judged[0].engine && judged[0].asked);
+    assert_eq!(p.pages["p0.html"].runs, Runs::Compiled);
+    let mut p = large_site("asked-small", 1);
+    let judged = budget(&mut p, &rules(1_000_000, &[("a", Keep::Engine)]));
+    assert_eq!(judged[0].pages, 12);
+    assert!(p.pages.values().all(|p| matches!(p.runs, Runs::Engine(_))));
+}
+
+#[test]
+fn names_without_the_hash() {
+    assert_eq!(script_name("assets/globe-entry-BvEfOuZQ.js"), "globe-entry");
+    assert_eq!(script_name("assets/data-BOR_ww-s.js"), "data");
+    assert_eq!(script_name("assets/search.js"), "search");
+    assert_eq!(script_name("index.html#0"), "index.html#0");
 }

@@ -21,6 +21,8 @@ pub struct Page {
     pub order: Vec<String>,
     /// Those and the module the start script imports for the page.
     pub loads: Vec<String>,
+    /// Every script the page can reach, `import()` included.
+    pub reaches: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -128,8 +130,143 @@ pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
                 runs,
                 order: p.order.clone(),
                 loads,
+                reaches: seen,
             },
         );
     }
     Ok(out)
+}
+
+/// What the config says about one script.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Keep {
+    Engine,
+    Compiled,
+}
+
+/// Which scripts are worth compiling.
+#[derive(Clone, Debug)]
+pub struct Budget {
+    /// Scripts over this many bytes are candidates to stay on the engine.
+    pub max_script: usize,
+    /// By [`script_name`].
+    pub overrides: BTreeMap<String, Keep>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            max_script: 256 * 1024,
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+/// A large script is rare when at most one page in this many can reach it: the
+/// rule never takes more than that share of the site off compiled code.
+const RARE: usize = 10;
+
+/// A script the budget has something to say about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Judged {
+    pub script: String,
+    /// Bytes of JavaScript.
+    pub bytes: usize,
+    /// Pages that can reach it, out of `of`.
+    pub pages: usize,
+    pub of: usize,
+    /// Its pages run on the engine. Otherwise it is large and compiled anyway.
+    pub engine: bool,
+    /// The config said so, not the rule.
+    pub asked: bool,
+}
+
+/// The name that stays when the content of a chunk changes: `globe-entry` of
+/// `assets/globe-entry-BvEfOuZQ.js`. An inline script keeps its own.
+pub fn script_name(url: &str) -> &str {
+    let base = url.rsplit('/').next().unwrap_or(url);
+    let Some(base) = base.strip_suffix(".js") else {
+        return base;
+    };
+    // The bundler ends a name with `-` and eight characters of the hash.
+    match base.len().checked_sub(9) {
+        Some(at) if at > 0 && base.as_bytes()[at] == b'-' => &base[..at],
+        _ => base,
+    }
+}
+
+/// Moves pages to the engine for the scripts that are too large for what they
+/// give. A page cannot mix the two: what imports a script has to call into it,
+/// so the whole page follows. Call once, on the result of [`plan`].
+pub fn budget(plan: &mut Plan, budget: &Budget) -> Vec<Judged> {
+    let of = plan.pages.len();
+    let mut out = Vec::new();
+    for (url, source) in &plan.scripts {
+        let name = script_name(url);
+        let asked = budget.overrides.get(name).copied();
+        let bytes = source.len();
+        let large = bytes > budget.max_script;
+        if asked != Some(Keep::Engine) && !large {
+            continue;
+        }
+        let pages = plan
+            .pages
+            .values()
+            .filter(|p| p.reaches.contains(url))
+            .count();
+        if pages == 0 {
+            continue;
+        }
+        let engine = match asked {
+            Some(k) => k == Keep::Engine,
+            None => pages * RARE <= of,
+        };
+        out.push(Judged {
+            script: url.clone(),
+            bytes,
+            pages,
+            of,
+            engine,
+            asked: asked.is_some(),
+        });
+    }
+    // After counting: a page that already left still counts as a user.
+    for j in out.iter().filter(|j| j.engine) {
+        stay(
+            plan,
+            &j.script,
+            &format!("{} stays on the engine", j.script),
+        );
+    }
+    out
+}
+
+/// What compiling `javascript` bytes makes, and how long a first build takes:
+/// bytes of library and seconds, fitted to the docs site of Krate (1.6 MB of
+/// JavaScript, 15 MB and three minutes; 0.73 MB of it, 8 MB and 45 seconds, on
+/// a busy twelve core machine).
+pub fn estimate(javascript: usize) -> (usize, usize) {
+    const RUNTIME_BYTES: usize = 1_500_000;
+    const BYTES_PER_BYTE: usize = 9;
+    const RUNTIME_SECONDS: usize = 12;
+    const SECONDS_PER_MB: usize = 60;
+    (
+        RUNTIME_BYTES + javascript * BYTES_PER_BYTE,
+        RUNTIME_SECONDS + javascript * SECONDS_PER_MB / 1_000_000,
+    )
+}
+
+/// Takes the pages that can reach `script` off compiled code. A page cannot
+/// mix the two: what imports a script calls into it.
+pub fn stay(plan: &mut Plan, script: &str, why: &str) {
+    for p in plan
+        .pages
+        .values_mut()
+        .filter(|p| p.reaches.contains(script))
+    {
+        match &mut p.runs {
+            Runs::Engine(all) => all.push(why.to_string()),
+            runs => *runs = Runs::Engine(vec![why.to_string()]),
+        }
+    }
 }

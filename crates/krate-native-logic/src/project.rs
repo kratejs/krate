@@ -29,6 +29,8 @@ pub struct Written {
     /// Places that throw when they run, by script.
     pub unsupported: Vec<String>,
     pub crates: Vec<String>,
+    /// The scripts with such places.
+    pub throwing: BTreeSet<String>,
     pub functions: usize,
     pub javascript: usize,
 }
@@ -149,6 +151,9 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         write_changed(&out.join(&name).join("Cargo.toml"), &toml)?;
         let code = format!("#![allow(warnings)]\n#![forbid(unsafe_code)]\n{}", o.code);
         write_changed(&out.join(&name).join("lib.rs"), &code)?;
+        if !o.unsupported.is_empty() {
+            written.throwing.insert((*k).clone());
+        }
         written
             .unsupported
             .extend(o.unsupported.iter().map(|u| format!("{k}: {u}")));
@@ -189,12 +194,26 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
         .chain(["krate_app_logic"])
         .map(|c| format!("{c:?}"))
         .collect();
-    write_changed(
-        &out.join("Cargo.toml"),
-        &format!(
-            "[workspace]\nresolver = \"3\"\nmembers = [{}]\n\n[profile.release]\nlto = \"thin\"\nstrip = \"symbols\"\npanic = \"abort\"\n",
-            members.join(", ")
-        ),
-    )?;
+    // Small over fast for the scripts, which are most of the size; the runtime,
+    // which does the work, keeps the default.
+    let mut workspace = format!(
+        "[workspace]\nresolver = \"3\"\nmembers = [{}]\n\n[profile.release]\nlto = \"thin\"\nstrip = \"symbols\"\npanic = \"abort\"\n",
+        members.join(", ")
+    );
+    for c in &written.crates {
+        let _ = write!(
+            workspace,
+            "\n[profile.release.package.{c}]\nopt-level = \"s\"\n"
+        );
+    }
+    write_changed(&out.join("Cargo.toml"), &workspace)?;
+    // Crates of chunks the site no longer has.
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("js_") && !written.crates.contains(&name) {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
     Ok(written)
 }
