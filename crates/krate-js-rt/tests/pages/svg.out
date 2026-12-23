@@ -1,5 +1,9 @@
 49.505889892578125 6.912787437438965 25.375030517578125
 1.100000023841858
 false IMG
+true true true true false true true
+true a b <img class="a b" alt="d">
+alt alt true
+className,class
 load true 4 3
 no picture

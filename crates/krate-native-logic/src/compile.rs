@@ -865,7 +865,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Statement::LabeledStatement(l) => {
                 let mut labels = labels;
                 labels.push(l.label.name.to_string());
-                self.labeled(&l.body, labels)
+                // Loops, switches and blocks take the label themselves; any
+                // other statement gets a block that `break` can leave.
+                if matches!(
+                    l.body,
+                    Statement::BlockStatement(_)
+                        | Statement::LabeledStatement(_)
+                        | Statement::ForStatement(_)
+                        | Statement::ForInStatement(_)
+                        | Statement::ForOfStatement(_)
+                        | Statement::WhileStatement(_)
+                        | Statement::DoWhileStatement(_)
+                        | Statement::SwitchStatement(_)
+                ) {
+                    return self.labeled(&l.body, labels);
+                }
+                let id = self.target(labels, false, false);
+                let body = self.stmt(&l.body);
+                self.f.ctl.pop();
+                format!("'l{id}: {{ {body} }}\n")
             }
             Statement::WhileStatement(w) => {
                 let id = self.target(labels, true, true);

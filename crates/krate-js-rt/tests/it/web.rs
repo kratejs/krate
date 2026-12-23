@@ -122,3 +122,8 @@ fn pages_with_other_modules_run_side_by_side() {
 fn a_page_is_copied_as_the_docs_theme_does_it() {
     check("copy");
 }
+
+#[test]
+fn labels_are_left_from_inside_a_try() {
+    check("jumps");
+}
