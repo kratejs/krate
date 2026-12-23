@@ -304,10 +304,10 @@ impl Doc {
         usable
     }
 
-    /// Runs the Rust listeners of `input` and `change` at a select whose
-    /// choice the user changed (`Effects::select_changed`).
+    /// Runs the Rust listeners of `input` and `change` at a select, or a
+    /// slider, whose choice the user changed (`Effects::select_changed`).
     pub fn emit_select_events(&mut self, select: NodeId) {
-        let value = crate::select::value(&self.doc, select);
+        let value = crate::dom::value(&self.doc, select).unwrap_or_default();
         let dispatcher = self.dispatcher();
         dispatcher.emit_input(&mut self.doc, select, &value);
         dispatcher.emit_change(&mut self.doc, select, &value);

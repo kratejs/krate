@@ -465,6 +465,19 @@ pub fn checked(doc: &BaseDocument, id: NodeId) -> Option<bool> {
     doc.get_node(id)?.element_data()?.checkbox_input_checked()
 }
 
+/// Whether a checkbox is neither on nor off, which only a script can say.
+pub fn set_indeterminate(doc: &mut BaseDocument, id: NodeId, on: bool) {
+    if doc.get_node(id).is_none() {
+        return;
+    }
+    doc.snapshot_node_and(id, ElementState::INDETERMINATE, |node| {
+        if let Some(el) = node.element_data_mut() {
+            el.element_state.set(ElementState::INDETERMINATE, on);
+        }
+        node.mark_ancestors_dirty();
+    });
+}
+
 pub fn set_checked(doc: &mut BaseDocument, id: NodeId, on: bool) {
     let Some(el) = doc.get_node(id).and_then(|n| n.element_data()) else {
         return;

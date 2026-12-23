@@ -1836,8 +1836,10 @@ impl Node {
             if node.flags.is_inline_root() {
                 return Some(node);
             }
+            // Krate patch: what is not rendered any more may name an anonymous box that is
+            // gone.
             let id = node.layout_parent.get()?;
-            node = self.with(id);
+            node = self.tree().get(id)?;
         }
     }
 

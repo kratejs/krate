@@ -365,6 +365,8 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// Krate patch: see `watch_changes`.
+    changes: Option<Vec<NodeId>>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -625,6 +627,7 @@ impl BaseDocument {
             wheel_rests: false,
             key_commands: None,
             text_selection: TextSelection::default(),
+            changes: None,
             scratch: DocumentScratch::default(),
         };
 
@@ -1876,6 +1879,7 @@ impl BaseDocument {
         state: ElementState,
         cb: impl FnOnce(&mut Node),
     ) {
+        self.note_change(node_id);
         if self.style_depends_on_state(state) {
             self.snapshot_node_state_only(node_id);
         }
@@ -2998,11 +3002,33 @@ impl BaseDocument {
         self.find_element_by_tag_name(&local_name!("title"))
     }
 
+    /// Krate patch: whether to write down which nodes change, for whoever
+    /// keeps something about them, as an accessibility tree does.
+    pub fn watch_changes(&mut self, on: bool) {
+        self.changes = on.then(Vec::new);
+    }
+
+    /// Krate patch: the nodes whose attributes, state, text field, style or
+    /// list of children changed since the last call, some more than once or no
+    /// longer there. Changes of style and children are told by the resolve that
+    /// follows them.
+    pub fn take_changes(&mut self) -> Vec<NodeId> {
+        self.changes.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    #[inline]
+    pub(crate) fn note_change(&mut self, node_id: NodeId) {
+        if let Some(changes) = &mut self.changes {
+            changes.push(node_id);
+        }
+    }
+
     pub fn with_text_input(
         &mut self,
         node_id: NodeId,
         cb: impl FnOnce(PlainEditorDriver<TextBrush>),
     ) {
+        self.note_change(node_id);
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };

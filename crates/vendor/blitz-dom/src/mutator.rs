@@ -240,6 +240,11 @@ impl DocumentMutator<'_> {
         let changed = text.content != value;
         if changed {
             self.mutations_occurred |= node_is_in_document;
+            self.doc.note_change(node_id);
+            let node = &mut self.doc.nodes[node_id];
+            let NodeData::Text(ref mut text) = node.data else {
+                return;
+            };
             text.content.clear();
             text.content.push_str(value);
             node.insert_damage(ALL_DAMAGE);
@@ -271,6 +276,7 @@ impl DocumentMutator<'_> {
         text: &str,
     ) -> Result<(), AppendTextErr> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
+        self.doc.note_change(node_id);
         let node = &mut self.doc.nodes[node_id];
         node.insert_damage(ALL_DAMAGE);
         node.mark_ancestors_dirty();
@@ -314,6 +320,7 @@ impl DocumentMutator<'_> {
     }
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
+        self.doc.note_change(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -455,6 +462,7 @@ impl DocumentMutator<'_> {
     }
 
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
+        self.doc.note_change(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);

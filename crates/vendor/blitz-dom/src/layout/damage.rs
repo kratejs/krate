@@ -307,6 +307,10 @@ impl BaseDocument {
         }
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
         let children = std::mem::take(&mut node.children);
+        if has_damage && !is_anonymous {
+            self.note_change(node_id);
+        }
+        let node = &mut self.nodes[node_id];
         let (before, after) = (node.before(), node.after());
 
         for anon_id in anonymous_blocks.iter() {

@@ -40,6 +40,9 @@ pub struct TextLayout {
     /// Krate patch: the number of lines `-webkit-line-clamp` leaves visible,
     /// when it cuts any. Set by inline layout, read by painting.
     pub clamped_lines: Option<usize>,
+    /// Krate patch: the text nodes of the layout and where in `text` each one
+    /// starts, in order. The next one, or the end of the text, is where it ends.
+    pub sources: Vec<(u32, NodeId)>,
 }
 
 impl TextLayout {

@@ -63,6 +63,10 @@ pub(crate) fn build_inline_layout_into(
         .map(|s| CaseTransform::from_style(s))
         .unwrap_or(CaseTransform::NONE);
 
+    // Krate patch: see `TextLayout::sources`.
+    let mut sources = std::mem::take(&mut text_layout.sources);
+    sources.clear();
+
     // Render position-inside list items
     if let Some(ListItemLayout {
         marker,
@@ -95,6 +99,7 @@ pub(crate) fn build_inline_layout_into(
         build_inline_layout_recursive(
             &mut builder,
             &mut text_transformer,
+            &mut sources,
             nodes,
             before_id,
             &text_transform,
@@ -104,6 +109,7 @@ pub(crate) fn build_inline_layout_into(
         build_inline_layout_recursive(
             &mut builder,
             &mut text_transformer,
+            &mut sources,
             nodes,
             child_id,
             &text_transform,
@@ -113,6 +119,7 @@ pub(crate) fn build_inline_layout_into(
         build_inline_layout_recursive(
             &mut builder,
             &mut text_transformer,
+            &mut sources,
             nodes,
             after_id,
             &text_transform,
@@ -120,11 +127,13 @@ pub(crate) fn build_inline_layout_into(
     }
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    text_layout.sources = sources;
     return;
 
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
         text_transformer: &mut TextTransformer,
+        sources: &mut Vec<(u32, NodeId)>,
         nodes: &crate::NodeTree,
         node_id: NodeId,
         parent_text_transform: &CaseTransform,
@@ -186,6 +195,7 @@ pub(crate) fn build_inline_layout_into(
                             build_inline_layout_recursive(
                                 builder,
                                 text_transformer,
+                                sources,
                                 nodes,
                                 before_id,
                                 &text_transform,
@@ -196,6 +206,7 @@ pub(crate) fn build_inline_layout_into(
                             build_inline_layout_recursive(
                                 builder,
                                 text_transformer,
+                                sources,
                                 nodes,
                                 child_id,
                                 &text_transform,
@@ -205,6 +216,7 @@ pub(crate) fn build_inline_layout_into(
                             build_inline_layout_recursive(
                                 builder,
                                 text_transformer,
+                                sources,
                                 nodes,
                                 after_id,
                                 &text_transform,
@@ -242,6 +254,8 @@ pub(crate) fn build_inline_layout_into(
                                     WhiteSpaceCollapse::Preserve,
                                 ),
                             ]);
+                            // White space before it is dropped.
+                            sources.push((builder.text().len() as u32, node_id));
                             builder.push_text("\n");
                             builder.pop_style_span();
                             text_transformer.word_break(builder);
@@ -286,6 +300,7 @@ pub(crate) fn build_inline_layout_into(
                                 build_inline_layout_recursive(
                                     builder,
                                     text_transformer,
+                                    sources,
                                     nodes,
                                     before_id,
                                     &text_transform,
@@ -296,6 +311,7 @@ pub(crate) fn build_inline_layout_into(
                                 build_inline_layout_recursive(
                                     builder,
                                     text_transformer,
+                                    sources,
                                     nodes,
                                     child_id,
                                     &text_transform,
@@ -305,6 +321,7 @@ pub(crate) fn build_inline_layout_into(
                                 build_inline_layout_recursive(
                                     builder,
                                     text_transformer,
+                                    sources,
                                     nodes,
                                     after_id,
                                     &text_transform,
@@ -375,6 +392,13 @@ pub(crate) fn build_inline_layout_into(
                         text_transformer.drop_leading_space = false;
                     }
                 }
+                // White space that waits becomes a space of the text before, unless
+                // it is at the start of a line and dropped.
+                let done = builder.text();
+                let at_start = done.is_empty()
+                    || done.ends_with(['\n', '\r', '\u{2028}', '\u{2029}']);
+                let waits = builder.has_pending_whitespace() && !at_start;
+                sources.push(((done.len() + usize::from(waits)) as u32, node_id));
                 let text = text_transformer.transform(content, parent_text_transform, builder);
                 builder.push_text(text);
             }

@@ -3,7 +3,9 @@
 //! through the Blitz crates. Scripts are not run here: a script engine
 //! (`krate-script`) attaches through `Doc::set_script_hook`.
 
+pub mod ax;
 mod boxes;
+mod caret;
 pub mod classify;
 pub mod control;
 pub mod dom;

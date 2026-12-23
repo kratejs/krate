@@ -105,6 +105,11 @@ let tiles = cache.page(&frame);             // tiles::TileCache: rasterizes what
   place (`tests/filters.rs`). The backdrop is whatever the frame draws
   before the layer, also in other layers, so the key of such a tile
   follows the page under a fixed box.
+- `ax/`: the accessibility tree, without anything of a system: roles (`role.rs`),
+  names and descriptions (`name.rs`), states (`state.rs`), text with the place of each
+  character (`text.rs`), updates (`mod.rs`) and what may be asked for (`act.rs`). The
+  command `ax` of krate-headless prints it, and `tools/axdiff` compares that with
+  Chromium.
 - `find.rs`: find in page over the laid out text: the matches, one of them
   selected and scrolled into view (`tests/find.rs`).
 - `classify.rs`: what kind of thing a drawing command is (a pixel-aligned

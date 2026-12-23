@@ -1174,6 +1174,28 @@ impl ElementCx<'_, '_> {
                         AntiAliasing::Enabled,
                     );
                 }
+                // Krate patch: a line under what an input method composes.
+                if let (Some(range), Some(layout)) =
+                    (input_data.editor.raw_compose(), input_data.editor.try_layout())
+                {
+                    let at = |index| {
+                        parley::Cursor::from_byte_index(layout, index, parley::Affinity::Downstream)
+                    };
+                    let composed = parley::Selection::new(at(range.start), at(range.end));
+                    let color = self.style.get_inherited_text().color.as_srgb_color();
+                    let thick = self.scale.max(1.0).round();
+                    composed.geometry_with(layout, |rect, _| {
+                        let y = rect.y1.round() - thick;
+                        scene.fill(
+                            Fill::NonZero,
+                            transform,
+                            color,
+                            None,
+                            &Rect::new(rect.x0, y, rect.x1, y + thick),
+                            AntiAliasing::Enabled,
+                        );
+                    });
+                }
                 if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
                     let color = self.style.get_inherited_text().color;
                     let caret_color = match &self.style.get_inherited_ui().caret_color.0 {

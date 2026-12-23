@@ -15,6 +15,7 @@
 //! rect SELECTOR                   x y width height in the viewport
 //! value SELECTOR | checked SELECTOR | style SELECTOR PROPERTY | attr SELECTOR NAME
 //! scrolltop SELECTOR               scroll offset of a scroll container: x y
+//! ax                              the accessibility tree, JSON
 //! focused | hovered | scrollpos | size | page
 //! resize W H | scheme light|dark
 //! set-text SELECTOR TEXT | set-attr SELECTOR NAME VALUE | toggle-class SELECTOR CLASS
@@ -330,6 +331,13 @@ fn run(doc: &mut Doc, command: &str, raw: &str) -> Result<Option<String>, String
                 }
             }
             Ok(Some(out))
+        }
+        "ax" => {
+            doc.resolve();
+            let tree = crate::ax::Tree::new(doc);
+            let json = tree.json();
+            tree.end(doc);
+            Ok(Some(json))
         }
         "focused" => Ok(Some(describe(doc, doc.focused()))),
         "hovered" => Ok(Some(describe(doc, doc.hovered()))),

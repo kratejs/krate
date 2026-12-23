@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<title>Tricky cases</title>
+<meta charset="utf-8">
+<style>
+  .off { display: none }
+  .unseen { visibility: hidden }
+  .seen { visibility: visible }
+  .before::before { content: "Before " }
+  .after::after { content: " after" }
+  .upper { text-transform: uppercase }
+  .clip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .grid { display: grid; grid-template-columns: 1fr 1fr }
+</style>
+<header><h1>Tricky <em>cases</em></h1><nav aria-label="Main"><ul><li><a href="/a" aria-current="page">A</a><li><a href="/b">B</a></ul></nav></header>
+<main>
+<section aria-labelledby="names"><h2 id="names">Names</h2>
+<button>Save <b>all</b> files</button>
+<button><span class="off">Hidden</span>Shown</button>
+<button><span aria-hidden="true">x</span><span class="clip">Close</span></button>
+<button aria-label="Label wins" title="A title">Text</button>
+<button title="Only a title"></button>
+<button aria-labelledby="names l2">Text</button><span id="l2" class="off">hidden label</span>
+<button class="before after">middle</button>
+<button class="upper">shout</button>
+<button><img alt="Picture" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> and text</button>
+<button><div>One</div><div>Two</div></button>
+<a href="/c"><img alt="Linked" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a>
+<a href="/d" aria-describedby="l2">Described</a>
+<a>No link</a>
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Alt">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" title="Titled">
+<svg width="10" height="10" role="img" aria-label="Icon"><rect width="10" height="10"/></svg>
+<svg width="10" height="10"><title>Titled icon</title><rect width="10" height="10"/></svg>
+<svg width="10" height="10" aria-hidden="true"><rect width="10" height="10"/></svg>
+<div tabindex="0">Focusable text</div>
+<div role="button" tabindex="0">Made <i>button</i></div>
+<abbr title="World Wide Web">WWW</abbr>
+</section>
+<section aria-label="Fields"><h2>Fields</h2>
+<form aria-label="A form">
+<label for="t1">First</label><input id="t1" value="typed">
+<label>Around <input placeholder="hint"></label>
+<input placeholder="Only a hint">
+<input title="Only a title" required>
+<input type="search" aria-label="Find">
+<input type="email" aria-label="Mail" aria-invalid="true" aria-describedby="err"><span id="err">Not an address</span>
+<input type="password" aria-label="Secret" value="abc">
+<input type="number" aria-label="Number" value="3" min="1" max="9">
+<input type="range" aria-label="Slide" value="30">
+<input type="checkbox" id="c1" checked><label for="c1">Checked</label>
+<label><input type="checkbox"> Not checked</label>
+<label><input type="radio" name="r" checked> One</label><label><input type="radio" name="r"> Two</label>
+<input type="submit"><input type="reset"><input type="button" value="Plain">
+<input type="hidden" value="x">
+<textarea aria-label="Long">Some
+lines</textarea>
+<select aria-label="Pick"><option>Red</option><option selected>Blue</option><optgroup label="More"><option>Green</option></optgroup></select>
+<select aria-label="Many" multiple><option selected>1</option><option>2</option></select>
+<fieldset><legend>A group</legend><label><input type="checkbox" disabled> Off</label></fieldset>
+<fieldset disabled><legend>All off</legend><button type="button">Off too</button></fieldset>
+<progress value="0.3" aria-label="Done"></progress><meter value="3" min="0" max="10" aria-label="Level">3</meter>
+<output>Result</output>
+</form>
+</section>
+<section aria-label="Structure">
+<ul><li>One<li>Two<ul><li>Nested</ul></ul><ol><li>First<li>Second</ol>
+<ul role="none"><li>No list</ul><ul style="list-style:none"><li>No marker</ul>
+<dl><dt>Term<dd>What it means</dl>
+<table><caption>Prices</caption><thead><tr><th>Thing<th>Price<tbody><tr><th scope="row">Tea<td>2<tr><td>Coffee<td>3</table>
+<table role="presentation"><tr><td>Only<td>layout</table>
+<div role="grid" aria-label="Grid"><div role="row"><span role="columnheader" aria-sort="ascending">H</span></div><div role="row"><span role="gridcell" tabindex="-1" aria-selected="true">C</span></div></div>
+<blockquote>Quoted <code>code</code></blockquote><pre>Pre
+formatted</pre>
+<p>Text with <strong>strong</strong>, <em>emphasis</em>, <mark>mark</mark>, <del>gone</del>, <ins>new</ins>, H<sub>2</sub>O, x<sup>2</sup>, <kbd>K</kbd>, <time datetime="2020-01-01">today</time>.</p>
+<hr><figure><img alt="Shown" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><figcaption>A caption</figcaption></figure>
+<details><summary>Closed</summary><p>Inside</p></details><details open><summary>Open</summary><p>Inside</p></details>
+<article><header>Not a banner</header><footer>Not the footer</footer></article>
+<address>An address</address>
+</section>
+<section aria-label="Widgets">
+<div role="tablist" aria-label="Tabs"><button role="tab" aria-selected="true" aria-controls="p1">T1</button><button role="tab" aria-selected="false">T2</button></div><div role="tabpanel" id="p1" aria-label="T1">Panel</div>
+<ul role="menu" aria-label="Menu"><li role="menuitem" tabindex="-1">Item<li role="menuitemcheckbox" aria-checked="true" tabindex="-1">Check<li role="separator"></ul>
+<ul role="tree" aria-label="Tree"><li role="treeitem" aria-expanded="true" aria-level="1">Top<ul role="group"><li role="treeitem" aria-level="2">Below</ul></ul>
+<div role="switch" aria-checked="true" tabindex="0">Switch</div>
+<div role="slider" aria-valuenow="4" aria-valuemin="0" aria-valuemax="8" aria-valuetext="Four" tabindex="0" aria-label="Own"></div>
+<div role="combobox" aria-expanded="false" aria-haspopup="listbox" tabindex="0" aria-label="Combo">Value</div>
+<button aria-pressed="false">Toggle</button><button aria-expanded="true" aria-haspopup="menu">Opens</button>
+<div role="alert">Alert text</div><div role="status">Status text</div><div aria-live="polite">Live text</div>
+<div role="dialog" aria-modal="true" aria-label="Not really">Dialog</div>
+<div aria-roledescription="slide" role="group" aria-label="1 of 3">Slide</div>
+<div role="wrong button" tabindex="0">Second role</div>
+</section>
+<section aria-label="Hidden">
+<div class="off">Not rendered</div><div class="unseen">Not visible <span class="seen">but this</span></div>
+<div aria-hidden="true">Hidden <button>from it</button></div><div inert>Inert <button>x</button></div><p hidden>Hidden</p>
+<div id="owner" role="list" aria-owns="owned"><div role="listitem">Own</div></div><div role="listitem" id="owned">Owned</div>
+<div class="grid"><span>Cell one</span><span>Cell two</span></div>
+<div contenteditable="true" aria-label="Rich">Edit <b>me</b></div>
+<div role="textbox" contenteditable="true" aria-multiline="true" aria-label="Rich box">Edit me</div>
+<a href="/e">Next<br>line</a>
+</section>
+</main>
+<aside>Aside</aside><footer>Footer</footer>
+</html>

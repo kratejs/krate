@@ -9,6 +9,7 @@ change, wired in through `[patch.crates-io]` in the manifest of the workspace.
 | `blitz-paint` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/blitz-paint` | 1c447cb07a60249eeed942f080e6985224ed61ac |
 | `stylo_taffy` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/stylo_taffy` | 1c447cb07a60249eeed942f080e6985224ed61ac |
 | `winit` | 0.30.13 | https://github.com/rust-windowing/winit | e9809ef54b18499bb4f2cac945719ecc2a61061b |
+| `accesskit_atspi_common` | 0.21.2 | https://github.com/AccessKit/accesskit `adapters/atspi-common` | 6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8 |
 | `stylo` | 0.24.0 | https://github.com/servo/stylo `style` | 32359dc3f17780ee269980cb7a3a7f8597a1dc0e |
 
 The Blitz crates are `MIT OR Apache-2.0` (`stylo_taffy` also offers MPL-2.0; it is used
@@ -751,6 +752,42 @@ cover it.
 - Repro: test `style_sheets_in_other_encodings` (`../krate-doc/tests/it/sheets.rs`).
 - Upstreamable: no.
 
+### 42. Which nodes changed
+
+- What: `BaseDocument::watch_changes`, `take_changes`, `note_change`; the calls in
+  `mutator.rs`, `snapshot_node_and`, `with_text_input` and
+  `clear_damage_and_dirty_flags`.
+- While somebody watches, the ids of nodes whose attributes, state, text, style or
+  list of children changed are written down. The accessibility tree of
+  `../krate-doc/src/ax` looks only at those. Without a watcher each change costs
+  one test of an `Option`.
+- Repro: tests `nothing_is_written_down_while_nobody_listens`,
+  `a_change_costs_what_it_changed` (`../krate-doc/tests/it/ax.rs`).
+- Upstreamable: as an idea; upstream has a provider for devtools that hears less.
+
+### 43. Where a text node is in a layout
+
+- What: `TextLayout::sources` (`node/text.rs`, filled by `layout/inline/build.rs`).
+- A paragraph is laid out as one text, and nothing said which part of it a text
+  node became. White space between two nodes belongs to the first.
+- Repro: test `text_is_read_by_line_word_and_character`.
+- Upstreamable: yes.
+
+### 44. Text that is composed is underlined
+
+- What: `blitz-paint` `render.rs`, before the caret of a field.
+- Repro: test `what_is_composed_is_underlined_and_the_caret_is_told`
+  (`../krate-native-renderer/tests/it/compose.rs`).
+- Upstreamable: yes.
+
+### 45. The box of something that is not rendered any more
+
+- What: `Node::inline_root_ancestor` ends when a parent in the layout is gone.
+- Why: what got `display: none` keeps the number of the anonymous box it was in,
+  and asking where it is panicked.
+- Repro: test `the_tree_keeps_up`.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit
@@ -778,3 +815,37 @@ its examples and tests. Used by `../krate-soft`.
   tells the motion of a scroll axis.
 - Test: `points_and_types` (`../krate-soft/tests/it/x11.rs`).
 - Upstreamable: yes.
+
+### W3. A key the input method took
+
+- What: `platform_impl/linux/x11/event_processor.rs` (`taken_key`,
+  `tell_taken_key`).
+- A press that an input method keeps for itself was never told. It is now a press
+  of the key `Process`, as browsers name it, before what the method made of it. A
+  method can also hand a key back, which is told as before, so the press waits until
+  something is composed or the key is up.
+- Upstreamable: perhaps.
+
+## accesskit_atspi_common
+
+`accesskit_atspi_common` 0.21.2, MIT OR Apache-2.0, without its lock file and
+changelog. Used by `accesskit_unix` in `../krate-soft`.
+
+### A1. What AT-SPI was not told
+
+- What: `node.rs` (`state`, `aria_attributes`, `xml_role`, `relation_set`).
+- The states expandable, expanded, has-popup and invalid; the object attributes of
+  Core-AAM (level, xml-roles, current, live, atomic, haspopup, invalid, sort,
+  autocomplete, places in a table, roledescription, keyshortcuts, valuetext); and the
+  relations labelled-by, described-by, details, flows-to and error-message. AccessKit
+  has the data and left them out.
+- Why: Orca reads the level of a heading, the kind of a landmark and whether a menu
+  is open from these.
+- Repro: `../krate-soft/tests/it/speech.rs`.
+- Upstreamable: yes, all of it.
+
+### A2. The name of the app
+
+- What: `context.rs` (`set_app_name`).
+- Every app has the same executable, whose name the bus was given.
+- Upstreamable: as an argument.
