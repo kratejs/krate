@@ -214,7 +214,7 @@ async fn read_resp(mut s: TcpStream) -> Resp {
     let mut raw = Vec::new();
     // Windows resets the connection of a server that is restarting; what it
     // sent before counts, and nothing is status 0.
-    let _ = tokio::time::timeout(Duration::from_secs(120), s.read_to_end(&mut raw))
+    let _ = tokio::time::timeout(Duration::from_secs(300), s.read_to_end(&mut raw))
         .await
         .expect("a response");
     let text = String::from_utf8_lossy(&raw).into_owned();

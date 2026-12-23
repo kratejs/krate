@@ -1512,7 +1512,49 @@ async fn an_edit_between_build_and_render_leaves_the_page() {
     let key = "index.html".to_owned();
     dev.site.inner().invalidate_keys(vec![key], Vec::new()).await;
     assert!(dev.site.page("/").is_some());
+    // The same when the routes are read again, which forgets every path.
+    assert!(dev.get("/").await.body.contains("late"));
+    dev.site.inner().drop_all().await;
+    assert!(dev.site.page("/").is_some());
     dev.stop().await;
+}
+
+/// The first page that needs the renderer starts it between its build and its
+/// render, which takes a while: edits that drop every page meanwhile do not
+/// turn the answer into the page's shell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_page_that_starts_the_renderer_survives_edits() {
+    if !prerequisites() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for _ in 0..5 {
+        let dir = project(&[
+            (
+                "src/pages/app/_layout.tsx",
+                "import { headers } from '@krate/runtime/server';\nexport default async function L({ children }: any) { return <div><p>for {(await headers()).get('host') ? 'you' : 'nobody'}</p>{children}</div>; }\n",
+            ),
+            (
+                "src/pages/app/[slug].tsx",
+                "export default function P({ params }: any) { return <h1>post {params.slug}</h1>; }\n",
+            ),
+        ]);
+        let dev = Dev::start(dir.path(), false).await;
+        let site = dev.site.inner().clone();
+        let edits = tokio::spawn(async move {
+            loop {
+                site.drop_all().await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let r = dev.get("/app/b/").await;
+        edits.abort();
+        if r.status != 200 || !r.body.contains("for you") {
+            wrong.push(r.body);
+        }
+        dev.stop().await;
+    }
+    assert!(wrong.is_empty(), "{} of 5: {}", wrong.len(), wrong[0]);
 }
 
 /// Pages that render per request only because of an async layout do not say

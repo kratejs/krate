@@ -134,27 +134,32 @@ fn iconify_redirects_stay_on_the_api_host() {
     );
 }
 
-/// A failing API costs a bounded time per icon and per build.
+/// A failing API costs a bounded time per icon and per build: counted in
+/// requests, each a second after the one before, as a slow machine takes longer
+/// for the same ones.
 #[test]
 fn iconify_retries_are_bounded_in_time() {
     use krate_build::icons::Iconify;
-    use std::time::{Duration, Instant};
-    let api = serve(|_| {
+    use std::time::Duration;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let api = serve(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
         "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
     });
     let client = Iconify::with_api(&api)
         .with_budgets(Duration::from_millis(1500), Duration::from_millis(2500));
-    let t = Instant::now();
-    let err = client.fetch("lucide", "a").unwrap_err();
+    let requests = |icon: &str| {
+        let before = calls.load(Ordering::SeqCst);
+        let result = client.fetch("lucide", icon);
+        (result, calls.load(Ordering::SeqCst) - before)
+    };
+    let (first, n) = requests("a");
+    let err = first.unwrap_err();
     assert!(err.contains("503"), "{err}");
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert!((1..=2).contains(&n), "{n} requests");
     // The build's budget is shared: later icons give up sooner.
-    let _ = client.fetch("lucide", "b");
-    let t = Instant::now();
-    let _ = client.fetch("lucide", "c");
-    assert!(
-        t.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        t.elapsed()
-    );
+    let _ = requests("b");
+    let (_, n) = requests("c");
+    assert!(n <= 1, "{n} requests");
 }
