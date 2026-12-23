@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Subscription, call, subscribe};
-use crate::Result;
+use crate::{Result, Value};
 
 /// A new window.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -135,4 +135,108 @@ pub struct Event {
 
 pub fn events() -> Subscription<Event> {
     subscribe("krate/window.events", ())
+}
+
+pub async fn set_frameless(window: &str, on: bool) -> Result<()> {
+    call("krate/window.setFrameless", (window, on)).await
+}
+
+/// A webview in a window. The first one has the id of the window.
+#[derive(Debug, Clone, Deserialize)]
+pub struct View {
+    pub id: String,
+    pub window: String,
+    pub path: String,
+    pub primary: bool,
+}
+
+/// The views of a window, or of all with an empty id.
+pub async fn views(window: &str) -> Result<Vec<View>> {
+    call("krate/window.views", (window,)).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// A view that is split off from another one.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewView {
+    /// Empty has one made.
+    pub id: String,
+    pub path: String,
+    /// The view to split. Empty is the first one.
+    pub beside: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    pub size: f64,
+    pub min_width: i32,
+    pub min_height: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<String>>,
+}
+
+/// Adds a view and gives its id.
+pub async fn add_view(window: &str, view: NewView) -> Result<String> {
+    call("krate/window.addView", (window, view)).await
+}
+
+pub async fn remove_view(view: &str) -> Result<()> {
+    call("krate/window.removeView", (view,)).await
+}
+
+pub async fn focus_view(view: &str) -> Result<()> {
+    call("krate/window.focusView", (view,)).await
+}
+
+pub async fn navigate_view(view: &str, path: &str) -> Result<()> {
+    call("krate/window.navigateView", (view, path)).await
+}
+
+/// Sends a message to the page in a view.
+pub async fn post_message(view: &str, data: impl Serialize) -> Result<()> {
+    call("krate/window.postMessage", (view, data)).await
+}
+
+/// How the views of a window share it, as a tree with the keys of `setLayout`
+/// in `@krate/app/window`.
+pub async fn layout(window: &str) -> Result<Value> {
+    call("krate/window.layout", (window,)).await
+}
+
+pub async fn set_layout(window: &str, layout: &Value) -> Result<()> {
+    call("krate/window.setLayout", (window, layout)).await
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ViewEvent {
+    pub view: String,
+    pub window: String,
+    /// Such as `added`, `removed` or `navigated`.
+    pub kind: String,
+    pub path: String,
+}
+
+pub fn view_events() -> Subscription<ViewEvent> {
+    subscribe("krate/window.viewEvents", ())
+}
+
+/// Files that the user dropped on a view.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FileDrop {
+    pub view: String,
+    pub window: String,
+    pub paths: Vec<String>,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub fn file_drops() -> Subscription<FileDrop> {
+    subscribe("krate/window.fileDrops", ())
 }

@@ -84,3 +84,62 @@ pub struct Clicked {
 pub fn events() -> Subscription<Clicked> {
     subscribe("krate/menu.events", ())
 }
+
+/// What a click with the right button shows in a page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Context {
+    /// The menu of the engine.
+    #[default]
+    Default,
+    None,
+    /// Nothing, but [`context_events`] tells of it.
+    Custom,
+    /// The menu of the engine with more items at its end.
+    Extend,
+}
+
+/// Sets that for a view, or for a window (`*` is every one) with an empty view.
+/// Only [`Context::Extend`] has items.
+pub async fn set_context_menu(
+    window: &str,
+    view: &str,
+    mode: Context,
+    items: &[Item],
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Options<'a> {
+        mode: Context,
+        items: &'a [Item],
+    }
+    call(
+        "krate/menu.setContextMenu",
+        (window, view, Options { mode, items }),
+    )
+    .await
+}
+
+/// A click with the right button. The place is that in the view, and in the
+/// window as [`popup`] takes it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextClick {
+    pub window: String,
+    pub view: String,
+    pub x: i32,
+    pub y: i32,
+    pub window_x: i32,
+    pub window_y: i32,
+    /// `page`, and `link`, `image`, `media`, `editable` and `selection`.
+    pub kinds: Vec<String>,
+    pub link_url: String,
+    pub image_url: String,
+    pub media_url: String,
+    pub selection_text: String,
+    pub misspelled: String,
+    pub suggestions: Vec<String>,
+}
+
+pub fn context_events() -> Subscription<ContextClick> {
+    subscribe("krate/menu.contextEvents", ())
+}

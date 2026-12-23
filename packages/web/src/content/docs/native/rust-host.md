@@ -182,7 +182,7 @@ edition = "2024"
 publish = false
 
 [lib]
-path = ".krate/native/rusthost/src/krate-host.rs"
+path = ".krate/native/rusthost/src/lib.rs"
 
 [dependencies]
 krate = { path = ".krate/rust-api/krate", default-features = false, features = ["native"] }
@@ -237,15 +237,15 @@ pub async fn choose() -> Result<Option<String>> {
 }
 ```
 
-These areas have functions and types: `app`, `badge`, `clipboard`, `db`, `dialog`,
-`kv`, `login`, `menu`, `notify`, `os`, `power`, `screen`, `shortcut`, `theme`, `tray` and
-`window`. Every other operation is there by its id, with the same arguments and
-values as in the UI:
+Every area of the native API is a module with functions and types, except what only
+pages or workers need. `sdk::call` and `sdk::subscribe` take an operation by its id,
+with the arguments and values of the UI. Events are read one after the other:
 
 ```rust
-let files: Value = sdk::call("krate/downloads.list", ()).await?;
-let mut events = sdk::subscribe::<_, Value>("krate/downloads.events", ());
-while let Some(event) = events.next().await { /* ... */ }
+let mut events = sdk::downloads::events();
+while let Some(event) = events.next().await {
+    let download = event?;
+}
 ```
 
 Files, network and processes need no API: use `std::fs`, `std::process` or a crate.

@@ -47,9 +47,6 @@ const LAYOUT: &str = "KR7265";
 
 const PROGRAM: &str = "krate-rust-host";
 const WHAT: &str = "Rust host code";
-/// The roots of the library and the program. Folders of the project are modules
-/// beside them, and no module has a name with a hyphen.
-const ROOTS: [&str; 2] = ["krate-host.rs", "krate-main.rs"];
 /// Before the results of build functions.
 const BAKED: &str = "\u{1}krate-baked ";
 /// What the wire format of the program needs.
@@ -211,19 +208,18 @@ pub fn connect(
         .filter_map(|f| std::fs::read_to_string(f).ok());
     let texts: Vec<String> = read.collect();
     let package = Package::new(project.root, dir.clone(), PROGRAM, "rust-host", WHAT);
-    let lib = dir.join("src").join(ROOTS[0]);
+    let lib = dir.join("src").join("lib.rs");
     let (text, lines) = made.program(&modules, &lib, state);
     files.files.insert(lib, text);
     let main = "// Written by krate. Do not edit.\nfn main() -> std::process::ExitCode {\n    krate::__native::serve(krate_host::EXPORTS, krate_host::INIT)\n}\n";
     files
         .files
-        .insert(dir.join("src").join(ROOTS[1]), main.into());
+        .insert(dir.join("src").join("main.rs"), main.into());
     let own = cargo::Project::find(project.root, project.root);
     let own = own.map_err(|e| vec![Diagnostic::error(e).with_code(COMPILE)])?;
     let manifest = own.host_manifest(&Host {
         name: &package.name,
         lib: "krate_host",
-        roots: Some(ROOTS),
         krate: "../../rust-api/krate",
         features: &["native"],
         sources: "the .rs files that the UI imports",
@@ -633,7 +629,7 @@ impl RustHost {
 
     /// The text that connects the files, for a digest of what is compiled.
     pub fn glue(&self) -> Option<Vec<u8>> {
-        std::fs::read(self.package.dir.join("src").join(ROOTS[0])).ok()
+        std::fs::read(self.package.dir.join("src").join("lib.rs")).ok()
     }
 
     /// Whether the standard library for a target is there. Without it the
@@ -809,7 +805,10 @@ mod tests {
     fn the_sdk_of_host_code_has_the_ids_of_the_shell() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../krate-build/src/rustapi/krate/src/native/sdk");
-        let mut seen = 0;
+        // For pages and workers only: a permission is nothing that host code
+        // needs, it is in no view, and it is no worker.
+        let not = ["permission.query", "window.thisView", "worker.emit"];
+        let mut missing: BTreeSet<&str> = sdk_ids().iter().map(|i| &*i.id).collect();
         for file in std::fs::read_dir(dir).expect("the sources").flatten() {
             let text = std::fs::read_to_string(file.path()).expect("a text");
             let area = file.path().file_stem().expect("a name").to_owned();
@@ -820,10 +819,11 @@ mod tests {
                 let known = krate_native_proto::ids::lookup(id);
                 let known = known.unwrap_or_else(|| panic!("no operation {id}"));
                 assert_eq!(*known.area, *area, "{id}");
-                seen += 1;
+                missing.remove(id);
             }
         }
-        assert!(seen > 60, "{seen}");
+        let not: BTreeSet<String> = not.iter().map(|n| format!("krate/{n}")).collect();
+        assert!(missing.iter().copied().eq(&not), "{missing:?}");
     }
 
     #[test]

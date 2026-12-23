@@ -18,6 +18,16 @@ pub async fn state() -> Result<State> {
     call("krate/power.state", ()).await
 }
 
+/// The seconds without input. -1 when that is not known.
+pub async fn idle_time() -> Result<f64> {
+    call("krate/power.idleTime", ()).await
+}
+
+/// After how many seconds without input [`events`] tells of it. 0 is never.
+pub async fn set_idle_threshold(seconds: f64) -> Result<()> {
+    call("krate/power.setIdleThreshold", (seconds,)).await
+}
+
 /// Keeps the machine awake, and the display too when that is asked. Gives the
 /// id for [`allow_sleep`].
 pub async fn prevent_sleep(reason: &str, display: bool) -> Result<String> {

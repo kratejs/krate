@@ -38,3 +38,17 @@ pub struct Launch {
 pub fn events() -> Subscription<Launch> {
     subscribe("krate/app.events", ())
 }
+
+/// Files that the running app is asked to open.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Opened {
+    pub paths: Vec<String>,
+    /// The place of the first one in [`opened_files`].
+    pub index: usize,
+    /// `second-instance` or `system`.
+    pub source: String,
+}
+
+pub fn open_file_events() -> Subscription<Opened> {
+    subscribe("krate/app.openFileEvents", ())
+}
