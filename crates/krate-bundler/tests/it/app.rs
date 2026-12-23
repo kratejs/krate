@@ -1140,7 +1140,7 @@ export default function P() {
         got,
         [
             "KR8320 index.tsx:3:66 <T> is an element type held in a variable the build cannot resolve to one tag",
-            "KR8352 index.tsx:11:16 cannot evaluate <Card> at build time: property of unknown value (in its render); the page has only the part the build could render",
+            "KR8352 index.tsx:11:16 cannot evaluate <Card> at build time: call of unknown function (in its render); the page has only the part the build could render",
             "KR8321 index.tsx:11:60 <ns.Missing> does not resolve to a component",
         ],
         "{:#?}",

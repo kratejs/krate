@@ -35,6 +35,7 @@ pub mod entry_exports;
 pub mod events;
 mod hook_calls;
 mod html_min;
+mod inert;
 pub mod inline_actions;
 mod ir_notes;
 pub mod islands;

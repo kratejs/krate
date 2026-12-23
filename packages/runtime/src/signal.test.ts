@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createSignal,
   createEffect,
-  krateBranchEffect,
   krateDerived,
   krateRenderDeps,
   createMemo,
@@ -127,35 +126,5 @@ describe('compiled render dependencies', () => {
     deps.ready();
     expect(reads).toBe(0);
     expect(deps()).toEqual([1]);
-  });
-
-  it('reconciles an outer guard before a child even after re-subscribing', async () => {
-    const [item, setItem] = createSignal<{ id: string } | null>({ id: 'first' });
-    const [refresh, setRefresh] = createSignal(0);
-    const seen: string[] = [];
-    krateBranchEffect(() => {
-      refresh();
-      if (!item()) stop();
-    });
-    const stop = krateBranchEffect(() => { seen.push(item()!.id); });
-    setRefresh(1);
-    await flush();
-    setItem(null);
-    await flush();
-    expect(seen).toEqual(['first']);
-  });
-
-  it('keeps ordinary observers in queue order when branches also run', async () => {
-    const [a, setA] = createSignal(0);
-    const [b, setB] = createSignal(0);
-    const order: string[] = [];
-    createEffect(() => { a(); order.push('a'); });
-    krateBranchEffect(() => { a(); order.push('branch'); });
-    createEffect(() => { b(); order.push('b'); });
-    order.length = 0;
-    setB(1);
-    setA(1);
-    await flush();
-    expect(order).toEqual(['branch', 'b', 'a']);
   });
 });

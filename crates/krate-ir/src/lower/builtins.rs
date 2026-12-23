@@ -433,9 +433,16 @@ impl<'a> Lowerer<'a, '_> {
             }
             _ => None,
         };
-        if deps.is_empty()
-            && let Some(v) = &mapped
-        {
+        // Rows the browser may render as a list need its markers.
+        let fixed = deps.is_empty()
+            && expr.is_none_or(|e| {
+                use oxc_ast::ast::Expression;
+                matches!(
+                    e.get_inner_expression(),
+                    Expression::Identifier(_) | Expression::ArrayExpression(_)
+                )
+            });
+        if fixed && let Some(v) = &mapped {
             if !self.lower_value(m, v, out) {
                 self.opaque_child(expr, el.span, out);
             }

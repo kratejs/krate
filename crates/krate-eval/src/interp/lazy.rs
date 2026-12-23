@@ -28,7 +28,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 
 use super::{Evaluator, R};
-use crate::value::{FuncNode, Value};
+use crate::value::{FuncNode, ObjectKind, Slot, Value};
 
 const MUTATORS: &[&str] = &[
     "next",
@@ -226,6 +226,26 @@ fn unwrap_expr<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
         Expression::TSNonNullExpression(t) => unwrap_expr(&t.expression),
         Expression::TSSatisfiesExpression(t) => unwrap_expr(&t.expression),
         e => e,
+    }
+}
+
+/// Whether a value is a function of the embedder (the getter or setter of a
+/// signal), or an array or object of nothing but those.
+/// Unrelated writes in its module do not change it.
+pub(super) fn holds_state(v: &Value<'_>) -> bool {
+    let Value::Object(o) = v else { return false };
+    let data = o.borrow();
+    match &data.kind {
+        ObjectKind::Host(_) => true,
+        ObjectKind::Array(items) => {
+            !items.is_empty() && items.iter().all(|i| i.as_ref().is_some_and(holds_state))
+        }
+        ObjectKind::Ordinary => {
+            let mut values = data.props.values();
+            !data.props.is_empty()
+                && values.all(|p| matches!(&p.slot, Slot::Data(v) if holds_state(v)))
+        }
+        _ => false,
     }
 }
 
@@ -502,11 +522,18 @@ impl<'a> Evaluator<'a, '_> {
         }
         self.lazy.insert((self.cur, sym), None);
         let pending = self.pending_reads;
+        let of_module = scoping.symbol_scope_id(sym) == scoping.root_scope_id();
+        self.loading += u32::from(of_module);
         let result = self.eval_lazy_declarator(decl, init, sym);
+        self.loading -= u32::from(of_module);
         match result {
             Ok(v) => {
                 let stable = v.is_primitive()
                     || v.is_unknown()
+                    || (holds_state(&v) && self.aliases_kept(sym))
+                    || (self.is_function_record(init)
+                        && self.aliases_safe(sym)
+                        && !self.module_rec(self.cur).unsafe_exports.values().any(|w| *w))
                     // As a function declaration: calls do not change it.
                     || (is_function(init)
                         && matches!(decl.id, BindingPattern::BindingIdentifier(_))
@@ -536,6 +563,25 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(Value::Unknown)
             }
         }
+    }
+
+    /// Whether an initializer is an object literal of functions and getters
+    /// that keep nothing on it, which like a function declaration no other
+    /// write in its module changes.
+    fn is_function_record(&self, init: &Expression<'a>) -> bool {
+        let Expression::ObjectExpression(o) = unwrap_expr(init) else {
+            return false;
+        };
+        o.properties.iter().all(|p| match p {
+            ObjectPropertyKind::ObjectProperty(p) => {
+                p.key.static_name().is_some() && is_function(&p.value)
+            }
+            ObjectPropertyKind::MethodProperty(p) => p.key.static_name().is_some(),
+            ObjectPropertyKind::SpreadProperty(_) => false,
+        }) && !self.semantic().nodes().iter().any(|n| {
+            matches!(n.kind(), AstKind::ThisExpression(t)
+                if t.span.start >= o.span.start && t.span.end <= o.span.end)
+        })
     }
 
     /// Whether an initializer depends on nothing but itself: literals,
@@ -1278,6 +1324,17 @@ impl<'a> Evaluator<'a, '_> {
     /// True when no use of `sym` before the first render is over can write
     /// to its value.
     pub(super) fn aliases_safe(&self, sym: SymbolId) -> bool {
+        self.aliases_unwritten(sym, false)
+    }
+
+    /// [`Self::aliases_safe`] for a value that holds only functions of the
+    /// embedder: calling one (`store.set(1)`) writes nothing to it, whatever
+    /// it is called.
+    pub(super) fn aliases_kept(&self, sym: SymbolId) -> bool {
+        self.aliases_unwritten(sym, true)
+    }
+
+    fn aliases_unwritten(&self, sym: SymbolId, calls_keep: bool) -> bool {
         let nodes = self.semantic().nodes();
         let scoping = self.scoping();
         let mut work: Vec<NodeId> = scoping
@@ -1361,7 +1418,9 @@ impl<'a> Evaluator<'a, '_> {
                                     return false;
                                 }
                                 Some(name)
-                                    if MUTATORS.contains(&name) && !mutates_fresh_only(c) =>
+                                    if !calls_keep
+                                        && MUTATORS.contains(&name)
+                                        && !mutates_fresh_only(c) =>
                                 {
                                     return false;
                                 }

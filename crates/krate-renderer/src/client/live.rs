@@ -208,7 +208,7 @@ impl LiveValues {
     }
 
     /// Whether evaluating `e` makes a new live object.
-    fn makes_one(&self, scoping: &Scoping, e: &Expression<'_>) -> bool {
+    pub fn makes_one(&self, scoping: &Scoping, e: &Expression<'_>) -> bool {
         let mut r = Returned::new(self, scoping);
         r.visit_expression(e);
         r.makes

@@ -29,6 +29,7 @@ const NEEDS: &[&str] = &[
 /// The helpers the module provides.
 const PROVIDES: &[&str] = &[
     "krateBranchEffect",
+    "krateHosted",
     "krateRenderDeps",
     "krateProvide",
     "krateLookup",

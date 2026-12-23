@@ -20,6 +20,7 @@ mod class;
 mod hook_exports;
 mod hook_values;
 mod hooks;
+mod inert;
 mod jsx;
 mod live;
 mod lower;
@@ -41,6 +42,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 
 pub use api::{Api, is_api_source, is_hook_name, is_runtime_api_source};
 pub use hook_exports::{HookExport, HookExports, hook_exports};
+pub use inert::{Export as InertExport, Exports as InertExports, Keys, inert_exports};
 pub use live::{Live, live_exports, mentions_live};
 pub use scan::{ReactiveExports, reactive_exports};
 pub use state::{context_named, created_by};
@@ -309,6 +311,11 @@ pub struct ImportFacts {
     pub reactive: BTreeSet<String>,
     /// Local names that are or hold live values (see [`live_exports`]).
     pub live: BTreeMap<String, Live>,
+    /// What it imports that is shown to hold and read nothing that can
+    /// change ([`inert_exports`], followed): local names, or `ns.member` for
+    /// a namespace, with the keys of an object literal. Everything else it
+    /// imports is live.
+    pub inert: BTreeMap<String, Keys>,
     /// Local names of renderer boundary components, declared or imported.
     pub renderers: BTreeSet<String>,
     /// What the specifiers resolve to; None: decided by their text.
@@ -499,6 +506,23 @@ pub fn compile_module_full(
         };
         row_functions.insert(sym, callback);
     }
+    let mut reactive = scan::reactive_module_bindings(&program);
+    for stmt in &program.body {
+        if let Statement::ImportDeclaration(d) = stmt {
+            for spec in d.specifiers.iter().flatten() {
+                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                    && (imported.reactive.contains(s.local.name.as_str())
+                        // Reads the route's signal.
+                        || (s.imported.name() == "krateCurrentRoute"
+                            && d.source.value == "@krate/runtime"))
+                    && let Some(sym) = s.local.symbol_id.get()
+                {
+                    reactive.insert(sym);
+                }
+            }
+        }
+    }
+    let inert = inert::Inert::of_module(&program, &semantic, &fns, &imported.inert, &reactive);
     let scoping = semantic.into_scoping();
     let live = live::LiveValues::scan(&program, &scoping, imported);
 
@@ -516,26 +540,15 @@ pub fn compile_module_full(
     lw.plain = plain;
     lw.inherited = inherited;
     lw.row_functions = row_functions;
-    lw.reactive = scan::reactive_module_bindings(&program);
-    for stmt in &program.body {
-        if let Statement::ImportDeclaration(d) = stmt {
-            for spec in d.specifiers.iter().flatten() {
-                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && (imported.reactive.contains(s.local.name.as_str())
-                        // Reads the route's signal.
-                        || (s.imported.name() == "krateCurrentRoute"
-                            && d.source.value == "@krate/runtime"))
-                    && let Some(sym) = s.local.symbol_id.get()
-                {
-                    lw.reactive.insert(sym);
-                }
-            }
-        }
+    lw.reactive = reactive;
+    for (at, name) in &inert.hidden {
+        lw.warning(
+            "KR8301",
+            *at,
+            format!("{name} is fixed data where it is exported, so a component that shows it does not follow the signal this reads. Make this part of {name} in the module that exports it, or keep {name} in a signal"),
+        );
     }
-    if !lw.reactive.is_empty() {
-        let creates = |s| lw.creators.has(s);
-        scan::add_readers(&program, lw.scoping, creates, &mut lw.reactive);
-    }
+    lw.inert = inert;
     for sym in live.objects() {
         lw.binds.insert(sym, lower::Bind::Source);
     }
