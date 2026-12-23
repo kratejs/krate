@@ -947,11 +947,6 @@ impl BaseDocument {
         }
         self.viewport_bars.room = room;
         self.nodes[root_id].invalidate_layout_cache();
-        // Fixed boxes and what resolves against the viewport.
-        let ids: Vec<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
-        for id in ids {
-            self.nodes[id].invalidate_layout_cache();
-        }
         true
     }
 

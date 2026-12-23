@@ -1,6 +1,7 @@
 //! Scrollbars as the platform has them. The numbers of the classic boxes are
 //! what Chromium 156 with its bars shown gives for the same page.
 
+use krate_doc::tiles::TileCache;
 use krate_doc::{Button, CursorIcon, Doc, Options, ScrollbarPlatform, Scheme, MOD_SHIFT};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -300,4 +301,25 @@ fn text_areas_and_list_boxes_have_bars() {
     }
     doc.resolve();
     assert_eq!(doc.client_size(area).0, full.0);
+}
+
+/// Scrolling draws the tiles the content calls for and, for a bar that is
+/// there, those under its thumb.
+#[test]
+fn a_bar_costs_a_tile_or_two_a_step() {
+    let rows: String = (0..400).map(|n| format!("<p>row {n}</p>")).collect();
+    let rasterized = |style: &str| {
+        let mut doc = classic(&format!("<style>{style}</style>{rows}"));
+        let mut cache = TileCache::new();
+        cache.page(&doc.record());
+        let before = cache.stats().rasterized;
+        for n in 1..=50 {
+            doc.scroll_viewport_to(0.0, n as f64 * 40.0);
+            doc.resolve();
+            cache.page(&doc.record());
+        }
+        cache.stats().rasterized - before
+    };
+    let (none, shown) = (rasterized("html{scrollbar-width:none}"), rasterized(""));
+    assert!(shown <= none + 100, "{shown} tiles with a bar, {none} without");
 }
