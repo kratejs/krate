@@ -53,8 +53,8 @@ fn other_commands() {
         (&["native"][..], "Usage: krate native"),
         (&["native", "nonsense"], "Unknown native command: nonsense"),
         (
-            &["native", "dev"],
-            "krate native dev is not part of this version yet",
+            &["native", "package"],
+            "krate native package is not part of this version yet",
         ),
         (&["native", "check", "--nonsense"], "nonsense"),
     ] {

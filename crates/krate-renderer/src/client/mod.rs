@@ -476,6 +476,10 @@ pub fn compile_module_full(
             }
         }
     }
+    if !lw.reactive.is_empty() {
+        let creates = |s| lw.creators.has(s);
+        scan::add_readers(&program, lw.scoping, creates, &mut lw.reactive);
+    }
     for sym in live.objects() {
         lw.binds.insert(sym, lower::Bind::Source);
     }

@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSDraggingInfo, NSEvent, NSMenu, NSModalResponseOK, NSOpenPanel,
-    NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSSpellChecker, NSView,
+    NSDraggingInfo, NSEvent, NSMenu, NSModalResponseOK, NSPasteboardURLReadingFileURLsOnlyKey,
+    NSResponder, NSSpellChecker, NSView,
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSObject,
@@ -201,7 +201,10 @@ define_class!(
             _: &WKFrameInfo,
             chosen: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
         ) {
-            let panel = NSOpenPanel::openPanel(self.mtm());
+            let Some(panel) = super::dialogs::open_panel(self.mtm()) else {
+                chosen.call((std::ptr::null_mut(),));
+                return;
+            };
             // SAFETY: called on the main thread, as the whole delegate.
             unsafe {
                 panel.setAllowsMultipleSelection(parameters.allowsMultipleSelection());

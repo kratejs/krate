@@ -1,6 +1,7 @@
 //! The dialogs of the system. Each runs an event loop until the user is done.
 
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::{ClassType, MainThreadMarker, msg_send};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponseOK, NSOpenPanel, NSSavePanel,
 };
@@ -43,10 +44,35 @@ fn prepare(panel: &NSSavePanel, o: &FileDialog) {
     }
 }
 
+/// The panel to open files with. The bindings take it for granted, but the
+/// system gives none when its service for panels does not run.
+pub fn open_panel(_: MainThreadMarker) -> Option<Retained<NSOpenPanel>> {
+    // SAFETY: the method takes nothing and gives a panel or null.
+    let panel: Option<Retained<NSOpenPanel>> =
+        unsafe { msg_send![NSOpenPanel::class(), openPanel] };
+    told(panel)
+}
+
+fn save_panel(_: MainThreadMarker) -> Option<Retained<NSSavePanel>> {
+    // SAFETY: as above.
+    let panel: Option<Retained<NSSavePanel>> =
+        unsafe { msg_send![NSSavePanel::class(), savePanel] };
+    told(panel)
+}
+
+fn told<T>(panel: Option<T>) -> Option<T> {
+    if panel.is_none() {
+        eprintln!("krate: macOS gave no file dialog, which counts as cancelled");
+    }
+    panel
+}
+
 pub fn files(mtm: MainThreadMarker, o: &FileDialog) -> Chosen {
     let path = |url: &NSURL| Some(url.path()?.to_string().into());
     if o.mode == FileMode::Save {
-        let panel = NSSavePanel::savePanel(mtm);
+        let Some(panel) = save_panel(mtm) else {
+            return Vec::new();
+        };
         prepare(&panel, o);
         if !o.name.is_empty() {
             panel.setNameFieldStringValue(&NSString::from_str(&o.name));
@@ -56,7 +82,9 @@ pub fn files(mtm: MainThreadMarker, o: &FileDialog) -> Chosen {
         }
         return panel.URL().and_then(|u| path(&u)).into_iter().collect();
     }
-    let panel = NSOpenPanel::openPanel(mtm);
+    let Some(panel) = open_panel(mtm) else {
+        return Vec::new();
+    };
     prepare(&panel, o);
     panel.setCanChooseFiles(o.mode == FileMode::Open);
     panel.setCanChooseDirectories(o.mode == FileMode::Folder);

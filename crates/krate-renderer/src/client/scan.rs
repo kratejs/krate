@@ -432,6 +432,80 @@ pub fn reactive_module_bindings(program: &Program<'_>) -> FxHashSet<SymbolId> {
         .collect()
 }
 
+/// Adds the functions of the module that read something reactive when they are
+/// called, `const theme = () => settings().theme`, directly or through each
+/// other. Not hooks and components, which run once, nor `async` functions.
+pub fn add_readers(
+    program: &Program<'_>,
+    scoping: &Scoping,
+    creates: impl Fn(SymbolId) -> bool,
+    reactive: &mut FxHashSet<SymbolId>,
+) {
+    /// The symbols that a body mentions.
+    struct Mentions<'s>(&'s Scoping, FxHashSet<SymbolId>);
+    impl<'a> Visit<'a> for Mentions<'_> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            let reference = id.reference_id.get().map(|r| self.0.get_reference(r));
+            self.1.extend(reference.and_then(|r| r.symbol_id()));
+        }
+    }
+    let mut readers: Vec<(SymbolId, FxHashSet<SymbolId>)> = Vec::new();
+    let mut add = |id: &BindingIdentifier<'_>, visit: &dyn Fn(&mut Mentions<'_>)| {
+        let name = id.name.as_str();
+        if let Some(symbol) = id.symbol_id.get()
+            && !is_hook_name(name)
+            && !is_component_name(name)
+            && !creates(symbol)
+        {
+            let mut found = Mentions(scoping, FxHashSet::default());
+            visit(&mut found);
+            readers.push((symbol, found.1));
+        }
+    };
+    for stmt in &program.body {
+        let (function, variables) = match stmt {
+            Statement::FunctionDeclaration(f) => (Some(f), None),
+            Statement::VariableDeclaration(d) => (None, Some(d)),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => (Some(f), None),
+                Declaration::VariableDeclaration(d) => (None, Some(d)),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if let Some(f) = function.filter(|f| !f.r#async && !f.generator)
+            && let (Some(id), Some(body)) = (&f.id, &f.body)
+        {
+            add(id, &|m| m.visit_function_body(body));
+        }
+        for d in variables.iter().flat_map(|d| &d.declarations) {
+            let BindingPattern::BindingIdentifier(id) = &d.id else {
+                continue;
+            };
+            match d.init.as_ref().map(|i| i.get_inner_expression()) {
+                Some(Expression::ArrowFunctionExpression(f)) if !f.r#async => {
+                    add(id, &|m| m.visit_expression(d.init.as_ref().expect("a function")));
+                }
+                Some(Expression::FunctionExpression(f)) if !f.r#async && !f.generator => {
+                    add(id, &|m| m.visit_expression(d.init.as_ref().expect("a function")));
+                }
+                _ => {}
+            }
+        }
+    }
+    loop {
+        let before = reactive.len();
+        for (symbol, reads) in &readers {
+            if !reads.is_disjoint(reactive) {
+                reactive.insert(*symbol);
+            }
+        }
+        if reactive.len() == before {
+            return;
+        }
+    }
+}
+
 /// A signal of the host code of an app, as the module that stands for the host
 /// code has it: `const Count = __krateSig("src/lib/tasks.Count")`.
 fn is_host_signal(init: &Expression<'_>) -> bool {

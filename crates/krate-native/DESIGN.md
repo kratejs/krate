@@ -408,6 +408,8 @@ host children and workers with Node and with Bun 1.4. Deno has not run.
   there and says so. Nobody has seen it on a real Mac yet.
 - macOS: the icon service does not answer, so each program waits a minute or more for the
   icon of its first alert. The scenario `dialogs` asks for one first and has longer.
+- macOS: `+[NSOpenPanel openPanel]` gives null. The dialog counts as cancelled then, with a line
+  in the log, and the scenario ends there.
 
 ### Pages of the web
 

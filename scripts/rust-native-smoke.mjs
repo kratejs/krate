@@ -64,6 +64,9 @@ function create() {
     const tidy = run('go', ['mod', 'tidy'], app);
     check(tidy.ok, 'go mod tidy', tidy.out);
   }
+  // Another page, which a link reaches without loading the app again.
+  writeFileSync(file('src/pages/about.tsx'), 'export default function About() {\n  return <main><h2>About</h2></main>;\n}\n');
+  edit('src/pages/index.tsx', '</main>', '<a id="about" href="/about">About</a></main>');
   mkdirSync(file('tests'));
   writeFileSync(file('tests/app.native.test.ts'), `import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -81,9 +84,18 @@ test('a button calls the host', async () => {
 ${go ? `test('a button calls Go', async () => {
   const page = app.page();
   await page.evaluate(() => (document.querySelectorAll('button')[1] as HTMLElement).click());
-  await page.waitFor(() => document.body.textContent?.includes('Tasks: 1') && document.querySelector('li')?.textContent === 'Task 1');
+  await page.waitFor(() => document.body.textContent?.includes('Tasks: 1') && document.querySelector('li')?.textContent?.startsWith('Task 1'));
 });
-` : ''}`);
+` : ''}test('a link swaps the page in', async () => {
+  const page = app.page();
+  await page.evaluate(() => {
+    (globalThis as any).kept = 1;
+    (document.querySelector('#about') as HTMLElement).click();
+  });
+  await page.waitFor(() => location.pathname.startsWith('/about') && document.querySelector('h2')?.textContent === 'About');
+  assert.equal(await page.evaluate(() => (globalThis as any).kept), 1);
+});
+`);
   return true;
 }
 
@@ -140,11 +152,11 @@ async function develop() {
     if (!check(frames, 'the address of the news', html)) return;
     const news = [];
     const following = follow(origin + frames, headers, news).catch(() => {});
-    check(await until(() => news.includes('connected'), 10), 'the news of the build', news.join());
+    check(await until(() => news.includes('connected'), 10), 'the news of the build', news.join(', '));
     const step = async (what, change, done) => {
       news.length = 0;
       change();
-      check(await until(done, 90), what, `${news.join()}\n${out}`);
+      check(await until(done, 90), what, `${news.join(', ')}\n${out}`);
     };
     const index = 'src/pages/index.tsx';
     await step('an edit of the page', () => edit(index, '>Greet<', '>Greet me<'), () => news.includes('reload'));

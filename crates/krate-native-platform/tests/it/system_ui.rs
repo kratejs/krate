@@ -173,6 +173,10 @@ impl Test {
             assert_eq!(chosen, [file.clone()]);
         }
 
+        if !input::has_panels(&self.app).await {
+            println!("skipped: the system gives no file dialog");
+            return;
+        }
         let answer = self
             .ask(move |d, a| d.file_dialog(Some(w), canceled, a))
             .await;

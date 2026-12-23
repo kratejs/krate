@@ -497,8 +497,9 @@ fn a_webview_may_come_late() {
     assert!(drawn.try_recv().is_err());
     app.core.webview_ready(view, Ok(7));
     app.did(&["place 7 0 0 900 600", "load 7 /other"]);
-    assert!(drawn.try_recv().is_ok());
+    assert!(drawn.try_recv().is_err());
     app.core.page_loaded(view);
+    assert!(drawn.try_recv().is_ok());
     app.core.eval(view, "late()").expect("run");
     app.did(&["run 7 early()", "run 7 late()"]);
     app.told(&["Navigated v1 /other"]);
@@ -771,6 +772,7 @@ fn what_a_page_can_be_asked_for() {
     let (tx, rx) = std::sync::mpsc::channel();
     let end = Box::new(move |end| tx.send(end).expect("open"));
     let pdf = PdfOptions::default();
+    app.core.page_loaded(side);
     app.core
         .print_pdf(side, &pdf, Path::new("/x.pdf"), end)
         .expect("a view");
@@ -789,7 +791,9 @@ fn what_a_page_can_be_asked_for() {
             "Find(FindEvent {{ view: {side:?}, text: \"a\", matches: 3, active: {active}, last: true }})"
         )
     };
-    assert_eq!(EVENTS.take(), [found(1), found(2), found(1)]);
+    let mut events = EVENTS.take();
+    assert_eq!(events.pop().as_deref(), Some("Navigated v2 /side"));
+    assert_eq!(events, [found(1), found(2), found(1)]);
 
     app.core
         .control(w, WindowCommand::Release)

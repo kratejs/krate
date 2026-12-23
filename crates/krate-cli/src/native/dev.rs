@@ -51,6 +51,10 @@ pub fn run(cli: &Cli) -> ExitCode {
             format!("--debug-config knows vscode, not {given:?}"),
         );
     }
+    let program = match Lookup::of_process(&flags.shell).find(&Default::default()) {
+        Ok(program) => program,
+        Err(why) => return fail("Error", why),
+    };
     let rt = tokio::runtime::Builder::new_multi_thread();
     let rt = match { rt }.enable_all().build() {
         Ok(rt) => rt,
@@ -91,10 +95,6 @@ pub fn run(cli: &Cli) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
         };
-        let program = match Lookup::of_process(&flags.shell).find(&Default::default()) {
-            Ok(program) => program,
-            Err(why) => return fail("Error", why),
-        };
         options.snapshot = snapshot;
         options.restarted = restarted.take();
         let invocation = cli.invocation();
@@ -105,7 +105,7 @@ pub fn run(cli: &Cli) -> ExitCode {
             .browser
             .then(|| format!("127.0.0.1:{}", cli.flags.port.unwrap_or(0)));
         let env = delve.as_ref().map(Delve::env).unwrap_or_default();
-        let (started, own) = (Instant::now(), session.clone());
+        let (started, own, program) = (Instant::now(), session.clone(), program.clone());
         let product = dev.manifest().product_name;
         options.on_ready = Some(Box::new(move |server, site| {
             let launch = Launch {

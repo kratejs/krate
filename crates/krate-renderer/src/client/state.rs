@@ -79,6 +79,11 @@ fn runs_now(callee: &Expression<'_>) -> bool {
 }
 
 impl Creators {
+    /// Whether a function of the module creates state.
+    pub fn has(&self, function: SymbolId) -> bool {
+        self.functions.contains(&function)
+    }
+
     /// `imported` holds the local names of functions other modules export
     /// that create state.
     pub fn collect(

@@ -39,6 +39,12 @@ pub async fn tell_full_screen(_: &AppHandle) -> Entered {
     Entered::default()
 }
 
+/// Whether the system has file dialogs.
+#[cfg(not(target_os = "macos"))]
+pub async fn has_panels(_: &AppHandle) -> bool {
+    true
+}
+
 /// Waits until the system has given this program an icon, which an alert needs.
 #[cfg(not(target_os = "macos"))]
 pub async fn first_icon() {}
@@ -665,6 +671,16 @@ mod mac {
         for frame in branch.iter().skip(branch.len().saturating_sub(45)) {
             println!("  {frame}");
         }
+    }
+
+    pub async fn has_panels(handle: &AppHandle) -> bool {
+        let asked = handle.call(|_| {
+            // SAFETY: the method takes nothing and gives a panel or null.
+            let panel: *mut objc2::runtime::AnyObject =
+                unsafe { objc2::msg_send![objc2::class!(NSOpenPanel), openPanel] };
+            !panel.is_null()
+        });
+        asked.await.expect("running")
     }
 
     pub async fn first_icon() {

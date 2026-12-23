@@ -353,7 +353,11 @@ fn a_build_names_the_checks_that_stop_it() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
     krate_diag::paths::link_dir(runtime, root.join("node_modules/@krate/runtime")).unwrap();
-    write(root, "krate.config.ts", "export default { checks: { failOn: 'warn' } };");
+    write(
+        root,
+        "krate.config.ts",
+        "export default { checks: { failOn: 'warn' } };",
+    );
     write(
         root,
         "src/pages/index.tsx",

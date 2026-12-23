@@ -329,7 +329,8 @@ pub struct View<N: Native> {
     scroll: RefCell<Option<String>>,
     /// Scripts for a page that is not there yet.
     pending: RefCell<Vec<String>>,
-    /// What waits for a webview that is still being made.
+    /// What waits for the first page: without one there is nothing to draw, and
+    /// WebView2 calls it an error to ask.
     waiting: RefCell<Vec<Waiting<N>>>,
     loaded: Cell<bool>,
     placed: Cell<Option<Rect>>,
@@ -594,11 +595,11 @@ impl<N: Native> Core<N> {
         Ok((w, v, webview))
     }
 
-    /// Whether the webview of a view is still being made. Windows gives a
-    /// window before it.
+    /// The view, when its webview is still being made or has no page yet.
     fn is_coming(&self, view: ViewRef) -> Option<Rc<View<N>>> {
         let (w, v) = self.view(view).ok()?;
-        (w.webviews.get() != Webviews::Gone && v.webview().is_none()).then_some(v)
+        let there = v.webview().is_some() && v.loaded.get();
+        (w.webviews.get() != Webviews::Gone && !there).then_some(v)
     }
 
     /// A zoom key in a window, for the view that has the keyboard or else for
@@ -630,9 +631,6 @@ impl<N: Native> Core<N> {
                     self.native.destroy_webview(webview);
                 } else {
                     self.adopt(&w, &v, webview);
-                    for next in v.waiting.take() {
-                        next(self);
-                    }
                 }
             }
             (Err(_), Ok(webview)) => self.native.destroy_webview(webview),
@@ -658,6 +656,9 @@ impl<N: Native> Core<N> {
         scripts.extend(v.pending.take());
         for js in scripts {
             self.native.run(&webview, &js);
+        }
+        for next in v.waiting.take() {
+            next(self);
         }
         let route = self.route(&v);
         if v.remote.is_some() {

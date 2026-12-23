@@ -185,6 +185,29 @@ fn module_level_signals_and_memos_render_reactively() {
     assert!(!m.code.contains("() => helper()"), "{}", m.code);
 }
 
+/// `const theme = () => settings().theme` outside of the component is read
+/// again when the signal changes, imported or not, and through another helper.
+#[test]
+fn helpers_that_read_signals_are_reactive() {
+    let src = r#"import { createSignal } from "@krate/runtime";
+import { settings } from "./store";
+const [count] = createSignal(0);
+const theme = () => settings()?.theme ?? "light";
+function label() { return theme() + count(); }
+const fixed = () => "same";
+export default function Page() {
+  return <main data-theme={theme()} title={fixed()}><p>{label()}</p></main>;
+}
+"#;
+    let imports = ["settings".to_owned()].into();
+    let root = std::path::Path::new("");
+    let m = krate_renderer::client::compile_module_with(root, "page.tsx", src, &imports)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(m.code.contains("() => theme()"), "{}", m.code);
+    assert!(m.code.contains("() => label()"), "{}", m.code);
+    assert!(!m.code.contains("() => fixed()"), "{}", m.code);
+}
+
 #[test]
 fn signals_of_host_code_are_reactive() {
     let src = "export const Count = __krateSig(\"a.Count\");\nexport const Add = (a) => __call(\"a.Add\", [a]);\n";

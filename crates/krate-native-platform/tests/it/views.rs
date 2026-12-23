@@ -102,7 +102,9 @@ impl Test {
         self.until(w, "hidden", |s| !s.visible).await;
         self.control(w, C::Show).await;
         self.until(w, "shown", |s| s.visible).await;
-        self.control(w, C::SetDecorated(true)).await;
+        // In a window of its own: macOS ignores it for one that is always on top.
+        let (last, w) = (w, self.open("/blank").await.0);
+        self.close(last).await;
         let entered = input::tell_full_screen(&self.app).await;
         self.control(w, C::SetFullscreen(true)).await;
         self.until(w, "full screen", |s| s.fullscreen).await;
