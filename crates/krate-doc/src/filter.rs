@@ -14,6 +14,8 @@
 use anyrender::filters::{Filter, FilterEffect};
 use fearless_simd::{dispatch, Level, Simd};
 
+mod reduced;
+
 /// One function of a filter list, in device pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Step {
@@ -98,7 +100,7 @@ pub(crate) fn apply_within(
             Step::Blur(x, y) => {
                 let r = reach(&steps[i + 1..]) as usize;
                 let rows = shown.1.saturating_sub(r)..(shown.3 + r).min(height);
-                blur(rgba, width, height, *x, *y, rows);
+                reduced::blur(rgba, width, height, (*x, *y), rows);
             }
             Step::Matrix(matrix) => {
                 // What the steps after this one read around what is shown.
@@ -399,7 +401,7 @@ fn shadow(
         .iter()
         .flat_map(|px| [px[3]; 4])
         .collect();
-    blur(&mut mask, width, height, deviation, deviation, 0..height);
+    reduced::blur(&mut mask, width, height, (deviation, deviation), 0..height);
     let (ox, oy) = (dx.round() as isize, dy.round() as isize);
     let tint = [
         color[0] * color[3],
