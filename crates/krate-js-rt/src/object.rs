@@ -38,7 +38,13 @@ pub struct Shape<'g> {
     /// Set for a table that belongs to one object and changes in place.
     dict: Option<RefCell<FastMap<Atom, u32>>>,
     next: RefCell<Vec<(Atom, u8, &'g Shape<'g>)>>,
+    /// Whether a copy of an object may have this shape; found out when asked.
+    copied: OnceCell<bool>,
 }
+
+/// What is known about adding a property: shape and name, the epoch, and the
+/// shape afterwards.
+pub(crate) type Grown<'g> = Option<(u32, u32, u32, &'g Shape<'g>)>;
 
 impl<'g> Trace<'g> for Shape<'g> {
     fn mark(&self) -> &Cell<bool> {
@@ -66,7 +72,18 @@ impl<'g> Shape<'g> {
             props: RefCell::new(props),
             dict: dict.map(RefCell::new),
             next: RefCell::default(),
+            copied: OnceCell::new(),
         }
+    }
+
+    /// All properties are plain values that `{ ...v }` takes over. Order is
+    /// no matter: names that are numbers and symbols are sorted when listed.
+    fn copies(&self) -> bool {
+        self.dict.is_none()
+            && *self.copied.get_or_init(|| {
+                let plain = |p: &(Atom, u8)| p.1 == DEFAULT && !p.0.is_private();
+                self.props.borrow().iter().all(plain)
+            })
     }
 
     #[inline]
@@ -863,7 +880,54 @@ impl<'g> crate::rt::Ctx<'g> {
 
     #[inline(never)]
     fn set_miss(&'g self, v: In<'g>, x: In<'g>, a: Atom, ic: &Ic) -> R<'g, ()> {
+        if let V::Obj(o) = v.v() {
+            let id = o.seen_as.get();
+            // A constructor at work: a property its objects get at this point.
+            if let Some((shape, name, epoch, next)) = self.grown[Self::shared_at(id, a) & 255].get()
+                && shape == id
+                && name == a.0
+                && epoch == self.epoch.get()
+                && !o.fixed.get()
+                && !o.is_proto.get()
+            {
+                let n = next.props.borrow().len() - 1;
+                o.set_shape(next);
+                o.slots.push(n, x.v());
+                return Ok(());
+            }
+        }
         self.set_slow(v.v(), a, x.v(), Some(ic))
+    }
+
+    /// `add` of a property that no prototype has a say in, for `set_miss` to
+    /// know the next time.
+    fn grow(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) {
+        let id = o.seen_as.get();
+        self.add(o, a, x, DEFAULT);
+        let next = o.shape.get();
+        if next.dict.is_none() && !o.is_proto.get() {
+            self.grown[Self::shared_at(id, a) & 255].set(Some((id, a.0, self.epoch.get(), next)));
+        }
+    }
+
+    /// Copies the properties of a plain object into a literal; whether `o` is
+    /// one that can be copied like this.
+    pub(crate) fn copy_plain(&'g self, to: &'g Obj<'g>, o: &'g Obj<'g>) -> bool {
+        let shape = o.shape.get();
+        if !matches!(o.kind, Kind::Plain) || !shape.copies() {
+            return false;
+        }
+        let props = shape.props.borrow();
+        let same = to.proto().map(std::ptr::from_ref) == shape.proto.map(std::ptr::from_ref);
+        if to.is_bare() && same && matches!(to.kind, Kind::Plain) {
+            to.set_shape(shape);
+            to.slots.copy_from(&o.slots, props.len());
+        } else {
+            for (i, p) in props.iter().enumerate() {
+                self.define(to, p.0, o.slot(i), DEFAULT);
+            }
+        }
+        true
     }
 
     pub fn set_atom(&'g self, v: V<'g>, a: Atom, x: V<'g>) -> R<'g, ()> {
@@ -903,7 +967,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let id = o.seen_as.get();
         let known = self.shared[Self::shared_at(id, a)].get();
         if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed.get() {
-            self.add(o, a, x, DEFAULT);
+            self.grow(o, a, x);
             return Ok(());
         }
         let mut at = o;

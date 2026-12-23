@@ -637,9 +637,9 @@ pub(crate) fn sub<'g>(cx: Cx<'g>, s: &'g JsStr, from: usize, to: usize) -> V<'g>
     if from == 0 && to == s.len() {
         return V::Str(s);
     }
-    match &s.text {
-        Text::Ascii(t) => cx.str(&t[from..to]),
-        Text::Wide(t) => {
+    match s.view() {
+        View::Ascii(t) => cx.str(&t[from..to]),
+        View::Wide(t) => {
             let mut b = Builder::default();
             b.units(&t[from..to]);
             cx.text(b.finish())
@@ -790,9 +790,9 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     let m = if from > s.len() {
         None
     } else {
-        match &s.text {
-            Text::Ascii(t) => r.re.find_from_ascii(t, from).next(),
-            Text::Wide(t) => r.re.find_from_utf16(t, from).next(),
+        match s.view() {
+            View::Ascii(t) => r.re.find_from_ascii(t, from).next(),
+            View::Wide(t) => r.re.find_from_utf16(t, from).next(),
         }
     };
     let m = m.filter(|m| !sticky || m.start() == from);
@@ -1032,9 +1032,9 @@ static STRING: List = methods! {
         let mut out = Vec::new();
         if let Some(re) = is_regex(arg(args, 0)) {
             let Kind::Regex(r) = &re.kind else { return Ok(V::Undef) };
-            let found: Vec<_> = match &s.text {
-                Text::Ascii(t) => r.re.find_iter_ascii(t).collect(),
-                Text::Wide(t) => r.re.find_from_utf16(t, 0).collect(),
+            let found: Vec<_> = match s.view() {
+                View::Ascii(t) => r.re.find_iter_ascii(t).collect(),
+                View::Wide(t) => r.re.find_from_utf16(t, 0).collect(),
             };
             let mut from = 0;
             for m in found {
@@ -2280,7 +2280,16 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         OBJECT_STATIC,
     );
     cx.add_class(
-        ctor!("Function" 1 |cx, _| cx.type_error("compiled pages have no Function constructor")),
+        ctor!("Function" 1 |cx, args| {
+            // The one use in packages: how they ask for the global object.
+            static GLOBAL: FnInfo = FnInfo::new("anonymous", |cx, _, _, _| Ok(V::Obj(cx.global())), 0, FnKind::Function);
+            if let [V::Str(code)] = args
+                && code.utf8().trim().trim_end_matches(';') == "return this"
+            {
+                return Ok(cx.func(&GLOBAL, &[]));
+            }
+            cx.type_error("compiled pages have no Function constructor")
+        }),
         P::Function,
         &[],
     );

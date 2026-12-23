@@ -329,6 +329,7 @@ pub struct Ctx<'g> {
     /// Moves when an object that is a prototype changes.
     pub epoch: Cell<u32>,
     pub(crate) shared: Box<[Cell<Seen>]>,
+    pub(crate) grown: Box<[Cell<crate::object::Grown<'g>>; 256]>,
     /// By `P::at`, which is below `PROTOS`.
     protos: Box<[Cell<Option<&'g Obj<'g>>>; PROTOS]>,
     /// The prototype of each type of typed array.
@@ -408,6 +409,7 @@ impl<'g> Ctx<'g> {
             },
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
+            grown: Box::new([const { Cell::new(None) }; 256]),
             protos: Box::new([const { Cell::new(None) }; PROTOS]),
             typed_protos: Default::default(),
             roots: Box::new([const { Cell::new(None) }; PROTOS]),
@@ -575,6 +577,8 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn sweep_shapes(&self) {
+        // Their shapes may go now.
+        self.grown.iter().for_each(|g| g.set(None));
         self.by_proto.borrow_mut().retain(|_, s| s.mark.get());
         self.pools.shapes.each(|s| s.sweep_next());
         self.sweep_names();

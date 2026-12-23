@@ -45,6 +45,18 @@ impl<'g> Slots<'g> {
         *self.list_mut() = list;
     }
 
+    /// All `n` values of another object, into one that has none.
+    pub fn copy_from(&self, from: &Slots<'g>, n: usize) {
+        for (to, c) in self.first.iter().zip(&from.first) {
+            to.set(c.get());
+        }
+        if n > INLINE {
+            // Not the same object, which would have none.
+            debug_assert!(!std::ptr::eq(self, from));
+            self.fill(from.list());
+        }
+    }
+
     /// The list behind the first three.
     #[inline(always)]
     fn list(&self) -> &ThinVec<V<'g>> {
@@ -147,6 +159,20 @@ mod tests {
         // Out of range is nothing, not a fault.
         s.set(5, V::Num(1.0));
         assert!(matches!(s.get(5), V::Undef));
+    }
+
+    #[test]
+    fn a_copy_is_its_own() {
+        for n in 0..6 {
+            let v: Vec<V<'_>> = (0..n).map(|i| V::Num(i as f64)).collect();
+            let (a, b) = (Slots::from_slice(&v), Slots::default());
+            b.copy_from(&a, n);
+            a.set(0, V::Num(9.0));
+            a.set(4, V::Num(9.0));
+            assert_eq!(all(&b, n), (0..n).map(|i| i as f64).collect::<Vec<_>>());
+            b.push(n, V::Num(7.0));
+            assert_eq!(all(&b, n + 1)[n], 7.0);
+        }
     }
 
     #[test]

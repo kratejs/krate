@@ -254,6 +254,19 @@ impl<'g> Ctx<'g> {
 
     /// Template literals.
     pub fn concat(&'g self, parts: &[V<'g>]) -> R<'g> {
+        // A long text that was made like this before is going to be added to
+        // again: it gets room for that.
+        let text = match parts {
+            [V::Str(start), V::Str(more)] if start.grows() => start.text.grow(&more.text),
+            [V::Str(start), more @ ..] if start.grows() => start.text.grow(&self.joined(more)?),
+            parts => self.joined(parts)?,
+        };
+        let s = self.pools.strs.alloc(JsStr::new(text));
+        s.added.set(true);
+        Ok(V::Str(s))
+    }
+
+    fn joined(&'g self, parts: &[V<'g>]) -> R<'g, Text> {
         // Mostly pieces of ASCII and whole numbers: the room is known before.
         let room = |n: Option<usize>, p: &V<'g>| match p {
             V::Str(s) => Some(n? + s.ascii()?.len()),
@@ -272,7 +285,7 @@ impl<'g> Ctx<'g> {
                     _ => {}
                 }
             }
-            return Ok(self.text(Text::Ascii(all.into_boxed_str())));
+            return Ok(Text::Ascii(all.into_boxed_str()));
         }
         let mut out = Builder::default();
         for p in parts {
@@ -281,7 +294,7 @@ impl<'g> Ctx<'g> {
                 p => out.js(self.to_js(*p)?),
             }
         }
-        Ok(self.text(out.finish()))
+        Ok(out.finish())
     }
 
     pub fn loose_eq(&'g self, a: V<'g>, b: V<'g>) -> R<'g, bool> {
@@ -719,6 +732,7 @@ impl<'g> Ctx<'g> {
                     self.define(to, self.index_atom(i), u, crate::object::DEFAULT);
                 }
             }
+            V::Obj(o) if except.is_empty() && self.copy_plain(to, o) => {}
             V::Obj(o) => {
                 for a in self.own_keys(o)? {
                     if except.contains(&a) {

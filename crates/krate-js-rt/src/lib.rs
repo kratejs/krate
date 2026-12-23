@@ -21,6 +21,7 @@ pub mod direct;
 pub mod doc_host;
 #[cfg(feature = "dom")]
 pub mod dom;
+pub mod grown;
 pub mod heap;
 pub mod object;
 pub mod ops;

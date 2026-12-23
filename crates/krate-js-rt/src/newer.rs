@@ -3,7 +3,7 @@
 use crate::builtins::methods;
 use crate::object::{C, DEFAULT, HIDDEN, IterState, Kind, Obj, Table, W};
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, P, arg};
-use crate::value::{Builder, HashKey, R, Text, V};
+use crate::value::{Builder, HashKey, R, V, View};
 use std::cell::RefCell;
 
 type Entries<'g> = &'g RefCell<Table<'g>>;
@@ -389,9 +389,9 @@ static STRING: &[FnInfo] = methods! {
             return cx.type_error("String method called on null or undefined");
         }
         let s = cx.to_js(this)?;
-        Ok(V::Bool(match &s.text {
-            Text::Ascii(_) => true,
-            Text::Wide(u) => char::decode_utf16(u.iter().copied()).all(|c| c.is_ok()),
+        Ok(V::Bool(match s.view() {
+            View::Ascii(_) => true,
+            View::Wide(u) => char::decode_utf16(u.iter().copied()).all(|c| c.is_ok()),
         }))
     };
     "toWellFormed" 0 |cx, this, _| {
@@ -399,9 +399,9 @@ static STRING: &[FnInfo] = methods! {
             return cx.type_error("String method called on null or undefined");
         }
         let s = cx.to_js(this)?;
-        Ok(match &s.text {
-            Text::Ascii(_) => V::Str(s),
-            Text::Wide(u) => {
+        Ok(match s.view() {
+            View::Ascii(_) => V::Str(s),
+            View::Wide(u) => {
                 let out: String = char::decode_utf16(u.iter().copied())
                     .map(|c| c.unwrap_or('\u{fffd}'))
                     .collect();

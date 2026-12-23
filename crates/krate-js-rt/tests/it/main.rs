@@ -398,3 +398,86 @@ fn objects_follow_the_number_of_their_shape() {
         read(99);
     });
 }
+
+#[test]
+fn copies_and_constructors_keep_objects_apart() {
+    let mut vm = Vm::new();
+    for _ in 0..3 {
+        vm.enter(|cx| {
+            let names: Vec<_> = (0..6).map(|i| cx.atom(&format!("p{i}"))).collect();
+            let ic = Ic::new();
+            let made: Vec<_> = (0..3)
+                .map(|k| {
+                    let o = V::Obj(cx.object());
+                    for (i, n) in names.iter().enumerate() {
+                        cx.set(o, *n, V::Num((k * 10 + i) as f64), &ic).ok().unwrap();
+                    }
+                    o
+                })
+                .collect();
+            let copy = V::Obj(cx.object());
+            cx.copy_props(copy, made[1], &[]).ok().unwrap();
+            cx.set(copy, names[5], V::Num(-1.0), &ic).ok().unwrap();
+            cx.set(made[1], names[4], V::Num(-2.0), &ic).ok().unwrap();
+            let read = |o| -> Vec<f64> {
+                let one = |n: &_| cx.to_num(cx.get_atom(o, *n).ok().unwrap()).ok().unwrap();
+                names.iter().map(one).collect()
+            };
+            assert_eq!(read(copy), [10.0, 11.0, 12.0, 13.0, 14.0, -1.0]);
+            assert_eq!(read(made[1]), [10.0, 11.0, 12.0, 13.0, -2.0, 15.0]);
+            assert_eq!(read(made[2]), [20.0, 21.0, 22.0, 23.0, 24.0, 25.0]);
+            // A closed object takes nothing new, whatever is known of its shape.
+            let closed = cx.object();
+            closed.fixed.set(true);
+            assert!(cx.set(V::Obj(closed), names[0], V::Null, &ic).is_err());
+            // A setter further up is asked, also when others got a property.
+            static SET: FnInfo = FnInfo::new("p0", |cx, _, this, args| {
+                cx.set_named(this, "seen", args[0])?;
+                Ok(V::Undef)
+            }, 1, FnKind::Arrow);
+            let proto = cx.object();
+            let child = || {
+                let o = cx.object();
+                cx.set_proto(o, Some(proto));
+                o
+            };
+            cx.set(V::Obj(child()), names[0], V::Num(1.0), &ic).ok().unwrap();
+            cx.define_acc(proto, names[0], None, Some(cx.func(&SET, &[])), 7);
+            let o = child();
+            cx.set(V::Obj(o), names[0], V::Num(3.0), &ic).ok().unwrap();
+            let seen = cx.get_named(V::Obj(o), "seen").ok().unwrap();
+            assert!(seen.strict_eq(V::Num(3.0)));
+        });
+        // Remembered shapes are not kept over a collection.
+        vm.collect();
+    }
+}
+
+#[test]
+fn texts_that_grow_are_texts_like_others() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        let mut s = cx.str("start ");
+        let mut kept = Vec::new();
+        let mut want = String::from("start ");
+        for i in 0..300 {
+            let piece = if i == 200 { "\u{e9}".to_string() } else { format!("<{i}>") };
+            s = cx.plus(&[s, cx.str(&piece)]).ok().unwrap();
+            want.push_str(&piece);
+            if i % 50 == 0 {
+                kept.push((s, want.clone()));
+                // Two texts go on from the same one.
+                let other = cx.plus(&[s, V::Num(i as f64), cx.str("!")]).ok().unwrap();
+                assert_eq!(cx.show(other), format!("{want}{i}!"));
+            }
+        }
+        assert_eq!(cx.show(s), want);
+        for (s, want) in kept {
+            assert_eq!(cx.show(s), want);
+            assert!(s.strict_eq(cx.str(&want)));
+        }
+        let twice = cx.plus(&[s, s]).ok().unwrap();
+        assert_eq!(cx.show(twice), want.repeat(2));
+    });
+    vm.collect();
+}

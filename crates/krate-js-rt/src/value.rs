@@ -1,5 +1,6 @@
 //! Values and strings.
 
+use crate::grown::{Grown, GrownStr};
 use crate::heap::{Trace, Tracer};
 use crate::object::Obj;
 use crate::regs::In;
@@ -66,10 +67,59 @@ pub enum Text {
     /// Only ASCII, so that a byte is a code unit.
     Ascii(Box<str>),
     Wide(Box<[u16]>),
+    /// The same with room for more, of texts that are added to.
+    GrownAscii(GrownStr),
+    GrownWide(Grown<u16>),
+}
+
+/// A text to read.
+#[derive(Clone, Copy)]
+pub enum View<'t> {
+    Ascii(&'t str),
+    Wide(&'t [u16]),
+}
+
+impl Text {
+    #[inline(always)]
+    pub fn view(&self) -> View<'_> {
+        match self {
+            Text::Ascii(s) => View::Ascii(s),
+            Text::Wide(s) => View::Wide(s),
+            Text::GrownAscii(s) => View::Ascii(s.all()),
+            Text::GrownWide(s) => View::Wide(s.all()),
+        }
+    }
+
+    /// This text and `more`, with room for the next time.
+    pub fn grow(&self, more: &Text) -> Text {
+        match (self, more.view()) {
+            (Text::GrownAscii(s), View::Ascii(m)) => Text::GrownAscii(s.and(m)),
+            (Text::GrownWide(s), View::Wide(m)) => Text::GrownWide(s.and(m)),
+            (Text::GrownWide(s), View::Ascii(m)) => {
+                let m: Vec<u16> = m.bytes().map(u16::from).collect();
+                Text::GrownWide(s.and(&m))
+            }
+            (s, m) => match (s.view(), m) {
+                (View::Ascii(s), View::Ascii(m)) => Text::GrownAscii(GrownStr::new(s, m)),
+                (s, m) => Text::GrownWide(Grown::new(&s.units(), &m.units())),
+            },
+        }
+    }
+}
+
+impl View<'_> {
+    pub fn units(&self) -> Cow<'_, [u16]> {
+        match self {
+            View::Ascii(s) => Cow::Owned(s.bytes().map(u16::from).collect()),
+            View::Wide(s) => Cow::Borrowed(s),
+        }
+    }
 }
 
 pub struct JsStr {
     pub mark: Cell<bool>,
+    /// Was made by adding: when something is added to it too, it gets room.
+    pub added: Cell<bool>,
     /// The atom of the string, 0 when it is not known to have one.
     pub atom: Cell<u32>,
     pub text: Text,
@@ -86,15 +136,28 @@ impl JsStr {
     pub fn new(text: Text) -> Self {
         JsStr {
             mark: Cell::new(false),
+            added: Cell::new(false),
             atom: Cell::new(0),
             text,
         }
     }
 
+    #[inline(always)]
+    pub fn view(&self) -> View<'_> {
+        self.text.view()
+    }
+
+    /// Whether what is made by adding to it gets room for more.
+    #[inline]
+    pub fn grows(&self) -> bool {
+        self.added.get() && self.len() >= 64
+    }
+
+    #[inline]
     pub fn len(&self) -> usize {
-        match &self.text {
-            Text::Ascii(s) => s.len(),
-            Text::Wide(s) => s.len(),
+        match self.view() {
+            View::Ascii(s) => s.len(),
+            View::Wide(s) => s.len(),
         }
     }
 
@@ -102,32 +165,34 @@ impl JsStr {
         self.len() == 0
     }
 
+    #[inline]
     pub fn unit(&self, i: usize) -> Option<u16> {
-        match &self.text {
-            Text::Ascii(s) => s.as_bytes().get(i).map(|b| *b as u16),
-            Text::Wide(s) => s.get(i).copied(),
+        match self.view() {
+            View::Ascii(s) => s.as_bytes().get(i).map(|b| *b as u16),
+            View::Wide(s) => s.get(i).copied(),
         }
     }
 
     /// As UTF-8; lone surrogates are replaced.
     pub fn utf8(&self) -> Cow<'_, str> {
-        match &self.text {
-            Text::Ascii(s) => Cow::Borrowed(s),
-            Text::Wide(s) => Cow::Owned(String::from_utf16_lossy(s)),
+        match self.view() {
+            View::Ascii(s) => Cow::Borrowed(s),
+            View::Wide(s) => Cow::Owned(String::from_utf16_lossy(s)),
         }
     }
 
     pub fn units(&self) -> Cow<'_, [u16]> {
-        match &self.text {
-            Text::Ascii(s) => Cow::Owned(s.bytes().map(u16::from).collect()),
-            Text::Wide(s) => Cow::Borrowed(s),
+        match self.view() {
+            View::Ascii(s) => Cow::Owned(s.bytes().map(u16::from).collect()),
+            View::Wide(s) => Cow::Borrowed(s),
         }
     }
 
+    #[inline]
     pub fn ascii(&self) -> Option<&str> {
-        match &self.text {
-            Text::Ascii(s) => Some(s),
-            Text::Wide(_) => None,
+        match self.view() {
+            View::Ascii(s) => Some(s),
+            View::Wide(_) => None,
         }
     }
 
@@ -135,17 +200,17 @@ impl JsStr {
         if std::ptr::eq(self, other) {
             return true;
         }
-        match (&self.text, &other.text) {
-            (Text::Ascii(a), Text::Ascii(b)) => a == b,
-            (Text::Wide(a), Text::Wide(b)) => a == b,
+        match (self.view(), other.view()) {
+            (View::Ascii(a), View::Ascii(b)) => a == b,
+            (View::Wide(a), View::Wide(b)) => a == b,
             // Wide text always has a unit outside ASCII.
             _ => false,
         }
     }
 
     pub fn order(&self, other: &JsStr) -> std::cmp::Ordering {
-        match (&self.text, &other.text) {
-            (Text::Ascii(a), Text::Ascii(b)) => a.cmp(b),
+        match (self.view(), other.view()) {
+            (View::Ascii(a), View::Ascii(b)) => a.cmp(b),
             _ => self.units().cmp(&other.units()),
         }
     }
@@ -177,9 +242,11 @@ impl Builder {
     }
 
     pub fn js(&mut self, s: &JsStr) {
-        match &s.text {
-            Text::Ascii(t) => self.str(t),
-            Text::Wide(t) => self.units(t),
+        match s.view() {
+            // Known to be ASCII, so it is not looked at again.
+            View::Ascii(t) if self.wide.is_empty() => self.ascii.push_str(t),
+            View::Ascii(t) => self.str(t),
+            View::Wide(t) => self.units(t),
         }
     }
 
@@ -321,9 +388,9 @@ impl std::hash::Hash for HashKey<'_> {
             } else {
                 n.to_bits()
             }),
-            V::Str(s) => match &s.text {
-                Text::Ascii(t) => h.write(t.as_bytes()),
-                Text::Wide(t) => t.iter().for_each(|u| h.write_u16(*u)),
+            V::Str(s) => match s.view() {
+                View::Ascii(t) => h.write(t.as_bytes()),
+                View::Wide(t) => t.iter().for_each(|u| h.write_u16(*u)),
             },
             V::Obj(o) => h.write_usize(std::ptr::from_ref(o) as usize),
             V::Big(b) => std::hash::Hash::hash(&b.n, h),
