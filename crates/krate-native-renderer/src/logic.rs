@@ -479,6 +479,11 @@ impl Scripts {
         }
     }
 
+    /// Evaluates at once, for a page the engine runs.
+    pub fn eval(&mut self, doc: &mut Doc, source: &str) -> Result<String, String> {
+        self.engine.eval(doc, source)
+    }
+
     pub fn eval_detached(&mut self, doc: &mut Doc, source: &str) -> Result<(), String> {
         if self.page.is_none() {
             return self.engine.eval_detached(doc, source);

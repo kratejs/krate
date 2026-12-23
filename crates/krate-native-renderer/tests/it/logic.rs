@@ -150,7 +150,11 @@ const ENGINE: &str = r#"<p id=out></p><script>el("out").textContent = localStora
 fn text(s: &Stage, v: krate_native_platform::ViewRef, id: &str, want: &str) {
     let js = format!("document.getElementById('{id}').textContent");
     let want = format!("{want:?}");
+    let got = RefCell::new(String::new());
+    let start = std::time::Instant::now();
     s.until(&format!("{id} is {want}"), || {
+        got.replace(format!("{:?}", s.query(v, &js)));
+        assert!(start.elapsed().as_secs() < 10, "{id} is {}, not {want}", got.borrow());
         s.query(v, &js).as_deref() == Ok(&*want)
     });
 }
