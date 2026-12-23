@@ -220,6 +220,8 @@ impl BaseDocument {
             // we need to resolve stylist first since it will need to drive our layout bits
             self.resolve_stylist(current_time_for_animations);
             timer.record_time("style");
+            // Krate patch: counted before boxes are built from the values.
+            self.resolve_counters();
 
             // Non-incremental mode is "every node is damaged every frame": mark the
             // whole tree and let the same damage pipeline reconstruct and relayout

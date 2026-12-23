@@ -759,7 +759,9 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                     .insert(NodeFlags::IS_IN_DOCUMENT);
             }
 
-            if let Some(text) = pe_content_text(pe_style) {
+            // Krate patch: see `crate::counters`.
+            let counted = doc.counter_texts.get(&(node_id, idx == 1)).cloned();
+            if let Some(text) = counted.or_else(|| pe_content_text(pe_style)) {
                 let text_node_id = doc.create_text_node(&text);
                 doc.nodes[text_node_id].parent = Some(new_node_id);
                 doc.nodes[new_node_id].children.push(text_node_id);
@@ -790,7 +792,8 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             // the style-pointer comparison below, as the pseudo-element's style may
             // already have been updated by `sync_pseudo_element_styles` during the
             // style traversal without the text having been updated.
-            let new_text = pe_content_text(&pe_style);
+            let counted = doc.counter_texts.get(&(node_id, idx == 1)).cloned();
+            let new_text = counted.or_else(|| pe_content_text(&pe_style));
             let existing_text_node_id = doc.nodes[pe_node_id]
                 .children
                 .first()

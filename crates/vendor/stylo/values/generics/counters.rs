@@ -184,7 +184,8 @@ impl<I> Deref for CounterReset<I> {
 pub struct GenericCounters<I>(
     #[css(field_bound)]
     #[css(iterable, if_empty = "none")]
-    crate::OwnedSlice<GenericCounterPair<I>>,
+    // Krate patch: read by blitz-dom's counters.
+    pub crate::OwnedSlice<GenericCounterPair<I>>,
 );
 pub use self::GenericCounters as Counters;
 

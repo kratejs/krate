@@ -346,6 +346,8 @@ pub struct BaseDocument {
     pub(crate) hovered_scrollbar_part: Option<crate::ScrollbarPart>,
     /// Krate patch: see `BaseDocument::set_scrollbar_snap_back`.
     pub(crate) snap_back: bool,
+    /// Krate patch: see `crate::counters`.
+    pub(crate) counter_texts: crate::counters::CounterTexts,
     /// Krate patch: see `crate::scrollbars`.
     pub(crate) viewport_bars: crate::scrollbars::ViewportBars,
     /// When each scroll container's overlay scrollbars were last shown
@@ -634,6 +636,7 @@ impl BaseDocument {
             hovered_scrollbar_part: None,
             snap_back: cfg!(windows),
             viewport_bars: Default::default(),
+            counter_texts: Default::default(),
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
             smooth_wheel: false,

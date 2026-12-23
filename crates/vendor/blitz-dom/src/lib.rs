@@ -60,6 +60,7 @@ mod resolve;
 mod resolved_style;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
+mod counters;
 mod scrollbars;
 pub use scrollbars::{ScrollbarHit, ScrollbarGeometry, ScrollbarPart, ScrollbarPlatform, WebkitLook};
 mod selection;
