@@ -7,9 +7,11 @@
  */
 
 import { KrateDev } from './dev/app.js';
+import { connectReloadOnly } from './dev/reload-only.js';
 
 export { KrateDev } from './dev/app.js';
 export { isNativeOrigin, routeMatches } from './dev/util.js';
+export { reloadAction } from './dev/reload-only.js';
 export { decodeVLQ, decodeMappings, parseStackFrame, symbolicateStack } from './dev/sourcemap.js';
 export { parseFrames, hostStackOf, hostEventLine, formatBytes, jsHeapBytes, memoryRows, type MemoryReport } from './dev/native.js';
 
@@ -18,6 +20,17 @@ export function initDevOverlay(): KrateDev | undefined {
   if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
   if ((window as any).__krate_dev_overlay) return undefined;
   (window as any).__krate_dev_overlay = true;
+  if (typeof (document.documentElement as any).attachShadow !== 'function') {
+    // No shadow DOM (the native renderer of Krate Native): the overlay cannot
+    // keep its styles to itself, so the reduced client runs: hot reload, the
+    // style sheet swap and a plain error overlay.
+    try {
+      connectReloadOnly();
+    } catch (err) {
+      console.error('[krate] hot reload failed to start', err);
+    }
+    return undefined;
+  }
   try {
     const app = new KrateDev();
     app.init();
