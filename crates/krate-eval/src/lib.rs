@@ -21,7 +21,8 @@
 //!
 //! Semantics notes: code is evaluated as strict-mode module code; local time
 //! is UTC; locale-dependent APIs (`Intl`, `toLocaleString`, `localeCompare`)
-//! and transcendental `Math` functions decline.
+//! and transcendental `Math` functions decline, except numbers formatted for
+//! `en-US` (see `builtins/intl.rs`).
 
 mod builtins;
 mod context;

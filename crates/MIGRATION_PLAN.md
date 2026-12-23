@@ -491,7 +491,10 @@ intact and serve as the live compatibility oracle throughout the migration.
     component, changes nothing else (`interp/lazy.rs`).
   - `PageIr::left_out` lists content with no value at build time that waits
     for the browser; the build reports it (KR8011).
-    `left_out_attrs` is the same for attributes.
+    `left_out_attrs` is the same for attributes. What a loading resource
+    leaves out is in neither.
+  - Numbers formatted for `en-US` have a value (`krate-eval/src/builtins/
+    intl.rs`), compared with Node's in `tests/it/number_format.rs`.
   - `?raw` and `?url` imports are modules of their own (the file's path with
     the query, `resolve::data_query`), constants in pages, islands, Node
     bundles and dev; JSON has its keys as named exports
@@ -499,7 +502,13 @@ intact and serve as the live compatibility oracle throughout the migration.
   - A page or layout that exports the component of another module is read as
     one that renders it (`krate-bundler/src/entry_exports.rs`), so an island,
     an async component or a class keeps its tier
-    (`krate-build/tests/it/entries.rs`).
+    (`krate-build/tests/it/entries.rs`). TSX cannot stand in a `.ts` file:
+    such a page is a warning of the route scan (`krate-build/src/routes.rs`).
+  - Icons in browser code (`krate-bundler/src/client_icons.rs`): a name
+    written on `<Icon>` compiles to a marker that the bundler replaces with
+    the picture, so it is tree-shaken with its component. A computed name
+    uses another helper, `iconNamed`, whose table has what the modules the
+    page's entries reach can name.
   - `K.createSignal` of `import * as K from '@krate/runtime'` is read as a
     named import (`krate-bundler/src/namespaces.rs`).
   - Server code in the browser bundle: a module that reads private variables
@@ -891,7 +900,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     URL and a dynamic page's params), as Go's routehooks.go. A dynamic
     route's template and status pages have none, so what reads them is
     left to the browser. Test: `tests/runtime_apis.rs`.
-  - Runtime APIs: `createResource` (loading, `unresolved`, data unknown),
+  - Runtime APIs: `createResource` (loading, `unresolved`; the data is
+    `undefined` as in the browser, and a declaration that throws on it is
+    unknown instead of ending the render),
     `createReducer`, `createExternalStore` (server snapshot, else the
     snapshot), `createDeferredValue`, `createMemoDeps`,
     `createCallbackDeps`, `createEffectEvent`, `createEffectDeps` and

@@ -165,6 +165,83 @@ fn digits_str(d: &[u8]) -> String {
     d.iter().map(|&b| (b + b'0') as char).collect()
 }
 
+/// 0.d1d2d3... * 10^exp with `f` fraction digits, rounded half up.
+fn fixed_digits(digits: &[u8], exp: i32, f: usize) -> String {
+    // n has exp + f integer digits.
+    let keep = exp + f as i32;
+    let n: Vec<u8> = if keep < 0 {
+        vec![0]
+    } else if keep == 0 {
+        if digits[0] >= 5 { vec![1] } else { vec![0] }
+    } else {
+        let (d, e) = round_digits(digits, exp, keep as usize);
+        // A carry adds one leading digit.
+        if e > exp {
+            let mut v = d;
+            v.push(0);
+            v
+        } else {
+            d
+        }
+    };
+    let mut m = digits_str(&n);
+    let m_trim = m.trim_start_matches('0');
+    m = if m_trim.is_empty() {
+        "0".into()
+    } else {
+        m_trim.to_owned()
+    };
+    if f == 0 {
+        return m;
+    }
+    if m.len() <= f {
+        m = format!("{}{}", "0".repeat(f + 1 - m.len()), m);
+    }
+    let (a, b) = m.split_at(m.len() - f);
+    format!("{a}.{b}")
+}
+
+/// The options of an `en-US` number format that the evaluator knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberFormat {
+    pub min_fraction: usize,
+    pub max_fraction: usize,
+    pub grouping: bool,
+}
+
+/// `new Intl.NumberFormat("en-US", ..).format(x)`. Engines round the
+/// shortest digits of x (1.005 to two digits is 1.01), not its exact value
+/// as toFixed does.
+pub fn to_en_us(x: f64, format: &NumberFormat) -> String {
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    if x.is_infinite() {
+        return format!("{sign}\u{221e}");
+    }
+    let (digits, e) = if x == 0.0 {
+        (vec![0], 0)
+    } else {
+        shortest_digits(x.abs())
+    };
+    let fixed = fixed_digits(&digits, e + 1, format.max_fraction);
+    let (int, frac) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    let mut out = sign.to_owned();
+    for (i, c) in int.chars().enumerate() {
+        if format.grouping && i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    let kept = frac.trim_end_matches('0').len().max(format.min_fraction);
+    if kept > 0 {
+        out.push('.');
+        out.push_str(&frac[..kept]);
+    }
+    out
+}
+
 /// Number.prototype.toFixed with f in 0..=100.
 pub fn to_fixed(x: f64, f: usize) -> String {
     if x.is_nan() {
@@ -183,39 +260,7 @@ pub fn to_fixed(x: f64, f: usize) -> String {
         }
     } else {
         let (digits, exp) = exact_decimal(ax);
-        // n has exp + f integer digits.
-        let keep = exp + f as i32;
-        let n: Vec<u8> = if keep < 0 {
-            vec![0]
-        } else if keep == 0 {
-            if digits[0] >= 5 { vec![1] } else { vec![0] }
-        } else {
-            let (d, e) = round_digits(&digits, exp, keep as usize);
-            // A carry adds one leading digit.
-            if e > exp {
-                let mut v = d;
-                v.push(0);
-                v
-            } else {
-                d
-            }
-        };
-        let mut m = digits_str(&n);
-        let m_trim = m.trim_start_matches('0');
-        m = if m_trim.is_empty() {
-            "0".into()
-        } else {
-            m_trim.to_owned()
-        };
-        if f == 0 {
-            m
-        } else {
-            if m.len() <= f {
-                m = format!("{}{}", "0".repeat(f + 1 - m.len()), m);
-            }
-            let (a, b) = m.split_at(m.len() - f);
-            format!("{a}.{b}")
-        }
+        fixed_digits(&digits, exp, f)
     };
     if neg { format!("-{body}") } else { body }
 }
@@ -256,16 +301,21 @@ pub fn to_exponential(x: f64, f: Option<usize>) -> String {
 }
 
 /// The shortest round-trip digits of a finite positive x, with x =
-/// d1.d2d3... * 10^e.
+/// d1.d2d3... * 10^e: those of [`to_js_string`]. Rust's `{:e}` can choose the
+/// other one of two equally near candidates (4275856018.0664062).
 fn shortest_digits(ax: f64) -> (Vec<u8>, i32) {
-    let s = format!("{ax:e}");
+    let s = to_js_string(ax);
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
-    let digits = mant
-        .bytes()
-        .filter(u8::is_ascii_digit)
-        .map(|b| b - b'0')
-        .collect();
-    (digits, exp.parse().unwrap_or(0))
+    let exp: i32 = exp.trim_start_matches('+').parse().unwrap_or(0);
+    let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    let all: Vec<u8> = int.bytes().chain(frac.bytes()).map(|b| b - b'0').collect();
+    let zeros = all.iter().take_while(|d| **d == 0).count();
+    let end = all
+        .iter()
+        .rposition(|d| *d != 0)
+        .map_or(all.len(), |i| i + 1);
+    let digits = all.get(zeros..end).unwrap_or(&[0]).to_vec();
+    (digits, exp + int.len() as i32 - 1 - zeros as i32)
 }
 
 /// Number.prototype.toPrecision with p in 1..=100.
@@ -553,6 +603,13 @@ mod tests {
         assert_eq!(to_precision(123456.0, 2), "1.2e+5");
         assert_eq!(to_exponential(123456.0, Some(2)), "1.23e+5");
         assert_eq!(to_exponential(0.00015, None), "1.5e-4");
+        assert_eq!(to_exponential(1e21, None), "1e+21");
+        assert_eq!(to_exponential(1200.0, None), "1.2e+3");
+        // Two shortest candidates are equally near.
+        assert_eq!(
+            to_exponential(4275856018.0664062, None),
+            "4.2758560180664062e+9"
+        );
     }
 
     #[test]

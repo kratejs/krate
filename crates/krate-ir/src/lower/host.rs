@@ -128,6 +128,8 @@ pub(crate) struct HostState<'a> {
     /// Where the data of loading resources was read (module and call), until
     /// the `<Suspense>` around the read takes it and shows its fallback.
     pub loading_reads: Vec<(usize, Span)>,
+    /// All of them: what they leave out of the page is not reported.
+    pub pending_reads: rustc_hash::FxHashSet<(usize, Span)>,
     /// The page's route, for the router hooks (None: unknown, a dynamic
     /// route's template or a status page).
     pub route: Option<crate::lower::PageRoute>,
@@ -723,7 +725,8 @@ struct Getter<'a> {
     value: Value<'a>,
 }
 
-/// The getter of a resource that is loading: its data is unknown.
+/// The getter of a resource that is loading: undefined, as in the browser
+/// until it has loaded.
 struct LoadingGetter<'a> {
     state: Shared<'a>,
 }
@@ -735,8 +738,11 @@ impl<'a> HostFunction<'a> for LoadingGetter<'a> {
 
     fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
         let read = (cx.evaluator().module().index(), cx.span());
-        self.state.borrow_mut().loading_reads.push(read);
-        Ok(Value::Unknown)
+        cx.evaluator().read_pending();
+        let mut state = self.state.borrow_mut();
+        state.loading_reads.push(read);
+        state.pending_reads.insert(read);
+        Ok(Value::Undefined)
     }
 }
 
