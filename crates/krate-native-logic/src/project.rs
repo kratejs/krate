@@ -4,7 +4,7 @@
 //! its content: cargo compiles again only what the bundler wrote again. One
 //! library crate, `krate_app_logic`, names the scripts of each page.
 
-use crate::compile::{Exports, compile, exports};
+use crate::compile::{Exports, Output, compile, exports};
 use crate::plan::{Plan, Runs};
 use crate::{site, survey, web};
 use oxc_allocator::Allocator;
@@ -13,6 +13,7 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
 /// How the generated crates find the runtime.
@@ -31,6 +32,8 @@ pub struct Written {
     pub crates: Vec<String>,
     /// The scripts with such places.
     pub throwing: BTreeSet<String>,
+    /// The script or part of the platform of each crate.
+    pub scripts: BTreeMap<String, String>,
     pub functions: usize,
     pub javascript: usize,
 }
@@ -162,7 +165,12 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
     };
     let mut written = Written::default();
     for (((k, program), s), (_, source)) in parsed.iter().zip(&scoping).zip(&sources) {
-        let o = compile(program, s, source, k, &links);
+        // A fault of the compiler costs the compiled code of one script, not
+        // the build.
+        let o = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            compile(program, s, source, k, &links)
+        }))
+        .unwrap_or_else(|why| Output::failed(&why));
         let name = crate_name(k);
         let mut toml = format!("{}\n[dependencies]\n{rt}", head(&name));
         for d in deps
@@ -184,6 +192,7 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
             .extend(o.unsupported.iter().map(|u| format!("{k}: {u}")));
         written.functions += o.functions;
         written.javascript += source.len();
+        written.scripts.insert(name.clone(), (*k).clone());
         written.crates.push(name);
     }
     let mut toml = format!(

@@ -170,7 +170,7 @@ impl<'a> Scripts<'a> {
         let mut plan = plan::plan(&self.dist, &plan::platform()).map_err(failed)?;
         let mut notes = self.budget(&mut plan);
         let made = self.toolchain(&work).map_err(failed)?.and_then(|tools| {
-            match self.cargo_build(&tools, &work, &mut plan, &mut notes) {
+            match self.cargo_build(&tools, &work, &mut plan, &mut notes, mode == "always") {
                 Ok(made) => Ok(made),
                 Err(e) => Err(Missing::new(
                     e,
@@ -309,12 +309,13 @@ impl<'a> Scripts<'a> {
         work: &Path,
         plan: &mut Plan,
         notes: &mut Vec<String>,
+        always: bool,
     ) -> Result<Option<PathBuf>, String> {
         let shown = |e: io::Error| e.to_string();
         unpack(&work.join("runtime")).map_err(shown)?;
         let crates = work.join("crates");
         let runtime = Path::new("../../runtime/krate-js-rt");
-        let written = loop {
+        loop {
             if !plan
                 .pages
                 .values()
@@ -325,41 +326,59 @@ impl<'a> Scripts<'a> {
             let before = generated(&crates);
             let written = project::write(plan, &crates, &Runtime::Path(runtime)).map_err(shown)?;
             forget(&work.join("target"), &before, &written);
-            if written.throwing.is_empty() {
-                break written;
+            if !written.throwing.is_empty() {
+                // Code that would throw where the engine does not is no option.
+                let mut moved = false;
+                for script in &written.throwing {
+                    let why = format!("{script} has code that is not compiled yet");
+                    notes.push(format!("{why}, so its pages run on the script engine"));
+                    moved |= stays(plan, script, &why);
+                }
+                if moved {
+                    continue;
+                }
+                return Err(written.unsupported.join("\n"));
             }
-            // Code that would throw where the engine does not is no option.
-            for script in &written.throwing {
-                let why = format!("{script} has code that is not compiled yet");
+            let (bytes, seconds) = plan::estimate(written.javascript);
+            let note = format!(
+                "{} KB of JavaScript; a first build takes about {seconds}s and makes about {} MB",
+                written.javascript / 1000,
+                bytes.div_ceil(1_000_000)
+            );
+            let label = format!(
+                "Compiling the page scripts ({}/{})",
+                self.target.os, self.target.arch
+            );
+            let step = Step {
+                label: &label,
+                note: &note,
+                doing: "compiling the page scripts",
+                unit: "crates",
+                counted: Some(|line| line.trim_start().strip_prefix("Compiling ")),
+                lazy: true,
+            };
+            let mut cargo = self.cargo(tools, work, &crates);
+            // Every script that does not compile is named in one run.
+            cargo.args(["-p", CRATE, "--keep-going"]);
+            let out = step::run(&step, &mut cargo, None, self.verbose).map_err(shown)?;
+            if out.ok {
+                break;
+            }
+            let broken = broken(&crates, &out.text, &written, plan);
+            if always && !broken.is_empty() {
+                let all: Vec<&str> = broken.iter().map(|b| &*b.1).collect();
+                return Err(all.join("\n"));
+            }
+            let mut moved = false;
+            for (script, why) in &broken {
                 notes.push(format!("{why}, so its pages run on the script engine"));
-                plan::stay(plan, script, &why);
+                moved |= stays(plan, script, why);
             }
-        };
-        let (bytes, seconds) = plan::estimate(written.javascript);
-        let note = format!(
-            "{} KB of JavaScript; a first build takes about {seconds}s and makes about {} MB",
-            written.javascript / 1000,
-            bytes.div_ceil(1_000_000)
-        );
-        let label = format!(
-            "Compiling the page scripts ({}/{})",
-            self.target.os, self.target.arch
-        );
-        let step = Step {
-            label: &label,
-            note: &note,
-            doing: "compiling the page scripts",
-            unit: "crates",
-            counted: Some(|line| line.trim_start().strip_prefix("Compiling ")),
-            lazy: true,
-        };
-        let mut cargo = self.cargo(tools, work, &crates);
-        cargo.args(["-p", CRATE]);
-        let out = step::run(&step, &mut cargo, None, self.verbose).map_err(shown)?;
-        if !out.ok {
-            let lines: Vec<&str> = out.text.lines().collect();
-            let last = lines[lines.len().saturating_sub(30)..].join("\n");
-            return Err(format!("cargo failed:\n{last}"));
+            if !moved {
+                let lines: Vec<&str> = out.text.lines().collect();
+                let last = lines[lines.len().saturating_sub(30)..].join("\n");
+                return Err(format!("cargo failed:\n{last}"));
+            }
         }
         let built = work
             .join("target")
@@ -391,6 +410,92 @@ impl<'a> Scripts<'a> {
         let text = serde_json::to_string_pretty(&manifest)? + "\n";
         std::fs::write(self.app.join(MANIFEST), text)
     }
+}
+
+/// [`plan::stay`], and whether any page left compiled code by it.
+fn stays(plan: &mut Plan, script: &str, why: &str) -> bool {
+    let moved = plan
+        .pages
+        .values()
+        .any(|p| !matches!(p.runs, Runs::Engine(_)) && p.reaches.contains(script));
+    plan::stay(plan, script, why);
+    moved
+}
+
+/// The scripts whose crates cargo stopped on, each with what to tell: the
+/// place in the JavaScript and what rustc said about its Rust.
+fn broken(crates: &Path, output: &str, written: &Written, plan: &Plan) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, script) in &written.scripts {
+        if !output.contains(&format!("could not compile `{name}`")) {
+            continue;
+        }
+        let mut said = "cargo stopped on it";
+        let mut place = None;
+        for line in output.lines().map(str::trim_start) {
+            if line.starts_with("error") {
+                said = line;
+            } else if let Some(at) = line.strip_prefix("--> ")
+                && let Some(at) = at
+                    .strip_prefix(&**name)
+                    .and_then(|at| at.strip_prefix(['/', '\\']))
+                    .and_then(|at| at.strip_prefix("lib.rs:"))
+            {
+                let mut numbers = at.split(':').map_while(|n| n.parse::<usize>().ok());
+                place = numbers.next().zip(numbers.next());
+                break;
+            }
+        }
+        if place.is_none() {
+            said = "cargo stopped on it";
+        }
+        let source = plan.scripts.get(script);
+        let construct = place
+            .and_then(|(line, column)| {
+                let rust = std::fs::read_to_string(crates.join(name).join("lib.rs")).ok()?;
+                let at = marked(&rust, line, column)?;
+                described(source?, at)
+            })
+            .unwrap_or_default();
+        out.push((
+            script.clone(),
+            format!("{script}{construct} does not compile as Rust ({said})"),
+        ));
+    }
+    out
+}
+
+/// The offset in the script of the last mark before `line` and `column` of
+/// the Rust, both counted from one.
+fn marked(rust: &str, line: usize, column: usize) -> Option<usize> {
+    let mut end = 0;
+    for (n, text) in rust.split_inclusive('\n').enumerate() {
+        if n + 1 == line {
+            end += text
+                .char_indices()
+                .nth(column.saturating_sub(1))
+                .map_or(text.len(), |c| c.0);
+            break;
+        }
+        end += text.len();
+    }
+    let before = rust.get(..end)?;
+    let after = &before[before.rfind("/*@")? + 3..];
+    after.split_once("*/")?.0.parse().ok()
+}
+
+/// The line and column of an offset of a script, and how the code there
+/// starts.
+fn described(source: &str, at: usize) -> Option<String> {
+    let (before, after) = source.split_at_checked(at)?;
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next()?.chars().count() + 1;
+    let code: String = after
+        .chars()
+        .take_while(|c| *c != '\n')
+        .take(60)
+        .collect();
+    Some(format!(" line {line} column {column}, `{code}`,"))
 }
 
 /// Why a script stays on the engine or does not, for people.

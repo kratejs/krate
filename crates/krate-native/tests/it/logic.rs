@@ -370,3 +370,60 @@ fn without_an_identity_macos_has_to_be_told_to_load_the_library() {
     )];
     assert_eq!(logic::entitlement_without_identity(&other), None);
 }
+
+/// Rust that does not compile costs one script its compiled code, not the app
+/// its build. A cargo in front of the real one spoils the Rust of one script.
+#[cfg(unix)]
+#[test]
+#[ignore = "compiles the runtime; run with --ignored"]
+fn a_script_whose_rust_does_not_compile_stays_on_the_engine() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = here();
+    let dist = dir.path().join("app/dist");
+    std::fs::write(
+        dist.join("broken.html"),
+        r#"<script type="module" src="/assets/b-12345678.js"></script>"#,
+    )
+    .expect("written");
+    std::fs::write(
+        dist.join("assets/b-12345678.js"),
+        "const n = 1;\ndocument.title = n + 424242.5;",
+    )
+    .expect("written");
+    let tools = dir.path().join("tools");
+    std::fs::create_dir_all(&tools).expect("a directory");
+    let wrapper = format!(
+        "#!/bin/sh\nfor f in js_*/lib.rs; do\n  [ -f \"$f\" ] || continue\n  \
+         sed 's/424242\\.5f64/(424242.5f64 + \"\")/' \"$f\" > \"$f.new\"\n  \
+         mv \"$f.new\" \"$f\"\ndone\nexec '{}' \"$@\"\n",
+        env!("CARGO")
+    );
+    let cargo = tools.join("cargo");
+    std::fs::write(&cargo, wrapper).expect("written");
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("set");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&path)))
+            .expect("a path");
+
+    let error = build(dir.path(), &native("always"), Some(path.clone())).expect_err("an error");
+    assert!(
+        error.contains("assets/b-12345678.js line 2 column 1, `document.title = n + 424242.5;`")
+            && error.contains("does not compile as Rust (error[E0"),
+        "{error}"
+    );
+
+    let notes = build(dir.path(), &native("auto"), Some(path)).expect("built");
+    assert!(
+        notes.iter().any(|n| n.contains("line 2 column 1")
+            && n.ends_with("so its pages run on the script engine")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "compiled scripts: 1 of 3 pages, 2 on the script engine"),
+        "{notes:?}"
+    );
+}
