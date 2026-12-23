@@ -992,6 +992,16 @@ cover it.
 - A layout beside floats, or one that left floats to the boxes after it, is not kept:
   the cache has no floats in its key.
 - Repro: `../krate-doc/tests/it/boxes.rs`, `box_lists.rs`.
+### 62. Drawing records what is near
+
+- What: `blitz-paint` `render.rs` (`lines_near`, paths of layers),
+  `render/background.rs` (`draw_solid_bg`).
+- Of a text with many lines only those near the area that is drawn are recorded:
+  a long block of code cost all of its lines with every frame it showed in.
+- The outlines of a box for a `clip-path`, a filter or a background are made when
+  there is one, and not for every box.
+- Test: `lines_far_from_the_window_are_not_recorded` in `tiles.rs` of
+  `../krate-doc/tests/it`.
 - Upstreamable: yes.
 
 ## winit

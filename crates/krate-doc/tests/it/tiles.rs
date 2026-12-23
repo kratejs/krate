@@ -409,3 +409,41 @@ fn a_cache_at_rest_keeps_what_shows() {
     cache.page(&d.record());
     assert_eq!(cache.stats().rasterized, before.rasterized);
 }
+
+// A long block of code of which a window shows a part.
+#[test]
+fn lines_far_from_the_window_are_not_recorded() {
+    let lines: String = (0..3000)
+        .map(|i| format!("<b>line</b> {i} <i>of</i> many\n"))
+        .collect();
+    let html = format!(
+        "<!doctype html><style>body{{margin:0}}pre{{margin:0;font:14px/20px monospace}}</style><pre>{lines}</pre>"
+    );
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (700, 500);
+    let mut d = Doc::load(&html, &opts);
+    d.resolve();
+    let mut pictures = Vec::new();
+    for y in [0.0, 30_000.0, 59_500.0] {
+        d.scroll_viewport_to(0.0, y);
+        d.resolve();
+        let frame = d.record();
+        assert!(
+            frame.items.len() < 500,
+            "{y}: {} commands",
+            frame.items.len()
+        );
+        pictures.push(compose(
+            &TileCache::new().page(&frame),
+            frame.width,
+            frame.height,
+        ));
+    }
+    let ink = |p: &Vec<u8>| p.as_chunks::<4>().0.iter().filter(|px| px[0] < 128).count();
+    let inks: Vec<_> = pictures.iter().map(ink).collect();
+    assert!(
+        inks.iter()
+            .all(|n| *n > 5000 && n.abs_diff(inks[1]) < inks[1] / 4),
+        "{inks:?}"
+    );
+}

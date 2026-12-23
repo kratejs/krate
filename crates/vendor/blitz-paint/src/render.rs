@@ -639,8 +639,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_shape = cx.clip_path_shape();
         let has_clip_path = clip_path_shape.is_some();
-        let default_clip = cx.frame.border_box_path();
-        let mut clip_path_for_layer = clip_path_shape.unwrap_or(default_clip);
+        // Krate patch: without one no path is made, here and below.
+        let mut clip_path_for_layer = clip_path_shape.unwrap_or_default();
         clip_path_for_layer.apply_affine(Affine::scale(self.scale));
 
         // CSS 2 `clip` property (absolutely positioned elements only). Applies to the whole of
@@ -705,7 +705,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 // Save it so that the mask can be drawn untransformed by scroll offsets.
                 let unscrolled_transform = cx.transform;
 
-                let border_box = cx.frame.border_box_path().bounding_box();
+                let border_box = cx.frame.border_box;
                 let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
                 let backdrop_filter =
                     convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
@@ -994,6 +994,49 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Krate patch: the lines of a layout that can show in the area that is drawn,
+    /// with room for glyphs, lines and shadows outside of their line.
+    fn lines_near(
+        &self,
+        layout: &parley::Layout<blitz_dom::node::TextBrush>,
+        transform: Affine,
+    ) -> std::ops::Range<usize> {
+        const ROOM: f64 = 256.0;
+        let all = 0..layout.len();
+        let [_, b, c, d, _, y] = transform.as_coeffs();
+        if layout.len() < 8 || b != 0.0 || c != 0.0 || d <= 0.0 {
+            return all;
+        }
+        let y = y - self.context.initial_y;
+        let (from, to) = (-ROOM - y, self.context.height as f64 + ROOM - y);
+        let below = |v: f64, at: usize, end: bool| {
+            layout.get(at).is_some_and(|line| {
+                let m = line.metrics();
+                let edge = if end {
+                    m.block_max_coord
+                } else {
+                    m.block_min_coord
+                };
+                f64::from(edge) * d < v
+            })
+        };
+        // The first line that does not end before `v`, or does not begin before it.
+        let find = |v: f64, end: bool| {
+            let (mut low, mut high) = (0, layout.len());
+            while low < high {
+                let mid = low + (high - low) / 2;
+                if below(v, mid, end) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            low
+        };
+        let first = find(from, true);
+        first..find(to, false).max(first)
+    }
+
     fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
         if self.node.flags.is_inline_root() {
             let text_layout = self.element
@@ -1014,16 +1057,29 @@ impl ElementCx<'_, '_> {
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
-            // Krate patch: lines cut by `-webkit-line-clamp` are not painted.
-            let visible_lines = text_layout.clamped_lines.unwrap_or(usize::MAX);
-            crate::text::draw_inline_backgrounds(
-                scene,
-                text_layout.layout.lines().take(visible_lines),
-                self.context.dom,
-                transform,
-                self.scale,
-                self.node.id,
-            );
+            // Krate patch: lines cut by `-webkit-line-clamp` are not painted, nor are
+            // those that are nowhere near the area that is drawn.
+            let mut visible = self.lines_near(&text_layout.layout, transform);
+            visible.end = visible
+                .end
+                .min(text_layout.clamped_lines.unwrap_or(usize::MAX));
+            let lines = || {
+                let lines = text_layout.layout.lines().skip(visible.start);
+                lines.take(visible.len())
+            };
+            let layout = &text_layout.layout;
+            let has_boxes = layout.inline_boxes().len() > 0
+                || layout.styles().iter().any(|s| s.brush.id != self.node.id);
+            if has_boxes {
+                crate::text::draw_inline_backgrounds(
+                    scene,
+                    lines(),
+                    self.context.dom,
+                    transform,
+                    self.scale,
+                    self.node.id,
+                );
+            }
 
             // Render text selection highlight (if any) using cached selection ranges
             for &(sel_start, sel_end) in self
@@ -1046,7 +1102,7 @@ impl ElementCx<'_, '_> {
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                text_layout.layout.lines().take(visible_lines),
+                lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
