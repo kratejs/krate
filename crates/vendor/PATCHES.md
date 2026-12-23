@@ -1,0 +1,572 @@
+# Vendored engine crates
+
+Copies of crates the native document engine (`../krate-doc`) needs to
+change, wired in through `[patch.crates-io]` in the manifest of the workspace.
+
+| Crate | Version | Upstream | Commit |
+| --- | --- | --- | --- |
+| `blitz-dom` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/blitz-dom` | 1c447cb07a60249eeed942f080e6985224ed61ac |
+| `blitz-paint` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/blitz-paint` | 1c447cb07a60249eeed942f080e6985224ed61ac |
+| `stylo_taffy` | 0.3.0-beta.6 | https://github.com/DioxusLabs/blitz `packages/stylo_taffy` | 1c447cb07a60249eeed942f080e6985224ed61ac |
+| `stylo` | 0.24.0 | https://github.com/servo/stylo `style` | 32359dc3f17780ee269980cb7a3a7f8597a1dc0e |
+
+The Blitz crates are `MIT OR Apache-2.0` (`stylo_taffy` also offers MPL-2.0; it is used
+here under MIT OR Apache-2.0). `LICENSE-MIT` and `LICENSE-APACHE` are taken from the
+upstream repository at that commit; the published crates carry no licence
+file). `stylo` is MPL-2.0 (`stylo/LICENSE`, from its repository at that
+commit): changes to its files have to stay published with them. It is
+vendored only because `@container` and the container query units are
+compiled out of its Servo configuration (`cfg!(feature = "gecko")`), which
+no setting can change from outside. The first commit of each crate directory is the published crate contents
+unchanged (`src/`, `assets/`, `Cargo.toml`, `Cargo.toml.orig`,
+`.cargo_vcs_info.json`), so `git log -p -- crates/vendor` is the diff
+against upstream.
+
+## Changes
+
+Each change is marked `Krate patch` in the source. "Repro" is the page under
+`../krate-doc/tools/boxdiff/repro/` and the test in `../krate-doc/tests/it/repro.rs` that
+cover it.
+
+### 1. Transformed bounding rectangles
+
+- What: `BaseDocument::get_transformed_bounding_rect` (`blitz-dom`
+  `document.rs`, about 50 lines): the border box with the 2D transforms of
+  the element and its ancestors applied, as `getBoundingClientRect` reports.
+- Why: `get_client_bounding_rect` ignores transforms, so a rotated icon or an
+  off-canvas panel was reported where it is laid out, not where it is drawn.
+- Repro: `geometry.html`, test `geometry_with_transforms`.
+- Upstreamable: yes, as a fix to `get_client_bounding_rect` itself.
+
+### 2. Margin, border and padding of inline boxes
+
+- What: `blitz-dom` `layout/inline/strut.rs` (new, about 200 lines),
+  `layout/inline/build.rs`, `layout/inline/layout.rs`,
+  `layout/text_transform.rs` (one field), `node/node.rs`
+  (`Node::inline_box_sides`, strut handling in `inline_fragment_boxes`);
+  `blitz-paint` `text.rs` (`draw_inline_backgrounds` rewritten, about 250
+  lines), `render.rs` (one argument).
+- Why: a non-atomic inline box (`<code>`, `<a>`, a badge `<span>`) reserved no
+  space for its inline-axis margin, border and padding and drew no border.
+  This was the largest measured gap (92 percent of size mismatch origins).
+- How: each side that reserves space is a zero-height in-flow Parley inline
+  box (a strut) at the box's start or end, so the space stays with the first
+  or last fragment when the box wraps and the line height is unchanged.
+  Parley makes both sides of an inline box a break opportunity, which a box
+  edge is not, so a strut is joined to its text with U+2060 and a line-break
+  override suppresses the break at a joiner. Whether the line may break
+  outside the edge follows the characters around it. White space after an
+  edge collapses with white space before it. Fragment rectangles and
+  painting take the struts into account and leave out white space hanging at
+  a line end. Backgrounds and borders are painted once per box per line, with
+  the content area of the box's font plus vertical padding and border, and
+  with the start and end edges only on the fragment that has them.
+- Also: the same override applies Parley's `CHROMIUM_LINE_BREAK_OVERRIDE`
+  (Chromium's break preferences for ASCII punctuation), which Blitz leaves
+  off.
+- Fragment rectangles (`inline_fragment_boxes`) report the content area of
+  the box's font (ascent and descent rounded to whole pixels as Blink does)
+  plus vertical padding and border, where upstream reported the line box.
+- Limits: in right-to-left text the margin part of a strut is taken off the
+  wrong side of the reported rectangle; a strut is a U+FFFC in the text that
+  editing and selection code sees as an atomic inline; break rules at an
+  edge are approximated for ASCII pairs (space, hyphen, question mark) and
+  taken from ICU otherwise.
+- Repro: `inline-padding.html`, test `inline_padding`.
+- Upstreamable: the behaviour yes, the mechanism probably not as is. Upstream
+  would want Parley to expose break control on inline boxes
+  (`parley_engine::InlineObject::break_before` and `break_after` exist but
+  `parley::InlineBox` does not pass them through), which removes the joiner.
+
+### 3. Used border and padding overrides (`stylo_taffy`)
+
+- What: `UsedBoxOverride` on `TaffyStyloStyle` (`stylo_taffy` `wrapper.rs`,
+  about 25 lines), carried on `ElementData::used_box` and applied in
+  `Node::layout_style` (`blitz-dom`).
+- Why: some boxes lay out with used values that are not their computed
+  values: a cell of a table with collapsed borders, a native checkbox. The
+  wrapper read border and padding straight from the computed style.
+- Upstreamable: yes in principle; upstream may prefer per-case handling.
+
+### 4. Tables
+
+- What: `blitz-dom` `layout/table.rs` (about 450 lines added), the call site
+  in `layout/mod.rs`; `blitz-paint` `render/border.rs`
+  (`draw_collapsed_cell_borders`), `render.rs`.
+- Column widths: `TableContext::auto_layout_style` computes the column
+  widths of the auto table layout (minimum and maximum content widths per
+  column, cells that span columns, widths and percentages on cells, the
+  successive guesses of css-tables-3, free space in proportion to the
+  maximum content widths) and gives them to the grid as fixed tracks.
+  Upstream left `auto` tracks to the grid algorithm, which shares space
+  equally where a table shares it in proportion.
+- Collapsed borders: `collapse_borders` resolves the border at each cell
+  edge (widest of the cell's, its neighbour's, the row's and the table's);
+  a cell's used border is half of it, the table's border half of the outer
+  ones, and there is no gutter. Upstream used the first cell's border for
+  every gutter and for the table border, so a table whose cells only have a
+  bottom border came out a border too tall per row and too wide.
+- Painting: each cell paints the collapsed borders around it at full width in
+  the winner's colour, snapped to device pixels, after its background.
+  Upstream painted one uniform grid under the cells.
+- Rows and row groups: `set_row_boxes` gives them the box that covers their
+  cells, so `getBoundingClientRect` on a `tr`, `thead` or `tbody` works.
+- Fix: `ColumnCursor::place` freed the columns of a cell spanning two rows
+  one row early, so `TableCell::column` was wrong for the cells after it.
+- Limits: borders of row groups, columns and column groups do not take part
+  in collapsing, nor does the precedence of border styles; a translucent
+  collapsed border is painted twice where two cells share it; `min-width`
+  and `max-width` on cells are not used for the column widths.
+- Captions: a `caption` is a grid item in a row of its own above or below
+  the table's rows (`caption-side`), across all columns, with margins that
+  take it out to the table's border edge, so the table's box covers the
+  caption as in browsers. Upstream dropped captions. Limits: the table's own
+  border and background are painted around the caption too; a caption does
+  not widen the table.
+- Anonymous cells: a box inside a table that is not a table part is laid
+  out as a cell in a row of its own (`display: table` on a plain wrapper).
+  Upstream dropped it. Limit: consecutive such boxes each get a row, and
+  inline content directly in a table is still not handled.
+- Repro: `table.html`, `table-auto.html`, `table-caption.html`, tests
+  `table_collapsed_borders`, `table_auto_layout`,
+  `table_captions_and_anonymous_cells`.
+- Upstreamable: the cursor fix and row boxes yes; column widths and border
+  collapsing are the behaviour upstream wants but it may choose to write a
+  table algorithm instead of feeding a grid.
+
+### 5. Line heights in layout units
+
+- What: `blitz-dom` `stylo_to_parley.rs` (about 15 lines): the used line
+  height is rounded to 1/64 px the way Blink does it (font size rounded to a
+  unit, times the number, rounded down; a length rounded to the nearest).
+- Why: unrounded, each line differs from a browser's by up to 0.015 px; the
+  largest docs pages have 3,000 lines and ended 3.5 px off, which put every
+  element after the first few hundred lines outside the 1 px tolerance.
+- Repro: `line-height.html`, test `line_height_in_layout_units`.
+- Upstreamable: yes if upstream wants Blink's numbers; Gecko uses 1/60 px.
+
+### 6. Font size in 26.6 fixed point
+
+- What: `blitz-dom` `stylo_to_parley.rs` (5 lines): the font size given to
+  Parley is rounded down to 1/64 px.
+- Why: Chromium on Linux shapes through FreeType, whose character size is
+  26.6 fixed point, so 11.7px text is shaped at 11.6875px and 14.4px text at
+  14.390625px. Text was 0.1 percent wider here than in the reference. That is
+  far below the tolerance for a box, but it decides whether content that
+  fills its line exactly (a table cell at its column's width, a shrink-to-fit
+  box) wraps, and one extra line moves everything below it: this took the
+  elements within 1px of their absolute position from 79 to 92 percent.
+- Chromium behaviour that is a platform detail (not CSS): counted
+  separately in the results. Other platforms shape at the exact size.
+- Repro: `font-size-fixed-point.html`, test `font_size_in_fixed_point`.
+- Upstreamable: no; it belongs behind a switch for comparing with Chromium
+  on Linux.
+
+### 7. Form controls
+
+- What: `blitz-dom` `font_metrics.rs` (`control_font_metrics`, about 110
+  lines), `layout/mod.rs` (text field, text area, select, checkbox and radio
+  branches), `layout/construct.rs` (the label of a select), `node/node.rs`
+  (`select_options`, native checkbox box), `mutator.rs` (default labels);
+  `blitz-paint` `render/form_controls.rs` (select arrow), `render.rs`.
+- Text fields: Blink's intrinsic size. The width is `size` (20) times the
+  font's average character width plus the width of its bounding box less
+  one average character, the height one normal line of the font, or the
+  line height when that is larger. The width no longer shrinks to the space
+  available. The baseline is that of the text. Upstream: 300px shrunk to the
+  available space, 1.2em tall, no baseline. `type=number` is sized the same.
+- Text areas: `cols` (20) average characters plus 15px for a scrollbar,
+  `rows` lines. Upstream: 300px or 0.6em a column.
+- Select, closed: as wide as its widest option plus 20px for the label inset
+  and the arrow, one line plus 2px tall, with a native appearance; the bare
+  label with `appearance: none`. The selected option's label and an arrow
+  are drawn. Upstream gave a select no size and drew nothing.
+- Checkboxes and radio buttons: with a native appearance they take no author
+  padding or border; their baseline is the bottom of the border box; radio
+  buttons are sized like checkboxes.
+- Submit and reset inputs without a `value` get the default label. A button
+  without content has its baseline at the bottom of its content box
+  (`layout/inline/layout.rs`); `ua.css` makes buttons border boxes.
+- `krate-doc`'s `ua.css` gives `progress`, `meter` and range inputs the
+  sizes of Chromium's sheet, so they get a box; `blitz-paint` draws a plain
+  track and value for each (`draw_bar`, `draw_range`), not the platform look.
+- Limits: a list box (`multiple` or `size`) is sized like a closed select;
+  option widths are measured without shaping; date, time, color and file
+  inputs are not sized. Interaction with a select is patch 23.
+- Repro: `text-field-size.html`, `select-closed.html`,
+  `control-baselines.html`, `checkbox-appearance.html`,
+  `button-baseline.html`, `form-controls.html`.
+- Upstreamable: yes, piece by piece; the constants are Blink's.
+
+### 8. `ch` and the selected font instance
+
+- What: `blitz-dom` `font_metrics.rs` (10 lines): the advance of `0` is
+  measured on the instance fontique selected for the weight, as the shaper
+  does, not on the font's default instance.
+- Repro: `ch-variable-font.html` (needs a variable font next to it); test
+  `ch_unit_follows_the_font_weight` uses the docs theme's Inter.
+- Upstreamable: yes.
+
+### 9. `:has()` invalidation
+
+- What: `blitz-dom` `stylo/traversal.rs` (`invalidate_relative_selectors`,
+  about 130 lines), `mutator.rs`
+  (`invalidate_relative_selectors_for_mutation`, about 90 lines),
+  `document.rs` (`style_depends_on_state`), `stylo/dom.rs`
+  (`each_custom_state` no longer panics).
+- Why: Stylo keeps the dependencies of relative selectors apart from the
+  ones its style traversal checks against a snapshot, and expects the
+  embedder to run `RelativeSelectorInvalidator` for them. Blitz never did,
+  so a state, class, id or attribute change inside a `:has()` scope changed
+  nothing, and an inserted or removed element only restyled its parent.
+  Krate's CSS-driven components are `:has(:checked)` rules.
+- How: before the style traversal, every snapshot (each changed element has
+  one, whichever API changed it) is run through the invalidator with the
+  dependencies on what changed: states, classes, ids, other attributes.
+  Inserted and removed elements go through the DOM mutation entry point,
+  with the side effects on the neighbouring siblings. Stylo then
+  invalidates exactly what each selector says: the anchor, its descendants
+  or its later siblings. A state that only occurs inside `:has()` now
+  counts as a style dependency, so its change is snapshotted.
+- Replaces the workaround in `krate-doc` that restyled whole anchor
+  subtrees after `set_checked`, `set_attribute`, `remove_attribute` and
+  `focus`. Now covered as well: sibling combinators inside `:has()`,
+  `:hover` and `:focus` inside `:has()`, `:has()` outside the subject,
+  changes through the raw mutator, inserted and removed elements.
+- Not covered: text changes for `:has(:empty)`-style selectors go through
+  upstream's existing child list handling only; moving a subtree between
+  parents invalidates for the insertion, not for the removal.
+- Repro: `has-invalidation.html`, tests `has::*` in
+  `../krate-doc/tests/it/mutation.rs` (they fail with the call removed).
+- Upstreamable: yes. It is the same call sequence as Gecko's.
+
+### 10. Baselines of inline boxes while measuring
+
+- What: `blitz-dom` `layout/inline/layout.rs` (10 lines): an atomic inline
+  that exports a baseline is laid out, not only measured, when its line is
+  built during a measuring pass.
+- Why: a measured box reports no baseline, so the line put its bottom edge
+  on the baseline and came out taller by the font's descent than in the
+  final layout. A column flex item whose last line holds an inline-flex
+  button was 7.6 px too tall on 10 pages of the corpus.
+- Repro: `inline-box-in-flex-item.html`, test
+  `inline_box_in_a_measured_flex_item`.
+- Upstreamable: yes.
+
+### 11. Container queries
+
+- What: `stylo` `stylesheets/rule_parser.rs` (1 line),
+  `values/specified/length.rs` (6 lines and a helper),
+  `properties/shorthands.toml` and `properties/shorthands.rs` (2 lines);
+  `blitz-dom` `stylo/dom.rs` (`query_container_size`, about 40 lines),
+  `resolve.rs` (the style and layout loop and
+  `restyle_resized_query_containers`, about 50 lines), `node/element.rs` (one
+  field).
+- Stylo: `@container`, the `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units
+  and the `container` shorthand are compiled in for Gecko only. They now also
+  parse in the Servo configuration when `layout.css.container-queries.enabled`
+  is set, the pref that already gates `container-type` and `container-name`
+  there. This is the only reason `stylo` is vendored.
+- Blitz: a query container answers with the content box of its last layout
+  (upstream answered "unknown", so nothing ever matched) and remembers the
+  answer. After layout, the descendants of a container whose size is no
+  longer the one it answered with are restyled and layout runs again, at
+  most three more times.
+- Limits: size containment itself is not applied (a container's size can
+  still depend on its contents, which the loop bound cuts off); style
+  queries and scroll-state queries are not supported.
+- Repro: `container-query.html`, test `container_queries`.
+- Upstreamable: the Blitz part yes. The Stylo part is a decision for Servo
+  (the feature is unfinished there), so expect to carry it.
+
+### 12. `-webkit-line-clamp`
+
+- What: `stylo` `properties/shorthands.toml` (1 line),
+  `values/specified/box.rs` (4 lines); `blitz-dom`
+  `layout/inline/layout.rs` (about 20 lines), `node/text.rs` (one field);
+  `blitz-paint` `render.rs` (3 lines).
+- Stylo: the `-webkit-line-clamp` shorthand is enabled in the Servo
+  configuration, and `display: -webkit-box` / `-webkit-inline-box` parse as
+  `flow-root` / `inline-block` there (Gecko and Blink turn a clamped
+  `-webkit-box` into a flow root; Chromium reports `flow-root`). Both were
+  dropped before, and with them the whole clamp.
+- Blitz: a block container with a clamp is as tall as its first N lines and
+  the lines after them are not painted.
+- Follows Chromium, not the standard: unprefixed `line-clamp` stays off
+  (`layout.css.line-clamp.enabled` is not set), because Chromium 156 does
+  not apply it.
+- Limits: no ellipsis is drawn; the clamp applies whenever
+  `-webkit-line-clamp` is set, without checking `-webkit-box-orient`; lines
+  inside nested blocks are not counted.
+- Repro: `line-clamp.html`, test `webkit_line_clamp`.
+- Upstreamable: the Blitz part yes; the Stylo part is Servo's call.
+
+### 13. `position: sticky`, and the scroll extent
+
+- What: `blitz-dom` `layout/sticky.rs` (new, about 240 lines), calls in
+  `resolve.rs` and `scrolling.rs`, one field in `node/element.rs`;
+  `layout/mod.rs` (`extend_overflow_by_end_margin`, about 40 lines).
+- Sticky: after every layout and every change of a scroll offset, each
+  sticky box is moved by what the scroll offset of its scroll container (or
+  of the viewport) requires for its `top`, `bottom`, `left` and `right`
+  insets, without leaving its containing block. The offset is added to the
+  box's location, so painting, hit testing and rectangles agree. Upstream
+  lays a sticky box out as a relative one and never offsets it.
+- Scroll extent: the scrollable overflow of a block scroll container now
+  includes the end margin of its last in-flow child and its own end
+  padding, so `scrollHeight` and the maximum scroll offset match browsers.
+- What already worked upstream and is now covered by a test: `overflow:
+  auto`, `scroll` and `hidden` clip, keep the content's size, report
+  `scrollWidth`/`scrollHeight`/`clientWidth`/`clientHeight`, and scroll
+  through `scroll_to` (`krate_doc::Doc::scroll_to`, `scroll_offset`,
+  `scroll_size`, `client_size` wrap the API). Scrollbars are Blitz's
+  overlay ones.
+- Limits: a sticky box inside a table (a sticky `th`) is offset as a block
+  would be, without the table-specific rules; `scroll-padding` and
+  `scroll-margin` are not taken into account.
+- Repro: `overflow-scroll.html`, `sticky-viewport.html`, tests
+  `overflow_scrolling_and_sticky`, `sticky_in_the_viewport` (positions at
+  six scroll offsets from Chromium).
+- Upstreamable: yes.
+
+### 14. Lengths in layout units (`stylo_taffy`)
+
+- What: `stylo_taffy` `convert.rs` (8 lines): a pixel length handed to Taffy
+  (width, margin, padding, inset, gap) is truncated to 1/64 px.
+- Why: Blink does that to every used length. A `.4rem` list item margin is
+  6.390625px there and 6.4px in exact arithmetic; the longest docs page
+  (88,700px, 3,000 list items and paragraphs) ended 1.6px longer than in
+  the browser, which put its last 700 elements outside the 1px tolerance.
+- Repro: `layout-units.html`, test `lengths_in_layout_units`.
+- Upstreamable: as an option, with 5 and 6 (they are the same decision:
+  whether to reproduce Blink's fixed point arithmetic).
+
+### 15. English is not looked up as a font fallback language
+
+- What: `blitz-dom` `stylo_to_parley.rs` (`layout_locale`, about 20 lines).
+- Why: performance. With a `lang` on the page, every inline formatting
+  context paid a system font fallback query: fontique stores fallback
+  results only for the script and language pairs it tracks, and its
+  one-entry lookup cache alternates with the Han lookup Parley adds. On the
+  largest docs page (5,284 elements, 1,013 inline formatting contexts) that
+  was 480 of 600 ms of the first layout. English is now passed as "no
+  language", which changes nothing else for it. First layout of that page:
+  about 600 ms before, 200 ms after, same boxes.
+- Limits: a page in another language still pays the query per paragraph.
+- Upstreamable: the real fix is in fontique (cache every result, or keep
+  more than one entry); this is a workaround until then.
+
+### 16. `:focus-visible`
+
+- What: `blitz-dom` `stylo/dom.rs` (one line): `:focus-visible` matches an
+  element whose state has `FOCUSRING`. Upstream answered `false` always, so
+  the pseudo-class never matched although `Node::focus` sets the bit.
+- Why: the pages style keyboard focus with `:focus-visible`. `krate-doc`
+  clears the bit after a focus that came from the pointer on anything but a
+  text field (`Doc::ui_event`), which is the rule browsers apply.
+- Test: `../krate-doc/tests/it/input.rs`, `focus_visible_only_from_keyboard`.
+- Upstreamable: yes, with the pointer rule moved into `set_focus_to`.
+
+### 17. Painting a region around the viewport
+
+- What: `blitz-paint` `lib.rs` (`paint_scene_overscan`, about 25 lines) and
+  `render.rs` (a flag and the canvas background rectangle).
+- Why: the window paints through a cache of tiles aligned to the page, so
+  it records whole tiles: a region that starts up to a tile before the
+  viewport's corner. `paint_scene` takes the offset of the viewport inside
+  the target but starts the canvas background at that offset, which leaves
+  the part before it unpainted and made every tile of the first row and
+  column change with each scroll step.
+- Upstreamable: as a general "paint this page rectangle" entry point.
+
+### 18. A click inside a focusable element keeps the focus
+
+- What: `blitz-dom` `events/pointer.rs` (`handle_click`, about 15 lines).
+- Why: a click that no default action claimed cleared the focus, so a
+  `button` or an element with `tabindex` lost the focus on the release of
+  the press that had focused it. Browsers clear the focus only for a click
+  outside every focusable element.
+- Test: `../krate-doc/tests/it/input.rs`, `focus_visible_only_from_keyboard`.
+- Upstreamable: yes, together with focusing on press (which `krate-doc`
+  does in `Doc::pointer_down`).
+
+### 19. The default size of an SVG without one
+
+- What: `blitz-dom` `layout/mod.rs` (about 10 lines): an SVG with no `width`,
+  no `height` and no `viewBox` has no intrinsic size and no intrinsic ratio,
+  so it takes the default object size, 300 by 150.
+- Why: upstream gave it the size `usvg` resolves for such a tree (100 by
+  100) and that ratio, so an `svg` a script creates and sizes by CSS width
+  alone came out square. The docs theme measures its table-of-contents rail
+  with one: 32px wide, it was 32px tall here and 150px in browsers.
+- Repro: `svg-default-size.html`, test `svg_without_size_or_view_box`.
+- Upstreamable: yes.
+
+### 20. `:modal`
+
+- What: `blitz-dom` `stylo/dom.rs` (one line): `:modal` matches an element
+  whose state has `MODAL`. Upstream answered `false` always.
+- Why: `krate-script` sets the bit in `showModal()`, and `krate-doc`'s
+  `ua.css` positions `dialog:modal` as Chromium's sheet does. There is still
+  no top layer and no `::backdrop`.
+- Test: `../krate-script/tests/it/dom.rs`, `modal_dialog`.
+- Upstreamable: yes.
+
+### 20b. `:popover-open`
+
+- What: `blitz-dom` `stylo/dom.rs` (one line): `:popover-open` matches an
+  element whose state has `POPOVER_OPEN`. Upstream answered `false` always.
+- Why: `krate-doc`'s top layer (`toplayer.rs`) sets the bit when a popover
+  opens, for both page logic tiers, and its `ua.css` styles popovers with
+  Chromium's rules.
+- Also `Node::containing_block` (`node/node.rs`) no longer answers a node
+  that was dropped: a popover nested in another and closed kept the link to
+  an anonymous block the engine had rebuilt, and every walk up the
+  containing blocks (geometry, `offsetParent`) then indexed a freed slot.
+- Test: `../krate-doc/tests/it/toplayer.rs`.
+- Upstreamable: yes.
+
+### 21. `scroll-margin` and `scroll-padding`
+
+- What: `stylo` `properties/longhands.toml` and `properties/shorthands.toml`
+  (one line per property): the `scroll-margin` and `scroll-padding`
+  longhands and shorthands are no longer limited to the Gecko configuration.
+- Why: they were not parsed, so their computed values could not be read.
+  `krate-script` uses them where browsers do: `scrollIntoView` and fragment
+  navigation. The docs theme keeps headings clear of its sticky header with
+  them; without, a table-of-contents link landed 144px too far.
+- Layout itself does not read them (there is no scroll snapping).
+- Upstreamable: a decision for Servo, as with 11 and 12.
+
+### 22. `position: fixed` against the viewport
+
+- What, in `blitz-dom`: `Node::is_viewport_fixed`, `viewport_fixed_offset`
+  and `is_root_box` (`node/node.rs`, about 40 lines); the walks that turn a
+  box's place in its containing block into a place in the page add the
+  viewport's scroll back for such a box (`physical_unrounded_geometry` in
+  `document.rs`, `Node::absolute_position`); the two places that already
+  cancelled the scroll for painting and hit testing use the new test
+  (`layout/paint_tree.rs` `hoisted_child_position`, `Node::hit_inner`);
+  `element_from_point` adds the viewport's scroll before it calls `hit`,
+  which takes page coordinates; `layout/sticky.rs` treats a sticky box
+  inside a viewport-fixed box as never scrolled by the viewport.
+- What, in `blitz-paint`: `render.rs` uses the same test for the paint
+  children of the root, and with `paint_scene_overscan` brackets everything
+  a viewport-fixed box draws with a marker (`FIXED_MARK`, a clip layer of a
+  fixed, far too large rectangle) that `krate-doc`'s tile cache takes out
+  again to split a frame into layers.
+- Why: layout already placed a fixed box against the viewport, or against
+  the nearest ancestor with a transform, a filter, `contain: paint` or
+  `will-change: transform` (Taffy hoists it there). But the engine decided
+  whether a fixed box stays put by asking whether its containing block has
+  no containing block, and the root element's layout parent is the document
+  node: the answer was always no. So `getBoundingClientRect` moved with the
+  scroll (the docs sidebar at -544 instead of 56), a fixed box with a
+  `z-index` scrolled away when painted, and `elementFromPoint` tested the
+  unscrolled page.
+- The layers: the tile cache (`crates/krate-doc/src/tiles.rs`) keeps
+  commands of fixed boxes apart from those that scroll, in paint order, and
+  rasterizes them into tiles aligned to the viewport. A scroll step then
+  rasterizes the page tiles that come into view and nothing else. A fixed
+  box painted inside another layer (an ancestor's opacity or clip) keeps
+  its place in the paint order and is rasterized with the page.
+- Open: positioned boxes with `z-index: auto` are painted by their
+  containing block in tree order, not in one pass over the stacking
+  context, so a fixed box hoisted to the root paints over a later sticky
+  or relative box further down the tree where the two overlap (the last
+  hit of `fixed.html` at scroll 2000: Chromium answers the sticky box).
+- Repro: `fixed.html`, `fixed-sticky.html`; tests `fixed_positioning`,
+  `sticky_inside_fixed` (`tests/repro.rs`), `fixed_layers_equal_one_raster`,
+  `scrolling_under_fixed_boxes_reuses_tiles` (`tests/tiles.rs`).
+- Upstreamable: the `blitz-dom` part yes, it is a bug fix (the root test).
+  The marker is ours: upstream would want layers as a concept of the
+  painter.
+
+### 23. The chosen option of a select
+
+- What: `blitz-dom` `node/node.rs` (`select_options`), `blitz-paint`
+  `render.rs` and `render/form_controls.rs` (`is_native_select_label`).
+- `select_options` reads the selectedness of an option from state when it
+  has any (`SpecialElementData::CheckboxInput` on the `option`, with
+  `ElementState::CHECKED`, so `option:checked` matches) and from the
+  `selected` attribute otherwise. The option a closed select shows is the
+  last selected one, else the first that is not disabled by itself or by
+  its `optgroup`. Before, the first option with the attribute showed and a
+  choice a script or the user made was never drawn.
+- The label of a select is held in a text editor; the painter draws
+  neither a caret nor a selection in it.
+- Why: `krate-doc` (`select.rs`) keeps the choice in the document, so that
+  the list the renderer draws, a host without a script engine and the
+  script layer all see and change the same state.
+- Limits: a list box (`multiple`, or `size` above one) is still laid out
+  and drawn as a closed select; its options are not shown in the page.
+- Repro: `../krate-doc/tests/select.rs`.
+- Upstreamable: the selection rule yes. Upstream would want its own place
+  for the state rather than the checkbox slot.
+
+### 24. A resolve with nothing to do
+
+- What: `blitz-dom` `resolve.rs` (`needs_resolve`, `needs_resolve_at`,
+  the start of `resolve`), `document.rs` (`resolved_geometry`,
+  `resolved_time`, `animations_started`, `sticky_moved`),
+  `layout/sticky.rs` (`sticky_boxes`, whether a sticky box moved),
+  `stylo/traversal.rs` (whether a restyle started animations).
+- `resolve` first asks whether anything needs style or layout: a restyle
+  hint, a snapshot or damage under the root element, changed style sheets
+  or device, images or boxes waiting, the whole-tree transform flag,
+  sub-documents, a scroll animation, no resolve yet, and animations when
+  the animation clock moved since the last resolve or the last resolve
+  started some (a transition shows its value from the restyle after the
+  one that started it). When nothing does, it only does what follows the
+  scroll offsets, as a whole resolve would: when the geometry changed or a
+  sticky box moved in the last pass, layout (all in its caches) rounds
+  every box again, the scroll offsets are clamped, sticky boxes move and
+  the hovered element is found again.
+- The document node's `dirty_descendants` flag is not asked: the style
+  traversal starts at the root element and never clears it.
+- Why: every layout read of a script (`getBoundingClientRect`, an
+  `IntersectionObserver` check) resolves the document. A page whose
+  scroll listener reads the rectangle of 50 headings walked the whole tree
+  about 200 times a frame, 1.7 ms each (320 ms a frame on the largest docs
+  page).
+- Check: with `KRATE_DOC_VERIFY_RESOLVE` set, a skipped resolve that left
+  nothing to do (the hover it found again can leave a restyle for the next
+  one, as a whole resolve does) is followed by the whole one, which must
+  leave every box, scroll offset, paint list, computed value and the hover
+  as they were (it panics otherwise). The viewers pass it scrolling and
+  changing the pages of `examples`, `web` and `native-tasks`.
+- Repro: test `a_scroll_step_restyles_nothing_and_rasterizes_only_new_page_tiles`
+  (`../krate-doc/tests/it/tiles.rs`).
+- Upstreamable: yes, as a dirty check; the sticky rule is what makes it
+  exact against the engine's own repeated resolves, which move a sticky
+  box once from where layout rounded it and round it there the next time.
+
+### 25. Box construction skips clean subtrees
+
+- What: `blitz-dom` `resolve.rs` (`resolve_layout_children`).
+- A subtree without damage (no damage on the node, no damaged
+  descendants, not an anonymous box) is not walked: its layout children
+  were collected before and nothing in it changed. The same subtrees
+  `propagate_damage_flags` skips.
+- Why: the walk visited every node of the document on every resolve, a
+  fifth of the cost of a resolve after a one-element change.
+- Upstreamable: yes (the code had it commented out).
+
+### 26. Overscan culls with a margin
+
+- What: `blitz-paint` `render.rs` (`OVERSCAN_CULL_MARGIN`).
+- With `paint_scene_overscan`, elements are culled against the region
+  grown by 256 device pixels. Before, the cull rectangle had the region's
+  size but started at the viewport's corner, so the part of the region
+  above and left of the viewport was culled, by an amount that changed
+  with the scroll offset.
+- Why: the tile cache keys a tile by the commands that can reach it, with
+  generous bounds (a glyph run reaches twice its font size). An element
+  culled at one scroll offset but not at the next changed the key of tiles
+  it does not draw into, and about one page tile in four was rasterized
+  again while scrolling. It also changes pixels in one case: a backdrop
+  blur at the top of the viewport now reads the content above it, which was
+  left out depending on the scroll offset (at most one level of a channel,
+  in the 15 rows under the top of the viewport, on 9 of 88 renders of the
+  fidelity pages).
+- Upstreamable: no; it belongs with the overscan painter of patch 22.

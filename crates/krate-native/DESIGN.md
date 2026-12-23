@@ -162,7 +162,7 @@ What the branch has to do itself:
 4. Bring its own dialogs, menus and clipboard on Linux, where `Core` has no toolkit behind it. The
    areas that only talk to services of the desktop (notifications, the tray over D-Bus,
    secrets, power, the portals) work without GTK as they are.
-5. Move the checks KR7260 to KR7264, `--renderer` and `--window`, and the libraries of a release
+5. Move the checks KR7320 to KR7264, `--renderer` and `--window`, and the libraries of a release
    onto the Rust commands, and `native/renderer.md` into the docs.
 
 ## 4. Values on the wire
