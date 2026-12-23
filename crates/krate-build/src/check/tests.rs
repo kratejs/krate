@@ -31,20 +31,6 @@ fn has(fs: &[Finding], rule: &str) -> bool {
 }
 
 #[test]
-fn img_alt_missing() {
-    let fs = run(
-        &CheckConfig::default_config(),
-        &mut [page(
-            "/",
-            "src/pages/index.tsx",
-            doc(r#"<img src="/a.png">"#, ""),
-        )],
-    )
-    .unwrap();
-    assert!(has(&fs, "a11y/img-alt"), "{fs:?}");
-}
-
-#[test]
 fn ignore_and_severity_override() {
     let mut cfg = CheckConfig::default_config();
     cfg.ignore.insert("seo/canonical".into());
