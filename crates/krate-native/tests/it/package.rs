@@ -31,6 +31,8 @@ pub struct App {
     pub native: NativeConfig,
     /// The app may update itself.
     pub updater: bool,
+    /// The app has a Rust host too.
+    pub rust: bool,
     /// A file of the app.
     pub data: Vec<u8>,
 }
@@ -60,6 +62,7 @@ pub fn app() -> App {
         root,
         native,
         updater: false,
+        rust: false,
         data: Vec::new(),
     }
 }
@@ -86,6 +89,17 @@ impl App {
                 ""
             },
         );
+        let manifest = if self.rust {
+            let hash = sha256(&go(os));
+            let host = format!(
+                r#"{{"rusthost":{{"binary":"rusthost/krate-rusthost{ending}","sha256":"{hash}"}},"#
+            );
+            let name = format!("rusthost/krate-rusthost{ending}");
+            pack.add(&name, &go(os)).expect("packed");
+            manifest.replacen('{', &host, 1)
+        } else {
+            manifest
+        };
         pack.add("app.json", manifest.as_bytes()).expect("packed");
         pack.add(&format!("gohost/krate-gohost{ending}"), &go(os))
             .expect("packed");
@@ -183,6 +197,26 @@ fn check_program(program: &[u8], beside: &[u8]) {
 
 mod linux {
     use super::*;
+
+    #[test]
+    fn a_rust_host_is_beside_the_program_too() {
+        let mut app = app();
+        app.rust = true;
+        app.built("linux", "amd64");
+        let done = app.package("linux", "amd64", &["tgz"]);
+        let files = untar(&std::fs::read(made(&done, "tar.gz")).expect("there"));
+        check_program(&files["acme-notes"].1, &files["host/krate-gohost"].1);
+        let (mode, rust) = &files["host/krate-rusthost"];
+        assert!(rust.ends_with(GO) && mode & 0o111 != 0);
+        let program = app.root.join("program");
+        std::fs::write(&program, &files["acme-notes"].1).expect("written");
+        let inside = Archive::of_program(&program).expect("readable");
+        let inside = inside.expect("an app");
+        assert!(!inside.names().any(|n| n.starts_with("rusthost")));
+        let json = inside.read("app.json").expect("there");
+        let json: serde_json::Value = serde_json::from_slice(&json).expect("JSON");
+        assert_eq!(json["rusthost"]["binary"], "host/krate-rusthost");
+    }
 
     #[test]
     fn a_debian_package() {

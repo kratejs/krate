@@ -87,7 +87,11 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
         "libs/greet/src/lib.rs",
         "pub fn hi() -> &'static str { \"hi\" }\n",
     );
-    write(&root, "src/api/_text.rs", "pub fn hi() -> &'static str { greet::hi() }\n");
+    write(
+        &root,
+        "src/api/_text.rs",
+        "pub fn hi() -> &'static str { greet::hi() }\n",
+    );
     write(
         &root,
         "src/api/users/[id].rs",
@@ -103,7 +107,11 @@ fn a_projects_cargo_toml_works_for_krate_and_cargo() {
     assert!(built.compiled && built.binary.is_file());
     for f in ["libs/greet/src/lib.rs", "src/api/users/[id].rs"] {
         let p = f.split('/').fold(root.clone(), |p, s| p.join(s));
-        assert!(built.inputs.contains(&p), "{f} is not in {:?}", built.inputs);
+        assert!(
+            built.inputs.contains(&p),
+            "{f} is not in {:?}",
+            built.inputs
+        );
     }
     let m = rustapi::load_manifest(&root, Profile::Dev).unwrap();
     assert_eq!(m.routes[0].pattern, "/api/users/[id]");
