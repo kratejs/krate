@@ -8,6 +8,7 @@ use anyrender::recording::RenderCommand;
 use anyrender::{ImageRenderer, Paint, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
+use fearless_simd::{dispatch, Level, Simd};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -831,19 +832,7 @@ impl Tile {
     ) -> Self {
         let rgba = rgba.as_chunks::<4>().0;
         pixels.resize(rgba.len(), 0);
-        if whole {
-            for (px, rgba) in pixels.iter_mut().zip(rgba) {
-                let v = u32::from_le_bytes(*rgba);
-                let white = 255 - (v >> 24);
-                let over = |shift: u32| (((v >> shift) & 0xff) + white).min(255);
-                *px = 0xff00_0000 | over(0) << 16 | over(8) << 8 | over(16);
-            }
-        } else {
-            for (px, rgba) in pixels.iter_mut().zip(rgba) {
-                let v = u32::from_le_bytes(*rgba);
-                *px = (v & 0xff00_ff00) | (v & 0xff) << 16 | (v >> 16) & 0xff;
-            }
-        }
+        dispatch!(Level::new(), simd => window_pixels(simd, &mut pixels, rgba, whole));
         let runs = if whole {
             Vec::new()
         } else {
@@ -879,6 +868,25 @@ impl Tile {
     /// `0xAARRGGBB`, premultiplied.
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
+    }
+}
+
+/// Premultiplied RGBA as `0xAARRGGBB`, over white when it is to be opaque.
+/// `S` says which instructions the compiler may use for the loops.
+#[inline(always)]
+fn window_pixels<S: Simd>(_: S, pixels: &mut [u32], rgba: &[[u8; 4]], whole: bool) {
+    if whole {
+        for (px, rgba) in pixels.iter_mut().zip(rgba) {
+            let v = u32::from_le_bytes(*rgba);
+            let white = 255 - (v >> 24);
+            let over = |shift: u32| (((v >> shift) & 0xff) + white).min(255);
+            *px = 0xff00_0000 | over(0) << 16 | over(8) << 8 | over(16);
+        }
+    } else {
+        for (px, rgba) in pixels.iter_mut().zip(rgba) {
+            let v = u32::from_le_bytes(*rgba);
+            *px = (v & 0xff00_ff00) | (v & 0xff) << 16 | (v >> 16) & 0xff;
+        }
     }
 }
 

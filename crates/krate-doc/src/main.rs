@@ -221,6 +221,13 @@ fn scene(args: &[String]) -> Result<(), String> {
     for (reason, n) in counts {
         println!("  {n:6}  {reason}");
     }
+    for layer in &frame.layers {
+        let items = &frame.items[layer.start as usize..layer.end as usize];
+        let shown = items.iter().filter(|i| i.bounds.width() > 0.0);
+        let area = shown.map(|i| i.bounds).reduce(|a, b| a.union(b));
+        let kind = if layer.fixed { "fixed" } else { "page" };
+        println!("  layer {kind}: {} commands in {area:?}", items.len());
+    }
     Ok(())
 }
 

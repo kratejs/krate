@@ -2991,6 +2991,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "cursor-icon",
+ "fearless_simd",
  "fontique",
  "html5ever",
  "keyboard-types",

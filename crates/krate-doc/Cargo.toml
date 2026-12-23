@@ -33,6 +33,8 @@ atomic_refcell = "0.1"
 cursor-icon = "1"
 # Only to load the font configuration of Linux at run time instead of linking it.
 fontique = { version = "0.13", default-features = false, features = ["fontconfig-dlopen"] }
+# Loops over pixels for the instructions this processor has, as the rasterizer.
+fearless_simd = "1.4"
 keyboard-types = "0.8"
 kurbo = "0.13"
 parley = "0.13"

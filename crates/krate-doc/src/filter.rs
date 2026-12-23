@@ -12,6 +12,7 @@
 //! as they are stored, which is what browsers do for CSS filter functions.
 
 use anyrender::filters::{Filter, FilterEffect};
+use fearless_simd::{dispatch, Level, Simd};
 
 /// One function of a filter list, in device pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +179,19 @@ fn box_columns(src: &[u8], dst: &mut [u8], width: usize, height: usize, size: us
     if size > MAX_BOX {
         return box_columns_wide(src, dst, width, height, size);
     }
+    dispatch!(Level::new(), simd => box_columns_of(simd, src, dst, width, height, size));
+}
+
+/// `S` says which instructions the compiler may use for the loops.
+#[inline(always)]
+fn box_columns_of<S: Simd>(
+    _: S,
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    size: usize,
+) {
     let radius = size / 2;
     let last = height - 1;
     let stride = width * 4;
@@ -295,7 +309,7 @@ fn color_matrix(rgba: &mut [u8], m: &[f32; 20]) {
     if m[15..] == [0.0, 0.0, 0.0, 1.0, 0.0] && m.iter().all(|v| v.abs() <= 8.0) {
         let alpha = rgba.as_chunks::<4>().0.iter().map(|px| px[3]);
         if alpha.fold(255, |all, a| all & a) == 255 {
-            return color_matrix_opaque(rgba, m);
+            return dispatch!(Level::new(), simd => color_matrix_opaque(simd, rgba, m));
         }
     }
     color_matrix_mixed(rgba, m);
@@ -303,7 +317,8 @@ fn color_matrix(rgba: &mut [u8], m: &[f32; 20]) {
 
 /// For opaque pixels, in integers with 16 bits after the point: many pixels at
 /// once. A colour that falls between two levels may come out as the other one.
-fn color_matrix_opaque(rgba: &mut [u8], m: &[f32; 20]) {
+#[inline(always)]
+fn color_matrix_opaque<S: Simd>(_: S, rgba: &mut [u8], m: &[f32; 20]) {
     const ONE: f32 = 65536.0;
     let fixed = |v: f32| (v * ONE).round() as i32;
     let rows: [[i32; 4]; 3] = std::array::from_fn(|k| {
