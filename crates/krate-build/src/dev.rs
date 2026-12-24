@@ -483,6 +483,23 @@ impl DevSession {
         out
     }
 
+    /// The digest of `path` as the builds read it. What a build keeps in
+    /// memory is older than the file from when it is saved until the watcher
+    /// tells of it.
+    pub fn digest_read(&self, path: &Path) -> Option<blake3::Hash> {
+        if let Some(s) = self.shared.lock().expect("shared").as_ref() {
+            if let Some(t) = s.tiers.lock().expect("tiers").as_ref()
+                && let Some(text) = t.cached_file(&path.to_string_lossy())
+            {
+                return Some(blake3::hash(text.as_bytes()));
+            }
+            if let Some(d) = s.cache.as_ref().and_then(|c| c.known_digest(path)) {
+                return Some(d);
+            }
+        }
+        std::fs::read(path).ok().map(|b| blake3::hash(&b))
+    }
+
     /// Files changed: the build cache reads them again.
     pub fn forget(&self, paths: &[PathBuf]) {
         // A params export can read an imported helper or a content directory.

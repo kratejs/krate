@@ -308,6 +308,52 @@ async fn a_failed_page_without_a_tab_recovers_with_the_edit() {
     dev.stop().await;
 }
 
+/// A page is saved while another edit is handled: the build for that edit
+/// finds the new file on the disk before the server is told of it. The save
+/// counts, whatever the build read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_saved_before_the_build_of_another_edit_is_not_missed() {
+    if !prerequisites() {
+        return;
+    }
+    let page = |body: &str| {
+        format!(
+            "import '../site.css';\nexport default function P() {{ return <main>{body}</main>; }}\n"
+        )
+    };
+    let dir = project(&[
+        ("src/site.css", "h1 { color: red }\n"),
+        ("src/pages/index.tsx", &page("<h1>one</h1>")),
+    ]);
+    // The test tells of the changes, in its own order.
+    let dev = Dev::start_with(dir.path(), |o| o.debounce = NEVER).await;
+    assert!(dev.get("/").await.body.contains("one"));
+    let _tab = Stream::open(dev.addr, "/", "").await;
+    let told = |rel: &str| {
+        let site = dev.site.inner().clone();
+        let paths = [dev.root.join(rel)].into();
+        async move { site.changed(paths, false).await }
+    };
+    for (color, body, status) in [
+        ("blue", "<h1>two</h1>", 200),
+        ("green", "<h1>two", 500),
+        ("red", "<h1>three</h1>", 200),
+    ] {
+        write(
+            &dev.root,
+            "src/site.css",
+            &format!("h1 {{ color: {color} }}\n"),
+        );
+        write(&dev.root, "src/pages/index.tsx", &page(body));
+        told("src/site.css").await;
+        told("src/pages/index.tsx").await;
+        let r = dev.get("/").await;
+        assert_eq!(r.status, status, "{body}: {}", r.body);
+        assert!(status == 500 || r.body.contains(body), "{body}: {}", r.body);
+    }
+    dev.stop().await;
+}
+
 /// A stream hears of a failed build after a page was added (the routes were
 /// read again), whether a tab opened it or a tool that shows several pages
 /// and names none.

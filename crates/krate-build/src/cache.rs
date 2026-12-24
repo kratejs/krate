@@ -207,6 +207,20 @@ impl DiskCache {
         d
     }
 
+    /// The digest of a file as read before, if it was. None for a file an
+    /// overlay stands in for: that one is not the file's.
+    pub(crate) fn known_digest(&self, path: &Path) -> Option<blake3::Hash> {
+        if self
+            .overlays
+            .as_ref()
+            .is_some_and(|o| o.get(path).is_some())
+        {
+            return None;
+        }
+        let all = self.digests.lock().expect("digests");
+        blake3::Hash::from_hex(all.get(path)?.as_ref()?).ok()
+    }
+
     pub(crate) fn record_builtin_input(&self, page: &Page, path: &Path) {
         self.builtin_inputs
             .lock()

@@ -58,6 +58,11 @@ fn script_digest(p: &Path) -> Option<blake3::Hash> {
     Some(blake3::hash(&std::fs::read(p).ok()?))
 }
 
+/// When a file was written: a save that puts the same text back is one too.
+fn written_at(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::symlink_metadata(p).ok()?.modified().ok()
+}
+
 fn batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
     if files.len() > 64 {
         return HashMap::new();
@@ -71,11 +76,13 @@ fn batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
 /// A page that built.
 pub struct Ready {
     pub built: Built,
-    source_before: Option<blake3::Hash>,
+    /// The page's source when the build started, unless it was written while
+    /// the build ran: its digest and when it was written.
+    source: Option<(blake3::Hash, std::time::SystemTime)>,
     /// The request-time page, for the server's renderer.
     page: Option<Arc<Page>>,
-    /// Input digests when the build finished (an overflow rescan compares
-    /// them).
+    /// The digests of the inputs as the build read them (an overflow rescan
+    /// compares them).
     digests: Vec<(PathBuf, Option<blake3::Hash>)>,
 }
 
@@ -440,7 +447,8 @@ impl Inner {
     /// Runs on a build slot.
     fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
         let t0 = Instant::now();
-        let source_before = script_digest(&target.route.source);
+        let written = written_at(&target.route.source);
+        let source = script_digest(&target.route.source).zip(written);
         self.note_written([target.as_ref()]);
         let result = self.session.build(target);
         self.stats.builds.fetch_add(1, Ordering::Relaxed);
@@ -449,12 +457,13 @@ impl Inner {
                 let digests = built
                     .inputs
                     .iter()
-                    .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
+                    .map(|p| (p.clone(), self.session.digest_read(p)))
                     .collect();
                 let page = request_time_page(&self.out, &built);
+                let source = source.filter(|_| written_at(&target.route.source) == written);
                 Ok(Arc::new(Ready {
                     built,
-                    source_before,
+                    source,
                     page,
                     digests,
                 }))
@@ -788,20 +797,10 @@ impl Inner {
 
     /// Files changed: the entries that read them are stale.
     pub async fn changed(self: &Arc<Self>, paths: BTreeSet<PathBuf>, rescan: bool) {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let mut paths: BTreeSet<PathBuf> =
             paths.into_iter().map(krate_diag::paths::native).collect();
         if rescan {
             paths.extend(self.rescan_digests());
-        }
-        // Build completion takes entries before changes. Do not take the
-        // entries lock while holding changes on the watcher thread.
-        let oldest = self.oldest_flight().unwrap_or(seq);
-        {
-            let mut c = self.changes.lock().expect("changes");
-            c.push((seq, paths.clone()));
-            // Builds older than the oldest one running do not need these.
-            c.retain(|(s, _)| *s >= oldest);
         }
         let list: Vec<PathBuf> = paths.iter().cloned().collect();
         // A file that gained, changed or lost server actions: the action
@@ -827,6 +826,18 @@ impl Inner {
             }
         }
         self.session.forget(&list);
+        // Only now: a build that starts before the caches forget the files may
+        // still read the old ones, so it has to count as older than the change.
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        // Build completion takes entries before changes. Do not take the
+        // entries lock while holding changes on the watcher thread.
+        let oldest = self.oldest_flight().unwrap_or(seq);
+        {
+            let mut c = self.changes.lock().expect("changes");
+            c.push((seq, paths.clone()));
+            // Builds older than the oldest one running do not need these.
+            c.retain(|(s, _)| *s >= oldest);
+        }
         self.site_files_stale();
         *self.pagefind.lock().expect("pagefind") = false;
 
@@ -922,8 +933,8 @@ impl Inner {
         // be in a file they did not get to read). A running build checks
         // the change log against its inputs when it finishes.
         // An initial write can arrive on its own after the first request.
-        // Require the page source to match both sides of that build so
-        // an edit during compilation cannot be hidden by a late digest.
+        // It is no edit when the build read the file as it is now, and
+        // nothing wrote it since that build started.
         let scripts = if !rescan && !list.iter().any(|p| stylesheet(p)) {
             batch_scripts(&list)
         } else {
@@ -939,9 +950,11 @@ impl Inner {
                 State::Ready(r) => r.digests.iter().any(|(p, after)| {
                     paths.contains(p)
                         && !(entry.target.route.source == *p
-                            && after.is_some()
-                            && *after == r.source_before
-                            && scripts.get(p) == after.as_ref())
+                            && r.source.is_some_and(|(digest, written)| {
+                                *after == Some(digest)
+                                    && scripts.get(p) == Some(&digest)
+                                    && written_at(p) == Some(written)
+                            }))
                 }),
                 State::Failed(_) => true,
                 State::Building(_) => false,
@@ -1934,7 +1947,7 @@ impl Inner {
                         let page = request_time_page(&self.out, &built);
                         State::Ready(Arc::new(Ready {
                             built,
-                            source_before: None,
+                            source: None,
                             page,
                             digests,
                         }))
@@ -2015,7 +2028,7 @@ impl Inner {
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,
-                        source_before: None,
+                        source: None,
                         page,
                         digests,
                     }))
