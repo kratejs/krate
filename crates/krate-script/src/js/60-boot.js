@@ -262,7 +262,7 @@ Object.setPrototypeOf(performance, Performance.prototype);
 Object.setPrototypeOf(screen, Screen.prototype);
 defineHandlers(
   Window.prototype,
-  HANDLER_NAMES.filter((x) => x !== 'error').concat(['popstate', 'hashchange', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'message', 'storage', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange', 'DOMContentLoaded'])
+  HANDLER_NAMES.filter((x) => x !== 'error' && !x.startsWith('touch')).concat(['popstate', 'hashchange', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'message', 'storage', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange', 'DOMContentLoaded'])
 );
 defineHandlers(Document.prototype, HANDLER_NAMES.concat(['readystatechange', 'visibilitychange', 'selectionchange', 'DOMContentLoaded']));
 

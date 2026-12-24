@@ -388,7 +388,8 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     for name in HANDLERS.split(' ') {
         let a = cx.atom(&format!("on{name}"));
         for o in [p(H::HtmlElement), p(H::SvgElement), p(H::Document), cx.global()] {
-            if o.shape.get().find(a).is_none() {
+            let touch = name.starts_with("touch") && std::ptr::eq(o, cx.global());
+            if !touch && o.shape.get().find(a).is_none() {
                 cx.define(o, a, V::Null, 7);
             }
         }

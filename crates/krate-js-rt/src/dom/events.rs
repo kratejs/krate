@@ -345,6 +345,21 @@ pub(super) fn trust<'g>(cx: Cx<'g>, ev: V<'g>) -> R<'g, V<'g>> {
 }
 
 /// A trusted event of the page itself.
+/// A focus event, which says the other node in `relatedTarget`.
+pub(super) fn fire_focus<'g>(
+    cx: Cx<'g>,
+    target: V<'g>,
+    name: &str,
+    other: Option<NodeId>,
+) -> R<'g, bool> {
+    let init = cx.object();
+    let other = other.map_or(V::Null, |n| node(cx, n));
+    cx.define(init, cx.atom("relatedTarget"), other, 7);
+    let bubbles = name.starts_with("focusin") || name.starts_with("focusout");
+    let ev = make_event(cx, H::UiEvent, cx.atom(name), bubbles, false, V::Obj(init))?;
+    dispatch(cx, target, trust(cx, ev)?)
+}
+
 pub fn fire<'g>(cx: Cx<'g>, target: V<'g>, h: H, name: &str, bubbles: bool) -> R<'g, bool> {
     let ev = make_event(cx, h, cx.atom(name), bubbles, bubbles, V::Undef)?;
     dispatch(cx, target, trust(cx, ev)?)
@@ -380,6 +395,11 @@ impl<'g> Ctx<'g> {
             set("pointerId", V::Num(1.0));
             set("pointerType", self.str("mouse"));
             set("isPrimary", V::Bool(true));
+        }
+        if matches!(kind, "focus" | "blur" | "focusin" | "focusout") {
+            let other = data.first().copied().unwrap_or(0.0);
+            let other = if other == 0.0 { V::Null } else { node(self, NodeId(other as u64)) };
+            set("relatedTarget", other);
         }
         if let [x, y, ..] = *data {
             set("screenX", V::Num(x));

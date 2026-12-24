@@ -1687,11 +1687,27 @@ function resetControl(el) {
   }
 }
 
+// As a browser does on submit: the first control whose `invalid` nothing
+// prevented gets the focus.
+function validateForSubmit(form) {
+  let ok = true;
+  let first = null;
+  for (const el of formControls(form)) {
+    if (typeof el.checkValidity !== 'function' || el === form || isDisabled(el) || validity(el).valid) continue;
+    ok = false;
+    const ev = new Event('invalid', { cancelable: true });
+    ev._trusted = true;
+    if (dispatch(el, ev, false) && first === null) first = el;
+  }
+  if (first !== null) first.focus();
+  return ok;
+}
+
 // Form submission: validation, the `submit` event, then the navigation.
 function requestSubmit(form, submitter) {
   if (!form.isConnected) return;
   const novalidate = n.attr(form[kId], 'novalidate') !== undefined || (submitter !== null && n.attr(submitter[kId], 'formnovalidate') !== undefined);
-  if (!novalidate && !form.checkValidity()) return;
+  if (!novalidate && !validateForSubmit(form)) return;
   const ev = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter });
   ev._trusted = true;
   if (dispatch(form, ev, false)) submitForm(form, submitter, false);
@@ -2183,7 +2199,7 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
       break;
     }
     case FOCUS_KIND:
-      ev = new FocusEvent(type, { bubbles, cancelable: false, composed: true, view: windowTarget, relatedTarget: null });
+      ev = new FocusEvent(type, { bubbles, cancelable: false, composed: true, view: windowTarget, relatedTarget: dx ? nodeOf(dx) : null });
       break;
     default:
       ev = new Event(type, { bubbles, cancelable });

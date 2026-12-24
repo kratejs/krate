@@ -898,7 +898,11 @@ pub(crate) fn on_event(
             kind = 3;
             text = e.value.clone();
         }
-        D::Focus(_) | D::Blur(_) | D::FocusIn(_) | D::FocusOut(_) => kind = 4,
+        D::Focus(_) | D::Blur(_) | D::FocusIn(_) | D::FocusOut(_) => {
+            kind = 4;
+            // A focus event has no movement; it says its other node here.
+            dx = krate_doc::related_target().map_or(0.0, num);
+        }
         D::TouchStart(e) | D::TouchMove(e) | D::TouchEnd(e) | D::TouchCancel(e) => {
             kind = 6;
             x = e.client_x();

@@ -668,6 +668,31 @@ pub(crate) const QUIET_MOUSE: u8 = 2;
 /// The press does nothing: neither focus nor selection.
 pub(crate) const QUIET_PRESS: u8 = 4;
 
+thread_local! {
+    static LOST: Cell<Option<NodeId>> = const { Cell::new(None) };
+    static RELATED: Cell<Option<NodeId>> = const { Cell::new(None) };
+}
+
+/// The other node of the focus event that is being dispatched: its
+/// `relatedTarget`.
+pub fn related_target() -> Option<NodeId> {
+    RELATED.get()
+}
+
+/// Notes who lost the focus, for the events that say who got it.
+fn relate(event: &DomEvent, focused: Option<NodeId>) {
+    use DomEventData as D;
+    match event.data {
+        D::Blur(_) => {
+            LOST.set(Some(event.target));
+            RELATED.set(focused);
+        }
+        D::FocusOut(_) => RELATED.set(focused),
+        D::Focus(_) => RELATED.set(LOST.take()),
+        _ => {}
+    }
+}
+
 /// The engine calls this once per DOM event, before the default action.
 pub(crate) struct Handler {
     pub listeners: Listeners,
@@ -686,6 +711,13 @@ impl EventHandler for Handler {
         doc: &mut dyn Document,
         state: &mut EventState,
     ) {
+        if matches!(
+            event.data,
+            DomEventData::Blur(_) | DomEventData::FocusOut(_) | DomEventData::Focus(_)
+        ) {
+            let focused = doc.inner().get_focussed_node_id();
+            relate(event, focused);
+        }
         let is_tab = self.own_tab
             && matches!(&event.data, DomEventData::KeyDown(e) if e.key == Key::Named(keyboard_types::NamedKey::Tab));
         use DomEventData as D;

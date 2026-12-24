@@ -1182,3 +1182,18 @@ fn a_captured_pointer_keeps_its_events_until_released() {
     }
     assert_eq!(eval(&mut page, "seen.join()"), "\"200:true\"");
 }
+
+#[test]
+fn submitting_an_invalid_form_focuses_the_first_control_that_takes_it() {
+    let script = "document.getElementById('a').oninvalid = (e) => e.preventDefault();";
+    let root = site(
+        "invalid",
+        &[(
+            "index.html",
+            &format!("{DOC}<form><input id=a required><input id=b required><input id=c required><button id=go>go</button></form><script>{script}</script>"),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    ok(&mut page, "click #go");
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "\"b\"");
+}

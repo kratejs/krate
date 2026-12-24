@@ -78,6 +78,20 @@ while (at) over = (digits[--at] = digits[at] + 5 + over) / 1e7 | 0;
 let box2 = [0];
 box2[0 + box2.push(7) - 2] = box2.length;
 say(digits, over, box2);
+const one = document.body.appendChild(document.createElement('input'));
+const two = document.body.appendChild(document.createElement('input'));
+const moved = [];
+for (const type of ['focus', 'blur', 'focusin', 'focusout']) {
+  const note = (e) => moved.push(type + (e.relatedTarget === one ? ' one' : e.relatedTarget === two ? ' two' : ' none'));
+  one.addEventListener(type, note);
+  two.addEventListener(type, note);
+}
+one.focus();
+two.focus();
+two.blur();
+say(moved, 'ontouchstart' in window, 'ontouchstart' in document.body);
+one.remove();
+two.remove();
 const half = Object.defineProperty({}, 'a', { configurable: true, get: () => 1 });
 Object.defineProperty(half, 'a', { set: undefined });
 say(half.a, document.createElement('template').content.childNodes.length);

@@ -1013,6 +1013,11 @@ fn listen(
                         outcome
                     };
                     let mut data = data(name, &payload);
+                    if matches!(name, "focus" | "blur" | "focusin" | "focusout") {
+                        // A focus event has no position; it says its other node here.
+                        let other = krate_doc::related_target();
+                        data[0] = other.map_or(0.0, |n| host::out(n).0 as f64);
+                    }
                     if key.as_ref().is_some_and(|k| k.1) {
                         // Above the four modifiers: the key repeats.
                         data[4] += 16.0;

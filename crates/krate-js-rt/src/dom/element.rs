@@ -97,12 +97,12 @@ pub(super) fn focus<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
             let was = old;
             let old = node(cx, old);
             changed(cx, old, was)?;
-            fire(cx, old, H::UiEvent, "blur", false)?;
-            fire(cx, old, H::UiEvent, "focusout", true)?;
+            fire_focus(cx, old, "blur", Some(id))?;
+            fire_focus(cx, old, "focusout", Some(id))?;
         }
         hold(cx, id);
-        fire(cx, this, H::UiEvent, "focus", false)?;
-        fire(cx, this, H::UiEvent, "focusin", true)?;
+        fire_focus(cx, this, "focus", old)?;
+        fire_focus(cx, this, "focusin", old)?;
     }
     Ok(V::Undef)
 }
@@ -468,8 +468,8 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         }
         if had {
             changed(cx, this, id)?;
-            fire(cx, this, H::UiEvent, "blur", false)?;
-            fire(cx, this, H::UiEvent, "focusout", true)?;
+            fire_focus(cx, this, "blur", None)?;
+            fire_focus(cx, this, "focusout", None)?;
         }
         Ok(V::Undef)
     };
