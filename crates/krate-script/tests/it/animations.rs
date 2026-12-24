@@ -151,6 +151,18 @@ fn a_script_adds_to_the_animation_of_a_sheet() {
     assert_eq!(eval(&mut page, "style(css, 'width')"), "71px");
 }
 
+/// The events of CSS animations and transitions, as Chromium gives them; see
+/// the page of the compiled tests.
+#[test]
+fn css_animations_and_transitions_tell_the_engine() {
+    let script = include_str!("../../../krate-js-rt/tests/pages/animation_events.js");
+    let want = include_str!("../../../krate-js-rt/tests/pages/animation_events.out");
+    let mut page = open_page("waapi-events", &format!("<script>{script}</script>"));
+    ok(&mut page, "advance 2000");
+    let said: Vec<String> = page.take_console().into_iter().map(|e| e.message).collect();
+    assert_eq!(said.join("\n"), want.trim_end());
+}
+
 /// A page that asks for none has none of them made.
 #[test]
 fn they_are_made_when_first_asked_for() {

@@ -84,6 +84,16 @@ function cancelAnimationFrame(id) {
   rafQueue.delete(id);
 }
 
+// What the document says of a CSS animation or transition.
+function cssEvent(id, type, name, elapsedTime, pseudoElement) {
+  const animation = type.startsWith('animation');
+  const init = { bubbles: true, cancelable: true, elapsedTime, pseudoElement };
+  init[animation ? 'animationName' : 'propertyName'] = name;
+  const event = new (animation ? AnimationEvent : TransitionEvent)(type, init);
+  event._trusted = true;
+  dispatch(wrap(id), event, true);
+}
+
 // One frame: animation callbacks, then the observers that depend on layout.
 // Returns whether a callback ran.
 function frame() {

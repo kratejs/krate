@@ -137,6 +137,8 @@ fn class_of(name: &str, edit: bool) -> &'static str {
         "input" | "beforeinput" if edit => "InputEvent",
         "wheel" => "WheelEvent",
         _ if name.starts_with("touch") => "TouchEvent",
+        _ if name.starts_with("animation") => "AnimationEvent",
+        _ if name.starts_with("transition") => "TransitionEvent",
         _ if name.starts_with("pointer") => "PointerEvent",
         _ if name.starts_with("mouse") => "MouseEvent",
         _ if name.starts_with("key") => "KeyboardEvent",

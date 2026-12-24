@@ -1826,10 +1826,9 @@ pub fn maybe_start_animations<E>(
         };
 
         debug!("maybe_start_animations: name={}", name);
-        let duration = style.animation_duration_mod(i).seconds() as f64;
-        if duration == 0. {
-            continue;
-        }
+        // Krate patch: an animation of no time is one too: it fills, and it
+        // tells that it started and ended. Times are divided by this.
+        let duration = (style.animation_duration_mod(i).seconds() as f64).max(1e-9);
 
         let Some(keyframe_animation) = context.stylist.lookup_keyframes(name, element) else {
             continue;
@@ -1843,7 +1842,10 @@ pub fn maybe_start_animations<E>(
         let delay = style.animation_delay_mod(i).seconds() as f64;
 
         let iteration_count = style.animation_iteration_count_mod(i);
-        let iteration_state = if iteration_count.0.is_infinite() {
+        // Krate patch: any number of times nothing is one time of it.
+        let iteration_state = if duration <= 1e-9 {
+            KeyframesIterationState::Finite(0.0, (iteration_count.0 as f64).min(1.0))
+        } else if iteration_count.0.is_infinite() {
             KeyframesIterationState::Infinite(0.0)
         } else {
             KeyframesIterationState::Finite(0.0, iteration_count.0 as f64)
@@ -1861,10 +1863,14 @@ pub fn maybe_start_animations<E>(
         };
 
         let now = context.current_time_for_animations;
-        let started_at = now + delay;
+        // Krate patch: one of no time that is due is over as it begins, not
+        // at its first keyframe until the next resolve.
+        let over = duration <= 1e-9 && delay <= 0.0;
+        let started_at = if over { now + delay - duration } else { now + delay };
         let starting_progress = (now - started_at) / duration;
         let state = match style.animation_play_state_mod(i) {
             AnimationPlayState::Paused => AnimationState::Paused(starting_progress),
+            AnimationPlayState::Running if over => AnimationState::Running,
             AnimationPlayState::Running => AnimationState::Pending,
         };
 

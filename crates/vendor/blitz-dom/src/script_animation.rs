@@ -393,6 +393,10 @@ impl BaseDocument {
         self.script_animations.origin = milliseconds;
     }
 
+    pub(crate) fn animation_clock(&self) -> f64 {
+        self.script_animations.clock
+    }
+
     /// `document.timeline.currentTime`.
     pub fn timeline_time(&self) -> f64 {
         let all = &self.script_animations;

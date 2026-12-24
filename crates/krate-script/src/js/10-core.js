@@ -737,7 +737,7 @@ const HANDLER_NAMES = (
   'error focus focusin focusout input invalid keydown keypress keyup load mousedown mouseenter mouseleave mousemove mouseout ' +
   'mouseover mouseup paste pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup ' +
   'reset resize scroll scrollend select submit toggle touchcancel touchend touchmove touchstart transitionend animationend ' +
-  'animationstart animationiteration wheel beforeinput'
+  'animationstart animationiteration animationcancel transitionrun transitionstart transitioncancel wheel beforeinput'
 ).split(' ');
 
 // Whether any element carries a handler content attribute (`onclick="..."`).

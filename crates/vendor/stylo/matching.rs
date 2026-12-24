@@ -803,9 +803,10 @@ trait PrivateMatchMethods: TElement {
             .transitions
             .retain(|transition| transition.state != AnimationState::Finished);
 
-        animation_set
-            .animations
-            .retain(|animation| animation.state != AnimationState::Finished);
+        // Krate patch: finished animations stay while their name does, as in
+        // browsers. Without them what they fill with was lost at the next
+        // restyle, and a change of another of their properties started them
+        // anew.
 
         // If the ElementAnimationSet is empty, and don't store it in order to
         // save memory and to avoid extra processing later.

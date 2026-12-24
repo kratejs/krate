@@ -672,6 +672,43 @@ impl Scripts {
 
     /// Before a paint: animation callbacks and layout observers. Returns
     /// whether a callback ran.
+    /// Tells the scripts what CSS animations and transitions did. Whether
+    /// there was any.
+    pub fn hear_animations(&mut self, doc: &mut Doc) -> bool {
+        let events = doc.take_animation_events();
+        if events.is_empty() {
+            return false;
+        }
+        if let (Some(page), Some((state, _))) = (&self.page, &self.host)
+            && page.opened
+        {
+            for event in &events {
+                let pseudo = ["", "::before", "::after"].iter().position(|p| *p == event.pseudo);
+                let numbers = [
+                    100.0,
+                    event.target.as_u64() as f64,
+                    3.0,
+                    event.elapsed,
+                    pseudo.unwrap_or(0) as f64,
+                ];
+                let strings = krate_logic_abi::pack(&[], &[event.name.as_bytes()]);
+                state.enter(doc, || {
+                    page.logic.user_event(event.kind.name(), &numbers, &strings)
+                });
+            }
+        }
+        if self.page.as_ref().is_none_or(|p| p.beside) {
+            self.engine.css_events(doc, &events);
+        }
+        // The handlers may have set a timer, and changed what starts others.
+        self.wake();
+        true
+    }
+
+    pub fn wake(&self) {
+        self.net.wake();
+    }
+
     pub fn frame(&mut self, doc: &mut Doc) -> bool {
         let compiled = self.compiled_frame(doc);
         let engine = match &mut self.page {

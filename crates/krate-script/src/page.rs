@@ -187,6 +187,14 @@ impl Page {
         self.doc.set_time(seconds);
     }
 
+    /// What CSS animations and transitions have to tell the scripts.
+    fn hear_animations(&mut self) {
+        let events = self.doc.take_animation_events();
+        if let Some(script) = self.script.as_mut() {
+            script.css_events(&mut self.doc, &events);
+        }
+    }
+
     /// Runs the tasks that are ready, without letting time pass.
     pub fn pump(&mut self) -> Pending {
         let mut last = Pending {
@@ -194,6 +202,12 @@ impl Page {
             ..Pending::default()
         };
         for _ in 0..64 {
+            // Without pictures of their own, what a task changed is styled
+            // here, which starts and ends animations.
+            if self.script.is_some() {
+                self.doc.resolve_for_script();
+                self.hear_animations();
+            }
             let Some(script) = self.script.as_mut() else {
                 return last;
             };
@@ -225,6 +239,7 @@ impl Page {
     /// One frame: animation callbacks and layout observers.
     pub fn frame(&mut self) -> bool {
         self.doc.scroll_on();
+        self.hear_animations();
         let ran = match self.script.as_mut() {
             Some(script) => script.frame(&mut self.doc),
             None => false,
@@ -263,7 +278,12 @@ impl Page {
             } else {
                 None
             };
+            let animation = self.doc.next_animation_event().filter(|_| self.script.is_some());
             let next_timer = (p.next_timer_ms >= 0.0).then_some(now + p.next_timer_ms);
+            let next_timer = match (next_timer, animation.map(|left| now + left.max(1.0))) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             let next = match (next_frame, next_timer) {
                 (Some(f), Some(t)) => Some(f.min(t)),
                 (a, b) => a.or(b),

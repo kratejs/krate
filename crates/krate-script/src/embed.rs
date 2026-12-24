@@ -252,6 +252,13 @@ impl Embed {
         }
     }
 
+    /// Tells the listeners what CSS animations and transitions did.
+    pub fn css_events(&mut self, doc: &mut Doc, events: &[krate_doc::AnimationEventRecord]) {
+        if let Some(script) = self.script.as_mut() {
+            script.css_events(doc, events);
+        }
+    }
+
     /// Runs the garbage collector of the engine once.
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         if let Some(script) = self.script.as_mut() {

@@ -68,6 +68,7 @@ impl crate::document::BaseDocument {
                 continue;
             }
 
+            let mut ended = false;
             for animation in set.animations.iter_mut() {
                 if animation.state == AnimationState::Pending && animation.started_at <= now {
                     animation.state = AnimationState::Running;
@@ -76,6 +77,7 @@ impl crate::document::BaseDocument {
 
                 if animation.state == AnimationState::Running && animation.has_ended(now) {
                     animation.state = AnimationState::Finished;
+                    ended = true;
                 }
             }
 
@@ -85,17 +87,21 @@ impl crate::document::BaseDocument {
                 }
                 if transition.state == AnimationState::Running && transition.has_ended(now) {
                     transition.state = AnimationState::Finished;
+                    ended = true;
                 }
+            }
+
+            // Krate patch: finished animations stay, so that they keep what they
+            // fill with. One at rest asks for no style.
+            if !ended && !set.needs_animation_ticks() {
+                continue;
             }
 
             // Krate patch: while an animation or a transition only goes on, the
             // element needs no matching of selectors, and it does not have to be
             // found out whether other transitions start: its values are replaced.
             // The element is styled in full when one ends, which takes it away.
-            let has_ended = |state: &AnimationState| *state == AnimationState::Finished;
-            let goes_on = key.pseudo_element.is_none()
-                && !set.animations.iter().any(|a| has_ended(&a.state))
-                && !set.transitions.iter().any(|t| has_ended(&t.state));
+            let goes_on = key.pseudo_element.is_none() && !ended;
             self.nodes[node_id].set_restyle_hint(if goes_on {
                 RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS
             } else {
@@ -193,6 +199,7 @@ impl crate::document::BaseDocument {
             }
         }
         self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
+        drop(sets);
 
         // Maybe run garbage collection. Stylo has internal to determine whether to run or not.
         self.stylist.rule_tree().maybe_gc();

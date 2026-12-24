@@ -112,6 +112,7 @@ pub struct HeapStats {
 struct Entries {
     ev: Persistent<Function<'static>>,
     user: Persistent<Function<'static>>,
+    css: Persistent<Function<'static>>,
     pump: Persistent<Function<'static>>,
     frame: Persistent<Function<'static>>,
     pending: Persistent<Function<'static>>,
@@ -680,6 +681,7 @@ impl Script {
             *sh.entries.borrow_mut() = Some(Entries {
                 ev: get("ev")?,
                 user: get("user")?,
+                css: get("css")?,
                 pump: get("pump")?,
                 frame: get("frame")?,
                 pending: get("pending")?,
@@ -896,6 +898,24 @@ impl Script {
         });
         // The page has the chunk: whoever makes the next one may go on.
         drop(held);
+    }
+
+    /// Tells the listeners what CSS animations and transitions did.
+    pub fn css_events(&mut self, doc: &mut Doc, events: &[krate_doc::AnimationEventRecord]) {
+        for event in events {
+            if doc.inner().get_node(event.target).is_none() {
+                continue;
+            }
+            let sh = self.sh.clone();
+            self.with(doc, |ctx| {
+                let f = sh.entry(ctx, |e| &e.css)?;
+                let id = natives::num(event.target);
+                let kind = event.kind.name();
+                f.call::<_, ()>((id, kind, event.name.as_str(), event.elapsed, event.pseudo))
+                    .ok()
+            });
+            natives::focus_fixup(&self.sh, doc.inner_mut());
+        }
     }
 
     /// One animation frame: `requestAnimationFrame` callbacks, then the

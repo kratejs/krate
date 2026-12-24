@@ -347,8 +347,8 @@ const HANDLERS: &str = "abort blur cancel change click close contextmenu copy cu
     keydown keypress keyup load mousedown mouseenter mouseleave mousemove mouseout mouseover \
     mouseup paste pointercancel pointerdown pointerenter pointerleave pointermove pointerout \
     pointerover pointerup reset resize scroll scrollend select submit toggle touchcancel touchend \
-    touchmove touchstart transitionend animationend animationstart animationiteration wheel \
-    beforeinput";
+    touchmove touchstart transitionend animationend animationstart animationiteration \
+    animationcancel transitionrun transitionstart transitioncancel wheel beforeinput";
 
 /// The time of the page starts with its document, not with the realm.
 pub(super) fn begin<'g>(cx: Cx<'g>) {

@@ -73,7 +73,9 @@ fn run_with(name: &str, stress: bool, late: bool) -> Vec<String> {
         }
         cx.loaded();
     });
-    advance(&mut vm, &shared, 500.0);
+    // The events of animations wait for one after another.
+    let long = if name == "animation_events" { 2000.0 } else { 500.0 };
+    advance(&mut vm, &shared, long);
     let lines = vm.enter(|cx| cx.console.take());
     KEPT.with(|k| k.replace(vm.path_to_detached()));
     lines
@@ -98,6 +100,11 @@ fn check(name: &str) {
 #[test]
 fn animations_of_scripts_are_those_of_the_engine() {
     check("animations");
+}
+
+#[test]
+fn css_animations_and_transitions_tell_scripts() {
+    check("animation_events");
 }
 
 #[test]

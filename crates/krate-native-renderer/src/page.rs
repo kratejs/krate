@@ -430,6 +430,13 @@ impl Page {
         }
         let tick = {
             let _span = logged(Phase::Events);
+            // What only time brings, without a picture to bring it.
+            if doc.next_animation_event().is_some() {
+                doc.set_time(self.since.elapsed().as_secs_f64());
+                if doc.next_animation_event() == Some(0.0) {
+                    self.script.hear_animations(doc);
+                }
+            }
             self.script.tick(doc)
         };
         if first {
@@ -447,7 +454,29 @@ impl Page {
             let to = self.script.take_reload().then_some(self.at);
             self.go_to(&url, Some(navigation), to);
         }
-        tick.again
+        let animation = self.doc.as_ref().and_then(Doc::next_animation_event);
+        let animation = animation.map(|ms| Duration::from_secs_f64(ms.max(1.0) / 1000.0));
+        match (tick.again, animation) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Whether what a task changed is still to be styled.
+    pub fn unpictured(&self) -> bool {
+        self.script.running() && self.doc.as_ref().is_some_and(Doc::outdated)
+    }
+
+    /// Styles without a picture, for a window that gets none: animations and
+    /// transitions start and end there too.
+    pub fn hear_unseen(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.set_time(self.since.elapsed().as_secs_f64());
+        doc.resolve_for_script();
+        if doc.next_animation_event().is_some() {
+            // The next tick takes them, and says when more come.
+            self.script.wake();
+        }
     }
 
     /// The scripts of a new document wait for its first picture. What the user
@@ -532,6 +561,7 @@ impl Page {
             doc.set_time(self.since.elapsed().as_secs_f64());
         }
         if self.script.running() {
+            self.script.hear_animations(doc);
             self.script.frame(doc);
         }
         self.dirty |= animating;
@@ -576,6 +606,10 @@ impl Page {
         let mut frame = doc.record();
         frame.clear = self.clear;
         let more = doc.animating();
+        // A tick says when time brings the next event, or takes what waits.
+        if doc.take_animation_schedule_moved() && self.script.running() {
+            self.script.wake();
+        }
         if krate_doc::verifying() {
             self.shown = frame.fingerprint();
         }

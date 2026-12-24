@@ -650,6 +650,7 @@ function onerrorListener(ev) {
 return {
   ev: nativeEvent,
   user: userEvent,
+  css: cssEvent,
   pump,
   frame,
   pending,

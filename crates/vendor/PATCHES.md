@@ -1141,6 +1141,18 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Repro: `../krate-script/tests/it/animations.rs`.
 - Upstreamable: the drawing, with an interface of its own.
 
+### 74. The events of CSS animations and transitions
+
+- What: `blitz-dom` `animation_events.rs` (new), its call in `resolve.rs`;
+  `stylo/traversal.rs` (a set at rest asks for no style); `stylo` `matching.rs`
+  (finished animations stay) and `servo/animation.rs` (0s animations are made).
+- Nothing was told to scripts, so what waits for `animationend` never went on.
+  Finished animations were also dropped, which lost their fill at the next
+  restyle.
+- Repro: `a_finished_animation_fills_after_a_restyle` (`incremental.rs`),
+  `animation_events.js` in `../krate-js-rt/tests/pages`.
+- Upstreamable: the two changes of `stylo`.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

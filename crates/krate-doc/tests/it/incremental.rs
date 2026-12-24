@@ -156,6 +156,25 @@ fn an_animation_starts_again_after_display_none() {
 }
 
 #[test]
+fn a_finished_animation_fills_after_a_restyle() {
+    let mut doc = load(
+        "<!doctype html><style>@keyframes grow { to { width: 110px } }
+         #a { width: 10px; animation: grow 1s linear forwards } #a.red { color: red }
+         </style><div id=a></div>",
+    );
+    let a = at(&doc, "#a");
+    for time in [0.0, 2.0] {
+        doc.set_time(time);
+        doc.resolve();
+        doc.resolve();
+    }
+    assert!(!doc.animating());
+    doc.set_attribute(a, "class", "red");
+    doc.resolve();
+    assert_eq!(doc.style(a, "width"), "110px");
+}
+
+#[test]
 fn a_transition_goes_on_without_new_ones() {
     let mut doc = load(
         "<!doctype html><style>#a { color: rgb(0, 0, 0); transition: color 1s linear; width: 10px }

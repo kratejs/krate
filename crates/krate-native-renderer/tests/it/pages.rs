@@ -446,3 +446,21 @@ fn a_page_is_copied_as_the_docs_theme_does_it() {
         copy("#none", "The page could not be copied", "# Late");
     });
 }
+
+/// A closing animation takes its element away, also in a window that draws
+/// no pictures.
+#[test]
+fn an_animation_tells_its_end_in_a_window_nobody_sees() {
+    let page = r#"<style>@keyframes out { to { opacity: 0 } } .closing { animation: out .05s forwards }</style>
+        <p id=menu>menu</p><script>
+        setTimeout(() => {
+          menu.addEventListener('animationend', () => menu.remove());
+          menu.className = 'closing';
+        }, 20);
+        </script>"#;
+    play(&[("/", page)], |s| {
+        let (_, v) = s.open("/");
+        let gone = "new Promise(done => { const look = () => document.getElementById('menu') ? setTimeout(look, 10) : done('gone'); look() })";
+        assert_eq!(s.query(v, gone).as_deref(), Ok("\"gone\""));
+    });
+}

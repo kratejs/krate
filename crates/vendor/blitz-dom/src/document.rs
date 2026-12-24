@@ -295,6 +295,8 @@ pub struct BaseDocument {
     /// The Stylo engine
     pub(crate) stylist: Stylist,
     pub(crate) animations: DocumentAnimationSet,
+    /// Krate patch: see `crate::animation_events`.
+    pub(crate) animation_events: crate::animation_events::AnimationEvents,
     /// Krate patch: see `crate::script_animation`.
     pub(crate) script_animations: crate::script_animation::ScriptAnimations,
     /// Stylo shared lock
@@ -589,6 +591,7 @@ impl BaseDocument {
             stylist,
             animations: DocumentAnimationSet::default(),
             script_animations: Default::default(),
+            animation_events: Default::default(),
             snapshots,
             nodes_to_id,
             base_elements: SmallVec::new(),

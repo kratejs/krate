@@ -30,6 +30,7 @@ pub mod select;
 mod shell;
 pub mod tiles;
 pub mod waapi;
+pub use blitz_dom::animation_events::{AnimationEventKind, AnimationEventRecord};
 mod tip;
 mod contact;
 pub use caret::Around;
@@ -416,6 +417,28 @@ impl Doc {
     /// changes with time alone.
     pub fn animating(&self) -> bool {
         self.doc.is_animating()
+    }
+
+    /// What CSS animations and transitions have to tell since the last time,
+    /// up to the animation clock. Styles are brought up to date first when
+    /// something animates.
+    pub fn take_animation_events(&mut self) -> Vec<AnimationEventRecord> {
+        if !self.doc.has_css_animation_state() {
+            return Vec::new();
+        }
+        self.resolve_for_script();
+        self.doc.take_animation_events()
+    }
+
+    /// The milliseconds to the next of those events that only time brings, 0
+    /// when some wait. None while nothing is to come.
+    pub fn next_animation_event(&self) -> Option<f64> {
+        self.doc.next_animation_event(self.now)
+    }
+
+    /// Whether `next_animation_event` may say something else than before.
+    pub fn take_animation_schedule_moved(&mut self) -> bool {
+        self.doc.take_animation_schedule_moved()
     }
 
     /// Moves the animation clock to `seconds` since the page was loaded.

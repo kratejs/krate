@@ -1,0 +1,38 @@
+animationstart delay k 0
+handler k true true true
+animationend delay k 20
+animationstart delay k2 0
+handler k2 true true true
+animationend delay k2 20
+animationstart negative k 10
+animationend negative k 40
+animationstart none k 0
+animationend none k 0
+20px
+20px
+animationstart thrice k 0
+animationiteration thrice k 60
+animationiteration thrice k 120
+animationend thrice k 180
+animationstart hidden k 0
+animationcancel hidden k
+animationstart hidden k 0
+animationcancel hidden k
+transitionrun both width 0
+transitionstart both width 0
+transitionrun both height 0
+transitionstart both height 0
+transitionend both height 40
+transitionend both width 40
+transitionrun back width
+transitionstart back width
+transitioncancel back width
+transitionrun back width
+transitionstart back width
+transitionend back width
+transitionrun back width
+transitionstart back width
+transitioncancel back width
+animationstart pseudo::before k 0
+animationend pseudo::before k 20
+done

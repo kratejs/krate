@@ -837,6 +837,25 @@ impl Host for DocHost {
             self.tick();
         }
         match name {
+            "animHear" => {
+                let Ok(mut doc) = self.doc.try_borrow_mut() else {
+                    return pack(&[], &[]);
+                };
+                let (mut numbers, mut said) = (Vec::new(), Vec::new());
+                for event in doc.take_animation_events() {
+                    let pseudo = ["", "::before", "::after"].iter().position(|p| *p == event.pseudo);
+                    numbers.extend([event.target.as_u64() as f64, event.elapsed, pseudo.unwrap_or(0) as f64]);
+                    said.push(event.kind.name().to_string().into_bytes());
+                    said.push(event.name.into_bytes());
+                }
+                drop(doc);
+                let said: Vec<&[u8]> = said.iter().map(Vec::as_slice).collect();
+                return pack(&numbers, &said);
+            }
+            "animNext" => {
+                let next = self.doc.try_borrow().ok().and_then(|d| d.next_animation_event());
+                return pack(&next.into_iter().collect::<Vec<_>>(), &[]);
+            }
             "clipFormats" => {
                 let found = self.clipboard.borrow().is_some();
                 let formats: &[&[u8]] = if found { &[b"text/plain"] } else { &[] };
@@ -1200,6 +1219,7 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
             vm.enter(|cx| cx.traversed(&url, &state));
             continue;
         }
+        let heard = vm.enter(|cx| cx.hear_animations());
         let wait = vm.enter(|cx| cx.turn(false));
         match host.stress.get() {
             // Both kinds: what one misses may only show after the other.
@@ -1207,7 +1227,7 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
             true => vm.collect_new_checked(),
             false => vm.tidy(),
         }
-        if wait == Some(0.0) || !host.answers.borrow().is_empty() {
+        if heard || wait == Some(0.0) || !host.answers.borrow().is_empty() {
             continue;
         }
         let now = host.clock.get().unwrap_or(0.0);
@@ -1215,6 +1235,10 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
             .enter(|cx| cx.wants_frame())
             .then(|| (((now / FRAME).floor() + 1.0) * FRAME).max(frame_at));
         let timer = wait.map(|w| now + w);
+        let timer = match (timer, vm.enter(|cx| cx.next_animation_event()).map(|left| now + left.max(1.0))) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let next = match (frame, timer) {
             (Some(f), Some(t)) => Some(f.min(t)),
             (a, b) => a.or(b),
@@ -1225,6 +1249,7 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
         host.clock.set(Some(next.max(now)));
         if frame == Some(next) {
             frame_at = next + FRAME;
+            vm.enter(|cx| cx.hear_animations());
             vm.enter(|cx| cx.run_frame());
         }
     }

@@ -134,6 +134,10 @@ impl<'g> crate::rt::Ctx<'g> {
         let kind = n(0) as u32;
         let target = Node(n(1).max(0.0) as u64);
         match kind {
+            100 => {
+                self.css_event(name, target, numbers, strings);
+                return false;
+            }
             5 => {
                 self.edited(numbers.get(3..).unwrap_or_default(), strings);
                 return false;
@@ -207,6 +211,45 @@ impl<'g> crate::rt::Ctx<'g> {
 
     /// The same for a page whose scripts name nothing an event could carry:
     /// one without transfers and ranges, made here.
+    /// Tells what a host on its own has of CSS animations and transitions;
+    /// a renderer says each by `user_event`. Whether there was any.
+    pub(crate) fn hear_animations(&'g self) -> bool {
+        let answer = host(self).editing("animHear", &[], &pack(&[], &[]));
+        let (numbers, items) = unpack(&answer);
+        for (n, s) in numbers.chunks_exact(3).zip(items.chunks_exact(2)) {
+            let kind = String::from_utf8_lossy(&s[0]);
+            let said = [String::from_utf8_lossy(&s[1])];
+            self.told(&kind, &[100.0, n[0], 3.0, n[1], n[2]], &said);
+        }
+        !numbers.is_empty()
+    }
+
+    pub(crate) fn next_animation_event(&'g self) -> Option<f64> {
+        let answer = host(self).editing("animNext", &[], &pack(&[], &[]));
+        unpack(&answer).0.first().copied()
+    }
+
+    /// An event of a CSS animation or transition: `name` is its type, the
+    /// numbers have the elapsed seconds and the pseudo-element after the
+    /// target, the string the animation's name or the property.
+    fn css_event(&'g self, name: &str, target: Node, numbers: &[f64], strings: &[Cow<'_, str>]) {
+        let init = self.object();
+        let set = |name: &str, v: V<'g>| self.define(init, self.atom(name), v, 7);
+        let said = strings.first().map_or("", |s| &**s);
+        let animation = name.starts_with("animation");
+        set(if animation { "animationName" } else { "propertyName" }, self.str(said));
+        set("elapsedTime", V::Num(numbers.get(3).copied().unwrap_or(0.0)));
+        let pseudo = numbers.get(4).copied().unwrap_or(0.0) as usize;
+        set("pseudoElement", self.str(["", "::before", "::after"][pseudo.min(2)]));
+        let atom = self.atom(name);
+        let ev = make_event(self, H::UiEvent, atom, true, true, V::Obj(init));
+        let target = node(self, target);
+        if ev.and_then(|ev| dispatch(self, target, trust(self, ev)?)).is_err() {
+            self.report();
+        }
+        self.run_jobs();
+    }
+
     fn told_plainly(&'g self, name: &str, numbers: &[f64], strings: &[Cow<'_, str>]) -> bool {
         let n = |i: usize| numbers.get(i).copied().unwrap_or(0.0);
         let flags = n(2) as u32;

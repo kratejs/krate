@@ -183,6 +183,14 @@ impl View {
         let view = Rc::downgrade(self);
         self.with(move |page| {
             let again = page.tick().map(|after| Instant::now() + after);
+            if page.unpictured()
+                && let Some(window) = view.upgrade().and_then(|v| core()?.native.window(v.window))
+            {
+                let state = window.os.state();
+                if !state.visible || state.minimized {
+                    page.hear_unseen();
+                }
+            }
             if let Some(view) = view.upgrade() {
                 view.due.set(again);
             }

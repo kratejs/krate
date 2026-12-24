@@ -236,6 +236,8 @@ impl BaseDocument {
             if self.update_script_animations(current_time_for_animations) {
                 self.resolve_stylist(current_time_for_animations);
             }
+            // Krate patch: see `crate::animation_events`.
+            self.note_animation_phases(current_time_for_animations);
             timer.record_time("style");
             // Krate patch: counted before boxes are built from the values.
             self.resolve_counters();
@@ -387,8 +389,7 @@ impl BaseDocument {
             || !self.snapshots.is_empty()
             || self.animations_started
             || self.script_animations_pending(now)
-            || ((self.has_active_animations || !self.animations.sets.read().is_empty())
-                && now != self.resolved_time)
+            || (self.has_active_animations && now != self.resolved_time)
             || !self.pending_style_image_nodes.is_empty()
             || !self.deferred_construction_nodes.is_empty()
             || self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS)
