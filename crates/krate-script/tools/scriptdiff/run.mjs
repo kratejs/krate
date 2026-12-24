@@ -33,7 +33,7 @@ if (!a.bin || !a.out) {
   console.error('usage: run.mjs --bin <krate-headless> --examples <dist> --web <dist> --out <dir> [--fonts fonts.txt] [--only substring]');
   process.exit(2);
 }
-const SITES = { examples: a.examples, web: a.web, 'native-tasks': a['native-tasks'], logic: a.logic, shadow: path.join(here, 'fixtures/shadow') };
+const SITES = { examples: a.examples, web: a.web, 'native-tasks': a['native-tasks'], logic: a.logic, shadow: path.join(here, 'fixtures/shadow'), dates: path.join(here, 'fixtures/dates') };
 const LOGIC = a.engine === 'native-logic';
 if (LOGIC && !a['logic-lib']) {
   console.error('--engine native-logic needs --logic-lib <logic library>');

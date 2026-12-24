@@ -416,6 +416,10 @@ fn is_text_control(doc: &Doc, id: NodeId) -> Option<bool> {
 
 fn set_value(s: &Shared, id: NodeId, text: &str) {
     let doc = s.doc();
+    if krate_doc::dom::is_date_field(doc, id) {
+        doc.set_date_value(id, text);
+        return;
+    }
     let Some(multiline) = is_text_control(doc, id) else {
         return;
     };
@@ -1580,7 +1584,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
 
     // Form controls.
     def!("value", |s, id: f64| -> Option<String> {
-        text_input(s.doc(), nid(id)).map(|d| d.editor.raw_text().to_string())
+        let doc = s.doc();
+        let typed = text_input(doc, nid(id)).map(|d| d.editor.raw_text().to_string());
+        typed.or_else(|| doc.date_value(nid(id)).map(str::to_string))
     });
     def!("setValue", |s, id: f64, text: String| {
         s.redraw();

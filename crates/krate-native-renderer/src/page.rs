@@ -290,6 +290,9 @@ impl Page {
         let mut doc = Doc::load(&String::from_utf8_lossy(&loaded.body), &options);
         mark("document parsed");
         doc.inner_mut().set_base_url(&loaded.url);
+        if let Some(locale) = krate_native_platform::ui_locale() {
+            doc.inner_mut().set_locale(&locale);
+        }
         doc.inner_mut().set_smooth_wheel(true);
         self.adopt(doc, coming.navigation.as_ref());
         match coming.to {

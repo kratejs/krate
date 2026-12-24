@@ -679,3 +679,33 @@ fn a_finger_drags_a_scrollbar() {
     assert!(doc.scroll_offset(bar).1 > 20.0, "{:?}", doc.scroll_offset(bar));
     assert_eq!(*heard.borrow(), 0);
 }
+
+/// What a compiled page has: keys to the document, the value from the document.
+#[test]
+fn date_fields_take_keys_on_the_document() {
+    let mut options = Options::new("/nonexistent", "index.html");
+    options.viewport = (800, 600);
+    let mut d = Doc::load("<!doctype html><body><input id=w type=week><input id=next>", &options);
+    let field = d.select("#w").expect("the field");
+    for key in ["Tab", "0", "7", "2", "0", "2", "6"] {
+        d.key_down(key, 0, false);
+    }
+    assert_eq!(krate_doc::dom::value(d.inner(), field).as_deref(), Some("2026-W07"));
+    assert_eq!(d.attribute(field, "value"), None);
+}
+
+#[test]
+fn a_click_on_a_control_inside_its_label_is_given_once() {
+    let mut options = Options::new("/nonexistent", "index.html");
+    options.viewport = (800, 600);
+    let html = "<!doctype html><body style=margin:0><label style=display:block>Date <input id=d type=date></label>";
+    let mut d = Doc::load(html, &options);
+    let field = d.select("#d").expect("the field");
+    let [x, y, w, h] = d.rect(field).expect("a box");
+    let (x, y) = ((x + w / 3.0) as f32, (y + h / 2.0) as f32);
+    for at in [x, 2.0] {
+        d.pointer_down(at, y, Button::Main, 0);
+        d.pointer_up(at, y, Button::Main, 0);
+        assert_eq!(d.focused(), Some(field));
+    }
+}

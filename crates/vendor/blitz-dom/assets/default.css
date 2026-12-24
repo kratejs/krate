@@ -122,6 +122,30 @@ select {
     line-height: initial;
 }
 
+/* Krate patch: the segments of date and time fields. */
+input:is([type="date" i], [type="time" i], [type="month" i], [type="week" i], [type="datetime-local" i]) {
+    display: inline-flex;
+    align-items: center;
+    white-space: pre;
+    font-family: monospace;
+    cursor: default;
+    box-sizing: border-box;
+    padding: 0 2px;
+    height: 1.6em;
+    /* The sizes of Chromium's. */
+    min-width: 9.325em;
+}
+
+input[type="time" i] { min-width: 7.425em; height: 1.8em; }
+input[type="month" i] { min-width: 11.575em; }
+input[type="week" i] { min-width: 10.975em; }
+input[type="datetime-local" i] { min-width: 15.475em; }
+/* With a `max`, the year takes four digits and not six. */
+input[type="date" i][max] { min-width: 8.125em; }
+input[type="month" i][max] { min-width: 10.375em; }
+input[type="week" i][max] { min-width: 9.775em; }
+input[type="datetime-local" i][max] { min-width: 14.275em; }
+
 input:focus,
 textarea:focus {
     outline: 2px solid #4D90FE;

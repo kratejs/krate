@@ -26,6 +26,8 @@ pub(crate) struct Shadow {
     /// This node is a shadow root.
     pub(crate) is_root: bool,
     pub(crate) open: bool,
+    /// Made by the renderer for a control: scripts and events do not see it.
+    pub(crate) internal: bool,
     /// Made by the parser; the first `attachShadow` takes it over.
     pub(crate) declarative: bool,
     /// On a root: the style sheets inside it.
@@ -201,8 +203,33 @@ impl BaseDocument {
         Some(root)
     }
 
+    /// The shadow roots that the page made.
     pub fn shadow_root_count(&self) -> usize {
-        self.shadow_roots.len()
+        let internal = |id: &&NodeId| {
+            let data = self.nodes.get(**id).and_then(|n| n.shadow_data());
+            data.is_some_and(|d| d.internal)
+        };
+        self.shadow_roots.iter().filter(|id| !internal(id)).count()
+    }
+
+    pub(crate) fn set_internal_shadow(&mut self, root: NodeId) {
+        if let Some(data) = self.nodes[root].shadow_data_mut() {
+            data.internal = true;
+        }
+    }
+
+    /// The control a node is a part of, or the node itself.
+    pub(crate) fn outside_internal(&self, id: NodeId) -> NodeId {
+        if self.date_fields.is_empty() {
+            return id;
+        }
+        let root = self.get_node(id).and_then(|n| n.containing_shadow_root());
+        match root.map(|r| &self.nodes[r]) {
+            Some(root) if root.shadow_data().is_some_and(|d| d.internal) => {
+                root.parent.unwrap_or(id)
+            }
+            _ => id,
+        }
     }
 
     /// The elements of a shadow tree that are slots, in tree order.

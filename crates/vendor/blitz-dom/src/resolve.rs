@@ -144,7 +144,8 @@ impl BaseDocument {
 
         // Process messages that have been sent to our message channel (e.g. loaded resource)
         self.handle_messages();
-        // Krate patch: see `crate::shadow`.
+        // Krate patch: see `crate::datefield` and `crate::shadow`.
+        self.update_date_fields();
         if !self.shadow_roots.is_empty() {
             self.flush_pending_device_changes();
             self.update_shadow_trees();

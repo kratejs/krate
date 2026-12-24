@@ -502,3 +502,22 @@ fn what_is_said_already_is_left_out() {
     assert_eq!(texts("#p"), [" "]);
     assert_eq!(texts("#e"), ["\n"]);
 }
+
+#[test]
+fn date_fields_tell_their_segments_in_the_language_of_the_system() {
+    let mut doc = page("<input id=d type=date value=2026-03-07><input id=t type=datetime-local>");
+    doc.inner_mut().set_locale("de_DE.UTF-8");
+    doc.resolve();
+    let mut tree = Tree::new(&mut doc);
+    let all = told(&tree).join("\n");
+    let parts = |from: &str| all.find(from).expect(from);
+    assert!(parts("spinbutton \"Day\"") < parts("spinbutton \"Month\""), "{all}");
+    assert!(all.contains("button \"Show date picker\""), "{all}");
+    assert!(all.contains("spinbutton \"Minutes\"") && !all.contains("AM/PM"), "{all}");
+    assert_eq!(node(&doc, &tree, "#d").state.value.as_deref(), Some("2026-03-07"));
+    let field = doc.select("#d").expect("the field");
+    doc.focus(field);
+    update(&mut doc, &mut tree);
+    let focused = tree.get(tree.focus()).expect("the segment");
+    assert_eq!((focused.name.as_str(), focused.state.value.as_deref()), ("Day", Some("07")));
+}

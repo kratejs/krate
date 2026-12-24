@@ -41,7 +41,9 @@ pub fn is_element(doc: &BaseDocument, id: NodeId) -> bool {
 /// The elements around one, the nearest first.
 pub fn ancestors(doc: &BaseDocument, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     let up = |id: NodeId| doc.get_node(id).and_then(|n| n.parent);
-    std::iter::successors(up(id), move |id| up(*id)).filter(|id| is_element(doc, *id))
+    let shadow_root = |id: NodeId| doc.get_node(id).is_some_and(|n| n.is_shadow_root());
+    std::iter::successors(up(id), move |id| up(*id))
+        .filter(move |id| is_element(doc, *id) && !shadow_root(*id))
 }
 
 /// The elements directly in one.
@@ -59,7 +61,8 @@ pub fn content(doc: &BaseDocument, id: NodeId) -> Vec<NodeId> {
     let Some(node) = doc.get_node(id) else {
         return Vec::new();
     };
-    let own = node.children.iter().copied();
+    // The flat tree: what a shadow tree and its slots show.
+    let own = node.flat_children().iter().copied();
     node.before()
         .into_iter()
         .chain(own)

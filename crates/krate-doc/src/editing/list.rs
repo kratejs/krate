@@ -548,6 +548,20 @@ impl Editor<'_> {
         true
     }
 
+    /// A key at a date or time field. True when it was one for it.
+    pub fn date_key(&mut self, node: NodeId, key: &str, mods: u32) -> bool {
+        if mods & !MOD_SHIFT != 0 {
+            return false;
+        }
+        let Some(changed) = self.doc.date_key(node, key, mods & MOD_SHIFT != 0) else {
+            return false;
+        };
+        if changed {
+            self.changed(node);
+        }
+        true
+    }
+
     fn set_slider(&mut self, node: NodeId, value: &str) {
         crate::dom::set_value(self.doc, node, value);
         self.redraw();

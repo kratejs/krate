@@ -397,6 +397,7 @@ impl Doc {
             self.focus_pressed(self.doc.get_hover_node_id());
         }
         if button == Button::Main && !self.outcome.press_prevented.get() {
+            self.press_date_field(x, y);
             self.edit(|ed| ed.press(x, y, mods));
         }
         // A press on a closed select opens its list.
@@ -746,7 +747,15 @@ impl Doc {
             return true;
         }
         if named == Some(NamedKey::Tab) && mods & (MOD_CTRL | MOD_ALT | MOD_META) == 0 {
-            self.focus_step(mods & MOD_SHIFT != 0);
+            // Tab goes through the segments of a date field first.
+            if self.date_field().is_some_and(|id| self.edit(|ed| ed.date_key(id, key, mods))) {
+                return false;
+            }
+            let back = mods & MOD_SHIFT != 0;
+            self.focus_step(back);
+            if let Some(id) = self.date_field() {
+                self.doc.enter_date_segment(id, if back { usize::MAX } else { 0 });
+            }
             return false;
         }
         if self.control_key(key, mods) {
@@ -799,6 +808,29 @@ impl Doc {
             .or_else(|| self.doc.try_root_element().map(|n| n.id))
     }
 
+    /// The focused element, when it is a date or time field.
+    fn date_field(&self) -> Option<NodeId> {
+        let id = self.focused()?;
+        (!self.doc.date_segments(id).is_empty()).then_some(id)
+    }
+
+    /// A press on a segment of a date field enters it.
+    fn press_date_field(&mut self, x: f32, y: f32) {
+        let Some(id) = self.date_field() else {
+            return;
+        };
+        if self.doc.get_hover_node_id() != Some(id) {
+            return;
+        }
+        let pressed = self.doc.date_segments(id).iter().position(|span| {
+            self.rect(*span).is_some_and(|[left, top, width, height]| {
+                let (x, y) = (f64::from(x), f64::from(y));
+                x >= left && x < left + width && y >= top && y < top + height
+            })
+        });
+        self.doc.enter_date_segment(id, pressed.unwrap_or(0));
+    }
+
     /// The keys of a select, a slider, a number and a group of radio buttons.
     fn control_key(&mut self, key: &str, mods: u32) -> bool {
         let Some(focused) = self.focused() else {
@@ -815,6 +847,9 @@ impl Doc {
             return false;
         }
         let kind = el.attr(local_name!("type")).unwrap_or_default();
+        if self.date_field() == Some(focused) {
+            return self.edit(|ed| ed.date_key(focused, key, mods));
+        }
         if matches!(kind, "range" | "number") {
             return self.edit(|ed| ed.number_key(focused, key, mods));
         }

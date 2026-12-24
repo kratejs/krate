@@ -217,3 +217,89 @@ fn what_changes_under_a_host_is_seen_in_its_tree() {
     eval(&mut page, "(go.className = 'tall', 1)");
     assert_eq!(eval(&mut page, "go.getBoundingClientRect().height"), "41");
 }
+
+#[test]
+fn date_and_time_fields_are_typed_segment_by_segment() {
+    let mut page = open(
+        "date-fields",
+        "<input id=d type=date><input id=t type=time><input id=m type=month value=2026-03><input id=next>\
+         <script>window.seen = []; for (const e of [d, t, m]) for (const n of ['input', 'change']) e.addEventListener(n, () => seen.push(n + ' ' + e.id + ' ' + e.value));</script>",
+    );
+    let keys = |page: &mut Page, keys: &[&str]| {
+        for key in keys {
+            page.exec(&format!("key {key}"));
+        }
+    };
+    assert_eq!(eval(&mut page, "[d.getBoundingClientRect().width > 100, d.childNodes.length, d.shadowRoot, t.getBoundingClientRect().width > 60].join()"), "true,0,,true");
+    keys(&mut page, &["Tab", "0", "3", "7", "2", "0", "2"]);
+    assert_eq!(eval(&mut page, "[document.activeElement.id, d.value].join()"), "d,0202-03-07");
+    keys(&mut page, &["6"]);
+    assert_eq!(eval(&mut page, "[d.value, seen.slice(-2).join()].join()"), "2026-03-07,input d 2026-03-07,change d 2026-03-07");
+    keys(&mut page, &["ArrowLeft", "ArrowUp"]);
+    assert_eq!(eval(&mut page, "d.value"), "2026-03-08");
+    keys(&mut page, &["Backspace"]);
+    assert_eq!(eval(&mut page, "[d.value, seen.at(-1)].join()"), ",change d ");
+    keys(&mut page, &["9", "Tab", "Tab", "0", "9", "4", "5", "p"]);
+    assert_eq!(eval(&mut page, "[d.value, document.activeElement.id, t.value].join()"), "2026-03-09,t,21:45");
+    // The button of the picker is a stop of its own.
+    keys(&mut page, &["Tab", "Tab"]);
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "m");
+    keys(&mut page, &["ArrowDown", "ArrowDown", "ArrowDown"]);
+    assert_eq!(eval(&mut page, "m.value"), "2026-12");
+    keys(&mut page, &["Tab", "Tab", "Tab"]);
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "next");
+    assert_eq!(eval(&mut page, "(d.value = '2027-11-30', d.getBoundingClientRect(), d.value)"), "2027-11-30");
+    page.exec("click #d");
+    keys(&mut page, &["ArrowUp"]);
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "d");
+    assert_ne!(eval(&mut page, "d.value"), "2027-11-30");
+}
+
+#[test]
+fn date_fields_keep_to_min_max_step_and_readonly() {
+    let mut page = open(
+        "date-limits",
+        "<input id=d type=date value=2026-06-10 min=2026-03-01 max=2026-06-30><input id=t type=time value=10:05 step=900>\
+         <input id=s type=time step=15 value=10:00:10><input id=r type=date value=2026-03-07 readonly><input id=h type=time value=23:59><input id=next>",
+    );
+    let keys = |page: &mut Page, keys: &str| {
+        for key in keys.split(' ') {
+            page.exec(&format!("key {key}"));
+        }
+    };
+    let value = |page: &mut Page, id: &str| eval(page, &format!("{id}.value"));
+    // The month turns around between the ends, the year cannot change.
+    keys(&mut page, "Tab ArrowUp ArrowUp");
+    assert_eq!(value(&mut page, "d"), "2026-04-10");
+    keys(&mut page, "Tab Tab ArrowUp Tab Tab");
+    assert_eq!(value(&mut page, "d"), "2026-04-10");
+    // A step of a quarter hour: minutes go by 15.
+    keys(&mut page, "Tab ArrowUp");
+    assert_eq!(value(&mut page, "t"), "10:15");
+    keys(&mut page, "ArrowDown ArrowDown");
+    assert_eq!(value(&mut page, "t"), "10:45");
+    keys(&mut page, "Tab Tab Tab Tab Tab ArrowUp");
+    assert_eq!(value(&mut page, "s"), "10:00:15");
+    // A field that cannot be changed has no picker to stop at.
+    keys(&mut page, "Tab Tab Tab");
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "r");
+    keys(&mut page, "ArrowUp 5 Backspace Tab Tab Tab");
+    assert_eq!(eval(&mut page, "[r.value, document.activeElement.id].join()"), "2026-03-07,h");
+    // A zero is noon or midnight, and 13 is one in the afternoon.
+    keys(&mut page, "0 0");
+    assert_eq!(value(&mut page, "h"), "12:59");
+    keys(&mut page, "Shift+Tab");
+    keys(&mut page, "Tab ArrowLeft 1 5 0 9");
+    assert_eq!(value(&mut page, "h"), "15:09");
+}
+
+#[test]
+fn a_date_field_keeps_its_default_beside_its_value() {
+    let mut page = open("date-default", "<form id=f><input id=d type=date value=2026-03-07></form>");
+    page.exec("key Tab");
+    page.exec("key ArrowUp");
+    assert_eq!(eval(&mut page, "[d.value, d.defaultValue, d.getAttribute('value')].join()"), "2026-04-07,2026-03-07,2026-03-07");
+    assert_eq!(eval(&mut page, "(f.reset(), d.value)"), "2026-03-07");
+    page.exec("key ArrowUp");
+    assert_eq!(eval(&mut page, "d.value"), "2026-04-07");
+}

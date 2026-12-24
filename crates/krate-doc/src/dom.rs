@@ -442,6 +442,15 @@ pub fn set_text_content(doc: &mut BaseDocument, node: NodeId, text: &str) {
     }
 }
 
+/// Whether an element is a date or time field, which keeps its value beside the
+/// `value` attribute.
+pub fn is_date_field(doc: &BaseDocument, id: NodeId) -> bool {
+    let el = doc.get_node(id).and_then(|n| n.element_data());
+    el.filter(|e| e.name.local == local_name!("input"))
+        .and_then(|e| e.attr(local_name!("type")))
+        .is_some_and(|t| crate::editing::dates::is_date(&t.to_ascii_lowercase()))
+}
+
 fn is_text_control(doc: &BaseDocument, id: NodeId) -> Option<bool> {
     let el = doc.get_node(id)?.element_data()?;
     if el.name.local == local_name!("textarea") {
@@ -468,6 +477,9 @@ pub fn value(doc: &BaseDocument, id: NodeId) -> Option<String> {
     if let Some(input) = el.text_input_data() {
         return Some(input.editor.raw_text().to_string());
     }
+    if let Some(value) = doc.date_value(id) {
+        return Some(value.to_string());
+    }
     match &*el.name.local {
         "input" => {
             let kind = el.attr(local_name!("type")).unwrap_or("text");
@@ -490,6 +502,10 @@ pub fn value(doc: &BaseDocument, id: NodeId) -> Option<String> {
 
 /// Sets the value of a text control without touching its attribute.
 pub fn set_value(doc: &mut BaseDocument, id: NodeId, text: &str) {
+    if is_date_field(doc, id) {
+        doc.set_date_value(id, text);
+        return;
+    }
     let Some(multiline) = is_text_control(doc, id) else {
         // Other controls keep their value in the attribute.
         if matches!(

@@ -811,6 +811,18 @@ pub(crate) fn handle_click(doc: &mut BaseDocument, target: NodeId, event: &Blitz
                     if let Some(target_node_id) =
                         doc.label_bound_input_element(node_id).map(|n| n.id)
                     {
+                        // Krate patch: a click that came from the control itself
+                        // is not given to it a second time.
+                        let mut up = Some(target);
+                        while let Some(id) = up.filter(|id| *id != node_id) {
+                            if id == target_node_id {
+                                break 'matched true;
+                            }
+                            up = doc.nodes[id].parent;
+                        }
+                        if doc.date_focus(target_node_id).is_some() {
+                            doc.set_focus_to(target_node_id);
+                        }
                         // Apply default click event action for target node
                         let target_node = doc.get_node_mut(target_node_id).unwrap();
                         let syn_event = target_node.synthetic_click_event_data(event.mods);

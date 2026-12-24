@@ -444,6 +444,11 @@ impl Tree {
     }
 
     fn focus_in(&self, base: &BaseDocument) -> Id {
+        // A date field has it in one of its segments.
+        let part = self.focused.and_then(|id| base.date_focus(id));
+        if let Some(part) = part.filter(|p| self.entries.contains_key(&Id::of(*p))) {
+            return Id::of(part);
+        }
         let mut at = self.focused;
         while let Some(id) = at {
             if self.entries.contains_key(&Id::of(id)) {
@@ -972,11 +977,12 @@ impl<'a> Pass<'a> {
             self.put_marker(marker, id, within);
             out.push(marker);
         }
+        let date = base.date_focus(dom).is_some();
         let field = base
             .get_node(dom)
             .and_then(|n| n.element_data())
             .is_some_and(|e| e.text_input_data().is_some() && &*e.name.local != "select");
-        if field || (role.is_leaf() && self.plain(dom)) {
+        if !date && (field || (role.is_leaf() && self.plain(dom))) {
             return out;
         }
         for child in content(base, dom) {

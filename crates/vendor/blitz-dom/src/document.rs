@@ -428,6 +428,11 @@ pub struct BaseDocument {
     /// Krate patch: see `crate::shadow`. Empty for most documents.
     pub(crate) shadow_roots: Vec<NodeId>,
     pub(crate) shadow_styles_dirty: bool,
+    /// Krate patch: see `crate::datefield`. The inputs that may be date fields.
+    pub(crate) date_inputs: std::collections::BTreeSet<NodeId>,
+    pub(crate) date_fields: std::collections::HashMap<NodeId, crate::datefield::DateField>,
+    pub(crate) date_values: std::collections::HashMap<NodeId, String>,
+    pub(crate) locale: Option<&'static crate::datefield::Locale>,
     /// Set of changed nodes for updating the accessibility tree
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
 
@@ -621,6 +626,10 @@ impl BaseDocument {
             has_changes: false,
             shadow_roots: Vec::new(),
             shadow_styles_dirty: false,
+            date_inputs: Default::default(),
+            date_fields: Default::default(),
+            date_values: Default::default(),
+            locale: None,
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
@@ -2339,6 +2348,11 @@ impl BaseDocument {
         let hit = self
             .root_element()
             .hit_inner(x, y, self.viewport().scale_f64(), &mut scrollbar);
+        // Krate patch: the parts of a control are the control.
+        let hit = hit.map(|mut hit| {
+            hit.node_id = self.outside_internal(hit.node_id);
+            hit
+        });
         (hit, page_bar.or(scrollbar))
     }
 

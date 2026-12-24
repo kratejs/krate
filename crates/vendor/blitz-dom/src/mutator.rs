@@ -429,6 +429,11 @@ impl DocumentMutator<'_> {
             element.classes = crate::node::parse_classes(value);
         }
 
+        // Krate patch: see `crate::datefield`.
+        if *attr == local_name!("type") && element.name.local == local_name!("input") {
+            self.doc.date_inputs.insert(node_id);
+        }
+
         if *attr == local_name!("value") {
             // Krate patch: laid out later, see `set_text_input_later`.
             if element.text_input_data().is_some_and(|i| i.editor.raw_text() != value) {
@@ -1396,6 +1401,10 @@ impl<'doc> DocumentMutator<'doc> {
                     .eager_op_queue
                     .push(SpecialOp::LoadCustomPaintSource(node_id)),
                 "button" | "fieldset" | "input" | "select" | "textarea" | "object" | "output" => {
+                    // Krate patch: see `crate::datefield`.
+                    if tag == "input" && element.attr(local_name!("type")).is_some() {
+                        doc.date_inputs.insert(node_id);
+                    }
                     self.eager_op_queue
                         .push(SpecialOp::ProcessButtonInput(node_id));
                     self.form_nodes.insert(node_id);

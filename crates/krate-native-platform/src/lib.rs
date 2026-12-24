@@ -104,7 +104,7 @@ pub use desktop::{
 };
 pub use picture::Picture;
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
-pub use system::{SystemInfo, system_info};
+pub use system::{SystemInfo, system_info, ui_locale};
 #[cfg(windows)]
 pub use win::{allow_foreground, is_running};
 
