@@ -229,6 +229,14 @@ impl DevSession {
         // Component inspector markers (dev only; see krate_renderer::devmarks).
         base.dev_inspect = true;
         let cfg = &builder.config;
+        // The pages of an app are no site an editor opens.
+        base.source_locations = builder.overlays.is_none()
+            && (cfg.dev_server.source_locations
+                || krate_frontend::jsxsrc::env_enabled(
+                    std::env::var(krate_frontend::jsxsrc::ENV_VAR)
+                        .ok()
+                        .as_deref(),
+                ));
         let mut bootstrap = serde_json::json!({
             "sse": "/__krate/hotreload",
             "errors": "/__krate/client-error",
@@ -537,12 +545,15 @@ impl DevSession {
         let imported = krate_bundler::client::AssetIndex::default();
         images.set_imported(imported.clone());
         let highlighter = Arc::new(krate_highlight::Registry::new());
-        let md_env = Arc::new(markdown::MarkdownEnv::new(
-            &b.config,
-            &b.root,
-            highlighter.clone(),
-            Some(images.clone()),
-        ));
+        let md_env = Arc::new(
+            markdown::MarkdownEnv::new(
+                &b.config,
+                &b.root,
+                highlighter.clone(),
+                Some(images.clone()),
+            )
+            .with_source_locations(self.base.source_locations),
+        );
         let collections = content::collections(&b.config);
         let content = if collections.is_empty() {
             None
@@ -577,7 +588,11 @@ impl DevSession {
             );
             // Dev pages carry the inspector's markers: their records are
             // never a production build's.
-            c.set_page_salt("dev-inspect".into());
+            c.set_page_salt(if self.base.source_locations {
+                "dev-inspect-located".into()
+            } else {
+                "dev-inspect".into()
+            });
             Arc::new(c)
         });
         let (docs, docs_routes) = match docs::DocsOptions::from_config(&b.config) {
@@ -905,6 +920,21 @@ impl DevSession {
     /// `direct` (`--eager` builds before the server listens, so no reader
     /// can see a half-written file).
     pub fn build_set_in(&self, targets: &[Target], direct: bool) -> Vec<Result<Built, Failed>> {
+        let mut results = self.build_targets(targets, direct);
+        if self.base.source_locations {
+            // The marks moved the columns of the lines they are on.
+            for r in &mut results {
+                let list = match r {
+                    Ok(b) => &mut b.warnings,
+                    Err(f) => &mut f.diagnostics,
+                };
+                krate_frontend::jsxsrc::unmark_diagnostics(self.root(), list);
+            }
+        }
+        results
+    }
+
+    fn build_targets(&self, targets: &[Target], direct: bool) -> Vec<Result<Built, Failed>> {
         let t0 = Instant::now();
         let fail_all = |diagnostics: Vec<Diagnostic>| -> Vec<Result<Built, Failed>> {
             targets
@@ -1000,7 +1030,8 @@ impl DevSession {
                         app.react_islands.clone(),
                     )
                     .with_sources(app.module_source.clone())
-                    .with_actions(app.actions.clone(), action_rt),
+                    .with_actions(app.actions.clone(), action_rt)
+                    .with_source_locations(app.located_root()),
                 )
             })
             .clone()

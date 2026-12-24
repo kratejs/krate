@@ -485,7 +485,7 @@ pub(crate) fn analyze(
         {
             cached.clone()
         } else {
-            let Ok(source) = tiers.read_raw_file(&mod_path) else {
+            let Ok(source) = tiers.read_file(&mod_path) else {
                 continue;
             };
             // The server form seals what inline actions capture.
@@ -1282,6 +1282,7 @@ pub(crate) fn prerender(
     }
     let group: Vec<&CompiledPage> = pages.iter().map(|&i| &compiled[i]).collect();
     let mut req = crate::server::server_request(cfg, compiler);
+    crate::client::locate_sources(&mut req, tiers);
     req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(tiers.clone())));
     // Islands with server parts (or bindings that may hold JSX, such as a
     // layout's children) render in the prerender, with their slots and the
@@ -1502,6 +1503,7 @@ pub(crate) fn prerender(
                             island: island.clone(),
                             react_key: None,
                             key: String::new(),
+                            call: String::new(),
                             props: None,
                             cap: None,
                             id_prefix: None,
@@ -1763,6 +1765,7 @@ impl PagePrerender<'_> {
             island: island.clone(),
             react_key,
             key: key.clone(),
+            call: String::new(),
             props: None,
             cap: None,
             id_prefix: None,
@@ -2025,7 +2028,7 @@ impl PagePrerender<'_> {
                 self.compiler.compile(&path, &island.source)
             } else {
                 self.compiler
-                    .compile(m.path, &std::fs::read_to_string(m.path).unwrap_or_default())
+                    .compile(m.path, &self.tiers.read_file(m.path).unwrap_or_default())
             };
             for i in &c.islands {
                 islands.insert((i.module.clone(), i.start), i.clone());
@@ -2050,6 +2053,7 @@ impl PagePrerender<'_> {
                 island: inner.clone(),
                 react_key: x.key.map(str::to_owned),
                 key: k.clone(),
+                call: x.call.to_owned(),
                 props: crate::app::server_props(inner, x),
                 cap: None,
                 id_prefix: None,
@@ -2087,6 +2091,7 @@ impl PagePrerender<'_> {
                     island: inner.clone(),
                     react_key: None,
                     key: String::new(),
+                    call: String::new(),
                     props: None,
                     cap: None,
                     id_prefix: None,

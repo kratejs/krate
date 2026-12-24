@@ -684,3 +684,38 @@ fn the_terminal_gets_its_modes_back() {
         drop(slave);
     }
 }
+
+/// `KRATE_DEV_SOURCE_LOCATIONS=1 krate dev`, without the config option: the
+/// elements of a page name their JSX, at positions the visual editing tools
+/// (`jsx_inspect`, `jsx_edit`) find.
+#[test]
+fn the_environment_turns_source_locations_on() {
+    let Some(dir) = dev_site() else { return };
+    let rel = "src/pages/index.tsx";
+    let source = "export default function P() { return <main><h1>hi</h1></main>; }\n";
+    write(dir.path(), rel, source);
+    let mut html = String::new();
+    on_terminal(
+        dir.path(),
+        &["dev", "--port", "0"],
+        &[("KRATE_DEV_SOURCE_LOCATIONS", "1")],
+        (120, 40),
+        |raw, keys| {
+            let text = krate_diag::term::plain(raw);
+            if html.is_empty() && text.contains("press o open") {
+                html = get(&port_of(&text), "/");
+                keys.write_all(b"q").unwrap();
+            }
+            !html.is_empty()
+        },
+    );
+    let file = krate_tools::jsxedit::File::parse(rel, source).unwrap();
+    for (tag, line, col) in [("main", 1, 38), ("h1", 1, 44)] {
+        assert!(
+            html.contains(&format!("<{tag} data-krate-src=\"{rel}:{line}:{col}\"")),
+            "{tag}: {html}"
+        );
+        let seen = krate_tools::jsxedit::inspect(&file, line, col);
+        assert_eq!(seen.unwrap().tag, tag);
+    }
+}

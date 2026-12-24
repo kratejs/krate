@@ -462,6 +462,26 @@ export function el(type, props) {
   return node;
 }
 
+/**
+ * A component element of a dev build with source locations: the elements its
+ * instance creates name its call site, before those of the components inside
+ * it. Adopted elements have theirs from the server.
+ */
+export function located(node, site) {
+  const { mount } = node;
+  if (mount) {
+    node.mount = (parent) => {
+      const f = mount(parent);
+      for (const e of f.children) {
+        const inner = e.getAttribute('data-krate-comp');
+        e.setAttribute('data-krate-comp', inner ? site + ';' + inner : site);
+      }
+      return f;
+    };
+  }
+  return node;
+}
+
 // Renders an element's instance. One that suspends (it read a pending
 // promise) is a placeholder that renders it again once the promise settles,
 // and holds the nearest Suspense boundary meanwhile.

@@ -131,6 +131,9 @@ pub struct TierAnalyzer {
     actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
     /// The project's directory, which names made of paths leave out.
     root: Option<PathBuf>,
+    /// The project whose JSX names its source, in a dev build with source
+    /// locations (see [`krate_frontend::jsxsrc`]).
+    located: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for TierAnalyzer {
@@ -146,6 +149,7 @@ impl TierAnalyzer {
             generated: None,
             actions: None,
             root: None,
+            located: None,
             resolver,
             react_islands,
             packages: RwLock::default(),
@@ -416,6 +420,40 @@ impl TierAnalyzer {
         self
     }
 
+    /// Marks the JSX of the project at `root` with its source (see
+    /// [`krate_frontend::jsxsrc`]). `krate dev` only.
+    pub fn with_source_locations(mut self, root: Option<PathBuf>) -> Self {
+        self.located = root;
+        self
+    }
+
+    /// `source` with its source marks, when it is the text of a project
+    /// file and the build has source locations.
+    pub fn locate(&self, path: &str, source: &str) -> Option<String> {
+        let root = self.located.as_deref()?;
+        if !is_script(path) || in_node_modules(path) {
+            return None;
+        }
+        let file = Path::new(path);
+        let rel = krate_frontend::jsxsrc::rel_path(root, file)?;
+        // Positions in a text that is not the file's name nothing.
+        if self.read_raw_file(path).ok()? != source {
+            return None;
+        }
+        krate_frontend::jsxsrc::annotate(file, source, &rel)
+    }
+
+    /// The file at `path` as the build compiles it: with its source marks.
+    pub(crate) fn read_file(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
+        let text = self.read_raw_file(path)?;
+        Ok(self.locate(path, &text).unwrap_or(text))
+    }
+
+    /// Whether the build has source locations.
+    pub(crate) fn locates(&self) -> bool {
+        self.located.is_some()
+    }
+
     /// The server action registry, if the build has actions.
     pub fn actions(&self) -> Option<&Arc<crate::actions::ActionRegistry>> {
         self.actions.as_ref().map(|(a, _)| a)
@@ -501,7 +539,7 @@ impl TierAnalyzer {
                 return r;
             }
         }
-        self.read_raw_file(path)
+        self.read_file(path)
     }
 
     /// What the module at `path` exports. Each import of a name from a

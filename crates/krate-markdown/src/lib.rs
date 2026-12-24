@@ -27,5 +27,5 @@ pub mod render;
 pub mod source;
 
 pub use frontmatter::{Map, Value};
-pub use mdx::{Diagnostic, Document, Segment, compile, page_module};
+pub use mdx::{Diagnostic, Document, Segment, compile, compile_located, page_module};
 pub use render::{Config, Heading, Host, NoHost, Rendered, render, slugify};

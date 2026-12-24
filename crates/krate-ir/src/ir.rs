@@ -376,6 +376,9 @@ pub struct Instance<'a> {
     /// The module that defines the component and the 1-based line of its
     /// function ("" and 0 when unknown), for the dev component inspector.
     pub source: (&'a str, u32),
+    /// The call site (`Name@path:line:col`) in a source with locations
+    /// ([`krate_frontend::jsxsrc`]), or "".
+    pub call: &'a str,
 }
 
 /// One prop at a component call site, as the snapshot and the island
@@ -558,6 +561,8 @@ pub struct External<'a> {
     /// reads, other than imports, in order of first use, with their value
     /// as JavaScript when it is known at build time.
     pub captures: &'a [(&'a str, Option<&'a str>)],
+    /// See [`Instance::call`].
+    pub call: &'a str,
     pub span: Span,
 }
 

@@ -8,6 +8,7 @@
 pub mod astdoc;
 pub mod astprint;
 pub mod graph;
+pub mod jsxsrc;
 pub mod parse;
 pub mod print;
 pub mod rename;

@@ -128,6 +128,7 @@ pub fn render_islands(
         compiler: compiler.clone(),
         tags: !shim.is_empty(),
     }));
+    crate::client::locate_sources(&mut req, tiers);
     if !shim.is_empty() {
         req.alias
             .push(("@krate/runtime$".into(), crate::app::ISLAND_RUNTIME.into()));

@@ -56,7 +56,11 @@ impl DevComponent {
         };
         DevComponent {
             key: i.id.to_string(),
-            name: if i.name.is_empty() { "Anonymous".into() } else { i.name.to_owned() },
+            name: if i.name.is_empty() {
+                "Anonymous".into()
+            } else {
+                i.name.to_owned()
+            },
             tier: tier.to_owned(),
             file: i.source.0.to_owned(),
             line: i.source.1,
@@ -87,11 +91,9 @@ impl DevComponent {
 
     /// Unpacks a token of [`DevComponent::encode`].
     pub fn decode(s: &str) -> Option<DevComponent> {
-        let parts: Vec<String> = s
-            .split(',')
-            .map(decode_field)
-            .collect::<Option<Vec<_>>>()?;
-        let [key, name, tier, file, line, parent, island, region] = <[String; 8]>::try_from(parts).ok()?;
+        let parts: Vec<String> = s.split(',').map(decode_field).collect::<Option<Vec<_>>>()?;
+        let [key, name, tier, file, line, parent, island, region] =
+            <[String; 8]>::try_from(parts).ok()?;
         (!key.is_empty()).then(|| DevComponent {
             line: line.parse().unwrap_or(0),
             key,
@@ -149,23 +151,53 @@ fn decode_field(s: &str) -> Option<String> {
 fn unmarked(tag: &str) -> bool {
     matches!(
         tag,
-        "html" | "head" | "body" | "meta" | "link" | "title" | "script" | "style" | "base"
-            | "noscript" | "template" | "slot" | "krate-head"
+        "html"
+            | "head"
+            | "body"
+            | "meta"
+            | "link"
+            | "title"
+            | "script"
+            | "style"
+            | "base"
+            | "noscript"
+            | "template"
+            | "slot"
+            | "krate-head"
     )
 }
 
 fn is_void(tag: &str) -> bool {
     matches!(
         tag,
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta"
-            | "param" | "source" | "track" | "wbr"
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
     )
 }
 
 fn is_raw_text(tag: &str) -> bool {
     matches!(
         tag,
-        "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        "script"
+            | "style"
+            | "textarea"
+            | "title"
+            | "xmp"
+            | "iframe"
+            | "noembed"
+            | "noframes"
             | "plaintext"
     )
 }
@@ -246,7 +278,9 @@ fn pieces(html: &str) -> Vec<Piece<'_>> {
         out.push(Piece::Start(tag, name.clone(), closed));
         if raw {
             let lower = html[i..].to_ascii_lowercase();
-            let close = lower.find(&format!("</{name}")).map_or(html.len() - i, |c| c);
+            let close = lower
+                .find(&format!("</{name}"))
+                .map_or(html.len() - i, |c| c);
             if close > 0 {
                 out.push(Piece::Other(&html[i..i + close]));
             }
@@ -268,6 +302,19 @@ fn attr_value<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
 /// element of the fragment, before the tokens it already holds (Go
 /// MarkDevRoots).
 pub fn mark_roots(html: &str, enc: &str) -> String {
+    each_root(html, enc, DEV_ATTR, ' ')
+}
+
+/// Adds the call site `token` ([`krate_frontend::jsxsrc::call_site`]) to the
+/// `data-krate-comp` attribute of every top-level element of the fragment,
+/// before the call sites it already holds.
+pub fn mark_call(html: &str, token: &str) -> String {
+    use krate_frontend::jsxsrc::{ATTR_COMP, COMP_SEP};
+    each_root(html, &krate_diag::escape::html(token), ATTR_COMP, COMP_SEP)
+}
+
+/// Puts `enc` first in the attribute `name` of every top-level element.
+fn each_root(html: &str, enc: &str, name: &str, sep: char) -> String {
     if enc.is_empty() || !html.contains('<') {
         return html.to_owned();
     }
@@ -280,9 +327,9 @@ pub fn mark_roots(html: &str, enc: &str) -> String {
                 out.push_str(s);
                 depth = depth.saturating_sub(1);
             }
-            Piece::Start(tag, name, closed) => {
-                if depth == 0 && !unmarked(&name) && !tag.contains("data-krate-island=") {
-                    out.push_str(&add_token(tag, enc));
+            Piece::Start(tag, el, closed) => {
+                if depth == 0 && !unmarked(&el) && !tag.contains("data-krate-island=") {
+                    out.push_str(&add_token(tag, enc, name, sep));
                 } else {
                     out.push_str(tag);
                 }
@@ -295,13 +342,13 @@ pub fn mark_roots(html: &str, enc: &str) -> String {
     out
 }
 
-/// Puts `enc` first in the tag's `data-kd` attribute, adding the
-/// attribute at the end of the tag when it has none.
-fn add_token(tag: &str, enc: &str) -> String {
-    let attr = format!(" {DEV_ATTR}=\"");
+/// Puts `enc` first in the tag's attribute `name`, adding the attribute at
+/// the end of the tag when it has none.
+fn add_token(tag: &str, enc: &str, name: &str, sep: char) -> String {
+    let attr = format!(" {name}=\"");
     if let Some(i) = tag.find(&attr) {
         let at = i + attr.len();
-        return format!("{}{enc} {}", &tag[..at], &tag[at..]);
+        return format!("{}{enc}{sep}{}", &tag[..at], &tag[at..]);
     }
     let end = if tag.ends_with("/>") {
         tag.len() - 2
@@ -362,7 +409,11 @@ pub fn finish_document(html: &str, root: &std::path::Path) -> String {
         by_key.insert(c.key.clone(), n);
         rows.push(Row {
             n,
-            file: if c.file.is_empty() { String::new() } else { rel(&c.file) },
+            file: if c.file.is_empty() {
+                String::new()
+            } else {
+                rel(&c.file)
+            },
             key: c.key,
             name: c.name,
             tier: c.tier,
@@ -475,7 +526,10 @@ mod tests {
 
     #[test]
     fn roots_are_marked_outer_first() {
-        let inner = mark_roots("<p>a<b>b</b></p><br><!--x-->text<template>t</template>", "IN");
+        let inner = mark_roots(
+            "<p>a<b>b</b></p><br><!--x-->text<template>t</template>",
+            "IN",
+        );
         assert_eq!(
             inner,
             "<p data-kd=\"IN\">a<b>b</b></p><br data-kd=\"IN\"><!--x-->text<template>t</template>"
@@ -484,7 +538,24 @@ mod tests {
             mark_roots(&inner, "OUT"),
             "<p data-kd=\"OUT IN\">a<b>b</b></p><br data-kd=\"OUT IN\"><!--x-->text<template>t</template>"
         );
-        assert_eq!(mark_roots("<input value=\"a>b\"/>", "X"), "<input value=\"a>b\" data-kd=\"X\"/>");
+        assert_eq!(
+            mark_roots("<input value=\"a>b\"/>", "X"),
+            "<input value=\"a>b\" data-kd=\"X\"/>"
+        );
+    }
+
+    #[test]
+    fn call_sites_are_marked_outer_first() {
+        let html = "<p data-krate-src=\"a:1:1\">x</p><!--c--><hr/><template><i></i></template>";
+        let inner = mark_call(html, "In@b.tsx:1:1");
+        assert_eq!(
+            inner,
+            "<p data-krate-src=\"a:1:1\" data-krate-comp=\"In@b.tsx:1:1\">x</p><!--c--><hr data-krate-comp=\"In@b.tsx:1:1\"/><template><i></i></template>"
+        );
+        assert!(
+            mark_call(&inner, "Out@a\"b.tsx:4:5")
+                .contains("data-krate-comp=\"Out@a&quot;b.tsx:4:5;In@b.tsx:1:1\">x"),
+        );
     }
 
     #[test]
@@ -503,7 +574,10 @@ mod tests {
             region.comment()
         );
         let out = finish_document(&html, std::path::Path::new("/p"));
-        assert!(out.contains("<main data-kd=\"0\"><p data-kd=\"1\">x</p></main>"), "{out}");
+        assert!(
+            out.contains("<main data-kd=\"0\"><p data-kd=\"1\">x</p></main>"),
+            "{out}"
+        );
         assert!(!out.contains("kd:"), "{out}");
         let table = out.split("__krate_dev_components\">").nth(1).unwrap();
         let json = table.split("</script>").next().unwrap();
