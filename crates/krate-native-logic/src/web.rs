@@ -1042,29 +1042,6 @@ pub static PARTS: &[Part] = &[
         body: rect,
     },
     Part {
-        name: "web_animations",
-        triggers: &[
-            "animate", "getAnimations", "Animation", "KeyframeEffect", "DocumentTimeline",
-            "timeline",
-        ],
-        needs: &["web_exception"],
-        late: &[
-            "Animation",
-            "AnimationEffect",
-            "AnimationPlaybackEvent",
-            "AnimationTimeline",
-            "CSSAnimation",
-            "CSSTransition",
-            "DocumentTimeline",
-            "KeyframeEffect",
-            "Element.animate",
-            "Element.getAnimations",
-            "Document.getAnimations",
-            "Document.timeline",
-        ],
-        body: animations,
-    },
-    Part {
         name: "web_clone",
         triggers: &["structuredClone"],
         needs: &["web_exception"],
@@ -1504,6 +1481,31 @@ pub static PARTS: &[Part] = &[
         ],
         late: &[],
         body: elements,
+    },
+    // Last: its members have the names of those of media and streams, which
+    // `provides.txt` gives to the parts before it.
+    Part {
+        name: "web_animations",
+        triggers: &[
+            "animate", "getAnimations", "Animation", "KeyframeEffect", "DocumentTimeline",
+            "timeline",
+        ],
+        needs: &["web_exception"],
+        late: &[
+            "Animation",
+            "AnimationEffect",
+            "AnimationPlaybackEvent",
+            "AnimationTimeline",
+            "CSSAnimation",
+            "CSSTransition",
+            "DocumentTimeline",
+            "KeyframeEffect",
+            "Element.animate",
+            "Element.getAnimations",
+            "Document.getAnimations",
+            "Document.timeline",
+        ],
+        body: animations,
     },
 ];
 

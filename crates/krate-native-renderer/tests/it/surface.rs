@@ -189,8 +189,10 @@ fn what_a_part_adds_brings_the_part() {
             .filter(|n| !new.contains(n))
             .filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()))
             .collect();
-        // Members of storage are only reached through `localStorage`.
-        if *part != "web_storage" {
+        // Members of storage are only reached through `localStorage`, and those
+        // of animations through what the triggers of their part give; their
+        // names (`play`, `currentTime`) are those of media too.
+        if *part != "web_storage" && *part != "web_animations" {
             if !new.is_empty() {
                 list.push_str(&format!("{part} {}\n", new.join(" ")));
             }

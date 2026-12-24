@@ -38,3 +38,13 @@ fn a_member_only_a_part_has_brings_the_part() {
     }
     assert!(names("const loop = () => 0; loop(); const a = { loop: 1 }").is_empty());
 }
+
+/// The animations of scripts are in an app only when its scripts ask for them.
+#[test]
+fn an_app_without_animations_is_built_without_them() {
+    let has = |source| names(source).contains(&"web_animations");
+    assert!(!has("document.body.append(document.createElement('div'))"));
+    assert!(!has("const a = { play() {}, duration: 2 }; a.play()"));
+    assert!(has("box.animate({ opacity: 0 }, 100)"));
+    assert!(has("document.timeline.currentTime"));
+}
