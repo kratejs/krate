@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use style::animation::{Animation, AnimationState, KeyframesIterationState};
+use style::animation::{
+    Animation, AnimationSetKey, AnimationState, KeyframesIterationState,
+};
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::context::{CascadeInputs, StyleContext, ThreadLocalStyleContext};
 use style::properties::animated_properties::{AnimationValue, AnimationValueMap};
@@ -357,6 +359,9 @@ pub struct ScriptAnimations {
     effects: BTreeMap<u64, Effect>,
     /// Elements whose block has to be made again.
     stale: BTreeSet<NodeId>,
+    /// What the animations of sheets gave the animated elements, which those
+    /// of scripts go over.
+    sheets: BTreeMap<NodeId, AnimationValueMap>,
     /// The clock of the animations, in seconds, and the time of the timeline
     /// of scripts when it was zero, in milliseconds.
     clock: f64,
@@ -503,6 +508,19 @@ impl BaseDocument {
         }
         style::thread_state::exit(ThreadState::LAYOUT);
 
+        let nodes: BTreeSet<NodeId> = all.effects.values().map(|e| e.node).collect();
+        all.sheets.retain(|node, _| nodes.contains(node));
+        for node in nodes {
+            let found = self.sheet_values(node, seconds);
+            if all.sheets.get(&node) != found.as_ref() {
+                match found {
+                    Some(found) => all.sheets.insert(node, found),
+                    None => all.sheets.remove(&node),
+                };
+                all.stale.insert(node);
+            }
+        }
+
         let mut changed = false;
         for node_id in std::mem::take(&mut all.stale) {
             let mut values = AnimationValueMap::default();
@@ -511,7 +529,8 @@ impl BaseDocument {
                     continue;
                 }
                 effect.applied = effect.sample(now);
-                apply(effect, &mut values);
+                let under = all.sheets.get(&node_id);
+                apply_at(effect, effect.applied, under, &mut values);
             }
             let block = (!values.is_empty()).then(|| {
                 let block = PropertyDeclarationBlock::from_animation_value_map(&values);
@@ -537,6 +556,17 @@ impl BaseDocument {
         }
         self.script_animations = all;
         changed
+    }
+
+    /// What the CSS animations of an element give it at a time.
+    fn sheet_values(&self, node: NodeId, seconds: f64) -> Option<AnimationValueMap> {
+        let sets = self.animations.sets.read();
+        if sets.is_empty() {
+            return None;
+        }
+        let opaque = style::dom::TNode::opaque(&crate::stylo::BlitzNode(self.get_node(node)?));
+        sets.get(&AnimationSetKey::new_for_non_pseudo(opaque))?
+            .get_value_map_for_active_animations(seconds)
     }
 
     /// Resolves the keyframes of an effect against the style its element has.
@@ -667,7 +697,8 @@ impl BaseDocument {
         let mut values = AnimationValueMap::default();
         for (_, effect) in all.effects.range(..=id).filter(|e| e.1.node == node) {
             if effect.resolved.is_some() {
-                apply_at(effect, effect.sample(now), &mut values);
+                let under = all.sheets.get(&node);
+                apply_at(effect, effect.sample(now), under, &mut values);
             }
         }
         // Of this effect's properties; one that is not in effect leaves what is
@@ -851,12 +882,13 @@ fn change_animation(a: &mut Animation, now: f64, action: CssAction) {
     }
 }
 
-fn apply(effect: &Effect, values: &mut AnimationValueMap) {
-    apply_at(effect, effect.applied, values);
-}
-
 /// Puts what an effect gives at a sample over `values`.
-fn apply_at(effect: &Effect, sample: Option<Sample>, values: &mut AnimationValueMap) {
+fn apply_at(
+    effect: &Effect,
+    sample: Option<Sample>,
+    sheets: Option<&AnimationValueMap>,
+    values: &mut AnimationValueMap,
+) {
     let (Some(sample), Some(resolved)) = (sample, &effect.resolved) else {
         return;
     };
@@ -886,7 +918,10 @@ fn apply_at(effect: &Effect, sample: Option<Sample>, values: &mut AnimationValue
             frames.iter().rposition(|f| f.0 <= p).unwrap_or(0)
         };
         let (a, b) = (&frames[from], &frames[from + 1]);
-        let under = values.get(property).unwrap_or(base);
+        let under = values
+            .get(property)
+            .or_else(|| sheets?.get(property))
+            .unwrap_or(base);
         let composited = |frame: &(f64, &Easing, Composite, Option<&AnimationValue>)| {
             let Some(value) = frame.3 else {
                 return under.clone();

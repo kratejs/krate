@@ -135,6 +135,22 @@ fn the_engine_says_what_compiled_pages_say() {
     assert_eq!(said.join("\n"), want.trim_end());
 }
 
+#[test]
+fn a_script_adds_to_the_animation_of_a_sheet() {
+    let mut page = open_page("waapi-over", PAGE);
+    ok(&mut page, "advance 20");
+    eval(
+        &mut page,
+        "window.x = css.animate({ width: ['10px', '20px'] }, { duration: 1000, composite: 'add' });
+         for (const a of css.getAnimations()) { a.pause(); a.currentTime = 100; } 0",
+    );
+    ok(&mut page, "advance 40");
+    assert_eq!(eval(&mut page, "style(css, 'width')"), "31px");
+    eval(&mut page, "css.getAnimations()[0].currentTime = 500; 0");
+    ok(&mut page, "advance 40");
+    assert_eq!(eval(&mut page, "style(css, 'width')"), "71px");
+}
+
 /// A page that asks for none has none of them made.
 #[test]
 fn they_are_made_when_first_asked_for() {
