@@ -226,6 +226,89 @@ fn a_page_that_reads_what_compiled_pages_lack_is_not_compiled() {
     assert!(why[0].starts_with("a.js:1:35 reads `webkitThing`"), "{why:?}");
 }
 
+/// The runtime of Krate is in every page: a line in `lacks.txt` that says no to
+/// it would take all pages of all apps to the engine. The page is one the
+/// bundler wrote (`tests/fixtures/built`).
+#[test]
+fn a_page_with_the_runtime_of_krate_is_compiled() {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/built");
+    let p = plan(&built, &krate_native_logic::plan::platform()).unwrap();
+    let page = &p.pages["index.html"];
+    assert_eq!(page.runs, Runs::Compiled);
+    assert_eq!(page.reaches.len(), 4, "{:?}", page.reaches);
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+}
+
+/// The same of the runtime as it is now, before any bundler.
+#[test]
+fn the_runtime_of_krate_reads_nothing_compiled_pages_lack() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/runtime/src");
+    let mut scripts = Vec::new();
+    for file in std::fs::read_dir(src).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        // The overlay with the errors of a build is never in a built page.
+        let left_out = name.contains(".test.") || name == "dev-overlay.ts";
+        if name.ends_with(".ts") && !left_out {
+            scripts.push((name, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+    assert!(scripts.iter().any(|s| s.0 == "dom.ts"));
+    let scripts: Vec<_> = scripts.iter().map(|s| (&*s.0, &*s.1, true)).collect();
+    let found = krate_native_logic::lacks::check(&scripts, &krate_native_logic::lacks::table());
+    assert!(found.stays.is_empty(), "{:#?}", found.stays);
+}
+
+/// A script that asks for a global first runs without it, as the runtime of
+/// Krate does with custom elements.
+#[test]
+fn asking_for_a_global_keeps_no_page_on_the_engine() {
+    let engine = |source: &str| {
+        let root = site("asks", &[("index.html", r#"<script src="/a.js"></script>"#), ("a.js", source)]);
+        let platform = PLATFORM.iter().copied().collect::<BTreeSet<_>>();
+        let p = plan(&root.join("dist"), &platform).unwrap();
+        matches!(p.pages["index.html"].runs, Runs::Engine(_))
+    };
+    for fine in [
+        "const reg = typeof customElements !== 'undefined' ? customElements : null;",
+        "let i = typeof customElements<`u`?customElements:null; i && i.get('a-b');",
+        "typeof customElements > 'u' || customElements.get('a-b');",
+        "'u' > typeof customElements && customElements.get('a-b');",
+        "if (typeof customElements === 'undefined') { console.log(1); } else { customElements.get('a-b'); }",
+        "if (1 && !(typeof customElements === 'undefined')) customElements.get('a-b');",
+        "console.log(typeof customElements);",
+        "'customElements' in window && customElements.get('a-b');",
+        "if (!('customElements' in globalThis)) { console.log(1); } else customElements.get('a-b');",
+        "window.customElements?.get('a-b');",
+        "window.customElements?.get('a-b').observedAttributes.map((x) => x);",
+        "window['customElements']?.get('a-b');",
+        "globalThis.customElements && globalThis.customElements.get('a-b');",
+        "self.customElements ? customElements.get('a-b') : 0;",
+        "const c = window.customElements || null; const d = window.customElements ?? 1;",
+        "if (window.customElements !== undefined && 1) customElements.get('a-b');",
+        "window.customElements == null || customElements.get('a-b');",
+        "if (typeof window.customElements == 'object') customElements.get('a-b');",
+        "if (!window.customElements) console.log(1);",
+    ] {
+        assert!(!engine(fine), "{fine}");
+    }
+    for not in [
+        "customElements.get('a-b');",
+        "typeof customElements === 'undefined' ? customElements : null;",
+        "typeof customElements !== 'undefined' ? 1 : customElements;",
+        "typeof Map !== 'undefined' && customElements.get('a-b');",
+        "typeof customElements !== 'undefined' && 1; customElements.get('a-b');",
+        "(typeof customElements !== 'undefined' || 1) && customElements.get('a-b');",
+        "window.customElements.get('a-b');",
+        "const c = window.customElements;",
+        "'customElements' in window || customElements.get('a-b');",
+        "document.body.customElements?.get('a-b'); customElements.get('a-b');",
+        "globalThis.Map && customElements.get('a-b');",
+    ] {
+        assert!(engine(not), "{not}");
+    }
+}
+
 #[test]
 fn shadow_roots_and_custom_elements_stay_on_the_engine() {
     let root = site(

@@ -22,6 +22,14 @@ pub fn table() -> BTreeSet<(&'static str, &'static str)> {
     LIST.lines().filter_map(entry).collect()
 }
 
+/// What a global is compared with.
+enum Compared {
+    Nothing,
+    Kind,
+    /// "u", which "undefined" comes behind and every other kind before.
+    Short,
+}
+
 /// A read of a property.
 #[derive(Debug)]
 struct Read {
@@ -29,6 +37,8 @@ struct Read {
     /// The interfaces of the receiver, when the text says what it is.
     of: Option<&'static [&'static str]>,
     at: u32,
+    /// Globals the script asked for before: it only runs where they are.
+    behind: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +59,8 @@ pub struct Found {
 
 struct Walk<'s, 'a> {
     out: Reads,
+    /// The globals that are there where the walk is, as the script asked.
+    behind: Vec<String>,
     semantic: &'s Semantic<'a>,
 }
 
@@ -100,7 +112,133 @@ impl<'a> Walk<'_, 'a> {
     fn read(&mut self, name: &str, object: &Expression<'a>, at: u32) {
         let of = self.receiver(object);
         let name = name.to_string();
-        self.out.reads.push(Read { name, of, at });
+        let behind = self.behind.clone();
+        self.out.reads.push(Read {
+            name,
+            of,
+            at,
+            behind,
+        });
+    }
+
+    /// The global that `window.X` or `window["X"]` reads.
+    fn of_window(&self, e: &Expression<'a>) -> Option<String> {
+        let (object, name) = match e.get_inner_expression() {
+            Expression::StaticMemberExpression(m) => (&m.object, m.property.name.as_str()),
+            Expression::ComputedMemberExpression(m) => match &m.expression {
+                Expression::StringLiteral(s) => (&m.object, s.value.as_str()?),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (self.receiver(object) == Some(WINDOW)).then(|| name.to_string())
+    }
+
+    /// The global that is asked for when the expression is a condition, a part
+    /// of a comparison with nothing or with a kind, or in front of `?.`.
+    fn global(&self, e: &Expression<'a>) -> Option<String> {
+        match e.get_inner_expression() {
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::Typeof => {
+                match u.argument.get_inner_expression() {
+                    Expression::Identifier(id) if self.is_global(id) => Some(id.name.to_string()),
+                    e => self.of_window(e),
+                }
+            }
+            Expression::BinaryExpression(b) if b.operator.is_in() => match &b.left {
+                Expression::StringLiteral(s) if self.receiver(&b.right) == Some(WINDOW) => {
+                    s.value.as_str().map(str::to_string)
+                }
+                _ => None,
+            },
+            e => self.of_window(e),
+        }
+    }
+
+    /// The globals that are there when `test` is `yes`.
+    fn asked(&self, test: &Expression<'a>, yes: bool, out: &mut Vec<String>) {
+        use {BinaryOperator as B, LogicalOperator as L};
+        match test.get_inner_expression() {
+            Expression::LogicalExpression(l) if l.operator == if yes { L::And } else { L::Or } => {
+                self.asked(&l.left, yes, out);
+                self.asked(&l.right, yes, out);
+            }
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                self.asked(&u.argument, !yes, out);
+            }
+            Expression::BinaryExpression(b) if !b.operator.is_in() => {
+                let (name, with) = match (self.global(&b.left), self.global(&b.right)) {
+                    (Some(n), _) => (n, &b.right),
+                    (_, Some(n)) => (n, &b.left),
+                    _ => return,
+                };
+                // `"u" > typeof X` is the same the other way round.
+                let turned = std::ptr::eq(with, &b.left);
+                let operator = match b.operator {
+                    B::LessThan if turned => B::GreaterThan,
+                    B::GreaterThan if turned => B::LessThan,
+                    op => op,
+                };
+                let there = match (operator, self.compared(with)) {
+                    (B::Inequality | B::StrictInequality, Some(Compared::Nothing)) => yes,
+                    (B::Equality | B::StrictEquality, Some(Compared::Nothing)) => !yes,
+                    (B::Equality | B::StrictEquality, Some(Compared::Kind)) => yes,
+                    // `typeof X < "u"`, as minifiers write it.
+                    (B::LessThan, Some(Compared::Short)) => yes,
+                    (B::GreaterThan, Some(Compared::Short)) => !yes,
+                    _ => false,
+                };
+                if there {
+                    out.push(name);
+                }
+            }
+            e if yes => out.extend(self.global(e)),
+            _ => {}
+        }
+    }
+
+    fn compared(&self, with: &Expression<'a>) -> Option<Compared> {
+        let text = match with.get_inner_expression() {
+            Expression::NullLiteral(_) => return Some(Compared::Nothing),
+            Expression::Identifier(id) if id.name == "undefined" => return Some(Compared::Nothing),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::Void => {
+                return Some(Compared::Nothing);
+            }
+            Expression::StringLiteral(s) => s.value.as_str()?,
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                t.quasis.first()?.value.raw.as_str()
+            }
+            _ => return None,
+        };
+        Some(match text {
+            "undefined" => Compared::Nothing,
+            "u" => Compared::Short,
+            _ => Compared::Kind,
+        })
+    }
+
+    fn is_global(&self, id: &IdentifierReference<'a>) -> bool {
+        let reference = self.semantic.scoping().get_reference(id.reference_id());
+        reference.symbol_id().is_none()
+    }
+
+    /// Walks what only runs when `test` is `yes`.
+    fn where_asked(&mut self, test: &Expression<'a>, yes: bool, f: impl FnOnce(&mut Self)) {
+        let mut names = Vec::new();
+        self.asked(test, yes, &mut names);
+        self.where_there(names, f);
+    }
+
+    /// A condition, or a part of one. A read of a global in it is a question.
+    fn test(&mut self, e: &Expression<'a>) {
+        let names: Vec<_> = self.of_window(e).into_iter().collect();
+        self.where_there(names, |w| w.visit_expression(e));
+    }
+
+    fn where_there(&mut self, mut names: Vec<String>, f: impl FnOnce(&mut Self)) {
+        let before = self.behind.len();
+        self.behind.append(&mut names);
+        f(self);
+        self.behind.truncate(before);
     }
 
     fn key(&mut self, key: &PropertyKey<'a>) {
@@ -128,7 +266,14 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
     }
 
     fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+        // `window.X !== undefined` asks, and `"X" in window`.
+        for (side, with) in [(&e.left, &e.right), (&e.right, &e.left)] {
+            if self.of_window(side).is_some() && self.compared(with).is_some() {
+                return self.test(side);
+            }
+        }
         if e.operator.is_in()
+            && self.receiver(&e.right) != Some(WINDOW)
             && let Expression::StringLiteral(s) = &e.left
             && let Some(name) = s.value.as_str()
         {
@@ -137,9 +282,61 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         walk::walk_binary_expression(self, e);
     }
 
+    fn visit_conditional_expression(&mut self, c: &ConditionalExpression<'a>) {
+        self.test(&c.test);
+        self.where_asked(&c.test, true, |w| w.visit_expression(&c.consequent));
+        self.where_asked(&c.test, false, |w| w.visit_expression(&c.alternate));
+    }
+
+    fn visit_if_statement(&mut self, i: &IfStatement<'a>) {
+        self.test(&i.test);
+        self.where_asked(&i.test, true, |w| w.visit_statement(&i.consequent));
+        if let Some(e) = &i.alternate {
+            self.where_asked(&i.test, false, |w| w.visit_statement(e));
+        }
+    }
+
+    fn visit_logical_expression(&mut self, l: &LogicalExpression<'a>) {
+        self.test(&l.left);
+        match l.operator {
+            LogicalOperator::Coalesce => self.visit_expression(&l.right),
+            op => {
+                let yes = op == LogicalOperator::And;
+                self.where_asked(&l.left, yes, |w| w.visit_expression(&l.right));
+            }
+        }
+    }
+
+    fn visit_unary_expression(&mut self, u: &UnaryExpression<'a>) {
+        // Whoever asks whether a global is there does without it.
+        match (u.operator, &u.argument) {
+            (UnaryOperator::Typeof, Expression::Identifier(id)) if self.is_global(id) => {}
+            (UnaryOperator::Typeof | UnaryOperator::LogicalNot, e) => self.test(e),
+            _ => walk::walk_unary_expression(self, u),
+        }
+    }
+
+    fn visit_chain_expression(&mut self, c: &ChainExpression<'a>) {
+        // Behind `window.X?.` nothing runs without it.
+        let mut names = Vec::new();
+        let mut at = match &c.expression {
+            ChainElement::CallExpression(e) => Some((&e.callee, e.optional)),
+            e => e.as_member_expression().map(|m| (m.object(), m.optional())),
+        };
+        while let Some((e, optional)) = at {
+            if optional {
+                names.extend(self.of_window(e));
+            }
+            at = match e {
+                Expression::CallExpression(e) => Some((&e.callee, e.optional)),
+                e => e.as_member_expression().map(|m| (m.object(), m.optional())),
+            };
+        }
+        self.where_there(names, |w| walk::walk_chain_expression(w, c));
+    }
+
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        let reference = self.semantic.scoping().get_reference(id.reference_id());
-        if reference.symbol_id().is_none() {
+        if self.is_global(id) {
             // A global is a member of the window.
             let name = id.name.to_string();
             let of = Some(WINDOW);
@@ -147,6 +344,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 name,
                 of,
                 at: id.span().start,
+                behind: self.behind.clone(),
             });
         }
     }
@@ -175,15 +373,22 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         walk::walk_method_definition(self, m);
     }
 
+    // A type is no read.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+    fn visit_ts_class_implements(&mut self, _: &TSClassImplements<'a>) {}
+
     fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
         self.key(&p.key);
         walk::walk_property_definition(self, p);
     }
 }
 
-fn reads(source: &str, module: bool) -> Reads {
+fn reads(name: &str, source: &str, module: bool) -> Reads {
     let allocator = Allocator::default();
-    let kind = if module {
+    let kind = if name.ends_with(".ts") {
+        SourceType::ts()
+    } else if module {
         SourceType::mjs()
     } else {
         SourceType::cjs()
@@ -192,6 +397,7 @@ fn reads(source: &str, module: bool) -> Reads {
     let built = SemanticBuilder::new().build(&parsed.program);
     let mut walk = Walk {
         out: Reads::default(),
+        behind: Vec::new(),
         semantic: &built.semantic,
     };
     walk.visit_program(&parsed.program);
@@ -217,12 +423,20 @@ pub fn check(scripts: &[(&str, &str, bool)], table: &BTreeSet<(&str, &str)>) -> 
     if table.is_empty() {
         return found;
     }
-    let all: Vec<_> = scripts.iter().map(|s| (s, reads(s.1, s.2))).collect();
+    let all: Vec<_> = scripts.iter().map(|s| (s, reads(s.0, s.1, s.2))).collect();
     let own: BTreeSet<&String> = all.iter().flat_map(|(_, r)| &r.own).collect();
     let mut seen = BTreeSet::new();
     for ((script, source, _), r) in &all {
         for read in &r.reads {
             let name = read.name.as_str();
+            // This does not run where compiled pages run.
+            if read
+                .behind
+                .iter()
+                .any(|b| table.contains(&("window", b.as_str())))
+            {
+                continue;
+            }
             let lacking = table.iter().filter(|(_, member)| *member == name);
             let interfaces: Vec<&str> = match read.of {
                 Some(of) => lacking.map(|l| l.0).filter(|c| of.contains(c)).collect(),
