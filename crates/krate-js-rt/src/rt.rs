@@ -441,8 +441,14 @@ pub struct Ctx<'g> {
 }
 
 /// What a task may use of the stack of its thread at most, which is 1 MiB for
-/// the main thread on Windows and 2 MiB or more elsewhere.
-const STACK: usize = if cfg!(windows) { 600 } else { 1536 } * 1024;
+/// the main thread on Windows and 2 MiB or more elsewhere. Without optimization
+/// the same code takes several times as much, and gets as much as the thread
+/// has: `stack_floor` keeps the end of it free.
+const STACK: usize = match () {
+    _ if cfg!(windows) => 600 * 1024,
+    _ if cfg!(debug_assertions) => 7 * 1024 * 1024,
+    _ => 1536 * 1024,
+};
 
 impl<'g> Ctx<'g> {
     pub(crate) fn empty() -> Self {
