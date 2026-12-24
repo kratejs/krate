@@ -183,6 +183,11 @@ impl Drop for PooledRayon {
 fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     let pooled = PooledRayon::checkout(threads)?;
     let slot = pooled.slot.as_ref().expect("pool");
+    if rayon::current_thread_index().is_none() {
+        let run = || slot.pool.install(|| slot.rt.block_on(generate(req)));
+        return std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]));
+    }
     // A plain thread, not a worker of any pool: it blocks on the
     // dedicated pool without stealing the caller's pool's jobs.
     std::thread::scope(|s| {

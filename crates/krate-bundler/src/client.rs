@@ -524,6 +524,9 @@ pub struct ClientCompiler {
     /// exports, by path, and whether its imports can lead to one.
     live_exports: Mutex<BTreeMap<String, Arc<BTreeMap<String, client::Live>>>>,
     leads_to_live: Mutex<BTreeMap<String, bool>>,
+    /// What [`Self::compiles`] says of a path: every import of a module asks,
+    /// and the answer takes the package.json files above it.
+    compiles: std::sync::RwLock<rustc_hash::FxHashMap<String, bool>>,
     /// The exports that are shown not to change (see `crate::inert`).
     pub(crate) inert: crate::inert::Found,
     /// The custom hooks each module compiled here exports, by path.
@@ -607,6 +610,7 @@ impl ClientCompiler {
             reactive_exports: Default::default(),
             live_exports: Default::default(),
             leads_to_live: Default::default(),
+            compiles: Default::default(),
             inert: Default::default(),
             hook_exports: Default::default(),
             renderer_exports: Default::default(),
@@ -1053,6 +1057,16 @@ impl ClientCompiler {
     /// alias (`@/cart`, `#cart`, `lib/cart`) can name a project file, and a
     /// package name can be a link to a workspace package.
     pub(crate) fn compiles(&self, path: &str) -> bool {
+        if let Some(known) = self.compiles.read().expect("compiles").get(path) {
+            return *known;
+        }
+        let compiles = self.is_compiled(path);
+        let mut all = self.compiles.write().expect("compiles");
+        all.insert(path.to_owned(), compiles);
+        compiles
+    }
+
+    fn is_compiled(&self, path: &str) -> bool {
         let linked = in_node_modules(path)
             .then(|| krate_diag::paths::canonicalize(path).ok())
             .flatten();

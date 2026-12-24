@@ -7,6 +7,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Changed
+
+- `krate dev` builds a page faster after an edit: it bundles and renders again only what the edit changed.
+
 ### Fixed
 
 - `krate dev` writes source locations again (`devServer.sourceLocations`, `KRATE_DEV_SOURCE_LOCATIONS=1`): the 0.7

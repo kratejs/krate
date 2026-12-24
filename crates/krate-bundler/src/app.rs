@@ -1028,7 +1028,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 alloc = Allocator::default();
             }
         };
-        rayon::broadcast(|_| work());
+        // One page takes one worker. The others would only be woken to find
+        // nothing, and waited for, which takes long on a busy machine.
+        if window.len() == 1 {
+            work();
+        } else {
+            rayon::broadcast(|_| work());
+        }
         let (mut part, hit_flags): (Vec<CompiledPage>, Vec<bool>) = slots
             .into_iter()
             .map(|slot| {
@@ -1160,7 +1166,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let (built, client, island_out, client_only_islands, server_bundles, server_routes) =
         std::thread::scope(|scope| {
             let t_srv = Instant::now();
-            let srv_bundles_handle = scope.spawn(|| {
+            // A page without server code needs no threads, which would only
+            // be started and waited for.
+            let per_request = compiled.iter().any(|c| c.request_time);
+            let srv_bundles_handle = Side::start(scope, cfg.server_bundles && per_request, || {
                 if cfg.server_bundles {
                     let _doing = krate_diag::progress::phase("server code", None);
                     crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
@@ -1168,7 +1177,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     Ok(Default::default())
                 }
             });
-            let srv_routes_handle = scope.spawn(|| {
+            let routes = &cfg.server_routes;
+            let has_routes =
+                cfg.actions.is_some() || !routes.api.is_empty() || routes.middleware.is_some();
+            let srv_routes_handle = Side::start(scope, has_routes, || {
                 let _doing = (!cfg.server_routes.api.is_empty())
                     .then(|| krate_diag::progress::phase("API routes", None));
                 crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)
@@ -1215,8 +1227,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let ssr = if cfg.island_ssr {
                 let _doing = (!users.is_empty())
                     .then(|| krate_diag::progress::phase("island rendering", None));
+                let any_react = users
+                    .iter()
+                    .any(|c| c.islands.iter().any(|u| u.island.tier == Tier::React));
                 let (preact, react) = std::thread::scope(|s| {
-                    let react = s.spawn(|| {
+                    let react = Side::start(s, any_react, || {
                         crate::react_ssr::render_react_islands(
                             cfg, &compiled, bundler, &tiers, &compiler,
                         )
@@ -1734,6 +1749,34 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         cache_hits,
         cache_misses,
     })
+}
+
+/// Work beside the calling thread's: on a thread of its own, or done at once
+/// when there is little of it.
+enum Side<'s, T> {
+    Done(T),
+    Running(std::thread::ScopedJoinHandle<'s, T>),
+}
+
+impl<'s, T: Send + 's> Side<'s, T> {
+    fn start<'e>(
+        scope: &'s std::thread::Scope<'s, 'e>,
+        apart: bool,
+        work: impl FnOnce() -> T + Send + 's,
+    ) -> Self {
+        if apart {
+            Side::Running(scope.spawn(work))
+        } else {
+            Side::Done(work())
+        }
+    }
+
+    fn join(self) -> std::thread::Result<T> {
+        match self {
+            Side::Done(out) => Ok(out),
+            Side::Running(handle) => handle.join(),
+        }
+    }
 }
 
 /// The API routes and middleware alone, into `cfg.out_dir` (the dev
@@ -3059,60 +3102,64 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
     let mut frontier: Vec<String> = start.to_vec();
     let mut seen: BTreeSet<String> = start.iter().cloned().collect();
     while !frontier.is_empty() {
-        let discovered: Vec<String> = frontier
-            .par_iter()
-            .flat_map_iter(|path| {
-                let mut found = Vec::new();
-                let info = if let Some(cached) = compiler.cached_module_info(path) {
-                    cached
-                } else {
-                    let Ok(source) = compiler.read(path) else {
-                        return found;
-                    };
-                    let parsed = krate_frontend::with_allocator(|alloc| {
-                        let st = oxc_span::SourceType::from_path(path)
-                            .unwrap_or_else(|_| oxc_span::SourceType::tsx());
-                        let ret = oxc_parser::Parser::new(alloc, &source, st).parse();
-                        if ret.diagnostics.has_errors() {
-                            return None;
-                        }
-                        Some(compiler.module_info(&ret.program, &source, path))
-                    });
-                    let Some(info) = parsed else {
-                        return found;
-                    };
-                    info
+        let imports_of = |path: &String| {
+            let mut found = Vec::new();
+            let info = if let Some(cached) = compiler.cached_module_info(path) {
+                cached
+            } else {
+                let Ok(source) = compiler.read(path) else {
+                    return found;
                 };
-                for r in &info.imports {
-                    if r.type_only
-                        || krate_renderer::client::is_api_source(&r.specifier)
-                            && !crate::client::is_krate_source_package(crate::client::package_name(
-                                &r.specifier,
-                            ))
-                    {
-                        continue;
+                let parsed = krate_frontend::with_allocator(|alloc| {
+                    let st = oxc_span::SourceType::from_path(path)
+                        .unwrap_or_else(|_| oxc_span::SourceType::tsx());
+                    let ret = oxc_parser::Parser::new(alloc, &source, st).parse();
+                    if ret.diagnostics.has_errors() {
+                        return None;
                     }
-                    let Some(target) = tiers.resolve(path, &r.specifier) else {
-                        continue;
-                    };
-                    let real = krate_diag::paths::canonicalize(&target)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or(target);
-                    if (in_node_modules(&real)
-                        && !crate::client::is_krate_package_source(tiers, &real))
-                        || !crate::tiers::is_script(&real)
-                        || real.ends_with(".d.ts")
-                        || Path::new(&real)
-                            .components()
-                            .any(|c| c.as_os_str() == "dist")
-                    {
-                        continue;
-                    }
-                    found.push(real);
+                    Some(compiler.module_info(&ret.program, &source, path))
+                });
+                let Some(info) = parsed else {
+                    return found;
+                };
+                info
+            };
+            for r in &info.imports {
+                if r.type_only
+                    || krate_renderer::client::is_api_source(&r.specifier)
+                        && !crate::client::is_krate_source_package(crate::client::package_name(
+                            &r.specifier,
+                        ))
+                {
+                    continue;
                 }
-                found
-            })
-            .collect();
+                let Some(target) = tiers.resolve(path, &r.specifier) else {
+                    continue;
+                };
+                let real = krate_diag::paths::canonicalize(&target)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(target);
+                if (in_node_modules(&real) && !crate::client::is_krate_package_source(tiers, &real))
+                    || !crate::tiers::is_script(&real)
+                    || real.ends_with(".d.ts")
+                    || Path::new(&real)
+                        .components()
+                        .any(|c| c.as_os_str() == "dist")
+                {
+                    continue;
+                }
+                found.push(real);
+            }
+            found
+        };
+        // A page's own modules were read by then: what is left of them is
+        // not worth waking the pool for.
+        let read = |p: &String| compiler.cached_module_info(p).is_some();
+        let discovered: Vec<String> = if frontier.len() <= 64 && frontier.iter().all(read) {
+            frontier.iter().flat_map(imports_of).collect()
+        } else {
+            frontier.par_iter().flat_map_iter(imports_of).collect()
+        };
         let mut next: Vec<String> = Vec::new();
         for real in discovered {
             if seen.insert(real.clone()) {

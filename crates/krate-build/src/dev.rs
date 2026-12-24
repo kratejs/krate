@@ -1700,8 +1700,7 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
     }
     let mut files = Vec::new();
     walk(from, &mut files)?;
-    use rayon::prelude::*;
-    files.par_iter().try_for_each(|f| -> std::io::Result<()> {
+    let move_file = |f: &PathBuf| -> std::io::Result<()> {
         let rel = f.strip_prefix(from).expect("staged file");
         let rel_s = rel.to_string_lossy().replace('\\', "/");
         let dest = to.join(rel);
@@ -1717,7 +1716,13 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
             std::fs::write(f, html)?;
         }
         rename_retrying(f, &dest)
-    })
+    };
+    // The few files of one page take less time than waking the pool.
+    if files.len() <= 8 {
+        return files.iter().try_for_each(move_file);
+    }
+    use rayon::prelude::*;
+    files.par_iter().try_for_each(move_file)
 }
 
 /// Removes the `index.md` files below `rel` that are not in `keep`.
