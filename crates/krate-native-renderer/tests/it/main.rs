@@ -9,6 +9,8 @@ mod logic;
 mod menus;
 mod pages;
 mod paper;
+// Compares with the script engine.
+#[cfg(feature = "script")]
 mod surface;
 mod system;
 mod taskbar;
