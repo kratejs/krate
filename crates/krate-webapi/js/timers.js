@@ -14,13 +14,14 @@
     close() { clearTimer(this); return this; }
     [Symbol.toPrimitive]() { return this._id; }
   }
+  // K.frame and K.within are there where a host has an async context.
   function addTimer(fn, ms, args, repeat) {
     if (typeof fn !== 'function') throw new TypeError('The "callback" argument must be of type function');
     ms = Number(ms);
     if (!(ms >= 1)) ms = 1;
     if (ms > 2147483647) ms = 1;
     var t = new Timeout(++timerSeq);
-    timers.push({ id: t._id, at: Date.now() + ms, fn: fn, args: args, repeat: repeat ? ms : 0, order: t._id });
+    timers.push({ id: t._id, at: Date.now() + ms, fn: fn, args: args, repeat: repeat ? ms : 0, order: t._id, frame: K.frame ? K.frame() : undefined });
     return t;
   }
   function clearTimer(h) {
@@ -67,7 +68,7 @@
       }
       if (t !== null) {
         if (t.repeat) { t.at = now + t.repeat; t.order = ++timerSeq; } else { timers.splice(idx, 1); }
-        try { t.fn.apply(G, t.args); } catch (e) { try { console.error('Uncaught timer error: ' + (e && e.stack ? e.stack : String(e))); } catch (_) {} }
+        try { if (K.within) K.within(t.frame, t.fn, G, t.args); else t.fn.apply(G, t.args); } catch (e) { try { console.error('Uncaught timer error: ' + (e && e.stack ? e.stack : String(e))); } catch (_) {} }
       }
       return timers.length;
     },
