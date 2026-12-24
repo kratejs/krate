@@ -65,8 +65,9 @@ fn a_replaced_function_is_not_compiled() {
     let names = Names::parse(SIGNALS);
     let of = |n| compile_with(&parsed.program, &s, source, "m.js", &HashMap::new(), n).code;
     let (plain, direct) = (of(None), of(Some(&names)));
-    assert!(plain.contains("\"replaced\"") && plain.contains("direct: None"));
-    assert!(!direct.contains("\"replaced\"") && direct.contains("\"kept\""));
+    // The names of a module are one text.
+    assert!(plain.contains("replaced") && plain.contains("direct: None"));
+    assert!(!direct.contains("replaced") && direct.contains("kept"));
     assert!(direct.contains("direct::signals::create_effect("));
     assert!(direct.contains("(\"signal#pending\", 0)"));
     assert!(!direct.contains("unsafe"));

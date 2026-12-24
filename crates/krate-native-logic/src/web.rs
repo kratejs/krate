@@ -561,10 +561,8 @@ pub static PARTS: &[Part] = &[
             "NodeFilter",
             "TreeWalker",
             "NodeIterator",
-            "Range",
             "Document.createTreeWalker",
             "Document.createNodeIterator",
-            "Document.createRange",
         ],
         body: walker,
     },
@@ -692,6 +690,22 @@ pub static PARTS: &[Part] = &[
             "getTargetRanges",
         ],
         needs: &["web_exception", "web_rect"],
+        late: &[
+            "Range",
+            "StaticRange",
+            "Selection",
+            "getSelection",
+            "Document.createRange",
+            "Document.getSelection",
+            "Document.execCommand",
+            "Document.queryCommandSupported",
+            "Document.queryCommandEnabled",
+            "Document.queryCommandState",
+            "Document.queryCommandValue",
+            "Document.queryCommandIndeterm",
+            "Document.caretRangeFromPoint",
+            "Document.caretPositionFromPoint",
+        ],
         body: ranges,
     },
     Part {
@@ -723,6 +737,8 @@ pub static PARTS: &[Part] = &[
             "dragend",
         ],
         needs: &["web_ranges", "web_net"],
+        // It hears what the user does from the start.
+        late: &[],
         body: editing,
     },
     Part {
@@ -736,6 +752,8 @@ pub static PARTS: &[Part] = &[
             "togglePopover",
         ],
         needs: &["web_exception"],
+        // So does this one.
+        late: &[],
         body: popovers,
     },
     Part {
@@ -830,8 +848,10 @@ mod tests {
             let named = p.late.iter().copied().filter(|n| !n.contains('.'));
             assert_eq!(given, named.collect(), "{}", p.name);
             // Members it adds to classes that are not its own.
-            for class in ["Element", "Document", "Node", "HTMLElement"] {
-                let adds = format!("defineProperty({class}.prototype, '");
+            let direct = ["Element", "Document", "Node", "HTMLElement"]
+                .map(|class| (class, format!("defineProperty({class}.prototype, '")));
+            let methods = ("Document", "\nmethod('".to_string());
+            for (class, adds) in direct.into_iter().chain([methods]) {
                 for (i, _) in body.match_indices(&adds) {
                     let member = body[i + adds.len()..]
                         .split('\'')
