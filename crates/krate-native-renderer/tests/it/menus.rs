@@ -6,7 +6,7 @@ use krate_doc::{Button, MOD_ALT, MOD_CTRL};
 use krate_native_platform::clipboard::{Entry, TEXT};
 use krate_native_platform::dialog::{FileDialog, MessageDialog};
 use krate_native_platform::menu::{ContextMode, ContextOf, ContextPolicy, MenuItem};
-use krate_native_renderer::window::{SurfaceEvent, SurfaceKind};
+use krate_native_renderer::window::{SurfaceEvent, SurfaceKind, WindowEvent};
 
 use crate::paper::{Stage, play};
 
@@ -224,5 +224,38 @@ fn a_message_blocks_its_window_until_it_is_answered() {
             .expect("a dialog");
         s.turn();
         assert_eq!(rx.try_recv(), Ok(vec!["/somewhere".into()]));
+    });
+}
+
+#[test]
+fn a_title_shows_as_a_tooltip() {
+    let page = "<body style='margin:0'><div title='Ab <1>' style='height:50px'><b>x</b></div>\
+<div title='' style='height:50px'>y</div>";
+    play(&[("/", page)], |s| {
+        let (w, _) = s.open("/");
+        let over = |x: f64, y: f64| {
+            s.send(w, WindowEvent::Move { x, y, mods: 0 });
+        };
+        let tips = || {
+            let all = s.kit.shown();
+            all.iter().filter(|p| p.kind == SurfaceKind::Tip).count()
+        };
+        // The child has the title of its parent.
+        over(5.0, 10.0);
+        assert_eq!(tips(), 0, "not at once");
+        s.until("the tooltip", || tips() == 1);
+        // A press puts it away, and it stays away until something else is under
+        // the pointer.
+        s.click(w, (5.0, 10.0), Button::Main);
+        assert_eq!(tips(), 0);
+        over(6.0, 10.0);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        s.turn();
+        assert_eq!(tips(), 0);
+        over(5.0, 60.0);
+        over(5.0, 10.0);
+        s.until("the tooltip again", || tips() == 1);
+        over(5.0, 60.0);
+        assert_eq!(tips(), 0, "an empty title has none");
     });
 }

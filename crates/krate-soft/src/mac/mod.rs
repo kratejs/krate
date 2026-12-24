@@ -387,6 +387,10 @@ impl Toolkit for Kit {
         &[Feature::Share, Feature::Dock]
     }
 
+    fn reduced_motion(&self) -> bool {
+        mac::reduced_motion()
+    }
+
     fn appearance(&self) -> Result<Appearance> {
         Ok(mac::appearance())
     }

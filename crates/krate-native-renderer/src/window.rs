@@ -261,6 +261,8 @@ pub enum SurfaceKind {
     List,
     /// It belongs to a window that takes no input meanwhile.
     Dialog,
+    /// A tooltip: it takes neither the pointer nor the keyboard.
+    Tip,
 }
 
 /// What a window shows, bottom to top. The parts do not overlap.
@@ -268,6 +270,9 @@ pub struct Scene {
     /// The color where no part is, as `0x00RRGGBB`.
     pub empty: u32,
     pub parts: Vec<Part>,
+    /// The window shows what is behind it where nothing is painted. The pixels
+    /// then have premultiplied alpha, `0xAARRGGBB`.
+    pub clear: bool,
 }
 
 /// A document in a window.
@@ -331,6 +336,10 @@ pub trait Toolkit {
     }
     fn app_features(&self) -> &'static [Feature] {
         &[]
+    }
+    /// Whether the user asked the system for less motion.
+    fn reduced_motion(&self) -> bool {
+        reduced_motion_of_system()
     }
     fn appearance(&self) -> Result<Appearance> {
         Err(Error::Unsupported("the theme of the system".into()))
@@ -396,18 +405,27 @@ pub fn classic_scrollbars_of_system() -> bool {
     if std::env::var("GTK_OVERLAY_SCROLLING").is_ok_and(|v| v == "0") {
         return true;
     }
+    gtk_settings().is_some_and(|ini| gtk_off(&ini, "gtk-overlay-scrolling"))
+}
+
+/// Linux has the setting of GTK, as WebKitGTK follows it. Windows and macOS
+/// answer in their own toolkits.
+pub fn reduced_motion_of_system() -> bool {
+    !cfg!(any(windows, target_os = "macos"))
+        && gtk_settings().is_some_and(|ini| gtk_off(&ini, "gtk-enable-animations"))
+}
+
+fn gtk_settings() -> Option<String> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
-    config
-        .and_then(|dir| std::fs::read_to_string(dir.join("gtk-3.0/settings.ini")).ok())
-        .is_some_and(|ini| gtk_overlay_off(&ini))
+    config.and_then(|dir| std::fs::read_to_string(dir.join("gtk-3.0/settings.ini")).ok())
 }
 
-fn gtk_overlay_off(ini: &str) -> bool {
+fn gtk_off(ini: &str, name: &str) -> bool {
     ini.lines().any(|line| {
         line.split_once('=').is_some_and(|(key, value)| {
-            key.trim() == "gtk-overlay-scrolling" && matches!(value.trim(), "0" | "false")
+            key.trim() == name && matches!(value.trim(), "0" | "false")
         })
     })
 }
@@ -471,11 +489,19 @@ pub trait OsWindow {
     /// Where the content is on the screen.
     fn origin(&self) -> Option<(i32, i32)>;
     fn set_cursor(&self, icon: CursorIcon);
+    /// The tooltip of what the pointer is over, told as it moves. True when the
+    /// system shows it; otherwise the renderer draws one in a [`Toolkit::surface`].
+    fn tooltip(&self, _text: Option<&str>) -> bool {
+        false
+    }
     /// Whether keys go to a text field now, and where its caret is: x, y, width
     /// and height from the corner of the content. What only text needs, such as an
     /// input method, may be made ready at the first call; it works only while there
     /// is a caret, and puts its candidates there. Called when it changed.
     fn text_input(&self, caret: Option<[f64; 4]>);
+    /// The keyboard is in a field for a password of a window that is in front, or
+    /// is not any more: a system that can keeps other programs from reading keys.
+    fn secure_input(&self, _on: bool) {}
     /// A page came to rest after it was loaded, or the window after it showed many
     /// pictures: what was kept of the earlier ones can go.
     fn rest(&self) {}
@@ -533,4 +559,16 @@ pub trait Surface {
     fn grab(&self) -> bool;
     fn ungrab(&self);
     fn focus(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gtk_off;
+
+    #[test]
+    fn a_setting_of_gtk_that_is_off() {
+        let ini = "[Settings]\ngtk-enable-animations = 0\ngtk-overlay-scrolling=true\n";
+        assert!(gtk_off(ini, "gtk-enable-animations"));
+        assert!(!gtk_off(ini, "gtk-overlay-scrolling"));
+    }
 }

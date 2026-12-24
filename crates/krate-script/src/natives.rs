@@ -1935,6 +1935,8 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         }
     });
     def!("scheme", |s| if s.dark.get() { "dark" } else { "light" });
+    // Bit 1: less motion. Bit 2: more contrast.
+    def!("preferences", |_s| -> f64 { krate_doc::preference_bits() });
 
     // Inline style.
     def!("styleSet", |s, id: f64, name: String, value: String| {

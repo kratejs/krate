@@ -1045,6 +1045,9 @@ cover it.
 - Repro: `../krate-doc/tests/it/boxes.rs`, `incremental.rs`, `box_lists.rs`.
 - Upstreamable: yes.
 
+### 68. `prefers-reduced-motion` and `prefers-contrast`
+Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-motion: no-preference)` never applied. `servo/media_features.rs` has both, answered from a process-wide setting that `set_preferences` changes (`krate_doc::set_preferences`). The list is a `LazyLock`, because the two names are no static atoms.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

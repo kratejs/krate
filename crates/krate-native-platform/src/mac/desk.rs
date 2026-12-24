@@ -30,7 +30,7 @@ pub use super::chrome::FEATURES;
 pub use super::dialogs;
 pub use super::drops::{drag_entries, drag_items, drag_types, take_drops};
 pub use super::menus::{Chosen, Menus};
-pub use super::system::{appearance, displays, power, set_theme, stay_awake};
+pub use super::system::{appearance, displays, power, reduced_motion, set_theme, stay_awake};
 pub use super::window::{Frame, MacWindow, id_of, main_height, native_rect};
 use super::{badge, shortcut, system, tray};
 pub use super::{clipboard, press::Press};

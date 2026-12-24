@@ -89,6 +89,12 @@ fn styles(kind: SurfaceKind) -> (WINDOW_STYLE, WINDOW_EX_STYLE, PCWSTR) {
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             MENU_CLASS,
         ),
+        // Never in the way: see `WM_NCHITTEST`.
+        SurfaceKind::Tip => (
+            WS_POPUP,
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            MENU_CLASS,
+        ),
     }
 }
 
@@ -200,6 +206,10 @@ impl Shown {
                 done
             }
             WM_ERASEBKGND => Some(LRESULT(1)),
+            // What is under a tooltip gets the pointer.
+            WM_NCHITTEST if self.kind == SurfaceKind::Tip => {
+                Some(LRESULT(HTTRANSPARENT as isize))
+            }
             WM_PAINT => {
                 self.paint();
                 done

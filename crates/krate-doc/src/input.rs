@@ -859,6 +859,17 @@ impl Doc {
         self.doc.get_hover_node_id()
     }
 
+    /// Whether the keyboard is in a field for a password.
+    pub fn focus_is_secret(&self) -> bool {
+        let el = self.focused().and_then(|id| self.doc.get_node(id));
+        el.and_then(|n| n.element_data()).is_some_and(|el| {
+            el.name.local == local_name!("input")
+                && el
+                    .attr(local_name!("type"))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+        })
+    }
+
     /// Whether the focused element is a text field or an editor, so that typed text and
     /// input methods go to it.
     pub fn focus_takes_text(&self) -> bool {

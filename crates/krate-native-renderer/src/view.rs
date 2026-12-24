@@ -25,6 +25,8 @@ type Task = Box<dyn FnOnce(&mut Page)>;
 pub struct View {
     pub id: ViewRef,
     pub window: WindowRef,
+    /// The window shows through what its page does not paint.
+    pub clear: Cell<bool>,
     pub net: Rc<PageNet>,
     page: RefCell<Page>,
     /// What waits for the page. It is busy while one of its scripts shows a
@@ -51,6 +53,7 @@ impl View {
         Rc::new(Self {
             id,
             window,
+            clear: Cell::default(),
             net,
             page: RefCell::new(page),
             tasks: RefCell::default(),

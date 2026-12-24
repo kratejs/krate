@@ -9,6 +9,59 @@ use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatur
 use crate::queries::values::{Orientation, PrefersColorScheme};
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
 use std::fmt::Debug;
+use crate::Atom;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::LazyLock;
+
+/// What the user chose in the settings of the system, for the whole process.
+static PREFERENCES: AtomicU8 = AtomicU8::new(0);
+const REDUCED_MOTION: u8 = 1;
+const MORE_CONTRAST: u8 = 2;
+
+/// Sets what `prefers-reduced-motion` and `prefers-contrast` answer. True when
+/// that changed; the embedder then has to rebuild its devices.
+pub fn set_preferences(reduced_motion: bool, more_contrast: bool) -> bool {
+    let new = u8::from(reduced_motion) * REDUCED_MOTION + u8::from(more_contrast) * MORE_CONTRAST;
+    PREFERENCES.swap(new, Ordering::Relaxed) != new
+}
+
+/// Reduced motion and more contrast.
+pub fn preferences() -> (bool, bool) {
+    let now = PREFERENCES.load(Ordering::Relaxed);
+    (now & REDUCED_MOTION != 0, now & MORE_CONTRAST != 0)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum ReducedMotion {
+    NoPreference,
+    Reduce,
+}
+
+/// https://drafts.csswg.org/mediaqueries-5/#prefers-reduced-motion
+fn eval_reduced_motion(_: &Context, query_value: Option<ReducedMotion>) -> bool {
+    let reduce = preferences().0;
+    match query_value {
+        Some(ReducedMotion::NoPreference) => !reduce,
+        Some(ReducedMotion::Reduce) | None => reduce,
+    }
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
+#[repr(u8)]
+enum Contrast {
+    NoPreference,
+    More,
+}
+
+/// https://drafts.csswg.org/mediaqueries-5/#prefers-contrast
+fn eval_contrast(_: &Context, query_value: Option<Contrast>) -> bool {
+    let more = preferences().1;
+    match query_value {
+        Some(Contrast::NoPreference) => !more,
+        Some(Contrast::More) | None => more,
+    }
+}
 
 /// https://drafts.csswg.org/mediaqueries-4/#width
 fn eval_width(context: &Context) -> CSSPixelLength {
@@ -160,7 +213,7 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 15] = [
+pub static MEDIA_FEATURES: LazyLock<[QueryFeatureDescription; 17]> = LazyLock::new(|| [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -251,4 +304,16 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 15] = [
         keyword_evaluator!(eval_prefers_color_scheme, PrefersColorScheme),
         FeatureFlags::empty(),
     ),
-];
+    feature!(
+        Atom::from("prefers-reduced-motion"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_reduced_motion, ReducedMotion),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("prefers-contrast"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_contrast, Contrast),
+        FeatureFlags::empty(),
+    ),
+]);

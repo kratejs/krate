@@ -11,6 +11,7 @@ use krate_native_platform::clipboard::{Entry, FILES, decode_text, local_paths, u
 use krate_native_platform::layout::{Axis, Rect};
 use krate_native_platform::{Error, Event, Result, ViewRef, WindowRef};
 
+use crate::tooltip::Tip;
 use crate::access::Speaker;
 use crate::dialog;
 use crate::native::{self, core};
@@ -59,6 +60,8 @@ pub struct Win {
     pub drawn: Cell<Option<Instant>>,
     pub pictures: Cell<u32>,
     pub watched: Cell<bool>,
+    pub tip: RefCell<Tip>,
+    secret: Cell<bool>,
 }
 
 enum Target {
@@ -94,6 +97,8 @@ impl Win {
             drawn: Cell::default(),
             pictures: Cell::default(),
             watched: Cell::default(),
+            tip: RefCell::default(),
+            secret: Cell::default(),
         })
     }
 
@@ -211,12 +216,23 @@ impl Win {
             return;
         }
         match self.target(x, y) {
-            Target::Divider(axis) => self.set_hover(None, Some(axis)),
+            Target::Divider(axis) => {
+                self.tip_over(None);
+                self.set_hover(None, Some(axis));
+            }
             Target::View(view, x, y) => {
                 self.set_hover(Some(view.id), None);
+                let held = self.held.get().is_some();
                 view.with(move |p| p.pointer_move(x, y, mods));
+                // A page that is busy keeps the tooltip it has.
+                if let Some(title) = view.now(|p| p.title_tip()) {
+                    self.tip_over(title.filter(|_| !held));
+                }
             }
-            Target::Bar | Target::Nothing => self.set_hover(None, None),
+            Target::Bar | Target::Nothing => {
+                self.tip_over(None);
+                self.set_hover(None, None);
+            }
         }
     }
 
@@ -413,7 +429,15 @@ impl Win {
             WindowEvent::Gone => core.native.forget_window(self.id),
             WindowEvent::Focus(on) => {
                 self.active.set(on);
+                // A setting may have changed while the user was away.
+                if on {
+                    core.native.follow_preferences();
+                }
                 if !on {
+                    self.tip_away();
+                    if self.secret.replace(false) {
+                        self.os.secure_input(false);
+                    }
                     popup::dismiss_in(self.id);
                 }
                 core.focus_changed(self.id, on);
@@ -426,6 +450,7 @@ impl Win {
                 }
             }
             WindowEvent::Leave => {
+                self.tip_over(None);
                 if self.held.get().is_none() && !self.dragging.get() {
                     self.set_hover(None, None);
                 }
@@ -467,7 +492,10 @@ impl Win {
                 }
             }
             _ if blocked => {}
-            WindowEvent::Down { button, mods } => self.down(button, mods),
+            WindowEvent::Down { button, mods } => {
+                self.tip_away();
+                self.down(button, mods);
+            }
             WindowEvent::History(by) => {
                 let (x, y) = self.pointer.get();
                 if let Target::View(view, ..) = self.target(x, y) {
@@ -480,6 +508,7 @@ impl Win {
                 lines,
                 mods,
             } => {
+                self.tip_away();
                 let (x, y) = self.pointer.get();
                 if let Target::View(view, x, y) = self.target(x, y) {
                     let k = if lines { 1.0 } else { self.os.scale() };
@@ -511,6 +540,7 @@ impl Win {
                 }
             }
             WindowEvent::Press(press) => {
+                self.tip_away();
                 if !press.repeat && popup::bar_key(self, &press.key, press.mods) {
                     return;
                 }
@@ -568,6 +598,16 @@ impl Win {
                 height * scale,
             ])
         });
+        let active = self.active.get() && !dialog::blocks(self.id);
+        let secret = active.then(|| self.focused()).flatten();
+        // A page that is busy keeps its field.
+        let secret = secret.map(|view| view.now(|p| p.secret_focus()));
+        let secret = secret.map_or(Some(false), |s| s);
+        if let Some(secret) = secret
+            && self.secret.replace(secret) != secret
+        {
+            self.os.secure_input(secret);
+        }
         if self.caret.replace(caret) != caret {
             self.os.text_input(caret);
         }
@@ -615,7 +655,12 @@ impl Win {
             (true, false) => 0x001e_1e1e,
             (false, false) => 0x00ff_ffff,
         };
-        self.os.present(&Scene { empty, parts });
+        let clear = self.views.borrow().iter().any(|v| v.clear.get());
+        self.os.present(&Scene {
+            empty,
+            parts,
+            clear,
+        });
         self.drawn.set(Some(Instant::now()));
         self.pictures.set(self.pictures.get().saturating_add(1));
         native::rest_soon(self);

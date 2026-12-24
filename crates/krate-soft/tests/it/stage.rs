@@ -57,6 +57,7 @@ impl App for Recorder {
             let window = self.window.borrow().clone().expect("a window");
             let (width, height) = window.size();
             window.present(&Scene {
+                clear: false,
                 empty: 0x00ff_0000,
                 parts: vec![Part {
                     key: 1,

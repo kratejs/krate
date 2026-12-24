@@ -42,6 +42,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_POPUP_MENU,
         _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
         _NET_WM_WINDOW_TYPE_COMBO,
+        _NET_WM_WINDOW_TYPE_TOOLTIP,
         _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_STATE_MODAL,
         _NET_WM_STATE_SKIP_TASKBAR,
@@ -752,6 +753,7 @@ impl Server {
                 SurfaceKind::Menu => a._NET_WM_WINDOW_TYPE_POPUP_MENU,
                 SurfaceKind::List => a._NET_WM_WINDOW_TYPE_COMBO,
                 SurfaceKind::Dialog => a._NET_WM_WINDOW_TYPE_DIALOG,
+                SurfaceKind::Tip => a._NET_WM_WINDOW_TYPE_TOOLTIP,
             }],
         )];
         if owner != 0 {

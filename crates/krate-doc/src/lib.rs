@@ -27,6 +27,14 @@ pub mod profile;
 pub mod select;
 mod shell;
 pub mod tiles;
+mod tip;
+pub use style::servo::media_features::{preferences, set_preferences};
+
+/// [`preferences`] as scripts have them: 1 less motion, 2 more contrast.
+pub fn preference_bits() -> f64 {
+    let (motion, contrast) = preferences();
+    f64::from(u8::from(motion) + 2 * u8::from(contrast))
+}
 pub mod toplayer;
 
 pub use blitz_dom::{
@@ -338,6 +346,14 @@ impl Doc {
         self.scheme = scheme;
         self.doc
             .set_viewport(viewport(self.size, self.scale, scheme));
+    }
+
+    /// Evaluates the media queries again, after [`set_preferences`] changed.
+    pub fn refresh_media(&mut self) {
+        let was = self.doc.media_type().clone();
+        // A change of the medium and back is how the engine rebuilds its device.
+        self.doc.set_media_type(style::media_queries::MediaType::print());
+        self.doc.set_media_type(was);
     }
 
     /// Viewport size in CSS pixels.

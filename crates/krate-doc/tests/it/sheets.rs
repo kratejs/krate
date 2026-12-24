@@ -33,3 +33,29 @@ fn style_sheets_in_other_encodings() {
         assert_eq!(rect.width, 77.0, "{bytes:?}");
     }
 }
+
+/// The queries for what the user chose in the system. Only this test changes the
+/// setting, which is the process's.
+#[test]
+fn media_queries_follow_the_preferences_of_the_user() {
+    let html = "<style>div{width:10px;height:10px}\
+@media (prefers-reduced-motion: no-preference){#a{width:20px}}\
+@media (prefers-reduced-motion: reduce){#a{width:30px}}\
+@media (prefers-contrast: more){#b{width:40px}}</style><div id=a></div><div id=b></div>";
+    let mut doc = krate_doc::Doc::load(html, &krate_doc::Options::new("", "index.html"));
+    let widths = |doc: &mut krate_doc::Doc| {
+        doc.resolve();
+        ["#a", "#b"].map(|s| {
+            let node = doc.select(s).expect(s);
+            doc.rect(node).expect(s)[2]
+        })
+    };
+    assert_eq!(widths(&mut doc), [20.0, 10.0]);
+    assert!(krate_doc::set_preferences(true, true));
+    doc.refresh_media();
+    assert_eq!(widths(&mut doc), [30.0, 40.0]);
+    assert!(krate_doc::set_preferences(false, false));
+    assert!(!krate_doc::set_preferences(false, false));
+    doc.refresh_media();
+    assert_eq!(widths(&mut doc), [20.0, 10.0]);
+}

@@ -33,6 +33,7 @@ use krate_script as script;
 #[cfg(not(feature = "script"))]
 mod script;
 mod storage;
+mod tooltip;
 mod view;
 pub mod window;
 

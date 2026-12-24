@@ -577,9 +577,14 @@ function mediaFeature(text) {
   switch (m[1]) {
     case 'prefers-color-scheme':
       return value === undefined || value === n.scheme();
-    case 'prefers-reduced-motion':
-      return value === undefined ? false : value === 'no-preference';
-    case 'prefers-contrast':
+    case 'prefers-reduced-motion': {
+      const reduce = (n.preferences() & 1) !== 0;
+      return value === undefined ? reduce : value === (reduce ? 'reduce' : 'no-preference');
+    }
+    case 'prefers-contrast': {
+      const more = (n.preferences() & 2) !== 0;
+      return value === undefined ? more : value === (more ? 'more' : 'no-preference');
+    }
     case 'prefers-reduced-transparency':
     case 'prefers-reduced-data':
       return value === 'no-preference';

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use krate_doc::profile::{Phase, logged};
-use krate_doc::tiles::{Frame, Placed, Target, TileCache, blit};
+use krate_doc::tiles::{Frame, Placed, Target, TileCache, blit, blit_clear};
 use krate_native_platform::layout::Rect;
 use krate_native_renderer::window::Scene;
 
@@ -19,6 +19,7 @@ pub struct Painter {
 struct Shown {
     size: (u32, u32),
     empty: u32,
+    clear: bool,
     parts: Vec<ShownPart>,
 }
 
@@ -70,6 +71,7 @@ impl Painter {
             !lost
                 && shown.size == size
                 && shown.empty == scene.empty
+                && shown.clear == scene.clear
                 && shown.parts.len() == scene.parts.len()
                 && shown.parts.iter().zip(&scene.parts).all(same)
         });
@@ -107,11 +109,13 @@ impl Painter {
             pixels(&damage)
         };
         let _span = logged(Phase::Blit);
+        let empty = if scene.clear { 0 } else { scene.empty };
         for rect in &damage {
-            if !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
+            // What a clear page does not paint has to be empty again.
+            if scene.clear || !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
                 for y in rect.y..rect.y + rect.height {
                     let at = (y * window.width + rect.x) as usize;
-                    buffer[at..at + rect.width as usize].fill(scene.empty);
+                    buffer[at..at + rect.width as usize].fill(empty);
                 }
             }
             for part in &parts {
@@ -121,12 +125,18 @@ impl Painter {
                     width: size.0,
                     clip: [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height],
                 };
-                blit(&mut to, &part.placed, (part.area.x, part.area.y));
+                let by = (part.area.x, part.area.y);
+                if scene.clear {
+                    blit_clear(&mut to, &part.placed, by);
+                } else {
+                    blit(&mut to, &part.placed, by);
+                }
             }
         }
         self.shown = Some(Shown {
             size,
             empty: scene.empty,
+            clear: scene.clear,
             parts,
         });
         damage
@@ -255,9 +265,39 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_page_keeps_what_it_does_not_paint_empty() {
+        let mut options = Options::new("", "a.html");
+        options.viewport = (20, 10);
+        let html = "<!doctype html><body style='margin:0'>\
+<div style='width:5px;height:10px;background:red'></div>\
+<div style='position:absolute;left:10px;top:0;width:5px;height:10px;background:rgba(0,0,255,0.5)'></div>";
+        let mut doc = Doc::load(html, &options);
+        doc.resolve();
+        let mut frame = doc.record();
+        frame.clear = true;
+        let scene = Scene {
+            empty: 0x11_1111,
+            clear: true,
+            parts: vec![Part {
+                key: 1,
+                area: Rect::new(0, 0, 20, 10),
+                frame: Rc::new(frame),
+            }],
+        };
+        let mut pixels = vec![0xdead_beef; 200];
+        Painter::default().draw(&scene, &mut pixels, (20, 10), true);
+        assert_eq!(pixels[2], 0xffff_0000, "painted");
+        assert_eq!(pixels[7], 0, "nothing painted");
+        let half = pixels[12];
+        assert!((127..=129).contains(&(half >> 24)), "{half:#x}");
+        assert_eq!(half & 0x00ff_ff00, 0, "premultiplied blue: {half:#x}");
+    }
+
+    #[test]
     fn parts_fill_their_areas_and_nothing_else() {
         let scene = Scene {
             empty: 0x11_1111,
+            clear: false,
             parts: vec![
                 part(1, "#ff0000", Rect::new(0, 0, 4, 6)),
                 // Beyond the edge of the window.
@@ -290,6 +330,7 @@ mod tests {
             doc.resolve();
             Scene {
                 empty: 0,
+                clear: false,
                 parts: vec![Part {
                     key: 1,
                     area: Rect::new(0, 0, 900, 700),

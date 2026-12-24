@@ -7,18 +7,26 @@ use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_native_platform::backend::win32::drag;
 use krate_native_renderer::window::{DragSource, WindowEvent};
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL, S_OK,
+    COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT,
+    POINTL, S_OK, SIZE,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, HGDIOBJ,
+    ScreenToClient,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject};
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop,
     IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper};
+use windows::Win32::UI::Controls::CLR_NONE;
+use windows::Win32::UI::Shell::{
+    CLSID_DragDropHelper, IDragSourceHelper, IDropTargetHelper, SHDRAGIMAGE,
+};
 use windows::core::{BOOL, HRESULT, Ref, Result, implement};
 
+use super::math::bgra;
 use super::{hub, keyboard};
 
 #[implement(IDropTarget)]
@@ -224,6 +232,52 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
+/// Hangs the picture of what is dragged on the pointer. Without it the drag has
+/// only its cursor.
+fn picture(source: &DragSource, data: &IDataObject) {
+    let Some(image) = &source.image else { return };
+    let (width, height) = (image.width.cast_signed(), image.height.cast_signed());
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // From the top.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    // SAFETY: the bitmap has the size described, and is written within it. The
+    // helper takes it when it succeeds.
+    unsafe {
+        let helper: Result<IDragSourceHelper> =
+            CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        let Ok(helper) = helper else { return };
+        let made = CreateDIBSection(None, &raw const info, DIB_RGB_COLORS, &raw mut bits, None, 0);
+        let Ok(bitmap) = made else { return };
+        let len = image.rgba.len();
+        bgra(&image.rgba, std::slice::from_raw_parts_mut(bits.cast::<u8>(), len));
+        let drag = SHDRAGIMAGE {
+            sizeDragImage: SIZE {
+                cx: width,
+                cy: height,
+            },
+            ptOffset: POINT {
+                x: source.hot.0,
+                y: source.hot.1,
+            },
+            hbmpDragImage: bitmap,
+            crColorKey: COLORREF(CLR_NONE.cast_unsigned()),
+        };
+        if helper.InitializeFromBitmap(&raw const drag, data).is_err() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+    }
+}
+
 /// Drags what a page gave, in a loop of the system that returns when it is over.
 pub fn run(source: DragSource) -> Effect {
     let data = match drag::object(&source.entries) {
@@ -237,6 +291,7 @@ pub fn run(source: DragSource) -> Effect {
         given_up: Cell::new(false),
     }
     .into();
+    picture(&source, &data);
     let mut effect = DROPEFFECT_NONE;
     // SAFETY: OLE runs on this thread, and both objects live over the loop.
     let ended = unsafe { DoDragDrop(&data, &from, mask(source.allowed), &raw mut effect) };

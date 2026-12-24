@@ -177,6 +177,11 @@ impl Picture {
 
     /// Shows a scene. False when the window server still has all surfaces, and
     /// nothing was drawn.
+    /// Lets what is behind the view show where the pixels are not opaque.
+    pub fn set_glass(&self, glass: bool) {
+        self.layer.setOpaque(!glass);
+    }
+
     pub fn present(&mut self, scene: &Scene, size: (u32, u32)) -> bool {
         if size.0 == 0 || size.1 == 0 {
             return true;

@@ -114,6 +114,7 @@ pub struct Page {
     zoom: f32,
     scheme: Scheme,
     dirty: bool,
+    clear: bool,
     /// What the last frame shows, when skipped ones are verified.
     shown: u64,
     asks: Vec<Ask>,
@@ -165,6 +166,7 @@ fn without_fragment(url: &str) -> &str {
 impl Page {
     pub fn new(net: Rc<PageNet>, script: Scripts, scheme: Scheme, scale: f32) -> Self {
         Self {
+            clear: false,
             doc: None,
             net,
             script,
@@ -489,6 +491,20 @@ impl Page {
         }
     }
 
+    /// The settings of the system for motion or contrast changed.
+    pub fn preferences_changed(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.refresh_media();
+        self.script.environment_changed(doc, false);
+        self.redraw();
+    }
+
+    /// Whether the window shows through where the page paints nothing.
+    pub fn set_clear(&mut self, clear: bool) {
+        self.dirty |= self.clear != clear;
+        self.clear = clear;
+    }
+
     // Pictures.
 
     fn animate(&mut self) {
@@ -540,7 +556,8 @@ impl Page {
         }
         let doc = self.doc.as_mut()?;
         doc.resolve();
-        let frame = doc.record();
+        let mut frame = doc.record();
+        frame.clear = self.clear;
         let more = doc.animating();
         if krate_doc::verifying() {
             self.shown = frame.fingerprint();
@@ -727,6 +744,14 @@ impl Page {
             doc.drag_end(effect);
         }
         self.after_input();
+    }
+
+    pub fn secret_focus(&mut self) -> bool {
+        self.doc.as_ref().is_some_and(krate_doc::Doc::focus_is_secret)
+    }
+
+    pub fn title_tip(&mut self) -> Option<String> {
+        self.doc.as_ref()?.title_at_hover()
     }
 
     pub fn pointer_leave(&mut self) {

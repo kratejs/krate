@@ -146,6 +146,17 @@ impl Renderer {
         self.views.borrow().values().cloned().collect()
     }
 
+    /// Reads the settings of the system for motion and contrast again.
+    pub fn follow_preferences(&self) {
+        let contrast = self.toolkit.appearance().is_ok_and(|a| a.high_contrast);
+        if !krate_doc::set_preferences(self.toolkit.reduced_motion(), contrast) {
+            return;
+        }
+        for view in self.all_views() {
+            view.with(|p| p.preferences_changed());
+        }
+    }
+
     pub fn scheme(&self) -> Scheme {
         if self.dark.get() {
             Scheme::Dark
@@ -398,6 +409,7 @@ impl Native for Renderer {
     }
 
     fn new_window(&self, id: WindowRef, o: &WindowOptions, look: &Look) -> Result<Rc<Win>> {
+        self.follow_preferences();
         let or = |size: i32, usual: i32| if size > 0 { size } else { usual };
         let spec = WindowSpec {
             title: &o.title,
@@ -663,7 +675,24 @@ impl Native for Renderer {
         self.toolkit.features()
     }
 
+    fn set_clear(&self, view: &Rc<View>, clear: bool) {
+        view.clear.set(clear);
+        view.with(move |p| {
+            p.set_clear(clear);
+        });
+        if let Some(core) = core()
+            && let Some(window) = core.native.window(view.window)
+        {
+            window.os.redraw();
+        }
+    }
+
     fn set_look(&self, window: &Rc<Win>, old: &Look, new: &Look) -> Result<()> {
+        if old.glass() != new.glass() {
+            for view in window.views.borrow().clone() {
+                self.set_clear(&view, new.glass());
+            }
+        }
         window.os.set_look(old, new)
     }
 
@@ -774,6 +803,7 @@ impl Native for Renderer {
 
     fn set_scheme(&self, source: Source, dark: bool) {
         self.toolkit.set_theme(source, dark);
+        self.follow_preferences();
         if self.dark.replace(dark) == dark {
             return;
         }
@@ -811,7 +841,10 @@ impl App for Events {
             };
         }
         for window in core.native.all_windows() {
-            next = [next, window.speak()].into_iter().flatten().min();
+            next = [next, window.speak(), window.tip_tick(now)]
+                .into_iter()
+                .flatten()
+                .min();
         }
         next
     }
@@ -823,6 +856,13 @@ impl App for Events {
     }
 
     fn surface(&self, surface: u64, event: SurfaceEvent) {
+        if event == SurfaceEvent::Paint
+            && let Some(core) = core()
+        {
+            for window in core.native.all_windows() {
+                window.tip_paint(surface);
+            }
+        }
         if !dialog::surface_event(surface, &event) {
             popup::surface_event(surface, &event);
         }

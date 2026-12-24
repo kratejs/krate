@@ -153,6 +153,13 @@ pub fn next_paint(last: Option<Instant>, now: Instant, frame: Duration, seen: bo
     }
 }
 
+/// Pixels of the renderer, which are opaque, in the order of a bitmap of Windows.
+pub fn bgra(rgba: &[u8], to: &mut [u8]) {
+    for (from, to) in rgba.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+        to.copy_from_slice(&[from[2], from[1], from[0], 0xff]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +237,12 @@ mod tests {
         assert_eq!(next_paint(ago(300), now, frame, false), Next::Now);
         let later = next_paint(ago(50), now, frame, false);
         assert_eq!(later, Next::At(now + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn pixels_of_a_bitmap() {
+        let mut to = [0; 8];
+        super::bgra(&[1, 2, 3, 4, 5, 6, 7, 8], &mut to);
+        assert_eq!(to, [3, 2, 1, 255, 7, 6, 5, 255]);
     }
 }

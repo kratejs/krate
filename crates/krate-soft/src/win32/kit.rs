@@ -133,12 +133,12 @@ impl Toolkit for Kit {
         Some((p.x, p.y))
     }
 
+    fn reduced_motion(&self) -> bool {
+        system::reduced_motion()
+    }
+
     fn features(&self) -> Vec<Feature> {
-        // The renderer draws pages on an opaque ground, so nothing shows through.
-        let glass = [Feature::Transparent, Feature::Backdrop];
-        let mut all = self.hub.desk().chrome_features();
-        all.retain(|f| !glass.contains(f));
-        all
+        self.hub.desk().chrome_features()
     }
 
     fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>> {

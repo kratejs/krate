@@ -89,6 +89,10 @@ pub fn appearance() -> Appearance {
     }
 }
 
+pub fn reduced_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 pub fn set_theme(app: &NSApplication, source: Source) {
     // SAFETY: constants of AppKit.
     let name = unsafe {

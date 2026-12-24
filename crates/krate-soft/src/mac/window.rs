@@ -25,6 +25,38 @@ use super::{Kit, kit};
 use crate::apple::pace::{Pace, pace};
 use crate::apple::places;
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn EnableSecureEventInput() -> i32;
+    fn DisableSecureEventInput() -> i32;
+}
+
+/// Secure keyboard entry of macOS. It counts, so each window gives back what it
+/// took, also when it goes.
+#[derive(Default)]
+struct SecureInput(Cell<bool>);
+
+impl SecureInput {
+    fn set(&self, on: bool) {
+        if self.0.replace(on) != on {
+            // SAFETY: two functions without arguments, on the main thread.
+            unsafe {
+                if on {
+                    EnableSecureEventInput();
+                } else {
+                    DisableSecureEventInput();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SecureInput {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 pub struct SoftWindow {
     pub id: WindowRef,
     pub frame: Rc<MacWindow>,
@@ -36,6 +68,7 @@ pub struct SoftWindow {
     seen: Cell<bool>,
     wants: Cell<bool>,
     painted: Cell<Option<Instant>>,
+    secure: SecureInput,
 }
 
 /// What is left of a window that nobody has any more. AppKit may still be in a
@@ -85,6 +118,7 @@ impl SoftWindow {
             seen: Cell::new(false),
             wants: Cell::new(true),
             painted: Cell::default(),
+            secure: SecureInput::default(),
         };
         window.fit();
         window
@@ -251,6 +285,15 @@ impl OsWindow for SoftWindow {
         self.view.set_cursor(icon);
     }
 
+    fn tooltip(&self, text: Option<&str>) -> bool {
+        self.view.set_tooltip(text);
+        true
+    }
+
+    fn secure_input(&self, on: bool) {
+        self.secure.set(on);
+    }
+
     fn text_input(&self, caret: Option<[f64; 4]>) {
         self.view.set_caret(caret);
     }
@@ -297,6 +340,12 @@ impl OsWindow for SoftWindow {
     }
 
     fn set_look(&self, _: &Look, look: &Look) -> Result<()> {
+        let glass = look.glass();
+        if let Ok(picture) = self.picture.try_borrow() {
+            picture.set_glass(glass);
+        }
+        self.view.set_glass(glass);
+        self.redraw();
         self.frame.dress(look)
     }
 

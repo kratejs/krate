@@ -60,6 +60,9 @@ pub struct Frame {
     /// Viewport size in device pixels.
     pub width: u32,
     pub height: u32,
+    /// The window shows through where the page paints nothing: the canvas is not
+    /// filled, and [`blit_clear`] keeps the alpha.
+    pub clear: bool,
     /// The viewport's top left corner in the recorded region; both below
     /// `TILE`. The region starts on a tile boundary of the page.
     pub origin: (u32, u32),
@@ -140,6 +143,7 @@ impl Frame {
             origin,
             region,
             page_origin: (sx as i64 - origin.0 as i64, sy as i64 - origin.1 as i64),
+            clear: false,
             scale,
             layers,
         }
@@ -1177,8 +1181,8 @@ impl TileCache {
                 continue;
             }
             // The first layer is the canvas: opaque, and whole.
-            let base = n == 0 && !layer.fixed;
-            if n == 0 && !base {
+            let base = n == 0 && !layer.fixed && !frame.clear;
+            if n == 0 && !base && !frame.clear {
                 self.place_grid(
                     frame,
                     0..0,
@@ -1805,6 +1809,7 @@ pub(crate) fn raster_scene(scene: Scene, width: u32, height: u32, scale: f64) ->
         items,
         width,
         height,
+        clear: false,
         origin: (0, 0),
         region: (width, height),
         page_origin: (0, 0),
@@ -1841,15 +1846,17 @@ pub fn raster_frame(frame: &Frame) -> Vec<u8> {
     compose(&placed, frame.width, frame.height)
 }
 
-/// A premultiplied `0xAARRGGBB` pixel over an opaque one.
+/// A premultiplied `0xAARRGGBB` pixel over another. Without `ALPHA` the one under
+/// is opaque and the upper byte is left out.
 #[inline(always)]
-fn over(under: u32, px: u32) -> u32 {
+fn over<const ALPHA: bool>(under: u32, px: u32) -> u32 {
     let keep = 255 - (px >> 24);
     let mix = |shift: u32| {
         let (c, u) = ((px >> shift) & 0xff, (under >> shift) & 0xff);
         (c + (u * keep + 127) / 255).min(255) << shift
     };
-    mix(16) | mix(8) | mix(0)
+    let alpha = if ALPHA { mix(24) } else { 0 };
+    alpha | mix(16) | mix(8) | mix(0)
 }
 
 /// A rectangle of pixels that tiles are copied into.
@@ -1863,6 +1870,16 @@ pub struct Target<'a> {
 
 /// Puts placed tiles over what is in `to`, moved by `by`.
 pub fn blit(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
+    blit_with::<false>(to, placed, by);
+}
+
+/// The same into premultiplied `0xAARRGGBB` pixels, for a window that shows what
+/// is behind it.
+pub fn blit_clear(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
+    blit_with::<true>(to, placed, by);
+}
+
+fn blit_with<const ALPHA: bool>(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
     let [left, top, right, bottom] = to.clip;
     for p in placed {
         let t = &*p.tile;
@@ -1903,7 +1920,7 @@ pub fn blit(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
                 out.copy_from_slice(src);
             } else {
                 for (out, px) in out.iter_mut().zip(src) {
-                    *out = over(*out, *px);
+                    *out = over::<ALPHA>(*out, *px);
                 }
             }
         }

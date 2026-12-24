@@ -16,10 +16,11 @@ use krate_native_renderer::window::{
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DwmDefWindowProc, DwmGetWindowAttribute,
+    DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED,
+    DwmDefWindowProc, DwmEnableBlurBehindWindow, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC, HDC,
+    BeginPaint, ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC, HDC,
     HGDIOBJ, PAINTSTRUCT, ReleaseDC, ScreenToClient,
 };
 use windows::Win32::System::SystemServices::{
@@ -81,6 +82,8 @@ pub struct WinWindow {
     keyboard: Keyboard,
     composing: Composing,
     accessible: Accessible,
+    /// The caret of the system is this window's.
+    caret: Cell<bool>,
     /// What the app said a drop would do, while something is dragged over.
     pub drag_effect: Cell<Effect>,
     /// What a page drags, until the loop of the system begins.
@@ -205,6 +208,7 @@ impl WinWindow {
             keyboard: Keyboard::default(),
             composing: Composing::new(w.0),
             accessible: Accessible::new(w.0),
+            caret: Cell::default(),
             drag_effect: Cell::default(),
             outgoing: RefCell::default(),
         });
@@ -787,6 +791,46 @@ impl Drop for WinWindow {
 }
 
 impl WinWindow {
+    /// Lets what is behind the window show where its pixels are not opaque. A
+    /// backdrop does that itself. The empty region blurs nothing.
+    fn see_through(&self, on: bool) {
+        // SAFETY: the region is this function's own; the window copies it.
+        unsafe {
+            let region = CreateRectRgn(0, 0, -1, -1);
+            let how = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                fEnable: on.into(),
+                hRgnBlur: region,
+                fTransitionOnMaximized: false.into(),
+            };
+            if let Err(e) = DwmEnableBlurBehindWindow(self.w.0, &raw const how) {
+                eprintln!("krate: a window does not show through: {e}");
+            }
+            let _ = DeleteObject(HGDIOBJ(region.0));
+        }
+    }
+
+    /// Magnifiers and other helpers follow the caret of the system. It is never
+    /// shown: the page draws its own.
+    fn system_caret(&self, caret: Option<[f64; 4]>) {
+        // SAFETY: called on the thread of the window; a caret without a bitmap.
+        unsafe {
+            match caret {
+                Some([x, y, width, height]) => {
+                    let (width, height) = (width.max(1.0) as i32, height.max(1.0) as i32);
+                    if CreateCaret(self.w.0, None, width, height).is_ok() {
+                        self.caret.set(true);
+                        let _ = SetCaretPos(x as i32, y as i32);
+                    }
+                }
+                None if self.caret.replace(false) => {
+                    let _ = DestroyCaret();
+                }
+                None => {}
+            }
+        }
+    }
+
     /// The loop of OLE takes the pointer until the button is up again.
     fn drag_out(&self, source: DragSource) {
         // The press is the drag's now: losing the pointer to it ends none.
@@ -869,6 +913,7 @@ impl OsWindow for WinWindow {
             let size = WindowCommand::SetSize(width, height);
             self.hub.desk().window_command(self.w, &size);
         }
+        self.see_through(new.transparent && new.backdrop.is_none());
         self.lost.set(true);
         self.redraw();
         Ok(())
@@ -910,6 +955,7 @@ impl OsWindow for WinWindow {
 
     fn text_input(&self, caret: Option<[f64; 4]>) {
         self.composing.set_caret(self.w.0, caret);
+        self.system_caret(caret);
     }
 
     fn access(&self, access: Access) {

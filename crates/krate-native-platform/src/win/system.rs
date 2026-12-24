@@ -24,7 +24,7 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MONITORINFOF_PRIMARY, NONCLIENTMETRICSW, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS,
+    MONITORINFOF_PRIMARY, NONCLIENTMETRICSW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS,
     SPI_SETHIGHCONTRAST,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_DISPLAYCHANGE,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
@@ -153,6 +153,22 @@ pub fn appearance() -> Appearance {
         dark: super::chrome::system_is_dark(),
         high_contrast: known.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON),
     }
+}
+
+/// Whether the animations in windows are off, which is how Windows asks for less
+/// motion and what browsers go by.
+pub fn reduced_motion() -> bool {
+    let mut on = BOOL(1);
+    // SAFETY: the number is written, or stays.
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    !on.as_bool()
 }
 
 /// The font of messages, which depends on the language of Windows.

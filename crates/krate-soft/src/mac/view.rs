@@ -20,11 +20,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSCursor, NSDragOperation, NSDraggingContext, NSDraggingInfo, NSDraggingItem,
-    NSDraggingSession, NSDraggingSource, NSEvent, NSMenuItem, NSResponder, NSTextInputClient,
+    NSDraggingSession, NSDraggingSource, NSEvent, NSImage, NSMenuItem, NSResponder, NSTextInputClient,
     NSTextInputContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSPoint, NSRange,
+    NSArray, NSData, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSPoint, NSRange,
     NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
 use objc2_quartz_core::{CADisplayLink, CALayer};
@@ -37,6 +37,8 @@ use crate::apple::{cursors, keys, places, scroll};
 /// What the view knows between two events.
 pub struct Now {
     id: WindowRef,
+    /// What is behind the window shows through.
+    glass: Cell<bool>,
     cursor: Cell<CursorIcon>,
     /// Buttons that went down here and have not come up, as
     /// `NSEvent.pressedMouseButtons` has them.
@@ -81,7 +83,7 @@ define_class!(
 
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
-            true
+            !self.ivars().glass.get()
         }
 
         /// Only regions of the page move a window.
@@ -271,6 +273,16 @@ define_class!(
 
         // What the menus send. Undo and redo are missing, so that AppKit switches
         // their items off.
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _: Option<&AnyObject>) {
+            self.tell(WindowEvent::Edit(PageCommand::Undo));
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _: Option<&AnyObject>) {
+            self.tell(WindowEvent::Edit(PageCommand::Redo));
+        }
 
         #[unsafe(method(cut:))]
         fn cut(&self, _: Option<&AnyObject>) {
@@ -522,6 +534,7 @@ impl Canvas {
     ) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(Now {
             id,
+            glass: Cell::default(),
             cursor: Cell::new(CursorIcon::Default),
             down: Cell::new(0),
             as_right: Cell::new(false),
@@ -623,14 +636,33 @@ impl Canvas {
             return false;
         };
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
-        // Each item needs a place; without contents none is drawn.
-        let frame = NSRect::new(at, NSSize::new(1.0, 1.0));
+        // Each item needs a place; without contents none is drawn. The first one
+        // has the picture of what is dragged.
+        let mut frame = NSRect::new(at, NSSize::new(1.0, 1.0));
+        let picture = source.image.as_ref().and_then(|image| {
+            let [x, y, width, height] = places::drag_frame(
+                (at.x, at.y),
+                source.hot,
+                (image.width, image.height),
+                self.scale(),
+            );
+            let mut png = Vec::new();
+            image.write_png(&mut png).ok()?;
+            let made = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png))?;
+            frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+            Some(made)
+        });
         let items: Vec<_> = drag_items(&source.entries)
             .iter()
-            .map(|writer| {
+            .enumerate()
+            .map(|(i, writer)| {
                 let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
-                // SAFETY: nothing is drawn, so there are no contents of a wrong type.
-                unsafe { item.setDraggingFrame_contents(frame, None) };
+                let contents = picture.as_deref().filter(|_| i == 0);
+                // SAFETY: an NSImage is what an item draws.
+                unsafe {
+                    let contents = contents.map(|p| -> &AnyObject { p });
+                    item.setDraggingFrame_contents(frame, contents);
+                }
                 item
             })
             .collect();
@@ -736,6 +768,20 @@ impl Canvas {
     pub fn forget_buttons(&self) {
         self.ivars().down.set(0);
         self.ivars().as_right.set(false);
+    }
+
+    /// AppKit waits, places and hides it.
+    pub fn set_tooltip(&self, text: Option<&str>) {
+        let new = text.map(NSString::from_str);
+        if self.toolTip() != new {
+            // Put away first: one that shows keeps its old text otherwise.
+            self.setToolTip(None);
+            self.setToolTip(new.as_deref());
+        }
+    }
+
+    pub fn set_glass(&self, glass: bool) {
+        self.ivars().glass.set(glass);
     }
 
     pub fn set_cursor(&self, icon: CursorIcon) {

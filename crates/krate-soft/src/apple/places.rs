@@ -21,6 +21,22 @@ pub fn pixels((width, height): (f64, f64), scale: f64) -> (u32, u32) {
     (px(width), px(height))
 }
 
+/// Where the picture of what is dragged lies in a view, in points: `hot` of its
+/// pixels is under the pointer.
+pub fn drag_frame(
+    at: (f64, f64),
+    hot: (i32, i32),
+    size: (u32, u32),
+    scale: f64,
+) -> [f64; 4] {
+    [
+        at.0 - f64::from(hot.0) / scale,
+        at.1 - f64::from(hot.1) / scale,
+        f64::from(size.0) / scale,
+        f64::from(size.1) / scale,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,6 +48,12 @@ mod tests {
         assert_eq!(corner((10.0, 580.0), 300.0, 900.0, 2.0), (20, 40));
         // On a screen above and to the left of the main one.
         assert_eq!(corner((-500.0, 1000.0), 300.0, 900.0, 1.0), (-500, -400));
+    }
+
+    #[test]
+    fn the_dragged_picture_keeps_its_place_under_the_pointer() {
+        let frame = drag_frame((100.0, 50.0), (20, 10), (80, 40), 2.0);
+        assert_eq!(frame, [90.0, 45.0, 40.0, 20.0]);
     }
 
     #[test]
