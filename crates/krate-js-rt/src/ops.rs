@@ -184,6 +184,12 @@ impl<'g> Ctx<'g> {
         }
     }
 
+    /// `f` when it is the function with this description.
+    #[inline(always)]
+    pub fn is_of(&'g self, f: V<'g>, info: &'static crate::rt::FnInfo) -> Option<&'g Obj<'g>> {
+        f.obj().filter(|o| o.func().is_some_and(|f| std::ptr::eq(f, info)))
+    }
+
     #[cold]
     #[inline(never)]
     fn not_yet(&'g self, f: In<'g>) -> R<'g, &'g [V<'g>]> {
@@ -629,6 +635,48 @@ impl<'g> Ctx<'g> {
             V::Empty => None,
             v => Some(v),
         })
+    }
+
+    /// What `[a, b] = v` gives its names when nobody can see them before all
+    /// of them have a value.
+    #[inline(always)]
+    pub fn pull<const N: usize>(&'g self, v: V<'g>) -> R<'g, [V<'g>; N]> {
+        if let V::Obj(Obj { kind: Kind::Array(l), .. }) = v {
+            return Ok(std::array::from_fn(|i| l.get(i).map_or(V::Undef, V::solid)));
+        }
+        let mut out = [V::Undef; N];
+        self.pull_other(In::of(v), &mut out)?;
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn pull_other(&'g self, v: In<'g>, out: &mut [V<'g>]) -> R<'g, ()> {
+        let mut it = self.iter_other(v)?;
+        for x in out {
+            *x = self.step(&mut it)?.unwrap_or_default();
+        }
+        self.close(&it)
+    }
+
+    /// `step` and `pull` of two in one, for `for (const [k, v] of map)`: no
+    /// list is made of an entry that a loop takes apart at once.
+    #[inline(never)]
+    pub fn step_pair(&'g self, it: &mut IterState<'g>) -> R<'g, Option<[V<'g>; 2]>> {
+        if let IterState::Table(o, pos, last, 2) = it
+            && let Kind::Map(m) = &o.kind
+        {
+            return Ok(m.borrow().after(pos, last).map(|(k, v)| [k, v]));
+        }
+        match self.step(it)? {
+            Some(v) => match self.pull(v) {
+                Ok(pair) => Ok(Some(pair)),
+                Err(e) => {
+                    self.close_thrown(it);
+                    Err(e)
+                }
+            },
+            None => Ok(None),
+        }
     }
 
     /// The next value, `Empty` at the end.

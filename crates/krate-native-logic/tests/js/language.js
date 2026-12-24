@@ -607,6 +607,59 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   delete Number.prototype.told;
 }
 {
+  // Callbacks of array methods that are written there, and what makes them differ from a loop.
+  const say = (f) => { try { return f(); } catch (e) { return e instanceof Error ? e.constructor.name : e; } };
+  const a = [3, 1, 2], seen = []; let k = 10;
+  out('loops', a.map((x, i, all) => x * k + i + all.length), a.filter((x) => x > 1), a.some((x) => x === 2), a.every((x) => x > 1), a.find((x) => x < 3), a.find((x) => x > 5), a.findIndex((x) => x === 2), a.findIndex(() => false), a.reduce((s, x) => s + x), a.reduce((s, x, i, all) => s + x * i + all.length, 0.5), [...a].sort((x, y) => x - y), a.forEach((x) => { seen.push(x); }), seen);
+  out('grows', a.map((x, i) => { if (i < 5) a.push(x); return x; }), a.filter((x, i) => { a.length = 3; return i % 2 === 0; }), a);
+  const holes = [1, , 3]; let n = 0; out('holes', holes.map((x) => { n++; return x; }), n, 1 in holes.map((x) => x), holes.filter(() => true), holes.find((x) => x === undefined), holes.findIndex((x) => x === undefined), holes.reduce((s, x) => s + x), holes.every((x) => x), holes.some((x) => !x));
+  out('fail', say(() => a.forEach((x) => { if (x === 1) throw 'at ' + x; n++; })), n, say(() => [].reduce((s, x) => s)), say(() => [].reduce((s, x) => s, 7)), say(() => null.map((x) => x)), say(() => ({}).map((x) => x)), say(() => ({ map: 1 }).map((x) => x)));
+  class List extends Array { sum() { return this.reduce((s, x) => s + x, 0); } }
+  const list = List.from([1, 2]); out('species', list.map((x) => x + 1) instanceof List, list.filter(() => true).sum(), list.sum());
+  const own = [1]; own.map = function (f) { return ['own', f(5, 6, 7), this.length, typeof f, f.length, f.name]; }; out('own', own.map((x, y) => x * y), ({ map: (f, ...more) => [f(1), more] }).map((x) => x + 1));
+  out('text', say(() => 'ab'.map((x) => x)), new Map([[1, 2]]).forEach((v, k2) => { seen.push(v, k2); }), new Set([4]).forEach((v) => { seen.push(v); }), seen, new Uint8Array([1, 2]).map((x) => x * 200));
+  function T() { this.f = 2; this.g = [1, 2].map((x) => x * this.f); this.h = [1].map(function () { return this === undefined; }); this.i = [1].map(function () { return arguments.length; }); this.j = [5].map((...r) => r.length); } out('this', new T());
+  const fs = []; for (let i = 0; i < 3; i++) [i].forEach((x) => { fs.push(() => x * 10 + i); }); out('captures', fs.map((f) => f()));
+  let c = [2, 1]; out('order', (seen.length = 0, c).map((x) => (c = null, x)), c, [1, 2].reduce((s, x) => s + x, (seen.push('first'), 1)), seen);
+  const maybe = (o) => o?.map((x) => x + 1), deep = (o) => o?.list?.filter((x) => x).length, deeper = (o) => o.list?.reduce((s, x) => s + x, 1)?.toFixed(1); out('maybe', maybe(undefined), maybe([1]), deep({}), deep(null), deep({ list: [0, 1] }), deeper({}), deeper({ list: [1] }));
+  let calls = 0; const sorted = [5, 3, 9, 1].sort((x, y) => { calls++; return x - y; }); out('sorted', sorted, calls > 3, say(() => [2, 1].sort((x, y) => { throw 'order'; })), [3, undefined, 1, , 2].sort((x, y) => y - x), say(() => Object.freeze([2, 1]).sort((x, y) => x - y).length), [1, 2, 3].sort(() => 'x'), [2, 1].sort((x, y) => ({ valueOf: () => x - y })));
+  const nested = (t) => t.map((r) => r.filter((x) => x % 2).map((x) => x * t.length)); out('nested', nested([[1, 2, 3], [4, 5]]));
+  function* gen() { const got = yield 1; yield [1, 2].map((x) => x + got); try { yield [1].map((x) => { throw x + got; }); } catch (e) { yield e; } } const g = gen(); g.next(); out('in a generator', g.next(5).value, g.next().value, [1, 2].map(function* (x) { yield x; }).map((x) => x.next().value));
+  let depth = 0; const dive = () => { depth++; [1].forEach(() => dive()); }; out('endless', say(dive).slice(0, 10), depth > 50);
+}
+{
+  // Methods with one function in the module, and calls that get another.
+  const say = (f) => { try { return f(); } catch (e) { return e.constructor.name; } };
+  class A { #n = 1; constructor(k) { this.k = k; } bump(by = 1, ...more) { this.#n += by; return this.#n * this.k + more.length; } deepest(n) { return n ? this.deepest(n - 1) : this.k; } async later(x) { return x + this.k; } *each2() { yield this.k; } static make1(k) { return new this(k); } whoAmI() { return typeof this; } endless() { return this.endless() + 1; } }
+  const a = A.make1(2), b = new A(3), twice = (o, x) => o.bump(x); out('known', twice(a, 1), twice(b, 2), twice(a), a.bump(1, 2, 3), a.deepest(20), [...a.each2()]);
+  b.bump = (x) => ['own', x]; out('own method', twice(b, 4), twice(a, 1)); out('another', twice({ bump(x) { return this === undefined ? 'no' : x; } }, 9));
+  out('errors', say(() => twice(null, 1)), say(() => twice({}, 1)), say(() => twice({ bump: 3 }, 1)), say(() => A.prototype.bump.call({}, 1)), say(() => a.endless()).slice(0, 10));
+  const was = A.prototype.bump; A.prototype.bump = function (x) { return 'new ' + this.k + x; }; out('replaced', twice(a, 1)); A.prototype.bump = was; out('back', twice(a, 1)); delete A.prototype.bump; out('gone', say(() => twice(a, 1)));
+  const box = { reads: 0, valueIs() { return this.reads; }, ownArrow: () => 'arrow', get dynamic1() { this.reads++; return () => this.reads; } }; out('objects', box.valueIs(), box.ownArrow(), box.dynamic1(), box.dynamic1(), box.valueIs());
+  Number.prototype.whoAmI = A.prototype.whoAmI; out('on a number', (5).whoAmI(), a.whoAmI()); delete Number.prototype.whoAmI; let o = a; out('order', o.whoAmI((o = null)), o); a.later(1).then((v) => out('later', v));
+}
+{
+  // A place that reads by name sees other names, shapes, accessors and prototypes.
+  const at = (o, k) => o[k], seen = []; const k1 = 'al' + 'pha', o1 = { alpha: 1, beta: 2 };
+  class G { get alpha() { return 'got'; } } const proto = Object.create({ alpha: 'far' });
+  for (const [o, k] of [[o1, k1], [o1, 'alpha'], [o1, 'beta'], [{ beta: 5, alpha: 6 }, 'alpha'], [new G(), 'alpha'], [proto, k1], [[7, 8], 1], [[7, 8], '1'], [[7], 'length'], ['text', 'length'], ['text', 2], [{ 1: 'one' }, '1'], [{ 1: 'one' }, 1], [{}, k1], [Object.assign([1], { alpha: 'on a list' }), 'alpha']]) seen.push(at(o, k));
+  delete o1.alpha; seen.push(at(o1, k1)); o1.alpha = 9; seen.push(at(o1, k1)); Object.defineProperty(o1, 'alpha', { get: () => 'now a getter' }); seen.push(at(o1, 'alpha')); out('by name', seen);
+  try { at(null, k1); } catch (e) { out('by name of null', e.constructor.name); }
+}
+{
+  // List patterns of plain names take all their values at once.
+  const say = (f) => { try { return f(); } catch (e) { return e.constructor?.name ?? e; } }, log = [];
+  const steps = (n, more = {}) => ({ [Symbol.iterator]() { let i = 0; return { next() { log.push('next' + i); return { done: i >= n, value: i++ }; }, return() { log.push('return'); return {}; }, ...more }; } });
+  const two = (v) => { const [x, y] = v; return [x, y]; }, gap = (v) => { let [, y, , z] = v; y = y ?? 'none'; return [y, z]; }, none = (v) => { const [] = v; return 'none'; };
+  out('pull', two([1, 2, 3]), two([1]), two([, 2]), two('ab'), two(new Set([5])), two(new Map([[1, 2]])), two(steps(5)), two(steps(1)), gap([1, 2, 3, 4]), gap([1]), gap(steps(9)), none([1]), none(steps(1)), log);
+  out('pull fails', say(() => two(null)), say(() => two(undefined)), say(() => two(5)), say(() => two({})), say(() => none(null)), say(() => two(steps(3, { next() { throw 'next'; } }))), say(() => two(steps(3, { return() { throw 'return'; } }))));
+  log.length = 0; const seen = { [Symbol.iterator]: () => { let i = 0; return { next: () => ({ done: false, value: say(() => (i++ ? late : i)) }) }; } }; const [late, later] = seen; out('seen while it runs', late, later);
+  const map = new Map([['a', 1], ['b', 2], ['c', 3]]), got = []; for (const [k, v] of map) { got.push(k + v); if (k === 'a') { map.delete('b'); map.set('d', 4); } if (map.size > 9) break; } for (let [k, v] of Object.entries({ x: 1, y: 2 })) { k += '!'; got.push([k, v]); }
+  for (const [k, v] of new Set([[1, 2], 'ab'])) got.push(v, k); for (const [, v] of map) got.push(v); for (const [k, v] of [[1], [, 2]]) got.push([k, v]); out('pairs', got);
+  log.length = 0; out('pairs fail', say(() => { for (const [k, v] of steps(3)) got.push(k, v); }), say(() => { for (const [k, v] of [null]); }), log); const fs = []; for (const [k, v] of map) fs.push(() => k + v); out('pairs kept', fs.map((f) => f()));
+  function* pairs() { for (const [k, v] of map) { const [p, q] = yield [k, v]; yield p + q; } } const it = pairs(); out('pairs in a generator', it.next().value, it.next([7, 8]).value, it.next().value);
+}
+{
   // Callbacks of typed arrays get the typed array, and its elements as they are then.
   const t = new Int16Array([5, 6, 7]), at = []; out('typed callbacks', t.every((x, i, l) => { l[i] = x + 1; return l === t; }), t, t.map((x, i, l) => (l[2] = 1, x + i)), t.reduce((s, x, i, l) => s + x * i + l.length, 0), t.reduceRight((s, x) => s + '-' + x), t.find((x, i, l) => l === t && i === 1), t.filter((x) => x > 1), t.forEach(function (x, i, l) { at.push(this.k, l === t); }, { k: 'own' }), at, t.findLastIndex((x) => x === 6));
 }

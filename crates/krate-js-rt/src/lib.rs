@@ -26,6 +26,7 @@ pub mod grown;
 pub mod heap;
 pub mod items;
 pub mod json;
+mod loops;
 pub mod object;
 pub mod ops;
 #[cfg(feature = "dom")]

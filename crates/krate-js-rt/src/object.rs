@@ -394,6 +394,12 @@ impl<'g> Obj<'g> {
         }
     }
 
+    /// Whether it is a function with this description.
+    #[inline(always)]
+    pub fn is(&self, info: &'static crate::rt::FnInfo) -> bool {
+        self.func().is_some_and(|f| std::ptr::eq(f, info))
+    }
+
     /// The target and the handler of a proxy.
     #[inline]
     pub fn proxied(&self) -> Option<(&'g Obj<'g>, &'g Obj<'g>)> {
@@ -940,12 +946,6 @@ impl<'g> crate::rt::Ctx<'g> {
         }
     }
 
-    fn set_slow(&'g self, v: V<'g>, a: Atom, x: V<'g>, ic: Option<&Ic>) -> R<'g, ()> {
-        let V::Obj(o) = v else {
-            if v.nullish() {
-                return self.type_error(&format!(
-                    "Cannot set properties of {} (setting '{}')",
-                    if matches!(v, V::Null) {
     /// `v.name = x` for a number, a text and their like: a setter or a proxy
     /// among their prototypes takes it, and nothing else can.
     #[cold]
@@ -987,6 +987,12 @@ impl<'g> crate::rt::Ctx<'g> {
         })
     }
 
+    fn set_slow(&'g self, v: V<'g>, a: Atom, x: V<'g>, ic: Option<&Ic>) -> R<'g, ()> {
+        let V::Obj(o) = v else {
+            if v.nullish() {
+                return self.type_error(&format!(
+                    "Cannot set properties of {} (setting '{}')",
+                    if matches!(v, V::Null) {
                         "null"
                     } else {
                         "undefined"
@@ -994,7 +1000,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     self.atom_name(a)
                 ));
             }
-            return Ok(());
+            return self.set_on_value(v, a, x);
         };
         // A name the object and its prototypes are known not to have: an
         // object that a constructor fills.
@@ -1003,7 +1009,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed() {
             self.may_answer(o, a);
             self.grow(o, a, x);
-            return self.set_on_value(v, a, x);
+            return Ok(());
         }
         let mut at = o;
         let mut depth = 0;
@@ -1753,6 +1759,45 @@ impl<'g> crate::rt::Ctx<'g> {
             }
         }
         self.index_other(v, k)
+    }
+
+    /// The same at a place that may get names: it remembers one, and where the
+    /// objects of the last shape have it.
+    #[inline(always)]
+    pub fn index_at(&'g self, v: V<'g>, k: V<'g>, ic: &Ic) -> R<'g> {
+        self.index_at_in(In::of(v), In::of(k), ic).r()
+    }
+
+    fn index_at_in(&'g self, v: In<'g>, k: In<'g>, ic: &Ic) -> Out<'g> {
+        let (V::Obj(o), V::Str(s)) = (v.v(), k.v()) else {
+            return self.index_in(v, k);
+        };
+        let a = s.atom.get();
+        // A place that has none yet has 0, as a text without a number.
+        if a == ic.1.load(Relaxed)
+            && let Some(x) = o.slots.hit(ic.0.load(Relaxed))
+        {
+            return Out::of(Ok(x.get()));
+        }
+        // Of a place that sees many names the first one is kept.
+        let had = ic.1.load(Relaxed);
+        if a != 0 && (had == 0 || had == a) {
+            return self.index_first(v, k, ic);
+        }
+        self.index_other(v, k)
+    }
+
+    #[inline(never)]
+    fn index_first(&'g self, v: In<'g>, k: In<'g>, ic: &Ic) -> Out<'g> {
+        if let (V::Obj(o), V::Str(s)) = (v.v(), k.v())
+            && let a = s.atom.get()
+            && !o.is_open()
+            && let Some((slot, f)) = o.shape.get().find(Atom(a))
+            && f & ACC == 0
+        {
+            ic.put(o.slots.seen_as.get(), slot as u32, a);
+        }
+        self.index_in(v, k)
     }
 
     #[inline(never)]

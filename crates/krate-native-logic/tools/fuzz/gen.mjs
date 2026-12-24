@@ -458,6 +458,50 @@ try { null[T('k', 'a')] = T('v', 1); } catch (x) { caught(x); }
 try { undefined.f(T('arg', 1)); } catch (x) { caught(x); }
 try { q.nothing(T('arg', 2)); } catch (x) { caught(x); }`;
   },
+  // Functions that are written at an array method, on what is an array and what only looks like one.
+  callbacks(r, e) {
+    const lists = ['[3, 1, 2]', '[3, 1, , 2, undefined]', '[]', '[a0, n0, s0]', 'class1.from([1, 2, 3])', 'new Int16Array([5, 6])', "{ length: 1, map: (f) => ['own', f(1, 2)], filter: (f, ...more) => [f(5), more], forEach(f) { return f.call(this, 4); }, reduce: (f, x) => f(x, 1) }", 'null', "'text'", 'Object.assign([1, 2], { map: (f) => f(9) })', '[[1, 2], [3]]', 'arr', 'brr'];
+    const act = () => r.pick(['', '', '', 'if (l.length < 9) l.push(n2);', 'l.pop();', 'l.length = 1;', 'n0++;', 'k += i;', "if (i === 1) throw 'at ' + x;", 'l[i] = x + 1;', 'l = [7];', 'if (i > 2) return x;']);
+    const gives = () => r.pick(['x', 'x > 1', 'x + k', '[x, i]', '!x', 'k', 'n0 + i', 'x === l[i]', e.any(), `(c, ${e.any()})`]);
+    const f = (first = '') => r.pick([
+      () => `(${first}x, i) => { ${act()} return ${gives()}; }`,
+      () => `(${first}x, i, l2) => { ${act()} return ${r.pick(['l2 === l', 'l2?.length', gives()])}; }`,
+      () => `function (${first}x, i) { ${act()} return ${r.pick(['this === undefined', 'arguments.length', gives()])}; }`,
+      () => `(${first}...[x, i]) => ${gives()}`,
+      () => `(${first}x, i = 5) => { let j = i; k++; return () => j + k; }`,
+      () => `(${first}x, i) => [1, 2].map((y) => ${r.pick(['y + i', 'y * k', '[x, y]', 'k++'])})`,
+    ])();
+    const call = () => r.pick([
+      () => `l${r.pick(['', '?'])}.${r.pick(['map', 'filter', 'forEach', 'some', 'every', 'find', 'findIndex'])}(${f()})`,
+      () => `l${r.pick(['', '?'])}.reduce((acc, x, i) => { ${act()} return acc + ${r.pick(["(typeof x === 'function' ? 'fn' : x)", "',' + typeof x", 'i', 'k'])}; }${r.pick(['', ', 0', ", 's'", ', n0', `, ${e.num()}`, `, ${e.str()}`])})`,
+      () => `l.sort((x, i) => ${r.pick(['x - i', 'i - x', '0', '(String(x) < String(i) ? -1 : String(x) > String(i) ? 1 : 0)'])})`,
+      () => `l.map(${f()}).filter((x) => ${r.pick(['x', 'x > k', 'true'])}).length`,
+    ])();
+    return `class class1 extends Array {} let k = ${r.int(5)}, c = 0;
+const show = (v) => (typeof v === 'function' ? v() : Array.isArray(v) ? [v.constructor.name, v.length, ...v.map((x) => (typeof x === 'function' ? x() : x))] : v);
+for (let l of [${Array.from({ length: 4 }, () => r.pick(lists)).join(', ')}]) {
+  c++;
+${Array.from({ length: 2 + r.int(3) }, () => `  try { LOG(show(${call()}), k, l); } catch (x) { caught(x); }`).join('\n')}
+}
+function* walk(l) { const got = yield l.map((x) => x + k); yield l.filter((x) => x !== got); }
+const it = walk([1, 2, 3]); LOG(it.next().value, it.next(2).value, k, c);`;
+  },
+  // Methods that have one function in the program, on objects that get another now and then; and names as an index.
+  methods(r, e) {
+    const change = r.pick(['m1.only = (x) => [0, x];', 'delete m2.only;', 'M.prototype.only = function (x) { return [this.v, x, 1]; };', 'Object.setPrototypeOf(m1, { only: () => 2 });', 'm1 = { only: (...x) => x.length };', 'm1 = null;', 'M.prototype.only = 5;', 'Object.defineProperty(m1, "only", { get: () => { LOG("get"); return (x) => -x; } });', '']);
+    const args = () => r.pick(['i', 'n0, i', '', '...[i, 2, 3]', '(m1 = m2, i)', e.any(), 'i, ' + e.any()]);
+    return `class M { #p = 3; constructor(v) { this.v = v; } only(x, y = this.#p) { ${r.pick(['', 'this.v++;', 'this.#p += 1;', 'n0 += 1;'])} return ${r.pick(['this.v + x + y', '[this === m1, x, y]', 'arguments.length + y', 'x > 0 && x < 40 ? this.only(x - 1) : y', 'typeof this'])}; } self() { return this; } static only2(x) { return [this === M, x]; } async late1(x) { return x; } }
+const was = M.prototype.only, util = { pick1: (x, k) => x?.[k], fold1(l) { let t = 0; for (const x of l) t += this.pick1(x, 'v') ?? 1; return t; } };
+let m1 = new M(${r.pick(['1', 'n0', 'a0', 's0'])}), m2 = new M(2);
+for (let i = 0; i < 4; i++) {
+  for (const m of [m1, m2, m1?.self?.()]) { try { LOG(m.only(${args()}), i); } catch (x) { caught(x); } }
+  if (i === ${r.int(4)}) { try { ${change} } catch (x) { caught(x); } }
+  try { LOG(m1.only(${args()}), M.only2(i), util.fold1([m1, m2, null, 3])); } catch (x) { caught(x); }
+}
+M.prototype.only = was; m2.late1(n1).then((x) => LOG('late', x));
+const keys = ['x', 'y', 'v', 'length', '0', 0, 'only', ${r.pick(["'to' + 'String'", 'n2', 's0', "'constructor'"])}], things = [{ x: 1, y: 2 }, { y: 3, x: 4 }, m2, [5, 6], 'ab', Object.assign([7], { x: 8 }), Object.create({ x: 'far' }), { get x() { return 'got'; } }, 4];
+for (let i = 0; i < 24; i++) { const t = things[(i * ${1 + r.int(5)}) % things.length], k = keys[(i ${r.pick(['>> 1', '* 3', '% 2', '+ n2 >>> 0'])}) % keys.length]; const got = t[k]; LOG(typeof got === 'function' ? 'function' : got, util.pick1(t, 'x')); ${r.pick(['', "if (i === 9) delete things[0].x;", "if (i === 7) things[1].x = 'new';", 'if (i === 5) Object.freeze(things[0]);'])} }`;
+  },
 };
 
 export const kinds = Object.keys(KINDS);

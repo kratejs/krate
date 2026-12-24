@@ -1393,6 +1393,49 @@ impl<'g> Ctx<'g> {
         self.call_method_slow(v, a, ic, args)
     }
 
+    /// The method that the cache of a place has for `v`, for a place that knows
+    /// which function that probably is.
+    #[inline(always)]
+    pub fn method_at(&'g self, v: V<'g>, a: Atom, ic: &crate::object::Ic) -> Option<&'g Obj<'g>> {
+        self.method_at_in(In::of(v), a, ic)
+    }
+
+    #[inline(never)]
+    fn method_at_in(&'g self, v: In<'g>, a: Atom, ic: &crate::object::Ic) -> Option<&'g Obj<'g>> {
+        self.known_method(v, a, ic)
+    }
+
+    /// `call_method`, where `method_at` gave another function, or none.
+    #[inline(always)]
+    pub fn call_found(
+        &'g self,
+        found: Option<&'g Obj<'g>>,
+        v: V<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> R<'g> {
+        self.call_found_in(found, In::of(v), a, ic, args).r()
+    }
+
+    fn call_found_in(
+        &'g self,
+        found: Option<&'g Obj<'g>>,
+        v: In<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> Out<'g> {
+        if let Some(o) = found
+            && let Some(func) = o.func()
+            && !func.kind.is_class()
+        {
+            self.new_target.set(V::Undef);
+            return self.run_in(func, o, v, args);
+        }
+        self.call_method_slow(v, a, ic, args)
+    }
+
     /// `v.call(this, args)`, without a frame for `call` when it is the one of
     /// functions.
     #[inline(always)]

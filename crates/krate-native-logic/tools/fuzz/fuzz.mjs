@@ -1,6 +1,6 @@
 // The fuzzer's driver. See README.md beside it.
 //
-//   node fuzz.mjs write <dir> <first seed> <count> [--loop]
+//   node fuzz.mjs write <dir> <first seed> <count> [--loop] [--only=kind,...]
 //   node fuzz.mjs node <dir>            what Node prints, to <dir>/node.txt
 //   node fuzz.mjs run <dir> <fuzzrun> <out>   one process each, with limits
 //   node fuzz.mjs compare <dir> <output of fuzzrun>
@@ -58,10 +58,12 @@ const [command, dir, ...rest] = process.argv.slice(2);
 if (command === 'write') {
   const [first, count] = rest.map(Number);
   const loop = rest.includes('--loop');
+  // Blocks of these kinds alone, for a change that is about them.
+  const only = rest.find((x) => x.startsWith('--only='))?.slice(7).split(',');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'prelude.js'), prelude);
   for (let seed = first; seed < first + count; seed++) {
-    fs.writeFileSync(path.join(dir, `${loop ? 'l' : 'p'}${String(seed).padStart(5, '0')}.js`), source(generate(seed, loop)));
+    fs.writeFileSync(path.join(dir, `${loop ? 'l' : 'p'}${String(seed).padStart(5, '0')}.js`), source(generate(seed, loop, only)));
   }
 } else if (command === 'node') {
   const round = process.env.ROUND === undefined ? undefined : Number(process.env.ROUND);

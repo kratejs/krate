@@ -139,35 +139,6 @@ impl<'g> Ctx<'g> {
         Ok(out)
     }
 
-    /// Calls `f` for each item, reading the array anew each time.
-    fn each(
-        &'g self,
-        this: V<'g>,
-        args: &[V<'g>],
-        mut done: impl FnMut(usize, V<'g>, V<'g>) -> bool,
-    ) -> R<'g, ()> {
-        let a = self.elements(this)?;
-        let f = arg(args, 0);
-        if self.type_of(f) != "function" {
-            let what = self.show(f);
-            return self.type_error(&format!("{what} is not a function"));
-        }
-        let n = a.len();
-        for i in 0..n {
-            let Some(x) = a.get(i) else {
-                break;
-            };
-            if matches!(x, V::Empty) {
-                continue;
-            }
-            let r = self.call(f, arg(args, 1), &[x, V::Num(i as f64), this])?;
-            if done(i, x, r) {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     /// An index argument that may count from the end.
     pub(crate) fn relative(&'g self, v: V<'g>, len: usize, default: usize) -> R<'g, usize> {
         if matches!(v, V::Undef) {
@@ -276,6 +247,15 @@ fn arg_obj<'g>(cx: Cx<'g>, args: &[V<'g>], i: usize) -> R<'g, &'g Obj<'g>> {
     }
 }
 
+/// A method of `loops` with a function that is a value.
+macro_rules! called {
+    ($cx:ident, $this:ident, $args:ident, $method:ident) => {{
+        let (l, f) = ($cx.elements($this)?, function($cx, arg($args, 0))?);
+        let own = arg($args, 1);
+        $cx.$method($this, l, |x, i| $cx.call(f, own, &[x, i, $this]))
+    }};
+}
+
 static ARRAY: List = methods! {
     "push" 1 |cx, this, args| cx.writing(this, |a| {
         match args {
@@ -329,30 +309,11 @@ static ARRAY: List = methods! {
         }
         array_api::made(cx, this, out)
     };
-    "map" 1 |cx, this, args| {
-        // As long as the array was, whatever the calls did to it.
-        let n = cx.elements(this)?.len();
-        let out = Items::with_room(n);
-        cx.each(this, args, |i, _, r| { out.resize(i, V::Empty); out.push(r); false })?;
-        out.resize(n, V::Empty);
-        array_api::made(cx, this, out)
-    };
-    "filter" 1 |cx, this, args| {
-        let out = Items::default();
-        cx.each(this, args, |_, x, r| { if r.truthy() { out.push(x) } false })?;
-        array_api::made(cx, this, out)
-    };
-    "forEach" 1 |cx, this, args| cx.each(this, args, |_, _, _| false).map(|_| V::Undef);
-    "some" 1 |cx, this, args| {
-        let mut any = false;
-        cx.each(this, args, |_, _, r| { any = r.truthy(); any })?;
-        boolean(any)
-    };
-    "every" 1 |cx, this, args| {
-        let mut all = true;
-        cx.each(this, args, |_, _, r| { all = r.truthy(); !all })?;
-        boolean(all)
-    };
+    "map" 1 |cx, this, args| called!(cx, this, args, map_of);
+    "filter" 1 |cx, this, args| called!(cx, this, args, filter_of);
+    "forEach" 1 |cx, this, args| called!(cx, this, args, each_of);
+    "some" 1 |cx, this, args| called!(cx, this, args, some_of);
+    "every" 1 |cx, this, args| called!(cx, this, args, every_of);
     "find" 1 |cx, this, args| find_first(cx, this, args).map(|r| r.1);
     "findIndex" 1 |cx, this, args| find_first(cx, this, args).map(|r| V::Num(r.0));
     "findLastIndex" 1 |cx, this, args| find_last(cx, this, args).map(|r| V::Num(r.0));
@@ -406,13 +367,7 @@ static ARRAY: List = methods! {
         Ok(this)
     });
     "sort" 1 |cx, this, args| cx.writing(this, |a| {
-        let sorted = sort(cx, a.list(), arg(args, 0))?;
-        if a.len() == sorted.len() {
-            a.take_from(sorted.into());
-        } else {
-            // What the order added to the array stays behind the sorted part.
-            sorted.iter().enumerate().for_each(|(i, v)| _ = a.set(i, *v));
-        }
+        put_sorted(a, sort(cx, a.list(), arg(args, 0))?);
         Ok(this)
     });
     "toSorted" 1 |cx, this, args| {
@@ -496,7 +451,11 @@ static ARRAY: List = methods! {
     };
     "flatMap" 1 |cx, this, args| {
         let mut list = Vec::new();
-        cx.each(this, args, |_, _, r| { list.push(r); false })?;
+        let f = function(cx, arg(args, 0))?;
+        cx.walk(cx.elements(this)?, |x, i| {
+            list.push(cx.call(f, arg(args, 1), &[x, V::Num(i as f64), this])?);
+            Ok(false)
+        })?;
         let mut out = Vec::new();
         flatten(cx, cx.array(list), 1.0, &mut out)?;
         array_api::made(cx, this, out.into())
@@ -558,53 +517,43 @@ fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)>
 }
 
 fn find_first<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
-    let a = cx.elements(this)?;
-    let n = a.len();
-    for i in 0..n {
-        let x = a.get(i).unwrap_or_default().solid();
-        if cx
-            .call(arg(args, 0), arg(args, 1), &[x, V::Num(i as f64), this])?
-            .truthy()
-        {
-            return Ok((i as f64, x));
-        }
+    let (l, f) = (cx.elements(this)?, function(cx, arg(args, 0))?);
+    let found = cx.first_of(l, |x, i| cx.call(f, arg(args, 1), &[x, i, this]))?;
+    Ok(found.map_or((-1.0, V::Undef), |r| (r.0 as f64, r.1)))
+}
+
+/// What is to be called, which is looked at before the elements are.
+fn function<'g>(cx: Cx<'g>, f: V<'g>) -> R<'g> {
+    if cx.type_of(f) == "function" {
+        return Ok(f);
     }
-    if cx.type_of(arg(args, 0)) != "function" {
-        return cx.type_error("predicate is not a function");
-    }
-    Ok((-1.0, V::Undef))
+    let what = cx.show(f);
+    cx.type_error(&format!("{what} is not a function"))
+}
+
+/// Whether a function is the method of all arrays with this name.
+pub(crate) fn is_of_arrays(f: &'static FnInfo, name: &str) -> bool {
+    ARRAY.as_ptr_range().contains(&std::ptr::from_ref(f)) && f.name == name
 }
 
 fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
-    let a = cx.elements(this)?;
-    let f = arg(args, 0);
-    if cx.type_of(f) != "function" {
-        let what = cx.show(f);
-        return cx.type_error(&format!("{what} is not a function"));
+    let (a, f) = (cx.elements(this)?, function(cx, arg(args, 0))?);
+    if !right {
+        return cx.reduce_of(a, args.get(1).copied(), |v, x, i| cx.call(f, V::Undef, &[v, x, i, this]));
     }
-    let n = a.len();
-    let mut places = (0..n).map(|i| if right { n - 1 - i } else { i });
-    // Holes are skipped, and the array may shrink while it is read.
-    let next = |places: &mut dyn Iterator<Item = usize>| {
-        for i in places {
-            match a.get(i) {
-                None | Some(V::Empty) => {}
-                Some(x) => return Some((i, x)),
-            }
-        }
-        None
-    };
-    let mut acc = match args.get(1) {
-        Some(v) => *v,
-        None => match next(&mut places) {
-            Some((_, x)) => x,
-            None => return cx.type_error("Reduce of empty array with no initial value"),
-        },
-    };
-    while let Some((i, x)) = next(&mut places) {
-        acc = cx.call(f, V::Undef, &[acc, x, V::Num(i as f64), this])?;
+    let mut now = args.get(1).copied();
+    for i in (0..a.len()).rev() {
+        // Holes are skipped, and the array may shrink while it is read.
+        let Some(x) = a.there(i) else { continue };
+        now = Some(match now {
+            Some(v) => cx.call(f, V::Undef, &[v, x, V::Num(i as f64), this])?,
+            None => x,
+        });
     }
-    Ok(acc)
+    match now {
+        Some(v) => Ok(v),
+        None => cx.type_error("Reduce of empty array with no initial value"),
+    }
 }
 
 fn flatten<'g>(cx: Cx<'g>, v: V<'g>, depth: f64, out: &mut Vec<V<'g>>) -> R<'g, ()> {
@@ -620,25 +569,55 @@ fn flatten<'g>(cx: Cx<'g>, v: V<'g>, depth: f64, out: &mut Vec<V<'g>>) -> R<'g, 
     Ok(())
 }
 
+fn put_sorted<'g>(a: &Items<'g>, sorted: Vec<V<'g>>) {
+    if a.len() == sorted.len() {
+        a.take_from(sorted.into());
+    } else {
+        // What the order added to the array stays behind the sorted part.
+        sorted.iter().enumerate().for_each(|(i, v)| _ = a.set(i, *v));
+    }
+}
+
+impl<'g> Ctx<'g> {
+    /// `this.sort(f)` for an array.
+    pub fn sort_of(&'g self, this: V<'g>, _: &'g Items<'g>, f: Order<'_, 'g>) -> R<'g> {
+        self.writing(this, |a| {
+            put_sorted(a, sort_with(self, a.list(), Some(f))?);
+            Ok(this)
+        })
+    }
+}
+
 /// A stable merge sort: the order function may throw or be inconsistent.
-fn sort<'g>(cx: Cx<'g>, mut a: Vec<V<'g>>, f: V<'g>) -> R<'g, Vec<V<'g>>> {
+fn sort<'g>(cx: Cx<'g>, a: Vec<V<'g>>, f: V<'g>) -> R<'g, Vec<V<'g>>> {
+    if f.nullish() {
+        return sort_with(cx, a, None);
+    }
+    sort_with(cx, a, Some(&mut |x, y| cx.call(f, V::Undef, &[x, y])))
+}
+
+/// What is asked about the order of two.
+type Order<'o, 'g> = &'o mut dyn FnMut(V<'g>, V<'g>) -> R<'g>;
+
+fn sort_with<'g>(cx: Cx<'g>, mut a: Vec<V<'g>>, f: Option<Order<'_, 'g>>) -> R<'g, Vec<V<'g>>> {
     // `undefined` goes behind all values, and holes behind that; nobody is
     // asked about them.
     let n = a.len();
     let holes = a.iter().filter(|x| matches!(x, V::Empty)).count();
     a.retain(|x| !matches!(x, V::Undef | V::Empty));
-    if f.nullish() {
+    if f.is_none() {
         let mut keyed = Vec::with_capacity(a.len());
         for x in a {
             keyed.push((cx.to_js(x)?, x));
         }
         keyed.sort_by(|x, y| x.0.order(y.0));
         a = keyed.into_iter().map(|x| x.1).collect();
-    } else {
+    }
+    if let Some(f) = f {
         a = merge_sort(a, |x, y| {
             // The later one first, as V8 asks: it shows when the answers do
             // not fit together, as those of `(a, b) => a > b`.
-            let n = cx.call(f, V::Undef, &[y, x])?;
+            let n = f(y, x)?;
             Ok(cx.to_num(n)? < 0.0)
         })?;
     }
@@ -651,7 +630,7 @@ fn sort<'g>(cx: Cx<'g>, mut a: Vec<V<'g>>, f: V<'g>) -> R<'g, Vec<V<'g>>> {
 /// the standard library take no such order.
 fn merge_sort<'g>(
     mut a: Vec<V<'g>>,
-    after: impl Fn(V<'g>, V<'g>) -> R<'g, bool>,
+    mut after: impl FnMut(V<'g>, V<'g>) -> R<'g, bool>,
 ) -> R<'g, Vec<V<'g>>> {
     const RUN: usize = 6;
     for run in a.chunks_mut(RUN) {

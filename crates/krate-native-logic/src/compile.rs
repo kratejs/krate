@@ -17,6 +17,7 @@ use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
+mod callbacks;
 mod runs;
 
 impl<'a> Compiler<'_, 'a> {
@@ -295,6 +296,8 @@ pub struct Compiler<'c, 'a> {
     /// Functions that have a port in Rust, by number.
     ports: HashMap<usize, Port>,
     types: Types,
+    /// The methods that have one function in the module, by name.
+    methods: HashMap<String, usize>,
 }
 
 /// Whether running `it` can pause the function around it.
@@ -1385,6 +1388,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
             1 => self.q(&format!("cx.iter({v})")),
             _ => String::new(),
         };
+        // `for (const [k, v] of map)`
+        let pair = match left {
+            ForStatementLeft::VariableDeclaration(d) if how == 1 && !in_heap => match d.declarations.first() {
+                Some(VariableDeclarator { id: BindingPattern::ArrayPattern(a), .. }) => {
+                    self.unseen(a).filter(|n| n.len() == 2)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let mut out = String::from("{\n");
         let iter;
         let next = if how == 2 {
@@ -1410,7 +1423,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         } else {
             iter = (how == 1).then(|| Iter::Local("it".into()));
             let _ = writeln!(out, "let mut it = {list};");
-            let s = self.q("cx.step(&mut it)");
+            let s = self.q(if pair.is_some() { "cx.step_pair(&mut it)" } else { "cx.step(&mut it)" });
             format!("let Some(x) = {s} else {{ break; }};\n")
         };
         let id = self.target(labels, true, true);
@@ -1420,6 +1433,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 inner.push_str(&c.declare_scope(s, &[]));
             }
             match left {
+                ForStatementLeft::VariableDeclaration(_) if pair.is_some() => {
+                    for (i, sym) in pair.iter().flatten().enumerate() {
+                        if let Some(sym) = sym {
+                            inner.push_str(&c.declare(*sym, &format!("x[{i}]")));
+                        }
+                    }
+                }
                 ForStatementLeft::VariableDeclaration(d) => {
                     if let Some(d) = d.declarations.first() {
                         inner.push_str(&c.bind(&d.id, "x"));
@@ -1608,6 +1628,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 out
             }
             BindingPattern::ArrayPattern(a) => {
+                if let Some(names) = self.unseen(a).filter(|n| n.len() <= 6) {
+                    let (n, count) = (self.id(), names.len());
+                    let all = self.q(&format!("cx.pull::<{count}>({v})"));
+                    let mut out = format!("let all{n} = {all};\n");
+                    for (i, sym) in names.iter().enumerate() {
+                        if let Some(sym) = sym {
+                            out.push_str(&self.declare(*sym, &format!("all{n}[{i}]")));
+                        }
+                    }
+                    return out;
+                }
                 let (mut out, it) = self.open_iter(v);
                 let take = |c: &mut Self| {
                     let mut out = String::new();
@@ -1650,6 +1681,24 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 out
             }
         }
+    }
+
+    /// The names of a list pattern that has only names and gaps, when nothing
+    /// that runs while it takes its values can see one of them.
+    fn unseen(&self, a: &ArrayPattern<'a>) -> Option<Vec<Option<SymbolId>>> {
+        if a.rest.is_some() {
+            return None;
+        }
+        let name = |p: &BindingPattern<'a>| match p {
+            BindingPattern::BindingIdentifier(id) => {
+                let sym = id.symbol_id();
+                let local = matches!(self.a.stores.get(&sym), Some(Store::Local));
+                (local && !self.a.syms.get(&sym).is_some_and(|s| s.early)).then_some(sym)
+            }
+            _ => None,
+        };
+        let elements = a.elements.iter();
+        elements.map(|e| e.as_binding_pattern().map_or(Some(None), |p| name(p).map(Some))).collect()
     }
 
     /// Holds a value while a pattern takes it apart.
@@ -2478,6 +2527,14 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
         }
 
+        if let Expression::StaticMemberExpression(m) = callee
+            && !c.optional
+            && !matches!(m.object, Expression::Super(_))
+            && let Some(looped) = self.callback(m, &c.arguments, paused)
+        {
+            return looped;
+        }
+
         match callee {
             Expression::Identifier(id) if !c.optional => {
                 if let Some(f) = self.direct(id) {
@@ -2538,11 +2595,27 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     // `hasOwnProperty.call(o, name)` is the most common of all.
                     let through = m.property.name == "call" && !c.arguments.is_empty();
                     let how = if through { "call_through" } else { "call_method" };
+                    if let Some(f) = self.method_of(m) {
+                        let run = self.q(&format!("f{f}(cx, f.env(), o, a)"));
+                        let call = self.q(&format!("cx.call_found(f, o, {a}, {ic}, a)"));
+                        return ex(
+                            format!("{{ let o = {o}; let a: &[V<'g>] = {args}; match cx.method_at(o, {a}, {ic}) {{ Some(f) if f.is(&F{f}) => {run}, f => {call} }} }}"),
+                            Ty::Val,
+                        );
+                    }
                     let q = self.q(&format!("cx.{how}({o}, {a}, {ic}, {args})"));
                     return ex(q, Ty::Val);
                 }
                 // The method is looked up before the arguments run.
                 let get = self.q(&format!("cx.get(o, {a}, {ic})"));
+                if let Some(n) = self.method_of(m) {
+                    let run = self.q(&format!("f{n}(cx, own.env(), o, a)"));
+                    let call = self.q(&format!("cx.invoke(f, o, {a}, a)"));
+                    return ex(
+                        format!("{{ let o = {o}; let f = {get}; let a: &[V<'g>] = {args}; match cx.is_of(f, &F{n}) {{ Some(own) => {run}, None => {call} }} }}"),
+                        Ty::Val,
+                    );
+                }
                 let call = self.q(&format!("cx.invoke(f, o, {a}, {args})"));
                 ex(
                     format!("{{ let o = {o}; let f = {get}; {call} }}"),
@@ -2731,10 +2804,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             Expression::ComputedMemberExpression(m) => {
                 let (pre, mut l) = self.operands(&[&m.object, &m.expression]);
+                let number = matches!(l.last(), Some(Ex { t: Ty::Num, .. }));
                 let k = l.pop().map_or(String::new(), Ex::v);
                 let o = l.pop().map_or(String::new(), Ex::v);
+                // A key that may be a name gets a cache.
+                let (index, ic) = if number { ("index", String::new()) } else { ("index_at", format!(", {}", self.ic())) };
                 if m.optional {
-                    let q = self.q(&format!("cx.index(o, {k})"));
+                    let q = self.q(&format!("cx.{index}(o, {k}{ic})"));
                     return ex(
                         format!(
                             "{{ {pre}let o = {o}; if o.nullish() {{ break 'chain V::Undef; }} {q} }}"
@@ -2742,7 +2818,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                         Ty::Val,
                     );
                 }
-                let q = self.q(&format!("cx.index({o}, {k})"));
+                let q = self.q(&format!("cx.{index}({o}, {k}{ic})"));
                 Self::with(pre, ex(q, Ty::Val))
             }
             Expression::PrivateFieldExpression(m) => {
@@ -4006,8 +4082,17 @@ pub fn compile_with<'a>(
         statics: Default::default(),
         ports: HashMap::new(),
         types: Types::default(),
+        methods: HashMap::new(),
     };
     let direct = names.map(|n| c.choose_ports(program, n));
+    c.methods = callbacks::methods(program, &c.a);
+    // What is in a function that Rust has in its place is not compiled.
+    let (a, ports) = (&c.a, &c.ports);
+    c.methods.retain(|_, f| {
+        let around = std::iter::successors(Some(*f), |f| (*f != 0).then(|| a.fns[*f].parent));
+        !around.into_iter().any(|f| matches!(ports.get(&f), Some(Port::Whole(_))))
+    });
+    c.a.by_name.extend(c.methods.values());
     // Ports call and set what no source shows.
     if c.ports.is_empty() && direct.is_none() {
         c.types = infer(program, s, &c.a);

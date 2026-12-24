@@ -23,8 +23,11 @@ fn a_method_is_read_before_arguments_that_can_change_it() {
 fn loops_and_patterns_close_their_iterators() {
     let o = rust("export function f(a) { for (const x of a) return x }");
     assert!(o.code.contains("cx.close(&it)"), "{}", o.code);
-    let o = rust("export function f(a) { const [x] = a; return x }");
+    let o = rust("export function f(a) { const [x = 1] = a; return x }");
     assert!(o.code.contains("cx.close(&it"), "{}", o.code);
+    // Names alone get their values from the runtime, which closes it.
+    let o = rust("export function f(a) { const [x] = a; return x }");
+    assert!(o.code.contains("cx.pull::<1>("), "{}", o.code);
     let o = rust("export async function f(a) { for await (const x of a) break }");
     assert!(o.code.contains("cx.iter_return("), "{}", o.code);
 }

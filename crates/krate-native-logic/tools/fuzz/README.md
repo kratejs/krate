@@ -16,6 +16,7 @@ line by line. A difference is a wrong value, which is worse than an error.
 D=<scratch>
 node fuzz.mjs write $D/a 1 300          # seeds 1 to 300
 node fuzz.mjs write $D/a 1 100 --loop   # bodies run 200 rounds
+node fuzz.mjs write $D/a 1 100 --only=methods,callbacks   # blocks of these kinds
 node fuzz.mjs node $D/a                 # $D/a/node.txt
 ./build.sh $D/a $D/gen                  # $D/gen/out.txt
 node fuzz.mjs compare $D/a $D/gen/out.txt
