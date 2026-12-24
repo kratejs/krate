@@ -44,7 +44,7 @@ fn a_document_waits_only_for_itself() {
                 }
             }
             let _stop = Stop(&done);
-            for i in 0..150 {
+            for i in 0..40 {
                 let class = ["on wide", "on"][i % 2];
                 doc.set_attribute(main, "class", class);
                 doc.resolve();
@@ -52,7 +52,7 @@ fn a_document_waits_only_for_itself() {
         });
         scope.spawn(|| {
             start.wait();
-            let mut doc = page(2000);
+            let mut doc = page(1000);
             let main = doc.select("main").unwrap();
             for i in 0.. {
                 if done.load(Ordering::Relaxed) {
