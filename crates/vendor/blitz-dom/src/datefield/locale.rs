@@ -24,6 +24,11 @@ pub(crate) struct Locale {
     pub(super) month: [&'static str; 3],
     /// None shows the month of a month field as a number.
     pub(super) months: Option<[&'static str; 12]>,
+    /// What the picker says: the days of the week from Sunday, the day a week
+    /// starts with there, and its two buttons.
+    pub(super) weekdays: [&'static str; 7],
+    pub(super) first_day: u8,
+    pub(super) words: [&'static str; 2],
 }
 
 const US: Locale = Locale {
@@ -42,10 +47,13 @@ const US: Locale = Locale {
         "January", "February", "March", "April", "May", "June", "July", "August", "September",
         "October", "November", "December",
     ]),
+    weekdays: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    first_day: 0,
+    words: ["Today", "Clear"],
 };
 
 /// English elsewhere.
-const GB: Locale = Locale { order: [Day, Month, Year], meridiem: None, ..US };
+const GB: Locale = Locale { order: [Day, Month, Year], meridiem: None, first_day: 1, ..US };
 
 /// Day first and 24 hours.
 const EUROPE: Locale = Locale { months: None, ..GB };
@@ -63,6 +71,8 @@ static LOCALES: &[(&str, Locale)] = &[
         datetime: " ",
         placeholders: ["dd", "mm", "rrrr"],
         week: ["", ". týden, ", ""],
+        weekdays: ["ne", "po", "út", "st", "čt", "pá", "so"],
+        words: ["Dnes", "Vymazat"],
         ..EUROPE
     }),
     ("da", Locale {
@@ -70,6 +80,8 @@ static LOCALES: &[(&str, Locale)] = &[
         clock: ".",
         placeholders: ["dd", "mm", "åååå"],
         week: ["Uge ", ", ", ""],
+        weekdays: ["sø", "ma", "ti", "on", "to", "fr", "lø"],
+        words: ["I dag", "Ryd"],
         ..EUROPE
     }),
     ("de", Locale {
@@ -80,6 +92,8 @@ static LOCALES: &[(&str, Locale)] = &[
             "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
             "Oktober", "November", "Dezember",
         ]),
+        weekdays: ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"],
+        words: ["Heute", "Löschen"],
         ..EUROPE
     }),
     ("en", GB),
@@ -91,6 +105,8 @@ static LOCALES: &[(&str, Locale)] = &[
             "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
             "septiembre", "octubre", "noviembre", "diciembre",
         ]),
+        weekdays: ["do", "lu", "ma", "mi", "ju", "vi", "sá"],
+        words: ["Hoy", "Borrar"],
         ..EUROPE
     }),
     ("fi", Locale {
@@ -99,6 +115,8 @@ static LOCALES: &[(&str, Locale)] = &[
         datetime: " klo ",
         placeholders: ["pp", "kk", "vvvv"],
         week: ["Viikko ", ", ", ""],
+        weekdays: ["su", "ma", "ti", "ke", "to", "pe", "la"],
+        words: ["Tänään", "Tyhjennä"],
         ..EUROPE
     }),
     ("fr", Locale {
@@ -109,6 +127,8 @@ static LOCALES: &[(&str, Locale)] = &[
             "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
             "septembre", "octobre", "novembre", "décembre",
         ]),
+        weekdays: ["di", "lu", "ma", "me", "je", "ve", "sa"],
+        words: ["Aujourd’hui", "Effacer"],
         ..EUROPE
     }),
     ("hu", Locale {
@@ -117,6 +137,8 @@ static LOCALES: &[(&str, Locale)] = &[
         placeholders: ["nn", "hh", "éééé"],
         week: ["", ". hét, ", ""],
         week_year_first: false,
+        weekdays: ["V", "H", "K", "Sze", "Cs", "P", "Szo"],
+        words: ["Ma", "Törlés"],
         ..YMD
     }),
     ("it", Locale {
@@ -126,12 +148,17 @@ static LOCALES: &[(&str, Locale)] = &[
             "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
             "settembre", "ottobre", "novembre", "dicembre",
         ]),
+        weekdays: ["do", "lu", "ma", "me", "gi", "ve", "sa"],
+        words: ["Oggi", "Cancella"],
         ..EUROPE
     }),
     ("ja", Locale {
         placeholders: ["日", "月", "年 "],
         week: ["", "年第", "週"],
         month: ["", "年", "月"],
+        weekdays: ["日", "月", "火", "水", "木", "金", "土"],
+        first_day: 0,
+        words: ["今日", "削除"],
         ..YMD
     }),
     ("ko", Locale {
@@ -142,6 +169,9 @@ static LOCALES: &[(&str, Locale)] = &[
         placeholders: ["일", "월", "연도"],
         week: ["", "년 ", "번째 주"],
         month: ["", "년 ", "월"],
+        weekdays: ["일", "월", "화", "수", "목", "금", "토"],
+        first_day: 0,
+        words: ["오늘", "삭제"],
         ..YMD
     }),
     ("lt", Locale {
@@ -157,12 +187,16 @@ static LOCALES: &[(&str, Locale)] = &[
             "januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
             "september", "oktober", "november", "december",
         ]),
+        weekdays: ["zo", "ma", "di", "wo", "do", "vr", "za"],
+        words: ["Vandaag", "Wissen"],
         ..EUROPE
     }),
     ("pl", Locale {
         separator: ".",
         placeholders: ["dd", "mm", "rrrr"],
         week: ["Tydzień ", ", ", ""],
+        weekdays: ["nd", "pn", "wt", "śr", "cz", "pt", "so"],
+        words: ["Dzisiaj", "Wyczyść"],
         ..EUROPE
     }),
     ("pt", Locale {
@@ -173,6 +207,9 @@ static LOCALES: &[(&str, Locale)] = &[
             "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
             "setembro", "outubro", "novembro", "dezembro",
         ]),
+        weekdays: ["do", "2ª", "3ª", "4ª", "5ª", "6ª", "sá"],
+        first_day: 0,
+        words: ["Hoje", "Limpar"],
         ..EUROPE
     }),
     ("ru", Locale {
@@ -180,6 +217,8 @@ static LOCALES: &[(&str, Locale)] = &[
         placeholders: ["дд", "мм", "гггг"],
         week: ["Неделя ", ", ", ""],
         month: ["", " ", " г."],
+        weekdays: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+        words: ["Сегодня", "Удалить"],
         ..EUROPE
     }),
     ("sv", Locale {
@@ -187,6 +226,8 @@ static LOCALES: &[(&str, Locale)] = &[
         placeholders: ["dd", "mm", "åååå"],
         week: ["Vecka ", " ", ""],
         week_year_first: false,
+        weekdays: ["sö", "må", "ti", "on", "to", "fr", "lö"],
+        words: ["Idag", "Rensa"],
         ..YMD
     }),
     ("tr", Locale {
@@ -194,12 +235,16 @@ static LOCALES: &[(&str, Locale)] = &[
         datetime: " ",
         placeholders: ["gg", "aa", "yyyy"],
         week: ["", ". hafta, ", ""],
+        weekdays: ["Pa", "Pt", "Sa", "Ça", "Pe", "Cu", "Ct"],
+        words: ["Bugün", "Temizle"],
         ..EUROPE
     }),
     ("zh", Locale {
         placeholders: ["日", "月", "年 "],
         week: ["", " 年第 ", " 周"],
         month: ["", "年", "月"],
+        weekdays: ["日", "一", "二", "三", "四", "五", "六"],
+        words: ["今天", "清除"],
         ..YMD
     }),
 ];

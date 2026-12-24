@@ -340,6 +340,8 @@ interface! {
         /// `setPointerCapture`, or with `on` false `releasePointerCapture`.
         fn capture_pointer(node: Node, pointer: u32, on: bool) -> ();
         fn has_pointer_capture(node: Node, pointer: u32) -> bool;
+        /// Opens the picker of a date or time field.
+        fn show_picker(node: Node) -> ();
     }
 }
 

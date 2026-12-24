@@ -634,6 +634,9 @@ impl Host for DocHost {
         }
         doc.rect(id(n)).map_or(Vec::new(), |r| r.to_vec())
     }
+    fn show_picker(&self, n: Node) {
+        self.doc.borrow_mut().inner_mut().ask_date_picker(id(n));
+    }
     fn scroll_into_view(&self, n: Node, _: &str, _: &str) {
         self.flush();
         self.doc.borrow_mut().scroll_into_view(id(n));

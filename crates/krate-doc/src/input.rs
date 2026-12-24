@@ -452,6 +452,35 @@ impl Doc {
         usable
     }
 
+    /// Asks for the picker of a date field that can be changed.
+    pub fn show_picker(&mut self, input: NodeId) -> bool {
+        let usable = self.doc.date_picker(input).is_some();
+        if usable {
+            self.doc.ask_date_picker(input);
+        }
+        usable
+    }
+
+    /// What the picker of a date field starts from.
+    pub fn date_picker(&mut self, input: NodeId) -> Option<crate::picker::Picker> {
+        let info = self.doc.date_picker(input)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let today = now.map_or(0, |d| d.as_secs() / 86_400) as i64;
+        Some(crate::picker::Picker::new(info, today))
+    }
+
+    /// The user chose a value in the picker. True when it is another one;
+    /// `Effects::select_changed` then names the field.
+    pub fn choose_date(&mut self, input: NodeId, value: &str) -> bool {
+        if !self.contains(input) || crate::dom::value(&self.doc, input).as_deref() == Some(value) {
+            return false;
+        }
+        crate::dom::set_value(&mut self.doc, input, value);
+        self.shell.select_changed(input);
+        self.request_redraw();
+        true
+    }
+
     /// Runs the Rust listeners of `input` and `change` at a select, or a
     /// slider, whose choice the user changed (`Effects::select_changed`).
     pub fn emit_select_events(&mut self, select: NodeId) {
@@ -828,7 +857,16 @@ impl Doc {
                 x >= left && x < left + width && y >= top && y < top + height
             })
         });
-        self.doc.enter_date_segment(id, pressed.unwrap_or(0));
+        let button = self.doc.date_button(id).and_then(|b| self.rect(b));
+        let on_button = button.is_some_and(|[left, _, width, _]| {
+            f64::from(x) >= left - 2.0 && f64::from(x) < left + width + 2.0
+        });
+        if on_button {
+            self.doc.enter_date_segment(id, usize::MAX);
+            self.show_picker(id);
+        } else {
+            self.doc.enter_date_segment(id, pressed.unwrap_or(0));
+        }
     }
 
     /// The keys of a select, a slider, a number and a group of radio buttons.
@@ -847,6 +885,14 @@ impl Doc {
             return false;
         }
         let kind = el.attr(local_name!("type")).unwrap_or_default();
+        // As in Chromium: Alt with an arrow anywhere, Enter or Space at the
+        // button.
+        if self.date_field() == Some(focused)
+            && ((mods & MOD_ALT != 0 && matches!(key, "ArrowDown" | "ArrowUp"))
+                || (matches!(key, "Enter" | " ") && self.doc.date_at_button(focused)))
+        {
+            return self.show_picker(focused);
+        }
         if self.date_field() == Some(focused) {
             return self.edit(|ed| ed.date_key(focused, key, mods));
         }
@@ -1174,6 +1220,7 @@ impl Doc {
             effects.clipboard_formats = Some(formats);
         }
         effects.pick_files = editing::files::take_asked(&mut self.doc);
+        effects.date_popup = self.doc.take_date_picker_asked();
         effects
             .select_changed
             .extend(editing::files::take_given(&mut self.doc));

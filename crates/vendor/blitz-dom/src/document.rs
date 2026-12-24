@@ -433,6 +433,7 @@ pub struct BaseDocument {
     /// Krate patch: see `crate::datefield`. The inputs that may be date fields.
     pub(crate) date_inputs: std::collections::BTreeSet<NodeId>,
     pub(crate) date_fields: std::collections::HashMap<NodeId, crate::datefield::DateField>,
+    pub(crate) date_picker_asked: Option<NodeId>,
     pub(crate) date_values: std::collections::HashMap<NodeId, String>,
     pub(crate) locale: Option<&'static crate::datefield::Locale>,
     /// Set of changed nodes for updating the accessibility tree
@@ -633,6 +634,7 @@ impl BaseDocument {
             date_inputs: Default::default(),
             date_fields: Default::default(),
             date_values: Default::default(),
+            date_picker_asked: None,
             locale: None,
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),

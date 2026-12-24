@@ -259,3 +259,24 @@ fn a_title_shows_as_a_tooltip() {
         assert_eq!(tips(), 0, "an empty title has none");
     });
 }
+
+#[test]
+fn a_date_field_opens_its_picker_and_takes_the_day_chosen() {
+    let page = "<input id=d type=date value=2026-03-07><script>window.told = []; \
+                document.getElementById('d').addEventListener('change', (e) => told.push(e.target.value))</script>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        s.key(w, "Tab", 0);
+        s.key(w, "ArrowDown", krate_doc::MOD_ALT);
+        s.until("the picker", || !s.kit.shown().is_empty());
+        keys(s, &["ArrowRight", "ArrowDown", "Enter"]);
+        assert!(s.kit.shown().is_empty());
+        let told = s.query(v, "told.join()");
+        assert_eq!(told.as_deref(), Ok("\"2026-03-15\""));
+        // `showPicker` of a script, and Escape.
+        s.query(v, "document.getElementById('d').showPicker()").expect("asked");
+        s.until("the picker", || !s.kit.shown().is_empty());
+        keys(s, &["Escape"]);
+        assert!(s.kit.shown().is_empty());
+    });
+}

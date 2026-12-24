@@ -556,7 +556,72 @@ fn is_date_kind(kind: &str) -> bool {
     matches!(kind, "date" | "month" | "week" | "time" | "datetime-local")
 }
 
+/// What a picker for a date or time field needs to know.
+pub struct DatePicker {
+    pub kind: String,
+    pub value: String,
+    pub min: String,
+    pub max: String,
+    pub step: String,
+    /// The month names, when the language of the field has them listed.
+    pub months: Option<[&'static str; 12]>,
+    pub weekdays: [&'static str; 7],
+    pub first_day: u8,
+    /// "Today" and "Clear".
+    pub words: [&'static str; 2],
+    /// The halves of the day, of a clock of 12 hours.
+    pub meridiem: Option<[&'static str; 2]>,
+    /// The time has seconds.
+    pub seconds: bool,
+}
+
 impl BaseDocument {
+    /// What a picker needs, for a field that can be changed.
+    pub fn date_picker(&mut self, id: NodeId) -> Option<DatePicker> {
+        self.update_date_fields();
+        if !self.date_writable(id) {
+            return None;
+        }
+        let field = self.date_fields.get(&id)?;
+        let element = self.nodes.get(id)?.element_data()?;
+        let attr = |name| element.attr(name).unwrap_or_default().to_string();
+        let locale = field.locale;
+        Some(DatePicker {
+            kind: field.kind.clone(),
+            value: field.value.clone(),
+            min: attr(local_name!("min")),
+            max: attr(local_name!("max")),
+            step: attr(local_name!("step")),
+            months: locale.months,
+            weekdays: locale.weekdays,
+            first_day: locale.first_day,
+            words: locale.words,
+            meridiem: locale.meridiem,
+            seconds: field.precision.0,
+        })
+    }
+
+    /// Asks whoever shows the document for the picker of a field.
+    pub fn ask_date_picker(&mut self, id: NodeId) {
+        if self.date_picker(id).is_some() {
+            self.date_picker_asked = Some(id);
+        }
+    }
+
+    pub fn take_date_picker_asked(&mut self) -> Option<NodeId> {
+        self.date_picker_asked.take()
+    }
+
+    /// The button that opens the picker of a date field.
+    pub fn date_button(&self, id: NodeId) -> Option<NodeId> {
+        self.date_fields.get(&id).map(|f| f.icon)
+    }
+
+    /// Whether the keys go to the button.
+    pub fn date_at_button(&self, id: NodeId) -> bool {
+        self.date_fields.get(&id).is_some_and(|f| f.at == f.parts.len())
+    }
+
     /// The language the date and time fields are written in, such as `de-DE`.
     pub fn set_locale(&mut self, locale: &str) {
         let locale = locale::of(locale);

@@ -43,6 +43,7 @@ mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod datefield;
+pub use datefield::DatePicker;
 mod debug;
 mod events;
 mod font_metrics;

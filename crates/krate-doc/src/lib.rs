@@ -23,6 +23,7 @@ mod net;
 pub mod observe;
 mod ops;
 mod paint;
+pub mod picker;
 pub mod parse;
 pub mod profile;
 pub mod select;

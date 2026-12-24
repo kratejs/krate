@@ -709,3 +709,50 @@ fn a_click_on_a_control_inside_its_label_is_given_once() {
         assert_eq!(d.focused(), Some(field));
     }
 }
+
+#[test]
+fn the_picker_of_a_date_field_opens_and_picks() {
+    use krate_doc::picker::Picked;
+    let mut options = Options::new("/nonexistent", "index.html");
+    options.viewport = (800, 600);
+    let html = "<!doctype html><body><input id=d type=date value=2026-03-07 min=2026-03-02 max=2026-04-15 step=2>\
+                <input id=t type=time value=13:30 step=900><input id=w type=week value=2026-W10>";
+    let mut d = Doc::load(html, &options);
+    let field = d.select("#d").expect("the field");
+    d.key_down("Tab", 0, false);
+    d.key_down("ArrowDown", krate_doc::MOD_ALT, false);
+    assert_eq!(d.take_effects().date_popup, Some(field));
+    let mut picker = d.date_picker(field).expect("a picker");
+    let page = picker.html(["white", "black", "gray", "blue", "gray"]);
+    assert!(page.contains("03 2026") || page.contains("March 2026"), "{page}");
+    // Two days from the least: the day beside the chosen one cannot be.
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-08".into()));
+    assert_eq!(picker.key("ArrowRight", false), Picked::Changed);
+    assert_eq!(picker.key("Enter", false), Picked::Nothing);
+    picker.key("ArrowRight", false);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-10".into()));
+    // A month on, and not past the greatest.
+    picker.key("PageDown", false);
+    picker.key("PageDown", false);
+    picker.key("ArrowLeft", false);
+    picker.key("ArrowLeft", false);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-04-13".into()));
+    assert_eq!(picker.key("Escape", false), Picked::Close);
+    assert!(d.choose_date(field, "2026-03-10"));
+    assert_eq!(d.take_effects().select_changed, [field]);
+    assert_eq!(krate_doc::dom::value(d.inner(), field).as_deref(), Some("2026-03-10"));
+
+    let time = d.select("#t").expect("the field");
+    let mut picker = d.date_picker(time).expect("a picker");
+    picker.html(["white", "black", "gray", "blue", "gray"]);
+    picker.key("ArrowDown", false);
+    picker.key("ArrowRight", false);
+    picker.key("ArrowDown", false);
+    assert_eq!(picker.key("Enter", false), Picked::Value("14:45".into()));
+
+    let week = d.select("#w").expect("the field");
+    let mut picker = d.date_picker(week).expect("a picker");
+    picker.html(["white", "black", "gray", "blue", "gray"]);
+    picker.key("ArrowDown", false);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-W11".into()));
+}

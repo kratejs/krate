@@ -55,6 +55,15 @@ compiled Option setAttribute method
 
 # Shadow trees and custom elements. The build keeps what uses them on the engine.
 lacks Element attachShadow method
+lacks Element animate method
+lacks Animation *
+lacks class Animation EventTarget
+lacks window Animation method
+lacks CSSStyleSheet *
+lacks class CSSStyleSheet -
+lacks window CSSStyleSheet method
+lacks Document adoptedStyleSheets accessor
+lacks HTMLDocument adoptedStyleSheets accessor
 lacks Element assignedSlot readonly
 lacks Text assignedSlot readonly
 lacks HTMLSlotElement assignedElements method

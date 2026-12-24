@@ -1084,7 +1084,8 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Inputs of type date, time, datetime-local, month and week were empty boxes. They
   have segments edited by keyboard as in Chromium, in the order of the system's
   language, with `min`, `max`, `step` and `readonly`. The value a user or script
-  gives is kept beside the `value` attribute. There is no calendar popup.
+  gives is kept beside the `value` attribute. The picker is krate-doc's
+  (`picker.rs`), shown in a popup where the toolkit has surfaces.
 - A click on a label whose control it came from is not given to the control again:
   a date (or range) input inside its label overflowed the stack.
 - Repro: `../krate-script/tests/it/shadow.rs`, `../krate-script/tools/scriptdiff` (dates).

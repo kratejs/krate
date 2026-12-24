@@ -149,6 +149,7 @@ impl View {
             }
             Ask::Close => core.page_closed(self.id),
             Ask::Select(select) => popup::open_select(self, select),
+            Ask::Date(input) => popup::open_date(self, input),
             Ask::Files(input, multiple) => popup::open_files(self, input, multiple),
             Ask::Context(target, x, y) => popup::open_context(self, target, x, y),
             Ask::Drag(dragged) => {

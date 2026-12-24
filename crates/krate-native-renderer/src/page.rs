@@ -51,6 +51,8 @@ pub enum Ask {
     Recompose,
     /// The list of a select.
     Select(NodeId),
+    /// The picker of a date or time field.
+    Date(NodeId),
     /// The dialog of a file input, and whether it takes several.
     Files(NodeId, bool),
     /// A context menu for an element, at a place in the view.
@@ -651,6 +653,9 @@ impl Page {
         if let Some(select) = effects.select_popup {
             self.ask(Ask::Select(select));
         }
+        if let Some(input) = effects.date_popup {
+            self.ask(Ask::Date(input));
+        }
         if let Some((target, x, y)) = effects.context_menu {
             self.ask(Ask::Context(target, x, y));
         }
@@ -976,6 +981,13 @@ impl Page {
         if doc.contains(select) {
             doc.select_choose(select, index);
         }
+        self.after_input();
+    }
+
+    /// The value the user chose in the picker of a date field.
+    pub fn choose_date(&mut self, input: NodeId, value: &str) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.choose_date(input, value);
         self.after_input();
     }
 

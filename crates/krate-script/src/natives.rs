@@ -1268,6 +1268,11 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         .mutate()
         .create_comment_node(&text)));
     // Shadow trees and custom elements.
+    def!("showPicker", |s, id: f64| {
+        s.flush();
+        s.redraw();
+        s.doc().ask_date_picker(nid(id));
+    });
     // A negative root is the document.
     def!("adoptStyles", |s, root: f64, css: String| {
         s.redraw();

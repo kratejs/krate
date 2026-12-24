@@ -1216,6 +1216,9 @@ impl Host for Bridge {
     fn scroll_into_view(&self, n: Node, block: &str, inline: &str) {
         scroll_into_view(self.0.layout(), id(n), block, inline);
     }
+    fn show_picker(&self, n: Node) {
+        self.0.layout().ask_date_picker(id(n));
+    }
     fn element_at(&self, x: f64, y: f64) -> Option<Node> {
         let doc = self.0.layout();
         doc.element_from_point(x as f32, y as f32).map(out)

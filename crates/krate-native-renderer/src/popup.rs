@@ -18,8 +18,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use krate_doc::ax::Action as Asked;
+use krate_doc::picker::{Picked, Picker};
 use krate_doc::tiles::Frame;
-use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, NodeId, Scheme, SelectModel};
+use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, NodeId, Scheme, SelectModel};
 use krate_native_platform::dialog::FileDialog;
 use krate_native_platform::layout::Rect;
 use krate_native_platform::menu::{
@@ -476,12 +477,36 @@ impl Level {
         owner: &Win,
     ) -> Option<Level> {
         let area = work_area(anchor[0], anchor[1]);
+        let widest = ((area[2] as f32 / scale).floor() as u32).max(64);
+        let html = menu_html(&entries, list, min_width.min(widest), scheme);
+        let kind = if list {
+            SurfaceKind::List
+        } else {
+            SurfaceKind::Menu
+        };
+        let mut level = Level::show(&html, kind, anchor, side, scale, scheme, owner)?;
+        level.rects = entry_rects(&level.surface.doc, entries.len());
+        level.entries = entries;
+        level.list = list;
+        Some(level)
+    }
+
+    /// A surface that holds the element `#m` of a document.
+    fn show(
+        html: &str,
+        kind: SurfaceKind,
+        anchor: [i32; 4],
+        side: Side,
+        scale: f32,
+        scheme: Scheme,
+        owner: &Win,
+    ) -> Option<Level> {
+        let area = work_area(anchor[0], anchor[1]);
         let max = (
             ((area[2] as f32 / scale).floor() as u32).max(64),
             ((area[3] as f32 / scale).floor() as u32).max(64),
         );
-        let html = menu_html(&entries, list, min_width.min(max.0), scheme);
-        let mut doc = load(&html, max, scale, scheme);
+        let mut doc = load(html, max, scale, scheme);
         let menu = doc.select("#m")?;
         let rect = doc.rect(menu)?;
         let width = (rect[2].ceil() as u32).clamp(1, max.0);
@@ -489,17 +514,11 @@ impl Level {
         let height = (content as u32).clamp(1, max.1);
         doc.set_viewport(width, height);
         doc.resolve();
-        let rects = entry_rects(&doc, entries.len());
         let size = (
             (width as f32 * scale).round() as u32,
             (height as f32 * scale).round() as u32,
         );
         let pos = place(anchor, size, side == Side::Beside, area);
-        let kind = if list {
-            SurfaceKind::List
-        } else {
-            SurfaceKind::Menu
-        };
         let at = Rect::new(pos.0, pos.1, size.0.cast_signed(), size.1.cast_signed());
         let toolkit = core()?.native.toolkit.clone();
         let os = toolkit.surface(kind, Some(&*owner.os), at, "")?;
@@ -511,13 +530,13 @@ impl Level {
                 scale,
                 doc,
             },
-            entries,
-            rects,
+            entries: Vec::new(),
+            rects: Vec::new(),
             active: None,
             parent: None,
             scroll: 0.0,
             content,
-            list,
+            list: true,
         })
     }
 
@@ -623,6 +642,7 @@ enum Source {
 #[derive(Clone, Debug, PartialEq)]
 enum Owner {
     Select { view: ViewRef, node: NodeId },
+    Date { view: ViewRef, node: NodeId },
     Menu { source: Source, items: Vec<Item> },
 }
 
@@ -639,6 +659,8 @@ struct Chain {
     /// A button went down in the chain since it opened.
     pressed: bool,
     typed: (String, Option<Instant>),
+    /// The open picker of a date field, whose document is the only level.
+    picker: Option<Picker>,
 }
 
 /// The menu bar of a window, drawn above its views.
@@ -670,6 +692,12 @@ enum Outcome {
         view: ViewRef,
         node: NodeId,
         index: usize,
+    },
+    /// The user chose a value of a date field.
+    Date {
+        view: ViewRef,
+        node: NodeId,
+        value: String,
     },
     /// The item at a path was activated.
     Item {
@@ -789,7 +817,7 @@ pub fn dismiss_in(window: WindowRef) {
 /// A view is gone.
 pub fn dismiss_of(view: ViewRef) {
     dismiss_if(|c| match &c.owner {
-        Owner::Select { view: v, .. } => *v == view,
+        Owner::Select { view: v, .. } | Owner::Date { view: v, .. } => *v == view,
         Owner::Menu { source, .. } => *source == Source::Context(view),
     });
 }
@@ -825,6 +853,7 @@ fn start(state: &mut State, owner: Owner, window: &Rc<Win>, scale: f32, mut leve
         opened: Instant::now(),
         pressed: false,
         typed: (String::new(), None),
+        picker: None,
     });
     if bar.is_some() {
         light(window, bar);
@@ -966,6 +995,8 @@ impl Chain {
             return None;
         }
         Some(match &self.owner {
+            // A picker's elements are not entries.
+            Owner::Date { .. } => return None,
             Owner::Select { view, node } => Outcome::Select {
                 view: *view,
                 node: *node,
@@ -1048,6 +1079,67 @@ impl Chain {
 }
 
 /// What a key does in the open chain, and whether the chain closes.
+/// Draws the picker anew after it changed.
+fn show_picked(chain: &mut Chain, picked: Picked) -> (Outcome, bool) {
+    let Owner::Date { view, node } = chain.owner else {
+        return (Outcome::None, false);
+    };
+    match picked {
+        Picked::Nothing => {}
+        Picked::Close => return (Outcome::None, true),
+        Picked::Value(value) => return (Outcome::Date { view, node, value }, true),
+        Picked::Changed => {
+            let (scheme, level) = (chain.scheme, &mut chain.levels[0]);
+            let Some(picker) = &mut chain.picker else {
+                return (Outcome::None, false);
+            };
+            let html = picker.html(colors(scheme));
+            let viewport = level.surface.doc.viewport();
+            level.surface.doc = load(&html, viewport, level.surface.scale, scheme);
+            level.rects = entry_rects(&level.surface.doc, picker.count());
+            level.active = picker.focus();
+            level.surface.paint();
+        }
+    }
+    (Outcome::None, false)
+}
+
+fn colors(scheme: Scheme) -> [&'static str; 5] {
+    let p = palette(scheme);
+    [p.bg, p.fg, p.border, p.hover, p.dim]
+}
+
+/// The input of a picker.
+fn picker_event(chain: &mut Chain, event: &SurfaceEvent) -> (Outcome, bool) {
+    let Some(picker) = &mut chain.picker else {
+        return (Outcome::None, false);
+    };
+    let level = &mut chain.levels[0];
+    let picked = match *event {
+        SurfaceEvent::Paint => {
+            level.surface.paint();
+            Picked::Nothing
+        }
+        SurfaceEvent::Down(x, y, _) => {
+            if !level.surface.contains(x, y) {
+                return (Outcome::None, true);
+            }
+            chain.pressed = true;
+            Picked::Nothing
+        }
+        SurfaceEvent::Up(x, y, 1) if chain.pressed => {
+            chain.pressed = false;
+            level.entry_at(x, y).map_or(Picked::Nothing, |i| picker.press(i))
+        }
+        SurfaceEvent::Wheel(x, y, steps) => {
+            picker.wheel(level.entry_at(x, y), i64::from(steps.signum()))
+        }
+        SurfaceEvent::Key(ref key, mods) => picker.key(key, mods & MOD_SHIFT != 0),
+        _ => Picked::Nothing,
+    };
+    show_picked(chain, picked)
+}
+
 fn chain_key(state: &mut State, key: &str, mods: u32) -> (Outcome, bool) {
     let Some(chain) = state.chain.as_mut() else {
         return (Outcome::None, false);
@@ -1119,6 +1211,9 @@ fn chain_event(state: &mut State, surface: u64, event: &SurfaceEvent) -> (Outcom
     let Some(chain) = state.chain.as_mut() else {
         return STAYS;
     };
+    if chain.picker.is_some() {
+        return picker_event(chain, event);
+    }
     match *event {
         SurfaceEvent::Paint => {
             let drawn = |l: &&mut Level| l.surface.os.id() == surface;
@@ -1177,6 +1272,11 @@ fn finish(outcome: Outcome) {
     let view_of = |id: ViewRef| core.view(id).ok().and_then(|(_, v)| v.webview());
     match outcome {
         Outcome::None => {}
+        Outcome::Date { view, node, value } => {
+            if let Some(view) = view_of(view) {
+                view.with(move |p| p.choose_date(node, &value));
+            }
+        }
         Outcome::Select { view, node, index } => {
             if let Some(view) = view_of(view) {
                 view.with(move |p| p.choose_option(node, index));
@@ -1303,6 +1403,48 @@ fn place_of(view: &View) -> Option<(Rc<Win>, (i32, i32), f32)> {
     let scale = window.os.scale() as f32 * view.zoom.get() as f32;
     let at = (x + area.x, y + area.y + window.top());
     Some((window, at, scale))
+}
+
+/// The picker of a date or time field, below it. Where the system draws the
+/// lists itself there is no surface for it.
+pub fn open_date(view: &Rc<View>, input: NodeId) {
+    let id = view.id;
+    let weak = Rc::downgrade(view);
+    view.with(move |page| {
+        let Some(doc) = page.doc.as_mut() else { return };
+        doc.resolve();
+        let (Some(mut picker), Some(r)) = (doc.date_picker(input), doc.rect(input)) else {
+            return;
+        };
+        let (sx, sy) = doc.viewport_scroll();
+        let Some((window, at, scale)) = weak.upgrade().and_then(|v| place_of(&v)) else {
+            return;
+        };
+        let k = f64::from(scale);
+        let anchor = [
+            at.0 + ((r[0] - sx) * k).round() as i32,
+            at.1 + ((r[1] - sy) * k).round() as i32,
+            (r[2] * k).round() as i32,
+            (r[3] * k).round() as i32,
+        ];
+        let scheme = scheme();
+        let html = picker.html(colors(scheme));
+        let kind = SurfaceKind::List;
+        let level = Level::show(&html, kind, anchor, Side::Below, scale, scheme, &window);
+        let Some(mut level) = level else {
+            eprintln!("krate: a date picker could not be shown");
+            return;
+        };
+        level.rects = entry_rects(&level.surface.doc, picker.count());
+        level.active = picker.focus();
+        with_state(|state| {
+            let owner = Owner::Date { view: id, node: input };
+            start(state, owner, &window, scale, level);
+            if let Some(chain) = state.chain.as_mut() {
+                chain.picker = Some(picker);
+            }
+        });
+    });
 }
 
 pub fn open_select(view: &Rc<View>, select: NodeId) {

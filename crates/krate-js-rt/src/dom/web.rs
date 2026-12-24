@@ -141,6 +141,11 @@ static NATIVE: &[FnInfo] = methods! {
         let id = id_of(cx, arg(args, 0))?;
         Ok(host(cx).value(id).map_or(V::Undef, |v| cx.str(&v)))
     };
+    "showPicker" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        host(cx).show_picker(id);
+        Ok(V::Undef)
+    };
     "setValue" 2 |cx, _, args| {
         let (id, value) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
         host(cx).set_value(id, &value);

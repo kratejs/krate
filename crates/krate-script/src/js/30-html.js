@@ -1327,7 +1327,9 @@ class HTMLInputElement extends HTMLElement {
   stepDown(k = 1) {
     this.stepUp(-k);
   }
-  showPicker() {}
+  showPicker() {
+    n.showPicker(this[kId]);
+  }
 }
 mixin(HTMLInputElement.prototype, FormControl);
 mixin(HTMLInputElement.prototype, TextControl);

@@ -36,6 +36,8 @@ pub struct Effects {
     pub navigate: Vec<String>,
     /// A closed select wants its list shown: the element.
     pub select_popup: Option<blitz_dom::NodeId>,
+    /// The picker of a date or time field was asked for.
+    pub date_popup: Option<blitz_dom::NodeId>,
     /// Selects whose choice the user changed: `input` and `change` are due.
     pub select_changed: Vec<blitz_dom::NodeId>,
     /// A context menu was asked for and no listener prevented it: the
