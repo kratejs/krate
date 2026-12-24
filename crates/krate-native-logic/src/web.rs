@@ -49,37 +49,93 @@ fn passage(file: &str, from: &str, to: &str) -> String {
     file[start..end].to_string()
 }
 
-/// What the passages stand on.
-const SHIM: &str = r#"
-const n = globalThis[Symbol.for('krate.native')];
-const kId = Symbol('node');
-Object.defineProperty(Node.prototype, kId, { get() { return this; }, configurable: true });
-const kLocal = Symbol('local');
-Object.defineProperty(Node.prototype, kLocal, { get() { return this.localName; }, configurable: true });
-const reportError = (e) => n.report(e);
-const domError = (name, message) => new DOMException(message, name);
-const documentTarget = document;
-const windowTarget = globalThis;
-const dispatch = (target, ev) => (ev._trusted ? n.dispatchTrusted(target, ev) : target.dispatchEvent(ev));
-const queueTask = (fn) => n.queueTask(fn);
-const wrap = (node) => (typeof node === 'number' ? n.nodeOf(node) : node);
-const insertNode = (parent, node, ref) => parent.insertBefore(node, ref);
-const removeNode = (node) => node.remove();
-function mixin(proto, source) {
+/// What the passages stand on, by name. One may use those before it.
+const SHIM: &[(&str, &str)] = &[
+    (
+        "n",
+        r#"const n = globalThis[Symbol.for('krate.native')];"#,
+    ),
+    (
+        "kId",
+        r#"const kId = Symbol('node');
+Object.defineProperty(Node.prototype, kId, { get() { return this; }, configurable: true });"#,
+    ),
+    (
+        "kLocal",
+        r#"const kLocal = Symbol('local');
+Object.defineProperty(Node.prototype, kLocal, { get() { return this.localName; }, configurable: true });"#,
+    ),
+    (
+        "reportError",
+        r#"const reportError = (e) => n.report(e);"#,
+    ),
+    (
+        "domError",
+        r#"const domError = (name, message) => new DOMException(message, name);"#,
+    ),
+    (
+        "documentTarget",
+        r#"const documentTarget = document;"#,
+    ),
+    (
+        "windowTarget",
+        r#"const windowTarget = globalThis;"#,
+    ),
+    (
+        "dispatch",
+        r#"const dispatch = (target, ev) => (ev._trusted ? n.dispatchTrusted(target, ev) : target.dispatchEvent(ev));"#,
+    ),
+    (
+        "queueTask",
+        r#"const queueTask = (fn) => n.queueTask(fn);"#,
+    ),
+    (
+        "wrap",
+        r#"const wrap = (node) => (typeof node === 'number' ? n.nodeOf(node) : node);"#,
+    ),
+    (
+        "insertNode",
+        r#"const insertNode = (parent, node, ref) => parent.insertBefore(node, ref);"#,
+    ),
+    (
+        "removeNode",
+        r#"const removeNode = (node) => node.remove();"#,
+    ),
+    (
+        "mixin",
+        r#"function mixin(proto, source) {
   Object.defineProperties(proto, Object.getOwnPropertyDescriptors(source));
-}
-const expose = (values) => {
+}"#,
+    ),
+    (
+        "expose",
+        r#"const expose = (values) => {
   for (const name of Object.keys(values)) {
     Object.defineProperty(globalThis, name, { value: values[name], writable: true, configurable: true });
   }
-};
-const checkNode = (v, what) => {
+};"#,
+    ),
+    (
+        "checkNode",
+        r#"const checkNode = (v, what) => {
   if (v === null || v === undefined || v[kId] === undefined) {
     throw new TypeError(`Failed to execute '${what}' on 'Node': parameter 1 is not of type 'Node'.`);
   }
   return v;
-};
-"#;
+};"#,
+    ),
+];
+
+/// As much of the shim as the text of a part names.
+fn shim(body: &str) -> String {
+    let mut out = body.to_string();
+    for (name, text) in SHIM.iter().rev() {
+        if has_word(&out, name) {
+            out.insert_str(0, &format!("{text}\n"));
+        }
+    }
+    out
+}
 
 /// The text of the members of a class or an object literal of the platform
 /// layer, as an object literal.
@@ -1409,7 +1465,7 @@ pub static PARTS: &[Part] = &[
 impl Part {
     /// The source of the part, a module.
     pub fn source(&self) -> String {
-        format!("{SHIM}\n{}", (self.body)())
+        shim(&(self.body)())
     }
 
     /// The Rust of its module, for a build that has the parts built in.
@@ -1467,16 +1523,43 @@ fn has_member_of(members: &std::collections::BTreeSet<String>, name: &str) -> bo
     found.is_some_and(|all| all.split(' ').any(|word| members.contains(word)))
 }
 
+/// Without `typeof customElements !== "undefined" ? customElements : null`, as
+/// it is in Krate's runtime and so in every page: that is right without a
+/// registry too, and does not have to bring one.
+fn without_a_question(source: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = std::borrow::Cow::Borrowed(source);
+    if has_word(source, "customElements") {
+        for q in ['"', '\'', '`'] {
+            for asked in [
+                format!("typeof customElements<{q}u{q}?customElements:null"),
+                format!("typeof customElements!=={q}undefined{q}?customElements:null"),
+                format!("typeof customElements !== {q}undefined{q} ? customElements : null"),
+            ] {
+                if out.contains(&asked) {
+                    out = out.replace(&asked, "null").into();
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The parts that scripts with these sources need, in the order they run.
 pub fn needed<'a>(sources: impl IntoIterator<Item = &'a str>) -> Vec<&'static Part> {
     let mut wanted = std::collections::BTreeSet::new();
     for source in sources {
         let members = crate::lacks::member_names(source);
+        let asks = without_a_question(source);
         for p in PARTS {
-            if p.triggers.iter().any(|t| has_word(source, t))
-                || names_one_of(source, p.name)
-                || has_member_of(&members, p.name)
-            {
+            // The registry is what `getName` and `whenDefined` are asked of.
+            let named = if p.name == "web_shadow" {
+                p.triggers.iter().any(|t| has_word(&asks, t))
+            } else {
+                p.triggers.iter().any(|t| has_word(source, t))
+                    || names_one_of(source, p.name)
+                    || has_member_of(&members, p.name)
+            };
+            if named {
                 wanted.insert(p.name);
             }
         }

@@ -237,6 +237,15 @@ fn a_page_with_the_runtime_of_krate_is_compiled() {
     assert_eq!(page.runs, Runs::Compiled);
     assert_eq!(page.reaches.len(), 4, "{:?}", page.reaches);
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    // Nor does the runtime bring the part with the registry it asks for.
+    let parts = |more: &'static str| {
+        let sources = p.scripts.values().map(String::as_str).chain([more]);
+        let parts = krate_native_logic::web::needed(sources);
+        parts.iter().any(|p| p.name == "web_shadow")
+    };
+    assert!(!parts(""));
+    assert!(parts("customElements.get('a-b')"));
+    assert!(parts("n instanceof ShadowRoot"));
 }
 
 /// The same of the runtime as it is now, before any bundler.
