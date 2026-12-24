@@ -1,5 +1,6 @@
 //! Operators, conversions and iteration.
 
+use crate::co::Answer;
 use crate::object::{Func, IterState, Kind, Obj, Prop};
 use crate::rt::{Ctx, Cx, P};
 use crate::regs::{In, Out, cut};
@@ -21,18 +22,15 @@ pub fn rem(a: f64, b: f64) -> f64 {
 
 #[inline(always)]
 pub fn to_int32(n: f64) -> i32 {
-    let i = cut(n);
-    if f64::from(i) == n {
-        return i;
+    match crate::regs::low(n) {
+        Some(i) => i,
+        None => to_int32_slow(n),
     }
-    to_int32_slow(n)
 }
 
+#[cold]
 #[inline(never)]
 fn to_int32_slow(n: f64) -> i32 {
-    if n.abs() < 2_147_483_648.0 {
-        return n as i32;
-    }
     if !n.is_finite() {
         return 0;
     }
@@ -625,16 +623,22 @@ impl<'g> Ctx<'g> {
                     inner.replace(state);
                     return r;
                 }
-                let r = self.call(*next, V::Obj(o), &[])?;
-                if r.obj().is_none() {
-                    return self.type_error("Iterator result is not an object");
-                }
-                if self.get_atom(r, self.names.done)?.truthy() {
+                let next = match self.asked(V::Obj(o), *next, &[])? {
+                    Answer::Next(v) => Some(v),
+                    Answer::Last(_) => None,
+                    Answer::Object(r) => {
+                        if self.get_atom(r, self.names.done)?.truthy() {
+                            None
+                        } else {
+                            Some(self.get_atom(r, self.names.value)?)
+                        }
+                    }
+                };
+                if next.is_none() {
                     // Nothing is left to close.
                     *it = IterState::List(Vec::new(), 0);
-                    return Ok(None);
                 }
-                Some(self.get_atom(r, self.names.value)?)
+                next
             }
             IterState::Helper(h) => self.helper_step(h)?,
             IterState::Matches(re, s, how) => crate::regexp_api::next_match(self, re, s, how)?,

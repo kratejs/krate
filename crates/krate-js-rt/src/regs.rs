@@ -64,6 +64,24 @@ pub fn cut(n: f64) -> i32 {
     }
 }
 
+/// The low 32 bits of the whole part, unless that has more than 63.
+#[inline(always)]
+pub fn low(n: f64) -> Option<i32> {
+    // What does not fit, and what is no number, becomes the smallest one.
+    #[cfg(target_arch = "x86_64")]
+    let i = {
+        use std::arch::x86_64::{_mm_cvttsd_si64, _mm_set_sd};
+        // SAFETY: SSE2 is a part of x86-64.
+        unsafe { _mm_cvttsd_si64(_mm_set_sd(n)) }
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let i = match n as i64 {
+        i64::MAX => i64::MIN,
+        i => i,
+    };
+    (i != i64::MIN).then_some(i as i32)
+}
+
 /// Where the stack is, about.
 #[inline(always)]
 pub fn stack() -> usize {
@@ -102,6 +120,24 @@ pub fn out<'g>(f: impl FnOnce() -> R<'g>) -> Out<'g> {
 mod tests {
     use super::*;
     use crate::value::{Atom, Thrown};
+
+    #[test]
+    fn whole_parts_wrap_around() {
+        for (n, low32) in [
+            (0.0, Some(0)),
+            (-1.9, Some(-1)),
+            (2_147_483_648.0, Some(i32::MIN)),
+            (4_294_967_301.5, Some(5)),
+            (-4_294_967_301.0, Some(-5)),
+            (9_007_199_254_740_993.0, Some(0)),
+            (9.3e18, None),
+            (-9.3e18, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(low(n), low32, "{n}");
+        }
+    }
 
     #[test]
     fn every_kind_of_value_comes_back() {

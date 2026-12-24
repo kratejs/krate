@@ -6,6 +6,7 @@
 
 use crate::heap::Tracer;
 use crate::object::{IterState, Kind, Obj};
+use crate::slots::Slots;
 use crate::promise::{State, Waiter};
 use crate::rt::{Ctx, Cx, P};
 use crate::value::{R, Thrown, V};
@@ -27,6 +28,14 @@ enum Out<'g> {
     Nothing,
     Await(V<'g>),
     Yield(V<'g>),
+}
+
+/// What an iterator answers.
+pub(crate) enum Answer<'g> {
+    Next(V<'g>),
+    Last(V<'g>),
+    /// An object with `done` and `value`, which nobody read yet.
+    Object(V<'g>),
 }
 
 /// How it goes on.
@@ -331,10 +340,47 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn iter_result(&'g self, v: V<'g>, done: bool) -> V<'g> {
-        let o = self.object();
-        self.add(o, self.names.value, v, crate::object::DEFAULT);
-        self.add(o, self.names.done, V::Bool(done), crate::object::DEFAULT);
-        V::Obj(o)
+        let shape = self.result.get_or_init(|| {
+            let default = crate::object::DEFAULT;
+            let empty = self.object().shape();
+            let one = self.next_shape(empty, self.names.value, default);
+            self.next_shape(one, self.names.done, default)
+        });
+        let slots = Slots::from_slice(&[v, V::Bool(done)]);
+        V::Obj(self.pools.objs.object(shape, slots, Kind::Plain))
+    }
+
+    /// Asks an iterator for what comes next, with `sent`, if anything,
+    /// for the `yield` it waits at.
+    pub(crate) fn asked(&'g self, it: V<'g>, next: V<'g>, sent: &[V<'g>]) -> R<'g, Answer<'g>> {
+        // A generator with the `next` of all generators needs no object for
+        // the answer.
+        if let (V::Obj(o), V::Obj(next)) = (it, next)
+            && let (Kind::Co(co), Kind::Func(next)) = (&o.kind, &next.kind)
+            && std::ptr::eq(next.info, &crate::builtins::GENERATOR[0])
+            && co.is != Is::AsyncGenerator
+        {
+            self.check_stack()?;
+            let (v, done) = self.generator_step(co, In::Value(crate::rt::arg(sent, 0)))?;
+            return Ok(if done { Answer::Last(v) } else { Answer::Next(v) });
+        }
+        let r = self.call(next, it, sent)?;
+        if r.obj().is_none() {
+            return self.type_error("Iterator result is not an object");
+        }
+        Ok(Answer::Object(r))
+    }
+
+    /// A step of the iterator that `yield*` goes through.
+    pub fn delegated(&'g self, it: V<'g>, sent: V<'g>) -> R<'g, (V<'g>, bool)> {
+        Ok(match self.asked(it, self.get_atom(it, self.names.next)?, &[sent])? {
+            Answer::Next(v) => (v, false),
+            Answer::Last(v) => (v, true),
+            Answer::Object(r) => {
+                let done = self.get_atom(r, self.names.done)?.truthy();
+                (self.get_atom(r, self.names.value)?, done)
+            }
+        })
     }
 
     /// `next`, `throw` and `return` of both kinds of generator.
@@ -354,21 +400,26 @@ impl<'g> Ctx<'g> {
             }
             return Ok(V::Obj(p));
         }
+        let (v, done) = self.generator_step(co, with)?;
+        Ok(self.iter_result(v, done))
+    }
+
+    /// Runs a generator to its next `yield` or its end.
+    fn generator_step(&'g self, co: &Co<'g>, with: In<'g>) -> R<'g, (V<'g>, bool)> {
         if co.running.get() {
             return self.type_error("Generator is already running");
         }
         if co.done.get() {
             return match with {
                 In::Throw(e) => self.throw(e),
-                In::Return(v) => Ok(self.iter_result(v, true)),
-                _ => Ok(self.iter_result(V::Undef, true)),
+                In::Return(v) => Ok((v, true)),
+                _ => Ok((V::Undef, true)),
             };
         }
-        let r = co.turn(self, with);
-        match (r, co.out.get()) {
-            (Some(r), _) => Ok(self.iter_result(r?, true)),
-            (None, Out::Yield(v) | Out::Await(v)) => Ok(self.iter_result(v, false)),
-            (None, Out::Nothing) => Ok(self.iter_result(V::Undef, true)),
+        match (co.turn(self, with), co.out.get()) {
+            (Some(r), _) => Ok((r?, true)),
+            (None, Out::Yield(v) | Out::Await(v)) => Ok((v, false)),
+            (None, Out::Nothing) => Ok((V::Undef, true)),
         }
     }
 

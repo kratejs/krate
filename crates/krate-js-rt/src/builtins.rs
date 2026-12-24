@@ -587,42 +587,80 @@ fn flatten<'g>(cx: Cx<'g>, v: V<'g>, depth: f64, out: &mut Vec<V<'g>>) -> R<'g, 
 
 /// A stable merge sort: the order function may throw or be inconsistent.
 fn sort<'g>(cx: Cx<'g>, mut a: Vec<V<'g>>, f: V<'g>) -> R<'g, Vec<V<'g>>> {
-    if a.len() < 2 {
-        return Ok(a);
+    // `undefined` goes behind all values, and holes behind that; nobody is
+    // asked about them.
+    let n = a.len();
+    let holes = a.iter().filter(|x| matches!(x, V::Empty)).count();
+    a.retain(|x| !matches!(x, V::Undef | V::Empty));
+    if f.nullish() {
+        let mut keyed = Vec::with_capacity(a.len());
+        for x in a {
+            keyed.push((cx.to_js(x)?, x));
+        }
+        keyed.sort_by(|x, y| x.0.order(y.0));
+        a = keyed.into_iter().map(|x| x.1).collect();
+    } else {
+        a = merge_sort(a, |x, y| {
+            // The later one first, as V8 asks: it shows when the answers do
+            // not fit together, as those of `(a, b) => a > b`.
+            let n = cx.call(f, V::Undef, &[y, x])?;
+            Ok(cx.to_num(n)? < 0.0)
+        })?;
     }
-    // Holes go behind everything, `undefined` included.
-    if a.iter().any(|x| matches!(x, V::Empty)) {
-        let n = a.len();
-        a.retain(|x| !matches!(x, V::Empty));
-        let mut out = sort(cx, a, f)?;
-        out.resize(n, V::Empty);
-        return Ok(out);
-    }
-    let right = a.split_off(a.len() / 2);
-    let (l, r) = (sort(cx, a, f)?, sort(cx, right, f)?);
-    let mut out = Vec::with_capacity(l.len() + r.len());
-    let (mut i, mut j) = (0, 0);
-    while i < l.len() && j < r.len() {
-        let swap = match (l[i], r[j]) {
-            (V::Undef | V::Empty, b) => !matches!(b, V::Undef | V::Empty),
-            (_, V::Undef | V::Empty) => false,
-            (x, y) if f.nullish() => cx.to_js(y)?.order(cx.to_js(x)?).is_lt(),
-            (x, y) => {
-                let n = cx.call(f, V::Undef, &[x, y])?;
-                cx.to_num(n)? > 0.0
+    a.resize(n - holes, V::Undef);
+    a.resize(n, V::Empty);
+    Ok(a)
+}
+
+/// Sorts with an order that may throw, and may contradict itself. Those of
+/// the standard library take no such order.
+fn merge_sort<'g>(
+    mut a: Vec<V<'g>>,
+    after: impl Fn(V<'g>, V<'g>) -> R<'g, bool>,
+) -> R<'g, Vec<V<'g>>> {
+    const RUN: usize = 6;
+    for run in a.chunks_mut(RUN) {
+        for i in 1..run.len() {
+            let x = run[i];
+            let mut at = i;
+            while at > 0 && after(run[at - 1], x)? {
+                run[at] = run[at - 1];
+                at -= 1;
             }
-        };
-        if swap {
-            out.push(r[j]);
-            j += 1;
-        } else {
-            out.push(l[i]);
-            i += 1;
+            run[at] = x;
         }
     }
-    out.extend_from_slice(&l[i..]);
-    out.extend_from_slice(&r[j..]);
-    Ok(out)
+    let mut to = Vec::with_capacity(a.len());
+    let mut size = RUN;
+    while size < a.len() {
+        to.clear();
+        for pair in a.chunks(size * 2) {
+            let (l, r) = pair.split_at(size.min(pair.len()));
+            let (Some(last), Some(first)) = (l.last(), r.first()) else {
+                to.extend_from_slice(l);
+                continue;
+            };
+            if !after(*last, *first)? {
+                to.extend_from_slice(pair);
+                continue;
+            }
+            let (mut i, mut j) = (0, 0);
+            while let (Some(x), Some(y)) = (l.get(i), r.get(j)) {
+                if after(*x, *y)? {
+                    to.push(*y);
+                    j += 1;
+                } else {
+                    to.push(*x);
+                    i += 1;
+                }
+            }
+            to.extend_from_slice(&l[i..]);
+            to.extend_from_slice(&r[j..]);
+        }
+        std::mem::swap(&mut a, &mut to);
+        size *= 2;
+    }
+    Ok(a)
 }
 
 fn units<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g JsStr> {
@@ -1717,7 +1755,7 @@ pub(crate) static ITERATOR: List = methods! {
     };
     "@@iterator" 0 |_cx, this, _| Ok(this);
 };
-static GENERATOR: List = methods! {
+pub(crate) static GENERATOR: List = methods! {
     "next" 1 |cx, this, args| cx.generator_call(this, In::Value(arg(args, 0)));
     "throw" 1 |cx, this, args| cx.generator_call(this, In::Throw(arg(args, 0)));
     "return" 1 |cx, this, args| cx.generator_call(this, In::Return(arg(args, 0)));
