@@ -896,7 +896,7 @@ pub static PARTS: &[Part] = &[
         name: "web_rect",
         triggers: &["DOMRect", "DOMRectReadOnly", "getBoundingClientRect", "getClientRects"],
         needs: &[],
-        late: &["DOMRect"],
+        late: &["DOMRect", "DOMRectReadOnly"],
         body: rect,
     },
     Part {
