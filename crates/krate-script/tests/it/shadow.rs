@@ -191,3 +191,29 @@ fn a_node_moves_between_slots_and_back() {
     eval(&mut page, "(t.slot = 'title', 1)");
     assert_eq!(eval(&mut page, "[t.getBoundingClientRect().y < 10, getComputedStyle(t).fontSize].join()"), "true,20px");
 }
+
+#[test]
+fn what_changes_under_a_host_is_seen_in_its_tree() {
+    let mut page = open(
+        "shadow-changes",
+        "<div id=h><div id=one>one</div><div id=two hidden>two</div></div><span id=s></span><script>
+         const root = h.attachShadow({mode: 'open'});
+         root.innerHTML = '<style>::slotted(div) { height: 10px } button { width: 90px; height: 28px; display: block } button:hover { width: 120px } .tall { height: 41px }</style>'
+           + '<section><slot></slot></section><button id=go>+</button>';
+         window.go = root.getElementById('go');
+         </script>",
+    );
+    assert_eq!(
+        eval(&mut page, "[document.querySelectorAll('button, section, slot').length, document.querySelector('section'), document.body.querySelectorAll('*').length].join()"),
+        "0,,5"
+    );
+    eval(&mut page, "(one.hidden = true, two.hidden = false, 1)");
+    assert_eq!(eval(&mut page, "[one.getBoundingClientRect().height, two.getBoundingClientRect().height, two.getBoundingClientRect().width].join()"), "0,10,800");
+    page.exec("hover #s");
+    assert_eq!(eval(&mut page, "go.getBoundingClientRect().width"), "90");
+    let xy = eval(&mut page, "(() => { const r = go.getBoundingClientRect(); return (r.x + 5) + ' ' + (r.y + 5) })()");
+    page.exec(&format!("move {xy}"));
+    assert_eq!(eval(&mut page, "[go.matches(':hover'), h.matches(':hover'), go.getBoundingClientRect().width].join()"), "true,true,120");
+    eval(&mut page, "(go.className = 'tall', 1)");
+    assert_eq!(eval(&mut page, "go.getBoundingClientRect().height"), "41");
+}

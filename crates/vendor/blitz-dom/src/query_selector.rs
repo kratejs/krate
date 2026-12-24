@@ -204,7 +204,8 @@ impl BaseDocument {
     }
 
     fn may_use_invalidation_for(&self, scope: NodeId) -> MayUseInvalidation {
-        if scope == self.root_node_id {
+        // Krate patch: that walk of Stylo's goes into shadow trees.
+        if scope == self.root_node_id && self.shadow_roots.is_empty() {
             MayUseInvalidation::Yes
         } else {
             MayUseInvalidation::No

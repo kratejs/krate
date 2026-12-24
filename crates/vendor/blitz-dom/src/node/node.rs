@@ -686,8 +686,8 @@ impl Node {
             return false;
         }
         let white_space_collapse = self
-            .parent
-            .and_then(|parent_id| self.with(parent_id).primary_styles())
+            .flat_tree_parent()
+            .and_then(|parent| parent.primary_styles())
             .map(|style| style.clone_white_space_collapse());
         match white_space_collapse {
             Some(
@@ -790,9 +790,14 @@ impl Node {
                 return;
             }
         }
-        let mut current_id = self.parent;
+        let mut current_id = self.flat_parent_id();
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
+            // Krate patch: as in `mark_ancestors_dirty`.
+            if parent.is_shadow_root() {
+                current_id = parent.parent;
+                continue;
+            }
             parent.touch();
             // If this ancestor already has damaged_descendants set, we can stop
             // because all further ancestors must also have it set
@@ -801,7 +806,7 @@ impl Node {
                     break;
                 }
             }
-            current_id = parent.parent;
+            current_id = parent.flat_parent_id();
         }
     }
 

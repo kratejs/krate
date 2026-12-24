@@ -330,6 +330,8 @@ impl BaseDocument {
             }
         }
         for child in come {
+            // Nothing cleared the flags of what was outside the flat tree.
+            self.forget_flat_subtree(child);
             self.flat_child_changed(child);
         }
         self.has_changes = true;

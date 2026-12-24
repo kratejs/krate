@@ -1956,14 +1956,20 @@ impl BaseDocument {
     pub fn style_depends_on_state(&self, state: ElementState) -> bool {
         // Krate patch: a state used inside `:has()` is a dependency too. It is
         // recorded in the map for relative selectors only.
-        self.stylist.iter_origins().any(|(data, _)| {
+        let depends = |data: &style::stylist::CascadeData| {
             data.has_state_dependency(state)
                 || data.has_nth_of_state_dependency(state)
                 || !data
                     .relative_selector_invalidation_map()
                     .state_affecting_selectors
                     .is_empty()
-        })
+        };
+        // And the sheets of shadow trees are not among the document's.
+        self.stylist.iter_origins().any(|(data, _)| depends(data))
+            || self.shadow_roots.iter().any(|root| {
+                let data = self.nodes.get(*root).and_then(|n| n.shadow_cascade_data());
+                data.is_some_and(depends)
+            })
     }
 
     /// Apply a state change (hover/focus/active/etc affecting the given [`ElementState`]
