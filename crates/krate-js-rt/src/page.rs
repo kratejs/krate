@@ -195,6 +195,7 @@ impl Logic for Page {
         });
         // The table that serves this page is never freed: its values are.
         self.vm.take();
+        crate::alloc::give_back();
     }
 
     fn traversed(&self, url: &str, state: &str) {
@@ -217,11 +218,13 @@ impl Logic for Page {
 
     fn discard(&self) {
         self.vm.take();
+        crate::alloc::give_back();
     }
 
     fn collect(&self) {
         if let Some(vm) = &mut *self.vm.borrow_mut() {
             vm.rest();
+            crate::alloc::give_back();
         }
     }
 
