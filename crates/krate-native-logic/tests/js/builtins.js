@@ -161,3 +161,19 @@ console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, 
   child.name = 'child';
   out('receiver', child.who);
 }
+{
+  // JSON: what a script can notice, and lists of records.
+  const fails = (s) => { try { return ['read', JSON.parse(s)]; } catch (e) { return e.name; } };
+  out('json grammar', ['01', '1.', '.5', '-', '+1', '1e', '1e+', '-0', '0.10', '1E5', '12345678901234567890', '-1.5e-7', '"\\x"', '"\\u12"', '"\\u+123"', '"a', '"a\nb"', '[1,]', '{"a":1,}', '{a:1}', '{"a" 1}', 'tru', 'nul', '', ' [ ] ', '[1 2]', '1 1', '{"a":{"b":[]}}x', '\u00a01'].map(fails), 1 / JSON.parse('-0'));
+  const rows = JSON.parse('[{"id":1,"name":"a","tags":[]},{"id":2,"name":"b","tags":["x"]},{"id":3,"name":"c"},{"id":4,"tags":[],"name":"d"},{"id":5,"name":"e","tags":[1],"more":{"id":6,"name":"in","tags":null}},{ "id" : 7 , "name" : "f" , "tags" : [ ] },{"id":8,"name":"\\u0067","tags":[{"id":9}]},{},{"id":10,"id":11}]');
+  out('json records', rows, rows.map((r) => Object.keys(r).join()));
+  out('json names', JSON.parse('{"a\\\\":1,"b":2}'), JSON.parse('[{"a\\\\":1},{"a\\":":2}]'), JSON.parse('{"__proto__":{"x":1},"2":1,"1":2,"é":3}'), Object.keys(JSON.parse('{"b":1,"2":1,"1":2,"constructor":4}')), Object.getPrototypeOf(JSON.parse('{"__proto__":null}')) === Object.prototype);
+  const seen = []; const revived = JSON.parse('{"a":[1,2,3],"b":{"c":null,"d":"2020"},"e":5}', function (k, v) { seen.push([k, Array.isArray(this)]); return k === '1' || k === 'c' ? undefined : typeof v === 'number' ? v * 2 : v; }); out('json revived', seen, revived, 1 in revived.a, revived.a.length, JSON.parse('7', (k, v) => [k, v]));
+  const order = []; const odd = { get a() { order.push('get a'); delete odd.c; return 1; }, b: { toJSON(k) { order.push('toJSON ' + k); return k + '!'; } }, c: 3, d: [{ toJSON(k) { return typeof k + k; } }] }; out('json order', JSON.stringify(odd), order);
+  out('json replaced', JSON.stringify({ a: [1, 'x'], b: 2 }, function (k, v) { order.push(typeof k + ':' + k + (this[k] === v)); return k === 'b' ? undefined : typeof v === 'number' ? v + 1 : v; }), order.splice(2), JSON.stringify({ b: 1, a: { b: 2, c: 3 }, c: 4 }, ['a', 'b', 'a', 1]), JSON.stringify([1], () => {}), JSON.stringify({ 1: 'x', z: 1 }, [1]));
+  out('json texts', JSON.stringify('\u0000\u001f\u007f\b\f\n\r\t"\\/\u2028é😀\ud800x\udc00'), JSON.stringify({ 'a"\n': 'a long text without anything to escape, and then "one" and \\ more after it', ключ: 'é' }), JSON.stringify('0123456789abcdef"0123456789abcde\\'), JSON.stringify(''));
+  const every = [, 1]; every.length = 3; const depth = {}; let at = depth; for (let i = 0; i < 5; i++) at = at.in = { n: i, list: [] }; out('json nested', JSON.stringify(every), JSON.stringify(depth, null, '\t'), JSON.stringify({ a: [], b: {}, c: [{}], d: undefined, e: [undefined, () => 1, Symbol('s')] }, null, 1), JSON.stringify({ x: undefined }, null, 2), JSON.stringify([[1, [2]]], null, '--'));
+  out('json values', [undefined, () => 1, Symbol('s'), null, NaN, -0, 1e21, 1 / 3, new Date(0), Object(1), Object('s'), Object(false), new Map([[1, 2]]), Object.create({ up: 1 }), new Proxy([1, 2], {}), new Proxy({ a: 1 }, {}), new (class K { x = 1; #y = 2; get z() { return 3; } })()].map((v) => String(JSON.stringify(v))));
+  const loops = []; for (const make of [() => { const a = []; a.push([a]); return a; }, () => 1n, () => ({ a: { toJSON() { throw new RangeError('x'); } } })]) try { loops.push(JSON.stringify(make())); } catch (e) { loops.push(e.name); } const twice = { a: 1 }; out('json fails', loops, JSON.stringify([twice, twice]));
+  Object.prototype.toJSON = function () { return 'all'; }; const all = JSON.stringify([{ a: 1 }, 1]); delete Object.prototype.toJSON; console.log('json for all ' + all + JSON.stringify([{ a: 1 }, 1]));
+}

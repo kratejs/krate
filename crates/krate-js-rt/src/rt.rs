@@ -783,7 +783,7 @@ impl<'g> Ctx<'g> {
 
     /// The name of a property that may be gone again, so a new one is not kept
     /// for ever.
-    fn made_atom(&'g self, name: &str) -> Atom {
+    pub(crate) fn made_atom(&'g self, name: &str) -> Atom {
         if let Some(a) = self.known.borrow().get(name) {
             return Atom(*a);
         }

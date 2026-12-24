@@ -23,7 +23,7 @@ pub const DEFAULT: u8 = W | E | C;
 pub const HIDDEN: u8 = W | C;
 
 /// More properties than this and the object keeps its own table.
-const SHARED: usize = 48;
+pub(crate) const SHARED: usize = 48;
 
 static SHAPE_ID: AtomicU32 = AtomicU32::new(1);
 fn next_id() -> u32 {
@@ -96,12 +96,21 @@ impl<'g> Shape<'g> {
 
     /// All properties are plain values that `{ ...v }` takes over. Order is
     /// no matter: names that are numbers and symbols are sorted when listed.
-    fn copies(&self) -> bool {
+    pub(crate) fn copies(&self) -> bool {
         self.dict.is_none()
             && *self.copied.get_or_init(|| {
                 let plain = |p: &(Atom, u8)| p.1 == DEFAULT && !p.0.is_private();
                 self.props.borrow().iter().all(plain)
             })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.props.borrow().len()
+    }
+
+    /// Belongs to one object, and changes with it.
+    pub(crate) fn is_dict(&self) -> bool {
+        self.dict.is_some()
     }
 
     #[inline]
@@ -665,6 +674,12 @@ impl<'g> crate::rt::Ctx<'g> {
         }
         self.may_answer(o, a);
         Some(info)
+    }
+
+    /// Neither the object nor its prototypes have the name, as was found before.
+    #[inline(always)]
+    pub(crate) fn known_absent(&'g self, o: &'g Obj<'g>, a: Atom) -> bool {
+        self.seen(o, a).is_some_and(|info| info & ABSENT != 0)
     }
 
     fn shared_at(shape: u32, a: Atom) -> usize {

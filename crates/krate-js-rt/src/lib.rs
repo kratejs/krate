@@ -25,6 +25,7 @@ pub mod dom;
 pub mod grown;
 pub mod heap;
 pub mod items;
+pub mod json;
 pub mod object;
 pub mod ops;
 #[cfg(feature = "dom")]
@@ -71,7 +72,7 @@ pub use value::{Atom, R, Thrown, V};
 
 /// What generated code imports.
 pub mod gen_prelude {
-    pub use crate::builtins::json_parse;
+    pub use crate::json::json_parse;
     pub use crate::ops::{as_b, as_n, cases, is_num, is_text, is_type, whole};
     pub use crate::co::{Co, Fut, fut};
     pub use crate::object::{Ic, IterState, Obj};
