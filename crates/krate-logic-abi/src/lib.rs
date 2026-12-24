@@ -35,7 +35,7 @@ pub use pack::{pack, unpack};
 pub use wire::{Arg, Fault, Reply, Table, Word, panic_message};
 
 /// Changes with every change of an interface here.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The function a library of page logic exports, by this name.
 pub const ENTRY: &str = "krate_logic_entry";
