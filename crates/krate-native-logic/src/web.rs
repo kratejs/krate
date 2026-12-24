@@ -524,9 +524,22 @@ fn storage() -> String {
 }
 
 fn url() -> String {
-    passage(WINDOW, "// URL, parsed", "// Location and history")
-        + "expose({ URL, URLSearchParams });\n"
+    format!(
+        "{URL_SHIM}{}expose({{ URL, URLSearchParams }});\n",
+        passage(WINDOW, "// URL, parsed", "// Location and history")
+    )
 }
+
+/// What `createObjectURL` stands on, without the part that has `crypto`.
+const URL_SHIM: &str = r#"
+const locationOrigin = () => location.origin;
+const crypto = {
+  randomUUID() {
+    const hex = Array.from(n.random(16), (b) => (b + 256).toString(16).slice(1)).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
+  },
+};
+"#;
 
 /// Apart from the rest of the network: the client runtime makes one at the
 /// start of every page.

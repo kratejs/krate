@@ -586,6 +586,9 @@ impl<'g> Ctx<'g> {
     /// What a click does when nothing prevented it: a submit or reset button
     /// acts on its form. Whether that was done here.
     pub fn activate(&'g self, target: NodeId) -> bool {
+        if self.activate_outside_forms(target) {
+            return true;
+        }
         // Without the part that has forms nothing listens for them, and every
         // click would pay for the look around.
         let forms = dom(self).hooks.tags.borrow().contains_key("form");
@@ -632,6 +635,81 @@ impl<'g> Ctx<'g> {
         if self.call_named(form, method, args).is_err() {
             self.report();
         }
+        true
+    }
+
+    /// The activation behaviour of a label, and of a link with `download`,
+    /// which the renderer does not have. Whether the click was one of them.
+    fn activate_outside_forms(&'g self, target: NodeId) -> bool {
+        let h = host(self);
+        for id in std::iter::once(target).chain(h.ancestors(target)) {
+            match &*h.local_name(id) {
+                // A control, and a click inside it, is its own affair.
+                "input" | "button" | "select" | "textarea" => return false,
+                "label" => return self.click_control(id, target),
+                "a" | "area" if h.attribute(id, "href").is_some() => return self.download(id),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// A click on a label clicks and focuses its control.
+    fn click_control(&'g self, label: NodeId, target: NodeId) -> bool {
+        let h = host(self);
+        let control = match h.attribute(label, "for") {
+            Some(of) => {
+                let document = node(self, h.document());
+                let of = self.str(&of);
+                let found = self.call_named(document, "getElementById", &[of]);
+                found.ok().and_then(|v| super::id_of(self, v).ok())
+            }
+            None => {
+                let labelable = "button, input:not([type=hidden]), meter, output, progress, \
+                                 select, textarea";
+                h.query(label, labelable, 1)
+                    .and_then(|l| l.first().copied())
+            }
+        };
+        self.caught();
+        let Some(control) = control else {
+            return false;
+        };
+        let labelable = matches!(
+            &*h.local_name(control),
+            "button" | "input" | "meter" | "output" | "progress" | "select" | "textarea"
+        );
+        let inside = target == control || h.ancestors(target).contains(&control);
+        if !labelable || inside || h.attribute(control, "disabled").is_some() {
+            return false;
+        }
+        let this = node(self, control);
+        if super::element::focus(self, this).is_err()
+            || super::element::click(self, this, true).is_err()
+        {
+            self.report();
+        }
+        true
+    }
+
+    /// Saves what a link with `download` leads to, of this site or made by it.
+    fn download(&'g self, link: NodeId) -> bool {
+        let h = host(self);
+        let Some(name) = h.attribute(link, "download") else {
+            return false;
+        };
+        let here = h.url();
+        let href = h.attribute(link, "href").unwrap_or_default();
+        let url = h.parse_url(&href, Some(&here));
+        let origin = h.parse_url(&here, None).pop().unwrap_or_default();
+        let Some(whole) = url.first() else {
+            return false;
+        };
+        let made = whole.starts_with("blob:") || whole.starts_with("data:");
+        if !made && url.last() != Some(&origin) {
+            return false;
+        }
+        h.download(whole, &name);
         true
     }
 
@@ -711,9 +789,39 @@ pub(super) static TARGET: &[FnInfo] = methods! {
     "removeEventListener" 2 |cx, this, args| listen(cx, this, args, false);
     "dispatchEvent" 1 |cx, this, args| {
         event_of(cx, arg(args, 0))?.trusted.set(false);
-        dispatch(cx, if this.nullish() { V::Obj(cx.global()) } else { this }, arg(args, 0)).map(V::Bool)
+        let target = if this.nullish() { V::Obj(cx.global()) } else { this };
+        dispatch_of_script(cx, target, arg(args, 0)).map(V::Bool)
     };
 };
+
+/// `dispatchEvent`: a `MouseEvent` named `click` activates what it is
+/// dispatched at, as `click()` does.
+fn dispatch_of_script<'g>(cx: Cx<'g>, target: V<'g>, event: V<'g>) -> R<'g, bool> {
+    if event_of(cx, event)?.kind.get() == cx.atom("click")
+        && let Ok(id) = super::id_of(cx, target)
+        && of_the_mouse(cx, event)
+        && host(cx).attribute(id, "disabled").is_none()
+    {
+        return super::element::deliver_click(cx, target, id, event);
+    }
+    cx.caught();
+    dispatch(cx, target, event)
+}
+
+fn of_the_mouse<'g>(cx: Cx<'g>, event: V<'g>) -> bool {
+    let V::Obj(o) = event else { return false };
+    let Some(mouse) = class_proto(cx, "MouseEvent") else {
+        return false;
+    };
+    let mut at = o.proto();
+    while let Some(p) = at {
+        if std::ptr::eq(p, mouse) {
+            return true;
+        }
+        at = p.proto();
+    }
+    false
+}
 
 pub(super) static EVENT_PROPS: Props = props! {
     "isTrusted" |cx, this| Ok(V::Bool(event_of(cx, this)?.trusted.get()));

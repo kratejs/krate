@@ -330,6 +330,13 @@ interface! {
         /// intersects; `root` left, top, right and bottom. Nine numbers for each that
         /// changed: its place, its box, and what shows of it, NaN for nothing.
         fn crossed(targets: &[Node], known: &[f64], within: Option<Node>, root: &[f64], thresholds: &[f64]) -> Vec<f64>;
+
+        /// Keeps the bytes of a `blob:` URL where the document and `fetch`
+        /// find them, until it is dropped.
+        fn blob_put(url: &str, media: &str, body: &[u8]) -> ();
+        fn blob_drop(url: &str) -> ();
+        /// A link with `download` was clicked.
+        fn download(url: &str, name: &str) -> ();
     }
 }
 

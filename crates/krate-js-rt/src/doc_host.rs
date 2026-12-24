@@ -61,6 +61,7 @@ pub struct DocHost {
     cookies: RefCell<HashMap<String, String>>,
     clipboard: RefCell<Option<String>>,
     doc: RefCell<Doc>,
+    net: std::sync::Arc<krate_doc::DirProvider>,
     /// The document while an edit holds it, for the calls that come from the
     /// events of the edit.
     inside: Lent<BaseDocument>,
@@ -179,6 +180,7 @@ impl DocHost {
     /// A page at an address; `None` when it is none.
     pub fn new(doc: Doc, url: &str) -> Option<Self> {
         Some(DocHost {
+            net: doc.net(),
             doc: RefCell::new(doc),
             inside: Lent::default(),
             scripted: Rc::default(),
@@ -787,6 +789,14 @@ impl Host for DocHost {
         self.flush();
         self.with(|doc| observe::resized(doc, targets.iter().map(|n| id(*n)), known))
     }
+    fn blob_put(&self, url: &str, media: &str, body: &[u8]) {
+        self.net
+            .put_blob(url.to_owned(), media.to_owned(), body.to_vec());
+    }
+    fn blob_drop(&self, url: &str) {
+        self.net.drop_blob(url);
+    }
+    fn download(&self, _: &str, _: &str) {}
     fn crossed(
         &self,
         targets: &[Node],

@@ -2062,7 +2062,8 @@ function scriptDispatch(target, ev) {
 
 // One event: listeners plus the default actions the script side owns.
 function runEvent(target, ev, checkpoint) {
-  if (ev._type === 'click' && target[kId] !== undefined && target.nodeType === 1) return fireClick(target, ev, checkpoint);
+  // Only a click of the mouse's kind activates.
+  if (ev._type === 'click' && ev instanceof MouseEvent && target[kId] !== undefined && target.nodeType === 1) return fireClick(target, ev, checkpoint);
   return dispatch(target, ev, checkpoint);
 }
 

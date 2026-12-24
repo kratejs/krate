@@ -1457,6 +1457,20 @@ impl Host for Bridge {
             queue: self.0.answers.borrow().clone(),
             wake: Box::new(self.0.net.wake_from_thread()),
         };
+        // What a script made is here already.
+        if url.starts_with("blob:") {
+            let files = self.0.files.borrow().clone();
+            match files.and_then(|f| f.local(&url)) {
+                Some((media, bytes)) => {
+                    let lines = format!("content-type: {media}");
+                    sink.push(HEAD, 200, lines, Vec::new(), None);
+                    sink.push(CHUNK, 0, String::new(), bytes.to_vec(), None);
+                    sink.end();
+                }
+                None => sink.error("no such blob"),
+            }
+            return;
+        }
         let request = FetchRequest {
             id: REQUESTS | u64::from(request),
             method: method.to_owned(),
@@ -1549,6 +1563,23 @@ impl Host for Bridge {
                 String::new()
             }
         })
+    }
+    fn blob_put(&self, url: &str, media: &str, body: &[u8]) {
+        if let Some(files) = &*self.0.files.borrow() {
+            files.put_blob(url.to_owned(), media.to_owned(), body.to_vec());
+        }
+    }
+    fn blob_drop(&self, url: &str) {
+        if let Some(files) = &*self.0.files.borrow() {
+            files.drop_blob(url);
+        }
+    }
+    fn download(&self, url: &str, name: &str) {
+        let files = self.0.files.borrow().clone();
+        let body = files.and_then(|f| f.local(url).map(|(_, bytes)| bytes.to_vec()));
+        if body.is_some() || !(url.starts_with("data:") || url.starts_with("blob:")) {
+            self.0.net.download(url, name, body);
+        }
     }
     fn open_external(&self, url: &str) {
         self.0.net.open_external(url);

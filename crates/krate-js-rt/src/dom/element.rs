@@ -4,13 +4,8 @@ use super::*;
 
 pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
     let id = id_of(cx, this)?;
-    let off = host(cx).attribute(id, "disabled").is_some();
-    let checked = host(cx).checked(id);
-    if off {
+    if host(cx).attribute(id, "disabled").is_some() {
         return Ok(V::Undef);
-    }
-    if let Some(on) = checked {
-        host(cx).set_checked(id, !on);
     }
     // A click of a script is not trusted. That of Enter in a form is, and says
     // that nothing was clicked.
@@ -24,6 +19,23 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
     let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, init)?;
     if trusted {
         super::events::trust(cx, click)?;
+    }
+    deliver_click(cx, this, id, click)?;
+    Ok(V::Undef)
+}
+
+/// A click event of the mouse's kind with what it does: a checkbox changes
+/// before the listeners run, and the rest follows when none prevented it.
+/// False when one did.
+pub(super) fn deliver_click<'g>(
+    cx: Cx<'g>,
+    this: V<'g>,
+    id: NodeId,
+    click: V<'g>,
+) -> R<'g, bool> {
+    let checked = host(cx).checked(id);
+    if let Some(on) = checked {
+        host(cx).set_checked(id, !on);
     }
     let go = dispatch(cx, this, click)?;
     if go && checked.is_none() {
@@ -39,7 +51,7 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
             host(cx).set_checked(id, on);
         }
     }
-    Ok(V::Undef)
+    Ok(go)
 }
 
 /// Remembers what a text control holds as it gets the focus.

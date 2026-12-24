@@ -479,6 +479,24 @@ static NATIVE: &[FnInfo] = methods! {
         let bytes = host(cx).random(n.min(65536));
         Ok(cx.array(bytes.iter().map(|b| V::Num((*b).into())).collect()))
     };
+    "blobPut" 3 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        let media = cx.to_string(arg(args, 1))?;
+        let bytes = bytes_of(cx, arg(args, 2))?;
+        host(cx).blob_put(&url, &media, &bytes);
+        Ok(V::Undef)
+    };
+    "blobDrop" 1 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        host(cx).blob_drop(&url);
+        Ok(V::Undef)
+    };
+    "download" 2 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        let name = cx.to_string(arg(args, 1))?;
+        host(cx).download(&url, &name);
+        Ok(V::Undef)
+    };
     "openExternal" 1 |cx, _, args| {
         let url = cx.to_string(arg(args, 0))?;
         host(cx).open_external(&url);
