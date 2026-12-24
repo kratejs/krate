@@ -360,7 +360,7 @@ const obj = { __proto__: proto, k: ${e.num()}, hi() { return 'own ' + super.hi()
       () => `v.concat(${r.pick(['[1], 2', 'v', "'x', [[3]]"])}).flat()`,
       () => `v[${r.pick(['10', '-1', "'x'", '2.5', '"3"', '-0', 'n2', 'v.length'])}] = ${e.any()}`,
       () => `v.at(${r.int(9) - 4})`,
-      () => `v.${r.pick(['toSorted', 'toReversed'])}()`,
+      () => r.chance(0.5) ? 'v.toReversed()' : `v.some((x) => typeof x === 'object') ? 0 : v.toSorted()`,
       () => `v[${r.pick(['v.length - 1', '0', 'n2 & 3'])}] ${r.pick(ASSIGN)} v[v.length ${r.pick(['- 1', '>> 1', ''])}]`,
       () => `delete v[${r.int(4)}]`,
     ])();

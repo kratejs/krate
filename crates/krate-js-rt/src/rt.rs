@@ -1553,7 +1553,6 @@ impl<'g> Ctx<'g> {
         Ok(this)
     }
 
-    /// `super.name` in a method of `home`.
     /// `super.name = v`: a setter behind `home` gets it, else the receiver
     /// does, as its own property.
     pub fn super_set(&'g self, home: V<'g>, a: Atom, this: V<'g>, v: V<'g>) -> R<'g, ()> {
@@ -1582,6 +1581,7 @@ impl<'g> Ctx<'g> {
         }
     }
 
+    /// `super.name` in a method of `home`.
     pub fn super_get(&'g self, home: V<'g>, a: Atom, this: V<'g>) -> R<'g> {
         let mut at = home.obj().and_then(|h| h.proto());
         while let Some(o) = at {
