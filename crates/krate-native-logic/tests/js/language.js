@@ -496,3 +496,24 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   const via = (f, a, b) => f.call(a, b); for (let i = 0; i < 3; i++) out('call through', via(has, { x: 1 }, 'x'), via(has, { x: 1 }, 'y'), via(self, i, 'arg'), via(own, 1, 2), via(bound, 0, 'x'), errors(() => via({}, 1)), errors(() => via(undefined, 1)), errors(() => via(class { }, 1)));
   self.call = () => 'mine'; out('its own call', via(self, 1, 2));
 }
+{
+  // Every operand is read when its turn comes, whatever a later one does.
+  const q = { name: 'q' }; const mk = () => ({ name: 'o' }); let o, k, i, t;
+  o = mk(); t = o; o.x = (o = q, 1); out('order member', t.x, q.x);
+  o = mk(); t = o; k = (o.y = (o = q, 2)); out('order member value', k, t.y, q.y);
+  o = mk(); t = o; k = (o['z'] = (o = q, 3)); out('order index value', k, t.z, q.z);
+  o = mk(); t = o; o.next = o = { n: 1 }; out('order next', t.next === o, o.n);
+  const chain = (a, b) => a.next = a = b; o = mk(); t = { b: 1 }; out('order chain', chain(o, t) === t, o.next === t, 'next' in t);
+  let a = [5, 6, 7, 8]; i = 2; a[--i] = a[i] + 1; out('order key', a, i); a = [1, 2, 3]; i = 0; a[i] = i++; a[i] = (i++, 9); k = (a[i] = i++); out('order key value', a, i, k);
+  a = [1, 2, 3]; i = 0; a[i++] += a[i]; a[i] += i++; a[i++] ||= i; out('order compound', a, i); a = [0, 0, 0]; i = 0; a[i++] ||= a[i++] = i; out('order logical', a, i);
+  i = 1; out('order sum', i + (i = 5), i * (i = 2) + i, i++ + i, i-- - i, `${i}${i++}${i}`, [i, i++, i], { a: i, b: i++, c: i });
+  i = 3; out('order compare', i < (i = 9), i === (i = 1), i == (i = 1), i > (i = 0) || i, (i = 4, i) && i++, i ? i++ : 0, i);
+  const f = (...v) => v; i = 0; out('order arguments', f(i, i++, i, (i = 7), i), Math.max(i, (i = 1)), [].concat(i, (i = 2), i));
+  let g = (v) => ['g', v]; const g2 = (v) => ['g2', v]; k = g(g = g2); out('order callee', k[0], k[1] === g2); g = (v) => ['g', v]; o = { m: g, name: 'm' }; k = o.m(o.m = g2); out('order method', k[0]); o = { m: (v) => v }; t = o; k = t.m((t = null, 6)); out('order receiver', k);
+  o = { get m() { i = 'changed'; return (v) => v; } }; i = 'before'; out('order getter', o.m(i), i);
+  o = mk(); i = 1; o.a = i; o.b = i; o.c = (i = 2); o.d = i; o.e = i; o.f = i++; o.g = i; o.h = i; out('order run', o); t = mk(); o.p = t.name; t.name = 'new'; o.q = t.name; o.r = o.q = 'last'; t.back = o.r; t.more = o.p; out('order copies', o.p, o.q, o.r, t);
+  class P { #v = 0; #w = 1; set(n) { let self = this; const other = new P(); self.#v = (self = other, n); return [this.#v, other.#v]; } two(n) { let s = this; const other = new P(); const r = s.#w = (s = other, n); return [r, this.#w, other.#w]; } } out('order private', new P().set(4), new P().two(5));
+  const { x = i, y = (i = 10), z = i } = {}; out('order defaults', x, y, z); let m = 1, n = 2; [m, n] = [n, m += 1]; out('order exchange', m, n); [a[i = 0], a[i = 1]] = [i, i]; out('order targets', a, i);
+  switch (i) { case (i = 5, 1): out('order switch', i); break; default: out('order switch no', i); } o = { a: 1 }; delete (t = o).a; out('order delete', t, o); i = 1; out('order in', (i = 0, i) in [1], i in (i = 5, [1]), typeof (i = 's'), i, void (i = 2), i);
+  i = 0; const lazy = () => (i++, { get v() { return i; } }); out('order calls', lazy().v + lazy().v, lazy().v * i, i); i = 2; out('order power', i ** (i = 3), (i = 2) ** i, -i + (i = 8), !(i = 0) + i); i = 'a'; i += (i = 'b') + i; out('order text', i); i = 1; i += (i = 5); out('order own', i); i = 1; i -= (i = 5, 2) + i; out('order own minus', i);
+}

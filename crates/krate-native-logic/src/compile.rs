@@ -245,6 +245,17 @@ fn inert(e: &Expression<'_>) -> bool {
     }
 }
 
+/// The variables an expression reads itself, not in functions it makes.
+#[derive(Default)]
+struct Named(Vec<oxc_syntax::reference::ReferenceId>);
+impl<'a> Visit<'a> for Named {
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.0.push(id.reference_id());
+    }
+}
+
 /// The function being written.
 struct Fun {
     id: usize,
@@ -329,6 +340,20 @@ impl<'a> Visit<'a> for Writes {
     }
     fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
         self.0 = true;
+    }
+    fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) {
+        self.0 = true;
+    }
+    // Others run meanwhile.
+    fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_yield_expression(&mut self, _: &YieldExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_unary_expression(&mut self, u: &UnaryExpression<'a>) {
+        self.0 |= u.operator == UnaryOperator::Delete;
+        walk::walk_unary_expression(self, u);
     }
 }
 fn writes(e: &Expression<'_>) -> bool {
@@ -2378,6 +2403,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
         (!self.a.fns[f].target).then_some(f)
     }
 
+    /// Whether the arguments may be read before the method: neither do they
+    /// change it, nor would a getter that gives it change them.
+    fn free_of_the_method(&self, list: &[Argument<'a>]) -> bool {
+        let same = |r: &oxc_syntax::reference::ReferenceId| {
+            let Some(sym) = self.s.get_reference(*r).symbol_id() else {
+                return true;
+            };
+            matches!(self.a.stores.get(&sym), Some(Store::Local))
+                || self.a.syms.get(&sym).is_none_or(|s| !s.written)
+        };
+        list.iter().all(|a| {
+            a.as_expression().is_some_and(|e| {
+                let mut named = Named::default();
+                named.visit_expression(e);
+                inert(e) && named.0.iter().all(same)
+            })
+        })
+    }
+
     fn call(&mut self, c: &CallExpression<'a>) -> Ex {
         let callee = match &c.callee {
             Expression::ParenthesizedExpression(p) => &p.expression,
@@ -2459,7 +2503,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let o = self.expr(&m.object).v();
                 let (a, ic) = (self.atom(m.property.name.as_str()), self.ic());
                 let (_, args) = self.args(&c.arguments);
-                if c.arguments.iter().all(|a| a.as_expression().is_some_and(inert)) {
+                if self.free_of_the_method(&c.arguments) {
                     // `hasOwnProperty.call(o, name)` is the most common of all.
                     let through = m.property.name == "call" && !c.arguments.is_empty();
                     let how = if through { "call_through" } else { "call_method" };
@@ -2955,6 +2999,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     let v = self.named(&a.right, &name).v();
                     let s = self.q(&format!("cx.set_index({o}, {k}, v)"));
                     return ex(format!("{{ {p1}{p2}let v = {v}; {s}; v }}"), Ty::Val);
+                }
+                AssignmentTarget::PrivateFieldExpression(m)
+                    if writes(&m.object) || writes(&a.right) =>
+                {
+                    let o = self.expr(&m.object).v();
+                    let (pre, o) = self.hold("o", &o, pauses(&a.right));
+                    let v = self.named(&a.right, &name).v();
+                    let (k, ic) = (self.private(m.field.name.as_str()), self.ic());
+                    let s = self.q(&format!("cx.set_private({o}, {k}, v, {ic})"));
+                    return ex(format!("{{ {pre}let v = {v}; {s}; v }}"), Ty::Val);
                 }
                 _ => {}
             }
