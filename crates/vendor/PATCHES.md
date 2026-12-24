@@ -993,6 +993,7 @@ cover it.
   the cache has no floats in its key.
 - Repro: `../krate-doc/tests/it/boxes.rs`, `box_lists.rs`.
 ### 62. Drawing records what is near
+### 64. Drawing records what is near
 
 - What: `blitz-paint` `render.rs` (`lines_near`, paths of layers),
   `render/background.rs` (`draw_solid_bg`).
@@ -1004,7 +1005,7 @@ cover it.
   `../krate-doc/tests/it`.
 - Upstreamable: yes.
 
-### 63. Text read for a selection is counted
+### 65. Text read for a selection is counted
 
 - What: `blitz-dom` `work.rs` (`read`, `count_read`).
 - `krate-doc` counts the nodes it reads for the caret and the selection, as the
@@ -1013,7 +1014,7 @@ cover it.
   `../krate-doc/tests/it`.
 - Upstreamable: no.
 
-### 64. Items of a list share their bullet
+### 66. Items of a list share their bullet
 
 - What: `blitz-dom` `node/element.rs` (`ListItemLayoutPosition`), `layout/list.rs`.
 - The shaped bullet of an item was copied twice for the item after it.
