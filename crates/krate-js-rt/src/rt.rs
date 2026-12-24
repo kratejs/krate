@@ -884,6 +884,18 @@ impl<'g> Ctx<'g> {
             .map(|i| i as usize)
     }
 
+    /// Where a key stands among the keys of an object: the whole numbers below
+    /// 2^32 - 1 come first, in their order. `atom_index` knows those of up to
+    /// nine digits.
+    pub(crate) fn key_order(&'g self, a: Atom) -> Option<usize> {
+        self.atom_index(a).or_else(|| {
+            let name = self.atom_entry(a).0.filter(|s| !a.is_symbol() && s.units().len() == 10)?;
+            let name = name.utf8();
+            let n: u32 = name.parse().ok()?;
+            (name.starts_with(|c: char| ('1'..='9').contains(&c)) && n < u32::MAX).then_some(n as usize)
+        })
+    }
+
     pub fn index_atom(&'g self, i: usize) -> Atom {
         self.made_atom(&i.to_string())
     }

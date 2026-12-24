@@ -330,12 +330,11 @@ static ARRAY: List = methods! {
         array_api::made(cx, this, out)
     };
     "map" 1 |cx, this, args| {
-        let out = Items::with_room(cx.elements(this)?.len());
-        cx.each(this, args, |i, _, r| { out.resize(i, V::Empty); out.push(r); false })?;
+        // As long as the array was, whatever the calls did to it.
         let n = cx.elements(this)?.len();
-        if out.len() < n {
-            out.resize(n, V::Empty);
-        }
+        let out = Items::with_room(n);
+        cx.each(this, args, |i, _, r| { out.resize(i, V::Empty); out.push(r); false })?;
+        out.resize(n, V::Empty);
         array_api::made(cx, this, out)
     };
     "filter" 1 |cx, this, args| {
@@ -408,7 +407,12 @@ static ARRAY: List = methods! {
     });
     "sort" 1 |cx, this, args| cx.writing(this, |a| {
         let sorted = sort(cx, a.list(), arg(args, 0))?;
-        a.take_from(sorted.into());
+        if a.len() == sorted.len() {
+            a.take_from(sorted.into());
+        } else {
+            // What the order added to the array stays behind the sorted part.
+            sorted.iter().enumerate().for_each(|(i, v)| _ = a.set(i, *v));
+        }
         Ok(this)
     });
     "toSorted" 1 |cx, this, args| {
@@ -1669,16 +1673,31 @@ static NUMBER: List = methods! {
     };
     "toFixed" 1 |cx, this, args| {
         let (n, d) = (this_num(cx, this)?, cx.to_num(arg(args, 0))?);
-        let d = if d.is_nan() { 0 } else { d as usize };
-        // Half goes away from zero where the number is exactly half.
-        let s = format!("{n:.d$}");
-        let scale = 10f64.powi(d as i32);
-        let half = (n.abs() * scale).fract() == 0.5 && d < 15;
-        Ok(cx.str(&if half { format!("{:.d$}", ((n.abs() * scale).ceil() / scale).copysign(n)) } else { s }))
+        if d.is_finite() && !(0.0..101.0).contains(&d) || d.is_infinite() {
+            return cx.range_error("toFixed() digits argument must be between 0 and 100");
+        }
+        Ok(cx.str(&text::fixed(n, if d.is_nan() { 0 } else { d as usize })))
     };
-    "toLocaleString" 0 |cx, this, _| {
+    "toLocaleString" 0 |cx, this, args| {
         let n = this_num(cx, this)?;
-        let s = text::number((n.abs() * 1000.0).round() / 1000.0);
+        // Of the options only the digits after the point.
+        let (mut least, mut most) = (None, None);
+        if let V::Obj(_) = arg(args, 1) {
+            for (name, at) in [("minimumFractionDigits", &mut least), ("maximumFractionDigits", &mut most)] {
+                let v = cx.get_named(args[1], name)?;
+                if !matches!(v, V::Undef) {
+                    *at = Some(cx.to_num(v)?.clamp(0.0, 20.0) as usize);
+                }
+            }
+        }
+        let least = least.unwrap_or(0);
+        let most = most.unwrap_or(3).max(least);
+        let mut s = text::fixed(n.abs(), most);
+        if s.contains('.') {
+            let shortest = s.trim_end_matches('0').len().max(s.find('.').unwrap_or(0) + 1 + least);
+            s.truncate(shortest);
+            s.truncate(s.trim_end_matches('.').len());
+        }
         let (whole, frac) = s.split_once('.').map_or((s.as_str(), None), |(a, b)| (a, Some(b)));
         let mut out = String::new();
         for (i, c) in whole.chars().enumerate() {
@@ -2318,6 +2337,15 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         }
     }
     cx.add_methods(cx.global(), GLOBALS);
+    // `Number.parseInt` and `Number.parseFloat` are the global ones.
+    for n in ["parseInt", "parseFloat"] {
+        if let Ok(f) = cx.get_named(V::Obj(cx.global()), n)
+            && let Ok(number) = cx.get_named(V::Obj(cx.global()), "Number")
+            && let V::Obj(number) = number
+        {
+            cx.define(number, cx.atom(n), f, W | C);
+        }
+    }
     cx.set_global("globalThis", V::Obj(cx.global()));
     cx.set_global("undefined", V::Undef);
     cx.set_global("NaN", V::Num(f64::NAN));

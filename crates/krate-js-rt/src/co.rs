@@ -378,6 +378,41 @@ impl<'g> Ctx<'g> {
         })
     }
 
+    /// What `yield*` asks of its iterator after `how` its own `yield` was
+    /// left: by `next`, by `throw`, or as an error by `return`. `None` when it
+    /// is to return and the iterator has nothing to say about that.
+    pub fn delegate(&'g self, it: V<'g>, how: Result<R<'g>, V<'g>>) -> R<'g, Option<V<'g>>> {
+        let (name, sent) = match how {
+            Ok(Ok(v)) => ("next", v),
+            Ok(Err(_)) => ("throw", self.caught()),
+            Err(v) => ("return", v),
+        };
+        let method = self.get_named(it, name)?;
+        if method.nullish() {
+            match name {
+                "return" => return Ok(None),
+                "throw" => {
+                    let close = self.get_named(it, "return")?;
+                    if !close.nullish() {
+                        self.call(close, it, &[])?;
+                    }
+                    return self.type_error("The iterator of yield* has no throw method");
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(self.call(method, it, &[sent])?))
+    }
+
+    /// Whether an answer of an iterator is the last one, and its value.
+    pub fn answered(&'g self, r: V<'g>) -> R<'g, (V<'g>, bool)> {
+        if r.obj().is_none() {
+            return self.type_error("Iterator result is not an object");
+        }
+        let done = self.get_atom(r, self.names.done)?.truthy();
+        Ok((self.get_atom(r, self.names.value)?, done))
+    }
+
     /// `next`, `throw` and `return` of both kinds of generator.
     pub fn generator_call(&'g self, this: V<'g>, with: In<'g>) -> R<'g> {
         let V::Obj(o) = this else {

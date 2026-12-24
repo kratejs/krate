@@ -1302,11 +1302,11 @@ impl<'g> crate::rt::Ctx<'g> {
         }
         let any = rest
             .iter()
-            .any(|a| !a.is_symbol() && self.atom_index(*a).is_some());
+            .any(|a| !a.is_symbol() && self.key_order(*a).is_some());
         if any || rest.iter().any(|a| a.is_symbol()) {
             rest.sort_by_key(|a| match () {
                 _ if a.is_symbol() => (2, 0),
-                _ => self.atom_index(*a).map_or((1, 0), |i| (0, i)),
+                _ => self.key_order(*a).map_or((1, 0), |i| (0, i)),
             });
         }
         Ok(keys)
@@ -1322,7 +1322,7 @@ impl<'g> crate::rt::Ctx<'g> {
         let mut listed = shape.listed.borrow_mut();
         let known = listed.get_or_insert_with(|| {
             let props = shape.props.borrow();
-            let number = |p: &(Atom, u8)| !p.0.is_symbol() && self.atom_index(p.0).is_some();
+            let number = |p: &(Atom, u8)| !p.0.is_symbol() && self.key_order(p.0).is_some();
             let shown = |p: &&(Atom, u8)| p.1 & E != 0 && !p.0.is_symbol();
             (!props.iter().any(number)).then(|| props.iter().filter(shown).map(|p| p.0).collect())
         });
@@ -1763,7 +1763,16 @@ impl<'g> crate::rt::Ctx<'g> {
             return self.base(v, || self.show(k)).map(V::Obj);
         }
         let a = self.property_key(k)?;
+        self.private_there(v, a)?;
         self.get_atom(v, a)
+    }
+
+    /// A `#name` is only read and written where it was defined.
+    fn private_there(&'g self, v: V<'g>, a: Atom) -> R<'g, ()> {
+        if a.is_private() && !matches!(v, V::Obj(o) if o.proxied().is_none() && self.has(o, a)?) {
+            return self.type_error("The object has no such private member");
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -1810,6 +1819,7 @@ impl<'g> crate::rt::Ctx<'g> {
             }
         }
         let a = self.property_key(k)?;
+        self.private_there(v, a)?;
         self.set_atom(v, a, x)
     }
 }

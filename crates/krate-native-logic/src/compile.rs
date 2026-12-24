@@ -1900,9 +1900,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Some(s) if self.a.syms.get(&s).is_some_and(|s| s.import.is_none() && !s.constant) => {
                 self.write_sym(s, v)
             }
-            Some(_) => {
+            Some(sym) => {
+                // Before its declaration the variable is not there to assign.
+                let there = if self.early(sym) { self.read_sym(sym) } else { String::new() };
                 let q = self.q("cx.type_error::<V>(\"Assignment to constant variable.\")");
-                format!("{{ {v}; {q}; }}")
+                format!("{{ {v}; {there}; {q}; }}")
             }
             None => {
                 let a = self.atom(id.name.as_str());
@@ -3584,30 +3586,25 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 format!("cx.sync_iter({v})")
             };
             let it = self.q(&it);
-            if !self.f.is_async {
-                let step = self.q(&format!("cx.delegated(co.s({k}), sent)"));
-                let sent = self.q("r");
-                return ex(
-                    format!(
-                        "{{ {{ let i = {it}; co.set({k}, i); }} let mut sent = V::Undef; loop {{ let (v, done) = {step}; if done {{ break v; }} match co.give(cx, v).await {{ Ok(r) => {{ sent = {sent}; }} Err(v) => {{ {back} }} }} }} }}"
-                    ),
-                    Ty::Val,
-                );
-            }
-            let r = self.q(&format!("cx.call_named(co.s({k}), \"next\", &[sent])"));
-            let r = if self.f.is_async {
-                self.q(&format!("co.wait(cx, {r}).await"))
+            let given = self.give_back("v");
+            let call = self.q(&format!("cx.delegate(co.s({k}), how)"));
+            let step = if self.f.is_async {
+                let r = self.q("co.wait(cx, r).await");
+                let answer = self.q("cx.answered(r)");
+                format!(
+                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); {given} }}; let r = {r}; let (v, done) = {answer};"
+                )
             } else {
-                r
+                // A generator that goes on needs no object for its answer.
+                let next = self.q(&format!("cx.delegated(co.s({k}), x)"));
+                let answer = self.q("cx.answered(r)");
+                format!(
+                    "let (v, done) = match how {{ Ok(Ok(x)) => {next}, how => {{ let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); {given} }}; {answer} }} }};"
+                )
             };
-            let (done, value) = (
-                self.q("cx.get_atom(r, cx.names.done)"),
-                self.q("cx.get_atom(r, cx.names.value)"),
-            );
-            let sent = self.q("r");
             return ex(
                 format!(
-                    "{{ {{ let i = {it}; co.set({k}, i); }} let mut sent = V::Undef; loop {{ let v = {{ let r = {r}; let x = {value}; if {done}.truthy() {{ break x; }} x }}; match co.give(cx, v).await {{ Ok(r) => {{ sent = {sent}; }} Err(v) => {{ {back} }} }} }} }}"
+                    "{{ {{ let i = {it}; co.set({k}, i); }} let mut how = Ok(Ok(V::Undef)); loop {{ let ended = match how {{ Err(v) => Some(v), _ => None }}; {step} if done {{ if ended.is_some() {{ {given} }} break v; }} how = co.give(cx, v).await; }} }}"
                 ),
                 Ty::Val,
             );

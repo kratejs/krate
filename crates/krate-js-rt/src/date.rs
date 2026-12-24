@@ -451,7 +451,7 @@ static DATE: &[FnInfo] = methods! {
     "getUTCDay" 0 |cx, this, _| get(cx, this, 7, true);
     "getTimezoneOffset" 0 |cx, this, _| {
         let t = time(cx, this)?.get();
-        Ok(V::Num(if t.is_nan() { t } else { -offset(t) }))
+        Ok(V::Num(if t.is_nan() { t } else { 0.0 - offset(t) }))
     };
     "getYear" 0 |cx, this, _| {
         let y = get(cx, this, 0, false)?;

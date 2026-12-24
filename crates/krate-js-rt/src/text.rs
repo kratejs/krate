@@ -235,34 +235,81 @@ pub fn parse_int(s: &str, radix: u32) -> f64 {
 }
 
 pub fn radix(n: f64, radix: u32) -> String {
-    let neg = n < 0.0;
-    let n = n.abs();
-    let mut whole = n.trunc();
-    let mut out = Vec::new();
-    while whole >= 1.0 {
-        out.push(char::from_digit((whole % radix as f64) as u32, radix).unwrap_or('0'));
-        whole = (whole / radix as f64).trunc();
+    if !n.is_finite() {
+        return number(n);
     }
-    if out.is_empty() {
+    let digit = |d: u32| char::from_digit(d, radix).unwrap_or('0');
+    let value = n.abs();
+    let base = f64::from(radix);
+    let mut whole = value.trunc();
+    let mut frac = value - whole;
+    // Digits after the point until they tell the number from its neighbours,
+    // as V8 writes them.
+    let mut delta = (0.5 * (value.next_up() - value)).max(f64::from_bits(1));
+    let mut after = String::new();
+    while frac >= delta {
+        frac *= base;
+        delta *= base;
+        let d = frac as u32;
+        after.push(digit(d));
+        frac -= f64::from(d);
+        if (frac > 0.5 || (frac == 0.5 && d & 1 == 1)) && frac + delta > 1.0 {
+            // Up, with what that carries.
+            loop {
+                let Some(c) = after.pop() else {
+                    whole += 1.0;
+                    break;
+                };
+                let d = c.to_digit(radix).unwrap_or(0);
+                if d + 1 < radix {
+                    after.push(digit(d + 1));
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    // Digits that the number no longer holds are zeros.
+    let mut out = Vec::new();
+    while whole / base >= 9_007_199_254_740_992.0 {
+        whole /= base;
         out.push('0');
     }
-    if neg {
+    loop {
+        let d = whole % base;
+        out.push(digit(d as u32));
+        whole = (whole - d) / base;
+        if whole <= 0.0 {
+            break;
+        }
+    }
+    if n < 0.0 {
         out.push('-');
     }
     let mut s: String = out.into_iter().rev().collect();
-    let mut frac = n.fract();
-    if frac > 0.0 {
+    if !after.is_empty() {
         s.push('.');
-        for _ in 0..52 {
-            frac *= radix as f64;
-            s.push(char::from_digit(frac as u32, radix).unwrap_or('0'));
-            frac = frac.fract();
-            if frac == 0.0 {
-                break;
-            }
-        }
+        s.push_str(&after);
     }
     s
+}
+
+/// `Number.prototype.toFixed` with `d` digits.
+pub fn fixed(n: f64, d: usize) -> String {
+    if !n.is_finite() || n.abs() >= 1e21 {
+        return number(n);
+    }
+    // No sign for minus zero. Half goes away from zero where the number is
+    // exactly half, which it is only when it ends one digit later.
+    let n = if n == 0.0 { 0.0 } else { n };
+    let half = n.fract() != 0.0 && {
+        let bits = n.to_bits();
+        let (exp, part) = ((bits >> 52 & 0x7ff) as i32, bits & ((1 << 52) - 1));
+        let (whole, exp) = if exp == 0 { (part, -1074) } else { (part | 1 << 52, exp - 1075) };
+        -(exp + whole.trailing_zeros() as i32) == d as i32 + 1
+    };
+    let n = if half { if n > 0.0 { n.next_up() } else { n.next_down() } } else { n };
+    format!("{n:.d$}")
 }
 
 #[cfg(test)]
