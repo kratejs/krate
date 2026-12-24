@@ -1,7 +1,7 @@
 //! The tile cache must show exactly what the document paints in one piece,
 //! and scrolling must reuse tiles.
 
-use krate_doc::tiles::{compose, TileCache};
+use krate_doc::tiles::{Target, TileCache, blit_clear, compose};
 use krate_doc::{Doc, Options};
 
 fn page() -> String {
@@ -535,4 +535,46 @@ fn tiles_of_text_take_a_fraction_of_their_pixels() {
     assert_eq!(cache.stats().bytes, bytes);
     assert!(picture(&mut cache).0 == first);
     assert_eq!(cache.stats().rasterized as usize, shown);
+}
+
+/// A page of a clear window, put over white, is the page of one that is not:
+/// no pixel of its tiles loses its alpha.
+#[test]
+fn a_clear_page_over_white_is_the_opaque_one() {
+    // The last one has a box behind it all over.
+    for (mut doc, threads, clear) in [
+        (doc(1.0), 1, true),
+        (doc(1.5), 4, true),
+        (fixed_doc(), 4, false),
+    ] {
+        doc.scroll_viewport_to(0.0, 170.0);
+        doc.resolve();
+        let mut frame = doc.record();
+        let (width, height) = (frame.width, frame.height);
+        let opaque = compose(&TileCache::new().page(&frame), width, height);
+        frame.clear = true;
+        let mut cache = TileCache::new();
+        cache.threads = threads;
+        let placed = cache.page(&frame);
+        assert!(placed.iter().all(|p| p.alpha));
+        // No canvas is made that nobody shows.
+        assert!(cache.stats().rasterized as usize <= placed.len());
+        let mut pixels = vec![0; (width * height) as usize];
+        let mut to = Target {
+            pixels: &mut pixels,
+            width,
+            clip: [0, 0, width as i32, height as i32],
+        };
+        blit_clear(&mut to, &placed, (0, 0));
+        assert_eq!(pixels.iter().any(|px| px >> 24 == 0), clear);
+        let over_white = pixels.iter().flat_map(|px| {
+            let white = 255 - (px >> 24);
+            [16, 8, 0]
+                .map(|shift| ((px >> shift & 0xff) + white).min(255) as u8)
+                .into_iter()
+                .chain([255])
+        });
+        let over_white: Vec<u8> = over_white.collect();
+        assert_eq!(differing(&over_white, &opaque, 3), 0);
+    }
 }

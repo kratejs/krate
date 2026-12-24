@@ -1241,8 +1241,8 @@ impl TileCache {
             }
         };
         for (n, layer) in frame.layers.iter().enumerate() {
-            let base = n == 0 && !layer.fixed;
-            if n == 0 && !base {
+            let base = n == 0 && !layer.fixed && !frame.clear;
+            if n == 0 && !base && !frame.clear {
                 want(self, 0..0, (0, 0), true, (0, false));
             }
             if layer.bar {

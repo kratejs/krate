@@ -1029,7 +1029,7 @@ cover it.
 - Repro: none, the boxes are the same; 3% of the time that 1,000 new items take.
 - Upstreamable: yes.
 
-### 65. What a change leaves behind
+### 69. What a change leaves behind
 
 - What: `blitz-dom` `layout/{mod,damage,table,round,construct}.rs`,
   `layout/inline/layout.rs`, `scrolling.rs`, `marks.rs`, `tree.rs`, `node/node.rs`,
