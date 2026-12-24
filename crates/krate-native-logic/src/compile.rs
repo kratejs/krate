@@ -17,6 +17,8 @@ use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
+mod runs;
+
 impl<'a> Compiler<'_, 'a> {
     /// The functions at the top that name `sym` anywhere in them. An empty
     /// name is the module itself, or an export.
@@ -266,6 +268,8 @@ pub struct Compiler<'c, 'a> {
     name_ids: HashMap<String, usize>,
     ics: usize,
     shapes: usize,
+    /// How many runs there are (`runs.rs`), and their statics.
+    runs: (usize, String),
     out: String,
     count: usize,
     f: Fun,
@@ -364,12 +368,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     /// The name in the table of the module.
     fn name(&mut self, s: &str) -> String {
+        format!("A[{}]", self.name_id(s))
+    }
+
+    fn name_id(&mut self, s: &str) -> usize {
         let n = self.names.len();
         let i = *self.name_ids.entry(s.to_string()).or_insert(n);
         if i == n {
             self.names.push(s.to_string());
         }
-        format!("A[{i}]")
+        i
     }
 
     fn atom(&mut self, s: &str) -> String {
@@ -784,10 +792,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         if let Some(b) = &f.body {
             let h = self.hoist(&b.statements);
             out.push_str(&h);
-            for s in &b.statements {
-                let s = self.stmt(s);
-                out.push_str(&s);
-            }
+            out.push_str(&self.stmts(&b.statements));
         }
         out
     }
@@ -798,10 +803,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             ArrowFunctionBody::FunctionBody(b) => {
                 let h = self.hoist(&b.statements);
                 out.push_str(&h);
-                for s in &b.statements {
-                    let s = self.stmt(s);
-                    out.push_str(&s);
-                }
+                out.push_str(&self.stmts(&b.statements));
             }
             b => {
                 if let Some(e) = b.as_expression() {
@@ -911,9 +913,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             out.push_str(&self.declare_scope(s, &[]));
         }
         out.push_str(&self.hoist(body));
-        for s in body {
-            out.push_str(&self.stmt(s));
-        }
+        out.push_str(&self.stmts(body));
         out.push_str("}\n");
         out
     }
@@ -1510,9 +1510,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 writeln!(out, "if at <= {i} {{")
             };
             from = i + 1;
-            for s in &c.consequent {
-                out.push_str(&self.stmt(s));
-            }
+            out.push_str(&self.stmts(&c.consequent));
             out.push_str("}\n");
         }
         self.f.ctl.pop();
@@ -1542,9 +1540,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 if o.properties.is_empty() {
                     let _ = writeln!(out, "{check};");
                 }
+                let names: Vec<_> = o.properties.iter().map(|p| p.key.static_name()).collect();
+                let names: Vec<_> = names.iter().map(|n| n.as_ref()?.as_str()).collect();
+                let quiet = o.properties.iter().all(|p| self.is_plain_binding(&p.value));
+                let read = self.read_run(&d, &names, quiet, &mut out);
                 let mut seen = Vec::new();
-                for p in &o.properties {
-                    let (get, key) = self.pattern_get(&d, &p.key, o.rest.is_some());
+                for (i, p) in o.properties.iter().enumerate() {
+                    let (get, key) = match (&read, names[i]) {
+                        (Some(vars), Some(n)) => (vars[i].clone(), self.atom(n)),
+                        _ => self.pattern_get(&d, &p.key, o.rest.is_some()),
+                    };
                     seen.push(key);
                     let b = self.bind(&p.value, &get);
                     out.push_str(&b);
@@ -2155,10 +2160,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 if let Some(s) = self.exchange(a) {
                     return s;
                 }
+                if let Some(s) = self.with_runs(&[(e, 0)], false) {
+                    return format!("{{ {s} }}");
+                }
                 let v = self.named(&a.right, &name).v();
                 self.assign(&a.left, &v)
             }
             Expression::SequenceExpression(s) => {
+                if let Some(s) = self.with_runs(&[(e, 0)], false) {
+                    return format!("{{ {s} }}");
+                }
                 let parts: Vec<String> = s.expressions.iter().map(|e| self.effect(e)).collect();
                 format!("{{ {}; }}", parts.join("; "))
             }
@@ -3302,7 +3313,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     return ex("V::Undef", Ty::Val);
                 };
                 let mut out = String::from("{ ");
-                for e in first {
+                let list: Vec<_> = first.iter().map(|e| (e, 0)).collect();
+                let runs = self.with_runs(&list, false);
+                out.push_str(runs.as_deref().unwrap_or_default());
+                for e in if runs.is_some() { &[] } else { first } {
                     out.push_str(&self.effect(e));
                     out.push_str("; ");
                 }
@@ -3782,6 +3796,7 @@ pub fn compile_with<'a>(
         name_ids: HashMap::new(),
         ics: 0,
         shapes: 0,
+        runs: Default::default(),
         out: String::new(),
         count: 0,
         f: Fun {
@@ -3847,9 +3862,7 @@ pub fn compile_with<'a>(
     if let Some(scope) = program.scope_id.get() {
         body.push_str(&c.declare_scope(scope, &[]));
     }
-    for st in &program.body {
-        body.push_str(&c.stmt(st));
-    }
+    body.push_str(&c.stmts(&program.body));
     let deps: Vec<String> = program
         .body
         .iter()
@@ -3898,6 +3911,7 @@ pub fn compile_with<'a>(
         code,
         "fn run<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{\nlet m = cx.module(&MOD);\n{body}Ok(V::Undef)\n}}"
     );
+    code.push_str(&c.runs.1);
     code.push_str(&c.out);
     // Other modules may call these.
     if let Some(l) = links.get(url) {

@@ -11,6 +11,7 @@
 
 use crate::heap::{NEW, OLD, note_write};
 use crate::object::Obj;
+use crate::runs::{OBJECTS, RESULT, VALUE};
 use crate::slot::Slot;
 use crate::value::V;
 use std::cell::Cell;
@@ -164,6 +165,17 @@ impl<'g> Slots<'g> {
         }
     }
 
+    /// Makes room for `n` properties of an object that has `have`. Says whether
+    /// it was the first time that they did not fit into the object.
+    #[inline(always)]
+    pub(crate) fn make_room(&self, have: usize, n: usize) -> bool {
+        let first = n > self.room.get() as usize && n > self.fits() && !self.is(MOVED);
+        if n > self.fits() {
+            self.move_to(have, (n + n / 2).max(6));
+        }
+        first
+    }
+
     /// The value of a new property, the one with number `n`. Says whether it
     /// was the first that did not fit into the object.
     #[inline(always)]
@@ -228,6 +240,108 @@ impl<'g> Slots<'g> {
             // object.
             f(unsafe { self.at.get().add(i).as_ref() });
         }
+    }
+}
+
+/// One value from an object or from what is handed over (`VALUE`), to an object
+/// or to the results (`RESULT`): objects by number, slots, and places in the
+/// other two lists.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Move {
+    pub from: u8,
+    pub to: u8,
+    pub read: u16,
+    pub slot: u16,
+}
+
+/// The moves of a run (`runs.rs`), and what they need: looked at once for all
+/// of them, before the first.
+pub(crate) struct Moves {
+    copies: Box<[Move]>,
+    fills: Box<[Move]>,
+    takes: Box<[Move]>,
+    /// How many slots of each object, values and results they name.
+    slots: [u16; OBJECTS],
+    values: usize,
+    results: usize,
+}
+
+impl Moves {
+    /// `None` for more than the numbers can say. What is written by one must
+    /// not be read or written by another: they are not done in this order.
+    pub(crate) fn new(all: &[Move]) -> Option<Self> {
+        let mut out = Moves {
+            copies: Box::default(),
+            fills: Box::default(),
+            takes: Box::default(),
+            slots: [0; OBJECTS],
+            values: 0,
+            results: 0,
+        };
+        let (mut copies, mut fills, mut takes) = (Vec::new(), Vec::new(), Vec::new());
+        for m in all {
+            match m.from {
+                // `undefined` is what a result is, and never handed over.
+                VALUE if m.to == RESULT => {
+                    out.results = out.results.max(m.slot as usize + 1);
+                    continue;
+                }
+                // The `undefined` of a property that is not there.
+                VALUE if m.read == u16::MAX => return None,
+                VALUE => out.values = out.values.max(m.read as usize + 1),
+                i => {
+                    let n = out.slots.get_mut(i as usize)?;
+                    *n = (*n).max(m.read.checked_add(1)?);
+                }
+            }
+            match m.to {
+                RESULT => out.results = out.results.max(m.slot as usize + 1),
+                i => {
+                    let n = out.slots.get_mut(i as usize)?;
+                    *n = (*n).max(m.slot.checked_add(1)?);
+                }
+            }
+            match (m.from, m.to) {
+                (VALUE, _) => fills.push(*m),
+                (_, RESULT) => takes.push(*m),
+                _ => copies.push(*m),
+            }
+        }
+        (out.copies, out.fills, out.takes) = (copies.into(), fills.into(), takes.into());
+        Some(out)
+    }
+
+    /// Does all of them, or nothing and says so when something is missing.
+    /// `wrote` was called for the objects that are written.
+    #[inline(always)]
+    pub(crate) fn follow<'g>(
+        &self,
+        objs: [&Slots<'g>; OBJECTS],
+        values: &[Slot<'g>],
+        out: &[Cell<V<'g>>],
+    ) -> bool {
+        let room = objs.iter().zip(&self.slots).all(|(o, n)| o.room.get() >= *n);
+        if !room || values.len() < self.values || out.len() < self.results {
+            return false;
+        }
+        let at = objs.map(|o| o.at.get());
+        // SAFETY: there are `room` slots from each `at` on, which hold values
+        // and stay: they are cells, and nothing here moves them. `new` counted
+        // every place the moves name, and made sure of the objects. All of it
+        // was compared just now.
+        unsafe {
+            let slot = |o: u8, i: u16| at.get_unchecked(o as usize).add(i as usize).as_ref();
+            for m in &self.copies {
+                slot(m.to, m.slot).copy(slot(m.from, m.read));
+            }
+            for m in &self.fills {
+                slot(m.to, m.slot).copy(values.get_unchecked(m.read as usize));
+            }
+            for m in &self.takes {
+                out.get_unchecked(m.slot as usize).set(slot(m.from, m.read).get());
+            }
+        }
+        true
     }
 }
 

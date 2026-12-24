@@ -454,3 +454,45 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   const nan = new Float64Array(1); new Uint32Array(nan.buffer)[1] = 0xfff90000; const kept = [nan[0], -nan[0]]; out('every NaN', kept, { n: nan[0] }.n, typeof kept[0], kept[0] === kept[0], [0 / 0, -(0 / 0), Math.sqrt(-1)]);
   out('extremes', [Number.MAX_VALUE, -Number.MAX_VALUE, 5e-324, -5e-324, -0].map((x) => [x, 1 / x]), [2 ** 53, -(2 ** 63), 1e308 * 10, -1e308 * 10]);
 }
+{
+  // Reads and writes one after the other, which are done at once while the objects have the shapes seen before.
+  class Fiber { constructor(tag, key, mode) { this.tag = tag; this.key = key; this.a = this.b = this.c = null; this.n = 0; this.list = []; this.more = { tag, deep: [mode] }; this.mode = mode; this.get = () => this.tag; } }
+  const made = []; for (let i = 0; i < 4; i++) made.push(new Fiber(i, 'k' + i, -1)); made[1].list.push(1);
+  out('made alike', made, made[0].list === made[2].list, made.map((f) => f.get()), Object.keys(made[3]));
+  const copy = (to, from) => { to.tag = from.tag; to.b = to.c = from.key; from.a = to; to.list = from.list; to.n = 7; return (to.mode = from.n), (to.extra = undefined), (from.last = 1), to; };
+  for (let i = 0; i < 3; i++) { const t = copy(new Fiber(9), made[i]); out('copied', t.tag, t.b, t.c, t.mode, 'extra' in t, t.list === made[i].list, made[i].a === t, Object.keys(made[i])); }
+  const self = new Fiber(1, 'self'); copy(self, self); out('from itself', self.a === self, self.b, self.mode, self.last, 'extra' in self);
+  const log = []; const odd = { get tag() { log.push('get tag'); return 'T'; }, get key() { log.push('get key'); return log.length; }, set a(v) { log.push('set a'); }, list: 1, n: 2, set last(v) { log.push('last ' + v); } };
+  for (let i = 0; i < 3; i++) { const t = copy(new Fiber(9), odd); out('accessors', t.tag, t.b, t.mode, log.splice(0)); }
+  const p = new Proxy(new Fiber(5, 'p'), { get(t, k) { log.push('get ' + String(k)); return t[k]; }, set(t, k, v) { log.push('set ' + String(k)); t[k] = v; return true; } }); copy(p, p); out('a proxy', log.splice(0));
+  const fill = (o) => { o.x = 1; o.y = 2; o.z = 3; return o; };
+  out('added', [{}, {}, { x: 0 }, { z: 0 }, [], () => 1, Object.create({ y: 5 }), Object.create(null)].map((o) => Object.keys(fill(o))));
+  for (const o of [Object.freeze({ x: 0, y: 0, z: 0 }), Object.freeze({}), Object.preventExtensions({ x: 0 }), null, undefined]) out('stops', errors(() => fill(o)), o);
+  class Base { } class Sub extends Base { constructor() { super(); this.x = 'x'; this.y = 'y'; } } const s1 = new Sub(); new Sub();
+  Object.defineProperty(Base.prototype, 'y', { set(v) { log.push('caught ' + v); }, configurable: true }); const s2 = new Sub();
+  Object.defineProperty(Base.prototype, 'y', { value: 1, writable: false, configurable: true }); out('a prototype that changes', Object.keys(s1), Object.keys(s2), log.splice(0), errors(() => new Sub()));
+  delete Base.prototype.y; out('and back', Object.keys(new Sub()));
+  let shared = 1; const setter = { set x(v) { shared = v; } }; const order = (o) => { o.x = 5; o.y = shared; return o.y; }; out('what a setter changes', order(setter), order({}), order(setter));
+  const take = ({ id, kind = 'none', on = null, id: again, n = 4 }) => [id, kind, on, again, n];
+  out('taken', take({ id: 1 }), take({ id: 2 }), take({ id: 3, kind: 'k', n: null }), take({ kind: undefined, on: 0 }), take(Object.create({ id: 'up', n: 1 })), take([]), take('text'), take(5));
+  Object.prototype.kind = 'everywhere'; out('taken later', take({ id: 1 })); delete Object.prototype.kind; out('taken again', take({ id: 1 }), errors(() => take(null)), errors(() => take(undefined)));
+  const rest = (v) => { const { a, b = 2, ...others } = v; return [a, b, others]; }; out('and the others', rest({ a: 1, c: 3 }), rest({ a: 1, c: 3 }), rest({ b: 5 }));
+  const wide = ({ a, b = 'b', c, d = null, e, f = 6, g, h = [] }) => [a, b, c, d, e, f, g, h]; for (const v of [{ a: 1, c: 3 }, { a: 2, c: 4 }, { a: 1, b: undefined, h: 0 }, Object.create({ g: 'up' }), [], 'text', 5, { get c() { log.push('c'); return 1; }, get g() { log.push('g'); } }]) out('many taken', wide(v), log.splice(0)); Object.prototype.g = 'all'; out('many taken later', wide({ a: 1, c: 3 })); delete Object.prototype.g; out('and again', wide({ a: 1, c: 3 }), errors(() => wide(null)));
+  const lazy = { get a() { log.push('a'); return undefined; }, get b() { log.push('b'); return 1; } }; { let calls = 0; const two = (o) => { const { a = ++calls, b } = o; return [a, b, calls]; }; out('defaults in order', two(lazy), two(lazy), two({ b: 2 }), log.splice(0)); }
+  const big = () => { const o = {}; for (let i = 0; i < 60; i++) o['p' + i] = i; o.p1 = 'one'; o.p2 = o.p3; o.q = 'new'; o.r = o.p59; return [o.p1, o.p2, o.q, o.r, Object.keys(o).length]; }; out('a large one', big(), big(), big());
+  const inside = (o, v) => { try { o.x = v; o.y = v; if (v === 2) throw v; return o.x; } catch (e) { o.x = 'caught'; o.y = e; return o; } finally { o.z = v; o.at = o.y; } }; for (const v of [1, 2, 3]) { const o = {}; out('in a finally', inside(o, v), o); }
+  function Old(a) { this.name = a; this.length = 3; this.at = 0 / 0; } Old.prototype.name = 'proto'; out('functions as classes', new Old('n'), new Old('m').name, [1, 2].map((i) => (Old.name2 = i, Old.name3 = i + 1, Old.name2 + Old.name3)));
+}
+{
+  // Private names: the same places see several classes and shapes.
+  const make = (start) => class { #n = start; #list = []; static #made = 0; constructor() { this.#list.push(this.#n); new.target.count?.(); } get n() { return this.#n; } add(k) { this.#n += k; this.#n++; --this.#n; this.#list = [...this.#list, this.#n]; return this.#list.join(); } static make() { this.#made++; return new this(); } static get made() { return this.#made; } #hidden() { return this.#n * 2; } twice() { return this.#hidden(); } has(o) { return #n in o; } swap(o) { [this.#n, o.#n] = [o.#n, this.#n]; } maybe(o) { return o?.#n; } };
+  const A = make(1), B = make(100), a = A.make(), a2 = A.make(), b = B.make();
+  for (let i = 0; i < 3; i++) out('private names', a.add(i), b.add(i), a2.add(1), a.twice(), b.twice(), a.n, b.n);
+  a.swap(a2); out('private and shared', a.n, a2.n, a.has(a2), a.has(b), A.made, B.made, a.maybe(null), a.maybe(a2), Object.keys(a)); a.more = 1; a.other = 2; out('after more properties', a.add(5), a.n, a2.add(5));
+}
+{
+  // `f.call(...)` where `call` is not that of functions, or `f` no function.
+  const has = Object.prototype.hasOwnProperty, own = { call: (a, b) => ['own', a, b] }; function self(a) { 'use strict'; return [this, a, arguments.length]; } const bound = self.bind('b');
+  const via = (f, a, b) => f.call(a, b); for (let i = 0; i < 3; i++) out('call through', via(has, { x: 1 }, 'x'), via(has, { x: 1 }, 'y'), via(self, i, 'arg'), via(own, 1, 2), via(bound, 0, 'x'), errors(() => via({}, 1)), errors(() => via(undefined, 1)), errors(() => via(class { }, 1)));
+  self.call = () => 'mine'; out('its own call', via(self, 1, 2));
+}

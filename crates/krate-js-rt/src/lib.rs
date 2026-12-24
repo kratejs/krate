@@ -36,6 +36,7 @@ mod regexp_api;
 mod replace;
 pub mod regs;
 pub mod rt;
+pub mod runs;
 pub mod slot;
 pub mod slots;
 mod table;
@@ -78,6 +79,8 @@ pub mod gen_prelude {
     pub use crate::object::{Ic, IterState, Obj};
     pub use crate::regs::{In, Out, out};
     pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, NameList, arg, cell, rest};
+    pub use crate::runs::{LAST, RESULT, Run, Step, VALUE};
+    pub use crate::slot::{Slot, to_slot};
     pub use crate::value::{R, Thrown, V};
 
     /// What a block that catches ends with.

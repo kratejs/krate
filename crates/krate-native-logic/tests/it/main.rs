@@ -37,6 +37,50 @@ fn language_cases_compile_whole() {
     }
 }
 
+/// An index that a pattern only reads stays a number.
+#[test]
+fn patterns_leave_what_they_read() {
+    let code = |target: &str| {
+        rust(&format!("export function f(a) {{ let i = 0; {target}; return i * 2 }}")).code
+    };
+    assert!(code("[a[i], a[i + 1]] = a").contains("as_n(v"));
+    assert!(code("({ x: a[i] } = a)").contains("as_n(v"));
+    for t in [
+        "[i] = a",
+        "[...i] = a",
+        "[i = 1] = a",
+        "[[i]] = a",
+        "({ i } = a)",
+        "({ x: i = 2 } = a)",
+        "({ ...i } = a)",
+    ] {
+        assert!(!code(t).contains("as_n(v"), "{t}");
+    }
+}
+
+/// Reads and writes with nothing between them that a script could notice go to
+/// the runtime at once, and others do not.
+#[test]
+fn properties_one_after_the_other_are_one_run() {
+    let runs = |source: &str| {
+        let o = rust(source);
+        assert!(o.unsupported.is_empty(), "{:?}", o.unsupported);
+        o.code.matches("static R").count()
+    };
+    assert_eq!(runs("export class A { constructor(x) { this.x = x; this.a = this.b = null } }"), 1);
+    assert_eq!(runs("export function f(a, b) { a.x = b.x, b.y = a, a.z = 1, a.w = b.w; return a }"), 1);
+    assert_eq!(runs("export function f({ a, b = 1, c, d, e, f, g, h }) { return a + b + h }"), 1);
+    // Too few to pay.
+    assert_eq!(runs("export function f(a) { a.x = 1; a.y = 2 }"), 0);
+    assert_eq!(runs("export function f({ a, b = 1 }) { return a + b }"), 0);
+    // A call, or a variable that a setter can change.
+    assert_eq!(runs("export function f(a, g) { a.x = 1; a.y = 2; a.z = g(); a.v = 3; a.w = 1 }"), 0);
+    assert_eq!(runs("let v = 0; export function f(a) { a.x = v; a.y = v; a.z = v; a.w = v; a.u = v } export function g(n) { v = n }"), 0);
+    assert_eq!(runs("export function f({ a = g(), b, c, d, e, f, h, i }) { return a + b } const g = () => 1;"), 0);
+    // The object is another one after the first write.
+    assert_eq!(runs("export function f(a, b) { a.x = 1; a.y = 2; a = b; a.y = 1; a.x = 1 }"), 0);
+}
+
 #[test]
 fn functions_of_the_module_are_called_directly() {
     let o = rust("function f(a) { return a } export const x = f(1);");

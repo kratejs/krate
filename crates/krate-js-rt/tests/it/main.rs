@@ -12,6 +12,73 @@ fn code<'g>(cx: Cx<'g>, f: krate_js_rt::rt::Code, args: &[V<'g>]) -> V<'g> {
     f(cx, &[], V::Undef, args).expect("no exception")
 }
 
+/// A run goes by the shapes it saw, and as written for every other object.
+#[test]
+fn a_run_of_writes_follows_what_changes() {
+    use krate_js_rt::rt::{ModInfo, NameList, Lit};
+    use krate_js_rt::runs::{LAST, Run, Step, VALUE};
+    static A: [Lit; 2] = [const { Lit::new() }; 2];
+    static I: [Ic; 6] = [const { Ic::new() }; 6];
+    static RUN: Run = Run {
+        lits: &A,
+        ics: &I,
+        first: 0,
+        // `this.x = this.y = v; that.x = this.y`
+        steps: &[Step(0, 1, VALUE, 0), Step(0, 0, LAST, 0), Step(1, 0, 0, 1)],
+    };
+    static M: ModInfo = ModInfo {
+        url: "/runs.js",
+        id: std::sync::atomic::AtomicU32::new(0),
+        vars: 0,
+        shapes: 0,
+        names: NameList { text: "xy", ends: &[1, 2] },
+        lits: &A,
+        exports: &[],
+        deps: &[],
+        hoist: |_| Ok(()),
+        run: |_, _, _, _| Ok(V::Undef),
+        direct: None,
+    };
+    static SETTER: FnInfo = FnInfo::new(
+        "",
+        |cx, _, _, args| {
+            cx.set_global("heard", args[0]);
+            Ok(V::Undef)
+        },
+        1,
+        FnKind::Arrow,
+    );
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        cx.set_global("proto", V::Obj(cx.object()));
+        assert!(cx.run_module(&M).is_ok());
+    });
+    for round in 0..6 {
+        vm.enter(|cx| {
+            let m = cx.module(&M);
+            let proto = cx.get_named(V::Obj(cx.global()), "proto").ok().unwrap();
+            let class = cx.get_named(V::Obj(cx.global()), "Object").ok().unwrap();
+            let a = cx.call_named(class, "create", &[proto]).ok().unwrap();
+            let (a, b) = (a.obj().unwrap(), cx.object());
+            if round == 4 {
+                let own = proto.obj().unwrap();
+                cx.define_acc(own, cx.atom("y"), None, Some(cx.func(&SETTER, &[])), 6);
+            }
+            let text = cx.str(&format!("the value of round {round}"));
+            assert!(cx.run_steps(m, 0, &RUN, &[V::Obj(a), V::Obj(b)], &[krate_js_rt::slot::to_slot(text)]).is_ok());
+            let get = |o, n: &str| cx.get_named(V::Obj(o), n).ok().unwrap();
+            assert!(get(a, "x").strict_eq(text));
+            assert_eq!(get(a, "y").strict_eq(text), round < 4);
+            assert_eq!(get(b, "x").strict_eq(text), round < 4);
+            if round >= 4 {
+                assert!(get(cx.global(), "heard").strict_eq(text));
+            }
+        });
+        // The shapes it remembers stay, and what it wrote is found.
+        vm.collect();
+    }
+}
+
 #[test]
 fn cycles_are_freed_and_roots_are_kept() {
     let mut vm = Vm::new();

@@ -8,6 +8,7 @@
 
 use crate::bigint::JsBig;
 use crate::object::Obj;
+use crate::regs::In;
 use crate::value::{Atom, JsStr, V, VarCell};
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -46,6 +47,17 @@ struct Words(u64, *const ());
 /// is exposed when they go in, and taken up again when they come out.
 #[repr(transparent)]
 pub struct Slot<'g>(Cell<u64>, PhantomData<V<'g>>);
+
+/// `Slot::of`, for compiled code to have it only once.
+#[inline(always)]
+pub fn to_slot(v: V<'_>) -> Slot<'_> {
+    to_slot_in(In::of(v))
+}
+
+#[inline(never)]
+fn to_slot_in(v: In<'_>) -> Slot<'_> {
+    Slot::of(v.v())
+}
 
 impl Default for Slot<'_> {
     #[inline(always)]
@@ -131,6 +143,12 @@ impl<'g> Slot<'g> {
     #[inline(always)]
     pub fn set(&self, v: V<'g>) {
         self.0.set(Self::pack(v));
+    }
+
+    /// Takes over what the other one has.
+    #[inline(always)]
+    pub(crate) fn copy(&self, from: &Slot<'g>) {
+        self.0.set(from.0.get());
     }
 
     #[inline(always)]

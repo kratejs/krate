@@ -348,6 +348,7 @@ pub struct Module<'g> {
     /// 0 is new, 1 runs, 2 ran.
     pub state: Cell<u8>,
     pub namespace: Cell<Option<&'g Obj<'g>>>,
+    pub places: crate::runs::Places<'g>,
     pub direct: Option<crate::direct::Tables>,
 }
 
@@ -631,6 +632,7 @@ impl<'g> Ctx<'g> {
                 .iter()
                 .filter_map(Cell::get)
                 .for_each(|s| t.shape(s));
+            m.places.shapes(|s| t.shape(s));
             if let Some(n) = m.namespace.get() {
                 t.obj(n);
             }
@@ -1711,6 +1713,7 @@ impl<'g> Ctx<'g> {
             .into(),
             state: Cell::new(0),
             namespace: Cell::new(None),
+            places: Default::default(),
             direct: info
                 .direct
                 .map(|d| crate::direct::Tables::new(d, info.vars)),

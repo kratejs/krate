@@ -1069,7 +1069,7 @@ impl<'g> crate::rt::Ctx<'g> {
 
     #[cold]
     #[inline(never)]
-    fn outgrown(o: &'g Obj<'g>) {
+    pub(crate) fn outgrown(o: &'g Obj<'g>) {
         let mut root = o.shape.get();
         while let Some(p) = root.parent {
             root = p;
