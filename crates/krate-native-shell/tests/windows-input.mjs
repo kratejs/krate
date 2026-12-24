@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 // Real input on real windows, for a Windows machine with a desktop: keys and
-// pointer through SendInput, the clipboard, tooltips, menus, cursors, resizing.
+// pointer through SendInput, fingers through InjectTouchInput, the clipboard,
+// tooltips, menus, cursors, resizing.
 //
 //   node windows-input.mjs <path of krate-shell-native.exe> [report.txt]
 //
 // It takes the keyboard and the pointer for about a minute. Input is only sent
 // while a window of the shell it started is in front, and only windows of that
 // process are looked at or changed. The text of the clipboard is put back.
+//
+// A failure says who failed: [shell] is the program under test, [test] is this
+// script or its PowerShell helper and says nothing about the shell. The exit code
+// is 0 when all passed, 1 when the shell failed a check, 2 when the test could not
+// do its work.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -16,6 +22,7 @@ import { createInterface } from 'node:readline';
 const [program, report = 'windows-input-report.txt'] = process.argv.slice(2);
 if (process.platform !== 'win32') throw new Error('this test drives Windows');
 if (!program) throw new Error('usage: node windows-input.mjs <krate-shell-native.exe> [report]');
+if (!existsSync(program)) throw new Error(`there is no program at ${resolve(program)}`);
 const rest = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // --- what runs in PowerShell: one command per line, one line of JSON back ----
@@ -35,6 +42,26 @@ public static class K {
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public U u; }
   [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int size, flags; public IntPtr cursor; public POINT at; }
   [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT rc; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINTER_INFO {
+    public int pointerType; public uint pointerId, frameId, pointerFlags; public IntPtr sourceDevice, hwndTarget;
+    public POINT pixel, himetric, pixelRaw, himetricRaw; public uint time, historyCount; public int inputData; public uint keyStates;
+    public ulong performanceCount; public int buttonChange;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct TOUCH { public POINTER_INFO info; public uint flags, mask; public RECT contact, contactRaw; public uint orientation, pressure; }
+  [DllImport("user32", SetLastError = true)] public static extern bool InitializeTouchInjection(uint count, uint mode);
+  [DllImport("user32", SetLastError = true)] public static extern bool InjectTouchInput(uint count, [In] TOUCH[] contacts);
+  // One finger at a place of the screen: down 0x10006, update 0x20006, up 0x40000.
+  public static void Touch(uint flags, int x, int y) {
+    var t = new TOUCH[1];
+    t[0].info.pointerType = 2; t[0].info.pointerFlags = flags; t[0].info.pixel.X = x; t[0].info.pixel.Y = y;
+    t[0].mask = 7; t[0].orientation = 90; t[0].pressure = 512;
+    t[0].contact.L = x - 2; t[0].contact.R = x + 2; t[0].contact.T = y - 2; t[0].contact.B = y + 2;
+    if (!InjectTouchInput(1, t)) throw new System.ComponentModel.Win32Exception();
+  }
+  // Injected contacts are dropped when nothing is heard of them for a while.
+  public static void Rest(int x, int y, int ms) {
+    for (int i = 0; i < ms; i += 50) { System.Threading.Thread.Sleep(50); Touch(0x20006, x, y); }
+  }
   public delegate bool Each(IntPtr w, IntPtr l);
   [DllImport("user32")] public static extern bool EnumWindows(Each e, IntPtr l);
   [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
@@ -50,7 +77,7 @@ public static class K {
   [DllImport("user32")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32")] public static extern bool ShowWindow(IntPtr w, int how);
   [DllImport("user32")] public static extern bool GetCursorInfo(ref CURSORINFO i);
-  [DllImport("user32")] public static extern IntPtr LoadCursor(IntPtr h, int id);
+  [DllImport("user32")] public static extern IntPtr LoadCursor(IntPtr h, IntPtr id);
   [DllImport("user32")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
   [DllImport("user32")] public static extern bool SystemParametersInfo(uint what, uint n, ref int v, uint how);
   public static List<IntPtr> Windows(uint pid) {
@@ -70,6 +97,10 @@ public static class K {
 }
 '@
 [void][K]::SetProcessDpiAwarenessContext([IntPtr](-4))
+function Say($json) {
+  $wide = [System.Text.RegularExpressions.MatchEvaluator] { param($m) '\u{0:x4}' -f [int][char]$m.Value }
+  [Console]::Out.WriteLine([regex]::Replace($json, '[^\x00-\x7f]', $wide))
+}
 function Ours { if (-not [K]::Ours($script:app)) { throw 'another window is in front; nothing was sent' } }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   try {
@@ -77,6 +108,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $out = $true
     switch ($c.do) {
       'app' { $script:app = [uint32]$c.pid }
+      'ping' { $out = @{ touch = [K]::InitializeTouchInjection(1, 1); input = [Runtime.InteropServices.Marshal]::SizeOf([type]'K+INPUT'); contact = [Runtime.InteropServices.Marshal]::SizeOf([type]'K+TOUCH'); pointer = [IntPtr]::Size } }
+      'touch' { Ours; [K]::Touch([uint32]$c.flags, $c.x, $c.y) }
+      'rest' { Ours; [K]::Rest($c.x, $c.y, $c.ms) }
       'windows' {
         $out = @(foreach ($w in [K]::Windows($script:app)) {
           $r = New-Object K+RECT; [void][K]::GetClientRect($w, [ref]$r)
@@ -96,7 +130,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $i = New-Object K+CURSORINFO; $i.size = [Runtime.InteropServices.Marshal]::SizeOf($i); [void][K]::GetCursorInfo([ref]$i)
         $out = 'other'
         foreach ($n in @(@('arrow', 32512), @('ibeam', 32513), @('hand', 32649), @('ew', 32644), @('no', 32648), @('wait', 32514))) {
-          if ([K]::LoadCursor([IntPtr]::Zero, $n[1]) -eq $i.cursor) { $out = $n[0] }
+          if ([K]::LoadCursor([IntPtr]::Zero, [IntPtr]$n[1]) -eq $i.cursor) { $out = $n[0] }
         }
       }
       'caret' {
@@ -108,9 +142,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'getclip' { $out = [string](Get-Clipboard -Raw) }
       'setclip' { Set-Clipboard -Value $c.text }
     }
-    [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ ok = $out } -Compress -Depth 4))
+    Say (ConvertTo-Json -InputObject @{ ok = $out } -Compress -Depth 4)
   } catch {
-    [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ error = "$_" } -Compress))
+    Say (ConvertTo-Json -InputObject @{ error = "$_" } -Compress)
   }
   [Console]::Out.Flush()
 }
@@ -138,6 +172,7 @@ const say = (e) => log.push(e);
 for (const type of ['keydown', 'keyup']) addEventListener(type, (e) => say(type + ' ' + e.key + ' ' + e.code));
 for (const type of ['click', 'dblclick', 'contextmenu']) addEventListener(type, (e) => say(type + ' ' + e.target.id));
 addEventListener('pointerdown', (e) => say('pointer ' + e.pointerType + ' ' + e.button));
+for (const type of ['touchstart', 'touchend', 'pointercancel']) addEventListener(type, () => say(type));
 addEventListener('focus', () => say('focus'));
 addEventListener('blur', () => say('blur'));
 document.addEventListener('visibilitychange', () => say('visibility ' + document.visibilityState));
@@ -159,26 +194,41 @@ writeFileSync(join(dir, 'app.json'), JSON.stringify({
 }));
 writeFileSync(join(dir, 'helper.ps1'), HELPER);
 
-const lines = (child) => {
+// A failure of this script or its helper, not of the shell.
+class TestError extends Error {}
+const lines = (child, fault) => {
   const it = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  // A child that is gone must not end the script before the report is written.
+  let failed;
+  child.on('error', (e) => { failed = e; });
+  child.stdin.on('error', (e) => { failed = e; });
   return async () => {
     let timer;
-    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer in 30 s')), 30000); });
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new fault('no answer in 30 s')), 30000); });
     const { value, done } = await Promise.race([it.next(), late]).finally(() => clearTimeout(timer));
-    if (done) throw new Error('a child process ended');
+    if (done) throw new fault(`the process ended${failed ? `: ${failed.message}` : ''}`);
     return value.trim();
   };
 };
-const helper = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'helper.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
-const helperLine = lines(helper);
+const helper = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'helper.ps1')], { stdio: ['pipe', 'pipe', 'pipe'] });
+// What it says when it does not compile or may not run goes into the report.
+let complaints = '';
+helper.stderr.on('data', (d) => { complaints = (complaints + d).slice(-2000); });
+const helperLine = lines(helper, TestError);
 const ps = async (what) => {
-  helper.stdin.write(`${JSON.stringify(what)}\n`);
-  const answer = JSON.parse(await helperLine());
-  if (answer.error) throw new Error(answer.error);
+  const ascii = JSON.stringify(what).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  helper.stdin.write(`${ascii}\n`);
+  let answer;
+  try {
+    answer = JSON.parse(await helperLine());
+  } catch (e) {
+    throw new TestError(`PowerShell helper, at "${what.do}": ${e.message}\n${complaints}`);
+  }
+  if (answer.error) throw new TestError(`PowerShell helper, at "${what.do}": ${answer.error}`);
   return answer.ok;
 };
 const shell = spawn(resolve(program), ['--dev', dir], { stdio: ['pipe', 'pipe', 'inherit'] });
-const shellLine = lines(shell);
+const shellLine = lines(shell, Error);
 const query = async (js) => {
   shell.stdin.write(`query @json ${JSON.stringify(js)}\n`);
   const answer = await shellLine();
@@ -192,7 +242,7 @@ const check = async (name, run) => {
     const note = await run();
     results.push(`ok    ${name}${note ? ` (${note})` : ''}`);
   } catch (e) {
-    results.push(`FAIL  ${name}: ${e.message}`);
+    results.push(`FAIL  ${name}: ${e instanceof TestError ? '[test]' : '[shell]'} ${e.message}`);
   }
   console.log(results.at(-1));
 };
@@ -242,6 +292,12 @@ try {
   console.log('This test takes the keyboard and the pointer for about a minute.');
   console.log('Do not touch them. Starting in 5 seconds; Ctrl+C here stops it.');
   await rest(5000);
+  // Before anything is blamed on the shell: the helper compiles and its structures
+  // have the size Windows expects (40 and 144 bytes in a 64-bit process).
+  const own = await ps({ do: 'ping' });
+  if (own.pointer === 8 && (own.input !== 40 || own.contact !== 144)) {
+    throw new TestError(`wrong structure sizes in the helper: ${JSON.stringify(own)}`);
+  }
   while (await shellLine() !== 'ready') { /* what it says before */ }
   await ps({ do: 'app', pid: shell.pid });
   await eventually('a window', async () => (await ps({ do: 'windows' })).length > 0);
@@ -364,6 +420,55 @@ try {
     await button(4);
     await eventually('the drop', () => logged('drop carried'));
   });
+  const finger = async (flags, x, y) => ps({ do: 'touch', flags, x: Math.round(win.x + x * scale()), y: Math.round(win.y + y * scale()) });
+  const hold = async (x, y, ms) => ps({ do: 'rest', ms, x: Math.round(win.x + x * scale()), y: Math.round(win.y + y * scale()) });
+  if (!own.touch) {
+    results.push('skip  fingers: [test] this Windows refused InitializeTouchInjection');
+  } else {
+    await check('a finger taps a field', async () => {
+      await forget();
+      await finger(0x10006, 60, 75);
+      await finger(0x40000, 60, 75);
+      await eventually('focus', () => query('document.activeElement.id === "other"'));
+      for (const entry of ['pointer touch 0', 'touchstart', 'touchend', 'click other']) expect(await logged(entry), `no ${entry}`);
+    });
+    await check('a finger pans the page', async () => {
+      await forget();
+      await finger(0x10006, 450, 400);
+      for (let y = 380; y >= 200; y -= 20) {
+        await finger(0x20006, 450, y);
+        await rest(16);
+      }
+      await finger(0x40000, 450, 200);
+      await eventually('a scroll', () => query('scrollY > 50'));
+      expect(await logged('pointercancel'), 'no pointercancel');
+      expect(!(await logged('click ')), 'a pan clicked');
+      await rest(1500);
+      await query('scrollTo(0, 0)');
+    });
+    await check('a finger that rests opens the context menu', async () => {
+      const before = await count();
+      await forget();
+      await finger(0x10006, 450, 330);
+      await hold(450, 330, 900);
+      await finger(0x40000, 450, 330);
+      await eventually('the menu', async () => (await count()) > before);
+      await press('Escape');
+      await eventually('it gone', async () => (await count()) === before);
+    });
+    await check('a finger drags after resting on what can be dragged', async () => {
+      await rest(500);
+      await forget();
+      await finger(0x10006, 60, 195);
+      await hold(60, 195, 900);
+      for (const y of [200, 210, 220, 228, 235]) {
+        await finger(0x20006, 80, y);
+        await rest(40);
+      }
+      await finger(0x40000, 80, 235);
+      await eventually('the drop', () => logged('drop carried'));
+    });
+  }
   await check('resizing while the page animates', async () => {
     await refresh();
     const before = await query('window.frames_seen');
@@ -389,12 +494,14 @@ try {
     return `animations ${on ? 'on' : 'off'}`;
   });
 } catch (e) {
-  results.push(`FAIL  the test itself: ${e.message}`);
+  results.push(`FAIL  before or between checks: ${e instanceof TestError ? '[test]' : '[shell]'} ${e.message}`);
   console.log(results.at(-1));
 } finally {
   if (clipboard) await ps({ do: 'setclip', text: clipboard }).catch(() => {});
   const failed = results.filter((r) => r.startsWith('FAIL')).length;
-  const summary = `${results.length - failed} ok, ${failed} failed`;
+  const ours = results.filter((r) => r.startsWith('FAIL') && r.includes('[test]')).length;
+  const passed = results.filter((r) => r.startsWith('ok')).length;
+  const summary = `${passed} ok, ${failed - ours} failed by the shell, ${ours} by the test itself`;
   writeFileSync(report, `${results.join('\n')}\n${summary}\n`);
   console.log(`${summary}. Report: ${resolve(report)}`);
   shell.stdin.end();
@@ -406,5 +513,5 @@ try {
   } catch {
     // Windows may still hold a file of the shell.
   }
-  process.exit(failed ? 1 : 0);
+  process.exit(ours ? 2 : failed ? 1 : 0);
 }
