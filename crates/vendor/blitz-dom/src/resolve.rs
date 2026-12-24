@@ -10,7 +10,7 @@ use kurbo::{Affine, Rect};
 use parley::LayoutContext;
 
 #[cfg(feature = "parallel-construct")]
-use rayon::prelude::*;
+use std::sync::Mutex;
 
 // FIXME: static thread_local FontCtx isn't necessarily correct in multi-document context.
 // Should use thread_local crate with ThreadLocal value store in the Document.
@@ -888,11 +888,25 @@ impl BaseDocument {
             let pool = style::global_style_data::STYLE_THREAD_POOL.pool();
             if let Some(pool) = pool.as_ref() {
                 let shaper = self.shaper();
-                let results: Vec<ConstructionTaskResult> = pool.install(|| {
-                    let tasks = deferred_construction_nodes.into_par_iter().with_min_len(4);
-                    tasks.map(|task| shaper.shape(task)).collect()
+                let count = deferred_construction_nodes.len();
+                let results = Mutex::new(Vec::with_capacity(count));
+                let tasks = Mutex::new(deferred_construction_nodes.into_iter());
+                // This thread is none of the pool and takes its share beside it.
+                let work = || loop {
+                    let some: Vec<_> = tasks.lock().unwrap().by_ref().take(4).collect();
+                    if some.is_empty() {
+                        break;
+                    }
+                    let some: Vec<_> = some.into_iter().map(|task| shaper.shape(task)).collect();
+                    results.lock().unwrap().extend(some);
+                };
+                pool.in_place_scope(|scope| {
+                    for _ in 0..pool.current_num_threads().min(count / 4) {
+                        scope.spawn(|_| work());
+                    }
+                    work();
                 });
-                return self.keep_shaped(results);
+                return self.keep_shaped(results.into_inner().unwrap());
             }
         }
 

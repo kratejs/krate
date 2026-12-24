@@ -158,7 +158,7 @@ pub fn style_trees<'a, 'scope, E, D>(
     E: TElement + 'scope,
     D: DomTraversal<E>,
 {
-    let local_queue_size = if tls.current_thread_index() == 0 {
+    let local_queue_size = if tls.on_owning_thread() {
         crate::pref!("layout.css.stylo-local-work-queue.in-main-thread")
     } else {
         crate::pref!("layout.css.stylo-local-work-queue.in-worker")

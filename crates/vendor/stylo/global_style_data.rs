@@ -199,10 +199,16 @@ pub static STYLE_THREAD_POOL: LazyLock<StyleThreadPool> = LazyLock::new(|| {
     let (pool, num_threads) = if num_threads <= 1 {
         (None, None)
     } else {
-        let workers = rayon::ThreadPoolBuilder::new()
-            .spawn_handler(thread_spawn)
-            .use_current_thread()
-            .num_threads(num_threads)
+        let workers = rayon::ThreadPoolBuilder::new().spawn_handler(thread_spawn);
+        #[cfg(feature = "gecko")]
+        let workers = workers.use_current_thread().num_threads(num_threads);
+        // Krate patch: the thread that happens to ask first is none of the pool. It
+        // would do work for the documents of other threads whenever it waits, and
+        // its caches would stay borrowed for their traversal. Whoever has a
+        // traversal works beside the pool, so there is one thread less in it.
+        #[cfg(feature = "servo")]
+        let workers = workers.num_threads(num_threads - 1);
+        let workers = workers
             .thread_name(thread_name)
             .start_handler(thread_startup)
             .exit_handler(thread_shutdown)

@@ -186,8 +186,9 @@ where
     E: TElement,
     D: DomTraversal<E>,
 {
-    /// A thread takes part in one traversal of the pool at a time: the caches
-    /// of the threads are borrowed for as long as it lasts.
+    /// A thread of the pool takes part in one traversal at a time: its caches are
+    /// borrowed for as long as that lasts. The calling thread is none of the pool
+    /// and does nothing for others while it waits, so its own are always free.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     let root = token
@@ -222,32 +223,34 @@ where
 
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let pool = crate::global_style_data::STYLE_THREAD_POOL.pool();
-    let pool = pool.as_ref();
-    let mut scoped_tls = ScopedTLS::<ThreadLocalStyleContext<E>>::new(pool);
-    let depth = tlc.current_dom_depth;
     let unit = work_unit_max();
-    let on_this_thread = pool.is_none_or(|pool| pool.current_thread_index().is_some());
-    if on_this_thread {
-        let index = scoped_tls.current_thread_index();
-        *scoped_tls.slots()[index].get_mut() = Some(tlc);
-    } else {
-        drop(tlc);
-    }
-    with_pool_in_place_scope(unit, pool, |scope| {
-        let mut tlc = scoped_tls.ensure(parallel::create_thread_local_context);
-        tlc.current_dom_depth = depth;
-        let mut context = StyleContext {
-            shared: traversal.shared_context(),
-            thread_local: &mut tlc,
-        };
-        parallel::style_trees(
+    let pool = pool.as_ref().filter(|_| unit > 0);
+    debug_assert!(pool.is_none_or(|pool| pool.current_thread_index().is_none()));
+    let scoped_tls = ScopedTLS::<ThreadLocalStyleContext<E>>::new(pool);
+    let mut context = StyleContext {
+        shared: traversal.shared_context(),
+        thread_local: &mut tlc,
+    };
+    match pool {
+        Some(pool) => pool.in_place_scope_fifo(|scope| {
+            parallel::style_trees(
+                &mut context,
+                discovered,
+                opaque_root,
+                unit,
+                Some(scope),
+                traversal,
+                &scoped_tls,
+            )
+        }),
+        None => parallel::style_trees(
             &mut context,
             discovered,
             opaque_root,
             unit,
-            scope,
+            None,
             traversal,
             &scoped_tls,
-        );
-    });
+        ),
+    }
 }

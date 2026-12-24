@@ -16,6 +16,7 @@ mod scrollbars;
 mod select;
 mod sheets;
 mod text;
+mod threads;
 mod tiles;
 mod toplayer;
 mod work;

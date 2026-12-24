@@ -44,6 +44,14 @@ impl<'scope, T: Send> ScopedTLS<'scope, T> {
         self.pool.map_or(0, |p| p.current_thread_index().unwrap())
     }
 
+    /// Krate patch: whether the calling thread is the one that has the traversal. It
+    /// is not a thread of the pool, except with Gecko.
+    #[inline]
+    pub fn on_owning_thread(&self) -> bool {
+        let index = self.pool.and_then(|p| p.current_thread_index());
+        index.is_none() || (cfg!(feature = "gecko") && index == Some(0))
+    }
+
     /// Return an immutable reference to the `Option<T>` that this thread owns.
     pub fn borrow(&self) -> Ref<'_, Option<T>> {
         let idx = self.current_thread_index();

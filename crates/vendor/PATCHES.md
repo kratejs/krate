@@ -816,12 +816,18 @@ cover it.
 - With `StyleThreading::Parallel` a traversal starts on the calling thread and goes on
   with the threads of Stylo's pool from the first depth of the tree with 48 elements
   or more. Upstream wakes a thread for every change of a class.
+- The thread that asks for the pool first is none of its threads (`global_style_data.rs`,
+  `parallel.rs`, `scoped_tls.rs`). Upstream makes it the first one: while it waited for its
+  texts (patch 54) it styled for the document of another thread, whose traversal kept its
+  sharing cache borrowed, and its own next traversal panicked. The calling thread now works
+  beside the pool, with the context it began with. The pool has one thread less for it.
 - What several threads write to one node (`selector_flags`, the size a container query
   was answered with) is atomic. It was in a `Cell`.
 - An element without animations does not take the lock of all animations three times.
 - The invalidator goes through the list of the children and not from sibling to
   sibling (`invalidation/element/invalidator.rs`).
-- Repro: `a_large_change_reaches_every_element`.
+- Repro: `a_large_change_reaches_every_element`, `a_document_waits_only_for_itself`
+  (`threads.rs`).
 - Upstreamable: yes.
 
 ### 49. Animations that only go on
@@ -887,7 +893,8 @@ cover it.
 
 - What: `blitz-dom` `resolve.rs` (`Shaper`), `document.rs`; feature `parallel-construct`.
 - From 32 changed texts on they are shaped by the threads of the style traversal and not
-  by a second pool. A new font renews the font contexts of all threads.
+  by a second pool, and by the calling thread beside them. A new font renews the font
+  contexts of all threads.
 - Upstreamable: yes.
 
 ### 55. A computed style without text
