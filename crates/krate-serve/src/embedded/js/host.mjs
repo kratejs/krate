@@ -199,10 +199,18 @@ function nodePair(r, input, body) {
 
 const parse = (body) => JSON.parse(K.utf8Decode(new Uint8Array(body)));
 const OWN = new Set(['x-krate-api-bundle', 'x-krate-api-params', 'x-krate-url', 'x-krate-action-dir', 'x-krate-action-path']);
+// Headers of which Node keeps the first.
+const ONCE = new Set(['age', 'authorization', 'content-length', 'content-type', 'etag', 'expires', 'from', 'host', 'if-modified-since', 'if-unmodified-since', 'last-modified', 'location', 'max-forwards', 'proxy-authorization', 'referer', 'retry-after', 'server', 'user-agent']);
 function split(list) {
-  const own = {}, rest = [];
-  for (const pair of list) if (OWN.has(pair[0])) own[pair[0]] = headerText(pair[1]); else rest.push(pair);
-  return [own, new Headers(rest)];
+  const own = {}, rest = new Headers();
+  for (const [k, v] of list) {
+    if (OWN.has(k)) own[k] = headerText(v);
+    else if (!rest.has(k)) rest.set(k, v);
+    // HTTP/2 sends cookies apart.
+    else if (k === 'cookie') rest.set(k, rest.get(k) + '; ' + v);
+    else if (!ONCE.has(k)) rest.append(k, v);
+  }
+  return [own, rest];
 }
 
 const routes = {

@@ -292,6 +292,31 @@ export async function POST(req) {
     until(r#""the client went away""#).await;
 }
 
+/// As Node has them: HTTP/2 sends each cookie in a header of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_headers_are_joined_or_dropped() {
+    let s = Site::new(
+        limits(),
+        "export const GET = (req) => Response.json(['cookie', 'host', 'accept'].map((n) => req.headers.get(n)).concat(req.cookies.get('b').value));",
+    );
+    let req = Request::get("/")
+        .header(
+            "x-krate-api-bundle",
+            crate::sidecar::header_text(&s.bundle().to_string_lossy()),
+        )
+        .header("x-krate-url", "http://a.test/api")
+        .header("cookie", "a=1")
+        .header("cookie", "b=2")
+        .header("host", "a.test")
+        .header("host", "b.test")
+        .header("accept", "x/a")
+        .header("accept", "x/b")
+        .body(Body::empty())
+        .unwrap();
+    let said = read(s.engines.send("/api", req).await.unwrap()).await.1;
+    assert_eq!(said, r#"["a=1; b=2","a.test","x/a, x/b","2"]"#);
+}
+
 /// A request begins without the stores of the one that ran before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_starts_with_a_context_of_its_own() {

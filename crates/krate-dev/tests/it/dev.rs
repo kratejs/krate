@@ -1439,7 +1439,7 @@ export default async function Home() {
         ),
     ]);
     assert!(!dir.path().join("dist").exists());
-    let dev = Dev::start(dir.path(), false).await;
+    let dev = start_on(dir.path(), opon).await;
     let page = dev.get("/").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains("archived"), "{}", page.body);

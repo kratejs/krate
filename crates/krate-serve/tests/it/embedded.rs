@@ -382,33 +382,39 @@ fn the_build_refuses_what_needs_node() {
     };
     for (text, more, wants) in [
         (
-            "import { db } from '../lib/db';\nexport const GET = () => new Response(db());\n".into(),
-            vec![("src/lib/db.ts", "// first\nimport { readFileSync } from 'node:fs';\nexport const db = () => readFileSync('x', 'utf8');\n")],
+            "import { db } from '../lib/db';\nexport const GET = () => new Response(db());\n",
+            vec![(
+                "src/lib/db.ts",
+                "// first\nimport { readFileSync } from 'node:fs';\nexport const db = () => readFileSync('x', 'utf8');\n",
+            )],
             vec!["src/lib/db.ts:2:", "\"node:fs\" needs Node", "src/api/x.ts"],
         ),
         (
-            "import crypto from 'crypto';\nexport const GET = () => new Response(crypto.scryptSync('a', 'b', 8));\n".into(),
+            "import crypto from 'crypto';\nexport const GET = () => new Response(crypto.scryptSync('a', 'b', 8));\n",
             vec![],
             vec!["src/api/x.ts:2:", "scryptSync of \"crypto\" needs Node"],
         ),
         (
-            "import dep from 'dep';\nexport const GET = () => new Response(dep());\n".into(),
+            "import dep from 'dep';\nexport const GET = () => new Response(dep());\n",
             package("const net = require('net');\nmodule.exports = () => String(net);\n").to_vec(),
             vec!["dep/index.js:1:", "\"net\" needs Node"],
         ),
         (
-            "export const GET = () => new Response(new Intl.NumberFormat('en').format(1));\n".into(),
+            "export const GET = () => new Response(new Intl.NumberFormat('en').format(1));\n",
             vec![],
             vec!["src/api/x.ts:1:", "Intl is not there"],
         ),
         (
-            "function log(v: unknown, _c: unknown) { return v as any; }\nclass A {\n  @log run() { return 'x'; }\n}\nexport const GET = () => new Response(new A().run());\n".into(),
+            "function log(v: unknown, _c: unknown) { return v as any; }\nclass A {\n  @log run() { return 'x'; }\n}\nexport const GET = () => new Response(new A().run());\n",
             vec![],
             vec!["src/api/x.ts:3:3", "decorators are not run"],
         ),
     ] {
-        let said = route(&text, &more);
-        for want in wants.iter().chain(&["KR7160", "export const runtime = \"nodejs\""]) {
+        let said = route(text, &more);
+        for want in wants
+            .iter()
+            .chain(&["KR7160", "export const runtime = \"nodejs\""])
+        {
             assert!(said.contains(want), "{want:?} is not in: {said}");
         }
         let node = format!("export const runtime = 'nodejs';\n{text}");
