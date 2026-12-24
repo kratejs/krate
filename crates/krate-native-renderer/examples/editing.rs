@@ -72,7 +72,8 @@ impl Logic for Harness {
         self.0.run(url)
     }
     fn event(&self, kind: &str, target: Node, cancelable: bool, data: &[f64], text: &str) -> u32 {
-        if let Some(n) = text.strip_prefix(ASK) {
+        // A key has its code after it.
+        if let Some(n) = text.strip_prefix(ASK).and_then(|t| t.split('\u{1}').next()) {
             if kind == "keydown" {
                 self.0.with(|cx| {
                     let window = V::Obj(cx.global());
@@ -84,6 +85,8 @@ impl Logic for Harness {
                     cx.run_jobs();
                 });
                 self.listen();
+                // No window asks for the tasks a text queued.
+                self.pump();
             }
             return outcome::PREVENTED;
         }

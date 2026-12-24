@@ -226,6 +226,8 @@ pub struct Dom<'g> {
     /// The address the page was last told.
     at: RefCell<String>,
     state: Cell<V<'g>>,
+    /// The text control with the focus and what it held when it got it.
+    held: RefCell<Option<(NodeId, String)>>,
     ready: Cell<&'static str>,
     /// The names of the handler properties of events.
     on: RefCell<FastMap<Atom, Atom>>,

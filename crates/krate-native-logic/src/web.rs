@@ -592,8 +592,20 @@ const define = (names, cls) => {
 const kState = Symbol('state');
 // Lists of files are the part of transfers, which a script that says `files` has.
 const fileList = (files) => n.fileList(files);
-// The selection is not told to scripts yet.
-const watched = { selection: false };
+// A value a script sets moves the caret, which somebody may listen for: once
+// in a task, however often.
+const watched = { selection: true };
+const telling = new Set();
+const userEvent = (o) => {
+  if (telling.has(o.target)) return;
+  telling.add(o.target);
+  n.queueTask(() => {
+    telling.delete(o.target);
+    const ev = new Event(o.type, { bubbles: o.bubbles });
+    ev._trusted = true;
+    dispatch(o.target, ev);
+  });
+};
 const navigateTo = (href) => n.navigate(href);
 "#;
 

@@ -144,6 +144,11 @@ impl<'g> crate::rt::Ctx<'g> {
             }
             _ => {}
         }
+        // A `change` that was said: not again when a script takes the focus.
+        let held = dom(self).held.borrow().as_ref().map(|h| h.0);
+        if name == "change" && held == Some(target) {
+            super::element::hold(self, target);
+        }
         let hook = dom(self).hooks.user.get();
         if !matches!(hook, V::Obj(_)) {
             return self.told_plainly(name, numbers, strings);

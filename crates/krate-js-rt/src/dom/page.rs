@@ -48,6 +48,7 @@ impl<'g> Ctx<'g> {
             event: Cell::default(),
             known: RefCell::new(modules.to_vec()),
             state: Cell::default(),
+            held: RefCell::default(),
             ready: Cell::new("loading"),
             on: RefCell::default(),
             hooks: Default::default(),

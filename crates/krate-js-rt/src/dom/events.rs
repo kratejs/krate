@@ -431,6 +431,19 @@ impl<'g> Ctx<'g> {
                 | "load"
                 | "scroll"
         );
+        match kind {
+            "focus" => super::element::hold(self, target),
+            // Said: not again when a script takes the focus.
+            "change" if matches!(&*dom(self).held.borrow(), Some((id, _)) if *id == target) => {
+                super::element::hold(self, target);
+            }
+            _ => {}
+        }
+        // A click takes the third state of a checkbox away, unless prevented.
+        let third = (kind == "click" && self.third_state(target, None)).then_some(target);
+        if let Some(box_) = third {
+            self.third_state(box_, Some(false));
+        }
         let ev = make_event(
             self,
             H::UiEvent,
@@ -440,6 +453,9 @@ impl<'g> Ctx<'g> {
             V::Obj(init),
         );
         let r = ev.and_then(|ev| dispatch(self, node(self, target), trust(self, ev)?));
+        if let (Some(box_), Ok(false)) = (third, &r) {
+            self.third_state(box_, Some(true));
+        }
         self.run_jobs();
         // Light dismiss of popovers, which nothing prevents.
         if matches!(kind, "pointerdown" | "pointerup") {
@@ -465,6 +481,22 @@ impl<'g> Ctx<'g> {
                 self.report();
                 0
             }
+        }
+    }
+
+    /// Reads or writes `indeterminate` of a checkbox, where the part with
+    /// the controls keeps it.
+    fn third_state(&'g self, target: NodeId, to: Option<bool>) -> bool {
+        if !dom(self).hooks.tags.borrow().contains_key("input")
+            || host(self).local_name(target) != "input"
+        {
+            return false;
+        }
+        let control = node(self, target);
+        let name = self.atom("indeterminate");
+        match to {
+            Some(on) => self.set_atom(control, name, V::Bool(on)).is_ok(),
+            None => self.get_atom(control, name).is_ok_and(|v| v.truthy()),
         }
     }
 

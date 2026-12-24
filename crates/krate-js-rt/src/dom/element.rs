@@ -42,16 +42,47 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
     Ok(V::Undef)
 }
 
+/// Remembers what a text control holds as it gets the focus.
+pub(super) fn hold(cx: Cx<'_>, id: NodeId) {
+    let text = match host(cx).local_name(id).as_str() {
+        "textarea" => true,
+        "input" => !matches!(
+            host(cx).attribute(id, "type").unwrap_or_default().to_ascii_lowercase().as_str(),
+            "checkbox" | "radio" | "button" | "submit" | "reset" | "file" | "image" | "hidden" | "range" | "color"
+        ),
+        _ => false,
+    };
+    let held = text.then(|| (id, host(cx).value(id).unwrap_or_default()));
+    dom(cx).held.replace(held);
+}
+
+/// `change` for a control that a script takes the focus from with another
+/// value than it had; the renderer says it for what the user does.
+fn changed<'g>(cx: Cx<'g>, this: V<'g>, id: NodeId) -> R<'g, ()> {
+    let now = host(cx).value(id).unwrap_or_default();
+    let due = matches!(&*dom(cx).held.borrow(), Some((held, was)) if *held == id && *was != now);
+    if due {
+        dom(cx).held.replace(None);
+        let change = make_event(cx, H::Event, cx.atom("change"), true, false, V::Undef)?;
+        let change = super::events::trust(cx, change)?;
+        dispatch(cx, this, change)?;
+    }
+    Ok(())
+}
+
 pub(super) fn focus<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     let id = id_of(cx, this)?;
     flush(cx);
     let old = host(cx).active();
     if host(cx).focus(id) == 1 {
         if let Some(old) = old {
+            let was = old;
             let old = node(cx, old);
+            changed(cx, old, was)?;
             fire(cx, old, H::UiEvent, "blur", false)?;
             fire(cx, old, H::UiEvent, "focusout", true)?;
         }
+        hold(cx, id);
         fire(cx, this, H::UiEvent, "focus", false)?;
         fire(cx, this, H::UiEvent, "focusin", true)?;
     }
@@ -415,6 +446,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
             host(cx).blur();
         }
         if had {
+            changed(cx, this, id)?;
             fire(cx, this, H::UiEvent, "blur", false)?;
             fire(cx, this, H::UiEvent, "focusout", true)?;
         }
