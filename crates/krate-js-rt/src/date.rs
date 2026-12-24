@@ -94,7 +94,7 @@ fn split(t: f64) -> [f64; 8] {
 fn year(y: f64) -> String {
     let y = y as i64;
     if y < 0 {
-        format!("-{:06}", -y)
+        format!("-{:04}", -y)
     } else {
         format!("{y:04}")
     }

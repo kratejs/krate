@@ -1027,6 +1027,8 @@ impl Regex {
         let m = match (s, &self.own) {
             (View::Ascii(t), Some(p)) => return p.find(t, from, only, st),
             (View::Ascii(t), None) => self.other().find_from_ascii(t, from).next(),
+            // Without `u` or `v` a half of a surrogate pair is a character.
+            (View::Wide(t), _) if !self.flags.contains(['u', 'v']) => self.other().find_from_ucs2(t, from).next(),
             (View::Wide(t), _) => self.other().find_from_utf16(t, from).next(),
         };
         let Some(m) = m.filter(|m| !only || m.start() == from) else {

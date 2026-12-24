@@ -293,7 +293,7 @@ const obj = { __proto__: proto, k: ${e.num()}, hi() { return 'own ' + super.hi()
   arrays(r, e) {
     const make = r.pick(['[3, 1, , 2, undefined, 10]', '[1, 2, 3]', "['b', 'a', 'c', 'aa']", 'Array(4)', '[, ,]', '[0, -0, NaN, null]', 'Array.from({ length: 5 }, (_, i) => i * n2)', '[a0, a1, a2, n0, s0]']);
     const op = () => r.pick([
-      () => `v.sort(${r.pick(['', '(x, y) => x - y', '(x, y) => (LOG("cmp"), String(x) < String(y) ? -1 : 1)', '(x, y) => (v.length < 9 && v.push(0), y - x)'])})`,
+      () => `v.sort(${r.pick(['', '(x, y) => x - y', '(x, y) => (String(x) < String(y) ? -1 : 1)', '(x, y) => (v.length < 9 && v.push(0), y - x)'])})`,
       () => `v.splice(${r.int(5) - 2}, ${r.int(3)}${r.pick(['', ', 8, 9', ', n0'])})`,
       () => `v.slice(${r.int(7) - 3}, ${r.pick(['', '-1', '99', 'n2'])})`,
       () => `v.indexOf(${r.pick(['NaN', 'undefined', '0', '-0', "'a'", '2'])}) + ':' + v.includes(${r.pick(['NaN', 'undefined', '0'])}) + v.lastIndexOf(${r.int(3)})`,

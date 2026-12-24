@@ -1409,8 +1409,8 @@ fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
         // A getter that ran may have taken a later one away or hidden it.
         let x = match cx.own(o, a)? {
             Some(p) if p.flags() & E != 0 => match p {
-                Prop::Data(x, _) => x.solid(),
-                Prop::Acc(..) => cx.get_atom(V::Obj(o), a)?,
+                Prop::Data(x, _) if o.proxied().is_none() => x.solid(),
+                _ => cx.get_atom(V::Obj(o), a)?,
             },
             _ => continue,
         };
@@ -1692,7 +1692,17 @@ static NUMBER: List = methods! {
         }
         let least = least.unwrap_or(0);
         let most = most.unwrap_or(3).max(least);
+        if !n.is_finite() {
+            return Ok(cx.str(if n.is_nan() { "NaN" } else if n > 0.0 { "\u{221e}" } else { "-\u{221e}" }));
+        }
         let mut s = text::fixed(n.abs(), most);
+        if n.abs() >= 1e21 {
+            // Its shortest digits, and zeros for the rest.
+            let e = format!("{:e}", n.abs());
+            let (digits, exp) = e.split_once('e').unwrap_or((&e, "0"));
+            let digits = digits.replace('.', "");
+            s = format!("{digits:0<width$}", width = exp.parse::<usize>().unwrap_or(0) + 1);
+        }
         if s.contains('.') {
             let shortest = s.trim_end_matches('0').len().max(s.find('.').unwrap_or(0) + 1 + least);
             s.truncate(shortest);

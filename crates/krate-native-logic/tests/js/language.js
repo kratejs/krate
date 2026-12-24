@@ -517,3 +517,38 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   switch (i) { case (i = 5, 1): out('order switch', i); break; default: out('order switch no', i); } o = { a: 1 }; delete (t = o).a; out('order delete', t, o); i = 1; out('order in', (i = 0, i) in [1], i in (i = 5, [1]), typeof (i = 's'), i, void (i = 2), i);
   i = 0; const lazy = () => (i++, { get v() { return i; } }); out('order calls', lazy().v + lazy().v, lazy().v * i, i); i = 2; out('order power', i ** (i = 3), (i = 2) ** i, -i + (i = 8), !(i = 0) + i); i = 'a'; i += (i = 'b') + i; out('order text', i); i = 1; i += (i = 5); out('order own', i); i = 1; i -= (i = 5, 2) + i; out('order own minus', i);
 }
+{
+  // Found by the fuzzer (tools/fuzz): values that were wrong without an error.
+  const kind = (f) => { try { return f(); } catch (e) { return e.constructor.name; } };
+  class P { constructor() { this.init(); } }
+  class Q extends P { #y = 2; static #t = 5; static t() { return this.#t; }
+    init() { this.early = [kind(() => this.#y), kind(() => (this.#y = 3)), kind(() => this.#y++), #y in this]; } }
+  class R extends Q {}
+  out('private', new Q().early, Q.t(), kind(() => R.t()));
+  out('const early', kind(() => { z = 1; const z = 2; }), kind(() => { const z = 2; z = 3; }));
+  function* h() { try { yield 'h'; return 'done'; } catch (e) { yield 'caught ' + e; return 'after'; } finally { out('h fin'); } }
+  function* g() { try { out('delegated', yield* h()); } finally { out('g fin'); } }
+  let it = g(); it.next(); out('throw', it.throw(1).value); it.next();
+  it = g(); it.next(); out('return', it.return(3).value);
+  function* over() { yield* [1, 2]; }
+  it = over(); it.next(); out('no throw', kind(() => it.throw(7)));
+  out('radix', [NaN, Infinity, -Infinity, -0.5, 1e300, 5e-324, 255.5, 0.1].map((n) => n.toString(16).slice(0, 80)), (1 / 3).toString(3), (-1e-7).toString(36));
+  out('fixed', [-0, 1e21, -1e21, Infinity, 1.005, 2.5, -2.5, -1e-7].map((n) => [n.toFixed(0), n.toFixed(2)]));
+  out('locale', (-0).toLocaleString('en-US'), (1e21).toLocaleString('en-US'), (6.195).toLocaleString('en-US', { maximumFractionDigits: 1 }), (2).toLocaleString('en-US', { minimumFractionDigits: 2 }), Number.parseInt === parseInt, Number.parseFloat === parseFloat);
+  const m = [1, 2, 3], s = [3, 2, 1];
+  out('grown', m.map((x) => (m.push(9), x)), m, s.sort((a, b) => (s.length < 4 && s.push(0), a - b)));
+  const box = { toString() { out('to text'); return 'b'; } };
+  const side = () => { out('side'); return 's'; };
+  out('text order', `${box}${side()}`, box + '' + side());
+  const px = new Proxy({ x: 1 }, { get: (t, k) => t[k] * 10 });
+  out('proxy', Object.entries(px), Object.values(px));
+  const re = /[\ud800-\udfff]/g;
+  out('units', '\ud83d\ude00'.replace(re, '?'), '\ud83d\ude00'.match(/./g).length, '\ud83d\ude00'.match(/./gu).length);
+  out('long keys', Object.keys({ x: 1, 1700000000: 1, 4294967295: 1, 2147483648: 1, 2: 1 }));
+  out('zone', new Date(0).getTimezoneOffset() === 0 ? 1 / new Date(0).getTimezoneOffset() > 0 : true);
+}
+(async () => {
+  async function* one() { try { yield 1; } finally { out('one fin'); } }
+  (async () => { for await (const v of one()) break; out('left'); })();
+  for (let i = 0; i < 4; i++) { await 1; out('tick', i); }
+})();

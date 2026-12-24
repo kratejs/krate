@@ -362,6 +362,19 @@ fn writes(e: &Expression<'_>) -> bool {
     w.0
 }
 
+/// Whether evaluating it can do nothing but give a value.
+fn quiet(e: &Expression<'_>) -> bool {
+    matches!(
+        e,
+        Expression::Identifier(_)
+            | Expression::ThisExpression(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+    )
+}
+
 fn rust_str(s: &str) -> String {
     format!("{s:?}")
 }
@@ -2779,6 +2792,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let first =
                 x.s.strip_prefix("e!(cx.plus(&[")
                     .and_then(|s| s.strip_suffix("]))"))
+                    // The chain converts its values at the end, which shows
+                    // when what follows has effects.
+                    .filter(|_| quiet(&b.right))
                     .map(str::to_string);
             let (x, y) = (x.v(), y.v());
             let x = first.unwrap_or(x);
@@ -3277,6 +3293,17 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let exprs: Vec<&Expression<'a>> = t.expressions.iter().collect();
         let (pre, values) = self.operands(&exprs);
         let mut parts = Vec::new();
+        // A value becomes text where it stands: its `toString` runs before the
+        // next one is evaluated.
+        let values: Vec<String> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let now = v.t == Ty::Val && !exprs[i + 1..].iter().all(|e| quiet(e));
+                let v = v.v();
+                if now { self.q(&format!("cx.concat(&[{v}])")) } else { v }
+            })
+            .collect();
         let mut values = values.into_iter();
         for q in &t.quasis {
             let text = q.value.cooked.and_then(|c| c.as_str()).unwrap_or("");
@@ -3284,7 +3311,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 parts.push(format!("cx.lit(&{})", self.name(text)));
             }
             if let Some(v) = values.next() {
-                parts.push(v.v());
+                parts.push(v);
             }
         }
         if parts.len() == 1 && t.expressions.is_empty() {
