@@ -29,6 +29,7 @@ by('again')?.addEventListener('input', (e) => (e.target.value = String(e.target.
 for (const input of document.querySelectorAll('input:not([type=file])')) {
   input.addEventListener('change', () => say('changes', input.id + ' ' + input.value));
 }
+by('twice')?.addEventListener('mousedown', (e) => say('presses', e.detail));
 new MutationObserver((records) => {
   for (const r of records) {
     say('records', r.type + ' ' + r.target.nodeName + (r.type === 'characterData' ? ' ' + r.target.data : ''));

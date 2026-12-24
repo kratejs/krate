@@ -919,9 +919,10 @@ fn key_of(data: &DomEventData, key: &str) -> Option<(String, bool)> {
     Some((format!("{key}\u{1}{}", e.code), e.is_auto_repeating))
 }
 
-fn data(name: &str, p: &Payload) -> [f64; 8] {
+fn data(name: &str, p: &Payload, clicks: u16) -> [f64; 8] {
     let detail = match name {
-        "click" | "mousedown" | "mouseup" => 1.0,
+        // How many presses in a row this is, 0 after a drag.
+        "click" | "mousedown" | "mouseup" => f64::from(clicks),
         "dblclick" => 2.0,
         _ => 0.0,
     };
@@ -1062,7 +1063,7 @@ fn listen(
                         }
                         outcome
                     };
-                    let mut data = data(name, &payload);
+                    let mut data = data(name, &payload, doc.click_count());
                     if matches!(name, "focus" | "blur" | "focusin" | "focusout") {
                         // A focus event has no position; it says its other node here.
                         let other = krate_doc::related_target();

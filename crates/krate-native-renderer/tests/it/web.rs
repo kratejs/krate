@@ -52,7 +52,7 @@ const PAGE: &str = r#"<style>#pop{top:150px}#editor{height:20px}</style>
 <div id=editor contenteditable>ab</div>
 <button id=fill>fill</button> <button id=into>into</button> <button id=prefill>prefill</button>
 <input id=filled> <input id=typed> <input id=masked> <input id=again> <input id=undone> <input id=prefilled>
-<p id=changes></p>
+<button id=twice>twice</button><p id=changes></p><p id=presses></p>
 <p id=toggles></p><p id=chosen></p><p id=records></p>"#;
 
 fn entry() -> Entry {
@@ -150,5 +150,9 @@ fn change_is_said_for_what_the_user_typed() {
         key("Backspace");
         press(s, w, v, "away");
         text(s, v, "changes", "typed x;masked Ma;again a;");
+        // Presses in a row count up in `detail`.
+        press(s, w, v, "twice");
+        press(s, w, v, "twice");
+        text(s, v, "presses", "1;2;");
     });
 }
