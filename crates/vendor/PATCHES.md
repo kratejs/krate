@@ -647,6 +647,9 @@ cover it.
 - Layout rounds to CSS pixels, the viewport scrolls by pixels of the device.
   A stuck box is put on the pixel of the device, or at two pixels for one of
   CSS it would step to and fro by one while it sticks.
+- What is in it is rounded from its place in the viewport (`StickyState::view_y`),
+  which stays the same while the page scrolls by parts of a CSS pixel. Rounded
+  from the place in the page, a centred link stepped by a pixel at 125 percent.
 - Why: on the docs pages the header with its blurred backdrop and the two
   sidebars were rasterized again with every scroll step, 30 percent of the
   processor time of all threads for the blur alone.
@@ -654,7 +657,8 @@ cover it.
   one level here and there from those mixed at once, as they do for fixed
   boxes; the blur no longer sees what is above the viewport.
 - Repro: tests `a_bar_that_sticks_keeps_its_tiles`,
-  `a_composited_backdrop_is_that_of_the_page` (`../krate-doc/tests/it/tiles.rs`).
+  `a_composited_backdrop_is_that_of_the_page` (`../krate-doc/tests/it/tiles.rs`),
+  `what_is_in_a_stuck_box_does_not_shake` (`../krate-doc/tests/it/work.rs`).
 - Upstreamable: no; it belongs with patch 22.
 
 ### 33. Whether anything moved

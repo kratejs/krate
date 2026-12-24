@@ -569,7 +569,9 @@ fn run(
     for glyph in &cmd.glyphs {
         // The nearest quarter pixel across; a whole pixel down when hinted.
         let x = ((a * f64::from(glyph.x) + e) * 4.0 + 0.5).floor();
-        let y = d * f64::from(glyph.y) + f;
+        // Far down a page the sums of its boxes are off by a little. A line
+        // between two pixels goes to the same one all the same.
+        let y = ((d * f64::from(glyph.y) + f) * 32.0).round() / 32.0;
         let y = if cmd.hint { y.round() } else { y.floor() };
         let (x, phase) = ((x / 4.0).floor(), x.rem_euclid(4.0) as u8);
         if x < -reach

@@ -30,6 +30,17 @@ pub struct StickyState {
     /// It keeps its place in the viewport while the viewport scrolls up and
     /// down a little.
     pub(crate) stuck: bool,
+    /// Where it is in the viewport then. The page scrolls by pixels of the
+    /// device, and what is rounded from here is the same at each of them.
+    view_y: f32,
+}
+
+impl StickyState {
+    /// The place in the viewport of a box that sticks to it and that layout
+    /// left at `location`.
+    pub(crate) fn view_y(&self, location: taffy::Point<f32>) -> Option<f32> {
+        (self.stuck && self.location == location).then_some(self.view_y)
+    }
 }
 
 fn is_sticky(node: &Node) -> bool {
@@ -51,15 +62,17 @@ impl BaseDocument {
     /// Layout rounds to CSS pixels and the viewport scrolls by those of the
     /// device: a box that sticks to it would step to and fro between them.
     fn snap_sticky_box(&mut self, id: NodeId) {
-        let sticky = self.nodes[id].element_data().and_then(|el| el.sticky.get());
-        if !sticky.is_some_and(|sticky| sticky.stuck) {
+        let node = &self.nodes[id];
+        let sticky = node.element_data().and_then(|el| el.sticky.get());
+        let location = node.unrounded_layout().location;
+        let Some(view_y) = sticky.and_then(|sticky| sticky.view_y(location)) else {
             return;
-        }
+        };
         let scale = self.viewport.scale();
+        let scroll = (self.viewport_scroll().y * f64::from(scale)).round() as f32;
         let data = self.nodes[id].layout_data_mut();
-        let (parent, own) = data.rounding.places();
-        let snapped = (own.y * scale).round() / scale;
-        data.final_layout.location.y = snapped - (parent.y + 0.5).floor();
+        let snapped = (scroll + (view_y * scale).round()) / scale;
+        data.final_layout.location.y = snapped - (data.rounding.parent().y + 0.5).floor();
     }
 
     /// The sticky boxes of the document, outer ones first: an inner one is
@@ -292,13 +305,18 @@ impl BaseDocument {
             y: static_location.y + offset.y,
         };
         let node = &mut self.nodes[id];
-        let moved = new_location != location;
+        // Less than a pixel of any device, and more than the sums above lose.
+        let view_y = position.y + offset.y - scroll.y;
+        let view_y = (view_y * 64.0).round() / 64.0;
+        let changed = previous.is_none_or(|was| was.stuck != stuck || stuck && was.view_y != view_y);
+        let moved = new_location != location || changed && (stuck || previous.is_some());
         node.unrounded_layout_mut().location = new_location;
         if let Some(element) = node.element_data() {
             element.sticky.set(Some(StickyState {
                 location: new_location,
                 applied: offset,
                 stuck,
+                view_y,
             }));
         }
         moved

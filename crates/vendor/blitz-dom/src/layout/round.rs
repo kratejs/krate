@@ -22,7 +22,8 @@ use crate::{BaseDocument, dom_node_id, taffy_node_id};
 pub(crate) struct Rounding {
     /// The unrounded position of the parent in the page.
     parent: Point<f32>,
-    /// The same of the box, which its children were rounded with.
+    /// The same of the box, which its children were rounded with. In a box that
+    /// sticks to the viewport both are positions in the viewport.
     own: Point<f32>,
     /// The layout algorithm of the box did not run since.
     current: bool,
@@ -39,9 +40,9 @@ impl Rounding {
         current: false,
     };
 
-    /// The unrounded places of the parent and of the box in the page.
-    pub(crate) fn places(&self) -> (Point<f32>, Point<f32>) {
-        (self.parent, self.own)
+    /// The unrounded place of the parent, as the box was rounded with it.
+    pub(crate) fn parent(&self) -> Point<f32> {
+        self.parent
     }
 }
 
@@ -105,6 +106,15 @@ impl BaseDocument {
         self.verify_rounding();
     }
 
+    /// It or a box around it is sticky.
+    fn is_in_sticky(&self, id: NodeId) -> bool {
+        let up = |id: &NodeId| self.nodes[*id].parent;
+        std::iter::successors(Some(id), up).any(|id| {
+            let element = self.nodes[id].element_data();
+            element.is_some_and(|el| el.sticky.get().is_some())
+        })
+    }
+
     fn verify_rounding(&mut self) {
         if !crate::resolve::verifying() {
             return;
@@ -127,7 +137,7 @@ impl BaseDocument {
             *self.nodes[*id].final_layout_mut() = *layout;
         }
         for ((id, a), (_, b)) in before.iter().zip(&after) {
-            if self.nodes[*id].element_data().is_some_and(|el| el.sticky.get().is_some()) {
+            if self.is_in_sticky(*id) {
                 continue;
             }
             assert!(
@@ -151,11 +161,17 @@ impl LayoutPassState<'_> {
     fn round_box(&mut self, id: NodeId, parent: Point<f32>, is_sticky: bool) {
         let node = &mut self.doc.nodes[id];
         let unrounded = *node.unrounded_layout();
-        let at = Point {
+        let sticky = node.element_data().and_then(|el| el.sticky.get());
+        let mut at = Point {
             x: parent.x + unrounded.location.x,
             y: parent.y + unrounded.location.y,
         };
-        let layout = rounded(&unrounded, parent, at);
+        let top = round(at.y) - round(parent.y);
+        if let Some(y) = sticky.and_then(|sticky| sticky.view_y(unrounded.location)) {
+            at.y = y;
+        }
+        let mut layout = rounded(&unrounded, parent, at);
+        layout.location.y = top;
         let data = node.layout_data_mut();
         let changed = data.final_layout != layout;
         data.final_layout = layout;

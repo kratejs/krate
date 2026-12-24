@@ -199,6 +199,42 @@ fn a_sticky_box_is_rounded_where_it_sticks() {
     }
 }
 
+/// Where the viewport scrolls by parts of a CSS pixel, what is in a box that
+/// sticks to it stays where it is as well.
+#[test]
+fn what_is_in_a_stuck_box_does_not_shake() {
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0 }}
+         header {{ position: sticky; top: 0; height: 56.4px; display: flex; align-items: center;
+         gap: 8px; background: #fff; border-bottom: 1px solid #ccc }}
+         header > * {{ width: 60px; background: #135; color: #fff; font: 14.4px/1.45 sans-serif }}
+         #b {{ height: 21.7px }} #c {{ height: 32px }} #c i {{ display: block; height: 7.3px;
+         margin-top: 3.4px; background: #fa0 }} #n {{ position: sticky; top: 9.3px }}</style>
+         <p style='margin:0;height:20.6px'></p><header><a id=a>Docs</a><a id=b>Blog</a>
+         <a id=c><i id=i></i></a><a id=n>Nest</a></header>{}",
+        "<p style='height:300px'></p>".repeat(30)
+    );
+    for scale in [1.0f32, 1.25, 1.5, 1.75] {
+        let mut opts = Options::new("/nonexistent", "index.html");
+        opts.viewport = (700, 500);
+        opts.scale = scale;
+        let mut doc = Doc::load(&html, &opts);
+        let mut first = None;
+        for step in 0..60 {
+            // Whole pixels of the device, near the top and far down.
+            let device = 200 + step * 7 + if step % 2 == 0 { 0 } else { 9000 };
+            doc.scroll_viewport_to(0.0, f64::from(device) / f64::from(scale));
+            doc.resolve();
+            let frame = doc.render_viewport();
+            let row = frame.width as usize * 4;
+            let header = frame.rgba[..row * (50.0 * scale) as usize].to_vec();
+            let first = first.get_or_insert_with(|| header.clone());
+            let off = first.iter().zip(&header).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+            assert_eq!(off, 0, "scale {scale}, scrolled to {device} of the device");
+        }
+    }
+}
+
 #[test]
 fn a_walk_over_siblings_searches_once() {
     let doc = list("");
