@@ -1119,6 +1119,31 @@ fn a_size_in_a_hidden_box_is_none() {
     assert_eq!(said("contents"), "[20]");
 }
 
+/// One that was out of view when it left changes nothing for its observer, which
+/// kept it, and with it all of the page it was in.
+#[test]
+fn observers_let_go_of_what_left_unseen() {
+    let body = "<div style='height:5000px'></div><section></section>
+        <script>globalThis.put = () => {
+          const s = document.querySelector('section');
+          s.innerHTML = '<div><p>text</p></div>';
+          const e = s.querySelector('p');
+          new IntersectionObserver(() => {}).observe(e);
+          new ResizeObserver(() => {}).observe(e);
+        };</script>";
+    let root = site("unseen", &[("index.html", &format!("{DOC}{body}"))]);
+    let mut page = open(&root, "index.html");
+    for _ in 0..5 {
+        eval(&mut page, "(put(), 0)");
+        ok(&mut page, "advance 50");
+        eval(&mut page, "(document.querySelector('section').textContent = '', 0)");
+        ok(&mut page, "advance 50");
+    }
+    ok(&mut page, "gc");
+    let heap = ok(&mut page, "heap");
+    assert!(heap.contains("\"detached_roots\":0"), "{heap}");
+}
+
 /// Every target used to be asked about in several calls with each frame.
 #[test]
 fn a_frame_asks_about_all_targets_at_once() {

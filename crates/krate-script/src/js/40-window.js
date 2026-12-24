@@ -747,25 +747,26 @@ class ResizeObserver {
     if (typeof callback !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'.");
     this._callback = callback;
     this._targets = new Map();
-    // The targets as the engine is asked about them, made when they change.
-    this._list = null;
+    // The targets as the engine is asked about them, made when they change. `_ids`
+    // holds the elements themselves on a compiled page.
+    this._list = this._ids = null;
   }
   observe(target, options) {
     checkNode(target, 'observe');
     this._targets.set(target, { box: (options && options.box) || 'content-box', w: NaN, h: NaN });
-    this._list = null;
+    this._list = this._ids = null;
     resizeObservers.add(this);
     n.requestFrame();
   }
   unobserve(target) {
     this._targets.delete(target);
-    this._list = null;
+    this._list = this._ids = null;
     target[kWatchers]?.delete(this);
     if (this._targets.size === 0) resizeObservers.delete(this);
   }
   disconnect() {
     this._targets.clear();
-    this._list = null;
+    this._list = this._ids = null;
     resizeObservers.delete(this);
   }
 }
@@ -779,7 +780,10 @@ function deliverResize() {
       o._known = Float64Array.from(o._list.flatMap(([, s]) => [s.box === 'border-box' ? 1 : 0, s.w, s.h]));
     }
     const changed = n.resized(o._ids, o._known);
-    if (changed === undefined) continue;
+    if (changed === undefined) {
+      letWait(o, resizeObservers);
+      continue;
+    }
     const entries = [];
     for (const i of changed) {
       const [target, state] = o._list[i];
@@ -831,27 +835,27 @@ class IntersectionObserver {
     this.thresholds = th.sort((a, b) => a - b);
     this._margin = parseMargin(o.rootMargin);
     this._targets = new Map();
-    this._list = null;
+    this._list = this._ids = null;
     this._records = [];
   }
   observe(target) {
     checkNode(target, 'observe');
     if (!this._targets.has(target)) {
       this._targets.set(target, { index: -1, intersecting: null });
-      this._list = null;
+      this._list = this._ids = null;
     }
     intersectionObservers.add(this);
     n.requestFrame();
   }
   unobserve(target) {
     this._targets.delete(target);
-    this._list = null;
+    this._list = this._ids = null;
     target[kWatchers]?.delete(this);
     if (this._targets.size === 0) intersectionObservers.delete(this);
   }
   disconnect() {
     this._targets.clear();
-    this._list = null;
+    this._list = this._ids = null;
     intersectionObservers.delete(this);
   }
   takeRecords() {
@@ -882,7 +886,10 @@ function deliverIntersections() {
       o._known = Int32Array.from(o._list.flatMap(([, s]) => (s.intersecting === null ? [-2, 0] : [s.index, s.intersecting ? 1 : 0])));
     }
     const changed = n.crossed(o._ids, o._known, within, root, o.thresholds);
-    if (changed === undefined) continue;
+    if (changed === undefined) {
+      letWait(o, intersectionObservers);
+      continue;
+    }
     const entries = [];
     for (let at = 0; at < changed.length; at += 9) {
       const i = changed[at];
