@@ -582,6 +582,146 @@ fn a_text_has_its_own_length_and_places() {
     });
 }
 
+/// Everything old that gets something new: the collection of what is new has to
+/// find it there. `check` puts one text into each and reads them all.
+#[test]
+fn what_is_new_lives_in_what_is_old() {
+    let mut vm = Vm::new();
+    let run = |vm: &mut Vm, js: &dyn for<'g> Fn(Cx<'g>, V<'g>)| {
+        vm.enter(|cx| {
+            let all = cx.get_named(V::Obj(cx.global()), "all").ok().unwrap();
+            js(cx, all);
+        });
+    };
+    fn get<'g>(cx: Cx<'g>, v: V<'g>, n: &str) -> String {
+        cx.show(cx.get_named(v, n).ok().unwrap())
+    }
+    fn new<'g>(cx: Cx<'g>, class: &str) -> V<'g> {
+        let c = cx.get_named(V::Obj(cx.global()), class).ok().unwrap();
+        cx.construct(c, &[]).ok().unwrap()
+    }
+    vm.enter(|cx| {
+        let all = V::Obj(cx.object());
+        cx.set_global("all", all);
+        for (name, v) in [
+            ("plain", V::Obj(cx.object())),
+            ("grown", V::Obj(cx.object())),
+            ("table", V::Obj(cx.object())),
+            ("empty", cx.array(Vec::new())),
+            ("few", cx.array_of(&[V::Null, V::Null])),
+            ("many", cx.array(vec![V::Null; 100])),
+            ("map", new(cx, "Map")),
+            ("set", new(cx, "Set")),
+            ("weak", new(cx, "WeakMap")),
+            ("cell", cx.func(&READ, &[cx.var(V::Null)])),
+        ] {
+            cx.set_named(all, name, v).ok().unwrap();
+        }
+        let table = cx.get_named(all, "table").ok().unwrap();
+        for i in 0..if cfg!(miri) { 71 } else { 100 } {
+            cx.set_named(table, &format!("p{i}"), V::Null).ok().unwrap();
+        }
+    });
+    vm.collect();
+    for round in 0..if cfg!(miri) { 2 } else { 5 } {
+        run(&mut vm, &|cx, all| {
+            let fresh = |of: &str| cx.str(&format!("a text of {of} made in round {round}"));
+            let at = |n: &str| cx.get_named(all, n).ok().unwrap();
+            let inner = V::Obj(cx.object());
+            cx.set_named(inner, "deep", fresh("deep")).ok().unwrap();
+            cx.set_named(at("plain"), "x", inner).ok().unwrap();
+            let name = format!("made{round}");
+            cx.set_named(at("grown"), &name, fresh("grown")).ok().unwrap();
+            cx.set_named(at("table"), "p70", fresh("table")).ok().unwrap();
+            cx.call_named(at("empty"), "push", &[fresh("empty")]).ok().unwrap();
+            cx.set_index(at("few"), V::Num(1.0), fresh("few")).ok().unwrap();
+            cx.set_index(at("many"), V::Num(99.0), fresh("many")).ok().unwrap();
+            cx.call_named(at("map"), "set", &[V::Num(1.0), fresh("map")]).ok().unwrap();
+            cx.call_named(at("set"), "add", &[fresh("set")]).ok().unwrap();
+            cx.call_named(at("weak"), "set", &[at("plain"), fresh("weak")]).ok().unwrap();
+            cx.call(at("cell"), V::Undef, &[fresh("cell")]).ok().unwrap();
+        });
+        vm.collect_new_checked();
+        // What was freed is used again before anything is read.
+        vm.enter(|cx| {
+            let n = if cfg!(miri) { 60 } else { 3000 };
+            (0..n).for_each(|i| _ = cx.array(vec![cx.str(&format!("other {i}")); 3]));
+        });
+        run(&mut vm, &|cx, all| {
+            let text = |of: &str| format!("a text of {of} made in round {round}");
+            let at = |n: &str| cx.get_named(all, n).ok().unwrap();
+            let inner = cx.get_named(at("plain"), "x").ok().unwrap();
+            assert_eq!(get(cx, inner, "deep"), text("deep"));
+            assert_eq!(get(cx, at("grown"), &format!("made{round}")), text("grown"));
+            assert_eq!(get(cx, at("table"), "p70"), text("table"));
+            assert_eq!(get(cx, at("empty"), &round.to_string()), text("empty"));
+            assert_eq!((get(cx, at("few"), "1"), get(cx, at("many"), "99")), (text("few"), text("many")));
+            let read = |n: &str, k| cx.show(cx.call_named(at(n), "get", &[k]).ok().unwrap());
+            assert_eq!(read("map", V::Num(1.0)), text("map"));
+            assert_eq!(read("weak", at("plain")), text("weak"));
+            let has = cx.call_named(at("set"), "has", &[cx.str(&text("set"))]);
+            assert!(has.is_ok_and(V::truthy));
+            assert_eq!(cx.show(cx.call(at("cell"), V::Undef, &[]).ok().unwrap()), text("cell"));
+        });
+        if round == 3 {
+            vm.collect();
+        }
+    }
+}
+
+/// Gives what it captured, after putting an argument there.
+static READ: FnInfo = FnInfo::new(
+    "",
+    |_, env, _, args| {
+        let V::Cell(c) = env[0] else { return Ok(V::Undef) };
+        args.first().inspect(|v| c.v.set(**v));
+        Ok(c.v.get())
+    },
+    1,
+    FnKind::Arrow,
+);
+
+#[test]
+fn a_collection_of_what_is_new_leaves_the_old() {
+    let mut vm = Vm::new();
+    vm.collect();
+    let count = |vm: &mut Vm| vm.enter(|cx| (cx.pools.objs.len(), cx.pools.strs.len()));
+    let before = count(&mut vm);
+    let make = |vm: &mut Vm| {
+        vm.enter(|cx| {
+            let o = V::Obj(cx.object());
+            cx.set_named(o, "text", cx.str("a text that is long enough")).ok().unwrap();
+            cx.set_global("held", o);
+            (0..if cfg!(miri) { 30 } else { 500 }).for_each(|_| _ = cx.array_of(&[cx.str("gone soon after it was made"), o]));
+        });
+    };
+    make(&mut vm);
+    vm.collect_new_checked();
+    let one = count(&mut vm);
+    assert_eq!((one.0, one.1 - before.1), (before.0 + 1, 1));
+    // The one before died, but it was old already.
+    make(&mut vm);
+    vm.collect_new_checked();
+    assert_eq!(count(&mut vm).0, before.0 + 2);
+    vm.collect();
+    assert_eq!(count(&mut vm), one);
+}
+
+/// A write that nobody noted, as a mistake in the runtime would do it.
+#[test]
+#[should_panic(expected = "in use would be freed")]
+fn a_write_that_is_not_noted_is_found() {
+    let mut vm = Vm::new();
+    vm.enter(|cx| cx.set_global("held", cx.array_of(&[V::Null, V::Null])));
+    vm.collect();
+    vm.enter(|cx| {
+        let held = cx.get_named(V::Obj(cx.global()), "held").ok().unwrap();
+        let items = held.obj().and_then(|o| o.array()).unwrap();
+        items.borrow()[0].set(cx.str("a text that is only here"));
+    });
+    vm.collect_new_checked();
+}
+
 #[test]
 fn a_page_at_rest_keeps_no_empty_chunks() {
     let mut vm = Vm::new();

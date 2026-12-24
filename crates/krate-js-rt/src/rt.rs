@@ -1,6 +1,6 @@
 //! The realm: names, prototypes, calls, errors and modules.
 
-use crate::heap::{Pools, Tracer};
+use crate::heap::{Due, NEW, OLD, Pools, Tracer};
 use crate::items::Items;
 use crate::object::{C, DEFAULT, Given, HIDDEN, Kind, Obj, Shape};
 use crate::regs::{In, Out};
@@ -430,8 +430,12 @@ pub struct Ctx<'g> {
     pub(crate) reporting: Cell<bool>,
     /// The address the stack of a task must stay above; set by `Vm::enter`.
     floor: Cell<usize>,
-    /// Live objects after the last collection.
-    pub live: Cell<usize>,
+    /// What values took after the last collection of everything.
+    live: Cell<usize>,
+    /// The same after the last collection of any kind.
+    kept: Cell<usize>,
+    /// The memory of long texts that were made since.
+    texts: Cell<usize>,
     #[cfg(feature = "dom")]
     pub dom: OnceCell<Box<crate::dom::Dom<'g>>>,
 }
@@ -525,6 +529,8 @@ impl<'g> Ctx<'g> {
             reporting: Cell::default(),
             floor: Cell::new(0),
             live: Cell::new(0),
+            kept: Cell::new(0),
+            texts: Cell::new(0),
             #[cfg(feature = "dom")]
             dom: OnceCell::new(),
         }
@@ -581,7 +587,9 @@ impl<'g> Ctx<'g> {
         });
     }
 
-    pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
+    /// Without `all` only what may be new: the texts of names are old from the
+    /// start.
+    pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>, all: bool) {
         self.protos
             .iter()
             .filter_map(Cell::get)
@@ -599,12 +607,11 @@ impl<'g> Ctx<'g> {
                 t.shape(s);
             }
         }
-        self.atoms
-            .borrow()
-            .iter()
-            .filter_map(|a| a.0)
-            .for_each(|s| t.str(s));
-        self.units.borrow().iter().flatten().for_each(|s| t.str(s));
+        if all {
+            let atoms = self.atoms.borrow();
+            atoms.iter().filter_map(|a| a.0).for_each(|s| t.str(s));
+            self.units.borrow().iter().flatten().for_each(|s| t.str(s));
+        }
         t.value(self.exc.replace(V::Undef));
         if let Some(g) = self.global.get() {
             t.obj(g);
@@ -668,7 +675,7 @@ impl<'g> Ctx<'g> {
     pub(crate) fn sweep_shapes(&self) {
         // Their shapes may go now.
         self.grown.iter().for_each(|g| g.set(None));
-        self.by_proto.borrow_mut().retain(|_, s| s.mark.get());
+        self.by_proto.borrow_mut().retain(|_, s| s.mark.get() != NEW);
         self.pools.shapes.each(|s| s.sweep_next());
         self.sweep_names();
     }
@@ -681,7 +688,7 @@ impl<'g> Ctx<'g> {
         }
         let mut used = HashSet::<u32, FastBuild>::default();
         self.pools.shapes.each(|s| {
-            if s.mark.get() {
+            if s.mark.get() != NEW {
                 s.each_name(|a| {
                     if a.0 & Atom::DYNAMIC != 0 {
                         used.insert(a.0);
@@ -691,7 +698,7 @@ impl<'g> Ctx<'g> {
         });
         let mut dynamic = self.dynamic.borrow_mut();
         made.retain(|id, m| {
-            if m.string.is_some_and(|s| !s.mark.get()) {
+            if m.string.is_some_and(|s| s.mark.get() == NEW) {
                 m.string = None;
             }
             let keep = m.pinned || used.contains(id);
@@ -707,13 +714,33 @@ impl<'g> Ctx<'g> {
         self.made.borrow().len()
     }
 
-    pub(crate) fn collected(&self) {
-        self.live.set(self.pools.objs.len());
+    pub(crate) fn collected(&self, all: bool) {
+        let bytes = self.pools.bytes();
+        self.kept.set(bytes);
+        self.texts.set(0);
+        if all {
+            self.live.set(bytes);
+        }
     }
 
-    /// Whether a collection between tasks is worth it now.
+    /// Whether a collection between tasks is worth it now, and which.
+    ///
+    /// One of what is new pays by how much of it died, and costs little beside
+    /// what survived. What died later adds up, until everything is looked at.
+    pub fn due(&self) -> Due {
+        const NEW: usize = 4 << 20;
+        let (now, texts) = (self.pools.bytes(), self.texts.get());
+        if now > self.live.get() * 2 + 4 * NEW {
+            Due::All
+        } else if now.saturating_sub(self.kept.get()) + texts > NEW {
+            Due::New
+        } else {
+            Due::Nothing
+        }
+    }
+
     pub fn wants_collection(&self) -> bool {
-        self.pools.objs.len() + self.pools.strs.len() / 4 > self.live.get() * 2 + 20_000
+        self.due() != Due::Nothing
     }
 
     // Names.
@@ -774,6 +801,8 @@ impl<'g> Ctx<'g> {
                     .strs
                     .alloc(JsStr::new(crate::text::text(&m.text)));
                 s.atom.set(a.0);
+                // It stays until everything is collected, as names do.
+                s.mark.set(OLD);
                 s
             });
             return (Some(s), m.index);
@@ -793,6 +822,7 @@ impl<'g> Ctx<'g> {
         };
         let s = self.pools.strs.alloc(JsStr::new(crate::text::text(name)));
         s.atom.set(a.0);
+        s.mark.set(OLD);
         let mut atoms = self.atoms.borrow_mut();
         if atoms.len() <= i {
             atoms.resize(i + 1, (None, NO_INDEX));
@@ -931,7 +961,12 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn text(&'g self, t: Text) -> V<'g> {
-        V::Str(self.pools.strs.alloc(JsStr::new(t)))
+        let s = JsStr::new(t);
+        let long = s.len();
+        if long > 22 {
+            self.texts.set(self.texts.get() + long);
+        }
+        V::Str(self.pools.strs.alloc(s))
     }
 
     fn unit_text(&'g self, b: u8) -> &'g JsStr {
@@ -944,6 +979,7 @@ impl<'g> Ctx<'g> {
         let one = (i as u8 as char).encode_utf8(&mut one);
         let named = self.atom_entry(self.atom(one)).0;
         let s = named.unwrap_or_else(|| self.pools.strs.alloc(JsStr::new(Text::ascii(one))));
+        s.mark.set(OLD);
         self.units.borrow_mut()[i] = Some(s);
         s
     }
@@ -1123,7 +1159,7 @@ impl<'g> Ctx<'g> {
 
     fn var_cell(&'g self, v: In<'g>) -> &'g VarCell<'g> {
         self.pools.cells.alloc(VarCell {
-            mark: Cell::new(false),
+            mark: Cell::default(),
             v: Cell::new(v.v()),
         })
     }

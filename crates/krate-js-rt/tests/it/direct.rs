@@ -149,7 +149,7 @@ fn a_description_takes_the_nodes_that_are_there() {
         };
         // Inside `withVNodes`, `h` describes.
         let c = Core::new(cx, m);
-        let tags = Kind::Set(std::cell::RefCell::default());
+        let tags = Kind::Set(Box::default());
         c.s(Var::SvgTags, V::Obj(cx.alloc(P::Set, tags)));
         c.add(Var::VnodeDepth, 1.0);
         let style = object(cx, &[("marginTop", V::Num(4.0)), ("opacity", V::Num(0.5))]);

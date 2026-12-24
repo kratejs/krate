@@ -14,12 +14,12 @@ use std::cell::Cell;
 const MAX_BITS: u64 = 1 << 24;
 
 pub struct JsBig {
-    pub mark: Cell<bool>,
+    pub mark: Cell<u8>,
     pub n: BigInt,
 }
 
 impl<'g> Trace<'g> for JsBig {
-    fn mark(&self) -> &Cell<bool> {
+    fn mark(&self) -> &Cell<u8> {
         &self.mark
     }
     fn trace(&self, _: &mut Tracer<'g>) {}
@@ -137,7 +137,7 @@ pub fn from_integral(n: f64) -> Option<BigInt> {
 impl<'g> Ctx<'g> {
     pub fn big(&'g self, n: BigInt) -> V<'g> {
         V::Big(self.pools.bigs.alloc(JsBig {
-            mark: Cell::new(false),
+            mark: Cell::default(),
             n,
         }))
     }

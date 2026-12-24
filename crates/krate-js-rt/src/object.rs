@@ -1,6 +1,6 @@
 //! Objects: shapes, slots and inline caches.
 
-use crate::heap::{Trace, Tracer};
+use crate::heap::{NEW, Trace, Tracer};
 use crate::items::Items;
 use crate::regs::{In, Out};
 use crate::rt::{Cx, FnInfo};
@@ -33,7 +33,7 @@ fn next_id() -> u32 {
 /// The names of the slots of objects, shared by objects that got the same
 /// properties in the same order.
 pub struct Shape<'g> {
-    pub mark: Cell<bool>,
+    pub mark: Cell<u8>,
     pub id: Cell<u32>,
     pub parent: Option<&'g Shape<'g>>,
     pub proto: Option<&'g Obj<'g>>,
@@ -60,7 +60,7 @@ pub struct Shape<'g> {
 pub(crate) type Grown<'g> = Option<(u32, u32, u32, &'g Shape<'g>)>;
 
 impl<'g> Trace<'g> for Shape<'g> {
-    fn mark(&self) -> &Cell<bool> {
+    fn mark(&self) -> &Cell<u8> {
         &self.mark
     }
     fn trace(&self, _: &mut Tracer<'g>) {}
@@ -78,7 +78,7 @@ impl<'g> Shape<'g> {
         dict: Option<FastMap<Atom, u32>>,
     ) -> Self {
         Shape {
-            mark: Cell::new(false),
+            mark: Cell::default(),
             id: Cell::new(next_id()),
             parent,
             proto,
@@ -145,12 +145,12 @@ impl<'g> Shape<'g> {
 
     /// Forgets shapes nothing uses. Called while the marks are set.
     pub fn sweep_next(&self) {
-        if self.mark.get() {
-            self.next.borrow_mut().retain(|n| n.2.mark.get());
-            if self.then.get().is_some_and(|t| !t.1.mark.get()) {
+        if self.mark.get() != NEW {
+            self.next.borrow_mut().retain(|n| n.2.mark.get() != NEW);
+            if self.then.get().is_some_and(|t| t.1.mark.get() == NEW) {
                 self.then.set(None);
             }
-            if self.root.get().is_some_and(|r| !r.1.mark.get()) {
+            if self.root.get().is_some_and(|r| r.1.mark.get() == NEW) {
                 self.root.set(None);
             }
         }
@@ -364,12 +364,28 @@ pub struct Given<'g> {
 }
 
 impl Kind<'_> {
+    /// All it refers to is in `Slots` and `Items`, which note writes into old
+    /// objects, or never changes. When in doubt a kind is not: every collection
+    /// then looks at its objects, also at the old ones.
+    #[inline(always)]
+    pub(crate) fn is_quiet(&self) -> bool {
+        match self {
+            Kind::Plain | Kind::Error | Kind::Array(_) | Kind::Func(..) => true,
+            Kind::Accessor | Kind::Boxed(_) | Kind::Regex(_) | Kind::Date(_) => true,
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => h.is_quiet(),
+            _ => false,
+        }
+    }
+
     /// For how many properties an object of the kind is made when nothing
     /// more is known.
     #[inline(always)]
     pub(crate) fn room(&self) -> usize {
         match self {
             Kind::Plain | Kind::Error => 3,
+            #[cfg(feature = "dom")]
+            Kind::Host(h) => h.room(),
             _ => 1,
         }
     }
@@ -392,7 +408,7 @@ pub struct Obj<'g> {
 }
 
 impl<'g> Trace<'g> for Obj<'g> {
-    fn mark(&self) -> &Cell<bool> {
+    fn mark(&self) -> &Cell<u8> {
         &self.slots.mark
     }
 
@@ -405,7 +421,10 @@ impl<'g> Trace<'g> for Obj<'g> {
             Kind::Direct(d) => d.trace(t),
             // The module itself is a root.
             Kind::Module(_) => {}
-            Kind::Array(a) => a.borrow().iter().for_each(|v| t.slot(v)),
+            Kind::Array(a) => {
+                a.borrow().iter().for_each(|v| t.slot(v));
+                a.grew_old();
+            }
             Kind::Func(..) | Kind::Accessor | Kind::Proxy => {
                 self.env().iter().for_each(|v| t.value(*v));
             }
@@ -449,6 +468,7 @@ impl<'g> Obj<'g> {
 
     /// Changes the shape, or takes over its new number.
     pub(crate) fn set_shape(&self, s: &'g Shape<'g>) {
+        self.slots.wrote();
         self.shape.set(s);
         self.slots.seen_as.set(s.id.get());
     }
@@ -719,7 +739,13 @@ impl<'g> crate::rt::Ctx<'g> {
         {
             // The place has it at hand from now on: as a rule it saw nothing
             // yet, and another place was here before.
-            ic.put(o.slots.seen_as.get(), info, self.epoch.get());
+            let shape = o.slots.seen_as.get();
+            if info < OWN {
+                // Places that see many shapes come here all the time.
+                ic.0.store((shape as u64) << 32 | info as u64, Relaxed);
+                return Out::of(Ok(o.slot(info as usize)));
+            }
+            ic.put(shape, info, self.epoch.get());
             return self.follow(v, o, info);
         }
         self.get_first(v, a, ic)
@@ -890,6 +916,7 @@ impl<'g> crate::rt::Ctx<'g> {
             let key = ic.0.load(Relaxed);
             if let Some(s) = o.slots.hit(key) {
                 self.may_answer(o, a);
+                o.slots.wrote();
                 s.set(x.v());
                 return Ok(());
             }

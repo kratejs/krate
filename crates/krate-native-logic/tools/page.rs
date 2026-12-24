@@ -21,8 +21,10 @@ fn turns(vm: &mut Vm, ms: f64, done: impl for<'g> Fn(Cx<'g>) -> bool) {
     let stress = std::env::var_os("GC_STRESS").is_some();
     loop {
         let wait = vm.enter(|cx| cx.turn(true));
-        if stress || vm.enter(|cx| cx.wants_collection()) {
-            vm.collect();
+        match stress {
+            true if vm.enter(|cx| cx.pools.objs.len()) % 4 == 0 => vm.collect(),
+            true => vm.collect_new_checked(),
+            false => vm.tidy(),
         }
         if vm.enter(|cx| done(cx)) {
             return;

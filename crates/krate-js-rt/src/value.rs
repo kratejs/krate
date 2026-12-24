@@ -53,12 +53,12 @@ pub struct Thrown;
 pub type R<'g, T = V<'g>> = Result<T, Thrown>;
 
 pub struct VarCell<'g> {
-    pub mark: Cell<bool>,
+    pub mark: Cell<u8>,
     pub v: Cell<V<'g>>,
 }
 
 impl<'g> Trace<'g> for VarCell<'g> {
-    fn mark(&self) -> &Cell<bool> {
+    fn mark(&self) -> &Cell<u8> {
         &self.mark
     }
     fn trace(&self, t: &mut Tracer<'g>) {
@@ -142,7 +142,7 @@ impl View<'_> {
 }
 
 pub struct JsStr {
-    pub mark: Cell<bool>,
+    pub mark: Cell<u8>,
     /// Was made by adding: when something is added to it too, it gets room.
     pub added: Cell<bool>,
     /// The atom of the string, 0 when it is not known to have one.
@@ -151,7 +151,7 @@ pub struct JsStr {
 }
 
 impl<'g> Trace<'g> for JsStr {
-    fn mark(&self) -> &Cell<bool> {
+    fn mark(&self) -> &Cell<u8> {
         &self.mark
     }
     fn trace(&self, _: &mut Tracer<'g>) {}
@@ -160,7 +160,7 @@ impl<'g> Trace<'g> for JsStr {
 impl JsStr {
     pub fn new(text: Text) -> Self {
         JsStr {
-            mark: Cell::new(false),
+            mark: Cell::default(),
             added: Cell::new(false),
             atom: Cell::new(0),
             text,

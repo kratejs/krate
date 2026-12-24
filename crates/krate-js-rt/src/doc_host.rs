@@ -1162,8 +1162,11 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
             continue;
         }
         let wait = vm.enter(|cx| cx.turn(false));
-        if host.stress.get() || vm.enter(|cx| cx.wants_collection()) {
-            vm.collect();
+        match host.stress.get() {
+            // Both kinds: what one misses may only show after the other.
+            true if vm.enter(|cx| cx.pools.objs.len()) % 4 == 0 => vm.collect(),
+            true => vm.collect_new_checked(),
+            false => vm.tidy(),
         }
         if wait == Some(0.0) || !host.answers.borrow().is_empty() {
             continue;

@@ -5,6 +5,7 @@
 //! that of an array literal is behind the object, in its tail.
 #![allow(unsafe_code)]
 
+use crate::heap::note_write;
 use crate::slot::Slot;
 use crate::value::V;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
@@ -19,10 +20,15 @@ struct Head {
     room: Cell<u32>,
     /// How many look at the elements as a list.
     held: Cell<u32>,
-    /// 1 when it is a part of the object and goes with it.
-    inside: Cell<u32>,
+    /// `INSIDE` and `KEPT`.
+    state: Cell<u32>,
 }
 const HEAD: usize = 16;
+/// It is a part of the object and goes with it.
+const INSIDE: u32 = 1;
+/// The array is old for the collector, and nothing was written into it since:
+/// the next write is noted. Only arrays in objects of the heap have this.
+const KEPT: u32 = 2;
 /// How many slots of a tail the head takes.
 pub(crate) const BEHIND: usize = HEAD / 8;
 
@@ -31,12 +37,17 @@ struct Nothing(Head);
 // SAFETY: nobody writes to it: its room is 0, and everything that writes looks
 // at the room first.
 unsafe impl Sync for Nothing {}
-static NOTHING: Nothing = Nothing(Head {
-    len: Cell::new(0),
-    room: Cell::new(0),
-    held: Cell::new(0),
-    inside: Cell::new(0),
-});
+const fn nothing(state: u32) -> Nothing {
+    Nothing(Head {
+        len: Cell::new(0),
+        room: Cell::new(0),
+        held: Cell::new(0),
+        state: Cell::new(state),
+    })
+}
+static NOTHING: Nothing = nothing(0);
+/// What an old empty array has.
+static NOTHING_KEPT: Nothing = nothing(KEPT);
 
 pub struct Items<'g>(Cell<NonNull<Head>>, PhantomData<Slot<'g>>);
 
@@ -47,8 +58,9 @@ impl Default for Items<'_> {
     }
 }
 
-/// The elements as a list. While there is one, the array keeps its length;
-/// single elements may change.
+/// The elements as a list, to read. While there is one, the array keeps its
+/// length; single elements may change, by `Items::set`, which the collector
+/// has to hear of.
 pub struct Held<'a, 'g>(&'a Items<'g>);
 
 impl<'g> std::ops::Deref for Held<'_, 'g> {
@@ -122,6 +134,7 @@ impl<'g> Items<'g> {
     pub fn set(&self, i: usize, v: V<'g>) -> bool {
         let there = i < self.len();
         if there {
+            self.wrote();
             // SAFETY: as in `get`.
             unsafe { self.first().add(i).as_ref() }.set(v);
         }
@@ -140,6 +153,36 @@ impl<'g> Items<'g> {
     /// The elements, copied.
     pub fn list(&self) -> Vec<V<'g>> {
         self.borrow().iter().map(Slot::get).collect()
+    }
+
+    /// Before something is written: an old array is noted for the collector.
+    #[inline(always)]
+    fn wrote(&self) {
+        if self.head().state.get() & KEPT != 0 {
+            self.note();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note(&self) {
+        // SAFETY: only `grew_old` sets `KEPT`, which the collector calls for
+        // the array of an object of the heap; `take` does not take it along.
+        unsafe { note_write(std::ptr::from_ref(self).addr()) };
+        let h = self.head();
+        if h.room.get() != 0 {
+            h.state.set(h.state.get() & !KEPT);
+        }
+    }
+
+    /// The collector looked at all elements and marked them.
+    pub(crate) fn grew_old(&self) {
+        let h = self.head();
+        if h.room.get() != 0 {
+            h.state.set(h.state.get() | KEPT);
+        } else {
+            self.0.set(NonNull::from(&NOTHING_KEPT.0));
+        }
     }
 
     #[inline(always)]
@@ -170,7 +213,7 @@ impl<'g> Items<'g> {
         // refers into it, as `held` is 0. The new one has room for all of it.
         // The head is written before the buffer is used.
         unsafe {
-            let inside = self.head().inside.get() != 0;
+            let inside = self.head().state.get() & INSIDE != 0;
             let p = match old {
                 _ if inside => alloc(new),
                 0 => alloc(new),
@@ -184,7 +227,7 @@ impl<'g> Items<'g> {
                     len: Cell::new(self.len() as u32),
                     room: Cell::new(kept),
                     held: Cell::new(0),
-                    inside: Cell::new(0),
+                    state: Cell::new(0),
                 });
                 let to = p.byte_add(HEAD).cast::<Slot<'g>>();
                 self.first().copy_to_nonoverlapping(to, self.len());
@@ -210,6 +253,7 @@ impl<'g> Items<'g> {
 
     #[inline(always)]
     pub fn push(&self, v: V<'g>) {
+        self.wrote();
         let n = self.len();
         if n == self.head().room.get() as usize {
             self.grow((n + 1).max(4));
@@ -221,6 +265,7 @@ impl<'g> Items<'g> {
     }
 
     pub fn extend(&self, v: &[V<'g>]) {
+        self.wrote();
         let n = self.len();
         self.reserve(n + v.len());
         for (i, v) in v.iter().enumerate() {
@@ -238,6 +283,7 @@ impl<'g> Items<'g> {
         if more == 0 {
             return;
         }
+        self.wrote();
         self.reserve(n + more);
         // SAFETY: there is room for them, behind all that is read.
         unsafe { from.first().copy_to_nonoverlapping(self.first().add(n), more) };
@@ -261,6 +307,7 @@ impl<'g> Items<'g> {
             return;
         }
         if n > old {
+            self.wrote();
             self.reserve(n);
             for i in old..n {
                 // SAFETY: there is room for all of them.
@@ -274,6 +321,7 @@ impl<'g> Items<'g> {
     pub fn splice(&self, at: Range<usize>, new: &[V<'g>]) {
         let n = self.len();
         assert!(at.start <= at.end && at.end <= n, "a range of the array");
+        self.wrote();
         let after = n - at.len() + new.len();
         if after > n {
             self.reserve(after);
@@ -298,7 +346,11 @@ impl<'g> Items<'g> {
     pub fn take(&self) -> Items<'g> {
         let all = Items::default();
         self.free_to_move();
-        if self.head().inside.get() != 0 {
+        self.wrote();
+        if self.head().room.get() == 0 {
+            return all;
+        }
+        if self.head().state.get() & INSIDE != 0 {
             all.extend_from(self);
             self.head().len.set(0);
         } else {
@@ -322,7 +374,7 @@ impl<'g> Items<'g> {
                 len: Cell::new(v.len() as u32),
                 room: Cell::new((slots - BEHIND) as u32),
                 held: Cell::new(0),
-                inside: Cell::new(1),
+                state: Cell::new(INSIDE),
             });
             for (i, v) in v.iter().enumerate() {
                 at.add(BEHIND + i).write(Slot::of(*v));
@@ -334,6 +386,7 @@ impl<'g> Items<'g> {
     /// Takes over all elements of another one.
     pub fn take_from(&self, other: Items<'g>) {
         self.free_to_move();
+        self.wrote();
         self.0.swap(&other.0);
     }
 }
@@ -366,7 +419,7 @@ impl Drop for Items<'_> {
     #[inline(always)]
     fn drop(&mut self) {
         let room = self.head().room.get() as usize;
-        if room != 0 && self.head().inside.get() == 0 {
+        if room != 0 && self.head().state.get() & INSIDE == 0 {
             // SAFETY: made by `grow` with this layout; slots need no drop.
             unsafe { dealloc(self.0.get().as_ptr().cast(), Self::layout(room)) };
         }

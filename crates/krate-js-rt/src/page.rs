@@ -95,9 +95,7 @@ impl Page {
         // Nothing else reads them, and they are kept until then.
         #[cfg(feature = "dom")]
         vm.enter(|cx| crate::dom::forward_console(cx));
-        if vm.enter(|cx| cx.wants_collection()) {
-            vm.collect();
-        }
+        vm.tidy();
         r
     }
 

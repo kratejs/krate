@@ -9,6 +9,7 @@
 //! their own; `at` says where they are, so that a read needs no question.
 #![allow(unsafe_code)]
 
+use crate::heap::{NEW, OLD, note_write};
 use crate::object::Obj;
 use crate::slot::Slot;
 use crate::value::V;
@@ -29,7 +30,7 @@ pub(crate) const MANY: usize = 15;
 /// need is here: the number of the shape, how many slots there are, and where.
 #[repr(C)]
 pub struct Slots<'g> {
-    pub mark: Cell<bool>,
+    pub mark: Cell<u8>,
     flags: Cell<u8>,
     /// How many slots `at` has; when that is more than fits, the buffer knows.
     room: Cell<u16>,
@@ -54,11 +55,22 @@ impl<'g> Slots<'g> {
         hidden: usize,
     ) -> Self {
         Slots {
-            mark: Cell::new(false),
+            mark: Cell::new(NEW),
             flags: Cell::new((hidden.min(MANY) as u8) << HIDDEN),
             room: Cell::new(room.min(u16::MAX as usize) as u16),
             seen_as: Cell::new(seen_as),
             at: Cell::new(at),
+        }
+    }
+
+    /// Before something is written into the object: when it is old, the next
+    /// collection of what is new has to look at it.
+    #[inline(always)]
+    pub(crate) fn wrote(&self) {
+        if self.mark.get() == OLD {
+            // SAFETY: slots are only a part of objects, and those only in pools:
+            // nobody else has the marks of the collector.
+            unsafe { note_write(std::ptr::from_ref(self).addr()) }
         }
     }
 
@@ -146,6 +158,7 @@ impl<'g> Slots<'g> {
 
     #[inline(always)]
     pub fn set(&self, i: usize, v: V<'g>) {
+        self.wrote();
         if let Some(s) = self.slot(i) {
             s.set(v);
         }
@@ -155,6 +168,7 @@ impl<'g> Slots<'g> {
     /// was the first that did not fit into the object.
     #[inline(always)]
     pub fn push(&self, n: usize, v: V<'g>) -> bool {
+        self.wrote();
         if let Some(s) = self.slot(n) {
             s.set(v);
             return false;
@@ -257,7 +271,7 @@ impl<'g> Obj<'g> {
     }
     #[inline(always)]
     pub fn marked(&self) -> bool {
-        self.slots.mark.get()
+        self.slots.mark.get() != NEW
     }
 
     /// The values that belong to the kind: the captured variables of a
@@ -360,7 +374,8 @@ mod tests {
             vm.enter(|cx| {
                 let shape = cx.object().shape();
                 for hidden in [0, 1, 2, 14, 15, 40] {
-                    for n in 0..45 {
+                    // Miri takes seconds for each hundred.
+                    for n in (0..45).step_by(if cfg!(miri) { 11 } else { 1 }) {
                         let number = |i| V::Num(i as f64);
                         let own: Vec<_> = (100..100 + hidden).map(number).collect();
                         let values: Vec<_> = (0..n).map(number).collect();

@@ -388,7 +388,6 @@ built-ins/Proxy/defineProperty/trap-is-undefined-target-is-proxy.js	Test262Error
 built-ins/Proxy/deleteProperty/targetdesc-is-not-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/deleteProperty/trap-is-missing-target-is-proxy.js	TypeError: Cannot delete property 'bar'
 built-ins/Proxy/deleteProperty/trap-is-null-target-is-proxy.js	Test262Error: Expected true but got false
-built-ins/Proxy/enumerate/removed-does-not-trigger.js	Test262Error: Actual [] and expected [1, 2, 3] should have the same contents. 
 built-ins/Proxy/get/accessor-get-is-undefined-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/getOwnPropertyDescriptor/result-is-undefined-targetdesc-is-not-configurable.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 built-ins/Proxy/getOwnPropertyDescriptor/result-type-is-not-object-nor-undefined.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
@@ -705,7 +704,6 @@ language/expressions/import.meta/syntax/goal-generator-params-or-body.js	Test262
 language/expressions/instanceof/S15.3.5.3_A2_T6.js	TypeError: compiled pages have no Function constructor
 language/expressions/instanceof/prototype-getter-with-primitive.js	TypeError: Right-hand side of 'instanceof' is not callable
 language/expressions/object/dstr/gen-meth-ary-init-iter-get-err-array-prototype.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-language/expressions/object/fn-name-arrow.js	Test262Error: name descriptor value should be [test262]; name value should be [test262]
 language/expressions/optional-chaining/optional-chain-prod-arguments.js	Test262Error: regular Expected SameValue(«undefined», «30») to be true
 language/expressions/postfix-decrement/S11.3.2_A6_T3.js	Test262Error: Expected true but got false
 language/expressions/postfix-increment/S11.3.1_A6_T3.js	Test262Error: Expected true but got false
@@ -725,7 +723,6 @@ language/identifier-resolution/assign-to-global-undefined.js	TypeError: Cannot s
 language/literals/boolean/false-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/boolean/true-with-unicode.js	does not parse: Keywords cannot contain escape characters
 language/literals/null/null-with-unicode.js	does not parse: Keywords cannot contain escape characters
-language/statements/class/definition/fn-length-static-precedence-order.js	Test262Error: Actual [prototype, method, length, name] and expected [length, name, prototype, method
 language/statements/class/definition/getters-non-configurable-err.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/elements/async-gen-private-method-static/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')
 language/statements/class/elements/async-gen-private-method/yield-star-async-return.js	Test262:AsyncTestFailure:TypeError: Cannot read properties of undefined (reading 'name')

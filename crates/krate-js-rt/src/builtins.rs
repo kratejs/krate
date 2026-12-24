@@ -467,9 +467,8 @@ static ARRAY: List = methods! {
     "fill" 1 |cx, this, args| cx.writing(this, |a| {
         let n = a.len();
         let (from, to) = (cx.relative(arg(args, 1), n, 0)?, cx.relative(arg(args, 2), n, n)?);
-        for s in a.borrow().get(from..to).unwrap_or(&[]) {
-            s.set(arg(args, 0));
-        }
+        // The length is that of now.
+        (from..to).for_each(|i| _ = a.set(i, arg(args, 0)));
         Ok(this)
     });
     "at" 1 |cx, this, args| {

@@ -172,6 +172,16 @@ impl<'g> HostKind<'g> {
         )
     }
 
+    /// For how many properties an object is made: an event gets some on its way.
+    pub(crate) fn room(&self) -> usize {
+        if matches!(self, HostKind::Event(_)) { 7 } else { 1 }
+    }
+
+    /// Refers to nothing in the heap.
+    pub(crate) fn is_quiet(&self) -> bool {
+        !matches!(self, HostKind::List(_) | HostKind::Event(_) | HostKind::Signal(..))
+    }
+
     pub fn trace(&self, t: &mut Tracer<'g>) {
         match self {
             HostKind::List(l) => l.borrow().iter().for_each(|v| t.slot(v)),

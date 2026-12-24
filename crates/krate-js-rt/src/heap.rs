@@ -26,41 +26,138 @@ use crate::slot::Slot;
 use crate::slots::MANY;
 use crate::rt::Ctx;
 use crate::value::{JsStr, V, VarCell};
-use std::cell::{Cell, RefCell, UnsafeCell};
-use std::mem::MaybeUninit;
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ptr::NonNull;
 
 /// Something the heap owns.
 pub trait Trace<'g> {
-    fn mark(&self) -> &Cell<bool>;
+    fn mark(&self) -> &Cell<u8>;
     fn trace(&self, t: &mut Tracer<'g>);
 }
 
-/// The memory pools take at once. What was not used yet is not touched.
+/// Made since the last collection.
+pub(crate) const NEW: u8 = 0;
+/// Some collection reached it. The marks stay: what is old is not looked at
+/// again until a collection of everything takes them away.
+pub(crate) const OLD: u8 = 1;
+/// Old, and something was written into it since the last collection.
+pub(crate) const WRITTEN: u8 = 3;
+
+/// The memory pools take at once, and where it begins: at a multiple of this,
+/// so that the head of a chunk is found from the address of what is in it.
+/// What was not used yet is not touched.
 const CHUNK: usize = 16 * 1024;
+/// The first object begins at a cache line, for those of 64 bytes to be one.
+const FIRST: usize = 64;
 /// Free chunks a pool keeps for the next task.
 const SPARE: usize = 48;
 
-/// Chunks begin at a cache line, so that objects of 64 bytes are in one.
-#[repr(C, align(64))]
-struct Line([UnsafeCell<MaybeUninit<u64>>; 8]);
+/// At the start of each chunk.
+struct Head {
+    /// From one value to the next, in bytes.
+    step: usize,
+    /// Something in it is `WRITTEN`.
+    written: Cell<bool>,
+}
+
+/// The memory of some values.
+struct Chunk {
+    head: NonNull<Head>,
+    bytes: usize,
+}
+
+impl Chunk {
+    fn new(bytes: usize, step: usize) -> Self {
+        let layout = Self::layout(bytes);
+        // SAFETY: the size is not 0; the head is written before it is read.
+        unsafe {
+            let Some(head) = NonNull::new(alloc(layout).cast::<Head>()) else {
+                handle_alloc_error(layout);
+            };
+            head.write(Head { step, written: Cell::new(false) });
+            // Exposed: `Obj::env` and `note_write` go by addresses. A value is
+            // kept in 8 bytes with an address of 48 bits, see `slot`.
+            let end = head.as_ptr().expose_provenance() + bytes;
+            assert!(end as u64 >> 48 == 0, "memory above 48 bits");
+            Chunk { head, bytes }
+        }
+    }
+
+    fn layout(bytes: usize) -> Layout {
+        match Layout::from_size_align(bytes, CHUNK) {
+            Ok(l) => l,
+            Err(_) => panic!("an object of {bytes} bytes"),
+        }
+    }
+
+    fn head(&self) -> &Head {
+        // SAFETY: written by `new`; only its cell changes.
+        unsafe { self.head.as_ref() }
+    }
+
+    fn first<T>(&self) -> NonNull<T> {
+        // SAFETY: a chunk is larger than what is before the first value.
+        unsafe { self.head.byte_add(FIRST).cast() }
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        // SAFETY: made by `new` with this layout; whoever drops it has ended
+        // the values in it.
+        unsafe { dealloc(self.head.as_ptr().cast(), Self::layout(self.bytes)) }
+    }
+}
+
+/// Notes that something was written into the old object that `at` is a place
+/// in, for the next collection of what is new to look at it.
+///
+/// # Safety
+/// `at` is in an object of a pool.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn note_write(at: usize) {
+    let chunk = at & !(CHUNK - 1);
+    // SAFETY: the memory of an object has its chunk's head at the multiple of
+    // `CHUNK` before it, also when it is larger than that and alone: `at` is
+    // in the fixed part of the object, which is at the start.
+    unsafe {
+        let head = &*std::ptr::with_exposed_provenance::<Head>(chunk);
+        let first = chunk + FIRST;
+        let start = first + (at - first) / head.step * head.step;
+        let object = &*std::ptr::with_exposed_provenance::<Obj<'_>>(start);
+        object.slots.mark.set(WRITTEN);
+        head.written.set(true);
+    }
+}
 
 /// Room next to each other without a value: the first, and the end.
 type Run<T> = (NonNull<T>, NonNull<T>);
 
-/// All objects of one type and size, in chunks that never move. A place holds
+/// A chunk of a pool.
+struct Part<T> {
+    chunk: Chunk,
+    /// Where it has room, in order.
+    runs: Vec<Run<T>>,
+    /// Values were made in it since the last collection.
+    touched: bool,
+}
+
+/// All values of one type and size, in chunks that never move. A place holds
 /// a value exactly when it is in no run: nothing is noted in the places.
 pub struct Pool<T> {
-    chunks: RefCell<Vec<Box<[Line]>>>,
+    parts: RefCell<Vec<Part<T>>>,
     /// From one value to the next, in bytes. Objects have a tail behind them.
     step: usize,
-    /// The run that is being filled.
+    /// The run that is being filled, and the number of its chunk.
     next: Cell<NonNull<T>>,
     end: Cell<NonNull<T>>,
-    /// The other runs, in the order of the chunks and the places in them. They
-    /// are used from the end, so the one being filled comes after all of them.
-    runs: RefCell<Vec<Run<T>>>,
-    /// How many places those have.
+    filling: Cell<usize>,
+    /// Chunks that have room, besides that one.
+    open: RefCell<Vec<usize>>,
+    /// How many places the runs have.
     rest: Cell<usize>,
 }
 
@@ -74,13 +171,14 @@ impl<T> Pool<T> {
     /// For values with `step` bytes from one to the next.
     fn of(step: usize) -> Self {
         assert!(step >= size_of::<T>() && step.is_multiple_of(align_of::<T>()));
-        assert!(step <= CHUNK && align_of::<T>() <= align_of::<Line>());
+        assert!(step <= CHUNK / 8 && align_of::<T>() <= FIRST);
         Pool {
-            chunks: RefCell::default(),
+            parts: RefCell::default(),
             step,
             next: Cell::new(NonNull::dangling()),
             end: Cell::new(NonNull::dangling()),
-            runs: RefCell::default(),
+            filling: Cell::new(usize::MAX),
+            open: RefCell::default(),
             rest: Cell::new(0),
         }
     }
@@ -124,33 +222,34 @@ impl<T> Pool<T> {
     #[cold]
     #[inline(never)]
     fn refill(&self) -> NonNull<T> {
-        let (start, end) = match self.runs.borrow_mut().pop() {
-            Some(run) => {
+        let mut parts = self.parts.borrow_mut();
+        loop {
+            if let Some(part) = parts.get_mut(self.filling.get())
+                && let Some(run) = part.runs.pop()
+            {
+                part.touched = true;
                 self.rest.set(self.rest.get() - self.length(run));
-                run
+                self.end.set(run.1);
+                return run.0;
             }
-            None => {
-                let chunk = new_chunk(CHUNK);
-                // Put away first: moving a box ends the pointers into it.
-                let mut chunks = self.chunks.borrow_mut();
-                chunks.push(chunk);
-                match chunks.last() {
-                    Some(c) => self.all(c),
-                    None => unreachable!("a chunk was added"),
-                }
-            }
-        };
-        self.end.set(end);
-        start
+            let next = self.open.borrow_mut().pop().unwrap_or_else(|| {
+                let chunk = Chunk::new(CHUNK, self.step);
+                let runs = vec![self.all(&chunk)];
+                parts.push(Part { chunk, runs, touched: true });
+                self.rest.set(self.rest.get() + self.count());
+                parts.len() - 1
+            });
+            self.filling.set(next);
+        }
     }
 
     /// How many values a chunk has.
     fn count(&self) -> usize {
-        CHUNK / self.step
+        (CHUNK - FIRST) / self.step
     }
 
-    fn all(&self, chunk: &[Line]) -> Run<T> {
-        let start = start_of(chunk).cast::<T>();
+    fn all(&self, chunk: &Chunk) -> Run<T> {
+        let start = chunk.first::<T>();
         // SAFETY: one past the last place, in the chunk or at its end.
         (start, unsafe { start.byte_add(self.count() * self.step) })
     }
@@ -162,153 +261,151 @@ impl<T> Pool<T> {
     /// How many values there are.
     pub fn len(&self) -> usize {
         let filling = self.length((self.next.get(), self.end.get()));
-        self.chunks.borrow().len() * self.count() - self.rest.get() - filling
+        self.capacity() - self.rest.get() - filling
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Calls `f` with each place from the first chunk to the last, and whether
-    /// it holds a value; `end` after each chunk, to say if it stays.
-    fn walk(
-        &self,
-        runs: Vec<Run<T>>,
-        mut f: impl FnMut(NonNull<T>, bool),
-        mut end: impl FnMut(Run<T>) -> bool,
-    ) {
-        let mut runs = runs.into_iter().filter(|r| r.0 != r.1).peekable();
-        self.chunks.borrow_mut().retain(|c| {
-            let mut free_to = None;
-            let all = self.all(c);
-            for i in 0..self.count() {
-                // From the pointer to the whole chunk: a run that begins here
-                // goes on into the next places.
-                // SAFETY: `i` is a place of the chunk.
-                let at = unsafe { all.0.byte_add(i * self.step) };
-                if free_to == Some(at) {
-                    free_to = None;
-                }
-                if let Some(run) = runs.next_if(|r| r.0 == at) {
-                    free_to = Some(run.1);
-                }
-                f(at, free_to.is_none());
-            }
-            end(all)
-        });
-    }
-
-    /// All runs in order; the pool has none any more.
-    fn take_runs(&self) -> Vec<Run<T>> {
-        let mut runs = self.runs.take();
-        runs.push((self.next.get(), self.end.get()));
-        self.next.set(NonNull::dangling());
-        self.end.set(NonNull::dangling());
-        self.rest.set(0);
-        runs
-    }
-
     /// How many values its chunks have room for.
     pub fn capacity(&self) -> usize {
-        self.chunks.borrow().len() * self.count()
+        self.parts.borrow().len() * self.count()
     }
 
-    pub(crate) fn each(&self, mut f: impl FnMut(&T)) {
-        let mut runs = self.runs.borrow().clone();
-        runs.push((self.next.get(), self.end.get()));
-        self.walk(
-            runs,
-            |p, full| {
+    fn bytes(&self) -> usize {
+        self.len() * self.step
+    }
+
+    /// Gives what is left of the run being filled back to its chunk.
+    fn stop_filling(&self) {
+        let run = (self.next.get(), self.end.get());
+        if run.0 != run.1
+            && let Some(part) = self.parts.borrow_mut().get_mut(self.filling.get())
+        {
+            // Runs are taken from the end, so it comes after the others.
+            part.runs.push(run);
+            self.rest.set(self.rest.get() + self.length(run));
+        }
+        self.next.set(NonNull::dangling());
+        self.end.set(NonNull::dangling());
+        self.filling.set(usize::MAX);
+    }
+
+    /// Calls `f` with each place of a chunk, and whether it holds a value.
+    fn walk(&self, chunk: &Chunk, runs: Vec<Run<T>>, mut f: impl FnMut(NonNull<T>, bool)) {
+        let (mut at, end) = self.all(chunk);
+        for run in runs.into_iter().chain([(end, end)]) {
+            while at != run.0 {
+                f(at, true);
+                // SAFETY: places of the chunk up to its end. From the pointer
+                // to the whole chunk: a run that begins here goes on into the
+                // next places.
+                at = unsafe { at.byte_add(self.step) };
+            }
+            while at != run.1 {
+                f(at, false);
+                // SAFETY: as above.
+                at = unsafe { at.byte_add(self.step) };
+            }
+        }
+    }
+
+    /// The values of the chunks `which` chooses.
+    ///
+    /// The lifetime of the references is that of the heap, which the collector
+    /// says: it keeps none of them past its end.
+    fn each_of<'a>(&self, which: impl Fn(&Part<T>) -> bool, mut f: impl FnMut(&'a T))
+    where
+        T: 'a,
+    {
+        self.stop_filling();
+        // What `f` does makes no values: this is for the collector.
+        for part in self.parts.borrow().iter().filter(|p| which(p)) {
+            self.walk(&part.chunk, part.runs.clone(), |p, full| {
                 if full {
                     // SAFETY: a place in no run holds a value.
                     f(unsafe { p.as_ref() });
                 }
-            },
-            |_| true,
-        );
+            });
+        }
+        self.reopen();
     }
 
-    /// Frees the values without a mark, and chunks that are all free but for
-    /// `keep` of them.
-    fn sweep<'g>(&self, keep: usize)
+    pub(crate) fn each(&self, f: impl FnMut(&T)) {
+        self.each_of(|_| true, f);
+    }
+
+    /// Finds the chunks with room again.
+    fn reopen(&self) {
+        let parts = self.parts.borrow();
+        let room = |i: &usize| !parts[*i].runs.is_empty();
+        self.open.replace((0..parts.len()).filter(room).collect());
+    }
+
+    /// Frees the values without a mark: all, or those made since the last
+    /// time. Gives back chunks that are all free but for `keep` of them.
+    fn sweep<'g>(&self, all: bool, keep: usize)
     where
         T: Trace<'g>,
     {
-        let old = self.take_runs();
-        let runs = RefCell::new(Vec::new());
-        let open: Cell<Option<NonNull<T>>> = Cell::new(None);
+        self.stop_filling();
         let mut spare = 0;
-        self.walk(
-            old,
-            |at, full| {
-                // SAFETY: a place in no run holds a value.
-                if full && unsafe { at.as_ref() }.mark().replace(false) {
-                    if let Some(start) = open.take() {
-                        runs.borrow_mut().push((start, at));
-                    }
-                    return;
-                }
-                if open.get().is_none() {
-                    open.set(Some(at));
-                }
-                if full {
-                    // SAFETY: not marked, so no root reaches it, and see
-                    // `alloc`. Destructors of heap types never follow their
-                    // references to other heap objects, nor reach the pool.
-                    unsafe { at.drop_in_place() };
-                }
-            },
-            |all| {
-                if let Some(start) = open.take() {
-                    if start == all.0 {
-                        spare += 1;
-                        if spare > keep {
-                            return false;
+        let mut rest = 0;
+        self.parts.borrow_mut().retain_mut(|part| {
+            if all || part.touched {
+                let old = std::mem::take(&mut part.runs);
+                let mut runs = Vec::new();
+                let mut open: Option<NonNull<T>> = None;
+                self.walk(&part.chunk, old, |at, full| {
+                    // SAFETY: a place in no run holds a value.
+                    if full && unsafe { at.as_ref() }.mark().get() != NEW {
+                        if let Some(start) = open.take() {
+                            runs.push((start, at));
                         }
+                        return;
                     }
-                    runs.borrow_mut().push((start, all.1));
+                    if full {
+                        // SAFETY: not marked, so no root reaches it, and see
+                        // `alloc`. Destructors of heap types never follow their
+                        // references to other heap objects, nor reach the pool.
+                        unsafe { at.drop_in_place() };
+                    }
+                    open.get_or_insert(at);
+                });
+                if let Some(start) = open {
+                    runs.push((start, self.all(&part.chunk).1));
                 }
-                true
-            },
-        );
-        let runs = runs.into_inner();
-        self.rest.set(runs.iter().map(|r| self.length(*r)).sum());
-        self.runs.replace(runs);
+                part.runs = runs;
+                part.touched = false;
+            }
+            let free: usize = part.runs.iter().map(|r| self.length(*r)).sum();
+            if free == self.count() {
+                spare += 1;
+                if spare > keep {
+                    return false;
+                }
+            }
+            rest += free;
+            true
+        });
+        self.rest.set(rest);
+        self.reopen();
     }
 }
 
 impl<T> Drop for Pool<T> {
     fn drop(&mut self) {
-        let runs = self.take_runs();
-        self.walk(
-            runs,
-            |p, full| {
+        self.stop_filling();
+        for part in std::mem::take(self.parts.get_mut()) {
+            self.walk(&part.chunk, part.runs, |p, full| {
                 if full {
                     // SAFETY: as in `sweep`.
                     unsafe { p.drop_in_place() };
                 }
-            },
-            |_| true,
-        );
+            });
+        }
     }
-}
-
-fn new_chunk(bytes: usize) -> Box<[Line]> {
-    let chunk = Box::<[Line]>::new_uninit_slice(bytes.div_ceil(size_of::<Line>()));
-    // SAFETY: a line may hold anything, like the `MaybeUninit` it is made of.
-    let chunk = unsafe { chunk.assume_init() };
-    // A value is kept in 8 bytes with an address of 48 bits, see `slot`.
-    let end = chunk.as_ptr_range().end.expose_provenance() as u64;
-    assert!(end >> 48 == 0, "memory above 48 bits");
-    chunk
-}
-
-/// Where the first value of a chunk is. Exposed: `Obj::env` finds the tail of
-/// an object by its address.
-fn start_of(chunk: &[Line]) -> NonNull<Line> {
-    let start = NonNull::from(chunk).cast::<Line>();
-    start.as_ptr().expose_provenance();
-    start
 }
 
 /// How many slots the tails have that there is a pool for. The first are
@@ -334,14 +431,20 @@ const fn step(room: usize) -> usize {
 
 /// The objects: a pool for each size, and those that are larger alone.
 pub struct Objs<'g> {
-    pools: [Pool<Obj<'g>>; ROOMS.len()],
-    large: RefCell<Vec<Box<[Line]>>>,
+    /// Those whose references only change through `Slots` and `Items`, which
+    /// note it when they are old.
+    quiet: [Pool<Obj<'g>>; ROOMS.len()],
+    /// The others, such as maps, promises and signals. Every collection looks
+    /// at all of them, so that nothing has to note what they change.
+    busy: [Pool<Obj<'g>>; ROOMS.len()],
+    large: RefCell<Vec<Chunk>>,
 }
 
 impl Default for Objs<'_> {
     fn default() -> Self {
         Objs {
-            pools: ROOMS.map(|n| Pool::of(step(n))),
+            quiet: ROOMS.map(|n| Pool::of(step(n))),
+            busy: ROOMS.map(|n| Pool::of(step(n))),
             large: RefCell::default(),
         }
     }
@@ -368,7 +471,8 @@ impl<'g> Objs<'g> {
         let (p, slots) = match POOL_OF.get(need) {
             Some(&at) => {
                 let at = at as usize;
-                (self.pools[at].place(step(ROOMS[at])), ROOMS[at])
+                let pools = if kind.is_quiet() { &self.quiet } else { &self.busy };
+                (pools[at].place(step(ROOMS[at])), ROOMS[at])
             }
             None => (self.larger(need), need),
         };
@@ -413,7 +517,7 @@ impl<'g> Objs<'g> {
             return self.make(shape, Kind::Array(v.into()), &[], &[], 1);
         };
         let at = at as usize;
-        let p = self.pools[at].place(step(ROOMS[at]));
+        let p = self.quiet[at].place(step(ROOMS[at]));
         // SAFETY: as in `make`. All slots belong to the elements; there is no
         // room for a property, so the address of the first is not used.
         unsafe {
@@ -430,16 +534,18 @@ impl<'g> Objs<'g> {
     #[cold]
     #[inline(never)]
     fn larger(&self, room: usize) -> NonNull<Obj<'g>> {
-        let mut large = self.large.borrow_mut();
-        large.push(new_chunk(step(room)));
-        match large.last() {
-            Some(c) => start_of(c).cast(),
-            None => unreachable!("a chunk was added"),
-        }
+        let chunk = Chunk::new(FIRST + step(room), step(room));
+        let first = chunk.first();
+        self.large.borrow_mut().push(chunk);
+        first
+    }
+
+    fn pools(&self) -> impl Iterator<Item = &Pool<Obj<'g>>> {
+        self.quiet.iter().chain(&self.busy)
     }
 
     pub fn len(&self) -> usize {
-        self.pools.iter().map(Pool::len).sum::<usize>() + self.large.borrow().len()
+        self.pools().map(Pool::len).sum::<usize>() + self.large.borrow().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -448,24 +554,57 @@ impl<'g> Objs<'g> {
 
     /// How many objects there is room for.
     pub fn capacity(&self) -> usize {
-        self.pools.iter().map(Pool::capacity).sum::<usize>() + self.large.borrow().len()
+        self.pools().map(Pool::capacity).sum::<usize>() + self.large.borrow().len()
+    }
+
+    fn bytes(&self) -> usize {
+        let large = self.large.borrow().iter().map(|c| c.bytes).sum::<usize>();
+        self.pools().map(Pool::bytes).sum::<usize>() + large
     }
 
     pub(crate) fn each(&self, mut f: impl FnMut(&Obj<'g>)) {
-        self.pools.iter().for_each(|p| p.each(&mut f));
+        self.pools().for_each(|p| p.each(&mut f));
+        self.each_large(f);
+    }
+
+    fn each_large(&self, mut f: impl FnMut(&'g Obj<'g>)) {
         for c in self.large.borrow().iter() {
-            // SAFETY: each has an object at its start.
-            f(unsafe { start_of(c).cast::<Obj<'g>>().as_ref() });
+            // SAFETY: each has one object, at the first place.
+            f(unsafe { c.first::<Obj<'g>>().as_ref() });
         }
     }
 
-    fn sweep(&self, keep: usize) {
-        self.pools.iter().for_each(|p| p.sweep(keep));
+    /// Looks at the old objects that may refer to new ones.
+    fn trace_old(&self, t: &mut Tracer<'g>) {
+        for p in &self.quiet {
+            p.each_of(
+                |part| part.chunk.head().written.replace(false),
+                |o| {
+                    if o.slots.mark.get() == WRITTEN {
+                        o.slots.mark.set(OLD);
+                        t.again(o);
+                    }
+                },
+            );
+        }
+        let mut look = |o: &'g Obj<'g>| {
+            if o.slots.mark.get() != NEW {
+                o.slots.mark.set(OLD);
+                t.again(o);
+            }
+        };
+        self.busy.iter().for_each(|p| p.each_of(|_| true, &mut look));
+        self.each_large(look);
+        self.large.borrow().iter().for_each(|c| c.head().written.set(false));
+    }
+
+    fn sweep(&self, all: bool, keep: usize) {
+        self.pools().for_each(|p| p.sweep(all, keep));
         self.large.borrow_mut().retain(|c| {
-            let p = start_of(c).cast::<Obj<'g>>();
+            let p = c.first::<Obj<'g>>();
             // SAFETY: as in `Pool::sweep`; the chunk goes with the object.
             unsafe {
-                let stays = p.as_ref().mark().replace(false);
+                let stays = p.as_ref().mark().get() != NEW;
                 if !stays {
                     p.drop_in_place();
                 }
@@ -479,7 +618,7 @@ impl Drop for Objs<'_> {
     fn drop(&mut self) {
         for c in self.large.get_mut() {
             // SAFETY: as in `sweep`.
-            unsafe { start_of(c).cast::<Obj<'_>>().drop_in_place() };
+            unsafe { c.first::<Obj<'_>>().drop_in_place() };
         }
     }
 }
@@ -490,9 +629,53 @@ pub struct Tracer<'g> {
     gray: Vec<&'g Obj<'g>>,
     /// Weak maps met, whose entries wait until their keys are known alive.
     pub weak: Vec<&'g Obj<'g>>,
+    /// Looks whether the marks are right instead of making them: goes on from
+    /// everything it meets for the first time, whatever its mark is.
+    check: Option<HashSet<usize>>,
+    /// Objects and texts whose memory was asked for. Most are not in a cache,
+    /// so looking at each as soon as it is found would be one long wait after
+    /// the other: here several are on their way at once.
+    ahead: [Option<&'g Obj<'g>>; AHEAD],
+    texts: [Option<&'g JsStr>; AHEAD],
+    turn: usize,
+    turn_text: usize,
+}
+
+const AHEAD: usize = 16;
+
+/// Asks for the memory at `p`, to have it soon.
+#[inline(always)]
+fn fetch<T>(p: &T) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    // SAFETY: SSE is a part of x86-64; a hint, which reads nothing.
+    unsafe {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(p).cast());
+    }
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: a hint, which reads nothing.
+    unsafe {
+        std::arch::asm!("prfm pldl1keep, [{}]", in(reg) std::ptr::from_ref(p), options(nostack, preserves_flags));
+    }
+    #[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    let _ = p;
 }
 
 impl<'g> Tracer<'g> {
+    /// Marks something; whether what it refers to is to be looked at now.
+    #[inline]
+    fn meet<T>(&mut self, at: &T, mark: &Cell<u8>, what: &str) -> bool {
+        if let Some(seen) = &mut self.check {
+            assert!(mark.get() != NEW, "{what} in use would be freed");
+            return seen.insert(std::ptr::from_ref(at).addr());
+        }
+        let new = mark.get() == NEW;
+        if new {
+            mark.set(OLD);
+        }
+        new
+    }
+
     #[inline]
     pub fn slot(&mut self, s: &Slot<'g>) {
         if s.on_heap() {
@@ -503,33 +686,37 @@ impl<'g> Tracer<'g> {
     pub fn value(&mut self, v: V<'g>) {
         match v {
             V::Obj(o) => self.obj(o),
-            V::Str(s) => s.mark.set(true),
-            V::Big(b) => b.mark.set(true),
+            V::Str(s) => self.str(s),
+            V::Big(b) => _ = self.meet(b, &b.mark, "a large integer"),
             V::Cell(c) => self.cell(c),
             _ => {}
         }
     }
 
     pub fn str(&mut self, s: &'g JsStr) {
-        s.mark.set(true);
+        fetch(s);
+        self.turn_text = (self.turn_text + 1) % AHEAD;
+        if let Some(s) = self.texts[self.turn_text].replace(s) {
+            self.meet(s, &s.mark, "a text");
+        }
     }
 
     pub fn cell(&mut self, c: &'g VarCell<'g>) {
-        if !c.mark.replace(true) {
+        if self.meet(c, &c.mark, "a variable") {
             // Chains of cells go through objects, so this is not deep.
             self.value(c.v.get());
         }
     }
 
+    /// Notes an object to be looked at by `drain`, also one that was already.
+    #[inline]
     pub fn obj(&mut self, o: &'g Obj<'g>) {
-        if !o.slots.mark.replace(true) {
-            self.gray.push(o);
-        }
+        self.gray.push(o);
     }
 
     pub fn shape(&mut self, s: &'g Shape<'g>) {
         let mut s = s;
-        while !s.mark.replace(true) {
+        while self.meet(s, &s.mark, "a shape") {
             if let Some(p) = s.proto {
                 self.obj(p);
             }
@@ -540,12 +727,31 @@ impl<'g> Tracer<'g> {
         }
     }
 
+    /// Looks at what an object refers to, also when it is marked.
+    fn again(&mut self, o: &'g Obj<'g>) {
+        if matches!(o.kind, Kind::Weak(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
+            self.weak.push(o);
+        }
+        o.trace(self);
+    }
+
+    /// Marks all that was noted and what follows from it.
     pub fn drain(&mut self) {
-        while let Some(o) = self.gray.pop() {
-            if matches!(o.kind, Kind::Weak(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
-                self.weak.push(o);
+        let mut empty = 0;
+        while empty < AHEAD {
+            let next = self.gray.pop();
+            next.inspect(|o| fetch(*o));
+            empty = if next.is_some() { 0 } else { empty + 1 };
+            self.turn = (self.turn + 1) % AHEAD;
+            if let Some(o) = std::mem::replace(&mut self.ahead[self.turn], next)
+                && self.meet(o, &o.slots.mark, "an object")
+            {
+                empty = 0;
+                self.again(o);
             }
-            o.trace(self);
+        }
+        for s in std::mem::take(&mut self.texts).into_iter().flatten() {
+            self.meet(s, &s.mark, "a text");
         }
     }
 }
@@ -631,14 +837,16 @@ impl Vm {
         self.collect();
         // SAFETY: as in `collect`.
         let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
+        cx.pools.forget_marks();
         let at = |o: &Obj<'static>| std::ptr::from_ref(o) as usize;
+        let is_new = |o: &Obj<'static>| o.slots.mark.replace(OLD) == NEW;
         let mut from: HashMap<usize, (Option<&Obj<'static>>, String)> = HashMap::new();
         let mut found = None;
         let mut queue: std::collections::VecDeque<&Obj<'static>> = Default::default();
         cx.name_roots(&mut |label, trace| {
             let mut t = Tracer::default();
             trace(&mut t);
-            for o in t.gray {
+            for o in t.gray.into_iter().filter(|o| is_new(o)) {
                 from.entry(at(o)).or_insert((None, label.clone()));
                 queue.push_back(o);
             }
@@ -649,7 +857,7 @@ impl Vm {
             }
             let mut t = Tracer::default();
             o.trace(&mut t);
-            for child in t.gray {
+            for child in t.gray.into_iter().filter(|o| is_new(o)) {
                 let name = crate::dom::name_of_child(cx, o, child);
                 from.entry(at(child)).or_insert((Some(o), name));
                 queue.push_back(child);
@@ -657,7 +865,8 @@ impl Vm {
         }
         // Everything reachable is marked now; what the nodes keep follows, as
         // in a collection.
-        self.sweep(SPARE, Tracer::default());
+        self.trace(true, &mut Tracer::default());
+        self.sweep(true, SPARE);
         let mut path = Vec::new();
         let mut now = found;
         while let Some(o) = now {
@@ -671,26 +880,73 @@ impl Vm {
 
     /// Frees what no root reaches.
     pub fn collect(&mut self) {
-        self.sweep(SPARE, Tracer::default());
+        self.collect_all(SPARE);
     }
 
     /// The same, and gives back the memory kept for the next task: for a page
     /// that came to rest.
     pub fn rest(&mut self) {
-        self.sweep(0, Tracer::default());
+        self.collect_all(0);
     }
 
-    /// Collects, with what `t` has met so far marked already.
-    fn sweep(&mut self, keep: usize, mut t: Tracer<'static>) {
+    fn collect_all(&mut self, keep: usize) {
         // SAFETY: as in `enter`. `&mut self` shows that no `enter` runs, so
         // the only references are in the heap and in the roots traced here.
+        unsafe { self.ctx.as_ref() }.pools.forget_marks();
+        self.trace(true, &mut Tracer::default());
+        self.sweep(true, keep);
+    }
+
+    /// Frees what was made since the last collection and is not in use any
+    /// more. What was there before stays, also when nobody uses it now. What
+    /// this costs depends on what is new, not on how much there is.
+    pub fn collect_new(&mut self) {
+        self.trace(false, &mut Tracer::default());
+        self.sweep(false, SPARE);
+    }
+
+    /// `collect_new`, which panics when it would free something in use: a
+    /// write into something old that was not noted. For tests.
+    pub fn collect_new_checked(&mut self) {
+        self.trace(false, &mut Tracer::default());
+        let mut t = Tracer { check: Some(HashSet::new()), ..Tracer::default() };
+        // SAFETY: as in `collect_all`.
         let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
-        cx.trace_roots(&mut t);
+        cx.trace_roots(&mut t, true);
+        t.drain();
+        // The document noted which trees outside of it are in use, and began
+        // anew just now.
+        let mut t = Tracer::default();
+        while cx.trace_host(&mut t) {
+            t.drain();
+        }
+        self.sweep(false, SPARE);
+    }
+
+    /// Collects when enough was made since the last time for it to be worth
+    /// it. Called between tasks, so it is mostly a short one.
+    pub fn tidy(&mut self) {
+        // SAFETY: as in `collect_all`.
+        match unsafe { self.ctx.as_ref() }.due() {
+            Due::Nothing => {}
+            Due::New => self.collect_new(),
+            Due::All => self.collect(),
+        }
+    }
+
+    /// Marks what is in use: everything, or what is new.
+    fn trace(&mut self, all: bool, t: &mut Tracer<'static>) {
+        // SAFETY: as in `collect_all`.
+        let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
+        if !all {
+            cx.pools.trace_old(t);
+        }
+        cx.trace_roots(t, all);
         t.drain();
         loop {
-            let mut more = cx.trace_host(&mut t);
+            let mut more = cx.trace_host(t);
             for m in t.weak.clone() {
-                more |= m.trace_weak(&mut t);
+                more |= m.trace_weak(t);
             }
             t.drain();
             if !more {
@@ -700,15 +956,31 @@ impl Vm {
         for m in &t.weak {
             m.sweep_weak(cx);
         }
-        cx.sweep_host();
-        cx.sweep_shapes();
-        cx.pools.objs.sweep(keep);
-        cx.pools.strs.sweep(keep);
-        cx.pools.bigs.sweep(keep);
-        cx.pools.cells.sweep(keep);
-        cx.pools.shapes.sweep(keep);
-        cx.collected();
     }
+
+    /// Frees what has no mark: of everything, or of what is new.
+    fn sweep(&mut self, all: bool, keep: usize) {
+        // SAFETY: as in `collect_all`.
+        let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
+        cx.sweep_host();
+        if all {
+            cx.sweep_shapes();
+            cx.pools.shapes.sweep(true, keep);
+        }
+        cx.pools.objs.sweep(all, keep);
+        cx.pools.strs.sweep(all, keep);
+        cx.pools.bigs.sweep(all, keep);
+        cx.pools.cells.sweep(all, keep);
+        cx.collected(all);
+    }
+}
+
+/// What `Ctx::due` finds worth doing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Due {
+    Nothing,
+    New,
+    All,
 }
 
 /// A realm no document has opened yet, on its way to another thread.
@@ -917,6 +1189,43 @@ pub struct Pools<'g> {
     pub shapes: Pool<Shape<'g>>,
     /// Never swept.
     pub modules: Pool<crate::rt::Module<'g>>,
+}
+
+impl<'g> Pools<'g> {
+    /// What the values take, without texts and lists that have memory of their
+    /// own.
+    pub(crate) fn bytes(&self) -> usize {
+        self.objs.bytes() + self.strs.bytes() + self.bigs.bytes() + self.cells.bytes()
+    }
+
+    /// Makes everything new again, before all of it is looked at.
+    fn forget_marks(&self) {
+        self.objs.each(|o| o.slots.mark.set(NEW));
+        self.objs.quiet.iter().for_each(|p| {
+            p.parts.borrow().iter().for_each(|part| part.chunk.head().written.set(false));
+        });
+        self.strs.each(|s| s.mark.set(NEW));
+        self.bigs.each(|b| b.mark.set(NEW));
+        self.cells.each(|c| c.mark.set(NEW));
+        self.shapes.each(|s| s.mark.set(NEW));
+    }
+
+    /// Looks at everything old that may refer to something new. Variables are
+    /// small and next to each other: all of them, as writes to them are in
+    /// compiled code. No shape is freed before everything is collected, so the
+    /// prototypes of all new ones stay.
+    fn trace_old(&self, t: &mut Tracer<'g>) {
+        self.objs.trace_old(t);
+        self.cells.each_of(
+            |_| true,
+            |c| {
+                if c.mark.get() != NEW {
+                    t.value(c.v.get());
+                }
+            },
+        );
+        self.shapes.each_of(|part| part.touched, |s| t.shape(s));
+    }
 }
 
 /// A value cannot leave the `enter` it was made in:
