@@ -16,7 +16,7 @@ use style::{
 };
 use thin_vec::ThinVec;
 
-use crate::marks::{COMMENT, PLAIN};
+use crate::marks::{COMMENT, MARKER, NUMBERED, PLAIN};
 use crate::stylo::BlitzNode;
 
 use crate::{
@@ -451,6 +451,19 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
     flush_contents_pseudos(doc, container_node_id);
+
+    // Krate patch: the list it is in takes the marker of an item that is one no
+    // more, but only when that list is built.
+    if doc.nodes.marks.of(container_node_id) & MARKER != 0
+        && !doc.nodes[container_node_id]
+            .display_style()
+            .is_some_and(|display| display.is_list_item())
+    {
+        if let Some(element) = doc.nodes[container_node_id].element_data_mut() {
+            element.list_item_data = None;
+        }
+        doc.nodes.marks.unset(container_node_id, MARKER | NUMBERED);
+    }
 
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs

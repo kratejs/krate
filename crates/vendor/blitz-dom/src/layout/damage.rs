@@ -142,6 +142,16 @@ impl BaseDocument {
         // Put children back
         self.nodes[node_id].children = children;
 
+        // Krate patch: a `<select>` shows the text of an option, also of elements in
+        // one, which have no styles to say that they changed.
+        if self.nodes[node_id].has_damaged_descendants()
+            && self.nodes[node_id]
+                .data
+                .is_element_with_tag_name(&markup5ever::local_name!("select"))
+        {
+            damage.insert(CONSTRUCT_BOX);
+        }
+
         if damage.contains(CONSTRUCT_BOX) {
             damage.insert(RestyleDamage::RELAYOUT);
         }

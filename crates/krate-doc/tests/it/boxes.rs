@@ -111,3 +111,30 @@ fn a_box_is_not_kept_as_it_was_beside_a_float() {
         },
     );
 }
+
+#[test]
+fn a_select_shows_text_that_changed_deep_in_an_option() {
+    let mut doc = load("<select id=s><option><div id=d>a</div></option></select>");
+    let was = doc.rect(at(&doc, "#s")).unwrap()[2];
+    doc.set_text_content(at(&doc, "#d"), "words that are long enough");
+    doc.resolve();
+    assert!(doc.rect(at(&doc, "#s")).unwrap()[2] > was * 2.0, "{was}");
+}
+
+#[test]
+fn an_item_that_is_one_no_more_loses_its_marker_in_a_line() {
+    let body = "<div style='display:inline'><span id=s style='display:list-item;list-style-position:inside'>a</span></div>";
+    check(body, style("#s", "display:inline-block"));
+}
+
+#[test]
+fn a_cell_without_a_row_is_built_again() {
+    let mut doc = load(
+        "<div style='display:table'><div style='display:table-row-group'>\
+         <div id=c style='display:table-cell'><div>one</div></div></div></div>",
+    );
+    let cell = at(&doc, "#c");
+    doc.append_html(cell, "<div id=n>two</div>");
+    doc.resolve();
+    assert!(doc.rect(at(&doc, "#n")).unwrap()[3] > 0.0);
+}

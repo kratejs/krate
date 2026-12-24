@@ -937,7 +937,8 @@ fn collect_table_cells(
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
                 // Krate patch: a box that is no table part is laid out as a
-                // cell, and its own boxes are still to be built.
+                // cell, and its own boxes are still to be built, as are those
+                // of a cell that is in no row.
                 let is_box = doc.nodes[child_id].display_style().is_some_and(|d| {
                     matches!(
                         d.inside(),
@@ -946,6 +947,7 @@ fn collect_table_cells(
                             | DisplayInside::Flex
                             | DisplayInside::Grid
                             | DisplayInside::GridLanes
+                            | DisplayInside::TableCell
                     )
                 });
                 if !is_box {

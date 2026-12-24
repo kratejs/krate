@@ -9,7 +9,7 @@ use stylo_taffy::CopyStyleGetters;
 
 use crate::{
     BaseDocument,
-    layout::damage::shapes_alike,
+    layout::damage::{ALL_DAMAGE, shapes_alike},
     marks::{LIST_ITEM, MARKER, NUMBERED, TOUCHED},
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
     stylo_to_parley,
@@ -47,6 +47,10 @@ pub(super) fn collect_list_item_children(
         }
         if let Some(layout) = node_list_item_child(doc, child, *index, last.as_ref()) {
             if let ListItem::New(layout) = layout {
+                // Krate patch: a marker inside is a part of the text of the item.
+                if matches!(layout.position, ListItemLayoutPosition::Inside) {
+                    doc.nodes[child].insert_damage(ALL_DAMAGE);
+                }
                 let is_numbered = matches!(layout.marker, Marker::String(_));
                 doc.nodes.marks.put(child, NUMBERED, is_numbered);
                 let node = &mut doc.nodes[child];
@@ -62,7 +66,12 @@ pub(super) fn collect_list_item_children(
             // Unset marker in case it was previously set
             let node = &mut doc.nodes[child];
             if let Some(element_data) = node.element_data_mut() {
-                element_data.list_item_data = None;
+                let was = element_data.list_item_data.take();
+                if was.is_some_and(|was| matches!(was.position, ListItemLayoutPosition::Inside)) {
+                    node.insert_damage(ALL_DAMAGE);
+                }
+            }
+            if node.element_data().is_some() {
                 doc.nodes.marks.unset(child, MARKER | NUMBERED);
             }
         }
